@@ -1765,6 +1765,11 @@ final class CaptureCoordinator {
         case .default:
             let shouldAutoUpload = settings.cloudShareAutoUploadEnabled && shareCoordinator != nil
             let savedFileURL = applyDefaultPostCaptureActions(outputResult, entryID: entryID)
+            if settings.openEditorAfterCapture {
+                // Open the editor on the same screen the capture came from.
+                // Copy/save already ran above; Quick Access below is independent.
+                openAnnotationEditor(outputResult, anchorScreen: screenFor(result: result))
+            }
             if settings.screenshotShowPreview {
                 showQuickAccess(
                     for: outputResult,
