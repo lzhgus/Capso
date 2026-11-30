@@ -1,5 +1,6 @@
 // App/Sources/Preferences/Tabs/ScreenshotSettingsView.swift
 import SwiftUI
+import AnnotationKit
 import SharedKit
 
 struct ScreenshotSettingsView: View {
@@ -134,6 +135,10 @@ struct ScreenshotSettingsView: View {
                         }
                     }
                 }
+            }
+
+            SettingGroup(title: "Toolbar Tools") {
+                AnnotationToolbarToolsSettings()
             }
 
             SettingGroup(title: "Beautify") {
@@ -378,5 +383,52 @@ struct ScreenshotSettingsView: View {
         newWidth = ""
         newHeight = ""
         newName = ""
+    }
+}
+
+
+/// Settings card listing every annotation tool with a "show in toolbar"
+/// toggle. Unchecked tools move under the chevron in the annotation toolbar.
+private struct AnnotationToolbarToolsSettings: View {
+    @AppStorage(AppSettings.annotationHiddenToolsKey) private var hiddenToolsRaw = ""
+
+    var body: some View {
+        SettingCard {
+            Text("Hidden tools move under the chevron at the end of the tool group. You can also right-click a tool in the editor to hide or show it.")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+
+            ForEach(AnnotationTool.allCases, id: \.self) { tool in
+                Divider()
+                    .background(Color.white.opacity(0.06))
+                HStack(spacing: 10) {
+                    AnnotationToolGlyph(tool: tool)
+                        .frame(width: 22)
+                    Text(tool.localizedToolName)
+                        .font(.system(size: 13))
+                    Spacer()
+                    Toggle("", isOn: binding(for: tool))
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .labelsHidden()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+            }
+        }
+    }
+
+    private func binding(for tool: AnnotationTool) -> Binding<Bool> {
+        Binding(
+            get: { !AnnotationToolVisibility.hiddenTools(from: hiddenToolsRaw).contains(tool) },
+            set: { isVisible in
+                var hidden = AnnotationToolVisibility.hiddenTools(from: hiddenToolsRaw)
+                if isVisible { hidden.remove(tool) } else { hidden.insert(tool) }
+                hiddenToolsRaw = AnnotationToolVisibility.rawValue(for: hidden)
+            }
+        )
     }
 }

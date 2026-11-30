@@ -735,6 +735,25 @@ public final class AppSettings: @unchecked Sendable {
         }
     }
 
+    // MARK: Annotation toolbar
+
+    /// UserDefaults key for the tools hidden from the annotation toolbar,
+    /// stored as comma-separated `AnnotationTool` raw values. Read directly by
+    /// the toolbar via `@AppStorage`, so it updates live.
+    public static let annotationHiddenToolsKey = "annotationHiddenTools"
+
+    /// Raw values of the annotation tools hidden from the toolbar. Hidden tools
+    /// stay available in a popover behind a chevron. Default is empty (all
+    /// tools visible).
+    public var annotationHiddenTools: [String] {
+        get {
+            (defaults.string(forKey: Self.annotationHiddenToolsKey) ?? "")
+                .split(separator: ",")
+                .map(String.init)
+        }
+        set { defaults.set(newValue.joined(separator: ","), forKey: Self.annotationHiddenToolsKey) }
+    }
+
     // MARK: Screenshots
     public var screenshotShowPreview: Bool {
         get { defaults.object(forKey: "screenshotShowPreview") as? Bool ?? true }
