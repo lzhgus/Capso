@@ -749,6 +749,18 @@ public final class AppSettings: @unchecked Sendable {
         set { defaults.set(newValue, forKey: Self.annotationCompactColorPickerKey) }
     }
 
+    /// UserDefaults key read directly by the stroke pattern and arrow style
+    /// controls via `@AppStorage`, so every toolbar updates live.
+    public static let annotationCompactStylePickersKey = "annotationCompactStylePickers"
+
+    /// When `true`, the stroke pattern and arrow style pickers in annotation
+    /// toolbars collapse into a single button that opens the options in a
+    /// popover. Default is `false`.
+    public var annotationCompactStylePickers: Bool {
+        get { defaults.object(forKey: Self.annotationCompactStylePickersKey) as? Bool ?? false }
+        set { defaults.set(newValue, forKey: Self.annotationCompactStylePickersKey) }
+    }
+
     // MARK: Screenshots
     public var screenshotShowPreview: Bool {
         get { defaults.object(forKey: "screenshotShowPreview") as? Bool ?? true }

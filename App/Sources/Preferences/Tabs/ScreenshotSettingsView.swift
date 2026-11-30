@@ -146,6 +146,15 @@ struct ScreenshotSettingsView: View {
                             .toggleStyle(.switch)
                             .controlSize(.small)
                     }
+                    SettingRow(
+                        label: "Compact Line Style Picker",
+                        sublabel: "Show line and arrow styles in a drop-down to save toolbar space",
+                        showDivider: true
+                    ) {
+                        Toggle("", isOn: $viewModel.annotationCompactStylePickers)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                    }
                 }
             }
 

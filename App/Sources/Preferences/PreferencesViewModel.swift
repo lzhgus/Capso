@@ -94,6 +94,18 @@ final class PreferencesViewModel {
         }
     }
 
+    var annotationCompactStylePickers: Bool {
+        get {
+            access(keyPath: \.annotationCompactStylePickers)
+            return settings.annotationCompactStylePickers
+        }
+        set {
+            withMutation(keyPath: \.annotationCompactStylePickers) {
+                settings.annotationCompactStylePickers = newValue
+            }
+        }
+    }
+
     // MARK: Screenshots
     var screenshotShowPreview: Bool {
         get {

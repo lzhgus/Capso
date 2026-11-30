@@ -1,4 +1,5 @@
 import SwiftUI
+import SharedKit
 import AnnotationKit
 
 enum AnnotationToolbarChrome {
@@ -223,13 +224,54 @@ struct AnnotationToolbarSegmentedControl<Option: Hashable, Label: View>: View {
     let itemWidth: CGFloat
     let help: LocalizedStringKey
     let itemHelp: (Option) -> Text
+    /// Whether this control follows the "Compact Line Style Picker" setting.
+    var collapsible = false
     @ViewBuilder let label: (Option) -> Label
 
+    @AppStorage(AppSettings.annotationCompactStylePickersKey) private var compactStylePickers = false
+    @State private var showsPopover = false
+
     var body: some View {
+        if collapsible && compactStylePickers {
+            compactButton
+        } else {
+            segments
+        }
+    }
+
+    /// The selected option with a chevron; the full set opens in a popover.
+    private var compactButton: some View {
+        Button {
+            showsPopover.toggle()
+        } label: {
+            HStack(spacing: 3) {
+                label(selection)
+                    .foregroundStyle(.white)
+                    .frame(width: itemWidth, height: 26)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.7))
+                    .padding(.trailing, 5)
+            }
+            .padding(2)
+            .background(Color.white.opacity(showsPopover ? 0.16 : 0.09))
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .popover(isPresented: $showsPopover, arrowEdge: .bottom) {
+            segments
+                .padding(8)
+        }
+    }
+
+    private var segments: some View {
         HStack(spacing: 2) {
             ForEach(options, id: \.self) { option in
                 Button {
                     selection = option
+                    showsPopover = false
                 } label: {
                     label(option)
                         .foregroundStyle(.white)
@@ -276,7 +318,8 @@ struct AnnotationToolbarStrokePatternControl: View {
             selection: $selection,
             itemWidth: 30,
             help: "Stroke Pattern",
-            itemHelp: { Text($0.rawValue.capitalized) }
+            itemHelp: { Text($0.rawValue.capitalized) },
+            collapsible: true
         ) { pattern in
             StrokePatternGlyph(pattern: pattern)
         }
