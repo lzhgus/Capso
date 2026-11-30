@@ -136,6 +136,19 @@ struct ScreenshotSettingsView: View {
                 }
             }
 
+            SettingGroup(title: "Annotate") {
+                SettingCard {
+                    SettingRow(
+                        label: "Compact Color Picker",
+                        sublabel: "Show the colors in a drop-down to save toolbar space"
+                    ) {
+                        Toggle("", isOn: $viewModel.annotationCompactColorPicker)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                    }
+                }
+            }
+
             SettingGroup(title: "Beautify") {
                 SettingCard {
                     SettingRow(

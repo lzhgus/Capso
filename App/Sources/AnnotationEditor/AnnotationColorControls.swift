@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import AnnotationKit
+import SharedKit
 
 struct AnnotationColorControls: View {
     @Binding var currentColor: AnnotationColor
@@ -11,11 +12,51 @@ struct AnnotationColorControls: View {
 
     @State private var sampler: NSColorSampler?
     @StateObject private var colorPanel = AnnotationColorPanelController()
+    @AppStorage(AppSettings.annotationCompactColorPickerKey) private var compact = false
+    @State private var showsPopover = false
 
     var body: some View {
+        if compact {
+            compactButton
+        } else {
+            inlineControls
+        }
+    }
+
+    /// A single button showing the current color; the full set of controls
+    /// opens in a popover below it.
+    private var compactButton: some View {
+        Button(action: { showsPopover.toggle() }) {
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(Color(cgColor: currentColor.cgColor))
+                    .frame(width: swatchSize, height: swatchSize)
+                    .overlay(Circle().stroke(Color.black.opacity(0.24), lineWidth: 0.5))
+                    .overlay(Circle().stroke(selectedRingColor.opacity(0.55), lineWidth: 1.5))
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(Color.primary.opacity(0.7))
+            }
+            .padding(.horizontal, 6)
+            .frame(height: swatchSize + 8)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(showsPopover ? 0.14 : 0.06)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Color")
+        .popover(isPresented: $showsPopover, arrowEdge: .bottom) {
+            inlineControls
+                .padding(10)
+        }
+    }
+
+    private var inlineControls: some View {
         HStack(spacing: spacing) {
             ForEach(AnnotationColor.allCases, id: \.self) { color in
-                Button(action: { currentColor = color }) {
+                Button(action: {
+                    currentColor = color
+                    showsPopover = false
+                }) {
                     Circle()
                         .fill(Color(cgColor: color.cgColor))
                         .frame(width: swatchSize, height: swatchSize)
@@ -72,12 +113,14 @@ struct AnnotationColorControls: View {
     }
 
     private func showCustomColorPanel() {
+        showsPopover = false
         colorPanel.show(initialColor: currentColor.nsColor) { color in
             currentColor = AnnotationColor(nsColor: color)
         }
     }
 
     private func pickScreenColor() {
+        showsPopover = false
         let sampler = NSColorSampler()
         self.sampler = sampler
         sampler.show { color in

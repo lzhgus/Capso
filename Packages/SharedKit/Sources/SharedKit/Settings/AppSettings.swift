@@ -735,6 +735,20 @@ public final class AppSettings: @unchecked Sendable {
         }
     }
 
+    // MARK: Annotation
+
+    /// UserDefaults key read directly by the annotation color controls via
+    /// `@AppStorage`, so every toolbar updates live when the setting changes.
+    public static let annotationCompactColorPickerKey = "annotationCompactColorPicker"
+
+    /// When `true`, annotation toolbars show a single color button that opens
+    /// the swatches, custom color, eyedropper and HEX value in a popover,
+    /// instead of laying them all out inline. Default is `false`.
+    public var annotationCompactColorPicker: Bool {
+        get { defaults.object(forKey: Self.annotationCompactColorPickerKey) as? Bool ?? false }
+        set { defaults.set(newValue, forKey: Self.annotationCompactColorPickerKey) }
+    }
+
     // MARK: Screenshots
     public var screenshotShowPreview: Bool {
         get { defaults.object(forKey: "screenshotShowPreview") as? Bool ?? true }
