@@ -735,6 +735,32 @@ public final class AppSettings: @unchecked Sendable {
         }
     }
 
+    // MARK: Annotation
+
+    /// UserDefaults key read directly by the annotation color controls via
+    /// `@AppStorage`, so every toolbar updates live when the setting changes.
+    public static let annotationCompactColorPickerKey = "annotationCompactColorPicker"
+
+    /// When `true`, annotation toolbars show a single color button that opens
+    /// the swatches, custom color, eyedropper and HEX value in a popover,
+    /// instead of laying them all out inline. Default is `false`.
+    public var annotationCompactColorPicker: Bool {
+        get { defaults.object(forKey: Self.annotationCompactColorPickerKey) as? Bool ?? false }
+        set { defaults.set(newValue, forKey: Self.annotationCompactColorPickerKey) }
+    }
+
+    /// UserDefaults key read directly by the stroke pattern and arrow style
+    /// controls via `@AppStorage`, so every toolbar updates live.
+    public static let annotationCompactStylePickersKey = "annotationCompactStylePickers"
+
+    /// When `true`, the stroke pattern and arrow style pickers in annotation
+    /// toolbars collapse into a single button that opens the options in a
+    /// popover. Default is `false`.
+    public var annotationCompactStylePickers: Bool {
+        get { defaults.object(forKey: Self.annotationCompactStylePickersKey) as? Bool ?? false }
+        set { defaults.set(newValue, forKey: Self.annotationCompactStylePickersKey) }
+    }
+
     // MARK: Screenshots
     public var screenshotShowPreview: Bool {
         get { defaults.object(forKey: "screenshotShowPreview") as? Bool ?? true }

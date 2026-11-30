@@ -81,6 +81,31 @@ final class PreferencesViewModel {
         }
     }
 
+    // MARK: Annotation
+    var annotationCompactColorPicker: Bool {
+        get {
+            access(keyPath: \.annotationCompactColorPicker)
+            return settings.annotationCompactColorPicker
+        }
+        set {
+            withMutation(keyPath: \.annotationCompactColorPicker) {
+                settings.annotationCompactColorPicker = newValue
+            }
+        }
+    }
+
+    var annotationCompactStylePickers: Bool {
+        get {
+            access(keyPath: \.annotationCompactStylePickers)
+            return settings.annotationCompactStylePickers
+        }
+        set {
+            withMutation(keyPath: \.annotationCompactStylePickers) {
+                settings.annotationCompactStylePickers = newValue
+            }
+        }
+    }
+
     // MARK: Screenshots
     var screenshotShowPreview: Bool {
         get {
