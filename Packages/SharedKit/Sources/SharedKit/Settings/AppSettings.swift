@@ -754,6 +754,22 @@ public final class AppSettings: @unchecked Sendable {
         set { defaults.set(newValue.joined(separator: ","), forKey: Self.annotationHiddenToolsKey) }
     }
 
+    /// UserDefaults key for the order of the annotation toolbar tools, stored
+    /// as comma-separated `AnnotationTool` raw values. Empty means the default
+    /// order. Read directly by the toolbar via `@AppStorage`.
+    public static let annotationToolOrderKey = "annotationToolOrder"
+
+    /// Raw values of the annotation tools in the user's order. Tools missing
+    /// from the list keep their default position after the listed ones.
+    public var annotationToolOrder: [String] {
+        get {
+            (defaults.string(forKey: Self.annotationToolOrderKey) ?? "")
+                .split(separator: ",")
+                .map(String.init)
+        }
+        set { defaults.set(newValue.joined(separator: ","), forKey: Self.annotationToolOrderKey) }
+    }
+
     // MARK: Screenshots
     public var screenshotShowPreview: Bool {
         get { defaults.object(forKey: "screenshotShowPreview") as? Bool ?? true }

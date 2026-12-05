@@ -16,6 +16,24 @@ enum AnnotationToolVisibility {
             .map(\.rawValue)
             .joined(separator: ",")
     }
+
+    /// The user's tool order. Unknown values are ignored and tools missing
+    /// from the saved order (for example, tools added in a later version) are
+    /// appended in their default order, so every tool always appears once.
+    static func orderedTools(from raw: String) -> [AnnotationTool] {
+        var seen = Set<AnnotationTool>()
+        var result: [AnnotationTool] = []
+        for part in raw.split(separator: ",") {
+            if let tool = AnnotationTool(rawValue: String(part)), seen.insert(tool).inserted {
+                result.append(tool)
+            }
+        }
+        return result + AnnotationTool.allCases.filter { !seen.contains($0) }
+    }
+
+    static func rawValue(forOrder tools: [AnnotationTool]) -> String {
+        tools.map(\.rawValue).joined(separator: ",")
+    }
 }
 
 /// The tool buttons of the annotation toolbar. Tools the user hid (in Settings
@@ -26,18 +44,23 @@ struct AnnotationToolbarToolGroup: View {
     let onSelect: (AnnotationTool) -> Void
 
     @AppStorage(AppSettings.annotationHiddenToolsKey) private var hiddenToolsRaw = ""
+    @AppStorage(AppSettings.annotationToolOrderKey) private var toolOrderRaw = ""
     @State private var showsOverflow = false
+
+    private var orderedTools: [AnnotationTool] {
+        AnnotationToolVisibility.orderedTools(from: toolOrderRaw)
+    }
 
     private var hiddenTools: Set<AnnotationTool> {
         AnnotationToolVisibility.hiddenTools(from: hiddenToolsRaw)
     }
 
     private var visibleTools: [AnnotationTool] {
-        AnnotationTool.allCases.filter { !hiddenTools.contains($0) }
+        orderedTools.filter { !hiddenTools.contains($0) }
     }
 
     private var overflowTools: [AnnotationTool] {
-        AnnotationTool.allCases.filter { hiddenTools.contains($0) }
+        orderedTools.filter { hiddenTools.contains($0) }
     }
 
     var body: some View {
