@@ -363,6 +363,19 @@ public final class AppSettings: @unchecked Sendable {
         set { defaults.set(newValue, forKey: "showMenuBarIcon") }
     }
 
+    /// What a left click on the menu bar icon does. Shows the menu by default.
+    public var menuBarLeftClickAction: MenuBarClickAction {
+        get { MenuBarClickAction(storedValue: defaults.string(forKey: "menuBarLeftClickAction")) }
+        set { defaults.set(newValue.rawValue, forKey: "menuBarLeftClickAction") }
+    }
+
+    /// What a right click (or Control-click) on the menu bar icon does.
+    /// Shows the menu by default.
+    public var menuBarRightClickAction: MenuBarClickAction {
+        get { MenuBarClickAction(storedValue: defaults.string(forKey: "menuBarRightClickAction")) }
+        set { defaults.set(newValue.rawValue, forKey: "menuBarRightClickAction") }
+    }
+
     public var diagnosticLoggingEnabled: Bool {
         get { defaults.object(forKey: "diagnosticLoggingEnabled") as? Bool ?? false }
         set { defaults.set(newValue, forKey: "diagnosticLoggingEnabled") }
