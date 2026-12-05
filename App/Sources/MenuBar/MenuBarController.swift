@@ -11,6 +11,9 @@ extension Notification.Name {
 @MainActor
 final class MenuBarController: NSObject {
     private var statusItem: NSStatusItem?
+    /// The status item's menu. It is attached to the status item only while it
+    /// is being shown, so clicks can run the action chosen in Settings instead.
+    private var menu: NSMenu?
     private let settings: AppSettings
     private let captureCoordinator: CaptureCoordinator
     private let recordingCoordinator: RecordingCoordinator
@@ -56,6 +59,7 @@ final class MenuBarController: NSObject {
             guard let item = statusItem else { return }
             NSStatusBar.system.removeStatusItem(item)
             statusItem = nil
+            menu = nil
         }
     }
 
@@ -65,8 +69,59 @@ final class MenuBarController: NSObject {
             button.image = NSImage(named: "MenuBarIcon")
             button.image?.size = NSSize(width: 18, height: 18)
             button.image?.isTemplate = true
+            button.target = self
+            button.action = #selector(statusItemClicked)
+            button.sendAction(on: [.leftMouseDown, .rightMouseDown])
         }
-        statusItem?.menu = buildMenu()
+        menu = buildMenu()
+    }
+
+    /// Runs the action chosen for this click in Settings > General.
+    /// Option-click always shows the menu, so it stays reachable even when both
+    /// clicks are set to other actions.
+    @objc private func statusItemClicked() {
+        let event = NSApp.currentEvent
+        let modifiers = event?.modifierFlags ?? []
+        if modifiers.contains(.option) {
+            showMenu()
+            return
+        }
+        let isRightClick = event?.type == .rightMouseDown || modifiers.contains(.control)
+        let action = isRightClick ? settings.menuBarRightClickAction : settings.menuBarLeftClickAction
+        perform(action)
+    }
+
+    private func showMenu() {
+        guard let statusItem, let menu else { return }
+        // Attach the menu just for this click: performClick then shows it
+        // below the icon with the usual highlight, like a regular status menu.
+        statusItem.menu = menu
+        statusItem.button?.performClick(nil)
+        statusItem.menu = nil
+    }
+
+    private func perform(_ action: MenuBarClickAction) {
+        switch action {
+        case .showMenu: showMenu()
+        case .allInOne: captureAllInOne()
+        case .captureArea: captureArea()
+        case .captureFullscreen: captureFullscreen()
+        case .captureWindow: captureWindow()
+        case .scrollingCapture: captureScrolling()
+        case .selfTimer: captureSelfTimer()
+        case .captureText: captureText()
+        case .captureAndTranslate: captureAndTranslate()
+        case .translateSelectedText: translateSelectedText()
+        case .translateTypedText: translateTypedText()
+        case .pinFromClipboard: pinFromClipboard()
+        case .editClipboardImage: editClipboardImage()
+        case .openImage: openImageFile()
+        case .recordArea: recordArea()
+        case .recordFullscreen: recordFullscreen()
+        case .screenshotHistory: openHistory()
+        case .toggleDesktopIcons: toggleDesktopIcons()
+        case .preferences: openPreferences()
+        }
     }
 
     private func buildMenu() -> NSMenu {
@@ -388,5 +443,34 @@ extension MenuBarController: NSMenuDelegate {
             }
         }
         refreshCameraPiPMenuItems(in: menu)
+    }
+}
+
+// MARK: - Click action titles
+
+extension MenuBarClickAction {
+    /// Title shown in the Settings pickers; matches the menu item where there is one.
+    var localizedTitle: String {
+        switch self {
+        case .showMenu: return String(localized: "Show Menu")
+        case .allInOne: return String(localized: "All-in-One")
+        case .captureArea: return String(localized: "Capture Area")
+        case .captureFullscreen: return String(localized: "Capture Fullscreen")
+        case .captureWindow: return String(localized: "Capture Window")
+        case .scrollingCapture: return String(localized: "Scrolling Capture")
+        case .selfTimer: return String(localized: "Self-Timer")
+        case .captureText: return String(localized: "Capture Text (OCR)")
+        case .captureAndTranslate: return String(localized: "Capture & Translate")
+        case .translateSelectedText: return String(localized: "Translate Selected Text")
+        case .translateTypedText: return String(localized: "Translate Typed Text")
+        case .pinFromClipboard: return String(localized: "Pin from Clipboard")
+        case .editClipboardImage: return String(localized: "Edit Clipboard Image")
+        case .openImage: return String(localized: "Open Image...")
+        case .recordArea: return String(localized: "Record Area")
+        case .recordFullscreen: return String(localized: "Record Full Screen")
+        case .screenshotHistory: return String(localized: "Screenshot History")
+        case .toggleDesktopIcons: return String(localized: "Hide Desktop Icons")
+        case .preferences: return String(localized: "Preferences")
+        }
     }
 }
