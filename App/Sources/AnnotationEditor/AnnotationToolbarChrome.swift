@@ -72,22 +72,6 @@ extension AnnotationTool {
         case .spotlight: return "flashlight.on.fill"
         }
     }
-
-    var toolbarHoverLabel: String {
-        switch self {
-        case .select: return String(localized: "Select")
-        case .arrow: return String(localized: "Arrow")
-        case .line: return String(localized: "Line")
-        case .rectangle: return String(localized: "Rect")
-        case .ellipse: return String(localized: "Oval")
-        case .text: return String(localized: "Text")
-        case .freehand: return String(localized: "Draw")
-        case .pixelate: return String(localized: "Pixel")
-        case .counter: return String(localized: "Count")
-        case .highlighter: return String(localized: "Mark")
-        case .spotlight: return String(localized: "Spotlight")
-        }
-    }
 }
 
 extension View {
@@ -129,47 +113,21 @@ struct AnnotationToolGlyph: View {
     }
 }
 
-private struct AnnotationToolbarHoverLabel<Icon: View>: View {
-    let label: String
-    let isHovered: Bool
-    @ViewBuilder let icon: () -> Icon
-
-    var body: some View {
-        VStack(spacing: isHovered ? 1 : 0) {
-            icon()
-                .frame(height: isHovered ? 17 : 38)
-
-            if isHovered {
-                Text(label)
-                    .font(.system(size: 8.5, weight: .semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.68)
-                    .transition(.opacity)
-            }
-        }
-        .foregroundStyle(.white)
-    }
-}
-
 struct AnnotationToolbarToolButton: View {
     let tool: AnnotationTool
     let isActive: Bool
     let action: () -> Void
 
-    @State private var isHovered = false
-
     var body: some View {
         Button(action: action) {
-            AnnotationToolbarHoverLabel(label: tool.toolbarHoverLabel, isHovered: isHovered) {
-                AnnotationToolGlyph(tool: tool)
-            }
-            .frame(width: 29, height: 38)
-            .background(isActive ? Color.accentColor.opacity(0.45) : Color.white.opacity(0.001))
-            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            AnnotationToolGlyph(tool: tool)
+                .foregroundStyle(.white)
+                .frame(width: 29, height: 38)
+                .background(isActive ? Color.accentColor.opacity(0.45) : Color.white.opacity(0.001))
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
         .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
-        .help(tool.localizedShortcutHelpTitle)
+        .floatingHelp(verbatim: tool.localizedShortcutHelpTitle)
     }
 }
 
@@ -196,7 +154,7 @@ struct AnnotationToolbarIconFace: View {
 
 struct AnnotationToolbarIconButton: View {
     let systemName: String
-    let help: LocalizedStringKey
+    let help: LocalizedStringResource
     var isActive = false
     var isPrimary = false
     var isEnabled = true
@@ -213,7 +171,7 @@ struct AnnotationToolbarIconButton: View {
         }
         .buttonStyle(.plain)
         .disabled(!isEnabled)
-        .help(help)
+        .floatingHelp(help)
     }
 }
 
@@ -290,15 +248,15 @@ struct AnnotationToolbarTextEffects: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            TextEffectButton(label: String(localized: "Fill"), help: "Text Fill", isOn: $fill) {
+            TextEffectButton(help: "Text Fill", isOn: $fill) {
                 Image(systemName: "square.fill")
                     .font(.system(size: 13, weight: .semibold))
             }
-            TextEffectButton(label: String(localized: "Box"), help: "Text Box Outline", isOn: $outline) {
+            TextEffectButton(help: "Text Box Outline", isOn: $outline) {
                 Image(systemName: "square")
                     .font(.system(size: 13, weight: .semibold))
             }
-            TextEffectButton(label: String(localized: "Trace"), help: "Text Trace", isOn: $trace) {
+            TextEffectButton(help: "Text Trace", isOn: $trace) {
                 Text(verbatim: "Aa")
                     .font(.system(size: 12, weight: .semibold))
             }
@@ -306,25 +264,22 @@ struct AnnotationToolbarTextEffects: View {
     }
 
     private struct TextEffectButton<Icon: View>: View {
-        let label: String
-        let help: LocalizedStringKey
+        let help: LocalizedStringResource
         @Binding var isOn: Bool
         @ViewBuilder let icon: () -> Icon
-
-        @State private var isHovered = false
 
         var body: some View {
             Button {
                 isOn.toggle()
             } label: {
-                AnnotationToolbarHoverLabel(label: label, isHovered: isHovered, icon: icon)
+                icon()
+                    .foregroundStyle(.white)
                     .frame(width: 32, height: 38)
                     .background(AnnotationToolbarChrome.buttonBackground(isActive: isOn))
                     .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
             .buttonStyle(.plain)
-            .onHover { isHovered = $0 }
-            .help(help)
+            .floatingHelp(help)
         }
     }
 }
