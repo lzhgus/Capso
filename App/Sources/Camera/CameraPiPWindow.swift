@@ -9,6 +9,10 @@ import SharedKit
 private final class CameraPiPTrackingHostingView<Content: View>: NSHostingView<Content> {
     var onPointerInsideChange: ((Bool) -> Void)?
 
+    /// The PiP is rarely the key window; without this the first press only
+    /// focuses it and never reaches `CameraPiPWindow.mouseDown`.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
@@ -46,6 +50,9 @@ final class CameraPiPWindow: NSPanel {
     private var allowsPresentationFrameOutsideVisibleArea = false
     private var storedPiPFrame: CGRect?
     private var mouseDownPoint: NSPoint?
+    /// The press that may start a window drag once the pointer passes `clickThreshold`.
+    private var dragStartEvent: NSEvent?
+    private var isWindowDragging = false
     private var isPointerInside = false
     /// Stored as `nonisolated(unsafe)` so deinit can tear monitors down without MainActor hops.
     nonisolated(unsafe) private var globalMouseMonitor: Any?
@@ -225,6 +232,14 @@ final class CameraPiPWindow: NSPanel {
     }
 
     override func mouseDown(with event: NSEvent) {
+        // Resizing swaps the content view, which can swallow the matching
+        // mouseUp; start every gesture from a clean state.
+        isResizing = false
+        resizeStartFrame = nil
+        resizeStartMouse = nil
+        dragStartEvent = nil
+        isWindowDragging = false
+
         mouseDownPoint = NSEvent.mouseLocation
         let local = event.locationInWindow
         // Check if click is in the bottom-right 20x20 corner (resize handle zone)
@@ -240,6 +255,7 @@ final class CameraPiPWindow: NSPanel {
             resizeStartMouse = NSEvent.mouseLocation
             return
         }
+        dragStartEvent = event
         super.mouseDown(with: event)
     }
 
@@ -247,7 +263,7 @@ final class CameraPiPWindow: NSPanel {
         guard isResizing,
               let startFrame = resizeStartFrame,
               let startMouse = resizeStartMouse else {
-            super.mouseDragged(with: event)
+            beginWindowDragIfNeeded()
             return
         }
 
@@ -272,7 +288,28 @@ final class CameraPiPWindow: NSPanel {
         applySettings()
     }
 
+    /// `isMovableByWindowBackground` doesn't move the window when the press lands on
+    /// the SwiftUI hosting view, so hand the drag to the window server once the
+    /// pointer has moved far enough that it can't be a click.
+    private func beginWindowDragIfNeeded() {
+        guard !isPresentationMode, !isWindowDragging,
+              let dragStartEvent, let mouseDownPoint else { return }
+        let current = NSEvent.mouseLocation
+        guard hypot(current.x - mouseDownPoint.x, current.y - mouseDownPoint.y) > clickThreshold else { return }
+        isWindowDragging = true
+        performDrag(with: dragStartEvent)
+    }
+
     override func mouseUp(with event: NSEvent) {
+        dragStartEvent = nil
+        if isWindowDragging {
+            isWindowDragging = false
+            mouseDownPoint = nil
+            // Snap once on release; snapping mid-drag fights the window server.
+            handleWindowMoved()
+            return
+        }
+
         if isResizing {
             isResizing = false
             resizeStartFrame = nil
@@ -303,7 +340,7 @@ final class CameraPiPWindow: NSPanel {
     }
 
     @objc private func handleWindowMoved() {
-        guard !isPresentationMode && !isPresentationTransitioning else { return }
+        guard !isPresentationMode && !isPresentationTransitioning && !isWindowDragging else { return }
 
         // Skip snap if Cmd is held
         let modifiers = NSEvent.modifierFlags
