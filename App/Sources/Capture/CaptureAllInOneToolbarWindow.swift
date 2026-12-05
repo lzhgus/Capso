@@ -763,13 +763,13 @@ private struct CaptureAllInOneToolbarView: View {
     private var sideRail: some View {
         VStack(spacing: 7) {
             if !state.isCompact || state.showsOverflow {
-                railActionButton(.area, icon: "viewfinder", title: "Area", label: String(localized: "Area"), action: onArea)
-                railActionButton(.fullscreen, icon: "display", title: "Fullscreen", label: String(localized: "Full"), action: onFullscreen)
-                railActionButton(.window, icon: "macwindow", title: "Window", label: String(localized: "Window"), action: onWindow)
-                railActionButton(.scrolling, icon: "arrow.down.to.line.compact", title: "Scrolling", label: String(localized: "Scroll"), action: onScrolling)
-                railActionButton(.timer, icon: "timer", title: "Timer", label: String(localized: "Timer"), action: onTimer)
-                railActionButton(.ocr, textIcon: "Aa", title: "OCR", label: String(localized: "OCR"), action: onOCR)
-                railActionButton(.recording, icon: "video", title: "Recording", label: String(localized: "Record"), action: onRecording)
+                railActionButton(.area, icon: "viewfinder", title: "Area", action: onArea)
+                railActionButton(.fullscreen, icon: "display", title: "Fullscreen", action: onFullscreen)
+                railActionButton(.window, icon: "macwindow", title: "Window", action: onWindow)
+                railActionButton(.scrolling, icon: "arrow.down.to.line.compact", title: "Scrolling", action: onScrolling)
+                railActionButton(.timer, icon: "timer", title: "Timer", action: onTimer)
+                railActionButton(.ocr, textIcon: "Aa", title: "OCR", action: onOCR)
+                railActionButton(.recording, icon: "video", title: "Recording", action: onRecording)
 
                 railDivider
             }
@@ -778,10 +778,10 @@ private struct CaptureAllInOneToolbarView: View {
                 railPresetMenu
             }
 
-            railIconButton("doc.on.doc", kind: .copy, help: "Copy Image and Close", label: String(localized: "Copy"), action: onCopy)
-            railIconButton("square.and.arrow.down", kind: .save, help: "Save selected area", label: String(localized: "Save"), action: onSave)
-            railIconButton("pin", kind: .pin, help: "Pin selected area", label: String(localized: "Pin"), action: onPin)
-            railIconButton("xmark", kind: .cancel, help: "Cancel", label: String(localized: "Close"), action: onCancel)
+            railIconButton("doc.on.doc", kind: .copy, help: "Copy Image and Close", action: onCopy)
+            railIconButton("square.and.arrow.down", kind: .save, help: "Save selected area", action: onSave)
+            railIconButton("pin", kind: .pin, help: "Pin selected area", action: onPin)
+            railIconButton("xmark", kind: .cancel, help: "Cancel", action: onCancel)
 
             if state.isCompact {
                 railDivider
@@ -789,7 +789,6 @@ private struct CaptureAllInOneToolbarView: View {
                     state.showsOverflow ? "chevron.up" : "ellipsis",
                     kind: .overflow,
                     help: state.showsOverflow ? "Hide actions" : "More actions",
-                    label: state.showsOverflow ? String(localized: "Less") : String(localized: "More"),
                     action: toggleOverflow
                 )
             }
@@ -866,7 +865,7 @@ private struct CaptureAllInOneToolbarView: View {
             )
         }
         .menuStyle(.borderlessButton)
-        .help("Capture preset")
+        .floatingHelp("Capture preset")
     }
 
     private var railPresetMenu: some View {
@@ -904,7 +903,7 @@ private struct CaptureAllInOneToolbarView: View {
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .help(localizedPresetDisplayName(state.activePreset))
+        .floatingHelp(verbatim: localizedPresetDisplayName(state.activePreset))
     }
 
     private var presetLabel: String {
@@ -974,14 +973,14 @@ private struct CaptureAllInOneToolbarView: View {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .stroke(Color.white.opacity(0.08), lineWidth: 0.5)
         )
-        .help("Selected area size")
+        .floatingHelp("Selected area size")
     }
 
     private func modeButton(
         _ kind: ModeAction,
         icon: String? = nil,
         textIcon: String? = nil,
-        title: LocalizedStringKey,
+        title: LocalizedStringResource,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -1009,36 +1008,24 @@ private struct CaptureAllInOneToolbarView: View {
         }
         .buttonStyle(.plain)
         .onHover { hoveredMode = $0 ? kind : nil }
-        .help(title)
+        .floatingHelp(title)
     }
 
     private func railActionButton(
         _ kind: ModeAction,
         icon: String? = nil,
         textIcon: String? = nil,
-        title: LocalizedStringKey,
-        label: String,
+        title: LocalizedStringResource,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            VStack(spacing: hoveredMode == kind ? 1 : 0) {
-                Group {
-                    if let textIcon {
-                        Text(verbatim: textIcon)
-                            .font(.system(size: 15, weight: .bold))
-                    } else if let icon {
-                        Image(systemName: icon)
-                            .font(.system(size: 16, weight: .semibold))
-                    }
-                }
-                .frame(height: hoveredMode == kind ? 17 : 38)
-
-                if hoveredMode == kind {
-                    Text(label)
-                        .font(.system(size: 8.5, weight: .semibold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.68)
-                        .transition(.opacity)
+            Group {
+                if let textIcon {
+                    Text(verbatim: textIcon)
+                        .font(.system(size: 15, weight: .bold))
+                } else if let icon {
+                    Image(systemName: icon)
+                        .font(.system(size: 16, weight: .semibold))
                 }
             }
             .foregroundStyle(.white)
@@ -1048,7 +1035,7 @@ private struct CaptureAllInOneToolbarView: View {
         }
         .buttonStyle(.plain)
         .onHover { hoveredMode = $0 ? kind : nil }
-        .help(title)
+        .floatingHelp(title)
     }
 
     private func modeBackground(_ kind: ModeAction) -> Color {
@@ -1058,7 +1045,7 @@ private struct CaptureAllInOneToolbarView: View {
     private func iconButton(
         _ systemName: String,
         kind: UtilityAction,
-        help: LocalizedStringKey,
+        help: LocalizedStringResource,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -1071,58 +1058,32 @@ private struct CaptureAllInOneToolbarView: View {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .stroke(Color.white.opacity(0.08), lineWidth: 0.5)
                 )
-                .overlay(alignment: .topTrailing) {
-                    if hoveredUtility == kind, let shortcut = utilityShortcut(for: kind) {
-                        UtilityShortcutBadge(text: shortcut)
-                            .offset(x: 5, y: -5)
-                            .transition(.opacity)
-                    }
-                }
         }
         .buttonStyle(.plain)
         .onHover { hoveredUtility = $0 ? kind : nil }
-        .help(utilityHelp(for: kind, fallback: help))
+        .floatingHelp(verbatim: utilityHelp(for: kind, fallback: help))
     }
 
     private func railIconButton(
         _ systemName: String,
         kind: UtilityAction,
-        help: LocalizedStringKey,
-        label: String,
+        help: LocalizedStringResource,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            VStack(spacing: hoveredUtility == kind ? 1 : 0) {
-                Image(systemName: systemName)
-                    .font(.system(size: 15, weight: .semibold))
-                    .frame(height: hoveredUtility == kind ? 17 : 38)
-
-                if hoveredUtility == kind {
-                    Text(label)
-                        .font(.system(size: 8.5, weight: .semibold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.68)
-                        .transition(.opacity)
-                }
-            }
-            .foregroundStyle(.white)
-            .frame(width: 60, height: 38)
-            .background(utilityBackground(kind), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .stroke(Color.white.opacity(0.08), lineWidth: 0.5)
-            )
-            .overlay(alignment: .topTrailing) {
-                if hoveredUtility == kind, let shortcut = utilityShortcut(for: kind) {
-                    UtilityShortcutBadge(text: shortcut)
-                        .offset(x: 5, y: -5)
-                        .transition(.opacity)
-                }
-            }
+            Image(systemName: systemName)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 60, height: 38)
+                .background(utilityBackground(kind), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .stroke(Color.white.opacity(0.08), lineWidth: 0.5)
+                )
         }
         .buttonStyle(.plain)
         .onHover { hoveredUtility = $0 ? kind : nil }
-        .help(utilityHelp(for: kind, fallback: help))
+        .floatingHelp(verbatim: utilityHelp(for: kind, fallback: help))
     }
 
     private func utilityBackground(_ kind: UtilityAction) -> Color {
@@ -1157,22 +1118,22 @@ private struct CaptureAllInOneToolbarView: View {
         }
     }
 
-    private func utilityHelp(for kind: UtilityAction, fallback: LocalizedStringKey) -> Text {
+    private func utilityHelp(for kind: UtilityAction, fallback: LocalizedStringResource) -> String {
         guard let shortcut = utilityHelpShortcut(for: kind) else {
-            return Text(fallback)
+            return String(localized: fallback)
         }
 
         switch kind {
         case .copy:
-            return Text(String(localized: "Copy selected area (\(shortcut))"))
+            return String(localized: "Copy selected area (\(shortcut))")
         case .save:
-            return Text(String(localized: "Save selected area (\(shortcut))"))
+            return String(localized: "Save selected area (\(shortcut))")
         case .pin:
-            return Text(String(localized: "Pin selected area (\(shortcut))"))
+            return String(localized: "Pin selected area (\(shortcut))")
         case .cancel:
-            return Text(String(localized: "Cancel (\(shortcut))"))
+            return String(localized: "Cancel (\(shortcut))")
         case .annotate, .overflow:
-            return Text(fallback)
+            return String(localized: fallback)
         }
     }
 
@@ -1180,22 +1141,6 @@ private struct CaptureAllInOneToolbarView: View {
         guard state.isCompact else { return }
         state.showsOverflow.toggle()
         onChromeStateChanged()
-    }
-}
-
-private struct UtilityShortcutBadge: View {
-    let text: String
-
-    var body: some View {
-        Text(text)
-            .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-            .foregroundStyle(.white)
-            .lineLimit(1)
-            .padding(.horizontal, 4)
-            .frame(height: 14)
-            .background(Color.black.opacity(0.62), in: Capsule())
-            .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.5))
-            .allowsHitTesting(false)
     }
 }
 

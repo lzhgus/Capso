@@ -778,7 +778,7 @@ private struct AllInOneAnnotationToolbarView: View {
                     step: AnnotationToolbarChrome.sizeStep(for: session.currentTool, isFontSizeMode: isFontSizeMode)
                 )
                 .frame(width: 92)
-                .help(AnnotationToolbarChrome.sizeHelp(
+                .floatingHelp(verbatim: AnnotationToolbarChrome.sizeHelp(
                     for: session.currentTool,
                     isFontSizeMode: isFontSizeMode,
                     value: session.sliderValue
@@ -864,7 +864,7 @@ private struct AllInOneAnnotationToolbarView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .buttonStyle(.plain)
-        .help("Text Style")
+        .floatingHelp("Text Style")
         .accessibilityLabel(Text("Text Style"))
         .accessibilityValue(Text(hasActiveTextEffect ? "On" : "Off"))
         .popover(isPresented: $showsTextStylePopover, arrowEdge: .top) {

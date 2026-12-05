@@ -127,7 +127,7 @@ struct AnnotationToolbarToolButton: View {
                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
         .buttonStyle(.plain)
-        .help(tool.localizedShortcutHelpTitle)
+        .floatingHelp(verbatim: tool.localizedShortcutHelpTitle)
     }
 }
 
@@ -154,7 +154,7 @@ struct AnnotationToolbarIconFace: View {
 
 struct AnnotationToolbarIconButton: View {
     let systemName: String
-    let help: LocalizedStringKey
+    let help: LocalizedStringResource
     var isActive = false
     var isPrimary = false
     var isEnabled = true
@@ -171,7 +171,7 @@ struct AnnotationToolbarIconButton: View {
         }
         .buttonStyle(.plain)
         .disabled(!isEnabled)
-        .help(help)
+        .floatingHelp(help)
     }
 }
 
@@ -264,7 +264,7 @@ struct AnnotationToolbarTextEffects: View {
     }
 
     private struct TextEffectButton<Icon: View>: View {
-        let help: LocalizedStringKey
+        let help: LocalizedStringResource
         @Binding var isOn: Bool
         @ViewBuilder let icon: () -> Icon
 
@@ -279,7 +279,7 @@ struct AnnotationToolbarTextEffects: View {
                     .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
             .buttonStyle(.plain)
-            .help(help)
+            .floatingHelp(help)
         }
     }
 }
