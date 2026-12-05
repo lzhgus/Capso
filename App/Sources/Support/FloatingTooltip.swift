@@ -3,36 +3,69 @@ import AppKit
 import SwiftUI
 
 extension View {
-    /// A hover tooltip that also shows over the All-in-One capture chrome.
-    ///
-    /// It sets the regular `.help` tooltip, which is all a normal window needs.
-    /// The All-in-One panels sit at the screen-saver level, above the system
-    /// tooltip window, so the system tooltip is hidden behind them; for views
-    /// in such windows the text is shown in a small panel of its own instead.
+    /// A hover tooltip shown in a small panel of its own, so it looks and
+    /// behaves the same in every window, including the All-in-One capture
+    /// chrome: its panels sit at the screen-saver level, where a system `.help`
+    /// tooltip ends up partly or fully covered by the panels.
     func floatingHelp(_ resource: LocalizedStringResource) -> some View {
         floatingHelp(verbatim: String(localized: resource))
     }
 
     /// Same as `floatingHelp(_:)` for text that is already localized.
     func floatingHelp(verbatim text: String) -> some View {
-        help(text)
-            .background(FloatingTooltipAnchor(text: text))
+        modifier(FloatingHelpModifier(text: text))
     }
 }
 
-/// Invisible view behind the control that tracks the pointer and asks the
-/// shared controller to show or hide the tooltip. It never takes clicks.
-private struct FloatingTooltipAnchor: NSViewRepresentable {
+/// Uses SwiftUI's own hover tracking, the same that drives the buttons' hover
+/// highlight, so the tooltip appears whenever the button reacts to the pointer.
+/// No `.help` here: it would show a second, system tooltip in normal windows.
+/// The text is still given to VoiceOver as a hint.
+private struct FloatingHelpModifier: ViewModifier {
     let text: String
+    @State private var anchor = FloatingTooltipAnchorReference()
+
+    func body(content: Content) -> some View {
+        content
+            .accessibilityHint(Text(verbatim: text))
+            .background(FloatingTooltipAnchor(reference: anchor))
+            .onHover { hovering in
+                guard let view = anchor.view else { return }
+                if hovering {
+                    FloatingTooltipController.shared.schedule(text: text, for: view)
+                } else {
+                    FloatingTooltipController.shared.cancel(for: view)
+                }
+            }
+            .onChange(of: text) { _, newText in
+                guard let view = anchor.view else { return }
+                FloatingTooltipController.shared.update(text: newText, for: view)
+            }
+            .onDisappear {
+                guard let view = anchor.view else { return }
+                FloatingTooltipController.shared.cancel(for: view)
+            }
+    }
+}
+
+/// Holds the anchor view so the hover handler can position the tooltip.
+private final class FloatingTooltipAnchorReference {
+    weak var view: NSView?
+}
+
+/// Invisible view behind the control, used only to find where it is on
+/// screen. It never takes clicks.
+private struct FloatingTooltipAnchor: NSViewRepresentable {
+    let reference: FloatingTooltipAnchorReference
 
     func makeNSView(context: Context) -> FloatingTooltipAnchorView {
         let view = FloatingTooltipAnchorView()
-        view.text = text
+        reference.view = view
         return view
     }
 
     func updateNSView(_ view: FloatingTooltipAnchorView, context: Context) {
-        view.text = text
+        reference.view = view
     }
 
     static func dismantleNSView(_ view: FloatingTooltipAnchorView, coordinator: ()) {
@@ -41,41 +74,8 @@ private struct FloatingTooltipAnchor: NSViewRepresentable {
 }
 
 final class FloatingTooltipAnchorView: NSView {
-    var text = "" {
-        didSet {
-            guard text != oldValue else { return }
-            FloatingTooltipController.shared.update(text: text, for: self)
-        }
-    }
-
-    private var trackingArea: NSTrackingArea?
-
     override func hitTest(_ point: NSPoint) -> NSView? {
         nil
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let trackingArea {
-            removeTrackingArea(trackingArea)
-        }
-        let area = NSTrackingArea(
-            rect: .zero,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        trackingArea = area
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        guard let window, Self.hidesSystemTooltips(window), !text.isEmpty else { return }
-        FloatingTooltipController.shared.schedule(text: text, for: self)
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        FloatingTooltipController.shared.cancel(for: self)
     }
 
     override func viewDidMoveToWindow() {
@@ -83,11 +83,6 @@ final class FloatingTooltipAnchorView: NSView {
         if window == nil {
             FloatingTooltipController.shared.cancel(for: self)
         }
-    }
-
-    /// Windows at or above the screen-saver level cover the system tooltip.
-    private static func hidesSystemTooltips(_ window: NSWindow) -> Bool {
-        window.level.rawValue >= NSWindow.Level.screenSaver.rawValue
     }
 }
 
