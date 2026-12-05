@@ -2,6 +2,7 @@
 import AppKit
 import SwiftUI
 import AnnotationKit
+import SharedKit
 
 struct AnnotationToolbar: View {
     @Binding var currentTool: AnnotationTool
@@ -41,6 +42,9 @@ struct AnnotationToolbar: View {
     var onSavePreset: () -> Void = {}
     var onRemovePreset: (AnnotationStylePreset) -> Void = { _ in }
 
+    @AppStorage(AppSettings.annotationActionOrderKey) private var actionOrderRaw = ""
+    @AppStorage(AppSettings.annotationHiddenActionsKey) private var hiddenActionsRaw = ""
+
     /// The size slider serves multiple tools: in text / editing mode it means
     /// font size; for other tools it retains its existing role.
     private var isFontSizeMode: Bool {
@@ -72,6 +76,9 @@ struct AnnotationToolbar: View {
             Spacer(minLength: 0)
             actionGroup
         }
+        // On the whole toolbar, not the action group, so the shortcuts keep
+        // working even when every action button is hidden.
+        .background(actionShortcuts)
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .annotationToolbarSurface()
@@ -222,30 +229,65 @@ struct AnnotationToolbar: View {
         }
     }
 
+    /// The action buttons in the user's order, without the hidden ones. Their
+    /// keyboard shortcuts live in `actionShortcuts`, so hiding a button keeps
+    /// its shortcut.
     private var actionGroup: some View {
         HStack(spacing: 4) {
-            AnnotationToolbarIconButton(systemName: "xmark", help: "Close", action: onCancel)
+            ForEach(
+                AnnotationToolbarActionLayout.visibleActions(orderRaw: actionOrderRaw, hiddenRaw: hiddenActionsRaw),
+                id: \.self
+            ) { action in
+                actionButton(for: action)
+            }
+        }
+    }
 
+    @ViewBuilder
+    private func actionButton(for action: AnnotationToolbarAction) -> some View {
+        switch action {
+        case .close:
+            AnnotationToolbarIconButton(systemName: action.systemImageName, help: "Close", action: onCancel)
+        case .drag:
             dragActionButton
-
-            copyActionButton
-
-            AnnotationToolbarIconButton(systemName: "pin", help: "Pin", action: onPin)
-                .keyboardShortcut("p", modifiers: .command)
-
+        case .copy:
             AnnotationToolbarIconButton(
-                systemName: "square.and.arrow.down",
+                systemName: action.systemImageName,
+                help: "Copy Image and Close (⌘C · ⏎ · ⌘⇧C)",
+                action: onCopy
+            )
+        case .pin:
+            AnnotationToolbarIconButton(systemName: action.systemImageName, help: "Pin", action: onPin)
+        case .save:
+            AnnotationToolbarIconButton(
+                systemName: action.systemImageName,
                 help: "Save",
                 isPrimary: true,
                 action: onSave
             )
-            .keyboardShortcut("s", modifiers: .command)
+        }
+    }
+
+    /// Keyboard shortcuts of the action buttons, independent of which buttons
+    /// are visible. Close is handled by the editor's Escape handler.
+    private var actionShortcuts: some View {
+        ZStack {
+            hiddenShortcut(KeyEquivalent("s"), modifiers: .command, action: onSave)
+            hiddenShortcut(KeyEquivalent("p"), modifiers: .command, action: onPin)
+            hiddenShortcut(KeyEquivalent("c"), modifiers: [.command, .shift], action: onCopy)
+            if !isEditingText {
+                // Leave ⌘C and Return to the text field being edited.
+                hiddenShortcut(.return, modifiers: [], action: onCopy)
+                // Plain ⌘C only reaches here when the canvas declined it,
+                // i.e. no annotation object is selected (issue #236/#237).
+                hiddenShortcut(KeyEquivalent("c"), modifiers: .command, action: onCopy)
+            }
         }
     }
 
     private var dragActionButton: some View {
         ZStack {
-            AnnotationToolbarIconFace(systemName: "hand.draw", isEnabled: !isDragDisabled)
+            AnnotationToolbarIconFace(systemName: AnnotationToolbarAction.drag.systemImageName, isEnabled: !isDragDisabled)
 
             QuickAccessDragSourceView(
                 thumbnail: dragThumbnail,
@@ -269,34 +311,12 @@ struct AnnotationToolbar: View {
         .accessibilityLabel("Drag Edited Image")
     }
 
-    @ViewBuilder
-    private var copyActionButton: some View {
-        let button = AnnotationToolbarIconButton(
-            systemName: "doc.on.doc",
-            help: "Copy Image and Close (⌘C · ⏎ · ⌘⇧C)",
-            action: onCopy
-        )
-        .keyboardShortcut("c", modifiers: [.command, .shift])
-        if isEditingText {
-            // Leave ⌘C and Return to the text field being edited.
-            button
-        } else {
-            button.background {
-                ZStack {
-                    hiddenCopyShortcut(.return, modifiers: [])
-                    // Plain ⌘C only reaches here when the canvas declined it,
-                    // i.e. no annotation object is selected (issue #236/#237).
-                    hiddenCopyShortcut(KeyEquivalent("c"), modifiers: .command)
-                }
-            }
-        }
-    }
-
-    private func hiddenCopyShortcut(
+    private func hiddenShortcut(
         _ key: KeyEquivalent,
-        modifiers: EventModifiers
+        modifiers: EventModifiers,
+        action: @escaping () -> Void
     ) -> some View {
-        Button(action: onCopy) { EmptyView() }
+        Button(action: action) { EmptyView() }
             .keyboardShortcut(key, modifiers: modifiers)
             .buttonStyle(.plain)
             .frame(width: 0, height: 0)

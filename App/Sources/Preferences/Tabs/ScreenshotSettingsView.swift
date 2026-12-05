@@ -1,5 +1,6 @@
 // App/Sources/Preferences/Tabs/ScreenshotSettingsView.swift
 import SwiftUI
+import UniformTypeIdentifiers
 import SharedKit
 
 struct ScreenshotSettingsView: View {
@@ -134,6 +135,10 @@ struct ScreenshotSettingsView: View {
                         }
                     }
                 }
+            }
+
+            SettingGroup(title: "Toolbar Actions") {
+                AnnotationToolbarActionsSettings()
             }
 
             SettingGroup(title: "Beautify") {
@@ -378,5 +383,147 @@ struct ScreenshotSettingsView: View {
         newWidth = ""
         newHeight = ""
         newName = ""
+    }
+}
+
+
+/// Settings card listing the Annotate toolbar action buttons in toolbar
+/// order. Rows can be dragged or moved with the arrow buttons to reorder the
+/// buttons, and each has a "show in toolbar" toggle. Keyboard shortcuts keep
+/// working for hidden buttons.
+private struct AnnotationToolbarActionsSettings: View {
+    @AppStorage(AppSettings.annotationActionOrderKey) private var orderRaw = ""
+    @AppStorage(AppSettings.annotationHiddenActionsKey) private var hiddenRaw = ""
+    @State private var draggedAction: AnnotationToolbarAction?
+
+    private var orderedActions: [AnnotationToolbarAction] {
+        AnnotationToolbarActionLayout.orderedActions(from: orderRaw)
+    }
+
+    var body: some View {
+        SettingCard {
+            HStack(alignment: .top, spacing: 12) {
+                Text("Drag buttons or use the arrows to reorder them. Turn off the buttons you don't need; their keyboard shortcuts keep working.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button("Reset") {
+                    orderRaw = ""
+                    hiddenRaw = ""
+                }
+                .controlSize(.small)
+                .disabled(orderRaw.isEmpty && hiddenRaw.isEmpty)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+
+            ForEach(Array(orderedActions.enumerated()), id: \.element) { index, action in
+                VStack(spacing: 0) {
+                    Divider()
+                        .background(Color.white.opacity(0.06))
+                    row(for: action, index: index)
+                }
+                .onDrag {
+                    draggedAction = action
+                    return NSItemProvider(object: action.rawValue as NSString)
+                }
+                .onDrop(
+                    of: [.plainText],
+                    delegate: ActionReorderDropDelegate(
+                        target: action,
+                        draggedAction: $draggedAction,
+                        moveAction: moveAction
+                    )
+                )
+            }
+        }
+    }
+
+    private func row(for action: AnnotationToolbarAction, index: Int) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "line.3.horizontal")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.tertiary)
+            Image(systemName: action.systemImageName)
+                .font(.system(size: 13, weight: .medium))
+                .frame(width: 22)
+            Text(action.localizedName)
+                .font(.system(size: 13))
+            Spacer()
+            Button { move(action, by: -1) } label: {
+                Image(systemName: "chevron.up")
+            }
+            .buttonStyle(.borderless)
+            .disabled(index == 0)
+            .help("Move Up")
+            Button { move(action, by: 1) } label: {
+                Image(systemName: "chevron.down")
+            }
+            .buttonStyle(.borderless)
+            .disabled(index == orderedActions.count - 1)
+            .help("Move Down")
+            Toggle("", isOn: visibilityBinding(for: action))
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .labelsHidden()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(draggedAction == action ? Color.accentColor.opacity(0.12) : Color.clear)
+        .contentShape(Rectangle())
+    }
+
+    private func visibilityBinding(for action: AnnotationToolbarAction) -> Binding<Bool> {
+        Binding(
+            get: { !AnnotationToolbarActionLayout.hiddenActions(from: hiddenRaw).contains(action) },
+            set: { isVisible in
+                var hidden = AnnotationToolbarActionLayout.hiddenActions(from: hiddenRaw)
+                if isVisible { hidden.remove(action) } else { hidden.insert(action) }
+                hiddenRaw = AnnotationToolbarActionLayout.rawValue(for: hidden)
+            }
+        )
+    }
+
+    private func move(_ action: AnnotationToolbarAction, by offset: Int) {
+        var actions = orderedActions
+        guard let from = actions.firstIndex(of: action) else { return }
+        let to = min(max(from + offset, 0), actions.count - 1)
+        guard to != from else { return }
+        actions.remove(at: from)
+        actions.insert(action, at: to)
+        orderRaw = AnnotationToolbarActionLayout.rawValue(forOrder: actions)
+    }
+
+    private func moveAction(_ action: AnnotationToolbarAction, to target: AnnotationToolbarAction) {
+        var actions = orderedActions
+        guard let from = actions.firstIndex(of: action),
+              let to = actions.firstIndex(of: target),
+              from != to else { return }
+        actions.remove(at: from)
+        actions.insert(action, at: to)
+        orderRaw = AnnotationToolbarActionLayout.rawValue(forOrder: actions)
+    }
+}
+
+/// Live reordering while an action row is dragged over another row.
+private struct ActionReorderDropDelegate: DropDelegate {
+    let target: AnnotationToolbarAction
+    @Binding var draggedAction: AnnotationToolbarAction?
+    let moveAction: (AnnotationToolbarAction, AnnotationToolbarAction) -> Void
+
+    func dropEntered(info: DropInfo) {
+        guard let dragged = draggedAction, dragged != target else { return }
+        withAnimation(.easeInOut(duration: 0.15)) {
+            moveAction(dragged, target)
+        }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        draggedAction = nil
+        return true
     }
 }
