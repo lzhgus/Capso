@@ -735,6 +735,18 @@ public final class AppSettings: @unchecked Sendable {
         }
     }
 
+    // MARK: Annotation toolbar actions
+
+    /// UserDefaults key for the order of the Annotate toolbar action buttons,
+    /// stored as comma-separated `AnnotationToolbarAction` raw values. Empty
+    /// means the default order. Read directly by the toolbar via `@AppStorage`.
+    public static let annotationActionOrderKey = "annotationActionOrder"
+
+    /// UserDefaults key for the Annotate toolbar action buttons the user hid,
+    /// stored as comma-separated `AnnotationToolbarAction` raw values. Empty
+    /// means every action is shown.
+    public static let annotationHiddenActionsKey = "annotationHiddenActions"
+
     // MARK: Screenshots
     public var screenshotShowPreview: Bool {
         get { defaults.object(forKey: "screenshotShowPreview") as? Bool ?? true }
