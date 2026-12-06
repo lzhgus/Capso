@@ -23,38 +23,62 @@ final class HistoryWindow {
         }
 
         let window = HistoryNSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 760, height: 560),
-            styleMask: [.titled, .closable, .resizable, .miniaturizable],
+            contentRect: NSRect(x: 0, y: 0, width: 820, height: 580),
+            styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         window.identifier = DockPresenceController.windowIdentifier
         window.title = String(localized: "Screenshot History")
-        window.minSize = NSSize(width: 480, height: 400)
+        // The glass bar takes the title bar row; an empty unified toolbar
+        // gives that row its height and centers the window buttons in it.
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.toolbar = NSToolbar(identifier: "CapsoHistory")
+        window.toolbarStyle = .unified
+        window.minSize = NSSize(width: 560, height: 400)
         window.isReleasedWhenClosed = false
         window.center()
-
-        let visualEffect = NSVisualEffectView()
-        visualEffect.blendingMode = .behindWindow
-        visualEffect.material = .sidebar
-        visualEffect.state = .active
-        window.contentView = visualEffect
 
         let hostingView = NSHostingView(rootView: HistoryView(coordinator: coordinator) { [weak window] urls in
             window?.toggleQuickLook(for: urls)
         })
-        hostingView.translatesAutoresizingMaskIntoConstraints = false
-        visualEffect.addSubview(hostingView)
-        NSLayoutConstraint.activate([
-            hostingView.topAnchor.constraint(equalTo: visualEffect.topAnchor),
-            hostingView.bottomAnchor.constraint(equalTo: visualEffect.bottomAnchor),
-            hostingView.leadingAnchor.constraint(equalTo: visualEffect.leadingAnchor),
-            hostingView.trailingAnchor.constraint(equalTo: visualEffect.trailingAnchor),
-        ])
+        window.contentView = Self.makeBackground(content: hostingView)
+        if #available(macOS 26.0, *) {
+            // Let the glass show the desktop through the whole window.
+            window.isOpaque = false
+            window.backgroundColor = .clear
+        }
 
         self.window = window
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// Native Liquid Glass behind the whole window on macOS 26, the
+    /// window material before.
+    private static func makeBackground(content: NSView) -> NSView {
+#if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            let glass = NSGlassEffectView()
+            glass.style = .regular
+            glass.contentView = content
+            return glass
+        }
+#endif
+        let visualEffect = NSVisualEffectView()
+        visualEffect.blendingMode = .behindWindow
+        visualEffect.material = .sidebar
+        visualEffect.state = .active
+        content.translatesAutoresizingMaskIntoConstraints = false
+        visualEffect.addSubview(content)
+        NSLayoutConstraint.activate([
+            content.topAnchor.constraint(equalTo: visualEffect.topAnchor),
+            content.bottomAnchor.constraint(equalTo: visualEffect.bottomAnchor),
+            content.leadingAnchor.constraint(equalTo: visualEffect.leadingAnchor),
+            content.trailingAnchor.constraint(equalTo: visualEffect.trailingAnchor),
+        ])
+        return visualEffect
     }
 
     func toggle() {

@@ -32,8 +32,8 @@ final class RecordingControlsWindow: NSPanel {
         self.level = .floating
         self.isOpaque = false
         self.backgroundColor = .clear
-        // Glass floats on a soft shadow, like the system's own glass panels.
-        self.hasShadow = true
+        // No window shadow: it would trace the rainbow glow as a dark halo.
+        self.hasShadow = false
         self.collectionBehavior = [.canJoinAllSpaces, .transient]
         self.isMovableByWindowBackground = true
         self.sharingType = RecordingOverlayCapture.sharingType

@@ -921,12 +921,24 @@ final class RecordingCoordinator {
         return response == .alertFirstButtonReturn
     }
 
+    /// True while a recording is running or paused.
+    var isRecordingInProgress: Bool {
+        recorder.state == .recording || recorder.state == .paused
+    }
+
+    /// Asked first when ESC is pressed during a recording. Returns true when
+    /// ESC was used for something else (cancelling a screenshot taken
+    /// mid-recording, closing its card), so the recording is kept.
+    @ObservationIgnored var escapeInterceptor: (() -> Bool)?
+
     private func registerRecordingEscape() {
         if recordingEscapeHotKey == nil {
             // ESC can be pressed by habit in another app, so the recording
             // goes to the Trash rather than being deleted outright.
             recordingEscapeHotKey = EscapeHotKey { [weak self] in
-                self?.discardRecording(keepInTrash: true)
+                guard let self else { return }
+                if self.escapeInterceptor?() == true { return }
+                self.discardRecording(keepInTrash: true)
             }
         }
         recordingEscapeHotKey?.register()

@@ -112,6 +112,25 @@ final class HistoryCoordinator {
         } catch {
             print("Failed to load history: \(error)")
         }
+        refreshTextIndex(store: store)
+    }
+
+    /// Text read from each capture, for searching history by what it shows.
+    let textIndex = HistoryTextIndex()
+
+    private func refreshTextIndex(store: HistoryStore) {
+        // Without the full list, keep the index as it is rather than
+        // dropping text for captures outside the current tab.
+        guard let all = try? store.fetchAll(filter: .all) else { return }
+        textIndex.update(entries: all, storageDirectory: store.storageDirectory) { [weak self] entry in
+            guard let self else { return nil }
+            switch entry.captureMode {
+            case .recording, .gif:
+                return self.thumbnailURL(for: entry)
+            case .area, .fullscreen, .window, .pdfPage:
+                return self.fullImageURL(for: entry)
+            }
+        }
     }
 
     func setFilter(_ filter: HistoryFilter) {
@@ -858,10 +877,36 @@ final class HistoryCoordinator {
         }
     }
 
+    /// Every capture in history, whatever tab is showing.
+    func allEntryIDs() -> Set<UUID> {
+        guard let store else { return [] }
+        return Set(((try? store.fetchAll(filter: .all)) ?? []).map(\.id))
+    }
+
+    /// Deletes exactly these captures. Clear All takes its list when the
+    /// button is pressed, so captures made during the undo time are kept.
+    func deleteEntries(ids: Set<UUID>) {
+        guard let store, !ids.isEmpty else { return }
+        let targets = ((try? store.fetchAll(filter: .all)) ?? []).filter { ids.contains($0.id) }
+        for entry in targets {
+            do {
+                try store.delete(id: entry.id)
+            } catch {
+                print("Failed to delete history entry: \(error)")
+                continue
+            }
+            let entryDir = store.entriesDirectory.appendingPathComponent(entry.id.uuidString, isDirectory: true)
+            try? FileManager.default.removeItem(at: entryDir)
+            clearDragFileCache(for: entry)
+        }
+        loadEntries()
+    }
+
     func clearAll() {
         guard let store else { return }
         do {
             try HistoryCleanup.clearAll(store: store)
+            textIndex.clear()
             clearDragFileCaches()
             loadEntries()
         } catch {
