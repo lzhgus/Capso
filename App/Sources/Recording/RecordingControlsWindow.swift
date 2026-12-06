@@ -32,13 +32,11 @@ final class RecordingControlsWindow: NSPanel {
         self.level = .floating
         self.isOpaque = false
         self.backgroundColor = .clear
-        self.hasShadow = false
+        // Glass floats on a soft shadow, like the system's own glass panels.
+        self.hasShadow = true
         self.collectionBehavior = [.canJoinAllSpaces, .transient]
         self.isMovableByWindowBackground = true
         self.sharingType = RecordingOverlayCapture.sharingType
-        // Apple's glass in its light look: a white, see-through bar.
-        self.appearance = NSAppearance(named: .aqua)
-
         let container = NSView(frame: NSRect(x: 0, y: 0, width: width, height: height))
         let barFrame = container.bounds.insetBy(dx: Self.glowMargin, dy: Self.glowMargin)
         let controls = NSHostingView(rootView: RecordingControlsView(
@@ -60,8 +58,6 @@ final class RecordingControlsWindow: NSPanel {
     }
 
     private static let glowMargin: CGFloat = 6
-    /// How white the glass is: 0 is plain glass, 1 is solid white.
-    private static let whiteTint: CGFloat = 0.5
 
     /// The system's own Liquid Glass view on macOS 26, a blurred material before.
     private static func makeGlass(frame: NSRect, content: NSView) -> NSView {
@@ -71,9 +67,6 @@ final class RecordingControlsWindow: NSPanel {
             let glass = NSGlassEffectView(frame: frame)
             glass.style = .regular
             glass.cornerRadius = radius
-            // The glass follows what is behind it and turns dark over dark
-            // windows; the white tint keeps it a white bar everywhere.
-            glass.tintColor = NSColor.white.withAlphaComponent(Self.whiteTint)
             glass.contentView = content
             return glass
         }
@@ -100,8 +93,6 @@ private final class ClickThroughHostingView<Content: View>: NSHostingView<Conten
 }
 
 private struct RecordingControlsView: View {
-    private static let ink = Color.black.opacity(0.78)
-
     let recorder: ScreenRecorder
     let onStop: () -> Void
     let onRestart: () -> Void
@@ -136,9 +127,9 @@ private struct RecordingControlsView: View {
             }) {
                 Image(systemName: recorder.state == .paused ? "play.fill" : "pause.fill")
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Self.ink)
+                    .foregroundStyle(.primary)
                     .frame(width: 28, height: 28)
-                    .background(.black.opacity(0.06))
+                    .background(.primary.opacity(0.08))
                     .clipShape(Circle())
             }
             .buttonStyle(.plain)
@@ -147,9 +138,9 @@ private struct RecordingControlsView: View {
             Button(action: onRestart) {
                 Image(systemName: "arrow.counterclockwise")
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Self.ink)
+                    .foregroundStyle(.primary)
                     .frame(width: 28, height: 28)
-                    .background(.black.opacity(0.06))
+                    .background(.primary.opacity(0.08))
                     .clipShape(Circle())
             }
             .buttonStyle(.plain)
@@ -158,9 +149,9 @@ private struct RecordingControlsView: View {
             Button(action: onDelete) {
                 Image(systemName: "trash")
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.black.opacity(0.55))
+                    .foregroundStyle(.secondary)
                     .frame(width: 28, height: 28)
-                    .background(.black.opacity(0.04))
+                    .background(.primary.opacity(0.05))
                     .clipShape(Circle())
             }
             .buttonStyle(.plain)
@@ -169,7 +160,6 @@ private struct RecordingControlsView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .environment(\.colorScheme, .light)
     }
 
     private func formatTime(_ seconds: TimeInterval) -> String {
