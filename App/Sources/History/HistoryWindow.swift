@@ -7,9 +7,24 @@ import SwiftUI
 final class HistoryWindow {
     private var window: NSWindow?
     private let coordinator: HistoryCoordinator
+    private let toolbarController: HistoryToolbarController
 
     init(coordinator: HistoryCoordinator) {
         self.coordinator = coordinator
+        let model = HistoryToolbarModel()
+        model.tab = switch coordinator.currentFilter {
+        case .screenshots: .screenshots
+        case .recordings: .recordings
+        case .all, .collections: .all
+        }
+        model.onTabChange = { [weak coordinator] tab in
+            switch tab {
+            case .all: coordinator?.setFilter(.all)
+            case .screenshots: coordinator?.setFilter(.screenshots)
+            case .recordings: coordinator?.setFilter(.recordings)
+            }
+        }
+        toolbarController = HistoryToolbarController(model: model)
     }
 
     func show() {
@@ -29,18 +44,19 @@ final class HistoryWindow {
             defer: false
         )
         window.identifier = DockPresenceController.windowIdentifier
-        window.title = String(localized: "Screenshot History")
-        // The glass bar takes the title bar row; an empty unified toolbar
-        // gives that row its height and centers the window buttons in it.
-        window.titleVisibility = .hidden
+        window.title = String(localized: "History")
         window.titlebarAppearsTransparent = true
-        window.toolbar = NSToolbar(identifier: "CapsoHistory")
+        window.toolbar = toolbarController.toolbar
         window.toolbarStyle = .unified
+        window.onFind = { [weak toolbarController] in toolbarController?.focusSearch() }
         window.minSize = NSSize(width: 560, height: 400)
         window.isReleasedWhenClosed = false
         window.center()
 
-        let hostingView = NSHostingView(rootView: HistoryView(coordinator: coordinator) { [weak window] urls in
+        let hostingView = NSHostingView(rootView: HistoryView(
+            coordinator: coordinator,
+            toolbar: toolbarController.model
+        ) { [weak window] urls in
             window?.toggleQuickLook(for: urls)
         })
         window.contentView = Self.makeBackground(content: hostingView)
@@ -104,6 +120,17 @@ final class HistoryWindow {
 /// Hosts Quick Look for the history grid: Space previews the selected captures.
 private final class HistoryNSWindow: NSWindow, QLPreviewPanelDataSource {
     private var previewURLs: [URL] = []
+    /// ⌘F: jump to the toolbar search, as in Finder.
+    var onFind: (() -> Void)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+           event.charactersIgnoringModifiers?.lowercased() == "f" {
+            onFind?()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
 
     func toggleQuickLook(for urls: [URL]) {
         guard let panel = QLPreviewPanel.shared() else { return }

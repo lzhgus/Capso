@@ -3,7 +3,7 @@ import SwiftUI
 import SharedKit
 
 @MainActor
-final class RecordingPreviewWindow: NSPanel {
+final class RecordingPreviewWindow: NSPanel, StackedCaptureCard {
     var onClose: (() -> Void)?
 
     /// Reactive state shared with the card view.
@@ -12,6 +12,7 @@ final class RecordingPreviewWindow: NSPanel {
     private var autoDismissTimer: Timer?
     private var isClosing = false
     private let settings: AppSettings
+    let stackScreen: NSScreen
 
     init(
         thumbnail: NSImage?,
@@ -28,6 +29,7 @@ final class RecordingPreviewWindow: NSPanel {
         let windowHeight: CGFloat = 166
 
         let screen = NSScreen.main ?? NSScreen.screens.first!
+        self.stackScreen = screen
         let contentRect = QuickAccessStackGeometry.frame(
             position: settings.quickAccessPosition,
             screenFrame: screen.frame,
@@ -101,6 +103,32 @@ final class RecordingPreviewWindow: NSPanel {
         }
     }
 
+    func repositionForStack(index: Int, count: Int, animated: Bool) {
+        guard !isClosing else { return }
+        let newFrame = QuickAccessStackGeometry.frame(
+            position: settings.quickAccessPosition,
+            screenFrame: stackScreen.frame,
+            visibleFrame: stackScreen.visibleFrame,
+            windowSize: frame.size,
+            stackIndex: index,
+            stackCount: count
+        )
+        if animated {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.25
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                self.animator().setFrame(newFrame, display: true)
+            }
+        } else {
+            setFrame(newFrame, display: true)
+        }
+    }
+
+    func restartAutoDismissIfRunning() {
+        guard autoDismissTimer != nil else { return }
+        scheduleAutoDismiss()
+    }
+
     /// Keep the preview up while the pointer is on it (to drag or click),
     /// and restart the full auto-close countdown once it leaves.
     private func hoverChanged(_ hovering: Bool) {
@@ -115,6 +143,7 @@ final class RecordingPreviewWindow: NSPanel {
 
     override func close() {
         isClosing = true
+        CaptureCardStack.shared.remove(self)
         autoDismissTimer?.invalidate()
         autoDismissTimer = nil
         NSAnimationContext.runAnimationGroup({ ctx in

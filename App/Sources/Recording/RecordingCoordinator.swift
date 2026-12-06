@@ -994,7 +994,8 @@ final class RecordingCoordinator {
         let options = ExportOptions(
             format: exportFormat,
             quality: settings.exportQuality,
-            destination: destURL
+            destination: destURL,
+            playbackRate: exportFormat == .mp4 ? ExportOptions.recordingPlaybackRate : 1
         )
 
         do {
@@ -1122,6 +1123,7 @@ final class RecordingCoordinator {
             self?.recordingPreviewWindow = nil
         }
 
+        CaptureCardStack.shared.add(window)
         window.show()
         recordingPreviewWindow = window
     }

@@ -47,6 +47,7 @@ struct QuickAccessSettingsView: View {
                             Text("10s").tag(10)
                             Text("15s").tag(15)
                             Text("30s").tag(30)
+                            Text("60s").tag(60)
                         }
                         .pickerStyle(.segmented)
                         .fixedSize()

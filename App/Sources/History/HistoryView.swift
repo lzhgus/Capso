@@ -5,12 +5,13 @@ import HistoryKit
 
 struct HistoryView: View {
     let coordinator: HistoryCoordinator
+    /// The window toolbar's filter and search.
+    let toolbar: HistoryToolbarModel
     var onQuickLook: ([URL]) -> Void = { _ in }
 
     @State private var selection: Set<UUID> = []
     @State private var anchorID: UUID?
     @State private var columns = 1
-    @State private var query = ""
     /// Cards fly away at once; the history is only cleared after the undo
     /// window passes.
     @State private var clearingIDs: Set<UUID> = []
@@ -21,23 +22,7 @@ struct HistoryView: View {
     private static let gridSpacing: CGFloat = 14
     private static let undoSeconds: Double = 5
 
-    private var tab: Binding<HistoryTab> {
-        Binding {
-            switch coordinator.currentFilter {
-            case .screenshots: .screenshots
-            case .recordings: .recordings
-            case .all, .collections: .all
-            }
-        } set: { newTab in
-            selection = []
-            anchorID = nil
-            switch newTab {
-            case .all: coordinator.setFilter(.all)
-            case .screenshots: coordinator.setFilter(.screenshots)
-            case .recordings: coordinator.setFilter(.recordings)
-            }
-        }
-    }
+    private var query: String { toolbar.query }
 
     /// The captures on screen: the current tab, narrowed by the search.
     private var visibleEntries: [HistoryEntry] {
@@ -103,23 +88,17 @@ struct HistoryView: View {
     }
 
     private var mainBrowserView: some View {
-        ZStack(alignment: .top) {
+        Group {
             if visibleEntries.isEmpty {
                 emptyState
             } else {
                 grid
             }
-
-            HistoryTopBar(
-                tab: tab,
-                query: $query,
-                readingCount: coordinator.textIndex.pendingCount,
-                onClearAll: clearAllWithUndo
-            )
-            // Sits in the title bar row, beside the window buttons.
-            .padding(.leading, 78)
-            .padding(.trailing, 14)
-            .padding(.top, 11)
+        }
+        .onAppear { toolbar.onClearAll = clearAllWithUndo }
+        .onChange(of: coordinator.currentFilter) { _, _ in
+            selection = []
+            anchorID = nil
         }
         // Quitting during the undo time still clears what was shown as cleared.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
@@ -138,6 +117,15 @@ struct HistoryView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 18) {
+                    if !query.isEmpty, coordinator.textIndex.pendingCount > 0 {
+                        Label {
+                            Text("Reading text… \(coordinator.textIndex.pendingCount) left")
+                        } icon: {
+                            ProgressView().controlSize(.mini)
+                        }
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                    }
                     let sections = groupedEntries
                     let offsets = sectionOffsets(sections)
                     ForEach(Array(sections.enumerated()), id: \.element.0) { index, section in
@@ -145,7 +133,7 @@ struct HistoryView: View {
                     }
                 }
                 .padding(.horizontal, 18)
-                .padding(.top, 58)
+                .padding(.top, 10)
                 .padding(.bottom, 24)
                 .background(GeometryReader { geo in
                     Color.clear.onAppear { updateColumns(geo.size.width) }
@@ -253,7 +241,7 @@ struct HistoryView: View {
                 .foregroundStyle(.tint)
         }
         .padding(.horizontal, 16)
-        .frame(height: HistoryTopBar.height + 4)
+        .frame(height: 34)
         .liquidGlass(in: Capsule())
     }
 
@@ -419,7 +407,8 @@ private extension View {
     func scrollEdgeEffectStyleIfAvailable() -> some View {
 #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
-            self.scrollEdgeEffectStyle(.soft, for: .top)
+            // A crisp edge under the toolbar, not a blurred band.
+            self.scrollEdgeEffectStyle(.hard, for: .top)
         } else {
             self
         }

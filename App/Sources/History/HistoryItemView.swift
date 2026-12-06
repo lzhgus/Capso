@@ -117,7 +117,13 @@ struct HistoryItemView: View {
         .animation(.spring(duration: 0.3, bounce: 0.3), value: isHovered)
         .animation(.easeOut(duration: 0.2), value: isSelected)
         .onHover { isHovered = $0 }
+        // Drag the card itself to drop the file into another app.
+        .onDrag {
+            guard let url = dragURL() else { return NSItemProvider() }
+            return NSItemProvider(object: url as NSURL)
+        }
         .onAppear {
+            coordinator.prepareDragFile(for: entry)
             loadThumbnail()
             loadDurationIfNeeded()
         }
@@ -154,10 +160,6 @@ struct HistoryItemView: View {
 
     private var hoverActionButtons: some View {
         HStack(spacing: 5) {
-            if onRemoveFromCollection == nil, isScreenshot, let thumbnailImage {
-                dragActionButton(thumbnail: thumbnailImage)
-            }
-
             actionButton("doc.on.doc") { coordinator.copyToClipboard(entry) }
                 .help(String(localized: "Copy to Clipboard"))
 
@@ -171,23 +173,11 @@ struct HistoryItemView: View {
         }
     }
 
-    private func dragActionButton(thumbnail: NSImage) -> some View {
-        ZStack {
-            actionButtonFace("hand.draw")
-            QuickAccessDragSourceView(
-                thumbnail: thumbnail,
-                dragImageSize: CGSize(width: 180, height: 112),
-                fileURLProvider: { coordinator.dragFileURL(for: entry) },
-                onDragStarted: {},
-                onDragEnded: { _ in }
-            )
-            .frame(width: 30, height: 30)
-            .accessibilityHidden(true)
-        }
-        .help(String(localized: "Drag Screenshot"))
-        .onAppear { coordinator.prepareDragFile(for: entry) }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text("Drag Screenshot"))
+    /// The file a drag carries: a ready-to-share copy of a screenshot, the
+    /// recording file itself.
+    private func dragURL() -> URL? {
+        if isScreenshot { return coordinator.dragFileURL(for: entry) }
+        return coordinator.fullImageURL(for: entry)
     }
 
     private func performUpload() async {

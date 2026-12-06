@@ -15,6 +15,16 @@ public enum VideoExporter {
         }
 
         switch options.format {
+        case .mp4 where options.playbackRate != 1:
+            return try await MP4Exporter.exportCompact(
+                source: source,
+                quality: options.quality,
+                playbackRate: options.playbackRate,
+                destination: options.destination,
+                timeRange: options.timeRange,
+                progress: progress,
+                status: status
+            )
         case .mp4:
             return try await MP4Exporter.export(
                 source: source,

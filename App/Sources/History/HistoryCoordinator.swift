@@ -1418,7 +1418,8 @@ final class HistoryCoordinator {
             options: ExportOptions(
                 format: format,
                 quality: exportQuality,
-                destination: destinationURL
+                destination: destinationURL,
+                playbackRate: format == .mp4 ? ExportOptions.recordingPlaybackRate : 1
             )
         )
     }

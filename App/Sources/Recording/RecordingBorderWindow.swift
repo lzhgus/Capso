@@ -29,7 +29,9 @@ final class RecordingBorderWindow: NSPanel {
             defer: false
         )
 
-        self.level = .statusBar
+        // Above the frozen screen and selection overlay of a screenshot
+        // taken while recording, so the recording stays visible then too.
+        self.level = .screenSaver + 1
         self.isOpaque = false
         self.backgroundColor = .clear
         self.hasShadow = false

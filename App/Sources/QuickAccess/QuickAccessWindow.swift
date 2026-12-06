@@ -6,7 +6,7 @@ import SharedKit
 import ShareKit
 
 @MainActor
-final class QuickAccessWindow: NSPanel {
+final class QuickAccessWindow: NSPanel, StackedCaptureCard {
     private static let cornerRadius: CGFloat = 14
     private static let dismissalEdgeInset: CGFloat = 8
 
@@ -35,6 +35,7 @@ final class QuickAccessWindow: NSPanel {
     private let transitionImage: NSImage
     /// The screen this preview is anchored to (where the capture originated).
     let targetScreen: NSScreen
+    var stackScreen: NSScreen { targetScreen }
 
     init(
         result: CaptureResult,
@@ -274,6 +275,7 @@ final class QuickAccessWindow: NSPanel {
     override func close() {
         guard !isClosing else { return }
         isClosing = true
+        CaptureCardStack.shared.remove(self)
         ignoresMouseEvents = true
         alphaValueBeforeDrag = nil
         let animationID = UUID()
@@ -414,6 +416,11 @@ final class QuickAccessWindow: NSPanel {
         } else {
             setFrame(newFrame, display: true)
         }
+    }
+
+    func restartAutoDismissIfRunning() {
+        guard autoDismissTimer != nil else { return }
+        scheduleAutoDismissTimerIfNeeded()
     }
 
     private func scheduleAutoDismissTimerIfNeeded() {

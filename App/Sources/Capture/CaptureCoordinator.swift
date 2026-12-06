@@ -1846,6 +1846,7 @@ final class CaptureCoordinator {
         // previews will slide down one slot as part of the restack below.
         while quickAccessWindows.count >= maxQuickAccessStackSize {
             let oldest = quickAccessWindows.removeFirst()
+            CaptureCardStack.shared.remove(oldest)
             oldest.onDismissedUnused?()
             oldest.slideOffLeftAndClose()
         }
@@ -1960,7 +1961,7 @@ final class CaptureCoordinator {
         }
 
         quickAccessWindows.append(window)
-        restackQuickAccessWindows(excluding: window)
+        CaptureCardStack.shared.add(window)
         window.show(from: animationSourceFrame)
         return window
     }
@@ -1975,7 +1976,10 @@ final class CaptureCoordinator {
     func closeAllQuickAccess() {
         let windows = quickAccessWindows
         quickAccessWindows = []
-        windows.forEach { $0.close() }
+        windows.forEach {
+            CaptureCardStack.shared.remove($0)
+            $0.close()
+        }
     }
 
     func reopenQuickAccess() {
@@ -2003,30 +2007,7 @@ final class CaptureCoordinator {
         }
         quickAccessWindows.remove(at: idx)
         window.close()
-        restackQuickAccessWindows()
-    }
-
-    /// Reposition all preview windows using per-screen stacking: windows on
-    /// the same screen share a stack (index 0 at the bottom, 1 above it, …),
-    /// independent of windows on other screens.
-    ///
-    /// - Parameter skipAnimation: A window to position without animation
-    ///   (used for the newly-created preview so it appears at the correct
-    ///   slot immediately before its show() fade-in).
-    private func restackQuickAccessWindows(excluding skipAnimation: QuickAccessWindow? = nil) {
-        // Group windows by their target screen's displayID, preserving order
-        // (oldest → newest within each group) so the oldest sits at index 0.
-        var perScreen: [CGDirectDisplayID: [QuickAccessWindow]] = [:]
-        for win in quickAccessWindows {
-            let id = win.targetScreen.displayID
-            perScreen[id, default: []].append(win)
-        }
-        for (_, windows) in perScreen {
-            for (i, win) in windows.enumerated() {
-                let animated = (win !== skipAnimation)
-                win.repositionForStack(index: i, count: windows.count, animated: animated)
-            }
-        }
+        CaptureCardStack.shared.remove(window)
     }
 
     private func openAnnotationEditor(

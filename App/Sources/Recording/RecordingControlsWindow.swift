@@ -6,7 +6,7 @@ import RecordingKit
 @MainActor
 final class RecordingControlsWindow: NSPanel {
     init(recordingFrame: CGRect, screen: NSScreen, recorder: ScreenRecorder, onStop: @escaping () -> Void) {
-        let width: CGFloat = 172
+        let width: CGFloat = 134
         let height: CGFloat = 60
 
         let screenFrame = screen.visibleFrame
@@ -29,7 +29,9 @@ final class RecordingControlsWindow: NSPanel {
             defer: false
         )
 
-        self.level = .floating
+        // Above the frozen screen and selection overlay of a screenshot
+        // taken while recording, so the recording stays visible then too.
+        self.level = .screenSaver + 1
         self.isOpaque = false
         self.backgroundColor = .clear
         // No window shadow: it would trace the rainbow glow as a dark halo.
@@ -92,7 +94,7 @@ private final class ClickThroughHostingView<Content: View>: NSHostingView<Conten
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
-/// Timer, then finish and pause side by side.
+/// The running time and the stop button, nothing else.
 private struct RecordingControlsView: View {
     let recorder: ScreenRecorder
     let onStop: () -> Void
@@ -104,35 +106,16 @@ private struct RecordingControlsView: View {
                 .foregroundStyle(.red.opacity(0.95))
                 .frame(minWidth: 52, alignment: .leading)
 
-            HStack(spacing: 8) {
-                Button(action: onStop) {
-                    Image(systemName: "stop.fill")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(.red.opacity(0.95))
-                        .frame(width: 28, height: 28)
-                        .background(.red.opacity(0.14))
-                        .clipShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .help("Stop recording")
-
-                Button(action: {
-                    if recorder.state == .recording {
-                        recorder.pause()
-                    } else if recorder.state == .paused {
-                        recorder.resume()
-                    }
-                }) {
-                    Image(systemName: recorder.state == .paused ? "play.fill" : "pause.fill")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.primary)
-                        .frame(width: 28, height: 28)
-                        .background(.primary.opacity(0.08))
-                        .clipShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .help(recorder.state == .paused ? "Resume recording" : "Pause recording")
+            Button(action: onStop) {
+                Image(systemName: "stop.fill")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.red.opacity(0.95))
+                    .frame(width: 28, height: 28)
+                    .background(.red.opacity(0.14))
+                    .clipShape(Circle())
             }
+            .buttonStyle(.plain)
+            .help("Stop recording")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
