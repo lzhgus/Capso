@@ -28,7 +28,6 @@ struct RecordingPreviewView: View {
     /// File handed to drag-and-drop: the auto-saved export when available,
     /// otherwise the temp capture.
     var dragFileURL: () -> URL? = { nil }
-    var onHoverChanged: (Bool) -> Void = { _ in }
 
     private static let thumbnailMaxSize = CGSize(width: 200, height: 120)
 
@@ -123,7 +122,6 @@ struct RecordingPreviewView: View {
         .background(.ultraThinMaterial)
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .shadow(color: .black.opacity(0.3), radius: 8, y: 4)
-        .onHover(perform: onHoverChanged)
     }
 
     private var dragThumbnail: NSImage {

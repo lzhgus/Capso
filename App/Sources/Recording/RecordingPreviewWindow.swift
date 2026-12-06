@@ -65,11 +65,12 @@ final class RecordingPreviewWindow: NSPanel {
             onCopy: { [weak self] in self?.onCopy?() },
             onSave: { [weak self] in self?.onSave?() },
             onClose: { [weak self] in self?.onClose?() },
-            dragFileURL: dragFileURL,
-            onHoverChanged: { [weak self] hovering in self?.hoverChanged(hovering) }
+            dragFileURL: dragFileURL
         )
 
-        self.contentView = NSHostingView(rootView: view)
+        let hostingView = HoverTrackingHostingView(rootView: view)
+        hostingView.onHoverChanged = { [weak self] hovering in self?.hoverChanged(hovering) }
+        self.contentView = hostingView
     }
 
     /// Cancel the auto-dismiss timer for the duration of an in-progress
@@ -138,5 +139,36 @@ final class RecordingPreviewWindow: NSPanel {
         }, completionHandler: {
             super.close()
         })
+    }
+}
+
+/// Hosting view that reports pointer enter/exit even while Capso is not the
+/// active app. SwiftUI's `onHover` only fires in the active app, and this
+/// non-activating panel usually sits over another app's window.
+private final class HoverTrackingHostingView<Content: View>: NSHostingView<Content> {
+    var onHoverChanged: ((Bool) -> Void)?
+    private var hoverTrackingArea: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverTrackingArea { removeTrackingArea(hoverTrackingArea) }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        onHoverChanged?(true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        onHoverChanged?(false)
     }
 }
