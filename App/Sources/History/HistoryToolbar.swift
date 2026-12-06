@@ -128,6 +128,8 @@ final class HistoryToolbarController: NSObject, NSToolbarDelegate, NSSearchField
             }
             let item = NSMenuToolbarItem(itemIdentifier: itemIdentifier)
             item.menu = menu
+            // Just the trash, no menu arrow beside it.
+            item.showsIndicator = false
             item.image = NSImage(systemSymbolName: "trash", accessibilityDescription: String(localized: "Clear History"))
             item.label = String(localized: "Clear History")
             item.toolTip = String(localized: "Clear History")
