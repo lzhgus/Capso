@@ -22,7 +22,6 @@ struct RecordingPreviewView: View {
     let duration: String
     let fileSize: String
     let state: RecordingPreviewState
-    let onCopy: () -> Void
     let onSave: () -> Void
     let onClose: () -> Void
     /// File handed to drag-and-drop: the auto-saved export when available,
@@ -33,72 +32,82 @@ struct RecordingPreviewView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            ZStack(alignment: .bottomLeading) {
-                if let thumb = thumbnail {
-                    Image(nsImage: thumb)
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .frame(maxWidth: 200, maxHeight: 120)
-                } else {
-                    Rectangle()
-                        .fill(Color.black.opacity(0.3))
-                        .frame(width: 160, height: 100)
-                        .overlay(
-                            Image(systemName: "video.fill")
-                                .font(.system(size: 24))
-                                .foregroundStyle(.white.opacity(0.5))
-                        )
-                }
+            thumbnailView
+                .padding(8)
+            // Keeps the room the controls take; they are drawn above the
+            // drag area so they stay clickable.
+            controls.hidden()
+        }
+        // Drag anywhere on the card to drop the recording file into another
+        // app (chat, Finder, mail), like a screenshot card.
+        .overlay {
+            QuickAccessDragSourceView(
+                thumbnail: dragThumbnail,
+                dragImageSize: Self.thumbnailMaxSize,
+                fileURLProvider: dragFileURL,
+                onDragStarted: {},
+                onDragEnded: { _ in }
+            )
+            .disabled(state.isSaving)
+            .help("Drag to drop the recording into another app")
+        }
+        .overlay(alignment: .trailing) {
+            controls
+        }
+        .liquidGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
 
-                HStack(spacing: 6) {
-                    HStack(spacing: 3) {
-                        Image(systemName: "record.circle.fill")
-                            .font(.system(size: 8))
-                            .foregroundStyle(.red)
-                        Text(duration)
-                    }
-                    Text(fileSize)
-                }
-                .font(.system(size: 10, weight: .medium, design: .monospaced))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 3)
-                .background(.black.opacity(0.6))
-                .clipShape(RoundedRectangle(cornerRadius: 4))
-                .padding(6)
+    private var thumbnailView: some View {
+        ZStack(alignment: .bottomLeading) {
+            if let thumb = thumbnail {
+                Image(nsImage: thumb)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(maxWidth: 200, maxHeight: 120)
+            } else {
+                Rectangle()
+                    .fill(Color.black.opacity(0.3))
+                    .frame(width: 160, height: 100)
+                    .overlay(
+                        Image(systemName: "video.fill")
+                            .font(.system(size: 24))
+                            .foregroundStyle(.white.opacity(0.5))
+                    )
             }
-            .clipShape(RoundedRectangle(cornerRadius: 6))
-            // Drag the whole thumbnail to drop the recording file into
-            // another app (chat, Finder, mail), like a screenshot card.
-            .overlay {
-                QuickAccessDragSourceView(
-                    thumbnail: dragThumbnail,
-                    dragImageSize: Self.thumbnailMaxSize,
-                    fileURLProvider: dragFileURL,
-                    onDragStarted: {},
-                    onDragEnded: { _ in }
-                )
-                .disabled(state.isSaving)
-                .help("Drag to drop the recording into another app")
-            }
-            .padding(8)
 
-            // Right column: either action buttons (idle) or a progress
-            // indicator (saving). We never display both at once so the user
-            // can't accidentally double-click Save mid-export and end up
-            // with two output files.
+            HStack(spacing: 6) {
+                HStack(spacing: 3) {
+                    Image(systemName: "record.circle.fill")
+                        .font(.system(size: 8))
+                        .foregroundStyle(.red)
+                    Text(duration)
+                }
+                Text(fileSize)
+            }
+            .font(.system(size: 10, weight: .medium, design: .monospaced))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(.black.opacity(0.6))
+            .clipShape(RoundedRectangle(cornerRadius: 4))
+            .padding(6)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+    }
+
+    /// The right column and the close button.
+    private var controls: some View {
+        HStack(spacing: 0) {
+            // Either the action button (idle) or a progress indicator
+            // (saving), never both, so Save can't be clicked twice mid-export
+            // and write two files.
             Group {
                 if state.isSaving {
                     savingOverlay
+                } else if state.savedURL != nil {
+                    quickActionButton("Show in Finder", systemImage: "folder", action: onSave)
                 } else {
-                    VStack(spacing: 6) {
-                        quickActionButton("Copy", systemImage: "doc.on.doc", action: onCopy)
-                        if state.savedURL != nil {
-                            quickActionButton("Show in Finder", systemImage: "folder", action: onSave)
-                        } else {
-                            quickActionButton("Save", systemImage: "square.and.arrow.down", action: onSave)
-                        }
-                    }
+                    quickActionButton("Save", systemImage: "square.and.arrow.down", action: onSave)
                 }
             }
             .frame(width: 90)
@@ -119,7 +128,6 @@ struct RecordingPreviewView: View {
                 .frame(maxHeight: .infinity, alignment: .top)
             }
         }
-        .liquidGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private var dragThumbnail: NSImage {

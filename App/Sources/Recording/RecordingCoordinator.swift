@@ -1155,36 +1155,6 @@ final class RecordingCoordinator {
             }
         }
 
-        window.onCopy = { [weak self, weak window] in
-            // Ignore Copy if a save is already running — same reason we
-            // disable the buttons in the view (avoid double-write races).
-            guard !state.isSaving else { return }
-            guard let self else { return }
-            state.isSaving = true
-            state.saveProgress = 0
-            state.progressLabel = String(localized: "Copying…")
-            window?.cancelAutoDismissForSave()
-
-            Task { @MainActor in
-                let copied = await self.copyRecordingToClipboard(
-                    tempURL,
-                    format: format
-                ) { progress in
-                    Task { @MainActor in state.saveProgress = progress }
-                }
-
-                if copied {
-                    self.recordingPreviewWindow?.close()
-                    self.recordingPreviewWindow = nil
-                } else {
-                    state.isSaving = false
-                    state.saveProgress = 0
-                    state.progressLabel = String(localized: "Saving…")
-                    self.showRecordingCopyFailureAlert(format: format, previewAvailable: true)
-                }
-            }
-        }
-
         window.onSave = { [weak self, weak window] in
             guard let self else { return }
             if let autoSaveTask, !state.autoSaveFailed {

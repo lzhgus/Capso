@@ -4,7 +4,6 @@ import SharedKit
 
 @MainActor
 final class RecordingPreviewWindow: NSPanel {
-    var onCopy: (() -> Void)?
     var onSave: (() -> Void)?
     var onClose: (() -> Void)?
 
@@ -62,7 +61,6 @@ final class RecordingPreviewWindow: NSPanel {
             duration: duration,
             fileSize: fileSize,
             state: state,
-            onCopy: { [weak self] in self?.onCopy?() },
             onSave: { [weak self] in self?.onSave?() },
             onClose: { [weak self] in self?.onClose?() },
             dragFileURL: dragFileURL
