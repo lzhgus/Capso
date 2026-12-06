@@ -11,6 +11,10 @@ final class RecordingPreviewState {
     var isSaving: Bool = false
     var saveProgress: Double = 0
     var progressLabel: String = String(localized: "Saving…")
+    /// Set once `recordingAutoSave` has written the recording to the export
+    /// folder; drag uses this file and Save turns into "Show in Finder".
+    var savedURL: URL?
+    var autoSaveFailed: Bool = false
 }
 
 struct RecordingPreviewView: View {
@@ -21,6 +25,12 @@ struct RecordingPreviewView: View {
     let onCopy: () -> Void
     let onSave: () -> Void
     let onClose: () -> Void
+    /// File handed to drag-and-drop: the auto-saved export when available,
+    /// otherwise the temp capture.
+    var dragFileURL: () -> URL? = { nil }
+    var onHoverChanged: (Bool) -> Void = { _ in }
+
+    private static let thumbnailMaxSize = CGSize(width: 200, height: 120)
 
     var body: some View {
         HStack(spacing: 0) {
@@ -59,6 +69,19 @@ struct RecordingPreviewView: View {
                 .padding(6)
             }
             .clipShape(RoundedRectangle(cornerRadius: 6))
+            // Drag the whole thumbnail to drop the recording file into
+            // another app (chat, Finder, mail), like a screenshot card.
+            .overlay {
+                QuickAccessDragSourceView(
+                    thumbnail: dragThumbnail,
+                    dragImageSize: Self.thumbnailMaxSize,
+                    fileURLProvider: dragFileURL,
+                    onDragStarted: {},
+                    onDragEnded: { _ in }
+                )
+                .disabled(state.isSaving)
+                .help("Drag to drop the recording into another app")
+            }
             .padding(8)
 
             // Right column: either action buttons (idle) or a progress
@@ -71,7 +94,11 @@ struct RecordingPreviewView: View {
                 } else {
                     VStack(spacing: 6) {
                         quickActionButton("Copy", systemImage: "doc.on.doc", action: onCopy)
-                        quickActionButton("Save", systemImage: "square.and.arrow.down", action: onSave)
+                        if state.savedURL != nil {
+                            quickActionButton("Show in Finder", systemImage: "folder", action: onSave)
+                        } else {
+                            quickActionButton("Save", systemImage: "square.and.arrow.down", action: onSave)
+                        }
                     }
                 }
             }
@@ -96,6 +123,13 @@ struct RecordingPreviewView: View {
         .background(.ultraThinMaterial)
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .shadow(color: .black.opacity(0.3), radius: 8, y: 4)
+        .onHover(perform: onHoverChanged)
+    }
+
+    private var dragThumbnail: NSImage {
+        thumbnail
+            ?? NSImage(systemSymbolName: "video.fill", accessibilityDescription: nil)
+            ?? NSImage(size: Self.thumbnailMaxSize)
     }
 
     @ViewBuilder

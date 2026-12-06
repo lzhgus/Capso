@@ -66,6 +66,8 @@ final class RecordingCoordinator {
     private var escEventTap: CFMachPort?
     private var escEventTapRunLoopSource: CFRunLoopSource?
     private var automaticUploadSourceTasks: [URL: Task<URL?, Never>] = [:]
+    /// Auto-save exports keyed by temp capture URL (see `recordingAutoSave`).
+    private var automaticSaveTasks: [URL: Task<URL?, Never>] = [:]
     private struct AutomaticClipboardCopyResult {
         let copied: Bool
         let fileURL: URL?
@@ -80,6 +82,9 @@ final class RecordingCoordinator {
     private var selectedDisplayID: CGDirectDisplayID = CGMainDisplayID()
     private var selectedTarget: RecordingTarget?
     private var activeSelectionMode: RecordingSelectionMode?
+    /// True from a skip-toolbar hotkey press until capture has been asked to
+    /// start, so a quick second press can't begin a duplicate recording.
+    private var isStartingImmediately = false
 
     // Current recording inputs (used by restart)
     private var currentRecordingFormat: RecordingFormatChoice?
@@ -118,12 +123,40 @@ final class RecordingCoordinator {
         }
     }
 
+    /// Recording hotkeys act as a toggle: while a recording is running (or
+    /// paused) the same shortcut stops it; while an area selection or the
+    /// setup toolbar is up it cancels that pending flow; otherwise `start`
+    /// begins a new flow. Presses during countdown, an instant start, or
+    /// finalizing are ignored so a double press can't open a second flow.
+    func toggleRecording(start: () -> Void) {
+        switch recorder.state {
+        case .recording, .paused:
+            stopRecording()
+        case .preparing, .stopping:
+            return
+        case .idle:
+            guard countdownWindow == nil, !isStartingImmediately else { return }
+            if toolbarWindow != nil || !overlayWindows.isEmpty || selectionModeWindow != nil {
+                dismissOverlay()
+                cancelPendingRecordingFlow()
+                return
+            }
+            start()
+        }
+    }
+
     /// Start a full-screen recording flow for the display under the pointer.
-    /// The recording toolbar still appears before capture begins so the user
-    /// can confirm camera, microphone, system audio, format, and countdown.
+    /// The recording toolbar appears before capture begins so the user can
+    /// confirm camera, microphone, system audio, format, and countdown —
+    /// unless `recordingSkipToolbar` is on, in which case capture starts
+    /// right away with the toolbar's defaults.
     func startFullScreenRecordingFlow() {
+        let skipToolbar = settings.recordingSkipToolbar
+        if skipToolbar {
+            isStartingImmediately = true
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            self?.selectFullScreenForRecording()
+            self?.selectFullScreenForRecording(skipToolbar: skipToolbar)
         }
     }
 
@@ -272,8 +305,9 @@ final class RecordingCoordinator {
         }
     }
 
-    private func selectFullScreenForRecording() {
+    private func selectFullScreenForRecording(skipToolbar: Bool = false) {
         guard let screen = screenUnderPointer else {
+            isStartingImmediately = false
             return
         }
 
@@ -282,7 +316,8 @@ final class RecordingCoordinator {
         handleAreaSelected(
             rect: CGRect(origin: .zero, size: screen.frame.size),
             screen: screen,
-            storesAsLastArea: false
+            storesAsLastArea: false,
+            skipToolbar: skipToolbar
         )
     }
 
@@ -326,7 +361,8 @@ final class RecordingCoordinator {
     private func handleAreaSelected(
         rect: CGRect,
         screen: NSScreen,
-        storesAsLastArea: Bool = true
+        storesAsLastArea: Bool = true,
+        skipToolbar: Bool = false
     ) {
         selectedScreen = screen
         selectedDisplayID = screen.displayID
@@ -357,8 +393,28 @@ final class RecordingCoordinator {
         )
         selectedTarget = .displayArea(displayID: screen.displayID, rect: selectedRect)
 
-        // Show the recording toolbar below the selected area
-        showToolbar(selectionViewRect: rect, screen: screen)
+        if skipToolbar {
+            startRecordingImmediately()
+        } else {
+            // Show the recording toolbar below the selected area
+            showToolbar(selectionViewRect: rect, screen: screen)
+        }
+    }
+
+    /// Start capturing the current selection without the setup toolbar,
+    /// using the same defaults the toolbar starts with.
+    private func startRecordingImmediately() {
+        defer { isStartingImmediately = false }
+        if settings.showCountdown {
+            // Keep ESC able to cancel the countdown, as the toolbar path does.
+            installEscapeMonitors()
+        }
+        startRecording(
+            format: .video,
+            cameraEnabled: false,
+            micEnabled: false,
+            systemAudioEnabled: true
+        )
     }
 
     private func handleWindowSelected(windowID: CGWindowID) {
@@ -750,6 +806,7 @@ final class RecordingCoordinator {
                 )
                 startAutomaticClipboardCopyIfNeeded(url: tempURL, format: format)
                 startAutomaticUploadIfNeeded(url: tempURL, format: format, entryID: entryID)
+                let autoSaveTask = startAutomaticSaveIfNeeded(url: tempURL, format: format)
 
                 if settings.openEditorAfterRecording {
                     // Open the full recording editor (trim, zoom, export)
@@ -767,7 +824,8 @@ final class RecordingCoordinator {
                     let size = VideoThumbnail.formattedFileSize(VideoThumbnail.fileSize(at: tempURL))
                     let duration = VideoThumbnail.formattedDuration(result.duration)
                     showRecordingPreview(thumbnail: nsThumb, duration: duration, fileSize: size,
-                                        tempURL: tempURL, format: format)
+                                        tempURL: tempURL, format: format,
+                                        autoSaveTask: autoSaveTask)
                 }
                 afterStop?()
             } catch {
@@ -933,9 +991,7 @@ final class RecordingCoordinator {
             }
             let result = try await VideoExporter.export(source: tempURL, options: options, progress: progress)
             if deleteSourceOnSuccess {
-                if let sourceTask = automaticUploadSourceTasks[tempURL] {
-                    _ = await sourceTask.value
-                }
+                await waitForSourceConsumers(tempURL)
                 // Clean up temp file after successful export
                 try? FileManager.default.removeItem(at: tempURL)
             }
@@ -1030,15 +1086,33 @@ final class RecordingCoordinator {
     }
 
     private func showRecordingPreview(thumbnail: NSImage?, duration: String, fileSize: String,
-                                      tempURL: URL, format: RecordingKit.RecordingFormat) {
+                                      tempURL: URL, format: RecordingKit.RecordingFormat,
+                                      autoSaveTask: Task<URL?, Never>? = nil) {
         recordingPreviewWindow?.close()
         recordingPreviewWindow = nil
 
         let state = RecordingPreviewState()
         let window = RecordingPreviewWindow(
             thumbnail: thumbnail, duration: duration, fileSize: fileSize,
-            state: state, settings: settings
+            state: state, settings: settings,
+            dragFileURL: {
+                // Hand out the finished MP4/GIF. While an auto-save is still
+                // running there is nothing to drag yet; without auto-save a
+                // video falls back to the raw capture (a playable .mov), but a
+                // GIF only exists after export, so it is not draggable.
+                if let savedURL = state.savedURL { return savedURL }
+                if autoSaveTask != nil, !state.autoSaveFailed { return nil }
+                return format == .video ? tempURL : nil
+            }
         )
+
+        if let autoSaveTask {
+            Task { @MainActor in
+                let savedURL = await autoSaveTask.value
+                state.savedURL = savedURL
+                state.autoSaveFailed = savedURL == nil
+            }
+        }
 
         window.onCopy = { [weak self, weak window] in
             // Ignore Copy if a save is already running — same reason we
@@ -1072,6 +1146,20 @@ final class RecordingCoordinator {
 
         window.onSave = { [weak self, weak window] in
             guard let self else { return }
+            if let autoSaveTask, !state.autoSaveFailed {
+                // Already saved (or saving) to the export folder: reveal it
+                // instead of writing a duplicate file. If the auto-save
+                // fails, the alert asks for Save again, which then takes the
+                // regular export path below.
+                Task { @MainActor in
+                    guard let savedURL = await autoSaveTask.value else {
+                        self.showRecordingSaveFailureAlert(format: format)
+                        return
+                    }
+                    NSWorkspace.shared.activateFileViewerSelecting([savedURL])
+                }
+                return
+            }
             // Ignore further clicks while a save is in flight — without
             // this guard, repeated clicks during a slow GIF export would
             // queue up multiple identical saves and write duplicate files.
@@ -1220,11 +1308,49 @@ final class RecordingCoordinator {
         return copied
     }
 
+    /// Export a finished recording to the export folder in the background
+    /// when `recordingAutoSave` is on. The temp capture is kept so preview,
+    /// editor, Copy, and history keep working; deleting it waits for this
+    /// task (see `waitForSourceConsumers`). Failures post a notification so
+    /// they aren't missed once the preview has auto-closed.
+    private func startAutomaticSaveIfNeeded(
+        url: URL,
+        format: RecordingKit.RecordingFormat
+    ) -> Task<URL?, Never>? {
+        guard settings.recordingAutoSave else { return nil }
+        let task = Task { @MainActor [weak self] () -> URL? in
+            guard let self else { return nil }
+            let savedURL = await self.exportRecording(url, format: format, deleteSourceOnSuccess: false)
+            if savedURL == nil {
+                CaptureCoordinator.postNotification(
+                    title: String(localized: "Couldn't save recording"),
+                    body: String(localized: "Auto-save to \(self.settings.exportLocation.path) failed. Use Save in the preview or export it from History.")
+                )
+            }
+            return savedURL
+        }
+        automaticSaveTasks[url] = task
+        Task { @MainActor [weak self] in
+            _ = await task.value
+            self?.automaticSaveTasks[url] = nil
+        }
+        return task
+    }
+
     private func waitForUploadStagingThenDeleteSource(_ tempURL: URL) async {
+        await waitForSourceConsumers(tempURL)
+        try? FileManager.default.removeItem(at: tempURL)
+    }
+
+    /// Wait for background work that still reads the temp capture (cloud
+    /// upload staging, auto-save export) before the file is deleted.
+    private func waitForSourceConsumers(_ tempURL: URL) async {
         if let sourceTask = automaticUploadSourceTasks[tempURL] {
             _ = await sourceTask.value
         }
-        try? FileManager.default.removeItem(at: tempURL)
+        if let saveTask = automaticSaveTasks[tempURL] {
+            _ = await saveTask.value
+        }
     }
 
     // MARK: - UI Helpers

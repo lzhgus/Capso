@@ -17,6 +17,32 @@ struct AppSettingsTests {
         #expect(AppSettings(defaults: defaults).recordingAutoCopy)
     }
 
+    @Test("Skip recording toolbar defaults off and persists")
+    func recordingSkipToolbarPersists() {
+        let suite = "test.recordingSkipToolbar"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+
+        let first = AppSettings(defaults: defaults)
+        #expect(!first.recordingSkipToolbar)
+
+        first.recordingSkipToolbar = true
+        #expect(AppSettings(defaults: defaults).recordingSkipToolbar)
+    }
+
+    @Test("Recording auto-save defaults off and persists")
+    func recordingAutoSavePersists() {
+        let suite = "test.recordingAutoSave"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+
+        let first = AppSettings(defaults: defaults)
+        #expect(!first.recordingAutoSave)
+
+        first.recordingAutoSave = true
+        #expect(AppSettings(defaults: defaults).recordingAutoSave)
+    }
+
     @Test("Low disk space warning defaults on and persists")
     func lowDiskSpaceWarningPersists() {
         let suite = "test.warnAboutLowDiskSpace"

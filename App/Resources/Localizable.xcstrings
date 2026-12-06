@@ -1,6 +1,76 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Auto-save to %@ failed. Use Save in the preview or export it from History." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ への自動保存に失敗しました。プレビューの「保存」を使うか、履歴から書き出してください。"
+          }
+        }
+      }
+    },
+    "Drag to drop into another app. Double-click to preview" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ドラッグして他のアプリに渡せます。ダブルクリックでプレビュー"
+          }
+        }
+      }
+    },
+    "Drag to drop the recording into another app" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ドラッグして他のアプリに録画を渡せます"
+          }
+        }
+      }
+    },
+    "Save every finished recording to the export folder automatically" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "録画が終わるたびに書き出し先フォルダへ自動で保存します"
+          }
+        }
+      }
+    },
+    "Save to Export Folder" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "書き出し先フォルダに保存"
+          }
+        }
+      }
+    },
+    "Skip the setup toolbar. Press the shortcut again to stop" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "録画前のツールバーを出さずに開始します。もう一度ショートカットを押すと停止します"
+          }
+        }
+      }
+    },
+    "Start Full Screen Recording Instantly" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全画面録画をすぐに開始"
+          }
+        }
+      }
+    },
     "" : {
 
     },

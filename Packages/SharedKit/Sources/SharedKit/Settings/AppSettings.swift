@@ -679,6 +679,23 @@ public final class AppSettings: @unchecked Sendable {
         set { defaults.set(newValue, forKey: "recordingAutoCopy") }
     }
 
+    /// When `true`, the full-screen recording hotkey starts capturing right
+    /// away instead of showing the setup toolbar first. The recording uses the
+    /// toolbar's defaults: video, no camera, no microphone, system audio on.
+    /// Default is `false` so the confirmation step stays for existing users.
+    public var recordingSkipToolbar: Bool {
+        get { defaults.object(forKey: "recordingSkipToolbar") as? Bool ?? false }
+        set { defaults.set(newValue, forKey: "recordingSkipToolbar") }
+    }
+
+    /// When `true`, every finished recording is also written to
+    /// `exportLocation` as soon as it stops, so it exists as a regular file
+    /// without pressing Save. Default is `false`.
+    public var recordingAutoSave: Bool {
+        get { defaults.object(forKey: "recordingAutoSave") as? Bool ?? false }
+        set { defaults.set(newValue, forKey: "recordingAutoSave") }
+    }
+
     // MARK: Camera
     public var cameraShape: CameraShape {
         get {

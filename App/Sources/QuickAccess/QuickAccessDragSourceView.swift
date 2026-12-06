@@ -10,6 +10,9 @@ struct QuickAccessDragSourceView: NSViewRepresentable {
     let onDragStarted: () -> Void
     /// Called with `true` when the file was dropped somewhere, `false` when the drag was cancelled.
     let onDragEnded: (Bool) -> Void
+    /// Called on a double-click that did not turn into a drag. Lets the view
+    /// cover a thumbnail without swallowing its double-click action.
+    let onDoubleClick: (() -> Void)?
 
     init(
         thumbnail: NSImage,
@@ -17,7 +20,8 @@ struct QuickAccessDragSourceView: NSViewRepresentable {
         fileURLProvider: @escaping () -> URL?,
         dragImageProvider: @escaping () -> NSImage? = { nil },
         onDragStarted: @escaping () -> Void,
-        onDragEnded: @escaping (Bool) -> Void
+        onDragEnded: @escaping (Bool) -> Void,
+        onDoubleClick: (() -> Void)? = nil
     ) {
         self.thumbnail = thumbnail
         self.dragImageSize = dragImageSize
@@ -25,6 +29,7 @@ struct QuickAccessDragSourceView: NSViewRepresentable {
         self.dragImageProvider = dragImageProvider
         self.onDragStarted = onDragStarted
         self.onDragEnded = onDragEnded
+        self.onDoubleClick = onDoubleClick
     }
 
     func makeNSView(context: Context) -> DragSourceNSView {
@@ -34,7 +39,8 @@ struct QuickAccessDragSourceView: NSViewRepresentable {
             fileURLProvider: fileURLProvider,
             dragImageProvider: dragImageProvider,
             onDragStarted: onDragStarted,
-            onDragEnded: onDragEnded
+            onDragEnded: onDragEnded,
+            onDoubleClick: onDoubleClick
         )
     }
 
@@ -45,6 +51,7 @@ struct QuickAccessDragSourceView: NSViewRepresentable {
         nsView.dragImageProvider = dragImageProvider
         nsView.onDragStarted = onDragStarted
         nsView.onDragEnded = onDragEnded
+        nsView.onDoubleClick = onDoubleClick
     }
 }
 
@@ -57,6 +64,7 @@ final class DragSourceNSView: NSView, NSDraggingSource {
     var dragImageProvider: () -> NSImage?
     var onDragStarted: () -> Void
     var onDragEnded: (Bool) -> Void
+    var onDoubleClick: (() -> Void)?
 
     private var mouseDownEvent: NSEvent?
     private var isDragging = false
@@ -67,7 +75,8 @@ final class DragSourceNSView: NSView, NSDraggingSource {
         fileURLProvider: @escaping () -> URL?,
         dragImageProvider: @escaping () -> NSImage?,
         onDragStarted: @escaping () -> Void,
-        onDragEnded: @escaping (Bool) -> Void
+        onDragEnded: @escaping (Bool) -> Void,
+        onDoubleClick: (() -> Void)? = nil
     ) {
         self.thumbnail = thumbnail
         self.dragImageSize = dragImageSize
@@ -75,6 +84,7 @@ final class DragSourceNSView: NSView, NSDraggingSource {
         self.dragImageProvider = dragImageProvider
         self.onDragStarted = onDragStarted
         self.onDragEnded = onDragEnded
+        self.onDoubleClick = onDoubleClick
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
     }
@@ -103,7 +113,11 @@ final class DragSourceNSView: NSView, NSDraggingSource {
     }
 
     override func mouseUp(with event: NSEvent) {
+        let wasClick = mouseDownEvent != nil
         mouseDownEvent = nil
+        if wasClick, event.clickCount == 2 {
+            onDoubleClick?()
+        }
     }
 
     func draggingSession(

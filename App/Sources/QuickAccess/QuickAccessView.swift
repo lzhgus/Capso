@@ -139,8 +139,27 @@ struct QuickAccessView: View {
                         .stroke(Color.primary.opacity(0.12), lineWidth: 0.5)
                 )
                 .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .onTapGesture(count: 2, perform: onPreview)
-                .help("Double-click to preview")
+                // The whole thumbnail is a drag source (not only the hand
+                // button), so the capture can be dropped straight into a chat
+                // or another app. Double-click still opens the preview.
+                .overlay {
+                    QuickAccessDragSourceView(
+                        thumbnail: thumbnail,
+                        dragImageSize: Self.thumbnailSize,
+                        fileURLProvider: dragFileURL,
+                        dragImageProvider: { ImageUtilities.nsImage(from: captureImage) },
+                        onDragStarted: onDragStarted,
+                        onDragEnded: { dropped in
+                            if dropped { didDropDragFile = true }
+                            onDragEnded(dropped)
+                        },
+                        onDoubleClick: onPreview
+                    )
+                    // Not disabled on drag errors: the provider then returns
+                    // nil (no drag) and double-click must keep working.
+                    .accessibilityHidden(true)
+                }
+                .help("Drag to drop into another app. Double-click to preview")
                 .accessibilityLabel(Text("Screenshot preview"))
                 .accessibilityHint(Text("Double-click to enlarge preview"))
 

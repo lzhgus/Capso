@@ -14,6 +14,7 @@ final class RecordingPreviewWindow: NSPanel {
     let state: RecordingPreviewState
 
     private var autoDismissTimer: Timer?
+    private var isClosing = false
     private let settings: AppSettings
 
     init(
@@ -21,7 +22,8 @@ final class RecordingPreviewWindow: NSPanel {
         duration: String,
         fileSize: String,
         state: RecordingPreviewState,
-        settings: AppSettings
+        settings: AppSettings,
+        dragFileURL: @escaping () -> URL? = { nil }
     ) {
         self.state = state
         self.settings = settings
@@ -62,7 +64,9 @@ final class RecordingPreviewWindow: NSPanel {
             state: state,
             onCopy: { [weak self] in self?.onCopy?() },
             onSave: { [weak self] in self?.onSave?() },
-            onClose: { [weak self] in self?.onClose?() }
+            onClose: { [weak self] in self?.onClose?() },
+            dragFileURL: dragFileURL,
+            onHoverChanged: { [weak self] hovering in self?.hoverChanged(hovering) }
         )
 
         self.contentView = NSHostingView(rootView: view)
@@ -93,19 +97,39 @@ final class RecordingPreviewWindow: NSPanel {
             self.animator().alphaValue = 1
         }
 
-        if settings.quickAccessAutoClose {
-            autoDismissTimer = Timer.scheduledTimer(
-                withTimeInterval: TimeInterval(settings.quickAccessAutoCloseInterval),
-                repeats: false
-            ) { [weak self] _ in
-                Task { @MainActor in
-                    self?.onClose?()
-                }
+        scheduleAutoDismiss()
+    }
+
+    private func scheduleAutoDismiss() {
+        autoDismissTimer?.invalidate()
+        autoDismissTimer = nil
+        // A hover-exit can arrive while the panel fades out; a timer started
+        // then would close whichever preview is current by that time.
+        guard settings.quickAccessAutoClose, !isClosing else { return }
+        autoDismissTimer = Timer.scheduledTimer(
+            withTimeInterval: TimeInterval(settings.quickAccessAutoCloseInterval),
+            repeats: false
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.onClose?()
             }
         }
     }
 
+    /// Keep the preview up while the pointer is on it (to drag or click),
+    /// and restart the full auto-close countdown once it leaves.
+    private func hoverChanged(_ hovering: Bool) {
+        guard !state.isSaving else { return }
+        if hovering {
+            autoDismissTimer?.invalidate()
+            autoDismissTimer = nil
+        } else {
+            scheduleAutoDismiss()
+        }
+    }
+
     override func close() {
+        isClosing = true
         autoDismissTimer?.invalidate()
         autoDismissTimer = nil
         NSAnimationContext.runAnimationGroup({ ctx in

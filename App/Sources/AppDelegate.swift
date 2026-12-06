@@ -160,11 +160,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         KeyboardShortcuts.onKeyDown(for: .captureText) { [weak self] in
             self?.ocrCoordinator?.startInstantOCR()
         }
+        // Recording shortcuts toggle: pressing one again while recording stops it.
         KeyboardShortcuts.onKeyDown(for: .recordScreen) { [weak self] in
-            self?.recordingCoordinator?.startRecordingFlow()
+            guard let coordinator = self?.recordingCoordinator else { return }
+            coordinator.toggleRecording { coordinator.startRecordingFlow() }
         }
         KeyboardShortcuts.onKeyDown(for: .recordFullscreen) { [weak self] in
-            self?.recordingCoordinator?.startFullScreenRecordingFlow()
+            guard let coordinator = self?.recordingCoordinator else { return }
+            coordinator.toggleRecording { coordinator.startFullScreenRecordingFlow() }
         }
         KeyboardShortcuts.onKeyDown(for: .captureScrolling) { [weak self] in
             self?.captureCoordinator?.captureScrolling()

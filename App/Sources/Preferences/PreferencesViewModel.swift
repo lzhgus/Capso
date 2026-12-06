@@ -463,6 +463,28 @@ final class PreferencesViewModel {
             }
         }
     }
+    var recordingSkipToolbar: Bool {
+        get {
+            access(keyPath: \.recordingSkipToolbar)
+            return settings.recordingSkipToolbar
+        }
+        set {
+            withMutation(keyPath: \.recordingSkipToolbar) {
+                settings.recordingSkipToolbar = newValue
+            }
+        }
+    }
+    var recordingAutoSave: Bool {
+        get {
+            access(keyPath: \.recordingAutoSave)
+            return settings.recordingAutoSave
+        }
+        set {
+            withMutation(keyPath: \.recordingAutoSave) {
+                settings.recordingAutoSave = newValue
+            }
+        }
+    }
     var dimScreenWhileRecording: Bool {
         get {
             access(keyPath: \.dimScreenWhileRecording)
