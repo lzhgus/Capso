@@ -877,9 +877,6 @@ final class CaptureOverlayView: NSView {
             snapPressPoint = loc
             snapDragExceeded = false
             snapPressWindow = windowAtViewPoint(loc)
-            if activePreset.fixedPixelSize == nil, !isPointerOverPanel {
-                glowCursor.burst(at: loc)
-            }
 
             // Fixed-size: no drag — capture immediately centered on cursor
             if let fixedSize = activePreset.fixedPixelSize {

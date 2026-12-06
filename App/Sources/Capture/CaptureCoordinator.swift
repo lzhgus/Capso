@@ -1022,6 +1022,9 @@ final class CaptureCoordinator {
                 if let areaSelected {
                     areaSelected(rect, screen)
                 } else if let result = self.frozenAreaResult(rect: rect, screen: screen, frozenImage: frozenImage) {
+                    // The image is already cut from the frozen frame, so the
+                    // light can't end up in it.
+                    Self.flashSelection(rect, on: screen)
                     self.handleCaptureResult(result)
                 }
             }
@@ -1097,6 +1100,8 @@ final class CaptureCoordinator {
     /// from any new screenshot. Hide only visible cards for the sampling
     /// interval, then restore them immediately.
     func withQuickAccessHidden<T>(_ operation: () throws -> T) rethrows -> T {
+        // A selection's light from a capture just before must not be in this one.
+        SelectionFlash.dismissAll()
         let visibleWindows = quickAccessWindows.filter(\.isVisible)
         guard !visibleWindows.isEmpty else {
             return try operation()
@@ -1111,6 +1116,7 @@ final class CaptureCoordinator {
     }
 
     func withQuickAccessHidden<T>(_ operation: @MainActor () async throws -> T) async rethrows -> T {
+        SelectionFlash.dismissAll()
         let visibleWindows = quickAccessWindows.filter(\.isVisible)
         guard !visibleWindows.isEmpty else {
             return try await operation()
@@ -1496,6 +1502,12 @@ final class CaptureCoordinator {
         scrollCaptureController = nil
     }
 
+    /// Runs light round the chosen area. `rect` is in the overlay's
+    /// coordinates for `screen` (bottom-left origin).
+    private static func flashSelection(_ rect: CGRect, on screen: NSScreen) {
+        SelectionFlash.show(around: rect.offsetBy(dx: screen.frame.minX, dy: screen.frame.minY))
+    }
+
     private func performAreaCapture(rect: CGRect, screen: NSScreen) {
         Task {
             do {
@@ -1516,6 +1528,8 @@ final class CaptureCoordinator {
                         showsCursor: self.settings.screenshotShowsCursor
                     )
                 }
+                // Only once the image is taken, so the light isn't in it.
+                Self.flashSelection(rect, on: screen)
                 handleCaptureResult(result)
             } catch {
                 print("Area capture failed: \(error)")
