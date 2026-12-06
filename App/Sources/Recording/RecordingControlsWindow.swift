@@ -6,8 +6,8 @@ import RecordingKit
 @MainActor
 final class RecordingControlsWindow: NSPanel {
     init(recordingFrame: CGRect, screen: NSScreen, recorder: ScreenRecorder, onStop: @escaping () -> Void, onRestart: @escaping () -> Void, onDelete: @escaping () -> Void) {
-        let width: CGFloat = 250
-        let height: CGFloat = 52
+        let width: CGFloat = 265
+        let height: CGFloat = 60
 
         let screenFrame = screen.visibleFrame
         var x = recordingFrame.midX - width / 2
@@ -36,15 +36,72 @@ final class RecordingControlsWindow: NSPanel {
         self.collectionBehavior = [.canJoinAllSpaces, .transient]
         self.isMovableByWindowBackground = true
         self.sharingType = RecordingOverlayCapture.sharingType
+        // Apple's glass in its light look: a white, see-through bar.
+        self.appearance = NSAppearance(named: .aqua)
 
-        let view = RecordingControlsView(recorder: recorder, onStop: onStop, onRestart: onRestart, onDelete: onDelete)
-        self.contentView = NSHostingView(rootView: view)
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        let barFrame = container.bounds.insetBy(dx: Self.glowMargin, dy: Self.glowMargin)
+        let controls = NSHostingView(rootView: RecordingControlsView(
+            recorder: recorder, onStop: onStop, onRestart: onRestart, onDelete: onDelete
+        ))
+        controls.sizingOptions = []
+        let bar = Self.makeGlass(frame: barFrame, content: controls)
+        bar.autoresizingMask = [.width, .height]
+        container.addSubview(bar)
+
+        // The rainbow edge sits above the glass, with room for its glow.
+        let ring = ClickThroughHostingView(rootView: RainbowRing(shape: Capsule()).padding(Self.glowMargin))
+        ring.sizingOptions = []
+        ring.frame = container.bounds
+        ring.autoresizingMask = [.width, .height]
+        container.addSubview(ring)
+
+        self.contentView = container
+    }
+
+    private static let glowMargin: CGFloat = 6
+    /// How white the glass is: 0 is plain glass, 1 is solid white.
+    private static let whiteTint: CGFloat = 0.5
+
+    /// The system's own Liquid Glass view on macOS 26, a blurred material before.
+    private static func makeGlass(frame: NSRect, content: NSView) -> NSView {
+        let radius = frame.height / 2
+#if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            let glass = NSGlassEffectView(frame: frame)
+            glass.style = .regular
+            glass.cornerRadius = radius
+            // The glass follows what is behind it and turns dark over dark
+            // windows; the white tint keeps it a white bar everywhere.
+            glass.tintColor = NSColor.white.withAlphaComponent(Self.whiteTint)
+            glass.contentView = content
+            return glass
+        }
+#endif
+        let material = NSVisualEffectView(frame: frame)
+        material.material = .popover
+        material.blendingMode = .behindWindow
+        material.state = .active
+        material.wantsLayer = true
+        material.layer?.cornerRadius = radius
+        material.layer?.masksToBounds = true
+        content.frame = material.bounds
+        content.autoresizingMask = [.width, .height]
+        material.addSubview(content)
+        return material
     }
 
     func show() { makeKeyAndOrderFront(nil) }
 }
 
+/// Draws on top without taking clicks, so the buttons below stay usable.
+private final class ClickThroughHostingView<Content: View>: NSHostingView<Content> {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 private struct RecordingControlsView: View {
+    private static let ink = Color.black.opacity(0.78)
+
     let recorder: ScreenRecorder
     let onStop: () -> Void
     let onRestart: () -> Void
@@ -79,9 +136,9 @@ private struct RecordingControlsView: View {
             }) {
                 Image(systemName: recorder.state == .paused ? "play.fill" : "pause.fill")
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(Self.ink)
                     .frame(width: 28, height: 28)
-                    .background(.primary.opacity(0.08))
+                    .background(.black.opacity(0.06))
                     .clipShape(Circle())
             }
             .buttonStyle(.plain)
@@ -90,9 +147,9 @@ private struct RecordingControlsView: View {
             Button(action: onRestart) {
                 Image(systemName: "arrow.counterclockwise")
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(Self.ink)
                     .frame(width: 28, height: 28)
-                    .background(.primary.opacity(0.08))
+                    .background(.black.opacity(0.06))
                     .clipShape(Circle())
             }
             .buttonStyle(.plain)
@@ -101,9 +158,9 @@ private struct RecordingControlsView: View {
             Button(action: onDelete) {
                 Image(systemName: "trash")
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.black.opacity(0.55))
                     .frame(width: 28, height: 28)
-                    .background(.primary.opacity(0.05))
+                    .background(.black.opacity(0.04))
                     .clipShape(Circle())
             }
             .buttonStyle(.plain)
@@ -111,7 +168,8 @@ private struct RecordingControlsView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .liquidGlass(in: Capsule())
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .environment(\.colorScheme, .light)
     }
 
     private func formatTime(_ seconds: TimeInterval) -> String {

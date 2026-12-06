@@ -52,18 +52,10 @@ final class RecordingBorderWindow: NSPanel {
 }
 
 private final class RecordingBorderView: NSView {
-    private static let rainbow: [CGColor] = [
-        NSColor(srgbRed: 0.20, green: 0.55, blue: 1.00, alpha: 1),
-        NSColor(srgbRed: 0.55, green: 0.35, blue: 1.00, alpha: 1),
-        NSColor(srgbRed: 1.00, green: 0.25, blue: 0.60, alpha: 1),
-        NSColor(srgbRed: 1.00, green: 0.45, blue: 0.20, alpha: 1),
-        NSColor(srgbRed: 1.00, green: 0.80, blue: 0.20, alpha: 1),
-        NSColor(srgbRed: 0.30, green: 0.85, blue: 0.55, alpha: 1),
-        NSColor(srgbRed: 0.20, green: 0.55, blue: 1.00, alpha: 1),
-    ].map(\.cgColor)
+    private static let rainbow: [CGColor] = RecordingRainbow.nsColors.map(\.cgColor)
 
     /// One lap around the frame.
-    private static let lapDuration: CFTimeInterval = 4
+    private static let lapDuration: CFTimeInterval = RecordingRainbow.lapDuration
 
     private let sharpLight = CALayer()
     private let softLight = CALayer()

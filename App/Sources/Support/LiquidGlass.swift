@@ -1,4 +1,5 @@
 // App/Sources/Support/LiquidGlass.swift
+import AppKit
 import SwiftUI
 
 extension View {
@@ -14,5 +15,50 @@ extension View {
 #else
         self.background(.ultraThinMaterial, in: shape)
 #endif
+    }
+}
+
+/// The colors of the light that circles a recording.
+enum RecordingRainbow {
+    static let nsColors: [NSColor] = [
+        NSColor(srgbRed: 0.20, green: 0.55, blue: 1.00, alpha: 1),
+        NSColor(srgbRed: 0.55, green: 0.35, blue: 1.00, alpha: 1),
+        NSColor(srgbRed: 1.00, green: 0.25, blue: 0.60, alpha: 1),
+        NSColor(srgbRed: 1.00, green: 0.45, blue: 0.20, alpha: 1),
+        NSColor(srgbRed: 1.00, green: 0.80, blue: 0.20, alpha: 1),
+        NSColor(srgbRed: 0.30, green: 0.85, blue: 0.55, alpha: 1),
+        NSColor(srgbRed: 0.20, green: 0.55, blue: 1.00, alpha: 1),
+    ]
+    static let colors: [Color] = nsColors.map(Color.init(nsColor:))
+
+    /// Seconds for one lap.
+    static let lapDuration: TimeInterval = 4
+}
+
+/// A rainbow edge that keeps circling `shape`, like the recording border.
+struct RainbowRing<S: InsettableShape>: View {
+    let shape: S
+    var lineWidth: CGFloat = 1.5
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.animation(paused: reduceMotion)) { context in
+            let progress = context.date.timeIntervalSinceReferenceDate
+                .truncatingRemainder(dividingBy: RecordingRainbow.lapDuration) / RecordingRainbow.lapDuration
+            let gradient = AngularGradient(
+                colors: RecordingRainbow.colors,
+                center: .center,
+                angle: .degrees(progress * 360)
+            )
+            ZStack {
+                // Soft glow under a sharp edge.
+                shape.strokeBorder(gradient, lineWidth: lineWidth * 3)
+                    .blur(radius: 3)
+                    .opacity(0.6)
+                shape.strokeBorder(gradient, lineWidth: lineWidth)
+            }
+        }
+        .allowsHitTesting(false)
     }
 }
