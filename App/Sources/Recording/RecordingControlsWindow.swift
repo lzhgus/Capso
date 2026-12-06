@@ -35,7 +35,7 @@ final class RecordingControlsWindow: NSPanel {
         self.hasShadow = false
         self.collectionBehavior = [.canJoinAllSpaces, .transient]
         self.isMovableByWindowBackground = true
-        self.sharingType = .none
+        self.sharingType = RecordingOverlayCapture.sharingType
 
         let view = RecordingControlsView(recorder: recorder, onStop: onStop, onRestart: onRestart, onDelete: onDelete)
         self.contentView = NSHostingView(rootView: view)
@@ -68,7 +68,7 @@ private struct RecordingControlsView: View {
                 .foregroundStyle(.red.opacity(0.95))
                 .frame(minWidth: 52, alignment: .leading)
 
-            Divider().frame(height: 18)
+            Divider().frame(height: 18).opacity(0.5)
 
             Button(action: {
                 if recorder.state == .recording {
@@ -79,9 +79,9 @@ private struct RecordingControlsView: View {
             }) {
                 Image(systemName: recorder.state == .paused ? "play.fill" : "pause.fill")
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(.primary)
                     .frame(width: 28, height: 28)
-                    .background(.white.opacity(0.08))
+                    .background(.primary.opacity(0.08))
                     .clipShape(Circle())
             }
             .buttonStyle(.plain)
@@ -90,9 +90,9 @@ private struct RecordingControlsView: View {
             Button(action: onRestart) {
                 Image(systemName: "arrow.counterclockwise")
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.92))
+                    .foregroundStyle(.primary)
                     .frame(width: 28, height: 28)
-                    .background(.white.opacity(0.08))
+                    .background(.primary.opacity(0.08))
                     .clipShape(Circle())
             }
             .buttonStyle(.plain)
@@ -101,9 +101,9 @@ private struct RecordingControlsView: View {
             Button(action: onDelete) {
                 Image(systemName: "trash")
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.72))
+                    .foregroundStyle(.secondary)
                     .frame(width: 28, height: 28)
-                    .background(.white.opacity(0.05))
+                    .background(.primary.opacity(0.05))
                     .clipShape(Circle())
             }
             .buttonStyle(.plain)
@@ -111,13 +111,7 @@ private struct RecordingControlsView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(.black.opacity(0.78))
-        .clipShape(Capsule())
-        .overlay(
-            Capsule()
-                .stroke(.white.opacity(0.08), lineWidth: 0.5)
-        )
-        .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
+        .liquidGlass(in: Capsule())
     }
 
     private func formatTime(_ seconds: TimeInterval) -> String {

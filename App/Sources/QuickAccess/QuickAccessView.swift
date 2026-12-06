@@ -83,17 +83,7 @@ struct QuickAccessView: View {
         }
         .padding(8)
         .background(hiddenEscapeButton)
-        .background(
-            .ultraThinMaterial,
-            in: RoundedRectangle(cornerRadius: Self.panelCornerRadius, style: .continuous)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: Self.panelCornerRadius, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: Self.panelCornerRadius, style: .continuous)
-                .stroke(panelStroke, lineWidth: 0.5)
-        )
-        .shadow(color: .black.opacity(0.24), radius: 18, y: 8)
-        .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
+        .liquidGlass(in: RoundedRectangle(cornerRadius: Self.panelCornerRadius, style: .continuous))
         .offset(y: isRevealed ? -2 : 0)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.26), value: isRevealed)
         .onHover { hovering in
@@ -118,10 +108,6 @@ struct QuickAccessView: View {
                 .padding(.bottom, 8)
             }
         }
-    }
-
-    private var panelStroke: Color {
-        isRevealed ? Color.primary.opacity(0.14) : Color.primary.opacity(0.08)
     }
 
     // MARK: - Thumbnail

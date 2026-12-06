@@ -73,12 +73,8 @@ final class MenuBarController: NSObject {
         let menu = NSMenu()
         menu.delegate = self
 
-        let captureAllInOne = menuItem(String(localized: "All-in-One"), action: #selector(captureAllInOne))
-        captureAllInOne.setShortcut(for: .captureAllInOne)
-        menu.addItem(captureAllInOne)
-
-        menu.addItem(.separator())
-
+        // Only what this build is used for: the three captures, the two
+        // occasional extras, the editor for masking, and the app basics.
         let captureArea = menuItem(String(localized: "Capture Area"), action: #selector(captureArea))
         captureArea.setShortcut(for: .captureArea)
         menu.addItem(captureArea)
@@ -87,77 +83,27 @@ final class MenuBarController: NSObject {
         captureFullscreen.setShortcut(for: .captureFullscreen)
         menu.addItem(captureFullscreen)
 
-        let captureWindow = menuItem(String(localized: "Capture Window"), action: #selector(captureWindow))
-        captureWindow.setShortcut(for: .captureWindow)
-        menu.addItem(captureWindow)
-
-        let pinFromClipboard = menuItem(String(localized: "Pin from Clipboard"), action: #selector(pinFromClipboard))
-        pinFromClipboard.setShortcut(for: .pinFromClipboard)
-        pinFromClipboard.toolTip = String(localized: "Float copied images, text, colors, or files above other windows")
-        menu.addItem(pinFromClipboard)
-        let togglePins = menuItem(String(localized: "Hide All Pins"), action: #selector(togglePins))
-        togglePins.setShortcut(for: .togglePins)
-        menu.addItem(togglePins)
-        menu.addItem(menuItem(String(localized: "Save All in Quick Access"), action: #selector(saveAllQuickAccess)))
-        menu.addItem(menuItem(String(localized: "Close Quick Access"), action: #selector(closeAllQuickAccess)))
-        menu.addItem(menuItem(String(localized: "Reopen Last Closed Screenshot"), action: #selector(reopenQuickAccess)))
-
-        let editClipboardImage = menuItem(String(localized: "Edit Clipboard Image"), action: #selector(editClipboardImage))
-        editClipboardImage.setShortcut(for: .editClipboardImage)
-        editClipboardImage.toolTip = String(localized: "Open the image currently copied to the clipboard in Annotate")
-        menu.addItem(editClipboardImage)
-
-        let openImageFile = menuItem(String(localized: "Open Image..."), action: #selector(openImageFile), key: "o", modifiers: [.command])
-        openImageFile.toolTip = String(localized: "Open an image file in Annotate")
-        menu.addItem(openImageFile)
-
-        menu.addItem(.separator())
-
-        let captureText = menuItem(String(localized: "Capture Text (OCR)"), action: #selector(captureText))
-        captureText.setShortcut(for: .captureText)
-        menu.addItem(captureText)
-
-        let captureAndTranslate = menuItem(String(localized: "Capture & Translate"), action: #selector(self.captureAndTranslate))
-        captureAndTranslate.setShortcut(for: .captureAndTranslate)
-        menu.addItem(captureAndTranslate)
-
-        let translateSelectedText = menuItem(String(localized: "Translate Selected Text"), action: #selector(self.translateSelectedText))
-        translateSelectedText.setShortcut(for: .translateSelectedText)
-        menu.addItem(translateSelectedText)
-
-        let translateTypedText = menuItem(String(localized: "Translate Typed Text"), action: #selector(self.translateTypedText))
-        translateTypedText.setShortcut(for: .translateTypedText)
-        menu.addItem(translateTypedText)
-
         let captureScrolling = menuItem(String(localized: "Scrolling Capture"), action: #selector(captureScrolling))
         captureScrolling.setShortcut(for: .captureScrolling)
         menu.addItem(captureScrolling)
 
-        let selfTimer = selfTimerMenuItem()
-        menu.addItem(selfTimer)
-
         menu.addItem(.separator())
-
-        let recordArea = menuItem(String(localized: "Record Area"), action: #selector(recordArea))
-        recordArea.setShortcut(for: .recordScreen)
-        menu.addItem(recordArea)
 
         let recordFullscreen = menuItem(String(localized: "Record Full Screen"), action: #selector(recordFullscreen))
         recordFullscreen.setShortcut(for: .recordFullscreen)
         menu.addItem(recordFullscreen)
 
-        menu.addItem(cameraPiPMenuItem())
+        let recordArea = menuItem(String(localized: "Record Area"), action: #selector(recordArea))
+        recordArea.setShortcut(for: .recordScreen)
+        menu.addItem(recordArea)
 
         menu.addItem(.separator())
 
         let screenshotHistory = menuItem(String(localized: "Screenshot History..."), action: #selector(openHistory))
         screenshotHistory.setShortcut(for: .screenshotHistory)
         menu.addItem(screenshotHistory)
-        menu.addItem(menuItem(String(localized: "Hide Desktop Icons"), action: #selector(toggleDesktopIcons)))
-        menu.addItem(.separator())
 
         menu.addItem(menuItem(String(localized: "Preferences..."), action: #selector(openPreferences), key: ",", modifiers: [.command]))
-        menu.addItem(menuItem(String(localized: "About Capso"), action: #selector(openAbout)))
         menu.addItem(.separator())
         menu.addItem(menuItem(String(localized: "Quit Capso"), action: #selector(quitApp), key: "q", modifiers: [.command]))
 

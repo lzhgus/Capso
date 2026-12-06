@@ -119,9 +119,7 @@ struct RecordingPreviewView: View {
                 .frame(maxHeight: .infinity, alignment: .top)
             }
         }
-        .background(.ultraThinMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .shadow(color: .black.opacity(0.3), radius: 8, y: 4)
+        .liquidGlass(in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private var dragThumbnail: NSImage {
