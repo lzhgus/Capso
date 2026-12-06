@@ -1,6 +1,36 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Clear Before Today" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "今日より前を消す"
+          }
+        }
+      }
+    },
+    "Delete Latest Capture" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最新のキャプチャを削除"
+          }
+        }
+      }
+    },
+    "Move the newest capture card's file to the Trash and remove it from history" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "一番新しいカードのファイルをゴミ箱に入れ、履歴からも消します"
+          }
+        }
+      }
+    },
     "Show" : {
       "localizations" : {
         "ja" : {

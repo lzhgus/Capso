@@ -836,6 +836,7 @@ final class RecordingCoordinator {
                     let duration = VideoThumbnail.formattedDuration(result.duration)
                     showRecordingPreview(thumbnail: nsThumb, duration: duration,
                                         tempURL: tempURL, format: format,
+                                        entryID: entryID,
                                         autoSaveTask: autoSaveTask)
                 }
                 afterStop?()
@@ -1091,6 +1092,7 @@ final class RecordingCoordinator {
 
     private func showRecordingPreview(thumbnail: NSImage?, duration: String,
                                       tempURL: URL, format: RecordingKit.RecordingFormat,
+                                      entryID: UUID,
                                       autoSaveTask: Task<URL?, Never>? = nil) {
         recordingPreviewWindow?.close()
         recordingPreviewWindow = nil
@@ -1121,6 +1123,31 @@ final class RecordingCoordinator {
         window.onClose = { [weak self] in
             self?.recordingPreviewWindow?.close()
             self?.recordingPreviewWindow = nil
+        }
+        window.onDeleteCapture = { [weak self, weak window] in
+            guard let window, !window.isDeletingCapture else { return }
+            window.isDeletingCapture = true
+            Task { @MainActor [weak self, weak window] in
+                // An auto-save still exporting finishes first, so its file
+                // is caught too. Without a saved file (none, or the
+                // auto-save failed and nothing was saved by hand), the raw
+                // capture is the only copy: put that in the Trash instead.
+                var autoSavedURL: URL?
+                if let autoSaveTask { autoSavedURL = await autoSaveTask.value }
+                guard CaptureTrash.moveToTrash(autoSavedURL ?? state.savedURL ?? tempURL) else {
+                    window?.isDeletingCapture = false
+                    CaptureTrash.signalFailure()
+                    return
+                }
+                if let window {
+                    if self?.recordingPreviewWindow === window {
+                        self?.recordingPreviewWindow = nil
+                    }
+                    window.close()
+                }
+                self?.historyCoordinator?.deleteCapture(id: entryID)
+                CaptureTrash.playDeletedSound()
+            }
         }
 
         CaptureCardStack.shared.add(window)

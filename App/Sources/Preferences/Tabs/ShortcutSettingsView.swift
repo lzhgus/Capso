@@ -34,12 +34,16 @@ extension KeyboardShortcuts.Name {
     static let captureLastArea = Self("captureLastArea")
     /// Unbound by default.
     static let togglePins = Self("togglePins")
+    /// Throws away the newest capture card: its saved file goes to the
+    /// Trash and its history entry is removed. Unbound by default.
+    static let deleteLatestCapture = Self("deleteLatestCapture")
 
     static let allCapso: [Self] = [
         .captureAllInOne, .captureArea, .captureFullscreen, .captureWindow, .captureText, .recordScreen,
         .recordFullscreen, .captureScrolling, .captureAreaToClipboard, .captureAreaAndShare,
         .captureAreaAndAnnotate, .captureAreaAndPin, .pinFromClipboard, .editClipboardImage, .screenshotHistory,
         .captureAndTranslate, .translateSelectedText, .translateTypedText, .selfTimerCapture, .captureLastArea, .togglePins,
+        .deleteLatestCapture,
     ]
 }
 
@@ -125,6 +129,12 @@ struct ShortcutSettingsView: View {
                     shortcutRow("Record Area", name: .recordScreen, showDivider: true)
                     shortcutRow("Record Full Screen", name: .recordFullscreen, showDivider: true)
                     shortcutRow("Screenshot History", name: .screenshotHistory, showDivider: true)
+                    shortcutRow(
+                        "Delete Latest Capture",
+                        name: .deleteLatestCapture,
+                        showDivider: true,
+                        help: "Move the newest capture card's file to the Trash and remove it from history"
+                    )
                 }
             }
 

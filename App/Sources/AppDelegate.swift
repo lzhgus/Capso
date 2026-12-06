@@ -196,6 +196,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         KeyboardShortcuts.onKeyDown(for: .togglePins) { [weak self] in
             self?.captureCoordinator?.togglePinsVisibility()
         }
+        KeyboardShortcuts.onKeyDown(for: .deleteLatestCapture) {
+            CaptureCardStack.shared.deleteNewest()
+        }
         KeyboardShortcuts.onKeyDown(for: .editClipboardImage) { [weak self] in
             self?.captureCoordinator?.editClipboardImage()
         }

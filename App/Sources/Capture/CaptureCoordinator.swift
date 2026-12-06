@@ -1954,6 +1954,16 @@ final class CaptureCoordinator {
                 self?.showQuickAccess(for: result, entryID: entryID, autoUpload: false, preferredFileURL: preferredFileURL, pasteboard: pasteboard)
             }
         }
+        window.onDeleteCapture = { [weak self, weak window] in
+            guard let self, let window else { return }
+            if let preferredFileURL, !CaptureTrash.moveToTrash(preferredFileURL) {
+                CaptureTrash.signalFailure()
+                return
+            }
+            self.dismissQuickAccessWindow(window)
+            self.historyCoordinator?.deleteCapture(id: entryID)
+            CaptureTrash.playDeletedSound()
+        }
         window.onClose = { [weak self, weak window] in
             guard let self, let window else { return }
             window.onDismissedUnused?()

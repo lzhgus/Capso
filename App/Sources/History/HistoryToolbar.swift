@@ -16,6 +16,13 @@ enum HistoryTab: Int, CaseIterable, Hashable {
     }
 }
 
+/// Which captures the trash menu clears.
+enum HistoryClearScope {
+    /// Everything captured before midnight today; today's captures stay.
+    case beforeToday
+    case all
+}
+
 /// What the history toolbar shares with the grid below it.
 @MainActor
 @Observable
@@ -23,15 +30,17 @@ final class HistoryToolbarModel {
     var tab: HistoryTab = .all
     var query = ""
     @ObservationIgnored var onTabChange: ((HistoryTab) -> Void)?
-    @ObservationIgnored var onClearAll: (() -> Void)?
+    @ObservationIgnored var onClear: ((HistoryClearScope) -> Void)?
+    /// Whether `scope` has anything to clear, so empty choices are greyed out.
+    @ObservationIgnored var canClear: ((HistoryClearScope) -> Bool)?
 }
 
 /// The history window's toolbar, built like Finder's and Photos': one
-/// system toolbar row with the filter in the middle and search and clear
-/// all at the trailing end. The system draws its Liquid Glass and keeps the
+/// system toolbar row with the filter in the middle and search and a
+/// trash menu at the trailing end. The system draws its Liquid Glass and keeps the
 /// scrolling grid clear of it.
 @MainActor
-final class HistoryToolbarController: NSObject, NSToolbarDelegate, NSSearchFieldDelegate {
+final class HistoryToolbarController: NSObject, NSToolbarDelegate, NSSearchFieldDelegate, NSMenuItemValidation {
     private static let filterID = NSToolbarItem.Identifier("CapsoHistoryFilter")
     private static let searchID = NSToolbarItem.Identifier("CapsoHistorySearch")
     private static let clearID = NSToolbarItem.Identifier("CapsoHistoryClear")
@@ -100,13 +109,29 @@ final class HistoryToolbarController: NSObject, NSToolbarDelegate, NSSearchField
             return item
 
         case Self.clearID:
-            let item = NSToolbarItem(itemIdentifier: itemIdentifier)
-            item.image = NSImage(systemSymbolName: "trash", accessibilityDescription: String(localized: "Clear All"))
-            item.label = String(localized: "Clear All")
-            item.toolTip = String(localized: "Clear All")
+            // Pressing the trash opens a menu, as Finder's action button
+            // does, so one click can never clear the history by itself.
+            let menu = NSMenu()
+            let beforeToday = NSMenuItem(
+                title: String(localized: "Clear Before Today"),
+                action: #selector(clearBeforeToday),
+                keyEquivalent: ""
+            )
+            let all = NSMenuItem(
+                title: String(localized: "Clear All"),
+                action: #selector(clearAll),
+                keyEquivalent: ""
+            )
+            for menuItem in [beforeToday, all] {
+                menuItem.target = self
+                menu.addItem(menuItem)
+            }
+            let item = NSMenuToolbarItem(itemIdentifier: itemIdentifier)
+            item.menu = menu
+            item.image = NSImage(systemSymbolName: "trash", accessibilityDescription: String(localized: "Clear History"))
+            item.label = String(localized: "Clear History")
+            item.toolTip = String(localized: "Clear History")
             item.isBordered = true
-            item.target = self
-            item.action = #selector(clearAll)
             return item
 
         default:
@@ -129,7 +154,19 @@ final class HistoryToolbarController: NSObject, NSToolbarDelegate, NSSearchField
         model.query = field.stringValue
     }
 
+    @objc private func clearBeforeToday() {
+        model.onClear?(.beforeToday)
+    }
+
     @objc private func clearAll() {
-        model.onClearAll?()
+        model.onClear?(.all)
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        switch menuItem.action {
+        case #selector(clearBeforeToday): model.canClear?(.beforeToday) ?? false
+        case #selector(clearAll): model.canClear?(.all) ?? false
+        default: true
+        }
     }
 }

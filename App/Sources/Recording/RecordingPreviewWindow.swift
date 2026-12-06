@@ -5,6 +5,8 @@ import SharedKit
 @MainActor
 final class RecordingPreviewWindow: NSPanel, StackedCaptureCard {
     var onClose: (() -> Void)?
+    var onDeleteCapture: (() -> Void)?
+    var isDeletingCapture = false
 
     /// Reactive state shared with the card view.
     let state: RecordingPreviewState
@@ -142,6 +144,7 @@ final class RecordingPreviewWindow: NSPanel, StackedCaptureCard {
     }
 
     override func close() {
+        guard !isClosing else { return }
         isClosing = true
         CaptureCardStack.shared.remove(self)
         autoDismissTimer?.invalidate()

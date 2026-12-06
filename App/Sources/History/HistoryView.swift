@@ -95,7 +95,12 @@ struct HistoryView: View {
                 grid
             }
         }
-        .onAppear { toolbar.onClearAll = clearAllWithUndo }
+        .onAppear {
+            toolbar.onClear = clearWithUndo
+            toolbar.canClear = { scope in
+                clearingIDs.isEmpty && !coordinator.entryIDs(in: scope).isEmpty
+            }
+        }
         .onChange(of: coordinator.currentFilter) { _, _ in
             selection = []
             anchorID = nil
@@ -201,11 +206,11 @@ struct HistoryView: View {
         }
     }
 
-    // MARK: - Clear all
+    // MARK: - Clear
 
-    private func clearAllWithUndo() {
+    private func clearWithUndo(_ scope: HistoryClearScope) {
         guard clearingIDs.isEmpty else { return }
-        let ids = coordinator.allEntryIDs()
+        let ids = coordinator.entryIDs(in: scope)
         guard !ids.isEmpty else { return }
         selection = []
         anchorID = nil
@@ -251,7 +256,7 @@ struct HistoryView: View {
         selectableEntries.filter { selection.contains($0.id) }
     }
 
-    /// Cards flying away during Clear All are out of reach of the keyboard.
+    /// Cards flying away while clearing are out of reach of the keyboard.
     private var selectableEntries: [HistoryEntry] {
         visibleEntries.filter { !clearingIDs.contains($0.id) }
     }

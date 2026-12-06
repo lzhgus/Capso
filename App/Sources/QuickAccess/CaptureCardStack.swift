@@ -10,6 +10,14 @@ protocol StackedCaptureCard: NSWindow {
     /// Starts the card's auto-close wait over, unless it is paused because
     /// the pointer is on the card or it is being dragged.
     func restartAutoDismissIfRunning()
+    /// Throws the capture away: its saved file goes to the Trash, its
+    /// history entry is removed and the card closes. If the file cannot be
+    /// moved, the card and history stay. Nil when the card has nothing to
+    /// delete.
+    var onDeleteCapture: (() -> Void)? { get }
+    /// True while a deletion waits on something (a recording's auto-save),
+    /// so the next press goes to the card below.
+    var isDeletingCapture: Bool { get }
 }
 
 /// One pile for screenshot and recording cards alike: the newest sits on
@@ -40,6 +48,17 @@ final class CaptureCardStack {
         restack()
     }
 
+    /// Deletes the capture on top of the pile: the newest card on any screen.
+    /// Pressing again deletes the next newest. Returns false when no card
+    /// is showing.
+    @discardableResult
+    func deleteNewest() -> Bool {
+        guard let card = cards.last(where: { $0.onDeleteCapture != nil && !$0.isDeletingCapture }),
+              let delete = card.onDeleteCapture else { return false }
+        delete()
+        return true
+    }
+
     func restack(skipping skipAnimation: (any StackedCaptureCard)? = nil) {
         var perScreen: [CGDirectDisplayID: [any StackedCaptureCard]] = [:]
         for card in cards {
@@ -50,5 +69,38 @@ final class CaptureCardStack {
                 card.repositionForStack(index: index, count: pile.count, animated: card !== skipAnimation)
             }
         }
+    }
+}
+
+/// Moves thrown-away captures to the Trash, so a capture deleted by mistake
+/// can still be put back from Finder.
+enum CaptureTrash {
+    private static let sound = NSSound(
+        contentsOfFile: "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/finder/move to trash.aif",
+        byReference: true
+    )
+
+    /// Returns false when the file is still where it was. A file that is
+    /// already gone counts as moved.
+    static func moveToTrash(_ url: URL) -> Bool {
+        guard FileManager.default.fileExists(atPath: url.path) else { return true }
+        do {
+            try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+            return true
+        } catch {
+            print("Failed to move capture to Trash: \(error)")
+            return false
+        }
+    }
+
+    /// Finder's own move-to-Trash sound, played once a capture is deleted.
+    static func playDeletedSound() {
+        sound?.stop()
+        sound?.play()
+    }
+
+    /// The capture was kept because its file could not be moved.
+    static func signalFailure() {
+        NSSound.beep()
     }
 }

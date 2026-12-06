@@ -52,6 +52,10 @@ final class HistoryCoordinator {
     private var dragFileURLs: [UUID: URL] = [:]
     private var dragPreparationTasks: [UUID: Task<Void, Never>] = [:]
     private var pendingCloudURLs = PendingHistoryCloudURLTracker()
+    /// Captures still being written to history, and those among them that
+    /// were deleted before the write finished.
+    private var insertsInFlight: Set<UUID> = []
+    private var deleteWhenInserted: Set<UUID> = []
     private var pdfImportTask: Task<Void, Never>?
 
     init(settings: AppSettings, store: HistoryStore? = nil) {
@@ -709,6 +713,7 @@ final class HistoryCoordinator {
         guard settings.historyEnabled, let store else { return entryID }
 
         pendingCloudURLs.begin(id: entryID)
+        insertsInFlight.insert(entryID)
         let entryDir = store.entriesDirectory.appendingPathComponent(entryID.uuidString, isDirectory: true)
         let fm = FileManager.default
 
@@ -780,6 +785,7 @@ final class HistoryCoordinator {
         guard settings.historyEnabled, let store else { return entryID }
 
         pendingCloudURLs.begin(id: entryID)
+        insertsInFlight.insert(entryID)
         let entryDir = store.entriesDirectory.appendingPathComponent(entryID.uuidString, isDirectory: true)
         let fm = FileManager.default
 
@@ -829,11 +835,23 @@ final class HistoryCoordinator {
 
     private func finishPendingHistoryInsert(id: UUID) {
         _ = pendingCloudURLs.finish(id: id)
-        loadEntries()
+        insertsInFlight.remove(id)
+        if deleteWhenInserted.remove(id) != nil {
+            deleteEntries(ids: [id])
+        } else {
+            loadEntries()
+        }
     }
 
     private func cancelPendingHistoryInsert(id: UUID) {
         pendingCloudURLs.cancel(id: id)
+        insertsInFlight.remove(id)
+        if deleteWhenInserted.remove(id) != nil, let store {
+            // The write failed part way: drop whatever files it left.
+            try? FileManager.default.removeItem(
+                at: store.entriesDirectory.appendingPathComponent(id.uuidString, isDirectory: true)
+            )
+        }
     }
 
     private func persistHeldCloudURLs(using store: HistoryStore) {
@@ -877,13 +895,20 @@ final class HistoryCoordinator {
         }
     }
 
-    /// Every capture in history, whatever tab is showing.
-    func allEntryIDs() -> Set<UUID> {
+    /// The captures `scope` covers, whatever tab is showing.
+    func entryIDs(in scope: HistoryClearScope) -> Set<UUID> {
         guard let store else { return [] }
-        return Set(((try? store.fetchAll(filter: .all)) ?? []).map(\.id))
+        let entries = (try? store.fetchAll(filter: .all)) ?? []
+        switch scope {
+        case .all:
+            return Set(entries.map(\.id))
+        case .beforeToday:
+            let startOfToday = Calendar.current.startOfDay(for: Date())
+            return Set(entries.filter { $0.createdAt < startOfToday }.map(\.id))
+        }
     }
 
-    /// Deletes exactly these captures. Clear All takes its list when the
+    /// Deletes exactly these captures. Clearing takes its list when the
     /// button is pressed, so captures made during the undo time are kept.
     func deleteEntries(ids: Set<UUID>) {
         guard let store, !ids.isEmpty else { return }
@@ -900,6 +925,16 @@ final class HistoryCoordinator {
             clearDragFileCache(for: entry)
         }
         loadEntries()
+    }
+
+    /// Deletes one capture, even one whose history write is still running:
+    /// then it is deleted as soon as the write finishes.
+    func deleteCapture(id: UUID) {
+        if insertsInFlight.contains(id) {
+            deleteWhenInserted.insert(id)
+        } else {
+            deleteEntries(ids: [id])
+        }
     }
 
     func clearAll() {

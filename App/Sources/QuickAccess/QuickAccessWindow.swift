@@ -22,6 +22,9 @@ final class QuickAccessWindow: NSPanel, StackedCaptureCard {
     var onPreview: (() -> Void)?
     var onClose: (() -> Void)?
     var onDismissedUnused: (() -> Void)?
+    var onDeleteCapture: (() -> Void)?
+    /// A screenshot is deleted at once.
+    var isDeletingCapture: Bool { false }
     /// Called with the public URL string when a cloud upload succeeds.
     var onUploadSucceeded: ((String) -> Void)?
 
