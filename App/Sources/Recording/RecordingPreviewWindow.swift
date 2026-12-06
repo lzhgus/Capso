@@ -4,12 +4,9 @@ import SharedKit
 
 @MainActor
 final class RecordingPreviewWindow: NSPanel {
-    var onSave: (() -> Void)?
     var onClose: (() -> Void)?
 
-    /// Reactive state for the in-place "Saving…" progress indicator. The
-    /// coordinator mutates `state.isSaving` / `state.saveProgress` during
-    /// export and the SwiftUI view re-renders automatically.
+    /// Reactive state shared with the card view.
     let state: RecordingPreviewState
 
     private var autoDismissTimer: Timer?
@@ -19,7 +16,6 @@ final class RecordingPreviewWindow: NSPanel {
     init(
         thumbnail: NSImage?,
         duration: String,
-        fileSize: String,
         state: RecordingPreviewState,
         settings: AppSettings,
         dragFileURL: @escaping () -> URL? = { nil }
@@ -27,8 +23,9 @@ final class RecordingPreviewWindow: NSPanel {
         self.state = state
         self.settings = settings
 
-        let windowWidth: CGFloat = 340
-        let windowHeight: CGFloat = 140
+        // Same size as a screenshot card.
+        let windowWidth: CGFloat = 288
+        let windowHeight: CGFloat = 166
 
         let screen = NSScreen.main ?? NSScreen.screens.first!
         let contentRect = QuickAccessStackGeometry.frame(
@@ -59,9 +56,7 @@ final class RecordingPreviewWindow: NSPanel {
         let view = RecordingPreviewView(
             thumbnail: thumbnail,
             duration: duration,
-            fileSize: fileSize,
             state: state,
-            onSave: { [weak self] in self?.onSave?() },
             onClose: { [weak self] in self?.onClose?() },
             dragFileURL: dragFileURL
         )
@@ -69,15 +64,6 @@ final class RecordingPreviewWindow: NSPanel {
         let hostingView = HoverTrackingHostingView(rootView: view)
         hostingView.onHoverChanged = { [weak self] hovering in self?.hoverChanged(hovering) }
         self.contentView = hostingView
-    }
-
-    /// Cancel the auto-dismiss timer for the duration of an in-progress
-    /// save. Without this, the timer might fire mid-export and silently
-    /// pull the preview window out from under the user even though the
-    /// save flow is still running.
-    func cancelAutoDismissForSave() {
-        autoDismissTimer?.invalidate()
-        autoDismissTimer = nil
     }
 
     func show() {
@@ -118,7 +104,7 @@ final class RecordingPreviewWindow: NSPanel {
     /// Keep the preview up while the pointer is on it (to drag or click),
     /// and restart the full auto-close countdown once it leaves.
     private func hoverChanged(_ hovering: Bool) {
-        guard !state.isSaving else { return }
+        state.isHovering = hovering
         if hovering {
             autoDismissTimer?.invalidate()
             autoDismissTimer = nil

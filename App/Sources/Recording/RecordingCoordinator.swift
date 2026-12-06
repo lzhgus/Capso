@@ -830,12 +830,11 @@ final class RecordingCoordinator {
                         outputFormat: EditorOutputFormat(recordingFormat: format)
                     )
                 } else {
-                    // Quick-preview flow: show thumbnail preview with Save/Copy/Discard
+                    // Quick-preview flow: a thumbnail card to drag the recording from
                     let thumbnail = await VideoThumbnail.extractThumbnail(from: tempURL)
                     let nsThumb = thumbnail.map { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }
-                    let size = VideoThumbnail.formattedFileSize(VideoThumbnail.fileSize(at: tempURL))
                     let duration = VideoThumbnail.formattedDuration(result.duration)
-                    showRecordingPreview(thumbnail: nsThumb, duration: duration, fileSize: size,
+                    showRecordingPreview(thumbnail: nsThumb, duration: duration,
                                         tempURL: tempURL, format: format,
                                         autoSaveTask: autoSaveTask)
                 }
@@ -920,45 +919,6 @@ final class RecordingCoordinator {
             settings.warnAboutLowDiskSpace = false
         }
         return response == .alertFirstButtonReturn
-    }
-
-    private func restartRecording() {
-        guard let format = currentRecordingFormat else { return }
-        let restoredCameraPiPState = currentCameraEnabled ? cameraPiPWindow?.restartRestorationState : nil
-
-        Task {
-            do {
-                let result = try await recorder.stopRecording()
-                // Discard temp file — restart should not show preview.
-                try? FileManager.default.removeItem(at: result.fileURL)
-                hideRecordingUI()
-
-                startRecording(
-                    format: format,
-                    cameraEnabled: currentCameraEnabled,
-                    micEnabled: currentMicEnabled,
-                    systemAudioEnabled: currentSystemAudioEnabled,
-                    restoredCameraPiPState: restoredCameraPiPState
-                )
-            } catch {
-                print("Failed to restart recording: \(error)")
-                hideRecordingUI()
-            }
-        }
-    }
-
-    private func confirmDeleteRecording() {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = String(localized: "Delete this recording?")
-        alert.informativeText = String(localized: "The current recording will be permanently discarded.")
-        alert.addButton(withTitle: String(localized: "Delete"))
-        alert.addButton(withTitle: String(localized: "Cancel"))
-
-        let response = alert.runModal()
-        guard response == .alertFirstButtonReturn else { return }
-
-        discardRecording(keepInTrash: false)
     }
 
     private func registerRecordingEscape() {
@@ -1064,16 +1024,6 @@ final class RecordingCoordinator {
         }
     }
 
-    private func showRecordingSaveFailureAlert(format: RecordingKit.RecordingFormat) {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = String(localized: "Couldn't save recording")
-        let kind = format == .gif ? String(localized: "GIF") : String(localized: "video")
-        alert.informativeText = String(localized: "Saving the \(kind) to \(settings.exportLocation.path) failed. The recording is still available in the preview — close this dialog and try Save again, or use Copy.")
-        alert.addButton(withTitle: String(localized: "OK"))
-        alert.runModal()
-    }
-
     private func showRecordingCopyFailureAlert(
         format: RecordingKit.RecordingFormat,
         previewAvailable: Bool
@@ -1126,7 +1076,7 @@ final class RecordingCoordinator {
         }
     }
 
-    private func showRecordingPreview(thumbnail: NSImage?, duration: String, fileSize: String,
+    private func showRecordingPreview(thumbnail: NSImage?, duration: String,
                                       tempURL: URL, format: RecordingKit.RecordingFormat,
                                       autoSaveTask: Task<URL?, Never>? = nil) {
         recordingPreviewWindow?.close()
@@ -1134,7 +1084,7 @@ final class RecordingCoordinator {
 
         let state = RecordingPreviewState()
         let window = RecordingPreviewWindow(
-            thumbnail: thumbnail, duration: duration, fileSize: fileSize,
+            thumbnail: thumbnail, duration: duration,
             state: state, settings: settings,
             dragFileURL: {
                 // Hand out the finished MP4/GIF. While an auto-save is still
@@ -1155,57 +1105,7 @@ final class RecordingCoordinator {
             }
         }
 
-        window.onSave = { [weak self, weak window] in
-            guard let self else { return }
-            if let autoSaveTask, !state.autoSaveFailed {
-                // Already saved (or saving) to the export folder: reveal it
-                // instead of writing a duplicate file. If the auto-save
-                // fails, the alert asks for Save again, which then takes the
-                // regular export path below.
-                Task { @MainActor in
-                    guard let savedURL = await autoSaveTask.value else {
-                        self.showRecordingSaveFailureAlert(format: format)
-                        return
-                    }
-                    NSWorkspace.shared.activateFileViewerSelecting([savedURL])
-                }
-                return
-            }
-            // Ignore further clicks while a save is in flight — without
-            // this guard, repeated clicks during a slow GIF export would
-            // queue up multiple identical saves and write duplicate files.
-            guard !state.isSaving else { return }
-            state.isSaving = true
-            state.saveProgress = 0
-            state.progressLabel = String(localized: "Saving…")
-            window?.cancelAutoDismissForSave()
-
-            Task { @MainActor in
-                let result = await self.exportRecording(tempURL, format: format) { progress in
-                    // VideoExporter calls this from background contexts;
-                    // hop to MainActor to mutate Observable state safely.
-                    Task { @MainActor in
-                        state.saveProgress = progress
-                    }
-                }
-
-                if result != nil {
-                    self.recordingPreviewWindow?.close()
-                    self.recordingPreviewWindow = nil
-                } else {
-                    // Reset state so the buttons return and the user can
-                    // retry without restarting the recording.
-                    state.isSaving = false
-                    state.saveProgress = 0
-                    self.showRecordingSaveFailureAlert(format: format)
-                }
-            }
-        }
-
         window.onClose = { [weak self] in
-            // Closing mid-export would orphan the temp file with no UI to
-            // recover from. Block until the save finishes.
-            guard !state.isSaving else { return }
             self?.recordingPreviewWindow?.close()
             self?.recordingPreviewWindow = nil
         }
@@ -1539,9 +1439,7 @@ final class RecordingCoordinator {
             recordingFrame: recordingFrame,
             screen: screen,
             recorder: recorder,
-            onStop: { [weak self] in self?.stopRecording() },
-            onRestart: { [weak self] in self?.restartRecording() },
-            onDelete: { [weak self] in self?.confirmDeleteRecording() }
+            onStop: { [weak self] in self?.stopRecording() }
         )
         controlsWindow?.show()
     }

@@ -71,7 +71,7 @@ final class QuickAccessWindow: NSPanel {
         ))
 
         let windowWidth: CGFloat = 288
-        let windowHeight: CGFloat = 200
+        let windowHeight: CGFloat = 166
 
         let contentRect = QuickAccessStackGeometry.frame(
             position: settings.quickAccessPosition,

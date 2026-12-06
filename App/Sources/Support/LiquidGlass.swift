@@ -18,6 +18,24 @@ extension View {
     }
 }
 
+/// A small round native-glass close button for capture cards.
+struct GlassCloseButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.system(size: 10, weight: .bold))
+                .frame(width: 24, height: 24)
+                .liquidGlass(in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help("Close")
+        .accessibilityLabel(Text("Close"))
+    }
+}
+
 /// The colors of the light that circles a recording.
 enum RecordingRainbow {
     static let nsColors: [NSColor] = [

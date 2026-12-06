@@ -5,8 +5,8 @@ import RecordingKit
 
 @MainActor
 final class RecordingControlsWindow: NSPanel {
-    init(recordingFrame: CGRect, screen: NSScreen, recorder: ScreenRecorder, onStop: @escaping () -> Void, onRestart: @escaping () -> Void, onDelete: @escaping () -> Void) {
-        let width: CGFloat = 265
+    init(recordingFrame: CGRect, screen: NSScreen, recorder: ScreenRecorder, onStop: @escaping () -> Void) {
+        let width: CGFloat = 172
         let height: CGFloat = 60
 
         let screenFrame = screen.visibleFrame
@@ -40,7 +40,7 @@ final class RecordingControlsWindow: NSPanel {
         let container = NSView(frame: NSRect(x: 0, y: 0, width: width, height: height))
         let barFrame = container.bounds.insetBy(dx: Self.glowMargin, dy: Self.glowMargin)
         let controls = NSHostingView(rootView: RecordingControlsView(
-            recorder: recorder, onStop: onStop, onRestart: onRestart, onDelete: onDelete
+            recorder: recorder, onStop: onStop
         ))
         controls.sizingOptions = []
         let bar = Self.makeGlass(frame: barFrame, content: controls)
@@ -92,70 +92,47 @@ private final class ClickThroughHostingView<Content: View>: NSHostingView<Conten
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
+/// Timer, then finish and pause side by side.
 private struct RecordingControlsView: View {
     let recorder: ScreenRecorder
     let onStop: () -> Void
-    let onRestart: () -> Void
-    let onDelete: () -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
-            Button(action: onStop) {
-                Image(systemName: "stop.fill")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(.red.opacity(0.95))
-                    .frame(width: 28, height: 28)
-                    .background(.red.opacity(0.14))
-                    .clipShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .help("Stop recording")
-
+        HStack(spacing: 10) {
             Text(formatTime(recorder.elapsedTime))
                 .font(.system(size: 14, weight: .semibold, design: .monospaced))
                 .foregroundStyle(.red.opacity(0.95))
                 .frame(minWidth: 52, alignment: .leading)
 
-            Divider().frame(height: 18).opacity(0.5)
-
-            Button(action: {
-                if recorder.state == .recording {
-                    recorder.pause()
-                } else if recorder.state == .paused {
-                    recorder.resume()
+            HStack(spacing: 8) {
+                Button(action: onStop) {
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.red.opacity(0.95))
+                        .frame(width: 28, height: 28)
+                        .background(.red.opacity(0.14))
+                        .clipShape(Circle())
                 }
-            }) {
-                Image(systemName: recorder.state == .paused ? "play.fill" : "pause.fill")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .frame(width: 28, height: 28)
-                    .background(.primary.opacity(0.08))
-                    .clipShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .help(recorder.state == .paused ? "Resume recording" : "Pause recording")
+                .buttonStyle(.plain)
+                .help("Stop recording")
 
-            Button(action: onRestart) {
-                Image(systemName: "arrow.counterclockwise")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .frame(width: 28, height: 28)
-                    .background(.primary.opacity(0.08))
-                    .clipShape(Circle())
+                Button(action: {
+                    if recorder.state == .recording {
+                        recorder.pause()
+                    } else if recorder.state == .paused {
+                        recorder.resume()
+                    }
+                }) {
+                    Image(systemName: recorder.state == .paused ? "play.fill" : "pause.fill")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .frame(width: 28, height: 28)
+                        .background(.primary.opacity(0.08))
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .help(recorder.state == .paused ? "Resume recording" : "Pause recording")
             }
-            .buttonStyle(.plain)
-            .help("Restart recording")
-
-            Button(action: onDelete) {
-                Image(systemName: "trash")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 28, height: 28)
-                    .background(.primary.opacity(0.05))
-                    .clipShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .help("Delete recording")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
