@@ -45,6 +45,16 @@ final class RecordingBorderWindow: NSPanel {
 
         let borderView = RecordingBorderView(frame: NSRect(origin: .zero, size: windowFrame.size))
         self.contentView = borderView
+        self.borderView = borderView
+    }
+
+    private var borderView: RecordingBorderView?
+
+    /// Rounds the light to follow corners of `radius` on the rect this window
+    /// was made for, so it hugs a rounded window instead of cutting square
+    /// corners around it.
+    func setCornerRadius(_ radius: CGFloat) {
+        borderView?.cornerRadius = max(0, radius)
     }
 
     func show() {
@@ -58,6 +68,11 @@ private final class RecordingBorderView: NSView {
 
     /// One lap around the frame.
     private static let lapDuration: CFTimeInterval = RecordingRainbow.lapDuration
+
+    /// Corner radius of the rect the window was made for (inside `outset`).
+    var cornerRadius: CGFloat = 0 {
+        didSet { layoutLights() }
+    }
 
     private let sharpLight = CALayer()
     private let softLight = CALayer()
@@ -110,7 +125,13 @@ private final class RecordingBorderView: NSView {
         CATransaction.setDisableActions(true)
         let width = RecordingBorderWindow.borderWidth
         // Keep the stroke in the outer `borderWidth` of the window.
-        let path = CGPath(rect: bounds.insetBy(dx: width / 2, dy: width / 2), transform: nil)
+        let strokeRect = bounds.insetBy(dx: width / 2, dy: width / 2)
+        // The stroke runs `outset - width / 2` outside the rect, so its
+        // corners are that much rounder to stay concentric with it.
+        let radius = cornerRadius > 0
+            ? min(cornerRadius + RecordingBorderWindow.outset - width / 2, min(strokeRect.width, strokeRect.height) / 2)
+            : 0
+        let path = CGPath(roundedRect: strokeRect, cornerWidth: radius, cornerHeight: radius, transform: nil)
         // A square that covers the frame at any angle, so rotating it never
         // shows a corner.
         let side = hypot(bounds.width, bounds.height)

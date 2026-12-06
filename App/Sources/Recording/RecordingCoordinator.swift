@@ -1466,8 +1466,16 @@ final class RecordingCoordinator {
         // ScreenCaptureKit from capturing the red border in the recording.
         let borderInset: CGFloat = 3
         let borderFrame = recordingFrame.insetBy(dx: -borderInset, dy: -borderInset)
-        borderWindow = RecordingBorderWindow(frame: borderFrame, screen: screen)
-        borderWindow?.show()
+        let border = RecordingBorderWindow(frame: borderFrame, screen: screen)
+        borderWindow = border
+        border.show()
+        // A recorded window has rounded corners: follow them.
+        if case .window(let windowID) = selectedTarget {
+            Task { @MainActor [weak border] in
+                guard let radius = await WindowCornerRadius.measure(windowID: windowID), radius > 0 else { return }
+                border?.setCornerRadius(radius + borderInset)
+            }
+        }
     }
 
     private func showCameraPiP(restorationState: CameraPiPRestorationState? = nil) {
