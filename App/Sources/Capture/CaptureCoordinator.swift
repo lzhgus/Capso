@@ -1870,25 +1870,36 @@ final class CaptureCoordinator {
             self.dismissQuickAccessWindow(window)
         }
         window.onSaveAs = { [weak self, weak window] in
-            guard let self, let window,
-                  let savedFileURL = ScreenshotSavePanel.save(
-                      result.image,
-                      output: self.settings.screenshotOutputOptions,
-                      date: result.timestamp,
-                      sourceAppName: result.appName,
-                      sourceWindowTitle: result.windowName,
-                      template: self.settings.screenshotFilenameTemplate
-                  ) else { return }
-            if self.settings.screenshotAutoCopy,
-               self.settings.screenshotClipboardContent == .filePath {
-                self.copyScreenshotToClipboard(
-                    result,
-                    entryID: entryID,
-                    preferredFileURL: savedFileURL,
-                    pasteboard: pasteboard
-                )
+            guard let self, let window else { return }
+            // The card's auto-dismiss timer does not fire during the modal
+            // session, then becomes overdue and closes the card the moment
+            // the panel returns. Hold it across Save As so Cancel leaves the
+            // card up.
+            window.suspendAutoDismiss()
+            ScreenshotSavePanel.save(
+                result.image,
+                output: self.settings.screenshotOutputOptions,
+                date: result.timestamp,
+                sourceAppName: result.appName,
+                sourceWindowTitle: result.windowName,
+                template: self.settings.screenshotFilenameTemplate
+            ) { [weak self, weak window] savedFileURL in
+                guard let self, let window else { return }
+                guard let savedFileURL else {
+                    window.resumeAutoDismiss()
+                    return
+                }
+                if self.settings.screenshotAutoCopy,
+                   self.settings.screenshotClipboardContent == .filePath {
+                    self.copyScreenshotToClipboard(
+                        result,
+                        entryID: entryID,
+                        preferredFileURL: savedFileURL,
+                        pasteboard: pasteboard
+                    )
+                }
+                self.dismissQuickAccessWindow(window)
             }
-            self.dismissQuickAccessWindow(window)
         }
         window.onAnnotate = { [weak self, weak window] in
             guard let self, let window else { return }
