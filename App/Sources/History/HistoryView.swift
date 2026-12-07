@@ -11,6 +11,9 @@ struct HistoryView: View {
 
     @State private var selection: Set<UUID> = []
     @State private var anchorID: UUID?
+    /// What was selected when the anchor was last set: a Shift-click adds
+    /// its range to this, so cards picked earlier with Command stay picked.
+    @State private var rangeBase: Set<UUID> = []
     @State private var columns = 1
     /// Cards fly away at once; the history is only cleared after the undo
     /// window passes.
@@ -104,6 +107,7 @@ struct HistoryView: View {
         .onChange(of: coordinator.currentFilter) { _, _ in
             selection = []
             anchorID = nil
+            rangeBase = selection
         }
         // Quitting during the undo time still clears what was shown as cleared.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
@@ -219,6 +223,7 @@ struct HistoryView: View {
         guard !ids.isEmpty else { return }
         selection = []
         anchorID = nil
+        rangeBase = selection
         withAnimation(.easeOut(duration: 0.25)) { clearingIDs = ids }
         clearTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(Self.undoSeconds))
@@ -288,12 +293,16 @@ struct HistoryView: View {
         if modifiers.contains(.command) {
             if selection.remove(id) == nil { selection.insert(id) }
             anchorID = id
+            rangeBase = selection
         } else if modifiers.contains(.shift), let anchorID,
                   let from = ids.firstIndex(of: anchorID), let to = ids.firstIndex(of: id) {
-            selection = Set(ids[min(from, to)...max(from, to)])
+            // The range from the anchor joins what was already picked; a
+            // second Shift-click redraws only this range.
+            selection = rangeBase.union(ids[min(from, to)...max(from, to)])
         } else {
             selection = [id]
             anchorID = id
+            rangeBase = selection
         }
     }
 
@@ -303,6 +312,7 @@ struct HistoryView: View {
         guard let current = anchorID.flatMap(ids.firstIndex(of:)) else {
             selection = [ids[0]]
             anchorID = ids[0]
+            rangeBase = selection
             return
         }
         let step: Int
@@ -319,6 +329,7 @@ struct HistoryView: View {
             selection = [next]
         }
         anchorID = next
+        rangeBase = selection
     }
 
     private func confirmDelete(_ entries: [HistoryEntry]) {
@@ -344,6 +355,7 @@ struct HistoryView: View {
             .flatMap { first in ids.dropFirst(first).first { !selection.contains($0) } }
         selection = nextID.map { [$0] } ?? []
         anchorID = nextID
+        rangeBase = selection
         Task {
             for entry in entries {
                 if alsoDeleteCloud, entry.cloudURL != nil {
