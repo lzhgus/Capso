@@ -110,12 +110,12 @@ final class CaptureCardStack {
         let id = screen.displayID
         let photos = cards
             .filter { $0.stackScreen.displayID == id }
-            .map { Self.photoRect(of: $0.stackFrame.isEmpty ? $0.frame : $0.stackFrame) }
-        guard let first = photos.first else {
+            .map { (id: ObjectIdentifier($0), rect: Self.photoRect(of: $0.stackFrame.isEmpty ? $0.frame : $0.stackFrame)) }
+        guard let first = photos.first?.rect else {
             trays[id]?.close { [weak self] in self?.trays[id] = nil }
             return
         }
-        let union = photos.dropFirst().reduce(first) { $0.union($1) }
+        let union = photos.dropFirst().reduce(first) { $0.union($1.rect) }
         // After a resolution or display change the old tray's window and
         // coordinates no longer fit the screen: start a new one.
         if let old = trays[id], old.screenFrame != screen.frame {
@@ -125,7 +125,7 @@ final class CaptureCardStack {
         let tray = trays[id] ?? CardTray(screen: screen)
         if trays[id] == nil, trayHideCount > 0 { tray.hide() }
         trays[id] = tray
-        tray.set(union, duration: duration, timing: timing)
+        tray.set(union, photos: photos, duration: duration, timing: timing)
     }
 
     func restack(skipping skipAnimation: (any StackedCaptureCard)? = nil) {

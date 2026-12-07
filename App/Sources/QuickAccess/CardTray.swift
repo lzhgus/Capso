@@ -3,18 +3,30 @@ import AppKit
 import QuartzCore
 
 /// A frame of soft white light around the pile of capture cards on one
-/// screen. It holds exactly the photos in the pile: it stretches up as a
-/// card flies in and shrinks back as cards leave, and while any card is
-/// there it keeps glowing quietly, brightening for a moment when a new
+/// screen, with a fainter white edge round each photo so it is clear
+/// where every photo ends. It holds exactly the photos in the pile: it
+/// stretches up as a card flies in and shrinks back as cards leave, and
+/// while any card is there it keeps glowing quietly, flashing when a new
 /// photo lands.
 @MainActor
 final class CardTray {
     /// Space between the photos and the frame.
-    static let padding: CGFloat = 6
+    static let padding: CGFloat = 16
+    /// Space between a photo and its own edge of light.
+    static let photoGap: CGFloat = 3
+
+    typealias Photo = (id: ObjectIdentifier, rect: CGRect)
 
     private let window: NSPanel
     private let shade = CAShapeLayer()
     private let line = CAShapeLayer()
+    /// The edge round each photo, drawn the same two ways but fainter.
+    /// Each photo has its own pair, so each can move from where it is shown.
+    private var photoEdges: [ObjectIdentifier: (shade: CAShapeLayer, line: CAShapeLayer)] = [:]
+    /// The photos the edges were last set to, in screen coordinates.
+    private var photos: [Photo] = []
+    private let root: CALayer
+    private let scale: CGFloat
     private let screenOrigin: CGPoint
     /// The screen's frame when the tray was made; a tray for a screen whose
     /// size or place has since changed is replaced.
@@ -35,6 +47,9 @@ final class CardTray {
     private static let restWidth: CGFloat = 2
     private static let restBloom: CGFloat = 8
     private static var cornerRadius: CGFloat { CaptureCardStack.photoCornerRadius + padding }
+    private static let photoOpacity: Float = 0.6
+    private static let photoWidth: CGFloat = 1.2
+    private static var photoRadius: CGFloat { CaptureCardStack.photoCornerRadius + photoGap }
 
     init(screen: NSScreen) {
         screenOrigin = screen.frame.origin
@@ -60,7 +75,8 @@ final class CardTray {
         let view = NSView(frame: CGRect(origin: .zero, size: screen.frame.size))
         view.wantsLayer = true
         window.contentView = view
-        let scale = screen.backingScaleFactor
+        root = view.layer ?? CALayer()
+        scale = screen.backingScaleFactor
 
         // A dark pass under the light keeps it readable over white.
         shade.strokeColor = NSColor.black.withAlphaComponent(0.4).cgColor
@@ -78,52 +94,137 @@ final class CardTray {
             layer.shadowOffset = .zero
             layer.contentsScale = scale
             layer.opacity = Self.restOpacity
-            view.layer?.addSublayer(layer)
+            root.addSublayer(layer)
         }
     }
 
+    private var photoLayers: [CAShapeLayer] {
+        photoEdges.values.flatMap { [$0.shade, $0.line] }
+    }
+
+    private func makePhotoEdge() -> (shade: CAShapeLayer, line: CAShapeLayer) {
+        let shade = CAShapeLayer()
+        shade.strokeColor = NSColor.black.withAlphaComponent(0.3).cgColor
+        shade.lineWidth = Self.photoWidth + 1.5
+        shade.shadowColor = NSColor.black.cgColor
+        shade.shadowOpacity = 0.4
+        shade.shadowRadius = 2
+        let line = CAShapeLayer()
+        line.strokeColor = NSColor.white.cgColor
+        line.lineWidth = Self.photoWidth
+        line.shadowColor = NSColor.white.cgColor
+        line.shadowOpacity = 1
+        line.shadowRadius = 4
+        for layer in [shade, line] {
+            layer.fillColor = nil
+            layer.shadowOffset = .zero
+            layer.contentsScale = scale
+            layer.opacity = Self.photoOpacity
+            root.addSublayer(layer)
+        }
+        return (shade, line)
+    }
+
     /// Moves the frame to `newRect` (the photos' union, screen coordinates)
-    /// over `duration`. The first time, it grows up from the bottom edge.
-    func set(_ newRect: CGRect, duration: CFTimeInterval, timing: CAMediaTimingFunction) {
+    /// and the photo edges to `newPhotos` over `duration`. The first time,
+    /// the frame grows up from the bottom edge; a new photo's edge opens
+    /// out from its middle.
+    func set(_ newRect: CGRect, photos newPhotos: [Photo], duration: CFTimeInterval, timing: CAMediaTimingFunction) {
         let target = newRect.insetBy(dx: -Self.padding, dy: -Self.padding)
-        guard target != rect || isClosing else { return }
+        let photosChanged = newPhotos.map(\.id) != photos.map(\.id) || newPhotos.map(\.rect) != photos.map(\.rect)
+        guard target != rect || photosChanged || isClosing else { return }
+        let frameMoves = target != rect || isClosing
         isClosing = false
         closeID = UUID()
-        dropStreaks()
-        let from = rect.isEmpty
-            ? CGRect(x: target.minX, y: target.minY, width: target.width, height: Self.cornerRadius * 2)
-            : rect
-        rect = target
-        for layer in [shade, line] {
-            // Start from where the frame is on screen, even mid-move.
-            let shownPath = layer.presentation()?.path
-            let shownShadow = layer.presentation()?.shadowPath
-            layer.removeAnimation(forKey: "close")
-            layer.opacity = Self.restOpacity
-            layer.path = path(for: target)
-            layer.shadowPath = shadowPath(for: target, layer: layer)
-            guard duration > 0 else { continue }
-            let grow = CABasicAnimation(keyPath: "path")
-            grow.fromValue = shownPath ?? path(for: from)
-            let glow = CABasicAnimation(keyPath: "shadowPath")
-            glow.fromValue = shownShadow ?? shadowPath(for: from, layer: layer)
-            // Each part needs the length too: a group does not stretch them.
-            grow.duration = duration
-            glow.duration = duration
-            let group = CAAnimationGroup()
-            group.animations = [grow, glow]
-            group.duration = duration
-            group.timingFunction = timing
-            layer.add(group, forKey: "grow")
+        // Only a change of shape cuts short a flash still running round
+        // the frame; a photo moving inside it leaves the flash be.
+        if frameMoves {
+            dropStreaks()
+            let from = rect.isEmpty
+                ? CGRect(x: target.minX, y: target.minY, width: target.width, height: Self.cornerRadius * 2)
+                : rect
+            rect = target
+            for layer in [shade, line] {
+                // Start from where the frame is on screen, even mid-move.
+                let shownPath = layer.presentation()?.path
+                let shownShadow = layer.presentation()?.shadowPath
+                layer.removeAnimation(forKey: "close")
+                layer.opacity = Self.restOpacity
+                layer.path = path(for: target)
+                layer.shadowPath = shadowPath(for: target, layer: layer)
+                guard duration > 0 else {
+                    layer.removeAnimation(forKey: "grow")
+                    continue
+                }
+                let grow = CABasicAnimation(keyPath: "path")
+                grow.fromValue = shownPath ?? path(for: from)
+                let glow = CABasicAnimation(keyPath: "shadowPath")
+                glow.fromValue = shownShadow ?? shadowPath(for: from, layer: layer)
+                // Each part needs the length too: a group does not stretch them.
+                grow.duration = duration
+                glow.duration = duration
+                let group = CAAnimationGroup()
+                group.animations = [grow, glow]
+                group.duration = duration
+                group.timingFunction = timing
+                layer.add(group, forKey: "grow")
+            }
         }
+        setPhotos(newPhotos, duration: duration, timing: timing)
         if !window.isVisible, !isHidden { window.orderFrontRegardless() }
+    }
+
+    /// Moves each photo's edge to its new place. A photo that stays moves
+    /// from where it was; a new one opens out from its middle; one that has
+    /// gone is dropped.
+    private func setPhotos(_ newPhotos: [Photo], duration: CFTimeInterval, timing: CAMediaTimingFunction) {
+        photos = newPhotos
+        let kept = Set(newPhotos.map(\.id))
+        for (id, edge) in photoEdges where !kept.contains(id) {
+            edge.shade.removeFromSuperlayer()
+            edge.line.removeFromSuperlayer()
+            photoEdges[id] = nil
+        }
+        for photo in newPhotos {
+            let isNew = photoEdges[photo.id] == nil
+            let edge = photoEdges[photo.id] ?? makePhotoEdge()
+            photoEdges[photo.id] = edge
+            let toPath = photoPath(photo.rect)
+            for layer in [edge.shade, edge.line] {
+                // Start from where the edge is on screen, even mid-move.
+                let shown = isNew
+                    ? photoPath(CGRect(x: photo.rect.midX - 2, y: photo.rect.midY - 2, width: 4, height: 4))
+                    : layer.presentation()?.path ?? layer.path
+                layer.removeAnimation(forKey: "close")
+                layer.opacity = Self.photoOpacity
+                layer.path = toPath
+                guard duration > 0 else {
+                    layer.removeAnimation(forKey: "move")
+                    continue
+                }
+                let move = CABasicAnimation(keyPath: "path")
+                move.fromValue = shown
+                move.duration = duration
+                move.timingFunction = timing
+                layer.add(move, forKey: "move")
+            }
+        }
+    }
+
+    /// A rounded outline `photoGap` outside a photo.
+    private func photoPath(_ screenRect: CGRect) -> CGPath {
+        let local = screenRect
+            .insetBy(dx: -Self.photoGap, dy: -Self.photoGap)
+            .offsetBy(dx: -screenOrigin.x, dy: -screenOrigin.y)
+        let radius = min(Self.photoRadius, local.width / 2, local.height / 2)
+        return CGPath(roundedRect: local, cornerWidth: radius, cornerHeight: radius, transform: nil)
     }
 
     /// A flash as a photo lands, `delay` seconds from now: two sharp
     /// streaks shoot from the top of the frame down either side and meet at
     /// the bottom, where the whole frame flares white and settles back.
     func flash(after delay: CFTimeInterval) {
-        guard !rect.isEmpty, let root = line.superlayer else { return }
+        guard !rect.isEmpty else { return }
         let local = rect.offsetBy(dx: -screenOrigin.x, dy: -screenOrigin.y)
         let begin = CACurrentMediaTime() + delay
         let run: CFTimeInterval = 0.32
@@ -172,6 +273,22 @@ final class CardTray {
         line.add(bloom, forKey: "bloom")
         line.add(thicken, forKey: "thicken")
         shade.add(brighten, forKey: "flash")
+        // The photo edges flash with it.
+        let photoBrighten = CAKeyframeAnimation(keyPath: "opacity")
+        photoBrighten.values = [Self.photoOpacity, 1, Self.photoOpacity]
+        let photoBloom = CAKeyframeAnimation(keyPath: "shadowRadius")
+        photoBloom.values = [4, 12, 4]
+        for animation in [photoBrighten, photoBloom] {
+            animation.keyTimes = keyTimes
+            animation.duration = 0.7
+            animation.beginTime = flareBegin
+            animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        }
+        for edge in photoEdges.values {
+            edge.line.add(photoBrighten, forKey: "flash")
+            edge.line.add(photoBloom, forKey: "bloom")
+            edge.shade.add(photoBrighten, forKey: "flash")
+        }
 
         DispatchQueue.main.asyncAfter(deadline: .now() + delay + run + 0.2) {
             for layer in streaks { layer.removeFromSuperlayer() }
@@ -269,16 +386,21 @@ final class CardTray {
         let id = UUID()
         closeID = id
         let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = Self.restOpacity
         fade.toValue = 0
         fade.duration = 0.25
         fade.fillMode = .forwards
         fade.isRemovedOnCompletion = false
-        for layer in [shade, line] { layer.add(fade, forKey: "close") }
+        for layer in [shade, line] + photoLayers {
+            fade.fromValue = layer.presentation()?.opacity ?? layer.opacity
+            layer.add(fade, forKey: "close")
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
             guard let self, self.isClosing, self.closeID == id else { return }
             self.window.orderOut(nil)
             self.rect = .zero
+            self.photos = []
+            for layer in self.photoLayers { layer.removeFromSuperlayer() }
+            self.photoEdges.removeAll()
             for layer in [self.shade, self.line] {
                 layer.path = nil
                 layer.shadowPath = nil
