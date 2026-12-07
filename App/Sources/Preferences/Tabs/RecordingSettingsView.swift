@@ -69,6 +69,24 @@ struct RecordingSettingsView: View {
                             .toggleStyle(.switch)
                             .controlSize(.small)
                     }
+                    SettingRow(
+                        label: "Save to Export Folder",
+                        sublabel: "Save every finished recording to the export folder automatically",
+                        showDivider: true
+                    ) {
+                        Toggle("", isOn: $viewModel.recordingAutoSave)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                    }
+                    SettingRow(
+                        label: "Start Full Screen Recording Instantly",
+                        sublabel: "Skip the setup toolbar. Press the shortcut again to stop",
+                        showDivider: true
+                    ) {
+                        Toggle("", isOn: $viewModel.recordingSkipToolbar)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                    }
                     // TODO: Re-enable the row below once its behavior is
                     // implemented. It is stored in AppSettings but never
                     // consumed by RecordingCoordinator:

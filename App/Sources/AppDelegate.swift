@@ -64,6 +64,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         captureCoordinator!.shareCoordinator = shareCoordinator
         historyCoordinator!.shareCoordinator = shareCoordinator
         recordingCoordinator!.historyCoordinator = historyCoordinator
+        recordingCoordinator!.escapeInterceptor = { [weak self] in
+            self?.captureCoordinator?.handleEscapeDuringRecording() ?? false
+        }
         historyCoordinator!.onEditRecording = { [weak recordingCoordinator] source in
             recordingCoordinator?.openEditor(for: source)
         }
@@ -160,11 +163,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         KeyboardShortcuts.onKeyDown(for: .captureText) { [weak self] in
             self?.ocrCoordinator?.startInstantOCR()
         }
+        // Recording shortcuts toggle: pressing one again while recording stops it.
         KeyboardShortcuts.onKeyDown(for: .recordScreen) { [weak self] in
-            self?.recordingCoordinator?.startRecordingFlow()
+            guard let coordinator = self?.recordingCoordinator else { return }
+            coordinator.toggleRecording { coordinator.startRecordingFlow() }
         }
         KeyboardShortcuts.onKeyDown(for: .recordFullscreen) { [weak self] in
-            self?.recordingCoordinator?.startFullScreenRecordingFlow()
+            guard let coordinator = self?.recordingCoordinator else { return }
+            coordinator.toggleRecording { coordinator.startFullScreenRecordingFlow() }
         }
         KeyboardShortcuts.onKeyDown(for: .captureScrolling) { [weak self] in
             self?.captureCoordinator?.captureScrolling()
@@ -189,6 +195,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         KeyboardShortcuts.onKeyDown(for: .togglePins) { [weak self] in
             self?.captureCoordinator?.togglePinsVisibility()
+        }
+        KeyboardShortcuts.onKeyDown(for: .deleteLatestCapture) {
+            CaptureCardStack.shared.deleteNewest()
         }
         KeyboardShortcuts.onKeyDown(for: .editClipboardImage) { [weak self] in
             self?.captureCoordinator?.editClipboardImage()

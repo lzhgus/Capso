@@ -6,7 +6,7 @@ import SharedKit
 import ShareKit
 
 @MainActor
-final class QuickAccessWindow: NSPanel {
+final class QuickAccessWindow: NSPanel, StackedCaptureCard {
     private static let cornerRadius: CGFloat = 14
     private static let dismissalEdgeInset: CGFloat = 8
 
@@ -22,12 +22,16 @@ final class QuickAccessWindow: NSPanel {
     var onPreview: (() -> Void)?
     var onClose: (() -> Void)?
     var onDismissedUnused: (() -> Void)?
+    var onDeleteCapture: (() -> Void)?
+    /// A screenshot is deleted at once.
+    var isDeletingCapture: Bool { false }
     /// Called with the public URL string when a cloud upload succeeds.
     var onUploadSucceeded: ((String) -> Void)?
 
     private var autoDismissTimer: Timer?
     private var alphaValueBeforeDrag: CGFloat?
     private var transitionWindow: QuickAccessTransitionWindow?
+    private(set) var stackFrame: CGRect = .zero
     private var closeAnimationID = UUID()
     private var isClosing = false
     private var anchoredPosition: QuickAccessPosition
@@ -35,6 +39,7 @@ final class QuickAccessWindow: NSPanel {
     private let transitionImage: NSImage
     /// The screen this preview is anchored to (where the capture originated).
     let targetScreen: NSScreen
+    var stackScreen: NSScreen { targetScreen }
 
     init(
         result: CaptureResult,
@@ -71,7 +76,7 @@ final class QuickAccessWindow: NSPanel {
         ))
 
         let windowWidth: CGFloat = 288
-        let windowHeight: CGFloat = 200
+        let windowHeight: CGFloat = 166
 
         let contentRect = QuickAccessStackGeometry.frame(
             position: settings.quickAccessPosition,
@@ -209,6 +214,23 @@ final class QuickAccessWindow: NSPanel {
         )
         self.transitionWindow = transitionWindow
         transitionWindow.show()
+        // A streak of white light chases the card to the corner.
+        transitionWindow.trail = SelectionFlash.trail(
+            from: CGPoint(x: sourceCardFrame.midX, y: sourceCardFrame.midY),
+            to: CGPoint(x: finalFrame.midX, y: finalFrame.midY),
+            duration: QuickAccessTransitionWindow.flightDuration,
+            timing: QuickAccessTransitionWindow.flightTiming,
+            under: transitionWindow
+        )
+        // The pile's frame stretches to take the card as it arrives, and
+        // the photo's own edge of light chases it in.
+        CaptureCardStack.shared.lightUp(
+            landing: self,
+            at: finalFrame,
+            from: sourceCardFrame,
+            after: QuickAccessTransitionWindow.flightDuration,
+            timing: QuickAccessTransitionWindow.flightTiming
+        )
 
         transitionWindow.animate(to: finalFrame) { [weak self, weak transitionWindow] in
             guard let self, let transitionWindow,
@@ -229,9 +251,12 @@ final class QuickAccessWindow: NSPanel {
         orderFrontRegardless()
         makeKey()
 
+        let timing = CAMediaTimingFunction(controlPoints: 0.22, 0.8, 0.2, 1)
+        // The pile's frame stretches to take the card as it arrives.
+        CaptureCardStack.shared.lightUp(landing: self, at: finalFrame, after: 0.42, timing: timing)
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.42
-            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 0.8, 0.2, 1)
+            ctx.timingFunction = timing
             self.animator().setFrame(finalFrame, display: true)
             self.animator().alphaValue = 1
         }
@@ -274,6 +299,7 @@ final class QuickAccessWindow: NSPanel {
     override func close() {
         guard !isClosing else { return }
         isClosing = true
+        CaptureCardStack.shared.remove(self)
         ignoresMouseEvents = true
         alphaValueBeforeDrag = nil
         let animationID = UUID()
@@ -367,6 +393,7 @@ final class QuickAccessWindow: NSPanel {
         let transitionWindow = self.transitionWindow
         self.transitionWindow = nil
         transitionWindow?.orderOut(nil)
+        SelectionFlash.cancel(transitionWindow?.trail)
     }
 
     /// Evict this preview off-screen to the left with a slide animation.
@@ -404,6 +431,7 @@ final class QuickAccessWindow: NSPanel {
             stackIndex: index,
             stackCount: count
         )
+        stackFrame = newFrame
 
         if animated {
             NSAnimationContext.runAnimationGroup { ctx in
@@ -414,6 +442,11 @@ final class QuickAccessWindow: NSPanel {
         } else {
             setFrame(newFrame, display: true)
         }
+    }
+
+    func restartAutoDismissIfRunning() {
+        guard autoDismissTimer != nil else { return }
+        scheduleAutoDismissTimerIfNeeded()
     }
 
     private func scheduleAutoDismissTimerIfNeeded() {
@@ -473,10 +506,16 @@ private final class QuickAccessTransitionWindow: NSPanel {
         orderFrontRegardless()
     }
 
+    /// The light streaming behind the card, taken off if the flight is cut short.
+    weak var trail: NSWindow?
+
+    static let flightDuration: CFTimeInterval = 0.48
+    static let flightTiming = CAMediaTimingFunction(controlPoints: 0.22, 0.75, 0.2, 1)
+
     func animate(to targetFrame: NSRect, completion: @escaping () -> Void) {
         NSAnimationContext.runAnimationGroup({ context in
-            context.duration = 0.48
-            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 0.75, 0.2, 1)
+            context.duration = Self.flightDuration
+            context.timingFunction = Self.flightTiming
             animator().setFrame(targetFrame, display: true)
         }, completionHandler: completion)
     }

@@ -56,6 +56,10 @@ final class CaptureOverlayView: NSView {
     private var lastRawEnd: NSPoint = .zero
     private var currentMouseLocation: NSPoint?
     private var isPointerOverPanel = false
+    /// The light that stands in for the hidden system pointer.
+    private let glowCursor = GlowCursor()
+    /// Where this pass of `draw` put the pointer light; nil hides it.
+    private var glowPointThisDraw: NSPoint?
 
     /// The currently active capture preset. Starts from settings and can be
     /// changed at runtime via R-key cycling or the right-click context menu.
@@ -123,6 +127,7 @@ final class CaptureOverlayView: NSView {
         self.allowsMultiWindowSelection = allowsMultiWindowSelection
         self.activePreset = self.presetsDisabled ? .freeform : settings.capturePreset
         super.init(frame: frame)
+        glowCursor.attach(to: self)
         addTrackingArea(NSTrackingArea(
             rect: bounds,
             options: [.mouseMoved, .activeAlways, .inVisibleRect],
@@ -217,7 +222,7 @@ final class CaptureOverlayView: NSView {
     func prepareForPresentation() {
         syncCurrentMouseLocation()
 
-        // Only hide cursor in area mode — we draw our own crosshair reticle.
+        // Only hide cursor in area mode — we draw our own pointer light.
         // In window selection mode, keep the normal cursor visible so
         // the user can see where they're pointing.
         if case .area = mode {
@@ -333,12 +338,28 @@ final class CaptureOverlayView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
 
+        glowPointThisDraw = nil
         switch mode {
         case .area:
             drawAreaMode(in: context)
         case .windowSelection:
             drawWindowSelectionMode(in: context)
         }
+        glowCursor.move(to: glowPointThisDraw)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
+            glowCursor.stop()
+        } else {
+            glowCursor.layout()
+        }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        glowCursor.layout()
     }
 
     private func drawAreaMode(in context: CGContext) {
@@ -368,10 +389,7 @@ final class CaptureOverlayView: NSView {
             context.stroke(selectionRect)
             context.restoreGState()
 
-            drawDimensionLabel(for: selectionRect, in: context)
-            if let currentMouseLocation {
-                drawReticle(at: currentMouseLocation, in: context)
-            }
+            glowPointThisDraw = currentMouseLocation
         } else {
             // Before dragging: either fixed-size rectangle preview or crosshair
 
@@ -404,7 +422,6 @@ final class CaptureOverlayView: NSView {
                     context.stroke(fixedRect)
                     context.restoreGState()
 
-                    drawDimensionLabel(for: fixedRect, in: context)
                 }
                 // Still draw badge even without a mouse location
                 drawPresetBadge(in: context)
@@ -423,13 +440,8 @@ final class CaptureOverlayView: NSView {
                     )
                     context.restoreGState()
                 }
-                // Freeform or aspect-ratio mode: standard crosshair
-                if let currentMouseLocation {
-                    drawReticle(at: currentMouseLocation, in: context)
-                    if hoveredWindowID == nil {
-                        drawCoordinateLabel(at: currentMouseLocation, in: context)
-                    }
-                }
+                // Freeform or aspect-ratio mode: the pointer light
+                glowPointThisDraw = currentMouseLocation
                 drawPresetBadge(in: context)
             }
         }
@@ -717,134 +729,6 @@ final class CaptureOverlayView: NSView {
 
     private var isCenterLocked: Bool {
         squareLock && centerLockKeyHeld
-    }
-
-    private func drawDimensionLabel(for rect: CGRect, in context: CGContext) {
-        let text = "\(Int(rect.width)) x \(Int(rect.height))"
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: dimensionFont,
-            .foregroundColor: dimensionTextColor
-        ]
-        let size = (text as NSString).size(withAttributes: attributes)
-        let padding: CGFloat = 6
-        let textLabelWidth = size.width + padding * 2
-        let labelHeight = size.height + padding
-
-        // Calculate badge dimensions if needed
-        var badgeWidth: CGFloat = 0
-        var badgeText: String? = nil
-        var badgeColor: NSColor = .systemBlue
-
-        if let badge = activePreset.badgeText {
-            badgeText = badge
-            badgeColor = activePreset.isFixedSize ? .systemGreen : .systemBlue
-            let badgeFont = NSFont.safeMonospacedSystemFont(ofSize: 10, weight: .semibold)
-            let badgeAttrs: [NSAttributedString.Key: Any] = [.font: badgeFont]
-            let badgeSize = (badge as NSString).size(withAttributes: badgeAttrs)
-            badgeWidth = badgeSize.width + 8
-        }
-
-        let gap: CGFloat = badgeText != nil ? 6 : 0
-        let totalWidth = textLabelWidth + gap + badgeWidth
-
-        let labelX = rect.midX - totalWidth / 2
-        let labelY = rect.minY - labelHeight - 8
-
-        // Draw main dimension pill
-        let bgRect = CGRect(x: labelX, y: labelY, width: textLabelWidth, height: labelHeight)
-        context.setFillColor(dimensionBgColor.cgColor)
-        let path = CGPath(roundedRect: bgRect, cornerWidth: 4, cornerHeight: 4, transform: nil)
-        context.addPath(path)
-        context.fillPath()
-
-        let textPoint = NSPoint(x: labelX + padding, y: labelY + (labelHeight - size.height) / 2)
-        (text as NSString).draw(at: textPoint, withAttributes: attributes)
-
-        // Draw preset badge pill
-        if let badge = badgeText {
-            let badgeFont = NSFont.safeMonospacedSystemFont(ofSize: 10, weight: .semibold)
-            let badgeTextAttrs: [NSAttributedString.Key: Any] = [
-                .font: badgeFont,
-                .foregroundColor: NSColor.white
-            ]
-            let badgeX = labelX + textLabelWidth + gap
-            let bRect = CGRect(x: badgeX, y: labelY, width: badgeWidth, height: labelHeight)
-            context.setFillColor(badgeColor.cgColor)
-            let bPath = CGPath(roundedRect: bRect, cornerWidth: 4, cornerHeight: 4, transform: nil)
-            context.addPath(bPath)
-            context.fillPath()
-
-            let badgeTextSize = (badge as NSString).size(withAttributes: badgeTextAttrs)
-            let btPoint = NSPoint(
-                x: badgeX + (badgeWidth - badgeTextSize.width) / 2,
-                y: labelY + (labelHeight - badgeTextSize.height) / 2
-            )
-            (badge as NSString).draw(at: btPoint, withAttributes: badgeTextAttrs)
-        }
-    }
-
-    /// Draw a small crosshair reticle at the cursor position.
-    /// Short arms (~12px) with a gap in the center — no full-screen lines.
-    private func drawReticle(at point: NSPoint, in context: CGContext) {
-        let armLength: CGFloat = 12
-        let gap: CGFloat = 2.5
-
-        // Draw each arm with dark outline + white fill for visibility on any background
-        let arms: [(CGPoint, CGPoint)] = [
-            (CGPoint(x: point.x, y: point.y + gap), CGPoint(x: point.x, y: point.y + gap + armLength)),
-            (CGPoint(x: point.x, y: point.y - gap), CGPoint(x: point.x, y: point.y - gap - armLength)),
-            (CGPoint(x: point.x + gap, y: point.y), CGPoint(x: point.x + gap + armLength, y: point.y)),
-            (CGPoint(x: point.x - gap, y: point.y), CGPoint(x: point.x - gap - armLength, y: point.y)),
-        ]
-
-        // Dark outline (draw first, thicker)
-        context.setStrokeColor(NSColor.black.withAlphaComponent(0.5).cgColor)
-        context.setLineWidth(2.5)
-        for (start, end) in arms {
-            context.move(to: start)
-            context.addLine(to: end)
-            context.strokePath()
-        }
-
-        // White fill (draw on top, thinner)
-        context.setStrokeColor(NSColor.white.cgColor)
-        context.setLineWidth(1.25)
-        for (start, end) in arms {
-            context.move(to: start)
-            context.addLine(to: end)
-            context.strokePath()
-        }
-    }
-
-    /// Draw coordinate label near the cursor (before dragging starts).
-    private func drawCoordinateLabel(at point: NSPoint, in context: CGContext) {
-        let x = Int(point.x)
-        let y = Int(bounds.height - point.y) // flip to screen coordinates
-        let text = "\(x), \(y)"
-        let font = NSFont.safeMonospacedSystemFont(ofSize: 11, weight: .regular)
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: NSColor.white.withAlphaComponent(0.8)
-        ]
-        let size = (text as NSString).size(withAttributes: attributes)
-        let padding: CGFloat = 4
-        let labelWidth = size.width + padding * 2
-        let labelHeight = size.height + padding
-
-        // Position to the bottom-right of the cursor
-        let labelX = point.x + 24
-        let labelY = point.y - labelHeight - 8
-
-        // Background pill
-        let bgRect = CGRect(x: labelX, y: labelY, width: labelWidth, height: labelHeight)
-        context.setFillColor(dimensionBgColor.cgColor)
-        let path = CGPath(roundedRect: bgRect, cornerWidth: 4, cornerHeight: 4, transform: nil)
-        context.addPath(path)
-        context.fillPath()
-
-        // Text
-        let textPoint = NSPoint(x: labelX + padding, y: labelY + (labelHeight - size.height) / 2)
-        (text as NSString).draw(at: textPoint, withAttributes: attributes)
     }
 
     // MARK: - Window Hit Testing

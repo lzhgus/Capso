@@ -1,4 +1,5 @@
 // App/Sources/History/HistoryItemView.swift
+import AVFoundation
 import SwiftUI
 import HistoryKit
 import ShareKit
@@ -12,6 +13,9 @@ struct HistoryItemView: View {
     var onRemoveFromCollection: (() -> Void)? = nil
     var onMoveEarlier: (() -> Void)? = nil
     var onMoveLater: (() -> Void)? = nil
+    /// Lets the grid around the card decide what a drag carries: every
+    /// selected card when this one is among them.
+    var dragsWithSelection = false
     @State private var isHovered = false
     @State private var thumbnailImage: NSImage?
 
@@ -23,48 +27,18 @@ struct HistoryItemView: View {
     // Delete confirmation
     @State private var showDeleteConfirm = false
 
-    private var modeBadge: (String, Color) {
-        switch entry.captureMode {
-        case .area: ("Area", .blue)
-        case .fullscreen: ("Full", .blue)
-        case .window: ("Window", .blue)
-        case .recording: ("Video", .red)
-        case .gif: ("GIF", .orange)
-        case .pdfPage: ("PDF", .purple)
-        }
+    @State private var durationText: String?
+
+    private static let cornerRadius: CGFloat = 12
+
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
     }
 
     private var timeString: String {
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .abbreviated
         return formatter.localizedString(for: entry.createdAt, relativeTo: Date())
-    }
-
-    private var dimensionString: String {
-        "\(entry.imageWidth) × \(entry.imageHeight)"
-    }
-
-    private var displayName: String {
-        if entry.captureMode == .pdfPage {
-            if let page = entry.sourceWindowTitle, !page.isEmpty {
-                return page
-            }
-            if let name = entry.sourceAppName, !name.isEmpty {
-                return name
-            }
-            return String(localized: "PDF Page")
-        }
-        if let name = entry.sourceAppName, !name.isEmpty {
-            return name
-        }
-        switch entry.captureMode {
-        case .area: return String(localized: "Area Capture")
-        case .fullscreen: return String(localized: "Fullscreen")
-        case .window: return String(localized: "Window")
-        case .recording: return String(localized: "Recording")
-        case .gif: return String(localized: "GIF")
-        case .pdfPage: return String(localized: "PDF Page")
-        }
     }
 
     private var isScreenshot: Bool {
@@ -76,111 +50,87 @@ struct HistoryItemView: View {
         }
     }
 
+    /// The picture is the card: no caption row. Time and actions float on
+    /// it as glass while the pointer is over it; the selected card carries
+    /// the circling white light.
     var body: some View {
-        VStack(spacing: 0) {
-            ZStack {
-                Color.clear
-                    .aspectRatio(16.0 / 10.0, contentMode: .fit)
-                    .overlay {
-                        thumbnailView
-                    }
-
-                // Page number badge when shown inside a PDF collection
-                if let pageNumber {
-                    Text("\(pageNumber)")
-                        .font(.system(size: 10, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(.black.opacity(0.68))
-                        .clipShape(RoundedRectangle(cornerRadius: 4))
-                        .padding(6)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                }
-
-                // Mode badge
-                let (label, color) = modeBadge
-                Text(label)
-                    .font(.system(size: 9, weight: .semibold))
-                    .textCase(.uppercase)
-                    .tracking(0.3)
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(color.opacity(0.85))
-                    .clipShape(RoundedRectangle(cornerRadius: 4))
-                    .padding(6)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-
-                // Hover action buttons
-                if isHovered {
-                    hoverActionButtons
-                        .transition(.opacity.combined(with: .scale(scale: 0.9)))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-                }
-
-                // Cloud upload failure toast overlay
-                if showCloudFailureToast {
-                    cloudFailureToast
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                        .padding(.bottom, 4)
-                        .transition(.opacity)
-                }
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 6))
-            .overlay(
-                RoundedRectangle(cornerRadius: 6)
-                    .strokeBorder(.white.opacity(isHovered ? 0.1 : 0.04), lineWidth: 0.5)
-            )
-
-            // Info row
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 4) {
-                    Text(displayName)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-
-                    Spacer()
-
-                    // Persistent cloud indicator when URL is saved
-                    if entry.cloudURL != nil {
-                        Image(systemName: "checkmark.icloud.fill")
-                            .font(.system(size: 9))
-                            .foregroundStyle(.blue.opacity(0.7))
-                            .help(String(localized: "Uploaded to cloud"))
+        ZStack {
+            Color.clear
+                .aspectRatio(16.0 / 10.0, contentMode: .fit)
+                .overlay { thumbnailView }
+                .overlay {
+                    if isHovered, entry.captureMode == .recording, let url = coordinator.fullImageURL(for: entry) {
+                        LoopingVideoView(url: url)
+                            .transition(.opacity)
+                            .allowsHitTesting(false)
                     }
                 }
+                .clipShape(shape)
+                .overlay(shape.strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5))
 
-                HStack(spacing: 4) {
-                    Text(timeString)
-                    Circle()
-                        .fill(.tertiary)
-                        .frame(width: 2, height: 2)
-                    Text(dimensionString)
-                }
-                .font(.system(size: 10.5))
-                .foregroundStyle(.tertiary)
+            // Page number badge when shown inside a PDF collection
+            if let pageNumber {
+                glassPill { Text("\(pageNumber)").monospacedDigit() }
+                    .padding(7)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            } else if isHovered {
+                glassPill { Text(timeString) }
+                    .padding(7)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .transition(.opacity)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 7)
+
+            if !isScreenshot {
+                glassPill {
+                    HStack(spacing: 4) {
+                        Circle().fill(.red).frame(width: 6, height: 6)
+                        Text(durationText ?? (entry.captureMode == .gif ? "GIF" : String(localized: "Recording")))
+                            .monospacedDigit()
+                    }
+                }
+                .padding(7)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            }
+
+            if isHovered {
+                hoverActionButtons
+                    .padding(7)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .transition(.opacity)
+            }
+
+            // Cloud upload failure toast overlay
+            if showCloudFailureToast {
+                cloudFailureToast
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .padding(.bottom, 4)
+                    .transition(.opacity)
+            }
         }
-        .background(.white.opacity(isHovered ? 0.06 : 0.03))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(.white.opacity(isHovered ? 0.1 : 0.04), lineWidth: 0.5)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(Color.accentColor, lineWidth: isSelected ? 2 : 0)
-        )
-        .shadow(color: .black.opacity(isHovered ? 0.2 : 0), radius: 8, y: 2)
-        .scaleEffect(isHovered ? 1.02 : 1.0)
-        .animation(.easeInOut(duration: 0.15), value: isHovered)
+        .shadow(color: .black.opacity(isHovered ? 0.32 : 0.18), radius: isHovered ? 12 : 5, y: isHovered ? 6 : 2)
+        .overlay {
+            if isSelected {
+                LightRing(shape: RoundedRectangle(cornerRadius: Self.cornerRadius + 4, style: .continuous))
+                    .padding(-4)
+                    .transition(.opacity)
+            }
+        }
+        .scaleEffect(isHovered ? 1.035 : 1.0)
+        .offset(y: isHovered ? -2 : 0)
+        .animation(.spring(duration: 0.3, bounce: 0.3), value: isHovered)
+        .animation(.easeOut(duration: 0.2), value: isSelected)
         .onHover { isHovered = $0 }
-        .onAppear { loadThumbnail() }
+        // Drag the card itself to drop the file into another app.
+        .modifier(HistoryCardDrag(
+            entryID: entry.id,
+            withSelection: dragsWithSelection,
+            url: { coordinator.dragURL(for: entry) }
+        ))
+        .onAppear {
+            coordinator.prepareDragFile(for: entry)
+            loadThumbnail()
+            loadDurationIfNeeded()
+        }
         .onChange(of: entry.fileSize) { _, _ in loadThumbnail() }
         .onChange(of: entry.imageWidth) { _, _ in loadThumbnail() }
         .onChange(of: entry.imageHeight) { _, _ in loadThumbnail() }
@@ -202,78 +152,33 @@ struct HistoryItemView: View {
         }
     }
 
+    private func glassPill<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        content()
+            .font(.system(size: 11, weight: .semibold))
+            .padding(.horizontal, 8)
+            .frame(height: 22)
+            .liquidGlass(in: Capsule())
+    }
+
     // MARK: - Hover Action Buttons
 
     private var hoverActionButtons: some View {
-        HStack(spacing: 4) {
-            if onRemoveFromCollection == nil, isScreenshot, let thumbnailImage {
-                dragActionButton(thumbnail: thumbnailImage)
-            }
-
+        HStack(spacing: 5) {
             actionButton("doc.on.doc") { coordinator.copyToClipboard(entry) }
                 .help(String(localized: "Copy to Clipboard"))
 
-            actionButton("square.and.arrow.down") { coordinator.saveToFile(entry) }
-                .help(String(localized: "Save to..."))
-
-            actionButton("pencil.tip.crop.circle") { coordinator.editEntry(entry) }
+            actionButton("pencil") { coordinator.editEntry(entry) }
                 .help(String(localized: "Edit"))
 
             if let onRemoveFromCollection {
                 actionButton("minus.circle", action: onRemoveFromCollection)
                     .help(String(localized: "Remove from PDF Collection"))
-            } else {
-                cloudActionButton
             }
         }
     }
 
-    private func dragActionButton(thumbnail: NSImage) -> some View {
-        ZStack {
-            actionButtonFace("hand.draw")
-            QuickAccessDragSourceView(
-                thumbnail: thumbnail,
-                dragImageSize: CGSize(width: 180, height: 112),
-                fileURLProvider: { coordinator.dragFileURL(for: entry) },
-                onDragStarted: {},
-                onDragEnded: { _ in }
-            )
-            .frame(width: 30, height: 30)
-            .accessibilityHidden(true)
-        }
-        .help(String(localized: "Drag Screenshot"))
-        .onAppear { coordinator.prepareDragFile(for: entry) }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text("Drag Screenshot"))
-    }
-
-    @ViewBuilder
-    private var cloudActionButton: some View {
-        if let cloudURL = entry.cloudURL {
-            // Already uploaded — show "Copy link" button
-            actionButton("link") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(cloudURL, forType: .string)
-            }
-            .help(String(localized: "Copy cloud link"))
-        } else if coordinator.shareCoordinator != nil {
-            // Not uploaded, cloud configured — show upload button
-            if isUploading {
-                ProgressView()
-                    .controlSize(.small)
-                    .frame(width: 30, height: 30)
-                    .background(.black.opacity(0.55))
-                    .clipShape(RoundedRectangle(cornerRadius: 7))
-            } else {
-                actionButton("icloud.and.arrow.up") {
-                    Task { await performUpload() }
-                }
-                .help(String(localized: "Upload to cloud"))
-            }
-        }
-        // No cloud configured → no cloud button
-    }
-
+    /// The file a drag carries: a ready-to-share copy of a screenshot, the
+    /// recording file itself.
     private func performUpload() async {
         guard !isUploading else { return }
         isUploading = true
@@ -341,7 +246,7 @@ struct HistoryItemView: View {
         if let thumbnailImage {
             Image(nsImage: thumbnailImage)
                 .resizable()
-                .aspectRatio(contentMode: .fit)
+                .aspectRatio(contentMode: .fill)
         } else {
             Rectangle()
                 .fill(.quaternary.opacity(0.3))
@@ -362,15 +267,10 @@ struct HistoryItemView: View {
 
     private func actionButtonFace(_ systemImage: String) -> some View {
         Image(systemName: systemImage)
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(.white.opacity(0.9))
-            .frame(width: 30, height: 30)
-            .background(.black.opacity(0.55))
-            .clipShape(RoundedRectangle(cornerRadius: 7))
-            .overlay(
-                RoundedRectangle(cornerRadius: 7)
-                    .strokeBorder(.white.opacity(0.12), lineWidth: 0.5)
-            )
+            .font(.system(size: 11, weight: .semibold))
+            .frame(width: 26, height: 26)
+            .liquidGlass(in: Circle())
+            .contentShape(Circle())
     }
 
     @ViewBuilder
@@ -378,17 +278,6 @@ struct HistoryItemView: View {
         Button("Copy to Clipboard") { coordinator.copyToClipboard(entry) }
         Button("Save to...") { coordinator.saveToFile(entry) }
         Button("Edit") { coordinator.editEntry(entry) }
-
-        if onRemoveFromCollection == nil, isScreenshot, !coordinator.collections.isEmpty {
-            let targets = entriesForCollectionAction ?? [entry]
-            Menu("Add to PDF Collection") {
-                ForEach(coordinator.collections) { summary in
-                    Button(summary.collection.title) {
-                        coordinator.addEntries(targets, toCollection: summary.id)
-                    }
-                }
-            }
-        }
 
         if let onMoveEarlier {
             Divider()
@@ -420,6 +309,17 @@ struct HistoryItemView: View {
             Button("Delete from History", role: .destructive) {
                 showDeleteConfirm = true
             }
+        }
+    }
+
+    private func loadDurationIfNeeded() {
+        guard !isScreenshot, durationText == nil,
+              let url = coordinator.fullImageURL(for: entry) else { return }
+        Task {
+            let seconds = (try? await AVURLAsset(url: url).load(.duration).seconds) ?? 0
+            guard seconds.isFinite, seconds > 0 else { return }
+            let total = Int(seconds.rounded())
+            durationText = String(format: "%d:%02d", total / 60, total % 60)
         }
     }
 
@@ -492,5 +392,84 @@ private struct DeleteConfirmSheet: View {
         }
         .padding(20)
         .frame(width: 320)
+    }
+}
+
+// MARK: - Hover video
+
+/// Plays a recording silently on a loop, for the card under the pointer.
+private struct LoopingVideoView: NSViewRepresentable {
+    let url: URL
+
+    func makeNSView(context: Context) -> PlayerView {
+        let view = PlayerView()
+        view.play(url)
+        return view
+    }
+
+    func updateNSView(_ nsView: PlayerView, context: Context) {}
+
+    static func dismantleNSView(_ nsView: PlayerView, coordinator: ()) {
+        nsView.stop()
+    }
+
+    final class PlayerView: NSView {
+        private let playerLayer = AVPlayerLayer()
+        private var player: AVQueuePlayer?
+        private var looper: AVPlayerLooper?
+
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            wantsLayer = true
+            playerLayer.videoGravity = .resizeAspectFill
+            layer?.addSublayer(playerLayer)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func layout() {
+            super.layout()
+            playerLayer.frame = bounds
+        }
+
+        func play(_ url: URL) {
+            let player = AVQueuePlayer()
+            player.isMuted = true
+            looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(url: url))
+            playerLayer.player = player
+            self.player = player
+            player.play()
+        }
+
+        func stop() {
+            player?.pause()
+            looper = nil
+            player = nil
+            playerLayer.player = nil
+        }
+    }
+}
+
+/// How a history card is dragged out. In a grid that can carry the whole
+/// selection (macOS 26), the card only names itself and the grid hands
+/// over the files; otherwise it hands over its own file.
+private struct HistoryCardDrag: ViewModifier {
+    let entryID: UUID
+    let withSelection: Bool
+    let url: () -> URL?
+
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *), withSelection {
+            content.draggable(containerItemID: entryID)
+        } else {
+            content.onDrag {
+                guard let url = url() else { return NSItemProvider() }
+                // The same white streak that follows a card dragged out
+                // of the corner.
+                DragTrail.followPointerUntilRelease()
+                return NSItemProvider(object: url as NSURL)
+            }
+        }
     }
 }

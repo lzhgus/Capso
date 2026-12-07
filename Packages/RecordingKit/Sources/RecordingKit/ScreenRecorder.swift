@@ -191,6 +191,10 @@ public final class ScreenRecorder {
 
     // MARK: - SCStream
 
+    /// Recordings are made at one pixel per point, even on Retina: text
+    /// stays readable and files are about a quarter of the size.
+    private static let recordingPixelScale: CGFloat = 1
+
     private func setupStream(config: RecordingConfig, excludeWindowIDs: [CGWindowID]) async throws -> RecordingStreamSetup {
         let excludeSet = Set(excludeWindowIDs)
         let content = try await shareableContent(excludingWindowIDs: excludeSet)
@@ -282,7 +286,7 @@ public final class ScreenRecorder {
             let filter = SCContentFilter(display: display, excludingWindows: excludedWindows)
             let dimensions = RecordingVideoGeometry.dimensions(
                 for: rect,
-                pointPixelScale: CGFloat(filter.pointPixelScale)
+                pointPixelScale: Self.recordingPixelScale
             )
             return RecordingResolvedTarget(
                 filter: filter,
@@ -299,7 +303,7 @@ public final class ScreenRecorder {
             let sourceSize = filter.contentRect.size
             let dimensions = RecordingVideoGeometry.dimensions(
                 for: CGRect(origin: .zero, size: sourceSize),
-                pointPixelScale: CGFloat(filter.pointPixelScale)
+                pointPixelScale: Self.recordingPixelScale
             )
             return RecordingResolvedTarget(
                 filter: filter,
@@ -461,7 +465,8 @@ private final class RecordingWriter: @unchecked Sendable {
         let pixels = Float(videoWidth * videoHeight)
         let ref = Float(1920 * 1080)
         let fpsR = Float(min(config.fps, 60)) / 30.0
-        let bitrate = 5_000_000 + pixels / ref * 2_000_000 + fpsR * 5_000_000
+        // Kept modest: the saved copy is re-encoded smaller still on export.
+        let bitrate = 2_000_000 + pixels / ref * 2_000_000 + fpsR * 1_000_000
 
         let videoSettings: [String: Any] = [
             AVVideoCodecKey: AVVideoCodecType.h264,

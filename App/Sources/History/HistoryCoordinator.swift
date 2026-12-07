@@ -52,6 +52,10 @@ final class HistoryCoordinator {
     private var dragFileURLs: [UUID: URL] = [:]
     private var dragPreparationTasks: [UUID: Task<Void, Never>] = [:]
     private var pendingCloudURLs = PendingHistoryCloudURLTracker()
+    /// Captures still being written to history, and those among them that
+    /// were deleted before the write finished.
+    private var insertsInFlight: Set<UUID> = []
+    private var deleteWhenInserted: Set<UUID> = []
     private var pdfImportTask: Task<Void, Never>?
 
     init(settings: AppSettings, store: HistoryStore? = nil) {
@@ -111,6 +115,25 @@ final class HistoryCoordinator {
             totalSize = try store.totalFileSize()
         } catch {
             print("Failed to load history: \(error)")
+        }
+        refreshTextIndex(store: store)
+    }
+
+    /// Text read from each capture, for searching history by what it shows.
+    let textIndex = HistoryTextIndex()
+
+    private func refreshTextIndex(store: HistoryStore) {
+        // Without the full list, keep the index as it is rather than
+        // dropping text for captures outside the current tab.
+        guard let all = try? store.fetchAll(filter: .all) else { return }
+        textIndex.update(entries: all, storageDirectory: store.storageDirectory) { [weak self] entry in
+            guard let self else { return nil }
+            switch entry.captureMode {
+            case .recording, .gif:
+                return self.thumbnailURL(for: entry)
+            case .area, .fullscreen, .window, .pdfPage:
+                return self.fullImageURL(for: entry)
+            }
         }
     }
 
@@ -690,6 +713,7 @@ final class HistoryCoordinator {
         guard settings.historyEnabled, let store else { return entryID }
 
         pendingCloudURLs.begin(id: entryID)
+        insertsInFlight.insert(entryID)
         let entryDir = store.entriesDirectory.appendingPathComponent(entryID.uuidString, isDirectory: true)
         let fm = FileManager.default
 
@@ -761,6 +785,7 @@ final class HistoryCoordinator {
         guard settings.historyEnabled, let store else { return entryID }
 
         pendingCloudURLs.begin(id: entryID)
+        insertsInFlight.insert(entryID)
         let entryDir = store.entriesDirectory.appendingPathComponent(entryID.uuidString, isDirectory: true)
         let fm = FileManager.default
 
@@ -810,11 +835,23 @@ final class HistoryCoordinator {
 
     private func finishPendingHistoryInsert(id: UUID) {
         _ = pendingCloudURLs.finish(id: id)
-        loadEntries()
+        insertsInFlight.remove(id)
+        if deleteWhenInserted.remove(id) != nil {
+            deleteEntries(ids: [id])
+        } else {
+            loadEntries()
+        }
     }
 
     private func cancelPendingHistoryInsert(id: UUID) {
         pendingCloudURLs.cancel(id: id)
+        insertsInFlight.remove(id)
+        if deleteWhenInserted.remove(id) != nil, let store {
+            // The write failed part way: drop whatever files it left.
+            try? FileManager.default.removeItem(
+                at: store.entriesDirectory.appendingPathComponent(id.uuidString, isDirectory: true)
+            )
+        }
     }
 
     private func persistHeldCloudURLs(using store: HistoryStore) {
@@ -858,10 +895,53 @@ final class HistoryCoordinator {
         }
     }
 
+    /// The captures `scope` covers, whatever tab is showing.
+    func entryIDs(in scope: HistoryClearScope) -> Set<UUID> {
+        guard let store else { return [] }
+        let entries = (try? store.fetchAll(filter: .all)) ?? []
+        switch scope {
+        case .all:
+            return Set(entries.map(\.id))
+        case .beforeToday:
+            let startOfToday = Calendar.current.startOfDay(for: Date())
+            return Set(entries.filter { $0.createdAt < startOfToday }.map(\.id))
+        }
+    }
+
+    /// Deletes exactly these captures. Clearing takes its list when the
+    /// button is pressed, so captures made during the undo time are kept.
+    func deleteEntries(ids: Set<UUID>) {
+        guard let store, !ids.isEmpty else { return }
+        let targets = ((try? store.fetchAll(filter: .all)) ?? []).filter { ids.contains($0.id) }
+        for entry in targets {
+            do {
+                try store.delete(id: entry.id)
+            } catch {
+                print("Failed to delete history entry: \(error)")
+                continue
+            }
+            let entryDir = store.entriesDirectory.appendingPathComponent(entry.id.uuidString, isDirectory: true)
+            try? FileManager.default.removeItem(at: entryDir)
+            clearDragFileCache(for: entry)
+        }
+        loadEntries()
+    }
+
+    /// Deletes one capture, even one whose history write is still running:
+    /// then it is deleted as soon as the write finishes.
+    func deleteCapture(id: UUID) {
+        if insertsInFlight.contains(id) {
+            deleteWhenInserted.insert(id)
+        } else {
+            deleteEntries(ids: [id])
+        }
+    }
+
     func clearAll() {
         guard let store else { return }
         do {
             try HistoryCleanup.clearAll(store: store)
+            textIndex.clear()
             clearDragFileCaches()
             loadEntries()
         } catch {
@@ -943,6 +1023,11 @@ final class HistoryCoordinator {
                 self.dragFileURLs[id] = preparedURL
             }
         }
+    }
+
+    /// The file a card hands over when it is dragged into another app.
+    func dragURL(for entry: HistoryEntry) -> URL? {
+        isScreenshot(entry) ? dragFileURL(for: entry) : fullImageURL(for: entry)
     }
 
     func dragFileURL(for entry: HistoryEntry) -> URL? {
@@ -1373,7 +1458,8 @@ final class HistoryCoordinator {
             options: ExportOptions(
                 format: format,
                 quality: exportQuality,
-                destination: destinationURL
+                destination: destinationURL,
+                playbackRate: format == .mp4 ? ExportOptions.recordingPlaybackRate : 1
             )
         )
     }

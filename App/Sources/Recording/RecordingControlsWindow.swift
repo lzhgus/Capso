@@ -5,9 +5,9 @@ import RecordingKit
 
 @MainActor
 final class RecordingControlsWindow: NSPanel {
-    init(recordingFrame: CGRect, screen: NSScreen, recorder: ScreenRecorder, onStop: @escaping () -> Void, onRestart: @escaping () -> Void, onDelete: @escaping () -> Void) {
-        let width: CGFloat = 250
-        let height: CGFloat = 52
+    init(recordingFrame: CGRect, screen: NSScreen, recorder: ScreenRecorder, onStop: @escaping () -> Void) {
+        let width: CGFloat = 134
+        let height: CGFloat = 60
 
         let screenFrame = screen.visibleFrame
         var x = recordingFrame.midX - width / 2
@@ -29,29 +29,83 @@ final class RecordingControlsWindow: NSPanel {
             defer: false
         )
 
-        self.level = .floating
+        // Above the frozen screen and selection overlay of a screenshot
+        // taken while recording, so the recording stays visible then too.
+        self.level = .screenSaver + 1
         self.isOpaque = false
         self.backgroundColor = .clear
+        // No window shadow: it would trace the rainbow glow as a dark halo.
         self.hasShadow = false
         self.collectionBehavior = [.canJoinAllSpaces, .transient]
         self.isMovableByWindowBackground = true
-        self.sharingType = .none
+        self.sharingType = RecordingOverlayCapture.sharingType
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        let barFrame = container.bounds.insetBy(dx: Self.glowMargin, dy: Self.glowMargin)
+        let controls = NSHostingView(rootView: RecordingControlsView(
+            recorder: recorder, onStop: onStop
+        ))
+        controls.sizingOptions = []
+        let bar = Self.makeGlass(frame: barFrame, content: controls)
+        bar.autoresizingMask = [.width, .height]
+        container.addSubview(bar)
 
-        let view = RecordingControlsView(recorder: recorder, onStop: onStop, onRestart: onRestart, onDelete: onDelete)
-        self.contentView = NSHostingView(rootView: view)
+        // The rainbow edge sits above the glass, with room for its glow.
+        let ring = ClickThroughHostingView(rootView: RainbowRing(shape: Capsule()).padding(Self.glowMargin))
+        ring.sizingOptions = []
+        ring.frame = container.bounds
+        ring.autoresizingMask = [.width, .height]
+        container.addSubview(ring)
+
+        self.contentView = container
+    }
+
+    private static let glowMargin: CGFloat = 6
+
+    /// The system's own Liquid Glass view on macOS 26, a blurred material before.
+    private static func makeGlass(frame: NSRect, content: NSView) -> NSView {
+        let radius = frame.height / 2
+#if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            let glass = NSGlassEffectView(frame: frame)
+            glass.style = .regular
+            glass.cornerRadius = radius
+            glass.contentView = content
+            return glass
+        }
+#endif
+        let material = NSVisualEffectView(frame: frame)
+        material.material = .popover
+        material.blendingMode = .behindWindow
+        material.state = .active
+        material.wantsLayer = true
+        material.layer?.cornerRadius = radius
+        material.layer?.masksToBounds = true
+        content.frame = material.bounds
+        content.autoresizingMask = [.width, .height]
+        material.addSubview(content)
+        return material
     }
 
     func show() { makeKeyAndOrderFront(nil) }
 }
 
+/// Draws on top without taking clicks, so the buttons below stay usable.
+private final class ClickThroughHostingView<Content: View>: NSHostingView<Content> {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+/// The running time and the stop button, nothing else.
 private struct RecordingControlsView: View {
     let recorder: ScreenRecorder
     let onStop: () -> Void
-    let onRestart: () -> Void
-    let onDelete: () -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
+            Text(formatTime(recorder.elapsedTime))
+                .font(.system(size: 14, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.red.opacity(0.95))
+                .frame(minWidth: 52, alignment: .leading)
+
             Button(action: onStop) {
                 Image(systemName: "stop.fill")
                     .font(.system(size: 12, weight: .bold))
@@ -62,62 +116,10 @@ private struct RecordingControlsView: View {
             }
             .buttonStyle(.plain)
             .help("Stop recording")
-
-            Text(formatTime(recorder.elapsedTime))
-                .font(.system(size: 14, weight: .semibold, design: .monospaced))
-                .foregroundStyle(.red.opacity(0.95))
-                .frame(minWidth: 52, alignment: .leading)
-
-            Divider().frame(height: 18)
-
-            Button(action: {
-                if recorder.state == .recording {
-                    recorder.pause()
-                } else if recorder.state == .paused {
-                    recorder.resume()
-                }
-            }) {
-                Image(systemName: recorder.state == .paused ? "play.fill" : "pause.fill")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.white)
-                    .frame(width: 28, height: 28)
-                    .background(.white.opacity(0.08))
-                    .clipShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .help(recorder.state == .paused ? "Resume recording" : "Pause recording")
-
-            Button(action: onRestart) {
-                Image(systemName: "arrow.counterclockwise")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.92))
-                    .frame(width: 28, height: 28)
-                    .background(.white.opacity(0.08))
-                    .clipShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .help("Restart recording")
-
-            Button(action: onDelete) {
-                Image(systemName: "trash")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.72))
-                    .frame(width: 28, height: 28)
-                    .background(.white.opacity(0.05))
-                    .clipShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .help("Delete recording")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(.black.opacity(0.78))
-        .clipShape(Capsule())
-        .overlay(
-            Capsule()
-                .stroke(.white.opacity(0.08), lineWidth: 0.5)
-        )
-        .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func formatTime(_ seconds: TimeInterval) -> String {

@@ -14,12 +14,26 @@ public struct ExportOptions: Sendable {
     public let destination: URL
     /// Optional time range to export. When set, only this portion of the source is exported.
     public let timeRange: CMTimeRange?
+    /// How fast the exported MP4 plays compared with the source: 1.5 makes a
+    /// 30-second recording 20 seconds long, voices kept at their pitch.
+    public let playbackRate: Double
 
-    public init(format: ExportFormat, quality: ExportQuality, destination: URL, timeRange: CMTimeRange? = nil) {
+    /// Recordings are shared to be watched, not studied: their MP4s play at
+    /// 1.5x and come out small.
+    public static let recordingPlaybackRate = 1.5
+
+    public init(
+        format: ExportFormat,
+        quality: ExportQuality,
+        destination: URL,
+        timeRange: CMTimeRange? = nil,
+        playbackRate: Double = 1
+    ) {
         self.format = format
         self.quality = quality
         self.destination = destination
         self.timeRange = timeRange
+        self.playbackRate = playbackRate
     }
 }
 

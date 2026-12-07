@@ -85,6 +85,181 @@ enum MP4Exporter {
         return destination
     }
 
+    /// A small MP4 that plays `playbackRate` times as fast as the source:
+    /// video re-encoded as H.264 at a low bitrate (screen text stays
+    /// readable), every audio track mixed into one AAC track with voices
+    /// kept at their pitch.
+    static func exportCompact(
+        source: URL,
+        quality: ExportQuality,
+        playbackRate: Double,
+        destination: URL,
+        timeRange: CMTimeRange?,
+        progress: (@Sendable (Double) -> Void)?,
+        status: (@Sendable (ExportStatus) -> Void)?
+    ) async throws -> URL {
+        status?(ExportStatus(stage: .preparing, fractionCompleted: 0))
+        let asset = AVURLAsset(url: source)
+        let duration = try await asset.load(.duration)
+        let range = timeRange ?? CMTimeRange(start: .zero, duration: duration)
+        guard let sourceVideo = try await asset.loadTracks(withMediaType: .video).first else {
+            throw ExportError.exportSessionFailed("The recording has no video")
+        }
+
+        let composition = AVMutableComposition()
+        guard let videoTrack = composition.addMutableTrack(
+            withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid
+        ) else {
+            throw ExportError.exportSessionFailed("Could not add video track")
+        }
+        try videoTrack.insertTimeRange(range, of: sourceVideo, at: .zero)
+        var audioTracks: [AVAssetTrack] = []
+        for sourceAudio in try await asset.loadTracks(withMediaType: .audio) {
+            guard let track = composition.addMutableTrack(
+                withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid
+            ) else { continue }
+            try track.insertTimeRange(range, of: sourceAudio, at: .zero)
+            audioTracks.append(track)
+        }
+        guard playbackRate.isFinite, playbackRate > 0 else {
+            throw ExportError.exportSessionFailed("Invalid playback rate \(playbackRate)")
+        }
+        let rate = playbackRate
+        let spedUpDuration = CMTimeMultiplyByFloat64(range.duration, multiplier: 1 / rate)
+        guard spedUpDuration.isValid, spedUpDuration.seconds > 0 else {
+            throw ExportError.exportSessionFailed("Nothing to export")
+        }
+        composition.scaleTimeRange(
+            CMTimeRange(start: .zero, duration: range.duration),
+            toDuration: spedUpDuration
+        )
+
+        let naturalSize = try await sourceVideo.load(.naturalSize)
+        let transform = try await sourceVideo.load(.preferredTransform)
+        let shown = CGRect(origin: .zero, size: naturalSize).applying(transform)
+        // The quality setting caps the width; it never scales up.
+        let maxWidth: CGFloat = switch quality {
+        case .maximum: .greatestFiniteMagnitude
+        case .social: 1920
+        case .web: 1280
+        }
+        let scale = min(1, maxWidth / max(abs(shown.width), 1))
+        let width = max(2, Int((abs(shown.width) * scale).rounded()) & ~1)
+        let height = max(2, Int((abs(shown.height) * scale).rounded()) & ~1)
+
+        let videoComposition = AVMutableVideoComposition()
+        videoComposition.renderSize = CGSize(width: width, height: height)
+        videoComposition.frameDuration = CMTime(value: 1, timescale: 30)
+        let instruction = AVMutableVideoCompositionInstruction()
+        instruction.timeRange = CMTimeRange(start: .zero, duration: spedUpDuration)
+        let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: videoTrack)
+        layer.setTransform(
+            transform
+                .concatenating(CGAffineTransform(translationX: -shown.minX, y: -shown.minY))
+                .concatenating(CGAffineTransform(scaleX: scale, y: scale)),
+            at: .zero
+        )
+        instruction.layerInstructions = [layer]
+        videoComposition.instructions = [instruction]
+
+        try? FileManager.default.removeItem(at: destination)
+        let reader: AVAssetReader
+        let writer: AVAssetWriter
+        do {
+            reader = try AVAssetReader(asset: composition)
+            writer = try AVAssetWriter(outputURL: destination, fileType: .mp4)
+        } catch {
+            throw ExportError.exportSessionFailed(error.localizedDescription)
+        }
+        writer.shouldOptimizeForNetworkUse = true
+
+        let videoOutput = AVAssetReaderVideoCompositionOutput(
+            videoTracks: [videoTrack],
+            videoSettings: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            ]
+        )
+        videoOutput.videoComposition = videoComposition
+        videoOutput.alwaysCopiesSampleData = false
+        guard reader.canAdd(videoOutput) else {
+            throw ExportError.exportSessionFailed("Could not add video reader output")
+        }
+        reader.add(videoOutput)
+
+        // About 1.2 Mbit/s for a 1470x956 screen; measured to keep text sharp.
+        let bitrate = min(2_500_000, max(600_000, Int(Double(width * height) * 0.85)))
+        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: width,
+            AVVideoHeightKey: height,
+            AVVideoCompressionPropertiesKey: [
+                AVVideoAverageBitRateKey: bitrate,
+                AVVideoMaxKeyFrameIntervalKey: 60,
+                AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
+            ] as [String: Any],
+        ])
+        videoInput.expectsMediaDataInRealTime = false
+        guard writer.canAdd(videoInput) else {
+            throw ExportError.exportSessionFailed("Could not add video writer input")
+        }
+        writer.add(videoInput)
+
+        var audioPair: (output: AVAssetReaderOutput, input: AVAssetWriterInput)?
+        if !audioTracks.isEmpty {
+            let audioOutput = AVAssetReaderAudioMixOutput(audioTracks: audioTracks, audioSettings: [
+                AVFormatIDKey: kAudioFormatLinearPCM,
+                AVSampleRateKey: 48_000,
+                AVNumberOfChannelsKey: 2,
+                AVLinearPCMBitDepthKey: 32,
+                AVLinearPCMIsFloatKey: true,
+                AVLinearPCMIsNonInterleaved: false,
+                AVLinearPCMIsBigEndianKey: false,
+            ])
+            audioOutput.audioTimePitchAlgorithm = .spectral
+            audioOutput.alwaysCopiesSampleData = false
+            let audioInput = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVSampleRateKey: 48_000,
+                AVNumberOfChannelsKey: 2,
+                AVEncoderBitRateKey: 128_000,
+            ])
+            audioInput.expectsMediaDataInRealTime = false
+            // Never hand back a silent copy of a recording that has sound.
+            guard reader.canAdd(audioOutput), writer.canAdd(audioInput) else {
+                throw ExportError.exportSessionFailed("Could not set up the audio track")
+            }
+            reader.add(audioOutput)
+            writer.add(audioInput)
+            audioPair = (audioOutput, audioInput)
+        }
+
+        guard reader.startReading() else {
+            throw ExportError.exportSessionFailed(reader.error?.localizedDescription ?? "Reader failed to start")
+        }
+        guard writer.startWriting() else {
+            throw ExportError.exportSessionFailed(writer.error?.localizedDescription ?? "Writer failed to start")
+        }
+        writer.startSession(atSourceTime: .zero)
+        status?(ExportStatus(stage: .encoding, fractionCompleted: 0.1))
+
+        try await runDrain(writer: writer, videoPair: (videoOutput, videoInput), audioPair: audioPair)
+        progress?(0.9)
+        status?(ExportStatus(stage: .finalizing, fractionCompleted: 0.9))
+
+        if reader.status == .failed {
+            writer.cancelWriting()
+            throw ExportError.exportSessionFailed(reader.error?.localizedDescription ?? "Reader failed")
+        }
+        await writer.finishWriting()
+        if writer.status != .completed {
+            throw ExportError.exportSessionFailed(writer.error?.localizedDescription ?? "Writer did not complete")
+        }
+
+        status?(ExportStatus(stage: .finalizing, fractionCompleted: 1.0))
+        progress?(1.0)
+        return destination
+    }
+
     /// Merge multiple source audio tracks into a single AAC track using
     /// `AVAssetReaderAudioMixOutput` (which sums/mixes all supplied tracks
     /// to PCM) and re-encode through `AVAssetWriter`. Video is passed
@@ -176,7 +351,7 @@ enum MP4Exporter {
         // buffers for both tracks stay balanced. AVFoundation types aren't
         // Sendable, so wrap the work in a non-Sendable closure via a
         // continuation rather than a Swift Task.
-        try await runDrain(videoPair: videoPair, audioOutput: audioOutput, audioInput: audioInput)
+        try await runDrain(writer: writer, videoPair: videoPair, audioPair: (audioOutput, audioInput))
         progress?(0.9)
         status?(ExportStatus(stage: .finalizing, fractionCompleted: 0.9))
 
@@ -198,22 +373,22 @@ enum MP4Exporter {
     /// until both sources are drained. Runs on a private dispatch queue so the
     /// caller's actor isn't blocked.
     private static func runDrain(
+        writer: AVAssetWriter,
         videoPair: (output: AVAssetReaderOutput, input: AVAssetWriterInput)?,
-        audioOutput: AVAssetReaderOutput,
-        audioInput: AVAssetWriterInput
+        audioPair: (output: AVAssetReaderOutput, input: AVAssetWriterInput)?
     ) async throws {
         let queue = DispatchQueue(label: "com.capso.mp4exporter.drain")
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             queue.async {
                 var videoDone = videoPair == nil
-                var audioDone = false
+                var audioDone = audioPair == nil
                 while !videoDone || !audioDone {
                     var madeProgress = false
                     if !videoDone, let pair = videoPair, pair.input.isReadyForMoreMediaData {
                         if let buffer = pair.output.copyNextSampleBuffer() {
                             if !pair.input.append(buffer) {
                                 pair.input.markAsFinished()
-                                audioInput.markAsFinished()
+                                audioPair?.input.markAsFinished()
                                 cont.resume(throwing: ExportError.exportSessionFailed(
                                     "Failed to append video sample"))
                                 return
@@ -225,10 +400,10 @@ enum MP4Exporter {
                             madeProgress = true
                         }
                     }
-                    if !audioDone, audioInput.isReadyForMoreMediaData {
-                        if let buffer = audioOutput.copyNextSampleBuffer() {
-                            if !audioInput.append(buffer) {
-                                audioInput.markAsFinished()
+                    if !audioDone, let pair = audioPair, pair.input.isReadyForMoreMediaData {
+                        if let buffer = pair.output.copyNextSampleBuffer() {
+                            if !pair.input.append(buffer) {
+                                pair.input.markAsFinished()
                                 videoPair?.input.markAsFinished()
                                 cont.resume(throwing: ExportError.exportSessionFailed(
                                     "Failed to append audio sample"))
@@ -236,12 +411,18 @@ enum MP4Exporter {
                             }
                             madeProgress = true
                         } else {
-                            audioInput.markAsFinished()
+                            pair.input.markAsFinished()
                             audioDone = true
                             madeProgress = true
                         }
                     }
                     if !madeProgress {
+                        // A failed writer never becomes ready again.
+                        if writer.status == .failed {
+                            cont.resume(throwing: ExportError.exportSessionFailed(
+                                writer.error?.localizedDescription ?? "Writer failed"))
+                            return
+                        }
                         Thread.sleep(forTimeInterval: 0.001)
                     }
                 }

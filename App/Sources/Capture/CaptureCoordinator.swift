@@ -637,6 +637,7 @@ final class CaptureCoordinator {
                 self?.pendingSourceApplication = nil
                 self?.dismissOverlay()
             }
+            hideFromRecordingIfNeeded(overlay)
             overlay.activate(mode: mode)
             overlayWindows.append(overlay)
         }
@@ -1021,6 +1022,9 @@ final class CaptureCoordinator {
                 if let areaSelected {
                     areaSelected(rect, screen)
                 } else if let result = self.frozenAreaResult(rect: rect, screen: screen, frozenImage: frozenImage) {
+                    // The image is already cut from the frozen frame, so the
+                    // light can't end up in it.
+                    Self.flashSelection(rect, on: screen)
                     self.handleCaptureResult(result)
                 }
             }
@@ -1047,6 +1051,7 @@ final class CaptureCoordinator {
                 self?.pendingSourceApplication = nil
                 self?.dismissOverlay()
             }
+            hideFromRecordingIfNeeded(overlay)
             overlay.activate(mode: mode)
             overlayWindows.append(overlay)
         }
@@ -1095,8 +1100,14 @@ final class CaptureCoordinator {
     /// from any new screenshot. Hide only visible cards for the sampling
     /// interval, then restore them immediately.
     func withQuickAccessHidden<T>(_ operation: () throws -> T) rethrows -> T {
+        // A selection's light from a capture just before must not be in this one.
+        SelectionFlash.dismissAll()
+        // The pile's frame may still be fading after its last card left.
+        CaptureCardStack.shared.hideTrays()
+        defer { CaptureCardStack.shared.unhideTrays() }
         let visibleWindows = quickAccessWindows.filter(\.isVisible)
         guard !visibleWindows.isEmpty else {
+            CATransaction.flush()
             return try operation()
         }
         hideQuickAccessWindowsImmediately(visibleWindows)
@@ -1109,8 +1120,12 @@ final class CaptureCoordinator {
     }
 
     func withQuickAccessHidden<T>(_ operation: @MainActor () async throws -> T) async rethrows -> T {
+        SelectionFlash.dismissAll()
+        CaptureCardStack.shared.hideTrays()
+        defer { CaptureCardStack.shared.unhideTrays() }
         let visibleWindows = quickAccessWindows.filter(\.isVisible)
         guard !visibleWindows.isEmpty else {
+            CATransaction.flush()
             return try await operation()
         }
         hideQuickAccessWindowsImmediately(visibleWindows)
@@ -1136,6 +1151,32 @@ final class CaptureCoordinator {
         }
     }
 
+    /// A screenshot taken while recording keeps its own windows (frozen
+    /// desktop, selection, card) out of the video.
+    private func hideFromRecordingIfNeeded(_ window: NSWindow) {
+        if recordingCoordinator?.isRecordingInProgress == true {
+            window.sharingType = .none
+        }
+    }
+
+    /// ESC during a recording is caught globally to discard it. While a
+    /// screenshot is being taken, it cancels that screenshot instead, and
+    /// on a focused screenshot card it closes the card. Returns true when
+    /// ESC was used here.
+    func handleEscapeDuringRecording() -> Bool {
+        if isSelectionFlowStarting || !overlayWindows.isEmpty {
+            pendingSourceApplication = nil
+            dismissOverlay()
+            return true
+        }
+        if let card = NSApp.keyWindow as? QuickAccessWindow,
+           quickAccessWindows.contains(where: { $0 === card }) {
+            card.onClose?()
+            return true
+        }
+        return false
+    }
+
     private func showFreezeWindows(_ frozenScreens: [(NSScreen, CGImage)]) {
         for (screen, frozenImage) in frozenScreens {
             let freezeWin = NSWindow(
@@ -1154,6 +1195,7 @@ final class CaptureCoordinator {
             imageView.image = NSImage(cgImage: frozenImage, size: screen.frame.size)
             imageView.imageScaling = .scaleAxesIndependently
             freezeWin.contentView = imageView
+            hideFromRecordingIfNeeded(freezeWin)
             freezeWin.orderFrontRegardless()
             freezeWindows.append(freezeWin)
         }
@@ -1467,6 +1509,12 @@ final class CaptureCoordinator {
         scrollCaptureController = nil
     }
 
+    /// Runs light round the chosen area. `rect` is in the overlay's
+    /// coordinates for `screen` (bottom-left origin).
+    private static func flashSelection(_ rect: CGRect, on screen: NSScreen) {
+        SelectionFlash.show(around: rect.offsetBy(dx: screen.frame.minX, dy: screen.frame.minY))
+    }
+
     private func performAreaCapture(rect: CGRect, screen: NSScreen) {
         Task {
             do {
@@ -1487,6 +1535,8 @@ final class CaptureCoordinator {
                         showsCursor: self.settings.screenshotShowsCursor
                     )
                 }
+                // Only once the image is taken, so the light isn't in it.
+                Self.flashSelection(rect, on: screen)
                 handleCaptureResult(result)
             } catch {
                 print("Area capture failed: \(error)")
@@ -1817,6 +1867,7 @@ final class CaptureCoordinator {
         // previews will slide down one slot as part of the restack below.
         while quickAccessWindows.count >= maxQuickAccessStackSize {
             let oldest = quickAccessWindows.removeFirst()
+            CaptureCardStack.shared.remove(oldest)
             oldest.onDismissedUnused?()
             oldest.slideOffLeftAndClose()
         }
@@ -1829,6 +1880,7 @@ final class CaptureCoordinator {
             shareCoordinator: shareCoordinator,
             autoUpload: autoUpload
         )
+        hideFromRecordingIfNeeded(window)
 
         // Persist the cloud URL to history when an upload succeeds from Quick Access.
         window.onUploadSucceeded = { [weak self] urlString in
@@ -1923,6 +1975,15 @@ final class CaptureCoordinator {
                 self?.showQuickAccess(for: result, entryID: entryID, autoUpload: false, preferredFileURL: preferredFileURL, pasteboard: pasteboard)
             }
         }
+        window.onDeleteCapture = { [weak self, weak window] in
+            guard let self, let window else { return }
+            if let preferredFileURL, !CaptureTrash.moveToTrash(preferredFileURL) {
+                CaptureTrash.signalFailure()
+                return
+            }
+            self.dismissQuickAccessWindow(window)
+            self.historyCoordinator?.deleteCapture(id: entryID)
+        }
         window.onClose = { [weak self, weak window] in
             guard let self, let window else { return }
             window.onDismissedUnused?()
@@ -1930,7 +1991,7 @@ final class CaptureCoordinator {
         }
 
         quickAccessWindows.append(window)
-        restackQuickAccessWindows(excluding: window)
+        CaptureCardStack.shared.add(window)
         window.show(from: animationSourceFrame)
         return window
     }
@@ -1945,7 +2006,10 @@ final class CaptureCoordinator {
     func closeAllQuickAccess() {
         let windows = quickAccessWindows
         quickAccessWindows = []
-        windows.forEach { $0.close() }
+        windows.forEach {
+            CaptureCardStack.shared.remove($0)
+            $0.close()
+        }
     }
 
     func reopenQuickAccess() {
@@ -1973,30 +2037,7 @@ final class CaptureCoordinator {
         }
         quickAccessWindows.remove(at: idx)
         window.close()
-        restackQuickAccessWindows()
-    }
-
-    /// Reposition all preview windows using per-screen stacking: windows on
-    /// the same screen share a stack (index 0 at the bottom, 1 above it, …),
-    /// independent of windows on other screens.
-    ///
-    /// - Parameter skipAnimation: A window to position without animation
-    ///   (used for the newly-created preview so it appears at the correct
-    ///   slot immediately before its show() fade-in).
-    private func restackQuickAccessWindows(excluding skipAnimation: QuickAccessWindow? = nil) {
-        // Group windows by their target screen's displayID, preserving order
-        // (oldest → newest within each group) so the oldest sits at index 0.
-        var perScreen: [CGDirectDisplayID: [QuickAccessWindow]] = [:]
-        for win in quickAccessWindows {
-            let id = win.targetScreen.displayID
-            perScreen[id, default: []].append(win)
-        }
-        for (_, windows) in perScreen {
-            for (i, win) in windows.enumerated() {
-                let animated = (win !== skipAnimation)
-                win.repositionForStack(index: i, count: windows.count, animated: animated)
-            }
-        }
+        CaptureCardStack.shared.remove(window)
     }
 
     private func openAnnotationEditor(
