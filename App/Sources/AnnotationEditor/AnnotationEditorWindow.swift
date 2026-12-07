@@ -110,15 +110,17 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
             },
             onSaveAs: { [weak self] rendered in
                 MainActor.assumeIsolated {
-                    guard ScreenshotSavePanel.save(
+                    ScreenshotSavePanel.save(
                         rendered,
                         output: screenshotOutput,
                         date: captureDate,
                         sourceAppName: sourceAppName,
                         sourceWindowTitle: sourceWindowTitle,
                         template: screenshotFilenameTemplate
-                    ) != nil else { return }
-                    self?.close()
+                    ) { url in
+                        guard url != nil else { return }
+                        self?.close()
+                    }
                 }
             },
             onCopy: { [weak self] rendered in

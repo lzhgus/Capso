@@ -294,19 +294,21 @@ final class CaptureCoordinator {
     }
 
     func openImageFilesWithPanel() {
-        let urls = openPanelURLsProvider?() ?? runImageOpenPanel()
-        guard !urls.isEmpty else { return }
-        openImageFiles(urls)
-    }
-
-    private func runImageOpenPanel() -> [URL] {
+        if let openPanelURLsProvider {
+            let urls = openPanelURLsProvider()
+            if !urls.isEmpty { openImageFiles(urls) }
+            return
+        }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = ImageFileReader.supportedContentTypes
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
-        // LSUIElement app — the panel needs explicit activation to come to the front.
-        NSApp.activate(ignoringOtherApps: true)
-        return panel.runModal() == .OK ? panel.urls : []
+        // Presented on a later turn (it can be invoked from a menu action);
+        // prepareForModalSession activates this LSUIElement app first.
+        SavePanelPresentation.presentOpenPanel(panel) { [weak self] urls in
+            guard let self, !urls.isEmpty else { return }
+            self.openImageFiles(urls)
+        }
     }
 
     /// Test seam — injected by tests so no real NSAlert appears.
@@ -1870,25 +1872,36 @@ final class CaptureCoordinator {
             self.dismissQuickAccessWindow(window)
         }
         window.onSaveAs = { [weak self, weak window] in
-            guard let self, let window,
-                  let savedFileURL = ScreenshotSavePanel.save(
-                      result.image,
-                      output: self.settings.screenshotOutputOptions,
-                      date: result.timestamp,
-                      sourceAppName: result.appName,
-                      sourceWindowTitle: result.windowName,
-                      template: self.settings.screenshotFilenameTemplate
-                  ) else { return }
-            if self.settings.screenshotAutoCopy,
-               self.settings.screenshotClipboardContent == .filePath {
-                self.copyScreenshotToClipboard(
-                    result,
-                    entryID: entryID,
-                    preferredFileURL: savedFileURL,
-                    pasteboard: pasteboard
-                )
+            guard let self, let window else { return }
+            // The card's auto-dismiss timer does not fire during the modal
+            // session, then becomes overdue and closes the card the moment
+            // the panel returns. Hold it across Save As so Cancel leaves the
+            // card up.
+            window.suspendAutoDismiss()
+            ScreenshotSavePanel.save(
+                result.image,
+                output: self.settings.screenshotOutputOptions,
+                date: result.timestamp,
+                sourceAppName: result.appName,
+                sourceWindowTitle: result.windowName,
+                template: self.settings.screenshotFilenameTemplate
+            ) { [weak self, weak window] savedFileURL in
+                guard let self, let window else { return }
+                guard let savedFileURL else {
+                    window.resumeAutoDismiss()
+                    return
+                }
+                if self.settings.screenshotAutoCopy,
+                   self.settings.screenshotClipboardContent == .filePath {
+                    self.copyScreenshotToClipboard(
+                        result,
+                        entryID: entryID,
+                        preferredFileURL: savedFileURL,
+                        pasteboard: pasteboard
+                    )
+                }
+                self.dismissQuickAccessWindow(window)
             }
-            self.dismissQuickAccessWindow(window)
         }
         window.onAnnotate = { [weak self, weak window] in
             guard let self, let window else { return }
