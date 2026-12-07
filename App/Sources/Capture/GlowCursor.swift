@@ -25,6 +25,8 @@ final class GlowCursor: NSObject {
     private var displayLink: CADisplayLink?
     private weak var hostView: NSView?
     private var headPoint: CGPoint?
+    /// False for a streak with no cross at its head, as behind a drag.
+    private let showsHead: Bool
 
     /// How long a point of the streak lives behind the pointer.
     private static let streakDuration: CFTimeInterval = 0.28
@@ -35,7 +37,8 @@ final class GlowCursor: NSObject {
     private static let centerGap: CGFloat = 3
     private static let headSize: CGFloat = (armLength + centerGap) * 2 + 24
 
-    override init() {
+    init(showsHead: Bool = true) {
+        self.showsHead = showsHead
         super.init()
         container.masksToBounds = false
         container.zPosition = 1000
@@ -94,7 +97,7 @@ final class GlowCursor: NSObject {
             return
         }
         withoutAnimation {
-            head.isHidden = false
+            head.isHidden = !showsHead
             head.position = point
         }
         samples.append(Sample(point: point, time: CACurrentMediaTime()))

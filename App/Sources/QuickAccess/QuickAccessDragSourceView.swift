@@ -68,6 +68,11 @@ final class DragSourceNSView: NSView, NSDraggingSource {
 
     private var mouseDownEvent: NSEvent?
     private var isDragging = false
+    /// The streak of white light behind the pointer while dragging.
+    private let trail = DragTrail()
+    /// Catches a drag let go back over the card's own frame.
+    private var dropGuard: DropGuard?
+    private var trayObserver: NSObjectProtocol?
 
     init(
         thumbnail: NSImage,
@@ -129,11 +134,34 @@ final class DragSourceNSView: NSView, NSDraggingSource {
 
     func ignoreModifierKeys(for session: NSDraggingSession) -> Bool { true }
 
+    func draggingSession(_ session: NSDraggingSession, movedTo screenPoint: NSPoint) {
+        trail.move(to: screenPoint)
+        followTray()
+    }
+
+    /// The pile can change while the card is out, as other cards close or
+    /// arrive: keep the guard on the frame as it is now.
+    private func followTray() {
+        if let dropGuard, let area = guardArea() { dropGuard.move(over: area) }
+    }
+
+    /// The frame round the pile the card is in, or the card's own place.
+    private func guardArea() -> CGRect? {
+        guard let card = window as? any StackedCaptureCard else { return nil }
+        let area = CaptureCardStack.shared.trayRect(around: card) ?? card.stackFrame
+        return area.isEmpty ? card.frame : area
+    }
+
     func draggingSession(
         _ session: NSDraggingSession,
         endedAt screenPoint: NSPoint,
         operation: NSDragOperation
     ) {
+        trail.finish()
+        dropGuard?.remove()
+        dropGuard = nil
+        if let trayObserver { NotificationCenter.default.removeObserver(trayObserver) }
+        trayObserver = nil
         guard isDragging else { return }
         isDragging = false
         onDragEnded(!operation.isEmpty)
@@ -146,6 +174,21 @@ final class DragSourceNSView: NSView, NSDraggingSource {
         let session = beginDraggingSession(with: [draggingItem], event: event, source: self)
         session.animatesToStartingPositionsOnCancelOrFail = true
         session.draggingFormation = .none
+        // The card hides while it is dragged, so letting go over its place
+        // would drop the file into whatever window is behind it. Over the
+        // frame round the pile, the drag comes to nothing and the card
+        // comes back.
+        if let area = guardArea() {
+            dropGuard?.remove()
+            dropGuard = DropGuard(over: area)
+            if trayObserver == nil {
+                trayObserver = NotificationCenter.default.addObserver(
+                    forName: CaptureCardStack.trayDidChange, object: nil, queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.followTray() }
+                }
+            }
+        }
         isDragging = true
         onDragStarted()
     }
@@ -203,4 +246,120 @@ final class DragSourceNSView: NSView, NSDraggingSource {
         let dy = current.y - start.y
         return sqrt(dx * dx + dy * dy)
     }
+}
+
+
+/// White light streaming behind the pointer while a capture is dragged
+/// out of its card: the same streak that follows the pointer while an area
+/// is chosen, drawn in a clear, click-through window over the screen the
+/// pointer is on. It is kept out of screen captures.
+@MainActor
+final class DragTrail {
+    private var window: NSPanel?
+    private var cursor: GlowCursor?
+    private var screenFrame: CGRect = .zero
+
+    /// Draws the streak on to `screenPoint` (screen coordinates), moving to
+    /// a fresh window when the pointer crosses to another screen.
+    func move(to screenPoint: CGPoint) {
+        if window == nil || !screenFrame.contains(screenPoint) {
+            finish()
+            guard let screen = NSScreen.screens.first(where: { $0.frame.contains(screenPoint) }) else { return }
+            start(on: screen)
+        }
+        cursor?.move(to: CGPoint(x: screenPoint.x - screenFrame.minX, y: screenPoint.y - screenFrame.minY))
+    }
+
+    /// Lets the streak shrink away into the pointer's last place, then
+    /// takes its window off the screen.
+    func finish() {
+        guard let window, let cursor else { return }
+        self.window = nil
+        self.cursor = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            cursor.stop()
+            window.orderOut(nil)
+        }
+    }
+
+    private func start(on screen: NSScreen) {
+        let window = NSPanel(
+            contentRect: screen.frame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = false
+        window.ignoresMouseEvents = true
+        window.sharingType = .none
+        window.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
+        window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
+        window.isReleasedWhenClosed = false
+        window.animationBehavior = .none
+        let view = NSView(frame: CGRect(origin: .zero, size: screen.frame.size))
+        view.wantsLayer = true
+        window.contentView = view
+        window.orderFrontRegardless()
+        let cursor = GlowCursor(showsHead: false)
+        cursor.attach(to: view)
+        self.window = window
+        self.cursor = cursor
+        screenFrame = screen.frame
+    }
+}
+
+/// An invisible window over a card's place while the card is dragged: it
+/// takes any drag let go over it and turns it down, so nothing is dropped
+/// into the window behind and the card slides back.
+@MainActor
+final class DropGuard {
+    private let window: NSPanel
+
+    init(over rect: CGRect) {
+        window = NSPanel(
+            contentRect: rect,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        window.isOpaque = false
+        // Not quite clear, so the window server counts it as there.
+        window.backgroundColor = NSColor(white: 0, alpha: 0.01)
+        window.hasShadow = false
+        window.sharingType = .none
+        window.level = .floating
+        window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
+        window.isReleasedWhenClosed = false
+        window.animationBehavior = .none
+        window.contentView = RefusingDropView(frame: CGRect(origin: .zero, size: rect.size))
+        window.orderFrontRegardless()
+    }
+
+    func move(over rect: CGRect) {
+        guard rect != window.frame else { return }
+        window.setFrame(rect, display: false)
+    }
+
+    func remove() {
+        window.orderOut(nil)
+    }
+}
+
+/// Accepts every drag to hover and lets none drop.
+private final class RefusingDropView: NSView {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        registerForDraggedTypes([.fileURL, .URL, .png, .tiff, .string])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation { [] }
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation { [] }
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool { false }
 }
