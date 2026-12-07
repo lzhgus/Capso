@@ -63,7 +63,13 @@ final class RecordingPreviewWindow: NSPanel, StackedCaptureCard {
             duration: duration,
             state: state,
             onClose: { [weak self] in self?.onClose?() },
-            dragFileURL: dragFileURL
+            dragFileURL: dragFileURL,
+            // Dropped into another app, the card goes like a screenshot's
+            // does; the recording stays in the history.
+            onDragEnded: { [weak self] dropped in
+                guard let self, dropped, self.settings.quickAccessCloseAfterDrag else { return }
+                self.onClose?()
+            }
         )
 
         let hostingView = HoverTrackingHostingView(rootView: view)

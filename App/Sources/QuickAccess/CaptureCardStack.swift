@@ -71,9 +71,6 @@ final class CaptureCardStack {
         cardFrame.insetBy(dx: 10, dy: 12)
     }
 
-    /// Posted whenever a frame round a pile is set to a new place or let go.
-    static let trayDidChange = Notification.Name("CaptureCardStack.trayDidChange")
-
     /// The light frames around each screen's pile.
     private var trays: [CGDirectDisplayID: CardTray] = [:]
 
@@ -107,13 +104,6 @@ final class CaptureCardStack {
         )
     }
 
-    /// The light frame round the pile `card` is in, in screen coordinates,
-    /// or nil while there is none.
-    func trayRect(around card: any StackedCaptureCard) -> CGRect? {
-        guard let rect = trays[card.stackScreen.displayID]?.rect, !rect.isEmpty else { return nil }
-        return rect
-    }
-
     /// How many captures are under way; the frames stay off the screen
     /// until the last one is done, even if a card lands meanwhile.
     private var trayHideCount = 0
@@ -139,7 +129,6 @@ final class CaptureCardStack {
         duration: CFTimeInterval,
         timing: CAMediaTimingFunction
     ) {
-        defer { NotificationCenter.default.post(name: Self.trayDidChange, object: self) }
         let id = screen.displayID
         let photos = cards
             .filter { $0.stackScreen.displayID == id }

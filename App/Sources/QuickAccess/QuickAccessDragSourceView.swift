@@ -70,9 +70,8 @@ final class DragSourceNSView: NSView, NSDraggingSource {
     private var isDragging = false
     /// The streak of white light behind the pointer while dragging.
     private let trail = DragTrail()
-    /// Catches a drag let go back over the card's own frame.
+    /// Catches a drag let go back over the cards' column.
     private var dropGuard: DropGuard?
-    private var trayObserver: NSObjectProtocol?
 
     init(
         thumbnail: NSImage,
@@ -136,20 +135,26 @@ final class DragSourceNSView: NSView, NSDraggingSource {
 
     func draggingSession(_ session: NSDraggingSession, movedTo screenPoint: NSPoint) {
         trail.move(to: screenPoint)
-        followTray()
     }
 
-    /// The pile can change while the card is out, as other cards close or
-    /// arrive: keep the guard on the frame as it is now.
-    private func followTray() {
-        if let dropGuard, let area = guardArea() { dropGuard.move(over: area) }
-    }
-
-    /// The frame round the pile the card is in, or the card's own place.
+    /// The column the cards stand in, top to bottom of their screen and
+    /// one and a half cards wide, measured from the screen edge the cards
+    /// sit at (or centred on them when they sit mid-screen). The pile is
+    /// only ever one column, so this holds every card's place.
     private func guardArea() -> CGRect? {
         guard let card = window as? any StackedCaptureCard else { return nil }
-        let area = CaptureCardStack.shared.trayRect(around: card) ?? card.stackFrame
-        return area.isEmpty ? card.frame : area
+        let place = card.stackFrame.isEmpty ? card.frame : card.stackFrame
+        let screen = card.stackScreen.frame
+        let width = place.width * 1.5
+        let x: CGFloat
+        if place.midX > screen.midX + 1 {
+            x = screen.maxX - width
+        } else if place.midX < screen.midX - 1 {
+            x = screen.minX
+        } else {
+            x = place.midX - width / 2
+        }
+        return CGRect(x: x, y: screen.minY, width: width, height: screen.height)
     }
 
     func draggingSession(
@@ -160,8 +165,6 @@ final class DragSourceNSView: NSView, NSDraggingSource {
         trail.finish()
         dropGuard?.remove()
         dropGuard = nil
-        if let trayObserver { NotificationCenter.default.removeObserver(trayObserver) }
-        trayObserver = nil
         guard isDragging else { return }
         isDragging = false
         onDragEnded(!operation.isEmpty)
@@ -175,19 +178,12 @@ final class DragSourceNSView: NSView, NSDraggingSource {
         session.animatesToStartingPositionsOnCancelOrFail = true
         session.draggingFormation = .none
         // The card hides while it is dragged, so letting go over its place
-        // would drop the file into whatever window is behind it. Over the
-        // frame round the pile, the drag comes to nothing and the card
-        // comes back.
+        // would drop the file into whatever window is behind it. Within
+        // the cards' column the drag comes to nothing and the card comes
+        // back; anywhere else it drops as usual.
         if let area = guardArea() {
             dropGuard?.remove()
             dropGuard = DropGuard(over: area)
-            if trayObserver == nil {
-                trayObserver = NotificationCenter.default.addObserver(
-                    forName: CaptureCardStack.trayDidChange, object: nil, queue: .main
-                ) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.followTray() }
-                }
-            }
         }
         isDragging = true
         onDragStarted()
@@ -335,11 +331,6 @@ final class DropGuard {
         window.animationBehavior = .none
         window.contentView = RefusingDropView(frame: CGRect(origin: .zero, size: rect.size))
         window.orderFrontRegardless()
-    }
-
-    func move(over rect: CGRect) {
-        guard rect != window.frame else { return }
-        window.setFrame(rect, display: false)
     }
 
     func remove() {

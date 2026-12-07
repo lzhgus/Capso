@@ -21,6 +21,8 @@ struct RecordingPreviewView: View {
     /// File handed to drag-and-drop: the auto-saved export when available,
     /// otherwise the temp capture.
     var dragFileURL: () -> URL? = { nil }
+    /// Called with `true` when the recording was dropped into another app.
+    var onDragEnded: (Bool) -> Void = { _ in }
 
     /// Same card as a screenshot: the frame itself, rounded, on a shadow.
     static let thumbnailSize = CGSize(width: 268, height: 142)
@@ -44,7 +46,7 @@ struct RecordingPreviewView: View {
                     dragImageSize: Self.thumbnailSize,
                     fileURLProvider: dragFileURL,
                     onDragStarted: {},
-                    onDragEnded: { _ in }
+                    onDragEnded: onDragEnded
                 )
                 .help("Drag to drop the recording into another app")
             }
