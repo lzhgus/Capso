@@ -54,6 +54,12 @@ final class RecordingCoordinator {
     @ObservationIgnored private var recordingEscapeHotKey: EscapeHotKey?
     private var cameraPiPWindow: CameraPiPWindow?
     private var recordingPreviewWindow: RecordingPreviewWindow?
+    /// The recording the preview card shows.
+    private var recordingPreviewURL: URL?
+    /// Recordings copied to the clipboard before their card was shown,
+    /// with the copy made for it; their cards join the other captures
+    /// there when they land.
+    private var copiedBeforePreview: [URL: (file: URL, pile: Int)] = [:]
     private var editorWindow: RecordingEditorWindow?
     private var editorCoordinator: EditorCoordinator?
     private var clickMonitor: ClickMonitor?
@@ -1117,6 +1123,8 @@ final class RecordingCoordinator {
                 let savedURL = await autoSaveTask.value
                 state.savedURL = savedURL
                 state.autoSaveFailed = savedURL == nil
+                // Its file is ready now: it can join the others on the clipboard.
+                CaptureCardStack.shared.refreshClipboard()
             }
         }
 
@@ -1140,6 +1148,7 @@ final class RecordingCoordinator {
                     return
                 }
                 if let window {
+                    CaptureCardStack.shared.cardDeleted(window)
                     if self?.recordingPreviewWindow === window {
                         self?.recordingPreviewWindow = nil
                     }
@@ -1149,9 +1158,15 @@ final class RecordingCoordinator {
             }
         }
 
+        if let copied = copiedBeforePreview.removeValue(forKey: tempURL) {
+            // Only into the pile it was copied into, if that is still there.
+            window.joinsClipboard = copied.pile == CaptureCardStack.shared.clipboardPileGeneration
+            window.copiedFileURL = copied.file
+        }
         CaptureCardStack.shared.add(window)
         window.show()
         recordingPreviewWindow = window
+        recordingPreviewURL = tempURL
     }
 
     private func startAutomaticClipboardCopyIfNeeded(
@@ -1249,10 +1264,21 @@ final class RecordingCoordinator {
             return false
         }
 
+        let joiningPile = CaptureCardStack.shared.ownsClipboard
         let copied = RecordingClipboard.copy(
             fileURL: clipboardURL,
             cleaningDirectory: clipboardURL.deletingLastPathComponent()
         )
+        if copied, !deleteSourceOnSuccess {
+            // Copied as it was taken: it joins any other captures still on
+            // the clipboard, with its card if that is already showing.
+            let card = recordingPreviewURL == tempURL ? recordingPreviewWindow : nil
+            card?.copiedFileURL = clipboardURL
+            CaptureCardStack.shared.captureDidCopy(joiningPile: joiningPile, card: card)
+            if card == nil {
+                copiedBeforePreview[tempURL] = (clipboardURL, CaptureCardStack.shared.clipboardPileGeneration)
+            }
+        }
         if copied {
             automaticClipboardCopyState[tempURL] = RecordingClipboardState(copiedFileURL: clipboardURL)
         }

@@ -27,8 +27,17 @@ final class QuickAccessWindow: NSPanel, StackedCaptureCard {
     var isDeletingCapture: Bool { false }
     /// Called with the public URL string when a cloud upload succeeds.
     var onUploadSucceeded: ((String) -> Void)?
+    /// Gives the screenshot as a file, for the clipboard and pile drags.
+    var captureFileURLProvider: (() -> URL?)?
+    var captureFileURL: URL? { captureFileURLProvider?() }
+    /// Set when the screenshot was copied as it was taken.
+    var joinsClipboard = false
+    /// Copies the screenshot again the way it was copied as it was taken.
+    var copyAloneHandler: (() -> Bool)?
+    func copyAlone() -> Bool { copyAloneHandler?() ?? false }
 
     private var autoDismissTimer: Timer?
+    private var isHovering = false
     private var alphaValueBeforeDrag: CGFloat?
     private var transitionWindow: QuickAccessTransitionWindow?
     private(set) var stackFrame: CGRect = .zero
@@ -152,6 +161,14 @@ final class QuickAccessWindow: NSPanel, StackedCaptureCard {
         return Locale.current.localizedString(forIdentifier: target) ?? target
     }
 
+    func beginPileDrag() {
+        hideDuringExternalDrag()
+    }
+
+    func endPileDrag(dropped: Bool) {
+        finishExternalDrag(dropped: dropped)
+    }
+
     private func hideDuringExternalDrag() {
         guard !isClosing, alphaValueBeforeDrag == nil else { return }
         stopAutoDismissTimer()
@@ -162,7 +179,7 @@ final class QuickAccessWindow: NSPanel, StackedCaptureCard {
 
     private func finishExternalDrag(dropped: Bool) {
         guard !isClosing else { return }
-        if dropped && settings.quickAccessCloseAfterDrag {
+        if dropped && settings.quickAccessCloseAfterDrag && !CaptureCardStack.shared.isLocked {
             onClose?()
         } else {
             showAfterExternalDrag()
@@ -171,6 +188,7 @@ final class QuickAccessWindow: NSPanel, StackedCaptureCard {
 
     /// Auto-close waits while the pointer is over the preview, then starts over.
     private func hoverChanged(_ hovering: Bool) {
+        isHovering = hovering
         guard !isClosing, alphaValueBeforeDrag == nil else { return }
         if hovering {
             stopAutoDismissTimer()
@@ -451,16 +469,26 @@ final class QuickAccessWindow: NSPanel, StackedCaptureCard {
 
     private func scheduleAutoDismissTimerIfNeeded() {
         stopAutoDismissTimer()
-        guard !isClosing, alphaValueBeforeDrag == nil, settings.quickAccessAutoClose else { return }
+        guard !isClosing, alphaValueBeforeDrag == nil, settings.quickAccessAutoClose,
+              !CaptureCardStack.shared.isLocked else { return }
 
         autoDismissTimer = Timer.scheduledTimer(
             withTimeInterval: TimeInterval(settings.quickAccessAutoCloseInterval),
             repeats: false
         ) { [weak self] _ in
             Task { @MainActor in
-                guard let self, !self.isClosing, self.alphaValueBeforeDrag == nil else { return }
+                guard let self, !self.isClosing, self.alphaValueBeforeDrag == nil,
+                      !CaptureCardStack.shared.isLocked else { return }
                 self.onClose?()
             }
+        }
+    }
+
+    func lockChanged() {
+        if CaptureCardStack.shared.isLocked {
+            stopAutoDismissTimer()
+        } else if !isClosing, alphaValueBeforeDrag == nil, !isHovering {
+            scheduleAutoDismissTimerIfNeeded()
         }
     }
 

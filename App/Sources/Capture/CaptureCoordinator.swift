@@ -1815,12 +1815,18 @@ final class CaptureCoordinator {
         case .default:
             let shouldAutoUpload = settings.cloudShareAutoUploadEnabled && shareCoordinator != nil
             let savedFileURL = applyDefaultPostCaptureActions(outputResult, entryID: entryID)
+            if lastCaptureCopiedToClipboard, !settings.screenshotShowPreview {
+                // No card will carry this capture into the pile, so the pile
+                // on the clipboard starts over from it alone.
+                CaptureCardStack.shared.captureDidCopy(joiningPile: false)
+            }
             if settings.screenshotShowPreview {
                 showQuickAccess(
                     for: outputResult,
                     entryID: entryID,
                     autoUpload: shouldAutoUpload,
                     preferredFileURL: savedFileURL,
+                    joinsClipboard: lastCaptureCopiedToClipboard,
                     animationSourceFrame: quickAccessAnimationSourceFrame(for: outputResult)
                 )
             } else if shouldAutoUpload, let coord = shareCoordinator {
@@ -1860,6 +1866,7 @@ final class CaptureCoordinator {
         autoUpload: Bool,
         preferredFileURL: URL? = nil,
         pasteboard: NSPasteboard = .general,
+        joinsClipboard: Bool = false,
         animationSourceFrame: NSRect? = nil
     ) -> QuickAccessWindow {
         // If the stack is full, evict the oldest (the one anchored at the
@@ -1981,6 +1988,7 @@ final class CaptureCoordinator {
                 CaptureTrash.signalFailure()
                 return
             }
+            CaptureCardStack.shared.cardDeleted(window)
             self.dismissQuickAccessWindow(window)
             self.historyCoordinator?.deleteCapture(id: entryID)
         }
@@ -1990,6 +1998,33 @@ final class CaptureCoordinator {
             self.dismissQuickAccessWindow(window)
         }
 
+        // The card gives its screenshot as a file to the clipboard and to
+        // pile drags: the saved file when there is one, else a temporary
+        // copy.
+        window.captureFileURLProvider = { [weak self] in
+            if let preferredFileURL,
+               FileManager.default.isReadableFile(atPath: preferredFileURL.path) {
+                return preferredFileURL
+            }
+            guard let self else { return nil }
+            return try? QuickAccessDragFileStore().fileURL(
+                for: result.image,
+                id: entryID,
+                output: self.settings.screenshotOutputOptions,
+                date: result.timestamp,
+                sourceAppName: result.appName,
+                sourceWindowTitle: result.windowName,
+                template: self.settings.screenshotFilenameTemplate
+            )
+        }
+        window.joinsClipboard = joinsClipboard
+        window.copyAloneHandler = { [weak self] in
+            self?.copyScreenshotToClipboard(
+                result,
+                entryID: entryID,
+                preferredFileURL: preferredFileURL
+            ) ?? false
+        }
         quickAccessWindows.append(window)
         CaptureCardStack.shared.add(window)
         window.show(from: animationSourceFrame)
@@ -2310,15 +2345,28 @@ final class CaptureCoordinator {
         }
     }
 
+    /// Whether the last capture went on the general clipboard as it was
+    /// taken; only then does its card join the others there.
+    private var lastCaptureCopiedToClipboard = false
+
     @discardableResult
     func applyDefaultPostCaptureActions(
         _ result: CaptureResult,
         entryID: UUID,
         pasteboard: NSPasteboard = .general
     ) -> URL? {
+        let joiningPile = CaptureCardStack.shared.ownsClipboard
+        var copied = false
+        defer {
+            // The capture joins any others still on the clipboard.
+            lastCaptureCopiedToClipboard = copied && pasteboard === NSPasteboard.general
+            if lastCaptureCopiedToClipboard {
+                CaptureCardStack.shared.captureDidCopy(joiningPile: joiningPile)
+            }
+        }
         if settings.screenshotAutoCopy,
            settings.screenshotClipboardContent == .image {
-            copyScreenshotToClipboard(
+            copied = copyScreenshotToClipboard(
                 result,
                 entryID: entryID,
                 pasteboard: pasteboard
@@ -2329,7 +2377,7 @@ final class CaptureCoordinator {
             : nil
         if settings.screenshotAutoCopy,
            settings.screenshotClipboardContent == .filePath {
-            copyScreenshotToClipboard(
+            copied = copyScreenshotToClipboard(
                 result,
                 entryID: entryID,
                 preferredFileURL: savedFileURL,

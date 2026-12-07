@@ -143,18 +143,7 @@ final class DragSourceNSView: NSView, NSDraggingSource {
     /// only ever one column, so this holds every card's place.
     private func guardArea() -> CGRect? {
         guard let card = window as? any StackedCaptureCard else { return nil }
-        let place = card.stackFrame.isEmpty ? card.frame : card.stackFrame
-        let screen = card.stackScreen.frame
-        let width = place.width * 1.5
-        let x: CGFloat
-        if place.midX > screen.midX + 1 {
-            x = screen.maxX - width
-        } else if place.midX < screen.midX - 1 {
-            x = screen.minX
-        } else {
-            x = place.midX - width / 2
-        }
-        return CGRect(x: x, y: screen.minY, width: width, height: screen.height)
+        return CaptureCardStack.returnArea(around: card)
     }
 
     func draggingSession(

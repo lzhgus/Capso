@@ -19,6 +19,9 @@ final class CardTray {
     typealias Photo = (id: ObjectIdentifier, rect: CGRect)
 
     private let window: NSPanel
+    /// An invisible pane over the frame, just under the cards: grabbing the
+    /// frame there drags every card in the pile at once.
+    private let grip: NSPanel
     private let shade = CAShapeLayer()
     private let line = CAShapeLayer()
     /// The edge round each photo, drawn the same two ways but fainter.
@@ -45,6 +48,14 @@ final class CardTray {
     /// The streaks of the latest flash, dropped if the frame changes shape
     /// before they run.
     private var streaks: [CAShapeLayer] = []
+    /// True while the pile is locked: the frame's line is charged with a
+    /// crackle of white lightning and the photo edges turn pale gold.
+    private(set) var isLocked = false
+    /// The lightning on the frame's line: two jagged strands redrawn on a
+    /// timer, wild for a moment as the lock takes hold, then a quiet fizz.
+    private let bolts = [CAShapeLayer(), CAShapeLayer()]
+    private var crackleTimer: Timer?
+    private var lockedAt: CFTimeInterval = 0
 
     private static let restOpacity: Float = 0.85
     private static let restWidth: CGFloat = 2
@@ -53,8 +64,14 @@ final class CardTray {
     private static let photoOpacity: Float = 0.6
     private static let photoWidth: CGFloat = 1.2
     private static var photoRadius: CGFloat { CaptureCardStack.photoCornerRadius + photoGap }
+    /// How far past the frame's line it can still be grabbed.
+    private static let gripReach: CGFloat = 8
     /// How far behind its photo a chasing edge runs.
     private static let chaseLag: CFTimeInterval = 0.12
+    /// Pale gold for the photo edges while the pile is locked.
+    private static let lockedPhotoColor = NSColor(red: 0.95, green: 0.84, blue: 0.56, alpha: 1)
+    /// How long the lightning stays wild after the lock takes hold.
+    private static let strikeDuration: CFTimeInterval = 0.55
 
     init(screen: NSScreen) {
         screenOrigin = screen.frame.origin
@@ -76,6 +93,24 @@ final class CardTray {
         window.isReleasedWhenClosed = false
         // Off the screen at once when hidden, with no fade that a capture could catch.
         window.animationBehavior = .none
+
+        grip = NSPanel(
+            contentRect: .zero,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: true
+        )
+        grip.isOpaque = false
+        // Clear would let clicks through; this is too faint to see.
+        grip.backgroundColor = NSColor(white: 0, alpha: 0.01)
+        grip.hasShadow = false
+        grip.sharingType = .none
+        grip.level = window.level
+        grip.collectionBehavior = window.collectionBehavior
+        grip.isReleasedWhenClosed = false
+        grip.animationBehavior = .none
+        grip.becomesKeyOnlyIfNeeded = true
+        grip.contentView = PileGripView(frame: .zero, displayID: screen.displayID)
 
         let view = NSView(frame: CGRect(origin: .zero, size: screen.frame.size))
         view.wantsLayer = true
@@ -101,6 +136,18 @@ final class CardTray {
             layer.opacity = Self.restOpacity
             root.addSublayer(layer)
         }
+        for bolt in bolts {
+            bolt.fillColor = nil
+            bolt.strokeColor = NSColor.white.cgColor
+            bolt.lineJoin = .miter
+            bolt.lineCap = .round
+            bolt.shadowColor = NSColor.white.cgColor
+            bolt.shadowOpacity = 1
+            bolt.shadowOffset = .zero
+            bolt.contentsScale = scale
+            bolt.opacity = 0
+            root.addSublayer(bolt)
+        }
     }
 
     private var photoLayers: [CAShapeLayer] {
@@ -115,9 +162,10 @@ final class CardTray {
         shade.shadowOpacity = 0.4
         shade.shadowRadius = 2
         let line = CAShapeLayer()
-        line.strokeColor = NSColor.white.cgColor
+        let color = isLocked ? Self.lockedPhotoColor : NSColor.white
+        line.strokeColor = color.cgColor
         line.lineWidth = Self.photoWidth
-        line.shadowColor = NSColor.white.cgColor
+        line.shadowColor = color.cgColor
         line.shadowOpacity = 1
         line.shadowRadius = 4
         for layer in [shade, line] {
@@ -146,6 +194,7 @@ final class CardTray {
         let photosChanged = newPhotos.map(\.id) != photos.map(\.id) || newPhotos.map(\.rect) != photos.map(\.rect)
         guard target != rect || photosChanged || isClosing else { return }
         let frameMoves = target != rect || isClosing
+        let wasClosing = isClosing
         isClosing = false
         closeID = UUID()
         // Only a change of shape cuts short a flash still running round
@@ -183,7 +232,14 @@ final class CardTray {
             }
         }
         setPhotos(newPhotos, origins: origins, duration: duration, timing: timing)
-        if !window.isVisible, !isHidden { window.orderFrontRegardless() }
+        if wasClosing {
+            for bolt in bolts { bolt.removeAnimation(forKey: "close") }
+            if isLocked { startCrackle(strike: false) }
+        }
+        // A little past the line, so the line itself is easy to take hold of.
+        grip.setFrame(rect.insetBy(dx: -Self.gripReach, dy: -Self.gripReach), display: false)
+        if let view = grip.contentView { grip.invalidateCursorRects(for: view) }
+        if !isHidden { showWindows() }
     }
 
     /// Moves each photo's edge to its new place. A photo that stays moves
@@ -486,25 +542,171 @@ final class CardTray {
         return group
     }
 
+    // MARK: - Lock
+
+    /// Locks or unlocks the pile's frame. Locking strikes the line with
+    /// lightning that settles to a fizz and turns the photo edges pale
+    /// gold; unlocking lets the lightning die away and the edges go white.
+    func setLocked(_ locked: Bool) {
+        guard locked != isLocked else { return }
+        isLocked = locked
+        let color = (locked ? Self.lockedPhotoColor : NSColor.white).cgColor
+        for edge in photoEdges.values {
+            for (key, value) in [("strokeColor", color), ("shadowColor", color)] {
+                let change = CABasicAnimation(keyPath: key)
+                change.fromValue = edge.line.presentation()?.value(forKeyPath: key)
+                change.toValue = value
+                change.duration = 0.3
+                edge.line.add(change, forKey: key)
+            }
+            edge.line.strokeColor = color
+            edge.line.shadowColor = color
+        }
+        // A frame on its way out takes up the lightning only if a card
+        // brings it back (see `set`).
+        if locked {
+            if !isClosing { startCrackle(strike: true) }
+        } else {
+            stopCrackle(fade: true)
+        }
+    }
+
+    private func startCrackle(strike: Bool) {
+        crackleTimer?.invalidate()
+        lockedAt = strike ? CACurrentMediaTime() : 0
+        for bolt in bolts {
+            bolt.removeAnimation(forKey: "fadeOut")
+            bolt.removeAnimation(forKey: "close")
+            bolt.opacity = 1
+        }
+        if strike {
+            // The line itself flares as the lightning hits it.
+            let flare = CAKeyframeAnimation(keyPath: "shadowRadius")
+            flare.values = [Self.restBloom, 22, Self.restBloom]
+            flare.keyTimes = [0, 0.1, 1]
+            flare.duration = 0.6
+            line.add(flare, forKey: "strike")
+        }
+        crackle()
+        let timer = Timer(timeInterval: 0.07, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.crackle() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        crackleTimer = timer
+    }
+
+    private func stopCrackle(fade: Bool = false) {
+        crackleTimer?.invalidate()
+        crackleTimer = nil
+        guard fade else {
+            for bolt in bolts { bolt.opacity = 0 }
+            return
+        }
+        for bolt in bolts {
+            let out = CABasicAnimation(keyPath: "opacity")
+            out.fromValue = bolt.presentation()?.opacity ?? bolt.opacity
+            out.toValue = 0
+            out.duration = 0.25
+            bolt.opacity = 0
+            bolt.add(out, forKey: "fadeOut")
+        }
+    }
+
+    /// Redraws the lightning round where the frame is on screen right now,
+    /// so it rides along as the frame stretches or shrinks.
+    private func crackle() {
+        guard let shown = (line.presentation()?.path ?? line.path)?.boundingBoxOfPath,
+              !shown.isEmpty else { return }
+        let age = CACurrentMediaTime() - lockedAt
+        let striking = age < Self.strikeDuration
+        // Wild at first, easing down to a fizz that only just leaves the line.
+        let wild = striking ? 1 - age / Self.strikeDuration : 0
+        let amplitude = CGFloat(1.1 + 6 * wild)
+        let radius = min(Self.cornerRadius, shown.width / 2, shown.height / 2)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (index, bolt) in bolts.enumerated() {
+            let path = Self.jaggedOutline(shown, radius: radius, amplitude: amplitude * (index == 0 ? 1 : 0.6), step: striking ? 7 : 9)
+            bolt.path = path
+            bolt.lineWidth = index == 0 ? (striking ? 2.2 : 1.4) : 1
+            bolt.shadowRadius = striking ? 10 : 5
+            bolt.opacity = index == 0 ? (striking ? 1 : 0.9) : (striking ? 0.8 : 0.45)
+        }
+        CATransaction.commit()
+    }
+
+    /// The rounded outline of `rect`, broken into a zigzag that strays up
+    /// to `amplitude` either side of the line every `step` points.
+    private static func jaggedOutline(_ rect: CGRect, radius r: CGFloat, amplitude: CGFloat, step: CGFloat) -> CGPath {
+        var points: [CGPoint] = []
+        var offset: CGFloat = 0
+        func add(_ point: CGPoint, normal: CGPoint) {
+            // Each kink leans partly on the last, so the bolt wanders rather
+            // than buzzing.
+            offset = offset * 0.35 + CGFloat.random(in: -1...1) * amplitude * 0.65
+            points.append(CGPoint(x: point.x + normal.x * offset, y: point.y + normal.y * offset))
+        }
+        func edge(from a: CGPoint, to b: CGPoint, normal: CGPoint) {
+            let length = hypot(b.x - a.x, b.y - a.y)
+            let count = max(1, Int(length / step))
+            for i in 0..<count {
+                let t = CGFloat(i) / CGFloat(count)
+                add(CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t), normal: normal)
+            }
+        }
+        func arc(center: CGPoint, from start: CGFloat) {
+            let count = max(1, Int(r * .pi / 2 / step))
+            for i in 0..<count {
+                let angle = start - CGFloat(i) / CGFloat(count) * .pi / 2
+                let normal = CGPoint(x: cos(angle), y: sin(angle))
+                add(CGPoint(x: center.x + normal.x * r, y: center.y + normal.y * r), normal: normal)
+            }
+        }
+        let (minX, maxX, minY, maxY) = (rect.minX, rect.maxX, rect.minY, rect.maxY)
+        edge(from: CGPoint(x: minX + r, y: maxY), to: CGPoint(x: maxX - r, y: maxY), normal: CGPoint(x: 0, y: 1))
+        arc(center: CGPoint(x: maxX - r, y: maxY - r), from: .pi / 2)
+        edge(from: CGPoint(x: maxX, y: maxY - r), to: CGPoint(x: maxX, y: minY + r), normal: CGPoint(x: 1, y: 0))
+        arc(center: CGPoint(x: maxX - r, y: minY + r), from: 0)
+        edge(from: CGPoint(x: maxX - r, y: minY), to: CGPoint(x: minX + r, y: minY), normal: CGPoint(x: 0, y: -1))
+        arc(center: CGPoint(x: minX + r, y: minY + r), from: -.pi / 2)
+        edge(from: CGPoint(x: minX, y: minY + r), to: CGPoint(x: minX, y: maxY - r), normal: CGPoint(x: -1, y: 0))
+        arc(center: CGPoint(x: minX + r, y: maxY - r), from: .pi)
+        let path = CGMutablePath()
+        guard let first = points.first else { return path }
+        path.move(to: first)
+        for point in points.dropFirst() { path.addLine(to: point) }
+        path.closeSubpath()
+        return path
+    }
+
     /// Takes the tray away for good, as when it is replaced.
     func discard() {
+        stopCrackle()
         dropStreaks()
         dropAllAfterimages()
         isClosing = true
         closeID = UUID()
         window.orderOut(nil)
+        grip.orderOut(nil)
+    }
+
+    /// The light and, above it, the grip.
+    private func showWindows() {
+        if !window.isVisible { window.orderFrontRegardless() }
+        if !grip.isVisible { grip.orderFrontRegardless() }
     }
 
     /// Off the screen at once, as while a capture is taken.
     func hide() {
         isHidden = true
         window.orderOut(nil)
+        grip.orderOut(nil)
     }
 
     func unhide() {
         isHidden = false
         guard !rect.isEmpty, !isClosing else { return }
-        window.orderFrontRegardless()
+        showWindows()
     }
 
     /// Fades the frame away; `completion` runs once it is gone unless a
@@ -512,8 +714,10 @@ final class CardTray {
     func close(completion: @escaping () -> Void) {
         guard !isClosing else { return }
         isClosing = true
+        grip.orderOut(nil)
         dropStreaks()
         dropAllAfterimages()
+        stopCrackle()
         let id = UUID()
         closeID = id
         let fade = CABasicAnimation(keyPath: "opacity")
@@ -521,7 +725,7 @@ final class CardTray {
         fade.duration = 0.25
         fade.fillMode = .forwards
         fade.isRemovedOnCompletion = false
-        for layer in [shade, line] + photoLayers {
+        for layer in [shade, line] + photoLayers + bolts {
             fade.fromValue = layer.presentation()?.opacity ?? layer.opacity
             layer.add(fade, forKey: "close")
         }
@@ -535,6 +739,12 @@ final class CardTray {
             for layer in [self.shade, self.line] {
                 layer.path = nil
                 layer.shadowPath = nil
+            }
+            self.stopCrackle()
+            for bolt in self.bolts {
+                bolt.removeAllAnimations()
+                bolt.path = nil
+                bolt.opacity = 0
             }
             completion()
         }
