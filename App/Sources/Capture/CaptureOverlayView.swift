@@ -389,7 +389,6 @@ final class CaptureOverlayView: NSView {
             context.stroke(selectionRect)
             context.restoreGState()
 
-            drawDimensionLabel(for: selectionRect, in: context)
             glowPointThisDraw = currentMouseLocation
         } else {
             // Before dragging: either fixed-size rectangle preview or crosshair
@@ -423,7 +422,6 @@ final class CaptureOverlayView: NSView {
                     context.stroke(fixedRect)
                     context.restoreGState()
 
-                    drawDimensionLabel(for: fixedRect, in: context)
                 }
                 // Still draw badge even without a mouse location
                 drawPresetBadge(in: context)
@@ -731,70 +729,6 @@ final class CaptureOverlayView: NSView {
 
     private var isCenterLocked: Bool {
         squareLock && centerLockKeyHeld
-    }
-
-    private func drawDimensionLabel(for rect: CGRect, in context: CGContext) {
-        let text = "\(Int(rect.width)) x \(Int(rect.height))"
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: dimensionFont,
-            .foregroundColor: dimensionTextColor
-        ]
-        let size = (text as NSString).size(withAttributes: attributes)
-        let padding: CGFloat = 6
-        let textLabelWidth = size.width + padding * 2
-        let labelHeight = size.height + padding
-
-        // Calculate badge dimensions if needed
-        var badgeWidth: CGFloat = 0
-        var badgeText: String? = nil
-        var badgeColor: NSColor = .systemBlue
-
-        if let badge = activePreset.badgeText {
-            badgeText = badge
-            badgeColor = activePreset.isFixedSize ? .systemGreen : .systemBlue
-            let badgeFont = NSFont.safeMonospacedSystemFont(ofSize: 10, weight: .semibold)
-            let badgeAttrs: [NSAttributedString.Key: Any] = [.font: badgeFont]
-            let badgeSize = (badge as NSString).size(withAttributes: badgeAttrs)
-            badgeWidth = badgeSize.width + 8
-        }
-
-        let gap: CGFloat = badgeText != nil ? 6 : 0
-        let totalWidth = textLabelWidth + gap + badgeWidth
-
-        let labelX = rect.midX - totalWidth / 2
-        let labelY = rect.minY - labelHeight - 8
-
-        // Draw main dimension pill
-        let bgRect = CGRect(x: labelX, y: labelY, width: textLabelWidth, height: labelHeight)
-        context.setFillColor(dimensionBgColor.cgColor)
-        let path = CGPath(roundedRect: bgRect, cornerWidth: 4, cornerHeight: 4, transform: nil)
-        context.addPath(path)
-        context.fillPath()
-
-        let textPoint = NSPoint(x: labelX + padding, y: labelY + (labelHeight - size.height) / 2)
-        (text as NSString).draw(at: textPoint, withAttributes: attributes)
-
-        // Draw preset badge pill
-        if let badge = badgeText {
-            let badgeFont = NSFont.safeMonospacedSystemFont(ofSize: 10, weight: .semibold)
-            let badgeTextAttrs: [NSAttributedString.Key: Any] = [
-                .font: badgeFont,
-                .foregroundColor: NSColor.white
-            ]
-            let badgeX = labelX + textLabelWidth + gap
-            let bRect = CGRect(x: badgeX, y: labelY, width: badgeWidth, height: labelHeight)
-            context.setFillColor(badgeColor.cgColor)
-            let bPath = CGPath(roundedRect: bRect, cornerWidth: 4, cornerHeight: 4, transform: nil)
-            context.addPath(bPath)
-            context.fillPath()
-
-            let badgeTextSize = (badge as NSString).size(withAttributes: badgeTextAttrs)
-            let btPoint = NSPoint(
-                x: badgeX + (badgeWidth - badgeTextSize.width) / 2,
-                y: labelY + (labelHeight - badgeTextSize.height) / 2
-            )
-            (badge as NSString).draw(at: btPoint, withAttributes: badgeTextAttrs)
-        }
     }
 
     // MARK: - Window Hit Testing

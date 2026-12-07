@@ -6,6 +6,7 @@ import SharedKit
 final class RecordingPreviewWindow: NSPanel, StackedCaptureCard {
     var onClose: (() -> Void)?
     var onDeleteCapture: (() -> Void)?
+    private(set) var stackFrame: CGRect = .zero
     var isDeletingCapture = false
 
     /// Reactive state shared with the card view.
@@ -79,6 +80,8 @@ final class RecordingPreviewWindow: NSPanel, StackedCaptureCard {
 
         makeKeyAndOrderFront(nil)
 
+        // The pile's frame stretches to take the card as it arrives.
+        CaptureCardStack.shared.lightUp(landing: self, at: finalFrame, after: 0.3)
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.3
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
@@ -115,6 +118,7 @@ final class RecordingPreviewWindow: NSPanel, StackedCaptureCard {
             stackIndex: index,
             stackCount: count
         )
+        stackFrame = newFrame
         if animated {
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.25

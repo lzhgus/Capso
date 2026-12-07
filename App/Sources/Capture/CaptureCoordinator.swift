@@ -1102,8 +1102,12 @@ final class CaptureCoordinator {
     func withQuickAccessHidden<T>(_ operation: () throws -> T) rethrows -> T {
         // A selection's light from a capture just before must not be in this one.
         SelectionFlash.dismissAll()
+        // The pile's frame may still be fading after its last card left.
+        CaptureCardStack.shared.hideTrays()
+        defer { CaptureCardStack.shared.unhideTrays() }
         let visibleWindows = quickAccessWindows.filter(\.isVisible)
         guard !visibleWindows.isEmpty else {
+            CATransaction.flush()
             return try operation()
         }
         hideQuickAccessWindowsImmediately(visibleWindows)
@@ -1117,8 +1121,11 @@ final class CaptureCoordinator {
 
     func withQuickAccessHidden<T>(_ operation: @MainActor () async throws -> T) async rethrows -> T {
         SelectionFlash.dismissAll()
+        CaptureCardStack.shared.hideTrays()
+        defer { CaptureCardStack.shared.unhideTrays() }
         let visibleWindows = quickAccessWindows.filter(\.isVisible)
         guard !visibleWindows.isEmpty else {
+            CATransaction.flush()
             return try await operation()
         }
         hideQuickAccessWindowsImmediately(visibleWindows)

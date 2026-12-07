@@ -18,6 +18,9 @@ protocol StackedCaptureCard: NSWindow {
     /// True while a deletion waits on something (a recording's auto-save),
     /// so the next press goes to the card below.
     var isDeletingCapture: Bool { get }
+    /// Where the pile last placed the card; `frame` may still be moving
+    /// toward it.
+    var stackFrame: CGRect { get }
 }
 
 /// One pile for screenshot and recording cards alike: the newest sits on
@@ -46,6 +49,8 @@ final class CaptureCardStack {
         guard cards.contains(where: { $0 === card }) else { return }
         cards.removeAll { $0 === card }
         restack()
+        // The frame lets go of the card's place as the pile closes up.
+        updateTray(on: card.stackScreen, duration: 0.25, timing: CAMediaTimingFunction(name: .easeOut))
     }
 
     /// Deletes the capture on top of the pile: the newest card on any screen.
@@ -59,6 +64,70 @@ final class CaptureCardStack {
         return true
     }
 
+    /// Where the photo sits inside a card's window, and how round it is.
+    /// Screenshot and recording cards share the layout.
+    static let photoCornerRadius: CGFloat = 12
+    static func photoRect(of cardFrame: CGRect) -> CGRect {
+        cardFrame.insetBy(dx: 10, dy: 12)
+    }
+
+    /// The light frames around each screen's pile.
+    private var trays: [CGDirectDisplayID: CardTray] = [:]
+
+    /// As `card` flies in to land at `frame` in `delay` seconds, the frame
+    /// around the pile stretches to take it, arriving with the card, and
+    /// brightens for a moment.
+    func lightUp(
+        landing card: any StackedCaptureCard,
+        at frame: CGRect,
+        after delay: CFTimeInterval,
+        timing: CAMediaTimingFunction = CAMediaTimingFunction(name: .easeOut)
+    ) {
+        updateTray(on: card.stackScreen, duration: delay, timing: timing)
+        trays[card.stackScreen.displayID]?.flash(after: delay)
+    }
+
+    /// How many captures are under way; the frames stay off the screen
+    /// until the last one is done, even if a card lands meanwhile.
+    private var trayHideCount = 0
+
+    /// Takes the frames off the screen while a capture is taken. Pair each
+    /// call with `unhideTrays()`.
+    func hideTrays() {
+        trayHideCount += 1
+        for tray in trays.values { tray.hide() }
+    }
+
+    func unhideTrays() {
+        trayHideCount = max(0, trayHideCount - 1)
+        guard trayHideCount == 0 else { return }
+        for tray in trays.values { tray.unhide() }
+    }
+
+    /// Fits the frame on `screen` to the cards in its pile, including one
+    /// still flying in: each card's place is set as soon as it joins.
+    private func updateTray(on screen: NSScreen, duration: CFTimeInterval, timing: CAMediaTimingFunction) {
+        let id = screen.displayID
+        let photos = cards
+            .filter { $0.stackScreen.displayID == id }
+            .map { Self.photoRect(of: $0.stackFrame.isEmpty ? $0.frame : $0.stackFrame) }
+        guard let first = photos.first else {
+            trays[id]?.close { [weak self] in self?.trays[id] = nil }
+            return
+        }
+        let union = photos.dropFirst().reduce(first) { $0.union($1) }
+        // After a resolution or display change the old tray's window and
+        // coordinates no longer fit the screen: start a new one.
+        if let old = trays[id], old.screenFrame != screen.frame {
+            old.discard()
+            trays[id] = nil
+        }
+        let tray = trays[id] ?? CardTray(screen: screen)
+        if trays[id] == nil, trayHideCount > 0 { tray.hide() }
+        trays[id] = tray
+        tray.set(union, duration: duration, timing: timing)
+    }
+
     func restack(skipping skipAnimation: (any StackedCaptureCard)? = nil) {
         var perScreen: [CGDirectDisplayID: [any StackedCaptureCard]] = [:]
         for card in cards {
@@ -68,6 +137,11 @@ final class CaptureCardStack {
             for (index, card) in pile.enumerated() {
                 card.repositionForStack(index: index, count: pile.count, animated: card !== skipAnimation)
             }
+            // The frame follows the cards. A card that has just joined is
+            // still on its way, so its arrival stretches the frame instead,
+            // in time with its flight.
+            guard skipAnimation == nil, let screen = pile.first?.stackScreen else { continue }
+            updateTray(on: screen, duration: 0.25, timing: CAMediaTimingFunction(name: .easeOut))
         }
     }
 }

@@ -1,0 +1,308 @@
+// App/Sources/QuickAccess/CardTray.swift
+import AppKit
+import QuartzCore
+
+/// A frame of soft white light around the pile of capture cards on one
+/// screen. It holds exactly the photos in the pile: it stretches up as a
+/// card flies in and shrinks back as cards leave, and while any card is
+/// there it keeps glowing quietly, brightening for a moment when a new
+/// photo lands.
+@MainActor
+final class CardTray {
+    /// Space between the photos and the frame.
+    static let padding: CGFloat = 6
+
+    private let window: NSPanel
+    private let shade = CAShapeLayer()
+    private let line = CAShapeLayer()
+    private let screenOrigin: CGPoint
+    /// The screen's frame when the tray was made; a tray for a screen whose
+    /// size or place has since changed is replaced.
+    let screenFrame: CGRect
+    /// The frame's outline in screen coordinates; empty until first set.
+    private(set) var rect: CGRect = .zero
+    private var isClosing = false
+    /// True while a capture is taken: the frame stays off the screen.
+    private var isHidden = false
+    /// Changes with every close and every new arrival, so a late fade-out
+    /// finish from an earlier close does nothing.
+    private var closeID = UUID()
+    /// The streaks of the latest flash, dropped if the frame changes shape
+    /// before they run.
+    private var streaks: [CAShapeLayer] = []
+
+    private static let restOpacity: Float = 0.85
+    private static let restWidth: CGFloat = 2
+    private static let restBloom: CGFloat = 8
+    private static var cornerRadius: CGFloat { CaptureCardStack.photoCornerRadius + padding }
+
+    init(screen: NSScreen) {
+        screenOrigin = screen.frame.origin
+        screenFrame = screen.frame
+        window = NSPanel(
+            contentRect: screen.frame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = false
+        window.ignoresMouseEvents = true
+        window.sharingType = .none
+        // Just under the cards, so the frame never covers a photo.
+        window.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue - 1)
+        window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
+        window.isReleasedWhenClosed = false
+        // Off the screen at once when hidden, with no fade that a capture could catch.
+        window.animationBehavior = .none
+
+        let view = NSView(frame: CGRect(origin: .zero, size: screen.frame.size))
+        view.wantsLayer = true
+        window.contentView = view
+        let scale = screen.backingScaleFactor
+
+        // A dark pass under the light keeps it readable over white.
+        shade.strokeColor = NSColor.black.withAlphaComponent(0.4).cgColor
+        shade.lineWidth = Self.restWidth + 1.5
+        shade.shadowColor = NSColor.black.cgColor
+        shade.shadowOpacity = 0.5
+        shade.shadowRadius = 3
+        line.strokeColor = NSColor.white.cgColor
+        line.lineWidth = Self.restWidth
+        line.shadowColor = NSColor.white.cgColor
+        line.shadowOpacity = 1
+        line.shadowRadius = Self.restBloom
+        for layer in [shade, line] {
+            layer.fillColor = nil
+            layer.shadowOffset = .zero
+            layer.contentsScale = scale
+            layer.opacity = Self.restOpacity
+            view.layer?.addSublayer(layer)
+        }
+    }
+
+    /// Moves the frame to `newRect` (the photos' union, screen coordinates)
+    /// over `duration`. The first time, it grows up from the bottom edge.
+    func set(_ newRect: CGRect, duration: CFTimeInterval, timing: CAMediaTimingFunction) {
+        let target = newRect.insetBy(dx: -Self.padding, dy: -Self.padding)
+        guard target != rect || isClosing else { return }
+        isClosing = false
+        closeID = UUID()
+        dropStreaks()
+        let from = rect.isEmpty
+            ? CGRect(x: target.minX, y: target.minY, width: target.width, height: Self.cornerRadius * 2)
+            : rect
+        rect = target
+        for layer in [shade, line] {
+            // Start from where the frame is on screen, even mid-move.
+            let shownPath = layer.presentation()?.path
+            let shownShadow = layer.presentation()?.shadowPath
+            layer.removeAnimation(forKey: "close")
+            layer.opacity = Self.restOpacity
+            layer.path = path(for: target)
+            layer.shadowPath = shadowPath(for: target, layer: layer)
+            guard duration > 0 else { continue }
+            let grow = CABasicAnimation(keyPath: "path")
+            grow.fromValue = shownPath ?? path(for: from)
+            let glow = CABasicAnimation(keyPath: "shadowPath")
+            glow.fromValue = shownShadow ?? shadowPath(for: from, layer: layer)
+            // Each part needs the length too: a group does not stretch them.
+            grow.duration = duration
+            glow.duration = duration
+            let group = CAAnimationGroup()
+            group.animations = [grow, glow]
+            group.duration = duration
+            group.timingFunction = timing
+            layer.add(group, forKey: "grow")
+        }
+        if !window.isVisible, !isHidden { window.orderFrontRegardless() }
+    }
+
+    /// A flash as a photo lands, `delay` seconds from now: two sharp
+    /// streaks shoot from the top of the frame down either side and meet at
+    /// the bottom, where the whole frame flares white and settles back.
+    func flash(after delay: CFTimeInterval) {
+        guard !rect.isEmpty, let root = line.superlayer else { return }
+        let local = rect.offsetBy(dx: -screenOrigin.x, dy: -screenOrigin.y)
+        let begin = CACurrentMediaTime() + delay
+        let run: CFTimeInterval = 0.32
+        let timing = CAMediaTimingFunction(controlPoints: 0.5, 0, 0.3, 1)
+        // Bright and short at the head, thin and long behind.
+        let strands: [(width: CGFloat, lag: CFTimeInterval)] = [(5, 0.04), (3, 0.08), (1.5, 0.14)]
+        dropStreaks()
+        var streaks: [CAShapeLayer] = []
+        for half in [halfPath(local, right: true), halfPath(local, right: false)] {
+            let shade = streakLayer(half, width: 7)
+            shade.strokeColor = NSColor.black.withAlphaComponent(0.35).cgColor
+            shade.shadowColor = NSColor.black.cgColor
+            shade.shadowOpacity = 0.6
+            shade.shadowRadius = 4
+            shade.add(comet(begin: begin, run: run, lag: strands[1].lag, timing: timing), forKey: "comet")
+            streaks.append(shade)
+            for strand in strands {
+                let light = streakLayer(half, width: strand.width)
+                light.strokeColor = NSColor.white.cgColor
+                light.shadowColor = NSColor.white.cgColor
+                light.shadowOpacity = 1
+                light.shadowRadius = 12
+                light.add(comet(begin: begin, run: run, lag: strand.lag, timing: timing), forKey: "comet")
+                streaks.append(light)
+            }
+        }
+        for layer in streaks { root.addSublayer(layer) }
+        self.streaks = streaks
+
+        // As the streaks meet, the whole frame flares and settles back.
+        let flareBegin = begin + run * 0.85
+        let keyTimes: [NSNumber] = [0, 0.08, 1]
+        let brighten = CAKeyframeAnimation(keyPath: "opacity")
+        brighten.values = [Self.restOpacity, 1, Self.restOpacity]
+        let bloom = CAKeyframeAnimation(keyPath: "shadowRadius")
+        bloom.values = [Self.restBloom, 24, Self.restBloom]
+        let thicken = CAKeyframeAnimation(keyPath: "lineWidth")
+        thicken.values = [Self.restWidth, 4.5, Self.restWidth]
+        for animation in [brighten, bloom, thicken] {
+            animation.keyTimes = keyTimes
+            animation.duration = 0.7
+            animation.beginTime = flareBegin
+            animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        }
+        line.add(brighten, forKey: "flash")
+        line.add(bloom, forKey: "bloom")
+        line.add(thicken, forKey: "thicken")
+        shade.add(brighten, forKey: "flash")
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay + run + 0.2) {
+            for layer in streaks { layer.removeFromSuperlayer() }
+        }
+    }
+
+    private func dropStreaks() {
+        for layer in streaks { layer.removeFromSuperlayer() }
+        streaks.removeAll()
+    }
+
+    /// Half the frame's outline, from the middle of the top edge down one
+    /// side to the middle of the bottom edge.
+    private func halfPath(_ r: CGRect, right: Bool) -> CGPath {
+        let radius = min(Self.cornerRadius, r.width / 2, r.height / 2)
+        let x = right ? r.maxX : r.minX
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: r.midX, y: r.maxY))
+        path.addArc(tangent1End: CGPoint(x: x, y: r.maxY), tangent2End: CGPoint(x: x, y: r.minY), radius: radius)
+        path.addArc(tangent1End: CGPoint(x: x, y: r.minY), tangent2End: CGPoint(x: r.midX, y: r.minY), radius: radius)
+        path.addLine(to: CGPoint(x: r.midX, y: r.minY))
+        return path
+    }
+
+    private func streakLayer(_ path: CGPath, width: CGFloat) -> CAShapeLayer {
+        let layer = CAShapeLayer()
+        layer.path = path
+        layer.fillColor = nil
+        layer.lineWidth = width
+        layer.lineCap = .round
+        layer.lineJoin = .round
+        layer.strokeEnd = 0
+        layer.shadowOffset = .zero
+        layer.contentsScale = line.contentsScale
+        return layer
+    }
+
+    /// The head draws along the path while the tail follows `lag` behind,
+    /// so a short streak runs from end to end and vanishes there.
+    private func comet(
+        begin: CFTimeInterval,
+        run: CFTimeInterval,
+        lag: CFTimeInterval,
+        timing: CAMediaTimingFunction
+    ) -> CAAnimationGroup {
+        let head = CABasicAnimation(keyPath: "strokeEnd")
+        head.fromValue = 0
+        head.toValue = 1
+        head.duration = run
+        head.timingFunction = timing
+        head.fillMode = .forwards
+        head.isRemovedOnCompletion = false
+        let tail = CABasicAnimation(keyPath: "strokeStart")
+        tail.fromValue = 0
+        tail.toValue = 1
+        tail.beginTime = lag
+        tail.duration = run
+        tail.timingFunction = timing
+        tail.fillMode = .both
+        let group = CAAnimationGroup()
+        group.animations = [head, tail]
+        group.beginTime = begin
+        group.duration = run + lag
+        group.fillMode = .forwards
+        group.isRemovedOnCompletion = false
+        return group
+    }
+
+    /// Takes the tray away for good, as when it is replaced.
+    func discard() {
+        dropStreaks()
+        isClosing = true
+        closeID = UUID()
+        window.orderOut(nil)
+    }
+
+    /// Off the screen at once, as while a capture is taken.
+    func hide() {
+        isHidden = true
+        window.orderOut(nil)
+    }
+
+    func unhide() {
+        isHidden = false
+        guard !rect.isEmpty, !isClosing else { return }
+        window.orderFrontRegardless()
+    }
+
+    /// Fades the frame away; `completion` runs once it is gone unless a
+    /// card arrives first.
+    func close(completion: @escaping () -> Void) {
+        guard !isClosing else { return }
+        isClosing = true
+        dropStreaks()
+        let id = UUID()
+        closeID = id
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = Self.restOpacity
+        fade.toValue = 0
+        fade.duration = 0.25
+        fade.fillMode = .forwards
+        fade.isRemovedOnCompletion = false
+        for layer in [shade, line] { layer.add(fade, forKey: "close") }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self, self.isClosing, self.closeID == id else { return }
+            self.window.orderOut(nil)
+            self.rect = .zero
+            for layer in [self.shade, self.line] {
+                layer.path = nil
+                layer.shadowPath = nil
+            }
+            completion()
+        }
+    }
+
+    private func path(for screenRect: CGRect) -> CGPath {
+        let local = screenRect.offsetBy(dx: -screenOrigin.x, dy: -screenOrigin.y)
+        return CGPath(
+            roundedRect: local,
+            cornerWidth: min(Self.cornerRadius, local.width / 2, local.height / 2),
+            cornerHeight: min(Self.cornerRadius, local.width / 2, local.height / 2),
+            transform: nil
+        )
+    }
+
+    private func shadowPath(for screenRect: CGRect, layer: CAShapeLayer) -> CGPath {
+        path(for: screenRect).copy(
+            strokingWithWidth: layer.lineWidth,
+            lineCap: .round,
+            lineJoin: .round,
+            miterLimit: 1
+        )
+    }
+}
