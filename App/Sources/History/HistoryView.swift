@@ -109,6 +109,13 @@ struct HistoryView: View {
             anchorID = nil
             rangeBase = selection
         }
+        // Once the window has left the front (closed, minimised, hidden or
+        // behind another app), it comes back with nothing selected.
+        .onReceive(NotificationCenter.default.publisher(for: HistoryWindow.didLeaveFront)) { _ in
+            selection = []
+            anchorID = nil
+            rangeBase = selection
+        }
         // Quitting during the undo time still clears what was shown as cleared.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
             if !clearingIDs.isEmpty { commitClear() }
