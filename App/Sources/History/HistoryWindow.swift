@@ -8,6 +8,11 @@ final class HistoryWindow {
     private var window: NSWindow?
     private let coordinator: HistoryCoordinator
     private let toolbarController: HistoryToolbarController
+    private var observers: [NSObjectProtocol] = []
+
+    /// Posted when the window leaves the front: closed, minimised, hidden,
+    /// or put behind another app. The history then drops its selection.
+    static let didLeaveFront = Notification.Name("CapsoHistoryWindowDidLeaveFront")
 
     init(coordinator: HistoryCoordinator) {
         self.coordinator = coordinator
@@ -70,6 +75,7 @@ final class HistoryWindow {
         }
 
         self.window = window
+        watchLeavingFront(window)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -100,6 +106,19 @@ final class HistoryWindow {
         return visualEffect
     }
 
+    private func watchLeavingFront(_ window: NSWindow) {
+        let center = NotificationCenter.default
+        let post = { center.post(name: Self.didLeaveFront, object: nil) }
+        observers = [
+            center.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { _ in post() },
+            center.addObserver(forName: NSWindow.didMiniaturizeNotification, object: window, queue: .main) { _ in post() },
+            // Another app came to the front, or Capso was hidden. Quick
+            // Look and the delete confirmation are Capso's own, so they keep
+            // the selection.
+            center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in post() },
+        ]
+    }
+
     func toggle() {
         guard let window else {
             show()
@@ -108,6 +127,7 @@ final class HistoryWindow {
 
         if window.isVisible, !window.isMiniaturized {
             window.orderOut(nil)
+            NotificationCenter.default.post(name: Self.didLeaveFront, object: nil)
         } else {
             show()
         }
