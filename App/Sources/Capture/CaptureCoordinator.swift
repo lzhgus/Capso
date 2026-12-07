@@ -294,19 +294,21 @@ final class CaptureCoordinator {
     }
 
     func openImageFilesWithPanel() {
-        let urls = openPanelURLsProvider?() ?? runImageOpenPanel()
-        guard !urls.isEmpty else { return }
-        openImageFiles(urls)
-    }
-
-    private func runImageOpenPanel() -> [URL] {
+        if let openPanelURLsProvider {
+            let urls = openPanelURLsProvider()
+            if !urls.isEmpty { openImageFiles(urls) }
+            return
+        }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = ImageFileReader.supportedContentTypes
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
-        // LSUIElement app — the panel needs explicit activation to come to the front.
-        NSApp.activate(ignoringOtherApps: true)
-        return panel.runModal() == .OK ? panel.urls : []
+        // Presented on a later turn (it can be invoked from a menu action);
+        // prepareForModalSession activates this LSUIElement app first.
+        SavePanelPresentation.presentOpenPanel(panel) { [weak self] urls in
+            guard let self, !urls.isEmpty else { return }
+            self.openImageFiles(urls)
+        }
     }
 
     /// Test seam — injected by tests so no real NSAlert appears.

@@ -28,6 +28,8 @@ final class QuickAccessWindow: NSPanel {
     private var autoDismissTimer: Timer?
     private var isAutoDismissSuspended = false
     private var isPointerInside = false
+    /// Screen location of the pointer; a test seam for `resumeAutoDismiss`.
+    var pointerLocation: () -> NSPoint = { NSEvent.mouseLocation }
     private var alphaValueBeforeDrag: CGFloat?
     private var transitionWindow: QuickAccessTransitionWindow?
     private var closeAnimationID = UUID()
@@ -187,6 +189,10 @@ final class QuickAccessWindow: NSPanel {
 
     func resumeAutoDismiss() {
         isAutoDismissSuspended = false
+        // No hover exit arrives while the modal panel owns the events, so the
+        // flag still says "inside" from the click that opened it. Ask where the
+        // pointer actually is.
+        isPointerInside = frame.contains(pointerLocation())
         guard !isClosing, alphaValueBeforeDrag == nil else { return }
         if isPointerInside {
             stopAutoDismissTimer()
@@ -447,7 +453,10 @@ final class QuickAccessWindow: NSPanel {
             repeats: false
         ) { [weak self] _ in
             Task { @MainActor in
-                guard let self, !self.isClosing, self.alphaValueBeforeDrag == nil else { return }
+                // The timer can fire on the same turn as Save As; a close queued
+                // before suspendAutoDismiss() must not take the card away.
+                guard let self, !self.isClosing, !self.isAutoDismissSuspended,
+                      self.alphaValueBeforeDrag == nil else { return }
                 self.onClose?()
             }
         }

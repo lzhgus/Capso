@@ -27,15 +27,41 @@ struct SavePanelPresentation {
         chooseURL: { run($0) }
     )
 
+    /// True from the moment a panel is requested until its completion runs.
+    ///
+    /// Presenting on a later run-loop turn leaves a gap in which a second
+    /// request (a repeated ⇧⌘S, a second Option-click on the card) could queue
+    /// another panel and save the same image twice. Requests made while one is
+    /// pending are dropped without calling their completion.
+    private(set) static var isPresenting = false
+
     func present(_ panel: NSSavePanel, completion: @escaping @MainActor (URL?) -> Void) {
+        guard !Self.isPresenting else { return }
+        Self.isPresenting = true
         let chooseURL = chooseURL
         schedule {
-            completion(chooseURL(panel))
+            let url = chooseURL(panel)
+            Self.isPresenting = false
+            completion(url)
         }
     }
 
     static func present(_ panel: NSSavePanel, completion: @escaping @MainActor (URL?) -> Void) {
         live.present(panel, completion: completion)
+    }
+
+    /// Open-panel counterpart of `present`, for pickers that return several URLs.
+    /// `NSOpenPanel` is out-of-process too, so it must not run inside the
+    /// button action that asked for it either. Completes with `[]` on Cancel.
+    static func presentOpenPanel(_ panel: NSOpenPanel, completion: @escaping @MainActor ([URL]) -> Void) {
+        guard !isPresenting else { return }
+        isPresenting = true
+        scheduleAfterCurrentEvent {
+            prepareForModalSession()
+            let urls = panel.runModal() == .OK ? panel.urls : []
+            isPresenting = false
+            completion(urls)
+        }
     }
 
     /// Schedules `work` for the next turn of the default run-loop mode.

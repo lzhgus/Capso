@@ -92,6 +92,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         }
         var closeCount = 0
         window.onClose = { closeCount += 1 }
+        window.pointerLocation = { NSPoint(x: -10_000, y: -10_000) }
 
         window.show()
         settleRunLoop(for: 0.4)
@@ -104,6 +105,26 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         window.resumeAutoDismiss()
         settleRunLoop(for: 1.2)
         XCTAssertEqual(closeCount, 1)
+    }
+
+    func testResumeAutoDismissWaitsWhilePointerIsOverTheCard() throws {
+        let (window, defaultsSuiteName) = try makeWindow(autoClose: true, interval: 1)
+        defer {
+            window.orderOut(nil)
+            UserDefaults.standard.removePersistentDomain(forName: defaultsSuiteName)
+        }
+        var closeCount = 0
+        window.onClose = { closeCount += 1 }
+
+        window.show()
+        settleRunLoop(for: 0.4)
+        window.suspendAutoDismiss()
+        window.pointerLocation = { [unowned window] in NSPoint(x: window.frame.midX, y: window.frame.midY) }
+        window.resumeAutoDismiss()
+        settleRunLoop(for: 1.2)
+
+        XCTAssertEqual(closeCount, 0)
+        XCTAssertTrue(window.isVisible)
     }
 
     func testEvictionDuringEntranceStaysHiddenAndDoesNotRestartAutoClose() throws {

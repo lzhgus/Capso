@@ -299,8 +299,10 @@ final class HistoryCoordinator {
         panel.canChooseFiles = true
         panel.title = String(localized: "Import PDF")
         panel.prompt = String(localized: "Import")
-        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
-        importPDFFiles(panel.urls, openHistoryWindow: false, intoCollectionID: intoCollectionID, insertAt: index)
+        SavePanelPresentation.presentOpenPanel(panel) { [weak self] urls in
+            guard let self, !urls.isEmpty else { return }
+            self.importPDFFiles(urls, openHistoryWindow: false, intoCollectionID: intoCollectionID, insertAt: index)
+        }
     }
 
     func importPDFFiles(

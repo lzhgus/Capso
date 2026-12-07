@@ -7,6 +7,35 @@ import XCTest
 
 @MainActor
 final class SavePanelPresentationTests: XCTestCase {
+    override func tearDown() {
+        // A request left pending would make every later present() a no-op.
+        XCTAssertFalse(SavePanelPresentation.isPresenting)
+        super.tearDown()
+    }
+
+    func testSecondRequestWhileOneIsPendingIsDropped() throws {
+        var chooseCount = 0
+        var scheduled: [@MainActor () -> Void] = []
+        let presentation = SavePanelPresentation(
+            schedule: { scheduled.append($0) },
+            chooseURL: { _ in chooseCount += 1; return nil }
+        )
+        var completions = 0
+
+        presentation.present(NSSavePanel()) { _ in completions += 1 }
+        presentation.present(NSSavePanel()) { _ in completions += 1 }
+
+        XCTAssertEqual(scheduled.count, 1)
+        try XCTUnwrap(scheduled.first)()
+        XCTAssertEqual(chooseCount, 1)
+        XCTAssertEqual(completions, 1)
+
+        presentation.present(NSSavePanel()) { _ in completions += 1 }
+        XCTAssertEqual(scheduled.count, 2)
+        scheduled[1]()
+        XCTAssertEqual(completions, 2)
+    }
+
     func testScheduleAfterCurrentEventDoesNotRunInsideTheCaller() {
         var ran = false
         SavePanelPresentation.scheduleAfterCurrentEvent { ran = true }
@@ -17,7 +46,7 @@ final class SavePanelPresentationTests: XCTestCase {
         XCTAssertTrue(ran)
     }
 
-    func testPrepareForModalSessionResignsNonactivatingKeyPanel() {
+    func testPrepareForModalSessionResignsNonactivatingKeyPanel() throws {
         let panel = KeyablePanel(
             contentRect: NSRect(x: 200, y: 200, width: 120, height: 80),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -27,14 +56,14 @@ final class SavePanelPresentationTests: XCTestCase {
         defer { panel.orderOut(nil) }
         panel.level = .floating
         panel.makeKeyAndOrderFront(nil)
-        XCTAssertTrue(panel.isKeyWindow)
+        try XCTSkipUnless(panel.isKeyWindow, "Test host can't make a key window here")
 
         SavePanelPresentation.prepareForModalSession()
 
         XCTAssertFalse(panel.isKeyWindow)
     }
 
-    func testPrepareForModalSessionLeavesOrdinaryKeyWindowKey() {
+    func testPrepareForModalSessionLeavesOrdinaryKeyWindowKey() throws {
         let window = NSWindow(
             contentRect: NSRect(x: 220, y: 220, width: 160, height: 90),
             styleMask: [.titled, .closable],
@@ -43,7 +72,7 @@ final class SavePanelPresentationTests: XCTestCase {
         )
         defer { window.orderOut(nil) }
         window.makeKeyAndOrderFront(nil)
-        XCTAssertTrue(window.isKeyWindow)
+        try XCTSkipUnless(window.isKeyWindow, "Test host isn't active, so no window can become key")
 
         SavePanelPresentation.prepareForModalSession()
 
