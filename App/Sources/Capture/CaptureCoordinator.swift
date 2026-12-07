@@ -1983,7 +1983,6 @@ final class CaptureCoordinator {
             }
             self.dismissQuickAccessWindow(window)
             self.historyCoordinator?.deleteCapture(id: entryID)
-            CaptureTrash.playDeletedSound()
         }
         window.onClose = { [weak self, weak window] in
             guard let self, let window else { return }

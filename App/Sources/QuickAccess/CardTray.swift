@@ -7,7 +7,8 @@ import QuartzCore
 /// where every photo ends. It holds exactly the photos in the pile: it
 /// stretches up as a card flies in and shrinks back as cards leave, and
 /// while any card is there it keeps glowing quietly, flashing when a new
-/// photo lands.
+/// photo lands. A photo that flies in is chased by its own edge, which
+/// follows it from where it was taken and closes round it just after.
 @MainActor
 final class CardTray {
     /// Space between the photos and the frame.
@@ -25,6 +26,8 @@ final class CardTray {
     private var photoEdges: [ObjectIdentifier: (shade: CAShapeLayer, line: CAShapeLayer)] = [:]
     /// The photos the edges were last set to, in screen coordinates.
     private var photos: [Photo] = []
+    /// Afterimages still chasing each photo in.
+    private var afterimages: [ObjectIdentifier: [CAShapeLayer]] = [:]
     private let root: CALayer
     private let scale: CGFloat
     private let screenOrigin: CGPoint
@@ -50,6 +53,8 @@ final class CardTray {
     private static let photoOpacity: Float = 0.6
     private static let photoWidth: CGFloat = 1.2
     private static var photoRadius: CGFloat { CaptureCardStack.photoCornerRadius + photoGap }
+    /// How far behind its photo a chasing edge runs.
+    private static let chaseLag: CFTimeInterval = 0.12
 
     init(screen: NSScreen) {
         screenOrigin = screen.frame.origin
@@ -127,9 +132,16 @@ final class CardTray {
 
     /// Moves the frame to `newRect` (the photos' union, screen coordinates)
     /// and the photo edges to `newPhotos` over `duration`. The first time,
-    /// the frame grows up from the bottom edge; a new photo's edge opens
-    /// out from its middle.
-    func set(_ newRect: CGRect, photos newPhotos: [Photo], duration: CFTimeInterval, timing: CAMediaTimingFunction) {
+    /// the frame grows up from the bottom edge. A new photo's edge chases
+    /// it from its place in `origins` (screen coordinates), when it flies
+    /// in from there, or else opens out from its middle.
+    func set(
+        _ newRect: CGRect,
+        photos newPhotos: [Photo],
+        origins: [ObjectIdentifier: CGRect] = [:],
+        duration: CFTimeInterval,
+        timing: CAMediaTimingFunction
+    ) {
         let target = newRect.insetBy(dx: -Self.padding, dy: -Self.padding)
         let photosChanged = newPhotos.map(\.id) != photos.map(\.id) || newPhotos.map(\.rect) != photos.map(\.rect)
         guard target != rect || photosChanged || isClosing else { return }
@@ -170,26 +182,48 @@ final class CardTray {
                 layer.add(group, forKey: "grow")
             }
         }
-        setPhotos(newPhotos, duration: duration, timing: timing)
+        setPhotos(newPhotos, origins: origins, duration: duration, timing: timing)
         if !window.isVisible, !isHidden { window.orderFrontRegardless() }
     }
 
     /// Moves each photo's edge to its new place. A photo that stays moves
-    /// from where it was; a new one opens out from its middle; one that has
-    /// gone is dropped.
-    private func setPhotos(_ newPhotos: [Photo], duration: CFTimeInterval, timing: CAMediaTimingFunction) {
+    /// from where it was; a new one chases its photo in from its origin, or
+    /// opens out from its middle; one that has gone is dropped.
+    private func setPhotos(
+        _ newPhotos: [Photo],
+        origins: [ObjectIdentifier: CGRect],
+        duration: CFTimeInterval,
+        timing: CAMediaTimingFunction
+    ) {
+        let oldRects = Dictionary(photos.map { ($0.id, $0.rect) }, uniquingKeysWith: { $1 })
         photos = newPhotos
         let kept = Set(newPhotos.map(\.id))
         for (id, edge) in photoEdges where !kept.contains(id) {
             edge.shade.removeFromSuperlayer()
             edge.line.removeFromSuperlayer()
             photoEdges[id] = nil
+            dropAfterimages(of: id)
         }
         for photo in newPhotos {
             let isNew = photoEdges[photo.id] == nil
             let edge = photoEdges[photo.id] ?? makePhotoEdge()
             photoEdges[photo.id] = edge
             let toPath = photoPath(photo.rect)
+            if isNew, duration > 0, let origin = origins[photo.id] {
+                chase(edge, of: photo.id, from: photoPath(origin), to: toPath, duration: duration, timing: timing)
+                continue
+            }
+            // A photo staying put keeps whatever its edge is doing, such
+            // as still chasing it in.
+            if !isNew, oldRects[photo.id] == photo.rect {
+                for layer in [edge.shade, edge.line] {
+                    layer.removeAnimation(forKey: "close")
+                    layer.opacity = Self.photoOpacity
+                }
+                continue
+            }
+            // Its place has changed: afterimages headed for the old one go.
+            dropAfterimages(of: photo.id)
             for layer in [edge.shade, edge.line] {
                 // Start from where the edge is on screen, even mid-move.
                 let shown = isNew
@@ -209,6 +243,101 @@ final class CardTray {
                 layer.add(move, forKey: "move")
             }
         }
+    }
+
+    /// Sends a new edge after its photo: it sets off from the photo's
+    /// origin `chaseLag` behind it, along the same course and pace, burning
+    /// brighter on the way and settling to its rest glow as it closes in.
+    private func chase(
+        _ edge: (shade: CAShapeLayer, line: CAShapeLayer),
+        of id: ObjectIdentifier,
+        from fromPath: CGPath,
+        to toPath: CGPath,
+        duration: CFTimeInterval,
+        timing: CAMediaTimingFunction
+    ) {
+        let begin = CACurrentMediaTime() + Self.chaseLag
+        for layer in [edge.shade, edge.line] {
+            layer.removeAnimation(forKey: "close")
+            layer.opacity = Self.photoOpacity
+            layer.path = toPath
+            let move = CABasicAnimation(keyPath: "path")
+            move.fromValue = fromPath
+            move.duration = duration
+            move.timingFunction = timing
+            move.beginTime = begin
+            // Wait at the origin, under the card, until it sets off.
+            move.fillMode = .backwards
+            layer.add(move, forKey: "move")
+        }
+        // On the way it burns bright and thick, then eases to rest as it
+        // arrives.
+        let total = Self.chaseLag + duration
+        let burn = CAKeyframeAnimation(keyPath: "opacity")
+        burn.values = [1, 1, Self.photoOpacity]
+        let bloom = CAKeyframeAnimation(keyPath: "shadowRadius")
+        bloom.values = [12, 12, 4]
+        let thick = CAKeyframeAnimation(keyPath: "lineWidth")
+        thick.values = [3, 3, Self.photoWidth]
+        let shadeThick = CAKeyframeAnimation(keyPath: "lineWidth")
+        shadeThick.values = [4.5, 4.5, Self.photoWidth + 1.5]
+        for animation in [burn, bloom, thick, shadeThick] {
+            animation.keyTimes = [0, 0.75, 1]
+            animation.duration = total
+        }
+        edge.line.add(burn, forKey: "chase")
+        edge.line.add(bloom, forKey: "chaseBloom")
+        edge.line.add(thick, forKey: "chaseWidth")
+        edge.shade.add(shadeThick, forKey: "chaseWidth")
+
+        // Fainter afterimages run further behind and are gone as they
+        // reach the photo.
+        let trail: [(lag: CFTimeInterval, opacity: Float)] = [(0.2, 0.5), (0.28, 0.25)]
+        dropAfterimages(of: id)
+        var ghosts: [CAShapeLayer] = []
+        for afterimage in trail {
+            let ghost = CAShapeLayer()
+            ghost.path = toPath
+            ghost.fillColor = nil
+            ghost.strokeColor = NSColor.white.cgColor
+            ghost.lineWidth = 2
+            ghost.shadowColor = NSColor.white.cgColor
+            ghost.shadowOpacity = 1
+            ghost.shadowRadius = 8
+            ghost.shadowOffset = .zero
+            ghost.contentsScale = scale
+            ghost.opacity = 0
+            let move = CABasicAnimation(keyPath: "path")
+            move.fromValue = fromPath
+            move.duration = duration
+            move.timingFunction = timing
+            move.beginTime = CACurrentMediaTime() + afterimage.lag
+            move.fillMode = .backwards
+            let fade = CAKeyframeAnimation(keyPath: "opacity")
+            fade.values = [0, afterimage.opacity, afterimage.opacity, 0]
+            fade.keyTimes = [0, 0.15, 0.6, 1]
+            fade.duration = afterimage.lag + duration
+            ghost.add(move, forKey: "move")
+            ghost.add(fade, forKey: "fade")
+            root.insertSublayer(ghost, below: edge.shade)
+            ghosts.append(ghost)
+        }
+        afterimages[id] = ghosts
+        DispatchQueue.main.asyncAfter(deadline: .now() + (trail.map(\.lag).max() ?? 0) + duration + 0.05) { [weak self] in
+            for ghost in ghosts { ghost.removeFromSuperlayer() }
+            if let self, self.afterimages[id].map({ $0.first === ghosts.first }) == true {
+                self.afterimages[id] = nil
+            }
+        }
+    }
+
+    private func dropAfterimages(of id: ObjectIdentifier) {
+        for ghost in afterimages[id] ?? [] { ghost.removeFromSuperlayer() }
+        afterimages[id] = nil
+    }
+
+    private func dropAllAfterimages() {
+        for id in Array(afterimages.keys) { dropAfterimages(of: id) }
     }
 
     /// A rounded outline `photoGap` outside a photo.
@@ -360,6 +489,7 @@ final class CardTray {
     /// Takes the tray away for good, as when it is replaced.
     func discard() {
         dropStreaks()
+        dropAllAfterimages()
         isClosing = true
         closeID = UUID()
         window.orderOut(nil)
@@ -383,6 +513,7 @@ final class CardTray {
         guard !isClosing else { return }
         isClosing = true
         dropStreaks()
+        dropAllAfterimages()
         let id = UUID()
         closeID = id
         let fade = CABasicAnimation(keyPath: "opacity")

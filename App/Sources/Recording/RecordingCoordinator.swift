@@ -1146,7 +1146,6 @@ final class RecordingCoordinator {
                     window.close()
                 }
                 self?.historyCoordinator?.deleteCapture(id: entryID)
-                CaptureTrash.playDeletedSound()
             }
         }
 

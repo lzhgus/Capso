@@ -222,10 +222,12 @@ final class QuickAccessWindow: NSPanel, StackedCaptureCard {
             timing: QuickAccessTransitionWindow.flightTiming,
             under: transitionWindow
         )
-        // The pile's frame stretches to take the card as it arrives.
+        // The pile's frame stretches to take the card as it arrives, and
+        // the photo's own edge of light chases it in.
         CaptureCardStack.shared.lightUp(
             landing: self,
             at: finalFrame,
+            from: sourceCardFrame,
             after: QuickAccessTransitionWindow.flightDuration,
             timing: QuickAccessTransitionWindow.flightTiming
         )

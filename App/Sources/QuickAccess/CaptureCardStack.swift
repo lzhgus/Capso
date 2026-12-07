@@ -76,15 +76,32 @@ final class CaptureCardStack {
 
     /// As `card` flies in to land at `frame` in `delay` seconds, the frame
     /// around the pile stretches to take it, arriving with the card, and
-    /// brightens for a moment.
+    /// brightens for a moment. When the card flies from `start` (its frame
+    /// at take-off, screen coordinates), its photo's edge chases it in.
     func lightUp(
         landing card: any StackedCaptureCard,
         at frame: CGRect,
+        from start: CGRect? = nil,
         after delay: CFTimeInterval,
         timing: CAMediaTimingFunction = CAMediaTimingFunction(name: .easeOut)
     ) {
-        updateTray(on: card.stackScreen, duration: delay, timing: timing)
+        var origins: [ObjectIdentifier: CGRect] = [:]
+        if let start, !start.isEmpty, frame.width > 0 {
+            origins[ObjectIdentifier(card)] = Self.photoRect(of: start, scaledFrom: frame)
+        }
+        updateTray(on: card.stackScreen, origins: origins, duration: delay, timing: timing)
         trays[card.stackScreen.displayID]?.flash(after: delay)
+    }
+
+    /// The photo in a card drawn at `cardFrame`, a scaled copy of a card
+    /// whose full size is `fullFrame`.
+    private static func photoRect(of cardFrame: CGRect, scaledFrom fullFrame: CGRect) -> CGRect {
+        let scale = cardFrame.width / fullFrame.width
+        let full = photoRect(of: fullFrame)
+        return cardFrame.insetBy(
+            dx: (full.minX - fullFrame.minX) * scale,
+            dy: (full.minY - fullFrame.minY) * scale
+        )
     }
 
     /// How many captures are under way; the frames stay off the screen
@@ -106,7 +123,12 @@ final class CaptureCardStack {
 
     /// Fits the frame on `screen` to the cards in its pile, including one
     /// still flying in: each card's place is set as soon as it joins.
-    private func updateTray(on screen: NSScreen, duration: CFTimeInterval, timing: CAMediaTimingFunction) {
+    private func updateTray(
+        on screen: NSScreen,
+        origins: [ObjectIdentifier: CGRect] = [:],
+        duration: CFTimeInterval,
+        timing: CAMediaTimingFunction
+    ) {
         let id = screen.displayID
         let photos = cards
             .filter { $0.stackScreen.displayID == id }
@@ -125,7 +147,7 @@ final class CaptureCardStack {
         let tray = trays[id] ?? CardTray(screen: screen)
         if trays[id] == nil, trayHideCount > 0 { tray.hide() }
         trays[id] = tray
-        tray.set(union, photos: photos, duration: duration, timing: timing)
+        tray.set(union, photos: photos, origins: origins, duration: duration, timing: timing)
     }
 
     func restack(skipping skipAnimation: (any StackedCaptureCard)? = nil) {
@@ -147,12 +169,9 @@ final class CaptureCardStack {
 }
 
 /// Moves thrown-away captures to the Trash, so a capture deleted by mistake
-/// can still be put back from Finder.
+/// can still be put back from Finder. A deletion makes no sound; only a
+/// failed one beeps.
 enum CaptureTrash {
-    private static let sound = NSSound(
-        contentsOfFile: "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds/finder/move to trash.aif",
-        byReference: true
-    )
 
     /// Returns false when the file is still where it was. A file that is
     /// already gone counts as moved.
@@ -165,12 +184,6 @@ enum CaptureTrash {
             print("Failed to move capture to Trash: \(error)")
             return false
         }
-    }
-
-    /// Finder's own move-to-Trash sound, played once a capture is deleted.
-    static func playDeletedSound() {
-        sound?.stop()
-        sound?.play()
     }
 
     /// The capture was kept because its file could not be moved.
