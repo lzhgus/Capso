@@ -137,6 +137,10 @@ struct HistoryView: View {
                         sectionView(title: section.0, entries: section.1, firstIndex: offsets[index])
                     }
                 }
+                .modifier(HistorySelectionDrag(
+                    selection: selectedEntries.map(\.id),
+                    files: draggedFiles
+                ))
                 .padding(.horizontal, 18)
                 .padding(.top, 10)
                 .padding(.bottom, 24)
@@ -194,7 +198,8 @@ struct HistoryView: View {
                     HistoryItemView(
                         entry: entry,
                         coordinator: coordinator,
-                        isSelected: selection.contains(entry.id)
+                        isSelected: selection.contains(entry.id),
+                        dragsWithSelection: true
                     )
                     .id(entry.id)
                     .simultaneousGesture(TapGesture().onEnded {
@@ -251,6 +256,18 @@ struct HistoryView: View {
     }
 
     // MARK: - Selection
+
+    /// The files a drag out of the grid carries, in the order they show.
+    private func draggedFiles(_ ids: [UUID]) -> [HistoryDragFile] {
+        // The same white streak that follows a card dragged out of the
+        // corner.
+        DragTrail.followPointerUntilRelease()
+        let byID = Dictionary(visibleEntries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return ids.compactMap { id in
+            guard let entry = byID[id], let url = coordinator.dragURL(for: entry) else { return nil }
+            return HistoryDragFile(id: id, url: url)
+        }
+    }
 
     private var selectedEntries: [HistoryEntry] {
         selectableEntries.filter { selection.contains($0.id) }
@@ -420,5 +437,35 @@ private extension View {
 #else
         self
 #endif
+    }
+}
+
+/// One file a drag out of the history carries.
+struct HistoryDragFile: Transferable, Identifiable {
+    let id: UUID
+    let url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        ProxyRepresentation(exporting: \.url)
+    }
+}
+
+/// Lets a drag that starts on a selected card carry every selected card,
+/// as in Finder; a drag from a card outside the selection carries that
+/// card alone. Before macOS 26 each card carries only its own file.
+private struct HistorySelectionDrag: ViewModifier {
+    let selection: [UUID]
+    let files: @MainActor ([UUID]) -> [HistoryDragFile]
+
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content
+                .dragContainer(for: HistoryDragFile.self) { ids in
+                    MainActor.assumeIsolated { files(ids) }
+                }
+                .dragContainerSelection(selection)
+        } else {
+            content
+        }
     }
 }

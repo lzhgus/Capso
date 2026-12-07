@@ -61,9 +61,12 @@ final class HistoryWindow {
         })
         window.contentView = Self.makeBackground(content: hostingView)
         if #available(macOS 26.0, *) {
-            // Let the glass show the desktop through the whole window.
+            // Let the glass show the desktop through the whole window. Not
+            // quite clear: with a fully clear background the window server
+            // reports no corner radius, so tools that trace the window's
+            // edge (a focus border) draw square-ish corners that miss it.
             window.isOpaque = false
-            window.backgroundColor = .clear
+            window.backgroundColor = NSColor(white: 0, alpha: 0.001)
         }
 
         self.window = window

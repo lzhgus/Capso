@@ -266,6 +266,39 @@ final class DragTrail {
         cursor?.move(to: CGPoint(x: screenPoint.x - screenFrame.minX, y: screenPoint.y - screenFrame.minY))
     }
 
+    /// The trail following a drag AppKit runs by itself, as SwiftUI's
+    /// `onDrag` does, which tells no one where the pointer goes.
+    private static var following: DragTrail?
+    private static var followTimer: Timer?
+
+    /// Follows the pointer with a trail until the mouse button comes up,
+    /// for a drag whose moves this app is not told about.
+    static func followPointerUntilRelease() {
+        guard following == nil else { return }
+        following = DragTrail()
+        let timer = Timer(timeInterval: 1.0 / 120, repeats: true) { _ in
+            MainActor.assumeIsolated { followPointer() }
+        }
+        followTimer = timer
+        // Common modes, so it keeps firing while the drag tracks the mouse.
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private static func followPointer() {
+        guard let trail = following else { return }
+        // The drag is over once the button comes up, or once Esc cancels
+        // it while the button is still held.
+        let escapeDown = CGEventSource.keyState(.combinedSessionState, key: 53)
+        guard NSEvent.pressedMouseButtons & 1 != 0, !escapeDown else {
+            followTimer?.invalidate()
+            followTimer = nil
+            trail.finish()
+            following = nil
+            return
+        }
+        trail.move(to: NSEvent.mouseLocation)
+    }
+
     /// Lets the streak shrink away into the pointer's last place, then
     /// takes its window off the screen.
     func finish() {

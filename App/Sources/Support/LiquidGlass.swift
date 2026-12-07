@@ -80,3 +80,45 @@ struct RainbowRing<S: InsettableShape>: View {
         .allowsHitTesting(false)
     }
 }
+
+/// The white light that marks a chosen item, like the light round a
+/// capture: a faint white edge with a bright streak that keeps circling
+/// it, over a dark pass so it still reads on white.
+struct LightRing<S: InsettableShape>: View {
+    let shape: S
+    var lineWidth: CGFloat = 1.5
+
+    /// Seconds for one lap.
+    static var lapDuration: TimeInterval { 2.4 }
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.animation(paused: reduceMotion)) { context in
+            let progress = context.date.timeIntervalSinceReferenceDate
+                .truncatingRemainder(dividingBy: Self.lapDuration) / Self.lapDuration
+            // A streak: clear for most of the way round, brightening to a
+            // white head.
+            let streak = AngularGradient(
+                stops: [
+                    .init(color: .white.opacity(0), location: 0),
+                    .init(color: .white.opacity(0), location: 0.5),
+                    .init(color: .white, location: 0.97),
+                    .init(color: .white.opacity(0), location: 1),
+                ],
+                center: .center,
+                angle: .degrees(progress * 360)
+            )
+            ZStack {
+                shape.strokeBorder(Color.black.opacity(0.35), lineWidth: lineWidth + 1.5)
+                    .blur(radius: 1.5)
+                shape.strokeBorder(Color.white.opacity(0.55), lineWidth: lineWidth)
+                    .shadow(color: .white.opacity(0.6), radius: 3)
+                shape.strokeBorder(streak, lineWidth: lineWidth * 3)
+                    .blur(radius: 4)
+                shape.strokeBorder(streak, lineWidth: lineWidth + 0.5)
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}

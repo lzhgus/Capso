@@ -13,6 +13,9 @@ struct HistoryItemView: View {
     var onRemoveFromCollection: (() -> Void)? = nil
     var onMoveEarlier: (() -> Void)? = nil
     var onMoveLater: (() -> Void)? = nil
+    /// Lets the grid around the card decide what a drag carries: every
+    /// selected card when this one is among them.
+    var dragsWithSelection = false
     @State private var isHovered = false
     @State private var thumbnailImage: NSImage?
 
@@ -49,7 +52,7 @@ struct HistoryItemView: View {
 
     /// The picture is the card: no caption row. Time and actions float on
     /// it as glass while the pointer is over it; the selected card carries
-    /// the circling rainbow.
+    /// the circling white light.
     var body: some View {
         ZStack {
             Color.clear
@@ -107,7 +110,7 @@ struct HistoryItemView: View {
         .shadow(color: .black.opacity(isHovered ? 0.32 : 0.18), radius: isHovered ? 12 : 5, y: isHovered ? 6 : 2)
         .overlay {
             if isSelected {
-                RainbowRing(shape: RoundedRectangle(cornerRadius: Self.cornerRadius + 4, style: .continuous))
+                LightRing(shape: RoundedRectangle(cornerRadius: Self.cornerRadius + 4, style: .continuous))
                     .padding(-4)
                     .transition(.opacity)
             }
@@ -118,10 +121,11 @@ struct HistoryItemView: View {
         .animation(.easeOut(duration: 0.2), value: isSelected)
         .onHover { isHovered = $0 }
         // Drag the card itself to drop the file into another app.
-        .onDrag {
-            guard let url = dragURL() else { return NSItemProvider() }
-            return NSItemProvider(object: url as NSURL)
-        }
+        .modifier(HistoryCardDrag(
+            entryID: entry.id,
+            withSelection: dragsWithSelection,
+            url: { coordinator.dragURL(for: entry) }
+        ))
         .onAppear {
             coordinator.prepareDragFile(for: entry)
             loadThumbnail()
@@ -175,11 +179,6 @@ struct HistoryItemView: View {
 
     /// The file a drag carries: a ready-to-share copy of a screenshot, the
     /// recording file itself.
-    private func dragURL() -> URL? {
-        if isScreenshot { return coordinator.dragFileURL(for: entry) }
-        return coordinator.fullImageURL(for: entry)
-    }
-
     private func performUpload() async {
         guard !isUploading else { return }
         isUploading = true
@@ -448,6 +447,29 @@ private struct LoopingVideoView: NSViewRepresentable {
             looper = nil
             player = nil
             playerLayer.player = nil
+        }
+    }
+}
+
+/// How a history card is dragged out. In a grid that can carry the whole
+/// selection (macOS 26), the card only names itself and the grid hands
+/// over the files; otherwise it hands over its own file.
+private struct HistoryCardDrag: ViewModifier {
+    let entryID: UUID
+    let withSelection: Bool
+    let url: () -> URL?
+
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *), withSelection {
+            content.draggable(containerItemID: entryID)
+        } else {
+            content.onDrag {
+                guard let url = url() else { return NSItemProvider() }
+                // The same white streak that follows a card dragged out
+                // of the corner.
+                DragTrail.followPointerUntilRelease()
+                return NSItemProvider(object: url as NSURL)
+            }
         }
     }
 }

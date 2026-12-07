@@ -1025,6 +1025,11 @@ final class HistoryCoordinator {
         }
     }
 
+    /// The file a card hands over when it is dragged into another app.
+    func dragURL(for entry: HistoryEntry) -> URL? {
+        isScreenshot(entry) ? dragFileURL(for: entry) : fullImageURL(for: entry)
+    }
+
     func dragFileURL(for entry: HistoryEntry) -> URL? {
         guard isScreenshot(entry) else { return nil }
         if let cachedURL = dragFileURLs[entry.id] {
