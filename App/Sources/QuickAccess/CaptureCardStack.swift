@@ -266,42 +266,71 @@ final class CaptureCardStack {
         return CGRect(x: x, y: screen.minY, width: width, height: screen.height)
     }
 
-    private var pileDrag: (cards: [any StackedCaptureCard], trail: DragTrail, dropGuard: DropGuard?)?
+    private var pileDrag: (cards: [any StackedCaptureCard], trail: DragTrail, dropGuard: DropGuard?, image: PileDragImage)?
+    /// True while the cards of a pile drag that came to nothing fly back;
+    /// a new pile drag waits until they have landed.
+    private var pileReturning = false
 
     /// Starts dragging every card on the screen `displayID` at once, from
     /// `view` (the frame's grip) with the mouse-down `event`. Each card
-    /// lifts off from where it stands and they gather into one pile.
+    /// lifts off from where it stands and they squeeze into one small pile
+    /// under the pointer.
     func beginPileDrag(on displayID: CGDirectDisplayID, from view: PileGripView, event: NSEvent) {
-        guard pileDrag == nil, let origin = view.window?.frame.origin else { return }
+        guard pileDrag == nil, !pileReturning, let window = view.window else { return }
         let pile = cards.filter { $0.stackScreen.displayID == displayID }
+        // AppKit carries the files; the pile the pointer shows is drawn by
+        // `PileDragImage`, so AppKit's own pictures stay blank.
+        let pointerInView = view.convert(event.locationInWindow, from: nil)
+        let blank = NSImage(size: NSSize(width: 1, height: 1))
         var items: [NSDraggingItem] = []
         var lifted: [any StackedCaptureCard] = []
+        var pictures: [PileDragImage.Card] = []
         for card in pile {
             guard let url = card.captureFileURL else { continue }
             let item = NSDraggingItem(pasteboardWriter: url as NSURL)
-            let frame = card.frame.offsetBy(dx: -origin.x, dy: -origin.y)
-            item.setDraggingFrame(frame, contents: Self.snapshot(of: card))
+            item.setDraggingFrame(NSRect(origin: pointerInView, size: blank.size), contents: blank)
             items.append(item)
             lifted.append(card)
+            if let image = Self.snapshot(of: card) {
+                pictures.append(PileDragImage.Card(image: image, frame: card.frame))
+            }
         }
         guard !items.isEmpty, let first = lifted.first else { return }
         let session = view.beginDraggingSession(with: items, event: event, source: view)
-        session.animatesToStartingPositionsOnCancelOrFail = true
+        session.animatesToStartingPositionsOnCancelOrFail = false
         session.draggingFormation = .pile
-        pileDrag = (lifted, DragTrail(), DropGuard(over: Self.returnArea(around: first)))
+        let pointer = CGPoint(
+            x: event.locationInWindow.x + window.frame.minX,
+            y: event.locationInWindow.y + window.frame.minY
+        )
+        let image = PileDragImage(cards: pictures, pointer: pointer)
+        pileDrag = (lifted, DragTrail(), DropGuard(over: Self.returnArea(around: first)), image)
         for card in lifted { card.beginPileDrag() }
     }
 
     func pileDragMoved(to screenPoint: CGPoint) {
         pileDrag?.trail.move(to: screenPoint)
+        pileDrag?.image.move(to: screenPoint)
     }
 
+    /// Dropped somewhere, the pile pops into the pointer and the cards
+    /// close (or come back, when locked). Otherwise the cards fly back to
+    /// their places and show again as they land.
     func endPileDrag(dropped: Bool) {
         guard let drag = pileDrag else { return }
         pileDrag = nil
         drag.trail.finish()
         drag.dropGuard?.remove()
-        for card in drag.cards { card.endPileDrag(dropped: dropped) }
+        let finish = { for card in drag.cards { card.endPileDrag(dropped: dropped) } }
+        if dropped {
+            drag.image.pop(then: finish)
+        } else {
+            pileReturning = true
+            drag.image.returnHome { [weak self] in
+                self?.pileReturning = false
+                finish()
+            }
+        }
     }
 
     private static func snapshot(of card: any StackedCaptureCard) -> NSImage? {
