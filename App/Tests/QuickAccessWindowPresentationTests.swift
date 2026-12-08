@@ -11,7 +11,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         let original = try makeImage(width: 4096, height: 2048)
         let (window, suiteName) = try makeWindow(autoClose: false, image: original)
         defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
-        let view = try XCTUnwrap(window.contentView as? NSHostingView<QuickAccessView>).rootView
+        let view = try XCTUnwrap(window.cardHostingView).rootView
         let thumbnail = try XCTUnwrap(view.thumbnail.cgImage(forProposedRect: nil, context: nil, hints: nil))
         let scale = max(2, window.targetScreen.backingScaleFactor)
         XCTAssertLessThanOrEqual(thumbnail.width, Int(268 * scale))
@@ -25,7 +25,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             let original = try makeImage(width: width, height: height)
             let (window, suiteName) = try makeWindow(autoClose: false, image: original)
             defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
-            let view = try XCTUnwrap(window.contentView as? NSHostingView<QuickAccessView>).rootView
+            let view = try XCTUnwrap(window.cardHostingView).rootView
             // The display texture must match the card, rather than stretching
             // a downsampled panorama's few remaining rows to fill its height.
             XCTAssertEqual(view.thumbnail.size.width / view.thumbnail.size.height, 268.0 / 142.0, accuracy: 0.04)
@@ -243,7 +243,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         settleRunLoop(for: 0.6)
         var closeCount = 0
         window.onClose = { closeCount += 1 }
-        let hostingView = try XCTUnwrap(window.contentView as? NSHostingView<QuickAccessView>)
+        let hostingView = try XCTUnwrap(window.cardHostingView)
         hostingView.rootView.onDragStarted()
         window.close()
         hostingView.rootView.onDragEnded(false)

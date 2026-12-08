@@ -5,6 +5,13 @@ import CaptureKit
 import SharedKit
 import ShareKit
 
+/// Window-driven state the card shows but does not own.
+@MainActor
+final class QuickAccessCardPresentation: ObservableObject {
+    /// The card is tucked into a strip at the bottom of the screen.
+    @Published var isCollapsed = false
+}
+
 struct QuickAccessView: View {
     let thumbnail: NSImage
     let captureImage: CGImage           // used for cloud upload (temp-file write)
@@ -32,6 +39,7 @@ struct QuickAccessView: View {
     let onDragEnded: (Bool) -> Void
     let onHoverChanged: (Bool) -> Void
     let onClose: () -> Void
+    @ObservedObject var presentation: QuickAccessCardPresentation
 
     @State private var isHovering = false
     @State private var hoveredAction: HoverAction?
@@ -59,7 +67,7 @@ struct QuickAccessView: View {
         case copy, save, drag, annotate, ocr, translate, pin, upload, linkCopied, overflow
     }
 
-    private var isRevealed: Bool { isHovering || isFocused }
+    private var isRevealed: Bool { (isHovering || isFocused) && !presentation.isCollapsed }
     private static let panelCornerRadius: CGFloat = 14
     private static let thumbnailSize = CGSize(width: 268, height: 142)
 
@@ -92,6 +100,11 @@ struct QuickAccessView: View {
             RoundedRectangle(cornerRadius: Self.panelCornerRadius, style: .continuous)
                 .stroke(panelStroke, lineWidth: 0.5)
         )
+        .overlay(alignment: .top) {
+            if presentation.isCollapsed {
+                collapsedGrabber
+            }
+        }
         .shadow(color: .black.opacity(0.24), radius: 18, y: 8)
         .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
         .offset(y: isRevealed ? -2 : 0)
@@ -120,6 +133,17 @@ struct QuickAccessView: View {
         }
     }
 
+    /// Shown in the strip a collapsed card leaves on screen.
+    private var collapsedGrabber: some View {
+        Capsule()
+            .fill(Color.primary.opacity(0.35))
+            .frame(width: 36, height: 4)
+            .padding(.top, 2)
+            .transition(.opacity)
+            .help("Click or swipe up to show")
+            .accessibilityLabel(Text("Show screenshot"))
+    }
+
     private var panelStroke: Color {
         isRevealed ? Color.primary.opacity(0.14) : Color.primary.opacity(0.08)
     }
@@ -139,10 +163,11 @@ struct QuickAccessView: View {
                         .stroke(Color.primary.opacity(0.12), lineWidth: 0.5)
                 )
                 .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .onTapGesture(count: 2, perform: onPreview)
-                .help("Double-click to preview")
+                .overlay { thumbnailDragSource }
+                .accessibilityElement(children: .ignore)
                 .accessibilityLabel(Text("Screenshot preview"))
-                .accessibilityHint(Text("Double-click to enlarge preview"))
+                .accessibilityHint(Text("Double-click to enlarge preview, or drag it into another app"))
+                .accessibilityAction(named: Text("Preview"), onPreview)
 
             if isRevealed {
                 Button(action: onClose) {
@@ -317,23 +342,40 @@ struct QuickAccessView: View {
         }
     }
 
+    /// Dragging the screenshot itself works like the drag button; a double
+    /// click still opens the preview.
+    private var thumbnailDragSource: some View {
+        dragSource(
+            toolTip: String(localized: "Drag into another app, or double-click to preview"),
+            onDoubleClick: onPreview
+        )
+        .frame(width: Self.thumbnailSize.width, height: Self.thumbnailSize.height)
+        .accessibilityHidden(true)
+    }
+
+    private func dragSource(toolTip: String? = nil, onDoubleClick: (() -> Void)? = nil) -> QuickAccessDragSourceView {
+        QuickAccessDragSourceView(
+            thumbnail: thumbnail,
+            dragImageSize: Self.thumbnailSize,
+            fileURLProvider: dragFileURL,
+            dragImageProvider: { ImageUtilities.nsImage(from: captureImage) },
+            toolTip: toolTip,
+            onDoubleClick: onDoubleClick,
+            onDragStarted: onDragStarted,
+            onDragEnded: { dropped in
+                if dropped { didDropDragFile = true }
+                onDragEnded(dropped)
+            }
+        )
+    }
+
     private var dragTool: some View {
         ZStack {
             dragToolFace
-            QuickAccessDragSourceView(
-                thumbnail: thumbnail,
-                dragImageSize: Self.thumbnailSize,
-                fileURLProvider: dragFileURL,
-                dragImageProvider: { ImageUtilities.nsImage(from: captureImage) },
-                onDragStarted: onDragStarted,
-                onDragEnded: { dropped in
-                    if dropped { didDropDragFile = true }
-                    onDragEnded(dropped)
-                }
-            )
-            .frame(width: 29, height: 28)
-            .disabled(dragError != nil)
-            .accessibilityHidden(true)
+            dragSource()
+                .frame(width: 29, height: 28)
+                .disabled(dragError != nil)
+                .accessibilityHidden(true)
         }
         .onHover { hovering in
             hoveredAction = hovering ? .drag : nil

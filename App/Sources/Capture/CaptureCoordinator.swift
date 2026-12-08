@@ -23,6 +23,8 @@ final class CaptureCoordinator {
     /// - When the stack overflows, `[0]` (the oldest) slides off-screen to
     ///   the left and the rest shift down one slot
     private var quickAccessWindows: [QuickAccessWindow] = []
+    /// Screens whose Quick Access stack was swiped down out of the way.
+    private var collapsedQuickAccessScreens: Set<CGDirectDisplayID> = []
     /// Brings back the last Quick Access screenshot that was closed, timed out or pushed out of the stack.
     /// ponytail: only the last one, so at most one extra screenshot is kept in memory.
     private var reopenLastClosedQuickAccess: (() -> Void)?
@@ -1941,7 +1943,17 @@ final class CaptureCoordinator {
             window.onDismissedUnused?()
             self.dismissQuickAccessWindow(window)
         }
+        window.onCollapseRequested = { [weak self, weak window] in
+            guard let self, let window else { return }
+            self.setQuickAccessStackCollapsed(true, on: window.targetScreen)
+        }
+        window.onExpandRequested = { [weak self, weak window] in
+            guard let self, let window else { return }
+            self.setQuickAccessStackCollapsed(false, on: window.targetScreen)
+        }
 
+        // A new capture brings a collapsed stack on its screen back into view.
+        collapsedQuickAccessScreens.remove(window.targetScreen.displayID)
         quickAccessWindows.append(window)
         restackQuickAccessWindows(excluding: window)
         window.show(from: animationSourceFrame)
@@ -1959,6 +1971,23 @@ final class CaptureCoordinator {
         let windows = quickAccessWindows
         quickAccessWindows = []
         windows.forEach { $0.close() }
+    }
+
+    var isQuickAccessCollapsed: Bool {
+        quickAccessWindows.contains { collapsedQuickAccessScreens.contains($0.targetScreen.displayID) }
+    }
+
+    /// Tucks every preview on `screen` into a strip at its bottom edge, or
+    /// brings them back to their stack.
+    func setQuickAccessStackCollapsed(_ collapsed: Bool, on screen: NSScreen) {
+        let id = screen.displayID
+        guard collapsedQuickAccessScreens.contains(id) != collapsed else { return }
+        if collapsed {
+            collapsedQuickAccessScreens.insert(id)
+        } else {
+            collapsedQuickAccessScreens.remove(id)
+        }
+        restackQuickAccessWindows()
     }
 
     func reopenQuickAccess() {
@@ -2004,11 +2033,40 @@ final class CaptureCoordinator {
             let id = win.targetScreen.displayID
             perScreen[id, default: []].append(win)
         }
-        for (_, windows) in perScreen {
+        collapsedQuickAccessScreens.formIntersection(perScreen.keys)
+        for (id, windows) in perScreen {
+            if collapsedQuickAccessScreens.contains(id) {
+                collapseQuickAccessStack(windows, skipAnimation: skipAnimation)
+                continue
+            }
             for (i, win) in windows.enumerated() {
                 let animated = (win !== skipAnimation)
                 win.repositionForStack(index: i, count: windows.count, animated: animated)
             }
+        }
+    }
+
+    /// Piles a screen's previews into one strip, newest in front, so the
+    /// strip shows the latest capture and a click brings them all back.
+    private func collapseQuickAccessStack(
+        _ windows: [QuickAccessWindow],
+        skipAnimation: QuickAccessWindow?
+    ) {
+        guard let screen = windows.first?.targetScreen else { return }
+        let frame = QuickAccessStackGeometry.collapsedFrame(
+            position: settings.quickAccessPosition,
+            screenFrame: screen.frame,
+            visibleFrame: screen.visibleFrame,
+            windowSize: windows[0].cardHostingView.frame.size,
+            peekHeight: QuickAccessWindow.collapsedPeekHeight
+        )
+        var previous: QuickAccessWindow?
+        for win in windows {
+            win.collapse(to: frame, animated: win !== skipAnimation)
+            if let previous, win.isVisible, previous.isVisible {
+                win.order(.above, relativeTo: previous.windowNumber)
+            }
+            previous = win
         }
     }
 
