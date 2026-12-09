@@ -4,6 +4,16 @@ public enum QuickAccessStackGeometry {
     private static let edgeInset: CGFloat = 16
     private static let stackSpacing: CGFloat = 12
 
+    public static func destinationDisplayID(
+        for pointer: CGPoint,
+        displays: [(id: CGDirectDisplayID, frame: CGRect)],
+        currentDisplayIDs: [CGDirectDisplayID]
+    ) -> CGDirectDisplayID? {
+        guard let display = displays.first(where: { $0.frame.contains(pointer) }),
+              currentDisplayIDs.contains(where: { $0 != display.id }) else { return nil }
+        return display.id
+    }
+
     public static func frame(
         position: QuickAccessPosition,
         screenFrame: CGRect,
@@ -15,9 +25,13 @@ public enum QuickAccessStackGeometry {
         precondition(stackCount > 0, "A Quick Access stack must contain at least one preview")
         precondition(stackIndex >= 0 && stackIndex < stackCount, "Stack index must be within the stack")
 
-        let stackStep = windowSize.height + stackSpacing
-        let stackHeight = CGFloat(stackCount) * windowSize.height
-            + CGFloat(stackCount - 1) * stackSpacing
+        // A moved stack can gather cards from several displays. Let cards
+        // overlap on short displays so the last card can't spill off the screen.
+        let gaps = CGFloat(stackCount - 1)
+        let availableHeight = visibleFrame.height - 2 * edgeInset
+        let fittedStep = max(0, availableHeight - windowSize.height) / max(1, gaps)
+        let stackStep = min(windowSize.height + stackSpacing, fittedStep)
+        let stackHeight = windowSize.height + gaps * stackStep
         let centeredStackMinY = visibleFrame.midY - stackHeight / 2 - 48
         let boundedCenteredStackMinY = min(
             max(centeredStackMinY, visibleFrame.minY + edgeInset),

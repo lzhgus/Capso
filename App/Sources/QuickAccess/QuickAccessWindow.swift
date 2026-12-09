@@ -32,13 +32,18 @@ final class QuickAccessWindow: NSPanel {
     var pointerLocation: () -> NSPoint = { NSEvent.mouseLocation }
     private var alphaValueBeforeDrag: CGFloat?
     private var transitionWindow: QuickAccessTransitionWindow?
+    private var isAnimatingEntrance = false
     private var closeAnimationID = UUID()
     private var isClosing = false
     private var anchoredPosition: QuickAccessPosition
     private let settings: AppSettings
     private let transitionImage: NSImage
-    /// The screen this preview is anchored to (where the capture originated).
-    let targetScreen: NSScreen
+    private(set) var targetScreen: NSScreen
+
+    var canFollowPointer: Bool {
+        isVisible && !isClosing && !isAnimatingEntrance && transitionWindow == nil
+            && alphaValueBeforeDrag == nil && !isAutoDismissSuspended
+    }
 
     init(
         result: CaptureResult,
@@ -256,12 +261,19 @@ final class QuickAccessWindow: NSPanel {
         orderFrontRegardless()
         makeKey()
 
-        NSAnimationContext.runAnimationGroup { ctx in
+        isAnimatingEntrance = true
+        let animationID = closeAnimationID
+        NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.42
             ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 0.8, 0.2, 1)
             self.animator().setFrame(finalFrame, display: true)
             self.animator().alphaValue = 1
-        }
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.closeAnimationID == animationID else { return }
+                self.isAnimatingEntrance = false
+            }
+        })
 
         scheduleAutoDismissTimerIfNeeded()
     }
@@ -391,6 +403,7 @@ final class QuickAccessWindow: NSPanel {
     }
 
     private func cancelEntranceTransition() {
+        isAnimatingEntrance = false
         let transitionWindow = self.transitionWindow
         self.transitionWindow = nil
         transitionWindow?.orderOut(nil)
@@ -417,6 +430,15 @@ final class QuickAccessWindow: NSPanel {
             guard let self, self.closeAnimationID == animationID else { return }
             self.orderOut(nil)
         })
+    }
+
+    func moveToDisplay(_ screen: NSScreen, index: Int, count: Int) {
+        targetScreen = screen
+        repositionForStack(index: index, count: count, animated: false)
+        let pointerIsInside = frame.contains(pointerLocation())
+        if pointerIsInside != isPointerInside {
+            hoverChanged(pointerIsInside)
+        }
     }
 
     /// Reposition this window within a stack, centering the group when requested.

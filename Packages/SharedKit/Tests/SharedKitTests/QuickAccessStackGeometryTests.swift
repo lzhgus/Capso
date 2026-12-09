@@ -73,4 +73,45 @@ struct QuickAccessStackGeometryTests {
         #expect(rightFrame.maxX == visibleFrame.maxX - 16)
         #expect(rightFrame.minY == visibleFrame.minY + 16)
     }
+
+    @Test("Five cards fit on a short destination display in every position", arguments: QuickAccessPosition.allCases)
+    func shortDisplayKeepsWholeStackVisible(position: QuickAccessPosition) {
+        let shortDisplay = CGRect(x: -1_200, y: -760, width: 1_200, height: 720)
+        let frames = (0..<5).map { index in
+            QuickAccessStackGeometry.frame(
+                position: position,
+                screenFrame: shortDisplay,
+                visibleFrame: shortDisplay,
+                windowSize: previewSize,
+                stackIndex: index,
+                stackCount: 5
+            )
+        }
+
+        #expect(frames.allSatisfy { shortDisplay.insetBy(dx: 16, dy: 16).contains($0) })
+        for (lower, upper) in zip(frames, frames.dropFirst()) {
+            #expect(lower.minY < upper.minY)
+        }
+    }
+
+    @Test("The pointer can move a stack to a display above or left of the primary display")
+    func followsPointerAcrossOffsetDisplays() {
+        let displays: [(id: CGDirectDisplayID, frame: CGRect)] = [
+            (1, CGRect(x: 0, y: 0, width: 1_200, height: 800)),
+            (2, CGRect(x: 20, y: 800, width: 1_000, height: 600)),
+            (3, CGRect(x: -1_000, y: -100, width: 1_000, height: 700)),
+        ]
+        #expect(QuickAccessStackGeometry.destinationDisplayID(
+            for: CGPoint(x: 100, y: 1_000), displays: displays, currentDisplayIDs: [1, 3]
+        ) == 2)
+        #expect(QuickAccessStackGeometry.destinationDisplayID(
+            for: CGPoint(x: -100, y: 100), displays: displays, currentDisplayIDs: [1, 2]
+        ) == 3)
+        #expect(QuickAccessStackGeometry.destinationDisplayID(
+            for: CGPoint(x: 100, y: 100), displays: displays, currentDisplayIDs: [1, 1]
+        ) == nil)
+        #expect(QuickAccessStackGeometry.destinationDisplayID(
+            for: CGPoint(x: -100, y: 900), displays: displays, currentDisplayIDs: [1, 2]
+        ) == nil)
+    }
 }
