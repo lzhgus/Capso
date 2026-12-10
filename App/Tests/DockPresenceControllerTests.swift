@@ -80,11 +80,11 @@ final class DockPresenceControllerIntegrationTests: XCTestCase {
         }
     }
 
-    func testPolicyFollowsEditorLifecycle() throws {
+    func testPolicyFollowsEditorLifecycleWithoutActivatingApp() throws {
+        try XCTSkipIf(NSApp.isActive, "Run with another app in the foreground")
         let originalPolicy = NSApp.activationPolicy()
         defer {
             NSApp.setActivationPolicy(originalPolicy)
-            NSApp.activate(ignoringOtherApps: true)
         }
         NSApp.setActivationPolicy(.accessory)
         let controller = DockPresenceController()
@@ -99,16 +99,18 @@ final class DockPresenceControllerIntegrationTests: XCTestCase {
         window.isReleasedWhenClosed = false
         window.identifier = DockPresenceController.windowIdentifier
 
-        window.makeKeyAndOrderFront(nil)
+        window.orderFront(nil)
         drainMainQueue()
         try XCTSkipIf(
             DockPresenceController.activeSpace(of: [window]) == .otherAppFullScreen,
             "Run from a desktop Space; another app's full-screen Space keeps Capso out of the Dock"
         )
         XCTAssertEqual(NSApp.activationPolicy(), .regular)
+        XCTAssertFalse(NSApp.isActive)
 
         window.close()
         drainMainQueue()
         XCTAssertEqual(NSApp.activationPolicy(), .accessory)
+        XCTAssertFalse(NSApp.isActive)
     }
 }

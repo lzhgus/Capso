@@ -129,10 +129,8 @@ final class DockPresenceController {
             activeSpace: Self.activeSpace(of: NSApp.windows)
         )
         guard current != policy else { return }
+        // Window visibility and Space changes can arrive while the user is
+        // working in another app. Opening an editor explicitly handles activation.
         NSApp.setActivationPolicy(policy)
-        // Switching to `.regular` does not always bring the app forward.
-        if policy == .regular {
-            NSApp.activate(ignoringOtherApps: true)
-        }
     }
 }
