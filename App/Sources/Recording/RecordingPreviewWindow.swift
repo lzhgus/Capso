@@ -6,6 +6,12 @@ import SharedKit
 final class RecordingPreviewWindow: NSPanel, StackedCaptureCard {
     var onClose: (() -> Void)?
     var onDeleteCapture: (() -> Void)?
+    var clipboardItem: CaptureCardClipboardItem?
+
+    func evictFromStack() {
+        state.markEvicted()
+        close()
+    }
     private(set) var stackFrame: CGRect = .zero
     var isDeletingCapture = false
 
@@ -20,16 +26,6 @@ final class RecordingPreviewWindow: NSPanel, StackedCaptureCard {
     /// is still being saved.
     var copiedFileURL: URL?
     var captureFileURL: URL? { fileURL() ?? copiedFileURL }
-    /// Set when the recording was copied as it was taken, before its card
-    /// was shown.
-    var joinsClipboard = false
-    /// A recording is copied as its file.
-    func copyAlone() -> Bool {
-        guard let url = captureFileURL else { return false }
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        return pasteboard.writeObjects([url as NSURL])
-    }
     private let settings: AppSettings
     let stackScreen: NSScreen
 

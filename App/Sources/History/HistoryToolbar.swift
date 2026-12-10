@@ -29,6 +29,7 @@ enum HistoryClearScope {
 final class HistoryToolbarModel {
     var tab: HistoryTab = .all
     var query = ""
+    @ObservationIgnored var cardFrames: [CGRect] = []
     @ObservationIgnored var onTabChange: ((HistoryTab) -> Void)?
     @ObservationIgnored var onClear: ((HistoryClearScope) -> Void)?
     /// Whether `scope` has anything to clear, so empty choices are greyed out.

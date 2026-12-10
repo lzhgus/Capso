@@ -53,13 +53,6 @@ final class RecordingCoordinator {
     private var borderWindow: RecordingBorderWindow?
     @ObservationIgnored private var recordingEscapeHotKey: EscapeHotKey?
     private var cameraPiPWindow: CameraPiPWindow?
-    private var recordingPreviewWindow: RecordingPreviewWindow?
-    /// The recording the preview card shows.
-    private var recordingPreviewURL: URL?
-    /// Recordings copied to the clipboard before their card was shown,
-    /// with the copy made for it; their cards join the other captures
-    /// there when they land.
-    private var copiedBeforePreview: [URL: (file: URL, pile: Int)] = [:]
     private var editorWindow: RecordingEditorWindow?
     private var editorCoordinator: EditorCoordinator?
     private var clickMonitor: ClickMonitor?
@@ -822,11 +815,11 @@ final class RecordingCoordinator {
                         recordingAreaHeight: result.size.height
                     )
                 )
-                startAutomaticClipboardCopyIfNeeded(url: tempURL, format: format)
                 startAutomaticUploadIfNeeded(url: tempURL, format: format, entryID: entryID)
                 let autoSaveTask = startAutomaticSaveIfNeeded(url: tempURL, format: format)
 
                 if settings.openEditorAfterRecording {
+                    startAutomaticClipboardCopyIfNeeded(url: tempURL, format: format)
                     // Open the full recording editor (trim, zoom, export)
                     openEditor(
                         tempURL: tempURL,
@@ -1100,9 +1093,6 @@ final class RecordingCoordinator {
                                       tempURL: URL, format: RecordingKit.RecordingFormat,
                                       entryID: UUID,
                                       autoSaveTask: Task<URL?, Never>? = nil) {
-        recordingPreviewWindow?.close()
-        recordingPreviewWindow = nil
-
         let state = RecordingPreviewState()
         let window = RecordingPreviewWindow(
             thumbnail: thumbnail, duration: duration,
@@ -1123,14 +1113,11 @@ final class RecordingCoordinator {
                 let savedURL = await autoSaveTask.value
                 state.savedURL = savedURL
                 state.autoSaveFailed = savedURL == nil
-                // Its file is ready now: it can join the others on the clipboard.
-                CaptureCardStack.shared.refreshClipboard()
             }
         }
 
-        window.onClose = { [weak self] in
-            self?.recordingPreviewWindow?.close()
-            self?.recordingPreviewWindow = nil
+        window.onClose = { [weak window] in
+            window?.close()
         }
         window.onDeleteCapture = { [weak self, weak window] in
             guard let window, !window.isDeletingCapture else { return }
@@ -1149,38 +1136,57 @@ final class RecordingCoordinator {
                 }
                 if let window {
                     CaptureCardStack.shared.cardDeleted(window)
-                    if self?.recordingPreviewWindow === window {
-                        self?.recordingPreviewWindow = nil
-                    }
                     window.close()
                 }
                 self?.historyCoordinator?.deleteCapture(id: entryID)
             }
         }
 
-        if let copied = copiedBeforePreview.removeValue(forKey: tempURL) {
-            // Only into the pile it was copied into, if that is still there.
-            window.joinsClipboard = copied.pile == CaptureCardStack.shared.clipboardPileGeneration
-            window.copiedFileURL = copied.file
-        }
         CaptureCardStack.shared.add(window)
         window.show()
-        recordingPreviewWindow = window
-        recordingPreviewURL = tempURL
+        startAutomaticClipboardCopyIfNeeded(url: tempURL, format: format, preview: window)
     }
 
     private func startAutomaticClipboardCopyIfNeeded(
         url: URL,
-        format: RecordingKit.RecordingFormat
+        format: RecordingKit.RecordingFormat,
+        preview: RecordingPreviewWindow? = nil
     ) {
         guard settings.recordingAutoCopy else { return }
 
-        let copyTask = Task(priority: .utility) { [weak self] in
+        let previewState = preview?.state
+        let copyTask = Task(priority: .utility) { [weak self, weak preview] in
             guard let self else { return AutomaticClipboardCopyResult(copied: false, fileURL: nil) }
+            var continuesClipboardBatch = false
             let copied = await copyRecordingToClipboard(
                 url,
                 format: format,
-                deleteSourceOnSuccess: false
+                deleteSourceOnSuccess: false,
+                prepareReceipt: preview != nil && settings.quickAccessCloseAfterDrag,
+                shouldCopy: {
+                    continuesClipboardBatch = CaptureCardStack.shared.ownsClipboard(.general)
+                    // Overflow has already moved this capture to History. A late
+                    // export must not replace the five newer captures on the clipboard.
+                    return previewState?.wasEvicted != true
+                },
+                didCopy: { [weak self, weak preview] fileURL, digests in
+                    let stack = CaptureCardStack.shared
+                    let hasCard = preview.map { stack.contains($0) } == true
+                    if !continuesClipboardBatch || !hasCard { stack.resetClipboardBatch(on: .general) }
+                    guard let self, let preview, hasCard else { return }
+                    preview.copiedFileURL = fileURL
+                    preview.clipboardItem = CaptureCardClipboardItem(
+                        pasteboard: .general,
+                        fileURL: { fileURL },
+                        recordingDigests: digests,
+                        shouldCloseAfterPaste: { [settings = self.settings] in settings.quickAccessCloseAfterDrag },
+                        onConfirmedPaste: { [weak preview] in
+                            guard let preview, CaptureCardStack.shared.contains(preview) else { return }
+                            preview.onClose?()
+                        }
+                    )
+                    CaptureCardStack.shared.publishClipboard(.general)
+                }
             )
             return AutomaticClipboardCopyResult(copied: copied, fileURL: automaticClipboardCopyState[url]?.copiedFileURL)
         }
@@ -1188,13 +1194,11 @@ final class RecordingCoordinator {
 
         Task { [weak self] in
             let result = await copyTask.value
-            guard let self else { return }
-            if !result.copied {
-                showRecordingCopyFailureAlert(
-                    format: format,
-                    previewAvailable: self.recordingPreviewWindow != nil
-                )
-            }
+            guard let self, !result.copied, previewState?.wasEvicted != true else { return }
+            showRecordingCopyFailureAlert(
+                format: format,
+                previewAvailable: CaptureCardStack.shared.hasRecordingPreview
+            )
         }
     }
 
@@ -1207,6 +1211,10 @@ final class RecordingCoordinator {
         let fileFormat: FileFormat = format == .gif ? .gif : .mp4
         let clipboardDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("capso-clipboard-exports", isDirectory: true)
+        RecordingClipboard.pruneStaleExports(
+            in: clipboardDir,
+            preserving: CaptureCardStack.shared.clipboardFileURLs
+        )
         let destinationURL = clipboardDir
             .appendingPathComponent("capso_clipboard_\(UUID().uuidString).\(FileNaming.fileExtension(for: fileFormat))")
 
@@ -1227,6 +1235,9 @@ final class RecordingCoordinator {
         _ tempURL: URL,
         format: RecordingKit.RecordingFormat,
         deleteSourceOnSuccess: Bool = true,
+        prepareReceipt: Bool = false,
+        shouldCopy: () -> Bool = { true },
+        didCopy: ((URL, QuickAccessPasteReceipt.FileDigests?) -> Void)? = nil,
         progress: (@Sendable (Double) -> Void)? = nil
     ) async -> Bool {
         if deleteSourceOnSuccess {
@@ -1234,20 +1245,14 @@ final class RecordingCoordinator {
                 let result = await copyTask.value
                 if result.copied, let copiedFileURL = result.fileURL {
                     automaticClipboardCopyState[tempURL] = RecordingClipboardState(copiedFileURL: copiedFileURL)
-                    let restored = RecordingClipboard.copy(
-                        fileURL: copiedFileURL,
-                        cleaningDirectory: copiedFileURL.deletingLastPathComponent()
-                    )
+                    let restored = RecordingClipboard.copy(fileURL: copiedFileURL)
                     if restored {
                         await waitForUploadStagingThenDeleteSource(tempURL)
                         return true
                     }
                 }
             } else if let copiedFileURL = automaticClipboardCopyState[tempURL]?.copiedFileURL {
-                let restored = RecordingClipboard.copy(
-                    fileURL: copiedFileURL,
-                    cleaningDirectory: copiedFileURL.deletingLastPathComponent()
-                )
+                let restored = RecordingClipboard.copy(fileURL: copiedFileURL)
                 if restored {
                     await waitForUploadStagingThenDeleteSource(tempURL)
                     return true
@@ -1264,23 +1269,15 @@ final class RecordingCoordinator {
             return false
         }
 
-        let joiningPile = CaptureCardStack.shared.ownsClipboard
-        let copied = RecordingClipboard.copy(
-            fileURL: clipboardURL,
-            cleaningDirectory: clipboardURL.deletingLastPathComponent()
-        )
-        if copied, !deleteSourceOnSuccess {
-            // Copied as it was taken: it joins any other captures still on
-            // the clipboard, with its card if that is already showing.
-            let card = recordingPreviewURL == tempURL ? recordingPreviewWindow : nil
-            card?.copiedFileURL = clipboardURL
-            CaptureCardStack.shared.captureDidCopy(joiningPile: joiningPile, card: card)
-            if card == nil {
-                copiedBeforePreview[tempURL] = (clipboardURL, CaptureCardStack.shared.clipboardPileGeneration)
-            }
+        let digests = prepareReceipt ? await QuickAccessPasteReceipt.prepareRecordingDigests(for: clipboardURL) : nil
+        guard shouldCopy() else {
+            try? FileManager.default.removeItem(at: clipboardURL)
+            return false
         }
+        let copied = RecordingClipboard.copy(fileURL: clipboardURL)
         if copied {
             automaticClipboardCopyState[tempURL] = RecordingClipboardState(copiedFileURL: clipboardURL)
+            didCopy?(clipboardURL, digests)
         }
         return copied
     }

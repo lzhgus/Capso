@@ -27,7 +27,6 @@ final class CaptureCoordinator {
     /// ponytail: only the last one, so at most one extra screenshot is kept in memory.
     private var reopenLastClosedQuickAccess: (() -> Void)?
     /// Maximum previews kept on-screen. Oldest is evicted when exceeded.
-    private let maxQuickAccessStackSize = 5
     private var quickAccessPreviewWindow: QuickAccessPreviewWindow?
     private(set) var annotationWindow: AnnotationEditorWindow?
     private var inlineAnnotationWindow: InlineAnnotationEditorWindow?
@@ -1814,11 +1813,11 @@ final class CaptureCoordinator {
             return  // history already saved above; skip the call below
         case .default:
             let shouldAutoUpload = settings.cloudShareAutoUploadEnabled && shareCoordinator != nil
+            let pasteboard = NSPasteboard.general
+            let continuesClipboardBatch = CaptureCardStack.shared.ownsClipboard(pasteboard)
             let savedFileURL = applyDefaultPostCaptureActions(outputResult, entryID: entryID)
-            if lastCaptureCopiedToClipboard, !settings.screenshotShowPreview {
-                // No card will carry this capture into the pile, so the pile
-                // on the clipboard starts over from it alone.
-                CaptureCardStack.shared.captureDidCopy(joiningPile: false)
+            if lastCaptureCopiedToClipboard && (!continuesClipboardBatch || !settings.screenshotShowPreview) {
+                CaptureCardStack.shared.resetClipboardBatch(on: pasteboard)
             }
             if settings.screenshotShowPreview {
                 showQuickAccess(
@@ -1826,8 +1825,8 @@ final class CaptureCoordinator {
                     entryID: entryID,
                     autoUpload: shouldAutoUpload,
                     preferredFileURL: savedFileURL,
-                    joinsClipboard: lastCaptureCopiedToClipboard,
-                    animationSourceFrame: quickAccessAnimationSourceFrame(for: outputResult)
+                    animationSourceFrame: quickAccessAnimationSourceFrame(for: outputResult),
+                    includeInClipboard: lastCaptureCopiedToClipboard
                 )
             } else if shouldAutoUpload, let coord = shareCoordinator {
                 Task {
@@ -1866,19 +1865,9 @@ final class CaptureCoordinator {
         autoUpload: Bool,
         preferredFileURL: URL? = nil,
         pasteboard: NSPasteboard = .general,
-        joinsClipboard: Bool = false,
-        animationSourceFrame: NSRect? = nil
+        animationSourceFrame: NSRect? = nil,
+        includeInClipboard: Bool = false
     ) -> QuickAccessWindow {
-        // If the stack is full, evict the oldest (the one anchored at the
-        // bottom slot) with a slide-off-left animation. The remaining
-        // previews will slide down one slot as part of the restack below.
-        while quickAccessWindows.count >= maxQuickAccessStackSize {
-            let oldest = quickAccessWindows.removeFirst()
-            CaptureCardStack.shared.remove(oldest)
-            oldest.onDismissedUnused?()
-            oldest.slideOffLeftAndClose()
-        }
-
         let captureScreen = NSScreen.screens.first { $0.displayID == result.displayID }
         let window = QuickAccessWindow(
             result: result,
@@ -2017,16 +2006,33 @@ final class CaptureCoordinator {
                 template: self.settings.screenshotFilenameTemplate
             )
         }
-        window.joinsClipboard = joinsClipboard
-        window.copyAloneHandler = { [weak self] in
-            self?.copyScreenshotToClipboard(
-                result,
-                entryID: entryID,
-                preferredFileURL: preferredFileURL
-            ) ?? false
+        if includeInClipboard {
+            window.clipboardItem = CaptureCardClipboardItem(
+                pasteboard: pasteboard,
+                fileURL: { [weak window] in
+                    guard let url = window?.captureFileURL else { throw CocoaError(.fileNoSuchFile) }
+                    return url
+                },
+                copyImage: { [weak self] in
+                    self?.copyScreenshotToClipboard(
+                        result, entryID: entryID, preferredFileURL: preferredFileURL, pasteboard: pasteboard
+                    ) ?? false
+                },
+                shouldCloseAfterPaste: { [settings] in settings.quickAccessCloseAfterDrag },
+                onConfirmedPaste: { [weak self, weak window] in
+                    guard let self, let window else { return }
+                    self.dismissQuickAccessWindow(window)
+                }
+            )
+        }
+        window.onEvicted = { [weak self, weak window] in
+            guard let self, let window else { return }
+            self.quickAccessWindows.removeAll { $0 === window }
+            window.onDismissedUnused?()
         }
         quickAccessWindows.append(window)
         CaptureCardStack.shared.add(window)
+        if includeInClipboard { CaptureCardStack.shared.publishClipboard(pasteboard) }
         window.show(from: animationSourceFrame)
         return window
     }
@@ -2355,15 +2361,8 @@ final class CaptureCoordinator {
         entryID: UUID,
         pasteboard: NSPasteboard = .general
     ) -> URL? {
-        let joiningPile = CaptureCardStack.shared.ownsClipboard
         var copied = false
-        defer {
-            // The capture joins any others still on the clipboard.
-            lastCaptureCopiedToClipboard = copied && pasteboard === NSPasteboard.general
-            if lastCaptureCopiedToClipboard {
-                CaptureCardStack.shared.captureDidCopy(joiningPile: joiningPile)
-            }
-        }
+        defer { lastCaptureCopiedToClipboard = copied }
         if settings.screenshotAutoCopy,
            settings.screenshotClipboardContent == .image {
             copied = copyScreenshotToClipboard(

@@ -9,6 +9,11 @@ final class RecordingPreviewState {
     /// folder; drag uses this file.
     var savedURL: URL?
     var autoSaveFailed: Bool = false
+    private(set) var wasEvicted = false
+
+    func markEvicted() {
+        wasEvicted = true
+    }
     /// Pointer over the card; shows the close button.
     var isHovering: Bool = false
 }

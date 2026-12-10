@@ -23,6 +23,13 @@ final class QuickAccessWindow: NSPanel, StackedCaptureCard {
     var onClose: (() -> Void)?
     var onDismissedUnused: (() -> Void)?
     var onDeleteCapture: (() -> Void)?
+    var clipboardItem: CaptureCardClipboardItem?
+    var onEvicted: (() -> Void)?
+
+    func evictFromStack() {
+        onEvicted?()
+        slideOffLeftAndClose()
+    }
     /// A screenshot is deleted at once.
     var isDeletingCapture: Bool { false }
     /// Called with the public URL string when a cloud upload succeeds.
@@ -30,12 +37,6 @@ final class QuickAccessWindow: NSPanel, StackedCaptureCard {
     /// Gives the screenshot as a file, for the clipboard and pile drags.
     var captureFileURLProvider: (() -> URL?)?
     var captureFileURL: URL? { captureFileURLProvider?() }
-    /// Set when the screenshot was copied as it was taken.
-    var joinsClipboard = false
-    /// Copies the screenshot again the way it was copied as it was taken.
-    var copyAloneHandler: (() -> Bool)?
-    func copyAlone() -> Bool { copyAloneHandler?() ?? false }
-
     private var autoDismissTimer: Timer?
     private var isHovering = false
     private var alphaValueBeforeDrag: CGFloat?

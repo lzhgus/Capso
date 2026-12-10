@@ -1,6 +1,16 @@
 // App/Sources/QuickAccess/CaptureCardStack.swift
 import AppKit
 
+@MainActor
+struct CaptureCardClipboardItem {
+    let pasteboard: NSPasteboard
+    let fileURL: () throws -> URL
+    var copyImage: (() -> Bool)?
+    var recordingDigests: QuickAccessPasteReceipt.FileDigests?
+    let shouldCloseAfterPaste: () -> Bool
+    let onConfirmedPaste: () -> Void
+}
+
 /// A capture card in the corner of the screen: a screenshot or a recording.
 @MainActor
 protocol StackedCaptureCard: NSWindow {
@@ -24,12 +34,8 @@ protocol StackedCaptureCard: NSWindow {
     /// The capture's file, for the clipboard and for dragging the whole
     /// pile; nil while it is not ready yet.
     var captureFileURL: URL? { get }
-    /// True when the capture went on the clipboard as it was taken, so it
-    /// joins the other cards there.
-    var joinsClipboard: Bool { get }
-    /// Puts the capture alone on the clipboard, the way it copied itself
-    /// when it was taken.
-    func copyAlone() -> Bool
+    var clipboardItem: CaptureCardClipboardItem? { get set }
+    func evictFromStack()
     /// Hides the card while the whole pile is dragged.
     func beginPileDrag()
     /// Brings the card back after a pile drag, or closes it when the pile
@@ -46,9 +52,11 @@ protocol StackedCaptureCard: NSWindow {
 @MainActor
 final class CaptureCardStack {
     static let shared = CaptureCardStack()
+    private static let capacity = 5
 
     /// Oldest first; the oldest sits at the bottom of its screen's pile.
     private var cards: [any StackedCaptureCard] = []
+    private var clipboardBatch: (pasteboard: NSPasteboard, changeCount: Int, content: [String])?
 
     /// True while the pile is locked: no card closes by itself or after
     /// being dropped somewhere, though a deleted card still goes and a new
@@ -68,19 +76,20 @@ final class CaptureCardStack {
     /// animation, ready for its own entrance.
     func add(_ card: any StackedCaptureCard) {
         cards.removeAll { $0 === card }
+        if cards.count >= Self.capacity, let oldest = cards.first {
+            cardDeleted(oldest)
+            remove(oldest)
+            oldest.evictFromStack()
+        }
         cards.append(card)
-        joinClipboard(card)
         restack(skipping: card)
         for other in cards where other !== card {
             other.restartAutoDismissIfRunning()
         }
     }
 
-    /// Takes `card` out of the pile and closes the gap it leaves. The
-    /// clipboard keeps what it holds: a card closing on its own must not
-    /// change what is about to be pasted.
+    /// Closes the gap while leaving any copied captures available for paste.
     func remove(_ card: any StackedCaptureCard) {
-        clipboardPile.removeAll { $0 == ObjectIdentifier(card) }
         guard cards.contains(where: { $0 === card }) else { return }
         cards.removeAll { $0 === card }
         if cards.isEmpty {
@@ -110,34 +119,50 @@ final class CaptureCardStack {
 
     // MARK: - Clipboard
 
-    /// The cards whose captures are on the clipboard together, oldest
-    /// first. Pasting gives all of them at once.
-    private var clipboardPile: [ObjectIdentifier] = []
-    /// Goes up each time the pile starts over, so a capture copied into an
-    /// earlier pile can tell it is no longer on the clipboard.
-    private(set) var clipboardPileGeneration = 0
-
-    private func startClipboardPile(with card: (any StackedCaptureCard)?) {
-        clipboardPile = card.map { [ObjectIdentifier($0)] } ?? []
-        clipboardPileGeneration += 1
+    func contains(_ card: any StackedCaptureCard) -> Bool {
+        cards.contains { $0 === card }
     }
-    /// The clipboard's change count right after Capso last wrote it, and
-    /// what it wrote.
-    private var clipboardChangeCount: Int?
-    private var clipboardContent: [String]?
 
-    /// True while the clipboard still holds what Capso last put there.
-    /// Clipboard tools may write the same content again marked transient
-    /// (to keep it out of clipboard history); that still counts as Capso's,
-    /// while anything else means something has been copied since.
-    var ownsClipboard: Bool {
-        let pasteboard = NSPasteboard.general
-        guard let count = clipboardChangeCount else { return false }
-        if count == pasteboard.changeCount { return true }
-        guard pasteboard.types?.contains(Self.transientType) == true,
-              Self.content(of: pasteboard) == clipboardContent else { return false }
-        clipboardChangeCount = pasteboard.changeCount
-        return true
+    var hasRecordingPreview: Bool {
+        cards.contains { $0 is RecordingPreviewWindow }
+    }
+
+    var clipboardFileURLs: Set<URL> {
+        Set(cards.compactMap { card in
+            guard let item = card.clipboardItem, item.copyImage == nil else { return nil }
+            return try? item.fileURL().standardizedFileURL
+        })
+    }
+
+    /// Clipboard managers can republish the same content with a transient marker.
+    func ownsClipboard(_ pasteboard: NSPasteboard) -> Bool {
+        guard let batch = clipboardBatch, batch.pasteboard.name == pasteboard.name else { return false }
+        return batch.changeCount == pasteboard.changeCount ||
+            (pasteboard.types?.contains(Self.transientType) == true && Self.content(of: pasteboard) == batch.content)
+    }
+
+    func resetClipboardBatch(on pasteboard: NSPasteboard) {
+        for card in cards where card.clipboardItem?.pasteboard.name == pasteboard.name {
+            card.clipboardItem = nil
+        }
+        clipboardBatch = nil
+    }
+
+    private func noteClipboardWritten(_ pasteboard: NSPasteboard) {
+        clipboardBatch = (pasteboard, pasteboard.changeCount, Self.content(of: pasteboard))
+    }
+
+    /// Removes a capture when it is explicitly deleted or pushed into History.
+    func cardDeleted(_ card: any StackedCaptureCard) {
+        guard let pasteboard = card.clipboardItem?.pasteboard else { return }
+        card.clipboardItem = nil
+        guard ownsClipboard(pasteboard) else { return }
+        if cards.contains(where: { $0.clipboardItem?.pasteboard.name == pasteboard.name }) {
+            publishClipboard(pasteboard, newestItemAlreadyCopied: false)
+        } else {
+            pasteboard.clearContents()
+            clipboardBatch = nil
+        }
     }
 
     private static let transientType = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
@@ -159,90 +184,72 @@ final class CaptureCardStack {
         }
     }
 
-    private func noteClipboardWritten() {
-        let pasteboard = NSPasteboard.general
-        clipboardChangeCount = pasteboard.changeCount
-        clipboardContent = Self.content(of: pasteboard)
-    }
-
-    /// Call right after a capture has put itself on the clipboard.
-    /// `joiningPile` is `ownsClipboard` from just before it did: when
-    /// something else had been copied in between, the pile on the
-    /// clipboard starts over from this capture; otherwise the capture
-    /// joins it. `card` is the capture's card when it is already showing.
-    func captureDidCopy(joiningPile: Bool, card: (any StackedCaptureCard)? = nil) {
-        if !joiningPile {
-            startClipboardPile(with: card)
+    /// Both screenshots and recordings use the stack's order. In a mixed
+    /// paste, every capture must be a file so Chromium receives every item.
+    func publishClipboard(_ pasteboard: NSPasteboard, newestItemAlreadyCopied: Bool = true) {
+        clipboardBatch = nil
+        let items = cards.compactMap { card in
+            card.clipboardItem.flatMap { item in
+                item.pasteboard.name == pasteboard.name ? (card, item) : nil
+            }
         }
-        noteClipboardWritten()
-        // A capture with no card yet joins the pile when its card lands.
-        guard let card else { return }
-        addToClipboardPile(card)
-    }
-
-    /// Writes the pile again once a capture's file has become ready, if the
-    /// clipboard is still Capso's.
-    func refreshClipboard() {
-        guard ownsClipboard else { return }
-        writeClipboardPile()
-    }
-
-    /// A card that has landed joins the captures on the clipboard, unless
-    /// something else has been copied since Capso last wrote there.
-    private func joinClipboard(_ card: any StackedCaptureCard) {
-        guard card.joinsClipboard else { return }
-        guard ownsClipboard else {
-            startClipboardPile(with: card)
-            return
+        guard let (newestCard, newest) = items.last else { return }
+        if items.count > 1 {
+            let files = items.compactMap { card, item -> (any StackedCaptureCard, CaptureCardClipboardItem, URL)? in
+                guard let file = try? item.fileURL(),
+                      FileManager.default.isReadableFile(atPath: file.path) else { return nil }
+                return (card, item, file)
+            }
+            if files.count > 1, files.last?.0 === newestCard,
+               writeFiles(files.map { $0.2 }, to: pasteboard) {
+                noteClipboardWritten(pasteboard)
+                for (card, item, file) in files {
+                    watchPaste(of: card, item: item, file: file, matchRecordingName: true)
+                }
+                return
+            }
         }
-        addToClipboardPile(card)
-    }
 
-    /// Adds `card` to the pile on the clipboard. A recording whose file is
-    /// still being saved is written with the others once it is ready (see
-    /// `refreshClipboard`), so its own copy stays there meanwhile.
-    private func addToClipboardPile(_ card: any StackedCaptureCard) {
-        let id = ObjectIdentifier(card)
-        if !clipboardPile.contains(id) { clipboardPile.append(id) }
-        guard card.captureFileURL != nil else { return }
-        writeClipboardPile()
-    }
-
-    /// A deleted capture leaves the clipboard too: what is left there is
-    /// written again, or the clipboard is emptied when nothing is.
-    func cardDeleted(_ card: any StackedCaptureCard) {
-        let id = ObjectIdentifier(card)
-        guard clipboardPile.contains(id) else { return }
-        clipboardPile.removeAll { $0 == id }
-        guard ownsClipboard else { return }
-        let left = clipboardPile.compactMap { id in cards.first { ObjectIdentifier($0) == id } }
-        if left.count == 1, let only = left.first, only.copyAlone() {
-            // Back to one capture: it goes back on as it first copied itself.
-            noteClipboardWritten()
-            return
+        // A lone screenshot retains the user's image clipboard format.
+        if let copyImage = newest.copyImage {
+            guard (items.count == 1 && newestItemAlreadyCopied) || copyImage() else { return }
+            noteClipboardWritten(pasteboard)
+            let pastedFile = pasteboard.pasteboardItems?.first?.string(forType: .fileURL)
+                .flatMap(URL.init(string:))
+            watchPaste(of: newestCard, item: newest, file: pastedFile)
+        } else if let file = try? newest.fileURL() {
+            guard (items.count == 1 && newestItemAlreadyCopied) || writeFiles([file], to: pasteboard) else { return }
+            noteClipboardWritten(pasteboard)
+            watchPaste(of: newestCard, item: newest, file: file)
         }
-        let urls = clipboardFileURLs()
-        let pasteboard = NSPasteboard.general
+    }
+
+    private func writeFiles(_ files: [URL], to pasteboard: NSPasteboard) -> Bool {
         pasteboard.clearContents()
-        if !urls.isEmpty { pasteboard.writeObjects(urls.map { $0 as NSURL }) }
-        noteClipboardWritten()
+        return pasteboard.writeObjects(files.map { $0 as NSURL })
     }
 
-    /// With two or more captures in the pile, puts all their files on the
-    /// clipboard, as Finder does when several files are copied. A single
-    /// capture stays as it copied itself.
-    private func writeClipboardPile() {
-        let urls = clipboardFileURLs()
-        guard urls.count >= 2 else { return }
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.writeObjects(urls.map { $0 as NSURL })
-        noteClipboardWritten()
-    }
-
-    private func clipboardFileURLs() -> [URL] {
-        clipboardPile.compactMap { id in
-            cards.first { ObjectIdentifier($0) == id }?.captureFileURL
+    private func watchPaste(
+        of card: any StackedCaptureCard,
+        item: CaptureCardClipboardItem,
+        file: URL? = nil,
+        matchRecordingName: Bool = false
+    ) {
+        guard item.shouldCloseAfterPaste(),
+              let receipt = QuickAccessPasteReceipt(
+                  pasteboard: item.pasteboard,
+                  recordingURL: item.copyImage == nil ? file : nil,
+                  imageFileURL: item.copyImage != nil ? file : nil,
+                  preparedRecordingDigest: matchRecordingName ? item.recordingDigests?.named : item.recordingDigests?.raw,
+                  matchRecordingName: matchRecordingName
+              ) else { return }
+        Task { [weak self, weak card] in
+            guard await receipt.waitForConfirmation(while: {
+                guard let self, let card else { return false }
+                return item.shouldCloseAfterPaste() &&
+                    card.clipboardItem?.pasteboard.name == item.pasteboard.name && self.contains(card)
+            }), let self, !self.isLocked else { return }
+            item.onConfirmedPaste()
         }
     }
 

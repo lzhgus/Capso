@@ -105,16 +105,11 @@ struct HistoryView: View {
             }
         }
         .onChange(of: coordinator.currentFilter) { _, _ in
-            selection = []
-            anchorID = nil
-            rangeBase = selection
+            clearSelection()
         }
-        // Once the window has left the front (closed, minimised, hidden or
-        // behind another app), it comes back with nothing selected.
-        .onReceive(NotificationCenter.default.publisher(for: HistoryWindow.didLeaveFront)) { _ in
-            selection = []
-            anchorID = nil
-            rangeBase = selection
+        .onPreferenceChange(HistoryCardFrames.self) { toolbar.cardFrames = $0 }
+        .onReceive(NotificationCenter.default.publisher(for: HistoryWindow.clearSelectionRequested)) { _ in
+            clearSelection()
         }
         // Quitting during the undo time still clears what was shown as cleared.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
@@ -214,9 +209,19 @@ struct HistoryView: View {
                     )
                     .id(entry.id)
                     .simultaneousGesture(TapGesture().onEnded {
-                        select(entry.id, modifiers: NSEvent.modifierFlags)
+                        select(entry.id, modifiers: NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags)
                     })
                     .modifier(FlyAway(isGone: clearingIDs.contains(entry.id), order: firstIndex + offset))
+                    .background {
+                        if !clearingIDs.contains(entry.id) {
+                            GeometryReader { geometry in
+                                Color.clear.preference(
+                                    key: HistoryCardFrames.self,
+                                    value: [geometry.frame(in: .global)]
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -228,9 +233,7 @@ struct HistoryView: View {
         guard clearingIDs.isEmpty else { return }
         let ids = coordinator.entryIDs(in: scope)
         guard !ids.isEmpty else { return }
-        selection = []
-        anchorID = nil
-        rangeBase = selection
+        clearSelection()
         withAnimation(.easeOut(duration: 0.25)) { clearingIDs = ids }
         clearTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(Self.undoSeconds))
@@ -268,6 +271,12 @@ struct HistoryView: View {
     }
 
     // MARK: - Selection
+
+    private func clearSelection() {
+        selection = []
+        anchorID = nil
+        rangeBase = []
+    }
 
     /// The files a drag out of the grid carries, in the order they show.
     private func draggedFiles(_ ids: [UUID]) -> [HistoryDragFile] {
@@ -401,6 +410,14 @@ struct HistoryView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct HistoryCardFrames: PreferenceKey {
+    static let defaultValue: [CGRect] = []
+
+    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) {
+        value.append(contentsOf: nextValue())
     }
 }
 

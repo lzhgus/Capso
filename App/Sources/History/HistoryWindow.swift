@@ -10,9 +10,8 @@ final class HistoryWindow {
     private let toolbarController: HistoryToolbarController
     private var observers: [NSObjectProtocol] = []
 
-    /// Posted when the window leaves the front: closed, minimised, hidden,
-    /// or put behind another app. The history then drops its selection.
-    static let didLeaveFront = Notification.Name("CapsoHistoryWindowDidLeaveFront")
+    /// The grid drops its selection when clicked outside a card or when the window leaves the front.
+    static let clearSelectionRequested = Notification.Name("CapsoHistoryClearSelectionRequested")
 
     init(coordinator: HistoryCoordinator) {
         self.coordinator = coordinator
@@ -65,6 +64,12 @@ final class HistoryWindow {
             window?.toggleQuickLook(for: urls)
         })
         window.contentView = Self.makeBackground(content: hostingView)
+        window.isOverCard = { [weak hostingView, weak model = toolbarController.model] point in
+            guard let hostingView, let model else { return false }
+            var location = hostingView.convert(point, from: nil)
+            if !hostingView.isFlipped { location.y = hostingView.bounds.maxY - location.y }
+            return model.cardFrames.contains { $0.contains(location) }
+        }
         if #available(macOS 26.0, *) {
             // Let the glass show the desktop through the whole window. Not
             // quite clear: with a fully clear background the window server
@@ -108,7 +113,7 @@ final class HistoryWindow {
 
     private func watchLeavingFront(_ window: NSWindow) {
         let center = NotificationCenter.default
-        let post = { center.post(name: Self.didLeaveFront, object: nil) }
+        let post = { center.post(name: Self.clearSelectionRequested, object: nil) }
         observers = [
             center.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { _ in post() },
             center.addObserver(forName: NSWindow.didMiniaturizeNotification, object: window, queue: .main) { _ in post() },
@@ -127,7 +132,7 @@ final class HistoryWindow {
 
         if window.isVisible, !window.isMiniaturized {
             window.orderOut(nil)
-            NotificationCenter.default.post(name: Self.didLeaveFront, object: nil)
+            NotificationCenter.default.post(name: Self.clearSelectionRequested, object: nil)
         } else {
             show()
         }
@@ -143,8 +148,33 @@ final class HistoryWindow {
 /// Hosts Quick Look for the history grid: Space previews the selected captures.
 private final class HistoryNSWindow: NSWindow, QLPreviewPanelDataSource {
     private var previewURLs: [URL] = []
+    private var mouseDownLocation: NSPoint?
     /// ⌘F: jump to the toolbar search, as in Finder.
     var onFind: (() -> Void)?
+    var isOverCard: ((NSPoint) -> Bool)?
+
+    override func sendEvent(_ event: NSEvent) {
+        let location = event.locationInWindow
+        switch event.type {
+        case .leftMouseDown:
+            mouseDownLocation = location
+            if location.y >= contentLayoutRect.maxY {
+                NotificationCenter.default.post(name: HistoryWindow.clearSelectionRequested, object: nil)
+            }
+        case .leftMouseUp:
+            if let start = mouseDownLocation, contentLayoutRect.contains(location),
+               hypot(location.x - start.x, location.y - start.y) < 4,
+               isOverCard?(location) == false {
+                NotificationCenter.default.post(name: HistoryWindow.clearSelectionRequested, object: nil)
+            }
+            mouseDownLocation = nil
+        case .leftMouseDragged:
+            mouseDownLocation = nil
+        default:
+            break
+        }
+        super.sendEvent(event)
+    }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
