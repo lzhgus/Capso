@@ -87,7 +87,7 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         XCTAssertNotNil(history.fullImageURL(for: evicted))
     }
 
-    func testOnlyOverflowMarksRecordingAsEvictedBeforeDelayedAutoCopy() {
+    func testDelayedAutoCopyKeepsClipboardAfterEvictionButWorksAfterDismissal() throws {
         let settings = makeSettings()
         settings.quickAccessAutoClose = false
         let stack = CaptureCardStack.shared
@@ -113,7 +113,27 @@ final class ScreenshotClipboardContentTests: XCTestCase {
 
         XCTAssertFalse(stack.contains(pending))
         XCTAssertTrue(pending.state.wasEvicted)
-        XCTAssertTrue(newer.allSatisfy { !$0.state.wasEvicted })
+
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let pasteboard = makePasteboard()
+        let newest = directory.appending(path: "newest.mp4")
+        let delayed = directory.appending(path: "delayed.mp4")
+        try Data([1]).write(to: newest)
+        try Data([2]).write(to: delayed)
+        XCTAssertTrue(RecordingClipboard.copy(fileURL: newest, pasteboard: pasteboard))
+
+        XCTAssertFalse(RecordingCoordinator.copyExportedRecordingToClipboard(
+            delayed, previewState: pending.state, pasteboard: pasteboard
+        ))
+        XCTAssertEqual(pasteboard.readObjects(forClasses: [NSURL.self]) as? [URL], [newest])
+
+        try Data([2]).write(to: delayed)
+        XCTAssertTrue(RecordingCoordinator.copyExportedRecordingToClipboard(
+            delayed, previewState: dismissed.state, pasteboard: pasteboard
+        ))
+        XCTAssertEqual(pasteboard.readObjects(forClasses: [NSURL.self]) as? [URL], [delayed])
     }
 
     func testQuickAccessCopiesBothQueuedScreenshotsAsFiles() throws {

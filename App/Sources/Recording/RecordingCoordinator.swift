@@ -1157,19 +1157,13 @@ final class RecordingCoordinator {
         let previewState = preview?.state
         let copyTask = Task(priority: .utility) { [weak self, weak preview] in
             guard let self else { return AutomaticClipboardCopyResult(copied: false, fileURL: nil) }
-            var continuesClipboardBatch = false
             let copied = await copyRecordingToClipboard(
                 url,
                 format: format,
                 deleteSourceOnSuccess: false,
                 prepareReceipt: preview != nil && settings.quickAccessCloseAfterDrag,
-                shouldCopy: {
-                    continuesClipboardBatch = CaptureCardStack.shared.ownsClipboard(.general)
-                    // Overflow has already moved this capture to History. A late
-                    // export must not replace the five newer captures on the clipboard.
-                    return previewState?.wasEvicted != true
-                },
-                didCopy: { [weak self, weak preview] fileURL, digests in
+                previewState: previewState,
+                didCopy: { [weak self, weak preview] fileURL, digests, continuesClipboardBatch in
                     let stack = CaptureCardStack.shared
                     let hasCard = preview.map { stack.contains($0) } == true
                     if !continuesClipboardBatch || !hasCard { stack.resetClipboardBatch(on: .general) }
@@ -1236,8 +1230,8 @@ final class RecordingCoordinator {
         format: RecordingKit.RecordingFormat,
         deleteSourceOnSuccess: Bool = true,
         prepareReceipt: Bool = false,
-        shouldCopy: () -> Bool = { true },
-        didCopy: ((URL, QuickAccessPasteReceipt.FileDigests?) -> Void)? = nil,
+        previewState: RecordingPreviewState? = nil,
+        didCopy: ((URL, QuickAccessPasteReceipt.FileDigests?, Bool) -> Void)? = nil,
         progress: (@Sendable (Double) -> Void)? = nil
     ) async -> Bool {
         if deleteSourceOnSuccess {
@@ -1270,16 +1264,26 @@ final class RecordingCoordinator {
         }
 
         let digests = prepareReceipt ? await QuickAccessPasteReceipt.prepareRecordingDigests(for: clipboardURL) : nil
-        guard shouldCopy() else {
-            try? FileManager.default.removeItem(at: clipboardURL)
-            return false
-        }
-        let copied = RecordingClipboard.copy(fileURL: clipboardURL)
+        let continuesClipboardBatch = CaptureCardStack.shared.ownsClipboard(.general)
+        let copied = Self.copyExportedRecordingToClipboard(clipboardURL, previewState: previewState)
         if copied {
             automaticClipboardCopyState[tempURL] = RecordingClipboardState(copiedFileURL: clipboardURL)
-            didCopy?(clipboardURL, digests)
+            didCopy?(clipboardURL, digests, continuesClipboardBatch)
         }
         return copied
+    }
+
+    static func copyExportedRecordingToClipboard(
+        _ file: URL,
+        previewState: RecordingPreviewState?,
+        pasteboard: NSPasteboard = .general
+    ) -> Bool {
+        // A late export of an evicted card must not overwrite the newer batch.
+        guard previewState?.wasEvicted != true else {
+            try? FileManager.default.removeItem(at: file)
+            return false
+        }
+        return RecordingClipboard.copy(fileURL: file, pasteboard: pasteboard)
     }
 
     /// Export a finished recording to the export folder in the background

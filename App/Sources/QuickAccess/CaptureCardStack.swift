@@ -137,8 +137,12 @@ final class CaptureCardStack {
     /// Clipboard managers can republish the same content with a transient marker.
     func ownsClipboard(_ pasteboard: NSPasteboard) -> Bool {
         guard let batch = clipboardBatch, batch.pasteboard.name == pasteboard.name else { return false }
-        return batch.changeCount == pasteboard.changeCount ||
-            (pasteboard.types?.contains(Self.transientType) == true && Self.content(of: pasteboard) == batch.content)
+        return Self.matchesClipboard(pasteboard, changeCount: batch.changeCount, content: batch.content)
+    }
+
+    private static func matchesClipboard(_ pasteboard: NSPasteboard, changeCount: Int, content: [String]) -> Bool {
+        changeCount == pasteboard.changeCount ||
+            (pasteboard.types?.contains(Self.transientType) == true && Self.content(of: pasteboard) == content)
     }
 
     func resetClipboardBatch(on pasteboard: NSPasteboard) {
@@ -235,7 +239,7 @@ final class CaptureCardStack {
         file: URL? = nil,
         matchRecordingName: Bool = false
     ) {
-        guard item.shouldCloseAfterPaste(),
+        guard item.shouldCloseAfterPaste(), let batch = clipboardBatch,
               let receipt = QuickAccessPasteReceipt(
                   pasteboard: item.pasteboard,
                   recordingURL: item.copyImage == nil ? file : nil,
@@ -247,7 +251,8 @@ final class CaptureCardStack {
             guard await receipt.waitForConfirmation(while: {
                 guard let self, let card else { return false }
                 return item.shouldCloseAfterPaste() &&
-                    card.clipboardItem?.pasteboard.name == item.pasteboard.name && self.contains(card)
+                    card.clipboardItem?.pasteboard.name == item.pasteboard.name && self.contains(card) &&
+                    Self.matchesClipboard(item.pasteboard, changeCount: batch.changeCount, content: batch.content)
             }), let self, !self.isLocked else { return }
             item.onConfirmedPaste()
         }

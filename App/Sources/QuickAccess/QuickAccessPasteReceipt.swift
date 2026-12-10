@@ -78,8 +78,6 @@ struct QuickAccessPasteReceipt {
         let offeredAt: Double
     }
 
-    private let pasteboard: NSPasteboard
-    private let changeCount: Int
     private let offeredAt: Double
     private let content: Content
     private let preparedRecordingDigest: String?
@@ -107,10 +105,8 @@ struct QuickAccessPasteReceipt {
             content = .data(data)
         }
         guard count == pasteboard.changeCount else { return nil }
-        self.pasteboard = pasteboard
         self.preparedRecordingDigest = recordingURL == nil ? nil : preparedRecordingDigest
         self.receiptDirectory = receiptDirectory
-        changeCount = count
         offeredAt = Date().timeIntervalSince1970 * 1_000
     }
 
@@ -129,7 +125,7 @@ struct QuickAccessPasteReceipt {
             guard let computed = try? await hashing.value else { return false }
             digests = computed
         }
-        guard shouldContinue(), pasteboard.changeCount == changeCount else { return false }
+        guard shouldContinue() else { return false }
         let offer = Offer(nonce: UUID(), offeredAt: offeredAt)
         let offerURLs = Set(digests).map { receiptDirectory.appending(path: "\($0).offer") }
         let receiptURL = receiptDirectory.appending(path: "\(offer.nonce.uuidString).json")
@@ -155,7 +151,7 @@ struct QuickAccessPasteReceipt {
         }
         let deadline = ContinuousClock.now + .seconds(120)
         while !Task.isCancelled, ContinuousClock.now < deadline,
-              shouldContinue(), pasteboard.changeCount == changeCount {
+              shouldContinue() {
             if let data = try? Data(contentsOf: receiptURL), data.count < 1_024,
                let receipt = try? JSONDecoder().decode(Receipt.self, from: data),
                Self.matches(receipt, nonce: offer.nonce, offeredAt: offeredAt,
