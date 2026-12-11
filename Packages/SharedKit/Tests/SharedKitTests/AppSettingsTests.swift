@@ -70,6 +70,21 @@ struct AppSettingsTests {
         #expect(!AppSettings(defaults: defaults).quickAccessCloseAfterDrag)
     }
 
+    @Test("Quick Access pointer following is opt-in and persists")
+    func quickAccessFollowsPointerPersists() {
+        let suite = "test.quickAccessFollowsPointer"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let settings = AppSettings(defaults: defaults)
+        #expect(!settings.quickAccessFollowsPointer)
+        settings.quickAccessFollowsPointer = true
+        #expect(AppSettings(defaults: defaults).quickAccessFollowsPointer)
+        settings.quickAccessFollowsPointer = false
+        #expect(!AppSettings(defaults: defaults).quickAccessFollowsPointer)
+    }
+
     @Test("Default export location is Desktop")
     func defaultExportLocation() {
         let settings = AppSettings()

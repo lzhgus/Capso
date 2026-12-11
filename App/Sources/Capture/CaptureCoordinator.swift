@@ -1,5 +1,6 @@
 // App/Sources/Capture/CaptureCoordinator.swift
 import AppKit
+import Combine
 import CoreImage
 import Observation
 import UserNotifications
@@ -13,6 +14,7 @@ import ShareKit
 @Observable
 final class CaptureCoordinator {
     private let settings: AppSettings
+    private let pointerLocation: () -> NSPoint
     private var overlayWindows: [CaptureOverlayWindow] = []
     private var isSelectionFlowStarting = false
     private var pendingSelectionWorkItem: DispatchWorkItem?
@@ -23,6 +25,8 @@ final class CaptureCoordinator {
     /// - When the stack overflows, `[0]` (the oldest) slides off-screen to
     ///   the left and the rest shift down one slot
     private var quickAccessWindows: [QuickAccessWindow] = []
+    @ObservationIgnored private var quickAccessDisplayTimer: Timer?
+    @ObservationIgnored private var quickAccessDisplayChanges: AnyCancellable?
     /// Brings back the last Quick Access screenshot that was closed, timed out or pushed out of the stack.
     /// ponytail: only the last one, so at most one extra screenshot is kept in memory.
     private var reopenLastClosedQuickAccess: (() -> Void)?
@@ -100,8 +104,12 @@ final class CaptureCoordinator {
         }
     }
 
-    init(settings: AppSettings) {
+    init(
+        settings: AppSettings,
+        pointerLocation: @escaping () -> NSPoint = { NSEvent.mouseLocation }
+    ) {
         self.settings = settings
+        self.pointerLocation = pointerLocation
     }
 
     private func rememberSourceApplication() {
@@ -1823,11 +1831,20 @@ final class CaptureCoordinator {
             oldest.slideOffLeftAndClose()
         }
 
-        let captureScreen = NSScreen.screens.first { $0.displayID == result.displayID }
+        let screens = NSScreen.screens
+        let pointerDisplayID = settings.quickAccessFollowsPointer
+            ? QuickAccessStackGeometry.destinationDisplayID(
+                for: pointerLocation(),
+                displays: screens.map { ($0.displayID, $0.frame) },
+                currentDisplayIDs: [result.displayID]
+            )
+            : nil
+        let previewDisplayID = pointerDisplayID ?? result.displayID
+        let previewScreen = screens.first { $0.displayID == previewDisplayID }
         let window = QuickAccessWindow(
             result: result,
             settings: settings,
-            screen: captureScreen,
+            screen: previewScreen,
             shareCoordinator: shareCoordinator,
             autoUpload: autoUpload
         )
@@ -1944,7 +1961,12 @@ final class CaptureCoordinator {
 
         quickAccessWindows.append(window)
         restackQuickAccessWindows(excluding: window)
-        window.show(from: animationSourceFrame)
+        // A card on another display should animate in place.
+        window.show(from: pointerDisplayID == nil ? animationSourceFrame : nil)
+        if quickAccessDisplayChanges == nil {
+            observeQuickAccessDisplayChanges()
+        }
+        refreshQuickAccessDisplayTracking()
         return window
     }
 
@@ -1958,6 +1980,7 @@ final class CaptureCoordinator {
     func closeAllQuickAccess() {
         let windows = quickAccessWindows
         quickAccessWindows = []
+        stopTrackingQuickAccessDisplay()
         windows.forEach { $0.close() }
     }
 
@@ -1986,7 +2009,76 @@ final class CaptureCoordinator {
         }
         quickAccessWindows.remove(at: idx)
         window.close()
+        if quickAccessWindows.isEmpty {
+            stopTrackingQuickAccessDisplay()
+        }
         restackQuickAccessWindows()
+    }
+
+    private func observeQuickAccessDisplayChanges() {
+        let notifications = NotificationCenter.default
+        quickAccessDisplayChanges = notifications.publisher(for: .quickAccessPointerFollowingChanged, object: settings)
+            .merge(with: notifications.publisher(for: NSApplication.didChangeScreenParametersNotification))
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.refreshQuickAccessDisplayTracking()
+                }
+            }
+    }
+
+    private func refreshQuickAccessDisplayTracking() {
+        let screens = NSScreen.screens
+        // With one display left, keep tracking just long enough to bring back
+        // cards whose display was disconnected.
+        let needsReanchor = screens.count == 1
+            && quickAccessWindows.contains { $0.targetScreen.displayID != screens[0].displayID }
+        guard settings.quickAccessFollowsPointer, !quickAccessWindows.isEmpty,
+              screens.count > 1 || needsReanchor else {
+            quickAccessDisplayTimer?.invalidate()
+            quickAccessDisplayTimer = nil
+            return
+        }
+        guard quickAccessDisplayTimer == nil else { return }
+
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] timer in
+            let shouldRepeat = MainActor.assumeIsolated {
+                guard let self else { return false }
+                self.updateQuickAccessDisplay()
+                return true
+            }
+            if !shouldRepeat {
+                timer.invalidate()
+            }
+        }
+        timer.tolerance = 0.05
+        quickAccessDisplayTimer = timer
+    }
+
+    private func stopTrackingQuickAccessDisplay() {
+        quickAccessDisplayChanges = nil
+        quickAccessDisplayTimer?.invalidate()
+        quickAccessDisplayTimer = nil
+    }
+
+    private func updateQuickAccessDisplay() {
+        guard settings.quickAccessFollowsPointer,
+              !isCaptureSelectionActive,
+              NSEvent.pressedMouseButtons == 0,
+              quickAccessWindows.allSatisfy(\.canFollowPointer) else { return }
+
+        let screens = NSScreen.screens
+        guard let destinationID = QuickAccessStackGeometry.destinationDisplayID(
+            for: pointerLocation(),
+            displays: screens.map { ($0.displayID, $0.frame) },
+            currentDisplayIDs: quickAccessWindows.map { $0.targetScreen.displayID }
+        ), let destination = screens.first(where: { $0.displayID == destinationID }) else { return }
+        for (index, window) in quickAccessWindows.enumerated() {
+            window.moveToDisplay(destination, index: index, count: quickAccessWindows.count)
+        }
+        if screens.count == 1 {
+            refreshQuickAccessDisplayTracking()
+        }
     }
 
     /// Reposition all preview windows using per-screen stacking: windows on
