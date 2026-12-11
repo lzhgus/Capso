@@ -1544,45 +1544,6 @@ final class CaptureCoordinator {
         }
     }
 
-    private func quickAccessAnimationSourceFrame(for result: CaptureResult) -> NSRect? {
-        guard let screen = screenFor(result: result) else { return nil }
-
-        switch result.mode {
-        case .area, .scrolling:
-            // Area and scrolling captures store a display-local, top-left
-            // capture rect. Convert it back to AppKit's global bottom-left
-            // coordinate space for the window animation.
-            let localRect = CaptureDisplayGeometry.screenLocalRect(
-                fromTopLeftCaptureRect: result.captureRect,
-                screenHeight: screen.frame.height
-            )
-            guard localRect.width > 0, localRect.height > 0 else { return nil }
-            return globalRect(fromScreenLocalRect: localRect, screen: screen)
-
-        case .fullscreen:
-            // Fullscreen results carry a global display frame. The AppKit
-            // screen frame is already the exact animation source rectangle.
-            return screen.frame
-
-        case .window:
-            // Window and multi-window results carry global ScreenCaptureKit
-            // coordinates. First make them local to the originating display;
-            // treating them as local (as area captures are) double-applies
-            // the display origin on secondary monitors.
-            let displayBounds = CGDisplayBounds(screen.displayID)
-            let localTopLeftRect = CaptureDisplayGeometry.displayLocalRect(
-                fromGlobalTopLeftRect: result.captureRect,
-                displayBounds: displayBounds
-            )
-            guard !localTopLeftRect.isNull, !localTopLeftRect.isEmpty else { return nil }
-            let localRect = CaptureDisplayGeometry.screenLocalRect(
-                fromTopLeftCaptureRect: localTopLeftRect,
-                screenHeight: displayBounds.height
-            )
-            return globalRect(fromScreenLocalRect: localRect, screen: screen)
-        }
-    }
-
     private func handleFrozenAllInOneAction(
         rect: CGRect,
         screen: NSScreen,
@@ -1826,8 +1787,7 @@ final class CaptureCoordinator {
                     entryID: entryID,
                     autoUpload: shouldAutoUpload,
                     preferredFileURL: savedFileURL,
-                    joinsClipboard: lastCaptureCopiedToClipboard,
-                    animationSourceFrame: quickAccessAnimationSourceFrame(for: outputResult)
+                    joinsClipboard: lastCaptureCopiedToClipboard
                 )
             } else if shouldAutoUpload, let coord = shareCoordinator {
                 Task {
