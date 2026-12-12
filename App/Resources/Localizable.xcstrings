@@ -1572,72 +1572,72 @@
         }
       }
     },
-    "Annotate every screenshot right away" : {
+    "Copy or save from the editor instead of the preview" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Jeden Screenshot sofort annotieren"
+            "value" : "Aus dem Editor kopieren oder sichern statt aus der Vorschau"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Anota cada captura al instante"
+            "value" : "Copia o guarda desde el editor en lugar de la previsualización"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Annotez chaque capture immédiatement"
+            "value" : "Copier ou enregistrer depuis l'éditeur plutôt que l'aperçu"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Annota subito ogni screenshot"
+            "value" : "Copia o salva dall'editor invece che dall'anteprima"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "すべてのスクリーンショットにすぐ注釈を付ける"
+            "value" : "プレビューの代わりにエディタからコピーまたは保存"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "모든 스크린샷에 바로 주석 달기"
+            "value" : "미리보기 대신 편집기에서 복사하거나 저장"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Anote cada captura imediatamente"
+            "value" : "Copie ou salve pelo editor em vez da pré-visualização"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Сразу размечайте каждый снимок"
+            "value" : "Копировать и сохранять из редактора вместо предпросмотра"
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Her ekran görüntüsüne hemen not ekleyin"
+            "value" : "Önizleme yerine düzenleyiciden kopyalayın veya kaydedin"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "立即标注每张截图"
+            "value" : "在编辑器中拷贝或存储，而非预览"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "立即標註每張截圖"
+            "value" : "在編輯器中拷貝或儲存，而非預覽"
           }
         }
       }

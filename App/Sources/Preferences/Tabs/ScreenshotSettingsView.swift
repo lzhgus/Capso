@@ -23,7 +23,7 @@ struct ScreenshotSettingsView: View {
                             .toggleStyle(.switch)
                             .controlSize(.small)
                     }
-                    SettingRow(label: "Open Editor After Capture", sublabel: "Annotate every screenshot right away", showDivider: true) {
+                    SettingRow(label: "Open Editor After Capture", sublabel: "Copy or save from the editor instead of the preview", showDivider: true) {
                         Toggle("", isOn: $viewModel.openEditorAfterCapture)
                             .toggleStyle(.switch)
                             .controlSize(.small)

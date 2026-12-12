@@ -750,11 +750,11 @@ public final class AppSettings: @unchecked Sendable {
         set { defaults.set(newValue, forKey: "screenshotShowPreview") }
     }
 
-    /// When `true`, the annotation editor opens after every regular screenshot.
-    /// Independent of `screenshotShowPreview`: with both on, the editor opens and
-    /// the Quick Access preview is shown as well. Auto-copy, auto-save and cloud
-    /// auto-upload still run first. Default is `false` to preserve existing
-    /// behaviour for existing users.
+    /// When `true`, every regular screenshot opens in the annotation editor
+    /// instead of the usual flow, like Capture Area & Annotate: Quick Access,
+    /// auto-copy, auto-save and cloud auto-upload are skipped, and the user
+    /// copies or saves from the editor. Captures started through a `capso://`
+    /// URL are not affected. Default is `false` to preserve existing behaviour.
     public var openEditorAfterCapture: Bool {
         get { defaults.object(forKey: "openEditorAfterCapture") as? Bool ?? false }
         set { defaults.set(newValue, forKey: "openEditorAfterCapture") }
