@@ -179,8 +179,8 @@ struct AnnotationToolbarSegmentedControl<Option: Hashable, Label: View>: View {
     let options: [Option]
     @Binding var selection: Option
     let itemWidth: CGFloat
-    let help: LocalizedStringKey
-    let itemHelp: (Option) -> Text
+    let help: LocalizedStringResource
+    let itemHelp: (Option) -> String
     @ViewBuilder let label: (Option) -> Label
 
     var body: some View {
@@ -196,13 +196,14 @@ struct AnnotationToolbarSegmentedControl<Option: Hashable, Label: View>: View {
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .help(itemHelp(option))
+                .floatingHelp(verbatim: itemHelp(option))
             }
         }
         .padding(2)
         .background(Color.white.opacity(0.09))
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .help(help)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text(help))
     }
 }
 
@@ -215,7 +216,7 @@ struct AnnotationToolbarRedactionModeControl: View {
             selection: $selection,
             itemWidth: 48,
             help: "Redaction Mode",
-            itemHelp: { Text($0.label) }
+            itemHelp: { $0.label }
         ) { mode in
             Text(mode.label)
                 .font(.system(size: 11, weight: .semibold))
@@ -234,7 +235,7 @@ struct AnnotationToolbarStrokePatternControl: View {
             selection: $selection,
             itemWidth: 30,
             help: "Stroke Pattern",
-            itemHelp: { Text($0.rawValue.capitalized) }
+            itemHelp: { $0.rawValue.capitalized }
         ) { pattern in
             StrokePatternGlyph(pattern: pattern)
         }

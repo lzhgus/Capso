@@ -7,14 +7,42 @@ extension View {
     /// behaves the same in every window, including the All-in-One capture
     /// chrome: its panels sit at the screen-saver level, where a system `.help`
     /// tooltip ends up partly or fully covered by the panels.
-    func floatingHelp(_ resource: LocalizedStringResource) -> some View {
-        floatingHelp(verbatim: String(localized: resource))
+    func floatingHelp(
+        _ resource: LocalizedStringResource,
+        placement: FloatingTooltipPlacement = .below
+    ) -> some View {
+        floatingHelp(verbatim: String(localized: resource), placement: placement)
     }
 
     /// Same as `floatingHelp(_:)` for text that is already localized.
-    func floatingHelp(verbatim text: String) -> some View {
-        modifier(FloatingHelpModifier(text: text))
+    func floatingHelp(
+        verbatim text: String,
+        placement: FloatingTooltipPlacement = .below
+    ) -> some View {
+        modifier(FloatingHelpModifier(text: text, placement: placement))
     }
+
+    /// How long the pointer has to rest on a control before its floating
+    /// tooltip appears, for every `floatingHelp` in this view.
+    func floatingHelpDelay(_ delay: Duration) -> some View {
+        environment(\.floatingTooltipDelay, delay)
+    }
+}
+
+extension EnvironmentValues {
+    /// Hover delay before a floating tooltip appears. The All-in-One chrome
+    /// uses a much shorter one, since its controls are icon-only.
+    @Entry var floatingTooltipDelay: Duration = .milliseconds(600)
+}
+
+/// Where a floating tooltip goes relative to its control.
+enum FloatingTooltipPlacement: Sendable {
+    /// Centered below the control, or above it when there is no room below.
+    case below
+    /// Vertically centered beside the control's window, outside it: to the
+    /// right, or to the left when there is no room. Used for vertical rails,
+    /// where a tooltip below would cover the next button.
+    case besideWindow
 }
 
 /// Uses SwiftUI's own hover tracking, the same that drives the buttons' hover
@@ -23,6 +51,8 @@ extension View {
 /// The text is still given to VoiceOver as a hint.
 private struct FloatingHelpModifier: ViewModifier {
     let text: String
+    let placement: FloatingTooltipPlacement
+    @Environment(\.floatingTooltipDelay) private var delay
     @State private var anchor = FloatingTooltipAnchorReference()
 
     func body(content: Content) -> some View {
@@ -32,7 +62,12 @@ private struct FloatingHelpModifier: ViewModifier {
             .onHover { hovering in
                 guard let view = anchor.view else { return }
                 if hovering {
-                    FloatingTooltipController.shared.schedule(text: text, for: view)
+                    FloatingTooltipController.shared.schedule(
+                        text: text,
+                        placement: placement,
+                        delay: delay,
+                        for: view
+                    )
                 } else {
                     FloatingTooltipController.shared.cancel(for: view)
                 }
@@ -86,26 +121,39 @@ final class FloatingTooltipAnchorView: NSView {
     }
 }
 
-/// Shows one floating tooltip at a time, after a short hover delay, below the
-/// hovered control (above it when there is no room below).
+/// Shows one floating tooltip at a time, after a short hover delay, placed as
+/// the control asks. Moving from one control to the next while a tooltip is
+/// up shows the next one right away, like system tooltips.
 @MainActor
 final class FloatingTooltipController {
     static let shared = FloatingTooltipController()
 
-    private static let showDelay: Duration = .milliseconds(600)
     private static let gap: CGFloat = 6
+    /// A tooltip that hid less than this long ago, because the pointer left
+    /// its control, makes the next one appear without a delay.
+    private static let warmInterval: TimeInterval = 0.5
 
     private weak var anchor: NSView?
+    private var placement: FloatingTooltipPlacement = .below
     private var pendingShow: Task<Void, Never>?
     private var panel: NSPanel?
     private var hostingView: NSHostingView<FloatingTooltipLabel>?
     private var eventMonitor: Any?
+    private var lastHoverHide: Date?
 
-    func schedule(text: String, for anchor: NSView) {
+    func schedule(text: String, placement: FloatingTooltipPlacement, delay: Duration, for anchor: NSView) {
+        let wasShowing = panel?.isVisible == true
         hide()
+        let isWarm = wasShowing || lastHoverHide.map { Date().timeIntervalSince($0) < Self.warmInterval } == true
         self.anchor = anchor
+        self.placement = placement
+        // Watch for clicks from the start, so a click while the tooltip is
+        // still pending cancels it too.
+        installEventMonitor()
         pendingShow = Task { @MainActor [weak self, weak anchor] in
-            try? await Task.sleep(for: Self.showDelay)
+            if !isWarm {
+                try? await Task.sleep(for: delay)
+            }
             guard !Task.isCancelled, let self, let anchor, self.anchor === anchor else { return }
             self.show(text: text, for: anchor)
         }
@@ -116,8 +164,12 @@ final class FloatingTooltipController {
         show(text: text, for: anchor)
     }
 
+    /// Called when the pointer leaves the control or it goes away.
     func cancel(for anchor: NSView) {
         guard self.anchor === anchor else { return }
+        if panel?.isVisible == true {
+            lastHoverHide = Date()
+        }
         hide()
     }
 
@@ -132,27 +184,51 @@ final class FloatingTooltipController {
         }
     }
 
+    /// A click, key press or scroll hides the tooltip and stops the warm-up,
+    /// so the next control waits for the full delay again.
+    private func dismiss() {
+        lastHoverHide = nil
+        hide()
+    }
+
     private func show(text: String, for anchor: NSView) {
-        guard let window = anchor.window, !text.isEmpty else { return }
+        // The window may have been ordered out while the tooltip was pending.
+        guard let window = anchor.window, window.isVisible, !text.isEmpty else {
+            hide()
+            return
+        }
         let (panel, hostingView) = makePanelIfNeeded()
         hostingView.rootView = FloatingTooltipLabel(text: text)
         let size = hostingView.fittingSize
 
         let anchorRect = window.convertToScreen(anchor.convert(anchor.bounds, to: nil))
         let screenFrame = (window.screen ?? NSScreen.main)?.visibleFrame ?? anchorRect.insetBy(dx: -1000, dy: -1000)
-        var origin = NSPoint(
-            x: anchorRect.midX - size.width / 2,
-            y: anchorRect.minY - size.height - Self.gap
-        )
-        if origin.y < screenFrame.minY {
-            origin.y = anchorRect.maxY + Self.gap
+        var origin: NSPoint
+        switch placement {
+        case .below:
+            origin = NSPoint(
+                x: anchorRect.midX - size.width / 2,
+                y: anchorRect.minY - size.height - Self.gap
+            )
+            if origin.y < screenFrame.minY {
+                origin.y = anchorRect.maxY + Self.gap
+            }
+        case .besideWindow:
+            let windowFrame = window.frame
+            origin = NSPoint(
+                x: windowFrame.maxX + Self.gap,
+                y: anchorRect.midY - size.height / 2
+            )
+            if origin.x + size.width > screenFrame.maxX {
+                origin.x = windowFrame.minX - Self.gap - size.width
+            }
         }
         origin.x = min(max(origin.x, screenFrame.minX + 4), screenFrame.maxX - size.width - 4)
+        origin.y = min(max(origin.y, screenFrame.minY + 4), screenFrame.maxY - size.height - 4)
 
         panel.level = NSWindow.Level(rawValue: window.level.rawValue + 10)
         panel.setFrame(NSRect(origin: origin, size: size), display: true)
         panel.orderFrontRegardless()
-        installEventMonitor()
     }
 
     private func makePanelIfNeeded() -> (NSPanel, NSHostingView<FloatingTooltipLabel>) {
@@ -171,6 +247,8 @@ final class FloatingTooltipController {
         panel.ignoresMouseEvents = true
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
+        // Keep tooltips out of screenshots and recordings, including Capso's own.
+        panel.sharingType = .none
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
 
         let hostingView = NSHostingView(rootView: FloatingTooltipLabel(text: ""))
@@ -180,14 +258,15 @@ final class FloatingTooltipController {
         return (panel, hostingView)
     }
 
-    /// Any click, key press or scroll hides the tooltip, like the system one.
+    /// Any click, key press or scroll hides the tooltip or cancels a pending
+    /// one, like the system tooltip.
     private func installEventMonitor() {
         guard eventMonitor == nil else { return }
         eventMonitor = NSEvent.addLocalMonitorForEvents(
             matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown, .scrollWheel]
         ) { [weak self] event in
             MainActor.assumeIsolated {
-                self?.hide()
+                self?.dismiss()
             }
             return event
         }

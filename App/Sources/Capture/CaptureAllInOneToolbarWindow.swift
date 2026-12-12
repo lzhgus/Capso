@@ -713,6 +713,13 @@ private struct CaptureAllInOneToolbarView: View {
     @State private var hoveredUtility: UtilityAction?
 
     var body: some View {
+        chrome
+            // Icon-only controls in a transient overlay: explain them quickly.
+            .floatingHelpDelay(.milliseconds(150))
+    }
+
+    @ViewBuilder
+    private var chrome: some View {
         if isSideRail {
             sideRail
         } else {
@@ -1008,7 +1015,7 @@ private struct CaptureAllInOneToolbarView: View {
         }
         .buttonStyle(.plain)
         .onHover { hoveredMode = $0 ? kind : nil }
-        .floatingHelp(title)
+        .floatingHelp(title, placement: .besideWindow)
     }
 
     private func railActionButton(
@@ -1035,7 +1042,7 @@ private struct CaptureAllInOneToolbarView: View {
         }
         .buttonStyle(.plain)
         .onHover { hoveredMode = $0 ? kind : nil }
-        .floatingHelp(title)
+        .floatingHelp(title, placement: .besideWindow)
     }
 
     private func modeBackground(_ kind: ModeAction) -> Color {
@@ -1061,7 +1068,7 @@ private struct CaptureAllInOneToolbarView: View {
         }
         .buttonStyle(.plain)
         .onHover { hoveredUtility = $0 ? kind : nil }
-        .floatingHelp(verbatim: utilityHelp(for: kind, fallback: help))
+        .floatingHelp(verbatim: utilityHelp(for: kind, fallback: help), placement: .besideWindow)
     }
 
     private func railIconButton(
@@ -1083,7 +1090,7 @@ private struct CaptureAllInOneToolbarView: View {
         }
         .buttonStyle(.plain)
         .onHover { hoveredUtility = $0 ? kind : nil }
-        .floatingHelp(verbatim: utilityHelp(for: kind, fallback: help))
+        .floatingHelp(verbatim: utilityHelp(for: kind, fallback: help), placement: .besideWindow)
     }
 
     private func utilityBackground(_ kind: UtilityAction) -> Color {

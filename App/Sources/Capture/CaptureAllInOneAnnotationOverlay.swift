@@ -620,6 +620,13 @@ private struct AllInOneAnnotationToolbarView: View {
     }
 
     var body: some View {
+        chrome
+            // Icon-only controls in a transient overlay: explain them quickly.
+            .floatingHelpDelay(.milliseconds(150))
+    }
+
+    @ViewBuilder
+    private var chrome: some View {
         Group {
             if session.usesMiniToolbar && !session.showsOverflow {
                 miniToolbar
