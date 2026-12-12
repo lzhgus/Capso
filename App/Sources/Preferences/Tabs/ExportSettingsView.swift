@@ -138,7 +138,8 @@ struct ExportSettingsView: View {
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = true
         panel.prompt = String(localized: "Select")
-        if panel.runModal() == .OK, let url = panel.url {
+        SavePanelPresentation.presentOpenPanel(panel) { urls in
+            guard let url = urls.first else { return }
             viewModel.setExportLocation(url)
         }
     }

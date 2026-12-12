@@ -26,15 +26,24 @@ final class QuickAccessWindow: NSPanel {
     var onUploadSucceeded: ((String) -> Void)?
 
     private var autoDismissTimer: Timer?
+    private var isAutoDismissSuspended = false
+    private var isPointerInside = false
+    /// Screen location of the pointer; a test seam for `resumeAutoDismiss`.
+    var pointerLocation: () -> NSPoint = { NSEvent.mouseLocation }
     private var alphaValueBeforeDrag: CGFloat?
     private var transitionWindow: QuickAccessTransitionWindow?
+    private var isAnimatingEntrance = false
     private var closeAnimationID = UUID()
     private var isClosing = false
     private var anchoredPosition: QuickAccessPosition
     private let settings: AppSettings
     private let transitionImage: NSImage
-    /// The screen this preview is anchored to (where the capture originated).
-    let targetScreen: NSScreen
+    private(set) var targetScreen: NSScreen
+
+    var canFollowPointer: Bool {
+        isVisible && !isClosing && !isAnimatingEntrance && transitionWindow == nil
+            && alphaValueBeforeDrag == nil && !isAutoDismissSuspended
+    }
 
     init(
         result: CaptureResult,
@@ -166,8 +175,31 @@ final class QuickAccessWindow: NSPanel {
 
     /// Auto-close waits while the pointer is over the preview, then starts over.
     private func hoverChanged(_ hovering: Bool) {
+        isPointerInside = hovering
         guard !isClosing, alphaValueBeforeDrag == nil else { return }
         if hovering {
+            stopAutoDismissTimer()
+        } else {
+            scheduleAutoDismissTimerIfNeeded()
+        }
+    }
+
+    /// Keeps the card on screen while a save panel is open. The panel takes
+    /// the pointer, which would otherwise arm auto-dismiss; that timer does
+    /// not run in the modal loop and then fires as soon as the panel closes.
+    func suspendAutoDismiss() {
+        isAutoDismissSuspended = true
+        stopAutoDismissTimer()
+    }
+
+    func resumeAutoDismiss() {
+        isAutoDismissSuspended = false
+        // No hover exit arrives while the modal panel owns the events, so the
+        // flag still says "inside" from the click that opened it. Ask where the
+        // pointer actually is.
+        isPointerInside = frame.contains(pointerLocation())
+        guard !isClosing, alphaValueBeforeDrag == nil else { return }
+        if isPointerInside {
             stopAutoDismissTimer()
         } else {
             scheduleAutoDismissTimerIfNeeded()
@@ -229,12 +261,19 @@ final class QuickAccessWindow: NSPanel {
         orderFrontRegardless()
         makeKey()
 
-        NSAnimationContext.runAnimationGroup { ctx in
+        isAnimatingEntrance = true
+        let animationID = closeAnimationID
+        NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.42
             ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 0.8, 0.2, 1)
             self.animator().setFrame(finalFrame, display: true)
             self.animator().alphaValue = 1
-        }
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.closeAnimationID == animationID else { return }
+                self.isAnimatingEntrance = false
+            }
+        })
 
         scheduleAutoDismissTimerIfNeeded()
     }
@@ -364,6 +403,7 @@ final class QuickAccessWindow: NSPanel {
     }
 
     private func cancelEntranceTransition() {
+        isAnimatingEntrance = false
         let transitionWindow = self.transitionWindow
         self.transitionWindow = nil
         transitionWindow?.orderOut(nil)
@@ -392,6 +432,15 @@ final class QuickAccessWindow: NSPanel {
         })
     }
 
+    func moveToDisplay(_ screen: NSScreen, index: Int, count: Int) {
+        targetScreen = screen
+        repositionForStack(index: index, count: count, animated: false)
+        let pointerIsInside = frame.contains(pointerLocation())
+        if pointerIsInside != isPointerInside {
+            hoverChanged(pointerIsInside)
+        }
+    }
+
     /// Reposition this window within a stack, centering the group when requested.
     func repositionForStack(index: Int, count: Int, animated: Bool = true) {
         guard !isClosing else { return }
@@ -418,14 +467,18 @@ final class QuickAccessWindow: NSPanel {
 
     private func scheduleAutoDismissTimerIfNeeded() {
         stopAutoDismissTimer()
-        guard !isClosing, alphaValueBeforeDrag == nil, settings.quickAccessAutoClose else { return }
+        guard !isAutoDismissSuspended, !isClosing, alphaValueBeforeDrag == nil,
+              settings.quickAccessAutoClose else { return }
 
         autoDismissTimer = Timer.scheduledTimer(
             withTimeInterval: TimeInterval(settings.quickAccessAutoCloseInterval),
             repeats: false
         ) { [weak self] _ in
             Task { @MainActor in
-                guard let self, !self.isClosing, self.alphaValueBeforeDrag == nil else { return }
+                // The timer can fire on the same turn as Save As; a close queued
+                // before suspendAutoDismiss() must not take the card away.
+                guard let self, !self.isClosing, !self.isAutoDismissSuspended,
+                      self.alphaValueBeforeDrag == nil else { return }
                 self.onClose?()
             }
         }

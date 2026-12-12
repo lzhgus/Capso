@@ -536,6 +536,15 @@ public final class AppSettings: @unchecked Sendable {
         set { defaults.set(newValue.rawValue, forKey: "quickAccessPosition") }
     }
 
+    public var quickAccessFollowsPointer: Bool {
+        get { defaults.bool(forKey: "quickAccessFollowsPointer") }
+        set {
+            guard quickAccessFollowsPointer != newValue else { return }
+            defaults.set(newValue, forKey: "quickAccessFollowsPointer")
+            NotificationCenter.default.post(name: .quickAccessPointerFollowingChanged, object: self)
+        }
+    }
+
     /// Close the preview once its file has been dropped into another app. Default `true`.
     public var quickAccessCloseAfterDrag: Bool {
         get { defaults.object(forKey: "quickAccessCloseAfterDrag") as? Bool ?? true }
@@ -1323,10 +1332,11 @@ public final class AppSettings: @unchecked Sendable {
     }
 }
 
-// MARK: - Camera PiP hover option notifications
+// MARK: - Live settings notifications
 
 public extension Notification.Name {
     /// Posted when `cameraPiPFadeOnHover` or `cameraPiPClickThrough` changes,
     /// so a live PiP can re-apply opacity / click-through without observing all UserDefaults writes.
     static let cameraPiPHoverOptionsChanged = Notification.Name("cameraPiPHoverOptionsChanged")
+    static let quickAccessPointerFollowingChanged = Notification.Name("quickAccessPointerFollowingChanged")
 }

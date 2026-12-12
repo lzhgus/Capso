@@ -44,6 +44,8 @@ Or [build from source](#build-from-source).
 
 > Screen recording, camera, and microphone permissions are required. The app will prompt on first use.
 
+> **Also from the author:** [Shiguang 拾光](https://shiguang.lzhgus.com/), a Mac photo viewer that shrinks photos with no visible difference. Free to try.
+
 ---
 
 ## Sponsors
@@ -307,5 +309,5 @@ If Capso saves you time, a small tip keeps it growing — every bit funds more p
 </p>
 
 <p align="center">
-  <sub>More Mac apps by the author: <a href="https://github.com/lzhgus/menubloom">Menubloom</a> · <a href="https://github.com/lzhgus/agent-kanban">Agent Kanban</a></sub>
+  <sub>More Mac apps by the author: <a href="https://shiguang.lzhgus.com/">Shiguang</a> · <a href="https://github.com/lzhgus/menubloom">Menubloom</a> · <a href="https://github.com/lzhgus/agent-kanban">Agent Kanban</a></sub>
 </p>

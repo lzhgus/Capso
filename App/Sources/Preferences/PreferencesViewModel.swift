@@ -588,6 +588,17 @@ final class PreferencesViewModel {
             }
         }
     }
+    var quickAccessFollowsPointer: Bool {
+        get {
+            access(keyPath: \.quickAccessFollowsPointer)
+            return settings.quickAccessFollowsPointer
+        }
+        set {
+            withMutation(keyPath: \.quickAccessFollowsPointer) {
+                settings.quickAccessFollowsPointer = newValue
+            }
+        }
+    }
     var quickAccessCloseAfterDrag: Bool {
         get {
             access(keyPath: \.quickAccessCloseAfterDrag)

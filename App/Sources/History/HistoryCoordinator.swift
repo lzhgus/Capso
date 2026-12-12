@@ -42,6 +42,10 @@ final class HistoryCoordinator {
     /// Cloud sharing coordinator — set by AppDelegate after creation.
     /// Non-nil only when cloud sharing is configured.
     var shareCoordinator: ShareCoordinator?
+    /// Test seam. Production presents the panel on a later run-loop turn;
+    /// tests record the request instead of calling `runModal`.
+    @ObservationIgnored
+    var savePanelPresentation = SavePanelPresentation.live
     /// Opens a recording from history in the video editor.
     var onEditRecording: ((HistoryRecordingSource) -> Void)?
 
@@ -295,8 +299,10 @@ final class HistoryCoordinator {
         panel.canChooseFiles = true
         panel.title = String(localized: "Import PDF")
         panel.prompt = String(localized: "Import")
-        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
-        importPDFFiles(panel.urls, openHistoryWindow: false, intoCollectionID: intoCollectionID, insertAt: index)
+        SavePanelPresentation.presentOpenPanel(panel) { [weak self] urls in
+            guard let self, !urls.isEmpty else { return }
+            self.importPDFFiles(urls, openHistoryWindow: false, intoCollectionID: intoCollectionID, insertAt: index)
+        }
     }
 
     func importPDFFiles(
@@ -1236,8 +1242,9 @@ final class HistoryCoordinator {
         panel.allowedContentTypes = [fileFormat.contentType]
         panel.canCreateDirectories = true
 
-        if panel.runModal() == .OK, let destURL = panel.url {
-            let exportQuality = settings.exportQuality
+        savePanelPresentation.present(panel) { destURL in
+            guard let destURL else { return }
+            let exportQuality = self.settings.exportQuality
             Task.detached(priority: .utility) {
                 do {
                     try await Self.writeHistoryEntry(
@@ -1276,11 +1283,12 @@ final class HistoryCoordinator {
         }
         panel.allowedContentTypes = [.pdf]
         panel.canCreateDirectories = true
-        guard panel.runModal() == .OK, let destURL = panel.url else { return }
-
-        Task.detached(priority: .utility) {
-            if !Self.writePDF(pages: imageURLs, to: destURL) {
-                print("Failed to export history as PDF")
+        savePanelPresentation.present(panel) { destURL in
+            guard let destURL else { return }
+            Task.detached(priority: .utility) {
+                if !Self.writePDF(pages: imageURLs, to: destURL) {
+                    print("Failed to export history as PDF")
+                }
             }
         }
     }
