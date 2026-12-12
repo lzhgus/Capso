@@ -102,6 +102,23 @@ final class CaptureCoordinator {
                 true
             }
         }
+
+        /// The action a finished capture runs. With "Open Editor After
+        /// Capture" on, a regular capture opens the editor instead of the
+        /// usual flow, exactly like Capture Area & Annotate: no Quick Access,
+        /// auto-copy, auto-save or auto-upload of the raw image, so nothing
+        /// the user redacts leaks out first and the editor's Save never
+        /// overwrites an auto-saved original. Captures started by another app
+        /// through a `capso://` URL keep the usual flow, so they never take
+        /// focus with an editor.
+        static func resolved(
+            _ pending: PostCaptureAction,
+            opensEditorAfterCapture: Bool,
+            isAutomated: Bool
+        ) -> PostCaptureAction {
+            guard pending == .default, opensEditorAfterCapture, !isAutomated else { return pending }
+            return .annotate
+        }
     }
 
     init(
@@ -1721,7 +1738,8 @@ final class CaptureCoordinator {
     }
 
     private func handleCaptureResult(_ capturedResult: CaptureResult) {
-        if let deadline = automatedCaptureDeadline, Date() < deadline {
+        let isAutomated = automatedCaptureDeadline.map { Date() < $0 } ?? false
+        if isAutomated {
             Self.postNotification(
                 title: String(localized: "Screenshot taken by another app"),
                 body: String(localized: "Another app used Capso to capture your screen.")
@@ -1730,12 +1748,18 @@ final class CaptureCoordinator {
         automatedCaptureDeadline = nil
 
         let result = captureResultWithPendingSource(capturedResult)
-        let action = pendingAction
+        let requestedAction = pendingAction
+        let action = PostCaptureAction.resolved(
+            requestedAction,
+            opensEditorAfterCapture: settings.openEditorAfterCapture,
+            isAutomated: isAutomated
+        )
         pendingAction = .default
         let outputResult = beautifiedResultIfNeeded(timestampedResultIfNeeded(result), action: action)
         lastCaptureResult = result
 
-        if settings.playShutterSound, action.playsShutterSound {
+        // A regular capture that opens the editor still sounds like one.
+        if settings.playShutterSound, requestedAction.playsShutterSound {
             Self.shutterSound?.stop()
             Self.shutterSound?.play()
         }
