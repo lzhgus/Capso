@@ -58,6 +58,30 @@ final class PreferencesViewModel {
             NotificationCenter.default.post(name: .menuBarVisibilityChanged, object: nil)
         }
     }
+    var menuBarLeftClickAction: MenuBarClickAction {
+        get {
+            access(keyPath: \.menuBarLeftClickAction)
+            return settings.menuBarLeftClickAction
+        }
+        set {
+            withMutation(keyPath: \.menuBarLeftClickAction) {
+                settings.menuBarLeftClickAction = newValue
+            }
+            NotificationCenter.default.post(name: .menuBarClickActionsChanged, object: nil)
+        }
+    }
+    var menuBarRightClickAction: MenuBarClickAction {
+        get {
+            access(keyPath: \.menuBarRightClickAction)
+            return settings.menuBarRightClickAction
+        }
+        set {
+            withMutation(keyPath: \.menuBarRightClickAction) {
+                settings.menuBarRightClickAction = newValue
+            }
+            NotificationCenter.default.post(name: .menuBarClickActionsChanged, object: nil)
+        }
+    }
     var diagnosticLoggingEnabled: Bool {
         get {
             access(keyPath: \.diagnosticLoggingEnabled)
