@@ -744,6 +744,20 @@ public final class AppSettings: @unchecked Sendable {
         }
     }
 
+    // MARK: Annotation toolbar
+
+    /// UserDefaults key for the tools hidden from the Annotate window toolbar,
+    /// stored as comma-separated `AnnotationTool` raw values (empty: none).
+    /// Read and written via `@AppStorage` and `ToolbarItemLayout`, so every
+    /// toolbar updates live.
+    public static let annotationHiddenToolsKey = "annotationHiddenTools"
+
+    /// UserDefaults key for the order of the Annotate window toolbar tools,
+    /// stored as comma-separated `AnnotationTool` raw values (empty: default
+    /// order). Tools missing from the list are appended in default order; see
+    /// `ToolbarItemLayout`.
+    public static let annotationToolOrderKey = "annotationToolOrder"
+
     // MARK: Screenshots
     public var screenshotShowPreview: Bool {
         get { defaults.object(forKey: "screenshotShowPreview") as? Bool ?? true }
