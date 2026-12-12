@@ -64,6 +64,123 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         XCTAssertTrue(window.isVisible)
     }
 
+    func testFollowingWaitsForEntranceAndSavePanel() throws {
+        let (window, defaultsSuiteName) = try makeWindow(autoClose: false)
+        defer {
+            window.orderOut(nil)
+            UserDefaults.standard.removePersistentDomain(forName: defaultsSuiteName)
+        }
+
+        window.show()
+        XCTAssertFalse(window.canFollowPointer)
+        settleRunLoop(for: 0.6)
+        XCTAssertTrue(window.canFollowPointer)
+
+        window.suspendAutoDismiss()
+        XCTAssertFalse(window.canFollowPointer)
+        window.resumeAutoDismiss()
+        XCTAssertTrue(window.canFollowPointer)
+
+        window.orderOut(nil)
+        XCTAssertFalse(window.canFollowPointer)
+    }
+
+    func testNewQuickAccessStartsOnPointerDisplayWhenEnabled() throws {
+        let screens = NSScreen.screens
+        try XCTSkipUnless(screens.count >= 2, "Requires two displays.")
+        let source = screens[0]
+        let destination = screens[1]
+        let suiteName = "QuickAccessDisplayTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let settings = AppSettings(defaults: defaults)
+        var pointer = NSPoint(x: destination.frame.midX, y: destination.frame.midY)
+        let coordinator = CaptureCoordinator(settings: settings, pointerLocation: { pointer })
+        defer {
+            coordinator.closeAllQuickAccess()
+            settleRunLoop(for: 0.4)
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+
+        let result = CaptureResult(
+            image: try makeImage(),
+            mode: .area,
+            captureRect: CGRect(x: 100, y: 100, width: 640, height: 480),
+            displayID: source.displayID
+        )
+        let animationSourceFrame = source.frame.insetBy(dx: source.frame.width / 4, dy: source.frame.height / 4)
+        let stationary = coordinator.showQuickAccess(
+            for: result, entryID: UUID(), autoUpload: false, animationSourceFrame: animationSourceFrame
+        )
+        XCTAssertEqual(stationary.targetScreen.displayID, source.displayID)
+        coordinator.closeAllQuickAccess()
+
+        settings.quickAccessFollowsPointer = true
+        let following = coordinator.showQuickAccess(
+            for: result, entryID: UUID(), autoUpload: false, animationSourceFrame: animationSourceFrame
+        )
+        XCTAssertEqual(following.targetScreen.displayID, destination.displayID)
+        XCTAssertTrue(following.isVisible)
+        XCTAssertTrue(destination.frame.contains(following.frame))
+        coordinator.closeAllQuickAccess()
+
+        pointer.x = try XCTUnwrap(screens.map(\.frame.minX).min()) - 1
+        let fallback = coordinator.showQuickAccess(
+            for: result, entryID: UUID(), autoUpload: false, animationSourceFrame: animationSourceFrame
+        )
+        XCTAssertEqual(fallback.targetScreen.displayID, source.displayID)
+    }
+
+    func testQuickAccessStackFollowsPointerBetweenDisplays() throws {
+        let screens = NSScreen.screens
+        try XCTSkipUnless(screens.count >= 2, "Requires two displays.")
+        let source = screens[0]
+        let destination = screens[1]
+        let suiteName = "QuickAccessDisplayTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let settings = AppSettings(defaults: defaults)
+        settings.quickAccessAutoClose = false
+
+        var pointer = NSPoint(x: source.frame.midX, y: source.frame.midY)
+        let coordinator = CaptureCoordinator(settings: settings, pointerLocation: { pointer })
+        defer {
+            coordinator.closeAllQuickAccess()
+            settleRunLoop(for: 0.4)
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+
+        let result = CaptureResult(
+            image: try makeImage(),
+            mode: .area,
+            captureRect: CGRect(x: 100, y: 100, width: 640, height: 480),
+            displayID: source.displayID
+        )
+        let first = coordinator.showQuickAccess(for: result, entryID: UUID(), autoUpload: false)
+        let second = coordinator.showQuickAccess(for: result, entryID: UUID(), autoUpload: false)
+        pointer = NSPoint(x: destination.frame.midX, y: destination.frame.midY)
+        settleRunLoop(for: 0.7)
+        XCTAssertEqual(first.targetScreen.displayID, source.displayID)
+        XCTAssertEqual(second.targetScreen.displayID, source.displayID)
+
+        settings.quickAccessFollowsPointer = true
+        settleRunLoop(for: 0.7)
+        XCTAssertEqual(first.targetScreen.displayID, destination.displayID)
+        XCTAssertEqual(second.targetScreen.displayID, destination.displayID)
+        XCTAssertTrue(destination.frame.contains(first.frame.origin))
+        XCTAssertTrue(destination.frame.contains(second.frame.origin))
+        XCTAssertLessThan(first.frame.minY, second.frame.minY)
+
+        pointer = NSPoint(x: source.frame.midX, y: source.frame.midY)
+        settleRunLoop(for: 0.7)
+        XCTAssertEqual(first.targetScreen.displayID, source.displayID)
+        XCTAssertEqual(second.targetScreen.displayID, source.displayID)
+
+        settings.quickAccessFollowsPointer = false
+        pointer = NSPoint(x: destination.frame.midX, y: destination.frame.midY)
+        settleRunLoop(for: 0.7)
+        XCTAssertEqual(first.targetScreen.displayID, source.displayID)
+        XCTAssertEqual(second.targetScreen.displayID, source.displayID)
+    }
+
     func testAutoCloseCallbackFiresOnlyAfterConfiguredInterval() throws {
         let (window, defaultsSuiteName) = try makeWindow(autoClose: true, interval: 1)
         defer {
@@ -82,6 +199,49 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         settleRunLoop(for: 0.8)
 
         XCTAssertEqual(closeCount, 1)
+    }
+
+    func testSuspendedAutoDismissWaitsUntilSaveAsReturns() throws {
+        let (window, defaultsSuiteName) = try makeWindow(autoClose: true, interval: 1)
+        defer {
+            window.orderOut(nil)
+            UserDefaults.standard.removePersistentDomain(forName: defaultsSuiteName)
+        }
+        var closeCount = 0
+        window.onClose = { closeCount += 1 }
+        window.pointerLocation = { NSPoint(x: -10_000, y: -10_000) }
+
+        window.show()
+        settleRunLoop(for: 0.4)
+        window.suspendAutoDismiss()
+        settleRunLoop(for: 1.2)
+
+        XCTAssertEqual(closeCount, 0)
+        XCTAssertTrue(window.isVisible)
+
+        window.resumeAutoDismiss()
+        settleRunLoop(for: 1.2)
+        XCTAssertEqual(closeCount, 1)
+    }
+
+    func testResumeAutoDismissWaitsWhilePointerIsOverTheCard() throws {
+        let (window, defaultsSuiteName) = try makeWindow(autoClose: true, interval: 1)
+        defer {
+            window.orderOut(nil)
+            UserDefaults.standard.removePersistentDomain(forName: defaultsSuiteName)
+        }
+        var closeCount = 0
+        window.onClose = { closeCount += 1 }
+
+        window.show()
+        settleRunLoop(for: 0.4)
+        window.suspendAutoDismiss()
+        window.pointerLocation = { [unowned window] in NSPoint(x: window.frame.midX, y: window.frame.midY) }
+        window.resumeAutoDismiss()
+        settleRunLoop(for: 1.2)
+
+        XCTAssertEqual(closeCount, 0)
+        XCTAssertTrue(window.isVisible)
     }
 
     func testEvictionDuringEntranceStaysHiddenAndDoesNotRestartAutoClose() throws {

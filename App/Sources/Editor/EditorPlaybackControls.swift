@@ -103,19 +103,20 @@ struct EditorPlaybackControls: View {
         panel.nameFieldStringValue = outputFormat.defaultFilename
         panel.canCreateDirectories = true
 
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-
-        Task {
-            do {
-                _ = try await coordinator.exportVideo(
-                    format: outputFormat.exportFormat,
-                    quality: .maximum,
-                    destination: url
-                )
-                // Close the editor window on successful export
-                coordinator.closeEditor()
-            } catch {
-                await showExportError(error)
+        SavePanelPresentation.present(panel) { url in
+            guard let url else { return }
+            Task {
+                do {
+                    _ = try await coordinator.exportVideo(
+                        format: outputFormat.exportFormat,
+                        quality: .maximum,
+                        destination: url
+                    )
+                    // Close the editor window on successful export
+                    coordinator.closeEditor()
+                } catch {
+                    await showExportError(error)
+                }
             }
         }
     }

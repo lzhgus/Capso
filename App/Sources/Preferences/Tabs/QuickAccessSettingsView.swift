@@ -31,6 +31,13 @@ struct QuickAccessSettingsView: View {
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
+
+                    SettingRow(label: "Follow Pointer Across Displays", showDivider: true) {
+                        Toggle("", isOn: $viewModel.quickAccessFollowsPointer)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .accessibilityLabel(Text("Follow Pointer Across Displays"))
+                    }
                 }
             }
 
