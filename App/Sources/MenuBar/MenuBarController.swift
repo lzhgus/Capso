@@ -140,7 +140,7 @@ final class MenuBarController: NSObject {
               event.window === statusItem?.button?.window else {
             return .other
         }
-        let modifiers = event.modifierFlags
+        let modifiers = event.modifierFlags.union(NSEvent.modifierFlags)
         if modifiers.contains(.command) { return .commandClick }
         if modifiers.contains(.option) { return .optionClick }
         if event.type == .rightMouseDown || modifiers.contains(.control) { return .right }
