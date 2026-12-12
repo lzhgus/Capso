@@ -6,13 +6,18 @@ import KeyboardShortcuts
 extension Notification.Name {
     /// Posted when `AppSettings.showMenuBarIcon` changes so the menu bar can show/hide live.
     static let menuBarVisibilityChanged = Notification.Name("menuBarVisibilityChanged")
+    /// Posted when the menu bar icon click actions change, so the status item
+    /// can switch between the attached menu and the custom click handler.
+    static let menuBarClickActionsChanged = Notification.Name("menuBarClickActionsChanged")
 }
 
 @MainActor
 final class MenuBarController: NSObject {
     private var statusItem: NSStatusItem?
-    /// The status item's menu. It is attached to the status item only while it
-    /// is being shown, so clicks can run the action chosen in Settings instead.
+    /// The status item's menu. While both clicks show the menu it stays
+    /// attached to the status item, exactly as before click actions existed.
+    /// Otherwise it is attached only while it is being shown, so clicks can
+    /// run the action chosen in Settings > General instead.
     private var menu: NSMenu?
     private let settings: AppSettings
     private let captureCoordinator: CaptureCoordinator
@@ -38,6 +43,12 @@ final class MenuBarController: NSObject {
             self,
             selector: #selector(handleVisibilityChange),
             name: .menuBarVisibilityChanged,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(applyClickHandling),
+            name: .menuBarClickActionsChanged,
             object: nil
         )
     }
@@ -69,26 +80,71 @@ final class MenuBarController: NSObject {
             button.image = NSImage(named: "MenuBarIcon")
             button.image?.size = NSSize(width: 18, height: 18)
             button.image?.isTemplate = true
+        }
+        menu = buildMenu()
+        applyClickHandling()
+    }
+
+    /// Keeps the menu attached to the status item while both clicks show it,
+    /// so VoiceOver and Control-F8 keyboard navigation work as usual. Only
+    /// when a click runs another action does the button handle clicks itself.
+    @objc private func applyClickHandling() {
+        guard let statusItem, let button = statusItem.button else { return }
+        let usesCustomClicks = MenuBarClickAction.needsCustomClickHandling(
+            left: settings.menuBarLeftClickAction,
+            right: settings.menuBarRightClickAction
+        )
+        if usesCustomClicks {
+            statusItem.menu = nil
             button.target = self
             button.action = #selector(statusItemClicked)
             button.sendAction(on: [.leftMouseDown, .rightMouseDown])
+        } else {
+            button.target = nil
+            button.action = nil
+            button.sendAction(on: [.leftMouseDown])
+            statusItem.menu = menu
         }
-        menu = buildMenu()
     }
 
     /// Runs the action chosen for this click in Settings > General.
-    /// Option-click always shows the menu, so it stays reachable even when both
-    /// clicks are set to other actions.
     @objc private func statusItemClicked() {
-        let event = NSApp.currentEvent
-        let modifiers = event?.modifierFlags ?? []
-        if modifiers.contains(.option) {
+        let action = MenuBarClickAction.resolve(
+            click: currentClick(),
+            left: settings.menuBarLeftClickAction,
+            right: settings.menuBarRightClickAction
+        )
+        guard let action else { return }
+        if action == .showMenu {
             showMenu()
-            return
+        } else {
+            // Wait for the click to finish: the button tracks the mouse in the
+            // event-tracking run loop mode until mouse-up, so this runs once
+            // the button is released rather than while it is still held.
+            RunLoop.main.perform(inModes: [.default]) { [weak self] in
+                MainActor.assumeIsolated {
+                    self?.perform(action)
+                }
+            }
         }
-        let isRightClick = event?.type == .rightMouseDown || modifiers.contains(.control)
-        let action = isRightClick ? settings.menuBarRightClickAction : settings.menuBarLeftClickAction
-        perform(action)
+    }
+
+    /// Classifies the event that triggered the button. Only a left or right
+    /// mouse-down in the status button's own window counts as a click; any
+    /// other activation, such as VoiceOver pressing the button, is `.other`,
+    /// so a stale event can never pick the wrong action.
+    private func currentClick() -> MenuBarClick {
+        guard let event = NSApp.currentEvent,
+              event.type == .leftMouseDown || event.type == .rightMouseDown,
+              event.window != nil,
+              event.window === statusItem?.button?.window else {
+            return .other
+        }
+        let modifiers = event.modifierFlags
+        if modifiers.contains(.command) { return .commandClick }
+        if modifiers.contains(.option) { return .optionClick }
+        if event.type == .rightMouseDown || modifiers.contains(.control) { return .right }
+        return .left
     }
 
     private func showMenu() {
@@ -109,17 +165,7 @@ final class MenuBarController: NSObject {
         case .captureWindow: captureWindow()
         case .scrollingCapture: captureScrolling()
         case .selfTimer: captureSelfTimer()
-        case .captureText: captureText()
-        case .captureAndTranslate: captureAndTranslate()
-        case .translateSelectedText: translateSelectedText()
-        case .translateTypedText: translateTypedText()
-        case .pinFromClipboard: pinFromClipboard()
-        case .editClipboardImage: editClipboardImage()
-        case .openImage: openImageFile()
-        case .recordArea: recordArea()
-        case .recordFullscreen: recordFullscreen()
         case .screenshotHistory: openHistory()
-        case .toggleDesktopIcons: toggleDesktopIcons()
         case .preferences: openPreferences()
         }
     }
@@ -459,17 +505,7 @@ extension MenuBarClickAction {
         case .captureWindow: return String(localized: "Capture Window")
         case .scrollingCapture: return String(localized: "Scrolling Capture")
         case .selfTimer: return String(localized: "Self-Timer")
-        case .captureText: return String(localized: "Capture Text (OCR)")
-        case .captureAndTranslate: return String(localized: "Capture & Translate")
-        case .translateSelectedText: return String(localized: "Translate Selected Text")
-        case .translateTypedText: return String(localized: "Translate Typed Text")
-        case .pinFromClipboard: return String(localized: "Pin from Clipboard")
-        case .editClipboardImage: return String(localized: "Edit Clipboard Image")
-        case .openImage: return String(localized: "Open Image...")
-        case .recordArea: return String(localized: "Record Area")
-        case .recordFullscreen: return String(localized: "Record Full Screen")
         case .screenshotHistory: return String(localized: "Screenshot History")
-        case .toggleDesktopIcons: return String(localized: "Hide Desktop Icons")
         case .preferences: return String(localized: "Preferences")
         }
     }

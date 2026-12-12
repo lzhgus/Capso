@@ -67,6 +67,7 @@ final class PreferencesViewModel {
             withMutation(keyPath: \.menuBarLeftClickAction) {
                 settings.menuBarLeftClickAction = newValue
             }
+            NotificationCenter.default.post(name: .menuBarClickActionsChanged, object: nil)
         }
     }
     var menuBarRightClickAction: MenuBarClickAction {
@@ -78,6 +79,7 @@ final class PreferencesViewModel {
             withMutation(keyPath: \.menuBarRightClickAction) {
                 settings.menuBarRightClickAction = newValue
             }
+            NotificationCenter.default.post(name: .menuBarClickActionsChanged, object: nil)
         }
     }
     var diagnosticLoggingEnabled: Bool {
