@@ -44,6 +44,8 @@ brew install --cask capso
 
 > 화면 녹화, 카메라, 마이크 권한이 필요합니다. 처음 사용할 때 앱이 안내합니다.
 
+> **제작자의 다른 앱:** [Shiguang 拾光](https://shiguang.lzhgus.com/). 눈에 띄는 차이 없이 사진 용량을 줄여 주는 Mac 사진 뷰어입니다. 무료로 써 볼 수 있습니다.
+
 ---
 
 ## 왜 오픈소스인가요?
@@ -272,5 +274,5 @@ Capso가 시간을 아껴줬다면, 작은 후원이 개발의 큰 힘이 됩니
 </p>
 
 <p align="center">
-  <sub>제작자의 다른 Mac 앱: <a href="https://github.com/lzhgus/menubloom">Menubloom</a> · <a href="https://github.com/lzhgus/agent-kanban">Agent Kanban</a></sub>
+  <sub>제작자의 다른 Mac 앱: <a href="https://shiguang.lzhgus.com/">Shiguang</a> · <a href="https://github.com/lzhgus/menubloom">Menubloom</a> · <a href="https://github.com/lzhgus/agent-kanban">Agent Kanban</a></sub>
 </p>

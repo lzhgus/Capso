@@ -4,15 +4,19 @@ import SharedKit
 /// "Save As…" for screenshots: the user picks the name and folder each time.
 @MainActor
 enum ScreenshotSavePanel {
-    /// Returns the written file, or nil when the user cancels or the write fails.
+    /// Calls `completion` with the written file, or nil when the user cancels
+    /// or the write fails. Returns before the panel is shown; see
+    /// `SavePanelPresentation`.
     static func save(
         _ image: CGImage,
         output: ScreenshotOutputOptions,
         date: Date,
         sourceAppName: String?,
         sourceWindowTitle: String?,
-        template: String
-    ) -> URL? {
+        template: String,
+        presentation: SavePanelPresentation = .live,
+        completion: @escaping @MainActor (URL?) -> Void
+    ) {
         let fileFormat = output.format.fileFormat
         let panel = NSSavePanel()
         panel.nameFieldStringValue = FileNaming.generateFileName(
@@ -26,9 +30,13 @@ enum ScreenshotSavePanel {
         panel.allowedContentTypes = [fileFormat.contentType]
         panel.canCreateDirectories = true
 
-        NSApp.activate(ignoringOtherApps: true)
-        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        presentation.present(panel) { url in
+            completion(write(image, output: output, to: url))
+        }
+    }
 
+    private static func write(_ image: CGImage, output: ScreenshotOutputOptions, to url: URL?) -> URL? {
+        guard let url else { return nil }
         do {
             guard let data = ImageEncoders.default.encode(
                 image, format: output.format, quality: output.quality
