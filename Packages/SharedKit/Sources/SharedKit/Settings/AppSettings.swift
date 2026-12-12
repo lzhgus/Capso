@@ -746,38 +746,17 @@ public final class AppSettings: @unchecked Sendable {
 
     // MARK: Annotation toolbar
 
-    /// UserDefaults key for the tools hidden from the annotation toolbar,
-    /// stored as comma-separated `AnnotationTool` raw values. Read directly by
-    /// the toolbar via `@AppStorage`, so it updates live.
+    /// UserDefaults key for the tools hidden from the Annotate window toolbar,
+    /// stored as comma-separated `AnnotationTool` raw values (empty: none).
+    /// Read and written via `@AppStorage` and `ToolbarItemLayout`, so every
+    /// toolbar updates live.
     public static let annotationHiddenToolsKey = "annotationHiddenTools"
 
-    /// Raw values of the annotation tools hidden from the toolbar. Hidden tools
-    /// stay available in a popover behind a chevron. Default is empty (all
-    /// tools visible).
-    public var annotationHiddenTools: [String] {
-        get {
-            (defaults.string(forKey: Self.annotationHiddenToolsKey) ?? "")
-                .split(separator: ",")
-                .map(String.init)
-        }
-        set { defaults.set(newValue.joined(separator: ","), forKey: Self.annotationHiddenToolsKey) }
-    }
-
-    /// UserDefaults key for the order of the annotation toolbar tools, stored
-    /// as comma-separated `AnnotationTool` raw values. Empty means the default
-    /// order. Read directly by the toolbar via `@AppStorage`.
+    /// UserDefaults key for the order of the Annotate window toolbar tools,
+    /// stored as comma-separated `AnnotationTool` raw values (empty: default
+    /// order). Tools missing from the list are appended in default order; see
+    /// `ToolbarItemLayout`.
     public static let annotationToolOrderKey = "annotationToolOrder"
-
-    /// Raw values of the annotation tools in the user's order. Tools missing
-    /// from the list keep their default position after the listed ones.
-    public var annotationToolOrder: [String] {
-        get {
-            (defaults.string(forKey: Self.annotationToolOrderKey) ?? "")
-                .split(separator: ",")
-                .map(String.init)
-        }
-        set { defaults.set(newValue.joined(separator: ","), forKey: Self.annotationToolOrderKey) }
-    }
 
     // MARK: Screenshots
     public var screenshotShowPreview: Bool {
