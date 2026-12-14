@@ -108,7 +108,7 @@ struct AnnotationToolbar: View {
                     step: AnnotationToolbarChrome.sizeStep(for: currentTool, isFontSizeMode: isFontSizeMode)
                 )
                 .frame(width: 92)
-                .help(AnnotationToolbarChrome.sizeHelp(
+                .floatingHelp(verbatim: AnnotationToolbarChrome.sizeHelp(
                     for: currentTool,
                     isFontSizeMode: isFontSizeMode,
                     value: lineWidth
@@ -129,7 +129,7 @@ struct AnnotationToolbar: View {
                     selection: $arrowHead,
                     itemWidth: 34,
                     help: "Arrow Style",
-                    itemHelp: { _ in Text("Arrow Style") }
+                    itemHelp: { _ in String(localized: "Arrow Style") }
                 ) { style in
                     ArrowHeadGlyph(style: style)
                 }
@@ -198,7 +198,7 @@ struct AnnotationToolbar: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("Style Presets")
+        .floatingHelp("Style Presets")
         .disabled(isEditingText)
     }
 
@@ -259,7 +259,7 @@ struct AnnotationToolbar: View {
             .disabled(isDragDisabled)
             .accessibilityHidden(true)
         }
-        .help(isDragDisabled ? "Finish text editing before dragging" : "Drag Edited Image")
+        .floatingHelp(isDragDisabled ? "Finish text editing before dragging" : "Drag Edited Image")
         .onHover { hovering in
             if hovering && !isDragDisabled {
                 onPrepareDrag()
