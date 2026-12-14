@@ -88,15 +88,10 @@ struct AnnotationToolbar: View {
     }
 
     private var toolGroup: some View {
-        HStack(spacing: 4) {
-            ForEach(AnnotationTool.allCases, id: \.self) { tool in
-                AnnotationToolbarToolButton(
-                    tool: tool,
-                    isActive: currentTool == tool,
-                    action: { currentTool = tool }
-                )
-            }
-        }
+        AnnotationToolbarToolGroup(
+            currentTool: currentTool,
+            onSelect: { currentTool = $0 }
+        )
     }
 
     private var strokeGroup: some View {
