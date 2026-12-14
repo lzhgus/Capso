@@ -117,6 +117,17 @@ final class PreferencesViewModel {
             }
         }
     }
+    var openEditorAfterCapture: Bool {
+        get {
+            access(keyPath: \.openEditorAfterCapture)
+            return settings.openEditorAfterCapture
+        }
+        set {
+            withMutation(keyPath: \.openEditorAfterCapture) {
+                settings.openEditorAfterCapture = newValue
+            }
+        }
+    }
     var screenshotAutoCopy: Bool {
         get {
             access(keyPath: \.screenshotAutoCopy)

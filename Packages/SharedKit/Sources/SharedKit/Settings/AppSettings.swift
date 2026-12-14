@@ -757,10 +757,34 @@ public final class AppSettings: @unchecked Sendable {
         }
     }
 
+    // MARK: Annotation toolbar
+
+    /// UserDefaults key for the tools hidden from the Annotate window toolbar,
+    /// stored as comma-separated `AnnotationTool` raw values (empty: none).
+    /// Read and written via `@AppStorage` and `ToolbarItemLayout`, so every
+    /// toolbar updates live.
+    public static let annotationHiddenToolsKey = "annotationHiddenTools"
+
+    /// UserDefaults key for the order of the Annotate window toolbar tools,
+    /// stored as comma-separated `AnnotationTool` raw values (empty: default
+    /// order). Tools missing from the list are appended in default order; see
+    /// `ToolbarItemLayout`.
+    public static let annotationToolOrderKey = "annotationToolOrder"
+
     // MARK: Screenshots
     public var screenshotShowPreview: Bool {
         get { defaults.object(forKey: "screenshotShowPreview") as? Bool ?? true }
         set { defaults.set(newValue, forKey: "screenshotShowPreview") }
+    }
+
+    /// When `true`, every regular screenshot opens in the annotation editor
+    /// instead of the usual flow, like Capture Area & Annotate: Quick Access,
+    /// auto-copy, auto-save and cloud auto-upload are skipped, and the user
+    /// copies or saves from the editor. Captures started through a `capso://`
+    /// URL are not affected. Default is `false` to preserve existing behaviour.
+    public var openEditorAfterCapture: Bool {
+        get { defaults.object(forKey: "openEditorAfterCapture") as? Bool ?? false }
+        set { defaults.set(newValue, forKey: "openEditorAfterCapture") }
     }
 
     public var screenshotAutoCopy: Bool {

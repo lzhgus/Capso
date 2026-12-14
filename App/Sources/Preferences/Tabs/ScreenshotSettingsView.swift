@@ -1,5 +1,6 @@
 // App/Sources/Preferences/Tabs/ScreenshotSettingsView.swift
 import SwiftUI
+import AnnotationKit
 import SharedKit
 
 struct ScreenshotSettingsView: View {
@@ -20,6 +21,11 @@ struct ScreenshotSettingsView: View {
                 SettingCard {
                     SettingRow(label: "Show Preview", sublabel: "Display thumbnail with quick actions") {
                         Toggle("", isOn: $viewModel.screenshotShowPreview)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                    }
+                    SettingRow(label: "Open Editor After Capture", sublabel: "Copy or save from the editor instead of the preview", showDivider: true) {
+                        Toggle("", isOn: $viewModel.openEditorAfterCapture)
                             .toggleStyle(.switch)
                             .controlSize(.small)
                     }
@@ -134,6 +140,10 @@ struct ScreenshotSettingsView: View {
                         }
                     }
                 }
+            }
+
+            SettingGroup(title: "Annotate Window Toolbar") {
+                AnnotationToolbarToolsSettings()
             }
 
             SettingGroup(title: "Beautify") {
@@ -378,5 +388,26 @@ struct ScreenshotSettingsView: View {
         newWidth = ""
         newHeight = ""
         newName = ""
+    }
+}
+
+/// Order and visibility of the Annotate window toolbar tools. Unchecked tools
+/// move under the chevron at the end of the tool group.
+private struct AnnotationToolbarToolsSettings: View {
+    @AppStorage(AppSettings.annotationHiddenToolsKey) private var hiddenToolsRaw = ""
+    @AppStorage(AppSettings.annotationToolOrderKey) private var toolOrderRaw = ""
+
+    var body: some View {
+        ReorderableVisibilityList(
+            layout: AnnotationTool.toolbarLayout,
+            orderRaw: $toolOrderRaw,
+            hiddenRaw: $hiddenToolsRaw,
+            hint: "Drag tools or use the arrows to reorder them. Hidden tools move under the chevron at the end of the tool group. You can also right-click a tool in the editor to hide or show it."
+        ) { tool in
+            AnnotationToolGlyph(tool: tool)
+                .frame(width: 22)
+            Text(tool.localizedToolName)
+                .font(.system(size: 13))
+        }
     }
 }
