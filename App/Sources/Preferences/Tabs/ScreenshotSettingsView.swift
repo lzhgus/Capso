@@ -23,6 +23,11 @@ struct ScreenshotSettingsView: View {
                             .toggleStyle(.switch)
                             .controlSize(.small)
                     }
+                    SettingRow(label: "Open Editor After Capture", sublabel: "Copy or save from the editor instead of the preview", showDivider: true) {
+                        Toggle("", isOn: $viewModel.openEditorAfterCapture)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                    }
                     SettingRow(label: "Copy to Clipboard", sublabel: "Copy screenshot immediately", showDivider: true) {
                         Toggle("", isOn: $viewModel.screenshotAutoCopy)
                             .toggleStyle(.switch)
