@@ -44,6 +44,22 @@ struct GeneralSettingsView: View {
                 }
             }
 
+            SettingGroup(title: "Menu Bar Icon Click") {
+                SettingCard {
+                    SettingRow(label: "Left Click", sublabel: "What a click on the menu bar icon does") {
+                        MenuBarClickActionPicker(selection: $viewModel.menuBarLeftClickAction)
+                    }
+                    SettingRow(
+                        label: "Right Click",
+                        sublabel: "Also applies to Control-click. Option-click always shows the menu.",
+                        showDivider: true
+                    ) {
+                        MenuBarClickActionPicker(selection: $viewModel.menuBarRightClickAction)
+                    }
+                }
+                .disabled(!viewModel.showMenuBarIcon)
+            }
+
             SettingGroup(title: "Automation") {
                 SettingCard {
                     SettingRow(
@@ -192,6 +208,21 @@ struct GeneralSettingsView: View {
     private func openCrashReports() {
         let directory = DiagnosticLogger.diagnosticReportDirectories.first!
         NSWorkspace.shared.open(directory)
+    }
+}
+
+private struct MenuBarClickActionPicker: View {
+    @Binding var selection: MenuBarClickAction
+
+    var body: some View {
+        Picker("", selection: $selection) {
+            Text(MenuBarClickAction.showMenu.localizedTitle).tag(MenuBarClickAction.showMenu)
+            Divider()
+            ForEach(MenuBarClickAction.allCases.filter { $0 != .showMenu }, id: \.self) { action in
+                Text(action.localizedTitle).tag(action)
+            }
+        }
+        .frame(width: 220)
     }
 }
 
