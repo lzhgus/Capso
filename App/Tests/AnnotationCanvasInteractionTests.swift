@@ -272,7 +272,7 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
 
         // Press 'T' shortcut through the live AnnotationToolShortcutMonitor.
         NSApp.sendEvent(keyEvent(keyCode: 17, characters: "t", modifierFlags: [], windowNumber: window1.windowNumber))
-        pumpRunLoop()
+        pumpRunLoop(until: { canvas1.currentTool == .text })
         XCTAssertEqual(canvas1.currentTool, .text)
         XCTAssertEqual(UserDefaults.standard.string(forKey: "annotationLastTool"), AnnotationTool.text.rawValue)
 
@@ -388,6 +388,13 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
 
     private func pumpRunLoop(_ duration: TimeInterval = 0.05) {
         RunLoop.main.run(until: Date(timeIntervalSinceNow: duration))
+    }
+
+    private func pumpRunLoop(until condition: () -> Bool, timeout: TimeInterval = 2) {
+        let deadline = Date(timeIntervalSinceNow: timeout)
+        while !condition(), Date() < deadline {
+            pumpRunLoop(0.01)
+        }
     }
 
     private func makeImage(width: Int, height: Int) throws -> CGImage {
