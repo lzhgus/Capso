@@ -46,6 +46,8 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         XCTAssertFalse(window.hidesOnDeactivate)
         XCTAssertTrue(window.collectionBehavior.contains(.canJoinAllSpaces))
         XCTAssertTrue(window.collectionBehavior.contains(.fullScreenAuxiliary))
+        XCTAssertTrue(window.collectionBehavior.contains(.stationary))
+        XCTAssertFalse(window.collectionBehavior.contains(.transient))
     }
 
     func testShowPresentsVisibleKeyWindow() throws {
