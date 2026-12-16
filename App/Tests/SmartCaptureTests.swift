@@ -1,6 +1,9 @@
 import AppKit
 @preconcurrency import AVFoundation
+import HistoryKit
 import ImageIO
+import Observation
+import os
 import RecordingKit
 import CaptureKit
 import KeyboardShortcuts
@@ -370,5 +373,121 @@ final class SmartCaptureTests: XCTestCase {
         for file in existing { XCTAssertEqual(try Data(contentsOf: file), original) }
         let contents = try FileManager.default.contentsOfDirectory(atPath: directory.path)
         XCTAssertEqual(contents.count, existing.count + 1)
+    }
+
+    func testDirectSaveRetainsSourceUntilHistoryCopyCompletes() async throws {
+        let suite = "SmartCaptureTests.\(UUID().uuidString)"
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        let historyRoot = FileManager.default.temporaryDirectory.appendingPathComponent("\(suite)-history", isDirectory: true)
+        let source = try EditorVideoFixture.make(timescale: 24)
+        defer {
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+            try? FileManager.default.removeItem(at: historyRoot)
+            try? FileManager.default.removeItem(at: source)
+        }
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        settings.setExportLocation(directory)
+        settings.historyEnabled = true
+        let store = try HistoryStore(directory: historyRoot)
+        let history = HistoryCoordinator(settings: settings, store: store)
+        let coordinator = RecordingCoordinator(settings: settings)
+        coordinator.historyCoordinator = history
+
+        let result = RecordingResult(fileURL: source, duration: 0.25, format: .video, size: CGSize(width: 160, height: 120))
+        let saved = await coordinator.finishRecording(result, cursorTelemetryURL: nil, completion: .save)
+        XCTAssertNotNil(saved)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
+
+        let deadline = Date(timeIntervalSinceNow: 5)
+        while history.entries.isEmpty && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let entry = try XCTUnwrap(history.entries.first)
+        let copiedURL = store.entriesDirectory
+            .appendingPathComponent(entry.id.uuidString, isDirectory: true)
+            .appendingPathComponent(entry.fullImageFileName)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: copiedURL.path))
+    }
+
+    func testToolbarRecordingChangesNotifyPreferencesViewModel() throws {
+        let suite = "SmartCaptureTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        let viewModel = PreferencesViewModel(settings: settings, permissionManager: PermissionManager())
+
+        let formatChanged = OSAllocatedUnfairLock(initialState: false)
+        let completionChanged = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking {
+            _ = viewModel.recordingFormat
+        } onChange: {
+            formatChanged.withLock { $0 = true }
+        }
+        withObservationTracking {
+            _ = viewModel.recordingCompletion
+        } onChange: {
+            completionChanged.withLock { $0 = true }
+        }
+
+        let state = RecordingToolbarState(settings: settings, availableMicDeviceIDs: [], defaultMicDeviceID: nil)
+        state.format = .gif
+        state.completion = .save
+        _ = state.request()
+
+        XCTAssertTrue(formatChanged.withLock { $0 })
+        XCTAssertTrue(completionChanged.withLock { $0 })
+        XCTAssertEqual(viewModel.recordingFormat, .gif)
+        XCTAssertEqual(viewModel.recordingCompletion, .save)
+    }
+
+    func testFreshInstallIgnoresAppendSubtitleAndResetPreservesIt() throws {
+        let suite = "SmartCaptureTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var bindings: [KeyboardShortcuts.Name: KeyboardShortcuts.Shortcut] = [:]
+        CaptureShortcuts.installIfNeeded(defaults: defaults, storedNames: [.appendSubtitle]) { name, shortcut in
+            bindings[name] = shortcut
+        }
+        XCTAssertEqual(bindings, CaptureShortcuts.primary)
+
+        let subtitleShortcut = KeyboardShortcuts.Shortcut(.return, modifiers: [.option, .shift])
+        bindings[.appendSubtitle] = subtitleShortcut
+        bindings[.captureArea] = .init(.k, modifiers: [.option, .command])
+        CaptureShortcuts.applyTwoShortcuts { name, shortcut in
+            bindings[name] = shortcut
+        }
+        XCTAssertEqual(bindings[.appendSubtitle], subtitleShortcut)
+        XCTAssertNil(bindings[.captureArea])
+        XCTAssertEqual(bindings[.captureAllInOne], CaptureShortcuts.primary[.captureAllInOne])
+        XCTAssertEqual(bindings[.recordScreen], CaptureShortcuts.primary[.recordScreen])
+    }
+
+    func testRecordingToolbarStateRestoresMicWithoutMountingView() throws {
+        let suite = "SmartCaptureTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        settings.recordingFormat = .gif
+        settings.recordingMicEnabled = true
+        settings.recordingMicDeviceID = "usb-mic"
+
+        let state = RecordingToolbarState(
+            settings: settings,
+            availableMicDeviceIDs: ["built-in", "usb-mic"],
+            defaultMicDeviceID: "built-in"
+        )
+        XCTAssertTrue(state.micEnabled)
+        XCTAssertEqual(state.selectedMicID, "usb-mic")
+
+        let gifRequest = state.request()
+        XCTAssertFalse(gifRequest.micEnabled)
+        XCTAssertNil(gifRequest.microphoneDeviceID)
+
+        state.format = .mp4
+        let mp4Request = state.request()
+        XCTAssertTrue(mp4Request.micEnabled)
+        XCTAssertEqual(mp4Request.microphoneDeviceID, "usb-mic")
     }
 }

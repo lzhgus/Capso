@@ -756,6 +756,10 @@ final class HistoryCoordinator {
 
     // MARK: - Save Recording to History
 
+    /// Saves a recording into History concurrently.
+    /// Returns a task that completes as soon as the source video and cursor telemetry
+    /// have been copied into History storage (before thumbnail extraction and DB insert),
+    /// so callers may clean up the temporary source file once that copy finishes.
     @discardableResult
     func saveRecording(
         url: URL,
@@ -763,14 +767,22 @@ final class HistoryCoordinator {
         entryID: UUID = UUID(),
         cursorTelemetryURL: URL? = nil,
         info: HistoryRecordingInfo? = nil
-    ) async -> UUID {
-        guard settings.historyEnabled, let store else { return entryID }
+    ) -> Task<Void, Never>? {
+        guard settings.historyEnabled, let store else { return nil }
 
         pendingCloudURLs.begin(id: entryID)
         let entryDir = store.entriesDirectory.appendingPathComponent(entryID.uuidString, isDirectory: true)
-        let fm = FileManager.default
+        let sourceAppName = NSWorkspace.shared.frontmostApplication?.localizedName
+        let sourceAppBundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
 
-        await Task.detached(priority: .utility) {
+        struct CopiedRecording: Sendable {
+            let destURL: URL
+            let fileName: String
+            let fileSize: Int64
+        }
+
+        let copyTask = Task.detached(priority: .utility) { () -> CopiedRecording? in
+            let fm = FileManager.default
             do {
                 try fm.createDirectory(at: entryDir, withIntermediateDirectories: true)
 
@@ -785,10 +797,21 @@ final class HistoryCoordinator {
                 if let info, let data = try? JSONEncoder().encode(info) {
                     try? data.write(to: entryDir.appendingPathComponent(HistoryRecordingSource.infoFileName))
                 }
+                return CopiedRecording(destURL: destURL, fileName: fileName, fileSize: fileSize)
+            } catch {
+                return nil
+            }
+        }
 
+        Task.detached(priority: .utility) { [weak self] in
+            guard let copied = await copyTask.value else {
+                await MainActor.run { self?.cancelPendingHistoryInsert(id: entryID) }
+                return
+            }
+            do {
                 let thumbName = "thumbnail.jpg"
                 let thumbURL = entryDir.appendingPathComponent(thumbName)
-                if let thumbImage = await Self.extractFirstFrame(from: destURL),
+                if let thumbImage = await Self.extractFirstFrame(from: copied.destURL),
                    let thumbData = ThumbnailGenerator.generateThumbnail(from: thumbImage) {
                     try thumbData.write(to: thumbURL)
                 }
@@ -798,20 +821,21 @@ final class HistoryCoordinator {
                     captureMode: mode,
                     imageWidth: 0,
                     imageHeight: 0,
-                    sourceAppName: NSWorkspace.shared.frontmostApplication?.localizedName,
-                    sourceAppBundleID: NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+                    sourceAppName: sourceAppName,
+                    sourceAppBundleID: sourceAppBundleID,
                     thumbnailFileName: thumbName,
-                    fullImageFileName: fileName,
-                    fileSize: fileSize
+                    fullImageFileName: copied.fileName,
+                    fileSize: copied.fileSize
                 )
 
                 try store.insert(entry)
-                await MainActor.run { self.finishPendingHistoryInsert(id: entryID) }
+                await MainActor.run { self?.finishPendingHistoryInsert(id: entryID) }
             } catch {
-                await MainActor.run { self.cancelPendingHistoryInsert(id: entryID) }
+                await MainActor.run { self?.cancelPendingHistoryInsert(id: entryID) }
             }
-        }.value
-        return entryID
+        }
+
+        return Task { _ = await copyTask.value }
     }
 
     private func finishPendingHistoryInsert(id: UUID) {

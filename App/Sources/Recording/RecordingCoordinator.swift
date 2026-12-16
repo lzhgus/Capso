@@ -61,6 +61,7 @@ final class RecordingCoordinator {
     private var escEventTap: CFMachPort?
     private var escEventTapRunLoopSource: CFRunLoopSource?
     private var automaticUploadSourceTasks: [URL: Task<URL?, Never>] = [:]
+    private var historySourceCopyTasks: [URL: Task<Void, Never>] = [:]
     private struct AutomaticClipboardCopyResult {
         let copied: Bool
         let fileURL: URL?
@@ -683,8 +684,8 @@ final class RecordingCoordinator {
         let url = result.fileURL
         let format = result.format
         let entryID = UUID()
-        // Finish copying the editable source before a fast export can remove it.
-        await saveRecordingToHistory(
+        // Start copying the source to History concurrently; `.save` waits only for the copy before removing `url`.
+        saveRecordingToHistory(
             url: url, format: format, entryID: entryID, cursorTelemetryURL: cursorTelemetryURL,
             info: HistoryRecordingInfo(
                 showsCursor: settings.showCursor,
@@ -880,11 +881,7 @@ final class RecordingCoordinator {
                 }
             }
             if deleteSourceOnSuccess {
-                if let sourceTask = automaticUploadSourceTasks[tempURL] {
-                    _ = await sourceTask.value
-                }
-                // Clean up temp file after successful export
-                try? FileManager.default.removeItem(at: tempURL)
+                await waitForBackgroundSourceCopiesThenDeleteSource(tempURL)
             }
             return result
         } catch {
@@ -906,7 +903,7 @@ final class RecordingCoordinator {
                 return
             }
             guard let savedURL = await exportRecording(url, format: .video) else { return }
-            await saveRecordingToHistory(url: savedURL, format: .video, entryID: UUID())
+            saveRecordingToHistory(url: savedURL, format: .video, entryID: UUID())
             CaptureCoordinator.postNotification(
                 title: String(localized: "Recording recovered"),
                 body: String(localized: "Capso quit unexpectedly during a recording. What was captured has been saved to \(savedURL.deletingLastPathComponent().path).")
@@ -1128,7 +1125,7 @@ final class RecordingCoordinator {
                         cleaningDirectory: copiedFileURL.deletingLastPathComponent()
                     )
                     if restored {
-                        await waitForUploadStagingThenDeleteSource(tempURL)
+                        await waitForBackgroundSourceCopiesThenDeleteSource(tempURL)
                         return true
                     }
                 }
@@ -1138,7 +1135,7 @@ final class RecordingCoordinator {
                     cleaningDirectory: copiedFileURL.deletingLastPathComponent()
                 )
                 if restored {
-                    await waitForUploadStagingThenDeleteSource(tempURL)
+                    await waitForBackgroundSourceCopiesThenDeleteSource(tempURL)
                     return true
                 }
             }
@@ -1163,9 +1160,12 @@ final class RecordingCoordinator {
         return copied
     }
 
-    private func waitForUploadStagingThenDeleteSource(_ tempURL: URL) async {
+    private func waitForBackgroundSourceCopiesThenDeleteSource(_ tempURL: URL) async {
         if let sourceTask = automaticUploadSourceTasks[tempURL] {
             _ = await sourceTask.value
+        }
+        if let historyCopyTask = historySourceCopyTasks[tempURL] {
+            _ = await historyCopyTask.value
         }
         try? FileManager.default.removeItem(at: tempURL)
     }
@@ -1426,16 +1426,21 @@ final class RecordingCoordinator {
         entryID: UUID,
         cursorTelemetryURL: URL? = nil,
         info: HistoryRecordingInfo? = nil
-    ) async {
+    ) {
         guard let historyCoordinator else { return }
         let mode: HistoryCaptureMode = format == .gif ? .gif : .recording
-        await historyCoordinator.saveRecording(
+        guard let copyTask = historyCoordinator.saveRecording(
             url: url,
             mode: mode,
             entryID: entryID,
             cursorTelemetryURL: cursorTelemetryURL,
             info: info
-        )
+        ) else { return }
+        historySourceCopyTasks[url] = copyTask
+        Task { [weak self] in
+            _ = await copyTask.value
+            self?.historySourceCopyTasks[url] = nil
+        }
     }
 
     /// Reopens a recording saved in history in the editor.

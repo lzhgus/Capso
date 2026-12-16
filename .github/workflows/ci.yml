@@ -58,6 +58,9 @@ jobs:
       - name: Test OCRKit
         run: swift test --package-path Packages/OCRKit
 
+      - name: Test ExportKit
+        run: swift test --package-path Packages/ExportKit
+
       - name: Test Capso app interactions
         run: |
           xcodebuild test -project Capso.xcodeproj \

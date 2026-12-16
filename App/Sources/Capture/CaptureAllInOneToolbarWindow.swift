@@ -672,9 +672,19 @@ private final class CaptureAllInOneToolbarState {
     var height: Int
     let presets: [CapturePreset]
     var activePreset: CapturePreset
+    private static let railVerticalPadding: CGFloat = 20
+    private static let railButtonCount: CGFloat = 7
+    private static let railButtonHeight: CGFloat = 38
+    private static let railDividerHeight: CGFloat = 5
+    private static let railGapCount: CGFloat = 7
+    private static let railGapSpacing: CGFloat = 7
+
     var preferredRailHeight: CGFloat {
         // Long capture, OCR, More, four utility buttons and one divider.
-        20 + 7 * 38 + 5 + 7 * 7
+        Self.railVerticalPadding
+            + Self.railButtonCount * Self.railButtonHeight
+            + Self.railDividerHeight
+            + Self.railGapCount * Self.railGapSpacing
     }
 
     init(selectionRect: CGRect, presets: [CapturePreset], activePreset: CapturePreset) {

@@ -194,6 +194,7 @@ Capso/
 │   ├── CapsoApp.swift       # @main 엔트리 포인트
 │   ├── MenuBar/             # 메뉴바 컨트롤러
 │   ├── Capture/             # 캡처 오버레이, 올인원 HUD, 핀 고정 스크린샷
+│   ├── SubtitleCapture/     # 수동 및 자동 자막 캡처 패널과 뷰
 │   ├── Recording/           # 녹화 코디네이터, 컨트롤, 툴바
 │   ├── Editor/              # 녹화 편집기, 타임라인, 미리보기, 내보내기 UI
 │   ├── Camera/              # 웹캠 PiP 창

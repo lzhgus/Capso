@@ -234,6 +234,7 @@ Capso/
 │   ├── CapsoApp.swift       # @main 入口
 │   ├── MenuBar/             # 菜单栏
 │   ├── Capture/             # 截图、All-in-One HUD、钉到屏幕
+│   ├── SubtitleCapture/     # 手动与自动字幕长截图窗口及视图
 │   ├── Recording/           # 录屏
 │   ├── Editor/              # 录屏编辑器、时间线、预览、导出 UI
 │   ├── Camera/              # 摄像头画中画

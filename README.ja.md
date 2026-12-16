@@ -194,6 +194,7 @@ Capso/
 │   ├── CapsoApp.swift       # @main エントリポイント
 │   ├── MenuBar/             # メニューバーコントローラ
 │   ├── Capture/             # キャプチャオーバーレイ、オールインワン HUD、ピン留めスクリーンショット
+│   ├── SubtitleCapture/     # 手動・自動字幕キャプチャパネルとビュー
 │   ├── Recording/           # 録画コーディネータ、コントロール、ツールバー
 │   ├── Editor/              # 録画エディタ、タイムライン、プレビュー、書き出し UI
 │   ├── Camera/              # Webcam PiP ウィンドウ

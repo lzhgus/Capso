@@ -202,9 +202,9 @@ final class CaptureOverlayView: NSView {
         needsDisplay = true
     }
 
-    /// Windows the area overlay can snap to. All-in-One calls this so a window
-    /// can be picked without leaving the first overlay for a separate Window
-    /// mode pass.
+    /// Windows the area overlay can snap to. Both Smart Screenshot (All-in-One)
+    /// and Smart Recording attach candidates so a window can be picked with one
+    /// click without leaving the selection overlay.
     func setWindowSnapCandidates(_ windows: [WindowInfo]) {
         windowSnapCandidates = windows
         // The list arrives asynchronously, often with the pointer already
@@ -1103,8 +1103,8 @@ final class CaptureOverlayView: NSView {
 
         switch mode {
         case .area:
-            // Hover-to-select window, so All-in-One needs one click instead of
-            // a trip through the separate Window mode.
+            // Hover-to-select window for Smart Screenshot and Smart Recording so
+            // picking a window needs one click instead of a separate mode pass.
             refreshWindowSnapHover()
         case .windowSelection:
             if let currentMouseLocation {

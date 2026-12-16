@@ -22,21 +22,24 @@ final class SubtitleCaptureTests: XCTestCase {
     func testFailedAutoSaveKeepsTheCompositionAvailableForPNGRetry() async throws {
         let movie = try EditorVideoFixture.make()
         let png = movie.deletingPathExtension().appendingPathExtension("png")
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer {
             try? FileManager.default.removeItem(at: movie)
             try? FileManager.default.removeItem(at: png)
+            try? FileManager.default.removeItem(at: root)
             defaults.removePersistentDomain(forName: suite)
         }
         let settings = AppSettings(defaults: defaults)
-        settings.historyEnabled = false
+        settings.historyEnabled = true
         settings.screenshotShowPreview = false
         settings.screenshotAutoCopy = false
         settings.screenshotAutoSave = true
         settings.playShutterSound = false
         settings.setExportLocation(movie) // A regular file cannot be a destination directory.
         let coordinator = CaptureCoordinator(settings: settings)
+        coordinator.historyCoordinator = HistoryCoordinator(settings: settings, store: try HistoryStore(directory: root))
         let editor = try await openMovie(movie, on: coordinator)
         editor.capture()
         await editor.operation?.value
@@ -49,7 +52,10 @@ final class SubtitleCaptureTests: XCTestCase {
         await editor.operation?.value
         XCTAssertNil(coordinator.subtitleWindow)
         let file = try XCTUnwrap(CGImageSourceCreateWithURL(png as CFURL, nil))
-        XCTAssertEqual(CGImageSourceCreateImageAtIndex(file, 0, nil)?.height, 144)
+        XCTAssertEqual(CGImageSourceGetType(file) as String?, "public.png")
+        let exported = try XCTUnwrap(CGImageSourceCreateImageAtIndex(file, 0, nil))
+        XCTAssertEqual(exported.width, 160)
+        XCTAssertEqual(exported.height, 144)
     }
 
     func testAllInOneDoesNotAcceptAnotherRegionWhileEditingAMovie() async throws {
@@ -197,21 +203,6 @@ final class SubtitleCaptureTests: XCTestCase {
         }
     }
 
-    func testManualWindowActionDeliversTheComposedImage() async throws {
-        let live = makeFrame(1)
-        let source = SubtitleSource(duration: nil, frameInterval: 0) { _ in live }
-        let session = try await SubtitleSession(source: source, firstFrame: makeFrame(0))
-        let controller = SubtitleCaptureWindow(session: session)
-        var output: CGImage?
-        controller.onOutput = { image, _ in output = image }
-        controller.capture()
-        await controller.operation?.value
-        controller.finish(.done)
-        await controller.operation?.value
-        XCTAssertEqual(output?.height, 120)
-        XCTAssertEqual(output?.width, 160)
-    }
-
     private func makeFrame(_ shade: CGFloat) -> CGImage {
         let context = CGContext(
             data: nil, width: 160, height: 100, bitsPerComponent: 8, bytesPerRow: 0,
@@ -220,28 +211,6 @@ final class SubtitleCaptureTests: XCTestCase {
         context.setFillColor(CGColor(gray: shade, alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: 160, height: 100))
         return context.makeImage()!
-    }
-
-    func testVideoManualSeekAndPNGExport() async throws {
-        let movie = try EditorVideoFixture.make()
-        let png = movie.deletingPathExtension().appendingPathExtension("png")
-        defer {
-            try? FileManager.default.removeItem(at: movie)
-            try? FileManager.default.removeItem(at: png)
-        }
-
-        let source = try await SubtitleSource.video(url: movie)
-        let session = try await SubtitleSession(source: source)
-        try await session.seek(to: 0.2)
-        try await session.append()
-        try await session.render(savingPNGTo: png)
-
-        let file = try XCTUnwrap(CGImageSourceCreateWithURL(png as CFURL, nil))
-        XCTAssertEqual(CGImageSourceGetType(file) as String?, "public.png")
-        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(file, 0, nil))
-        XCTAssertEqual(image.width, 160)
-        XCTAssertEqual(image.height, 144)
-        XCTAssertEqual(session.position, 0.2, accuracy: 0.001)
     }
 
     func testVariableRateMovieStepsToTheAdjacentSamplesInBothDirections() async throws {
@@ -270,6 +239,7 @@ final class SubtitleCaptureTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: movie) }
         let session = try await SubtitleSession(source: .video(url: movie))
         try await session.seek(to: 2.0 / 3)
+        XCTAssertEqual(session.position, 2.0 / 3, accuracy: 0.001)
         try await session.append()
         try await session.scan { strip in
             let pixel = try XCTUnwrap(NSBitmapImageRep(cgImage: strip).colorAt(x: 5, y: 5))

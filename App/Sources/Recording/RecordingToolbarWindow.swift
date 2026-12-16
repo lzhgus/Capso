@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Observation
 import SharedKit
 import SwiftUI
@@ -23,16 +24,42 @@ final class RecordingToolbarState {
     var completion: RecordingCompletion
     var cameraEnabled = false
     var selectedCameraID: String?
-    var micEnabled = false
+    var micEnabled: Bool
+    var selectedMicID: String?
     var systemAudioEnabled: Bool
 
-    init(settings: AppSettings) {
+    init(
+        settings: AppSettings,
+        availableMicDeviceIDs: [String]? = nil,
+        defaultMicDeviceID: String? = nil
+    ) {
         self.settings = settings
         video = settings.recordingProfile(for: .mp4)
         gif = settings.recordingProfile(for: .gif)
         format = settings.recordingFormat
         completion = settings.recordingCompletion
         systemAudioEnabled = settings.recordingSystemAudioEnabled
+        let availableMics: [String]
+        let defaultMic: String?
+        if let availableMicDeviceIDs {
+            availableMics = availableMicDeviceIDs
+            defaultMic = defaultMicDeviceID
+        } else {
+            availableMics = AVCaptureDevice.DiscoverySession(
+                deviceTypes: [.microphone, .external],
+                mediaType: .audio,
+                position: .unspecified
+            ).devices.map(\.uniqueID)
+            defaultMic = defaultMicDeviceID ?? AVCaptureDevice.default(for: .audio)?.uniqueID
+        }
+        let mic = RecordingMicSelection.restored(
+            enabled: settings.recordingMicEnabled,
+            storedDeviceID: settings.recordingMicDeviceID,
+            availableDeviceIDs: availableMics,
+            defaultDeviceID: defaultMic
+        )
+        micEnabled = mic.enabled
+        selectedMicID = mic.deviceID
     }
 
     var profile: RecordingProfile {
@@ -54,7 +81,7 @@ final class RecordingToolbarState {
             profile: chosen, completion: completion,
             cameraEnabled: cameraEnabled, cameraDeviceID: selectedCameraID,
             micEnabled: withAudio && micEnabled,
-            microphoneDeviceID: withAudio && micEnabled ? settings.recordingMicDeviceID : nil,
+            microphoneDeviceID: withAudio && micEnabled ? selectedMicID : nil,
             systemAudioEnabled: withAudio && systemAudioEnabled
         )
     }

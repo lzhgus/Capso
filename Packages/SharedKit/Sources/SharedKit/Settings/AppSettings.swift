@@ -345,7 +345,7 @@ public enum CameraSize: String, CaseIterable, Sendable {
 /// Pass a custom `UserDefaults` suite (e.g. `UserDefaults(suiteName: "test")`) in tests
 /// to avoid polluting real user preferences.
 public final class AppSettings: @unchecked Sendable {
-    private let defaults: UserDefaults
+    public let defaults: UserDefaults
 
     // MARK: General
     public var startAtLogin: Bool {
@@ -639,12 +639,6 @@ public final class AppSettings: @unchecked Sendable {
         set { defaults.set(newValue, forKey: "showCountdown") }
     }
 
-    /// Whether Record Area last showed window selection, so it opens there again.
-    public var recordingSelectsWindow: Bool {
-        get { defaults.bool(forKey: "recordingSelectsWindow") }
-        set { defaults.set(newValue, forKey: "recordingSelectsWindow") }
-    }
-
     public var rememberLastRecordingArea: Bool {
         get { defaults.object(forKey: "rememberLastRecordingArea") as? Bool ?? false }
         set { defaults.set(newValue, forKey: "rememberLastRecordingArea") }
@@ -708,11 +702,6 @@ public final class AppSettings: @unchecked Sendable {
             return defaults.bool(forKey: "openEditorAfterRecording") ? .edit : .preview
         }
         set { defaults.set(newValue.rawValue, forKey: "recordingCompletion") }
-    }
-
-    public var openEditorAfterRecording: Bool {
-        get { recordingCompletion == .edit }
-        set { recordingCompletion = newValue ? .edit : .preview }
     }
 
     /// When `true`, the finished recording is exported to the selected MP4/GIF

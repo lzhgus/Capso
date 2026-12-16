@@ -61,9 +61,22 @@ enum CaptureShortcuts {
         guard !defaults.bool(forKey: key) else { return }
         defaults.set(true, forKey: key)
         // Previous versions wrote a marker even if all shortcuts were cleared.
-        guard storedNames.isEmpty, !defaults.bool(forKey: "shortcutsMigratedToOptionShift") else { return }
+        // Ignore `.appendSubtitle` because its `initial:` value persists on static access.
+        guard storedNames.subtracting([.appendSubtitle]).isEmpty,
+              !defaults.bool(forKey: "shortcutsMigratedToOptionShift") else { return }
         for (name, shortcut) in primary {
             assign(name, shortcut)
+        }
+    }
+
+    static func applyTwoShortcuts(
+        set: (KeyboardShortcuts.Name, KeyboardShortcuts.Shortcut?) -> Void = { KeyboardShortcuts.setShortcut($1, for: $0) }
+    ) {
+        for name in KeyboardShortcuts.Name.allCapso where name != .appendSubtitle {
+            set(name, nil)
+        }
+        for (name, shortcut) in primary {
+            set(name, shortcut)
         }
     }
 }
@@ -128,12 +141,7 @@ struct ShortcutSettingsView: View {
                     .controlSize(.small)
                     .alert("Use Two Shortcuts?", isPresented: $confirmReset) {
                         Button("Replace Shortcuts", role: .destructive) {
-                            for name in KeyboardShortcuts.Name.allCapso where name != .appendSubtitle {
-                                KeyboardShortcuts.setShortcut(nil, for: name)
-                            }
-                            for (name, shortcut) in CaptureShortcuts.primary {
-                                KeyboardShortcuts.setShortcut(shortcut, for: name)
-                            }
+                            CaptureShortcuts.applyTwoShortcuts()
                         }
                         Button("Cancel", role: .cancel) {}
                     } message: {

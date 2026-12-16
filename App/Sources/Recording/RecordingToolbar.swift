@@ -68,7 +68,6 @@ struct RecordingToolbarView: View {
     let onCancel: () -> Void
     let onCameraSettingsChanged: () -> Void
 
-    @State private var selectedMicID: String?
     @State private var cameraMenuRevision = 0
     @State private var cameraToggleTask: Task<Void, Never>?
 
@@ -92,7 +91,7 @@ struct RecordingToolbarView: View {
                 .help("Change Area")
                 Spacer()
                 if state.format == .mp4 {
-                    micMenuButton.onAppear { restoreMicSelection() }
+                    micMenuButton
                     toolbarToggle(
                         icon: state.systemAudioEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill",
                         isOn: $state.systemAudioEnabled, tooltip: "System Audio"
@@ -209,7 +208,7 @@ struct RecordingToolbarView: View {
         Menu {
             Button {
                 state.micEnabled = false
-                selectedMicID = nil
+                state.selectedMicID = nil
                 persistMicSelection()
             } label: {
                 if !state.micEnabled {
@@ -224,10 +223,10 @@ struct RecordingToolbarView: View {
             ForEach(micDevices(), id: \.uniqueID) { device in
                 Button {
                     state.micEnabled = true
-                    selectedMicID = device.uniqueID
+                    state.selectedMicID = device.uniqueID
                     persistMicSelection()
                 } label: {
-                    if state.micEnabled && selectedMicID == device.uniqueID {
+                    if state.micEnabled && state.selectedMicID == device.uniqueID {
                         Label(device.localizedName, systemImage: "checkmark")
                     } else {
                         Text(device.localizedName)
@@ -247,20 +246,9 @@ struct RecordingToolbarView: View {
         .help("Microphone")
     }
 
-    private func restoreMicSelection() {
-        let selection = RecordingMicSelection.restored(
-            enabled: settings.recordingMicEnabled,
-            storedDeviceID: settings.recordingMicDeviceID,
-            availableDeviceIDs: micDevices().map(\.uniqueID),
-            defaultDeviceID: AVCaptureDevice.default(for: .audio)?.uniqueID
-        )
-        state.micEnabled = selection.enabled
-        selectedMicID = selection.deviceID
-    }
-
     private func persistMicSelection() {
         settings.recordingMicEnabled = state.micEnabled
-        settings.recordingMicDeviceID = state.micEnabled ? selectedMicID : nil
+        settings.recordingMicDeviceID = state.micEnabled ? state.selectedMicID : nil
     }
 
     // MARK: - Camera Menu

@@ -1927,7 +1927,8 @@ final class CaptureCoordinator {
                         coord: coord
                     )
                 }
-            } else if !delivery.copied, delivery.savedFileURL == nil, historyCoordinator?.canSaveCaptures != true {
+            } else if (settings.screenshotAutoSave && delivery.savedFileURL == nil)
+                || (!delivery.copied && delivery.savedFileURL == nil && historyCoordinator?.canSaveCaptures != true) {
                 return false
             }
         }

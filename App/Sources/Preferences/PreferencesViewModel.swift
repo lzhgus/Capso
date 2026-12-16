@@ -9,6 +9,9 @@ import TranslationKit
 final class PreferencesViewModel {
     private let settings: AppSettings
     private let permissionManager: PermissionManager
+    @ObservationIgnored private nonisolated(unsafe) var defaultsObserver: NSObjectProtocol?
+    @ObservationIgnored private var lastObservedRecordingFormat: RecordingFormat
+    @ObservationIgnored private var lastObservedRecordingCompletion: RecordingCompletion
 
     private(set) var screenRecordingGranted: Bool = false
     private(set) var accessibilityGranted: Bool = false
@@ -32,6 +35,40 @@ final class PreferencesViewModel {
     init(settings: AppSettings, permissionManager: PermissionManager) {
         self.settings = settings
         self.permissionManager = permissionManager
+        self.lastObservedRecordingFormat = settings.recordingFormat
+        self.lastObservedRecordingCompletion = settings.recordingCompletion
+        self.defaultsObserver = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification,
+            object: settings.defaults,
+            queue: nil
+        ) { [weak self] _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.syncExternalRecordingSettings() }
+            } else {
+                Task { @MainActor [weak self] in self?.syncExternalRecordingSettings() }
+            }
+        }
+    }
+
+    deinit {
+        if let defaultsObserver {
+            NotificationCenter.default.removeObserver(defaultsObserver)
+        }
+    }
+
+    private func syncExternalRecordingSettings() {
+        let currentFormat = settings.recordingFormat
+        if currentFormat != lastObservedRecordingFormat {
+            withMutation(keyPath: \.recordingFormat) {
+                lastObservedRecordingFormat = currentFormat
+            }
+        }
+        let currentCompletion = settings.recordingCompletion
+        if currentCompletion != lastObservedRecordingCompletion {
+            withMutation(keyPath: \.recordingCompletion) {
+                lastObservedRecordingCompletion = currentCompletion
+            }
+        }
     }
 
     // MARK: General
@@ -382,6 +419,7 @@ final class PreferencesViewModel {
         }
         set {
             withMutation(keyPath: \.recordingFormat) {
+                lastObservedRecordingFormat = newValue
                 settings.recordingFormat = newValue
             }
         }
@@ -459,6 +497,7 @@ final class PreferencesViewModel {
         }
         set {
             withMutation(keyPath: \.recordingCompletion) {
+                lastObservedRecordingCompletion = newValue
                 settings.recordingCompletion = newValue
             }
         }

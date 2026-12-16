@@ -232,6 +232,7 @@ Capso/
 │   ├── CapsoApp.swift       # @main entry point
 │   ├── MenuBar/             # Menu bar controller
 │   ├── Capture/             # Capture overlay, All-in-One HUD, pinned screenshots
+│   ├── SubtitleCapture/     # Manual and automatic subtitle screenshot panel & view
 │   ├── Recording/           # Recording coordinator, controls, toolbar
 │   ├── Editor/              # Recording editor, timeline, preview, export UI
 │   ├── Camera/              # Webcam PiP window
