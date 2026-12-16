@@ -317,6 +317,9 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
 
         let deleted = coordinator.showQuickAccess(for: result, entryID: UUID(), autoUpload: false, preferredFileURL: url)
         try FileManager.default.removeItem(at: url)
+        let deletedMenu = try XCTUnwrap(deleted.contentView?.menu)
+        deleted.menuNeedsUpdate(deletedMenu)
+        XCTAssertNil(deletedMenu.item(withTitle: title))
         deleted.onShowInFinder?()
         XCTAssertEqual(revealed, [url])
         for preferredURL in [url, nil] {

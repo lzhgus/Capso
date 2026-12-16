@@ -2000,11 +2000,10 @@ final class CaptureCoordinator {
             self.dismissQuickAccessWindow(window)
             self.translationCoordinator?.translate(image: result.image, anchorScreen: anchor)
         }
-        if let savedFileURL = preferredFileURL,
-           FileManager.default.isReadableFile(atPath: savedFileURL.path) {
+        if let savedFileURL = preferredFileURL {
+            window.canShowInFinder = { FileManager.default.isReadableFile(atPath: savedFileURL.path) }
             window.onShowInFinder = { [weak self, weak window] in
-                guard let self, let window,
-                      FileManager.default.isReadableFile(atPath: savedFileURL.path) else { return }
+                guard let self, let window, window.canShowInFinder() else { return }
                 self.revealInFinder(savedFileURL)
                 self.dismissQuickAccessWindow(window)
             }

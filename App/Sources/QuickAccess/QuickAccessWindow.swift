@@ -20,6 +20,7 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
     var onTranslate: (() -> Void)?
     var onPin: (() -> Void)?
     var onPreview: (() -> Void)?
+    var canShowInFinder: () -> Bool = { true }
     var onShowInFinder: (() -> Void)? {
         didSet { rebuildContextMenu() }
     }
@@ -177,7 +178,7 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
         add(String(localized: "Translate"), #selector(menuTranslate))
         add(String(localized: "Pin to Screen"), #selector(menuPin))
         menu.addItem(.separator())
-        if onShowInFinder != nil {
+        if onShowInFinder != nil, canShowInFinder() {
             add(String(localized: "Show in Finder"), #selector(menuShowInFinder))
             menu.addItem(.separator())
         }
