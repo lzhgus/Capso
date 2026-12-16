@@ -6,7 +6,7 @@ import SharedKit
 import ShareKit
 
 @MainActor
-final class QuickAccessWindow: NSPanel {
+final class QuickAccessWindow: NSPanel, NSMenuDelegate {
     private static let cornerRadius: CGFloat = 14
     private static let dismissalEdgeInset: CGFloat = 8
 
@@ -20,6 +20,9 @@ final class QuickAccessWindow: NSPanel {
     var onTranslate: (() -> Void)?
     var onPin: (() -> Void)?
     var onPreview: (() -> Void)?
+    var onShowInFinder: (() -> Void)? {
+        didSet { rebuildContextMenu() }
+    }
     var onClose: (() -> Void)?
     var onDismissedUnused: (() -> Void)?
     /// Called with the public URL string when a cloud upload succeeds.
@@ -27,8 +30,10 @@ final class QuickAccessWindow: NSPanel {
 
     private var autoDismissTimer: Timer?
     private var isAutoDismissSuspended = false
+    private var isContextMenuOpen = false
+    private var isAutoDismissHeld: Bool { isAutoDismissSuspended || isContextMenuOpen }
     private var isPointerInside = false
-    /// Screen location of the pointer; a test seam for `resumeAutoDismiss`.
+    /// Screen location after a menu or save panel releases the pointer.
     var pointerLocation: () -> NSPoint = { NSEvent.mouseLocation }
     private var alphaValueBeforeDrag: CGFloat?
     private var transitionWindow: QuickAccessTransitionWindow?
@@ -42,7 +47,7 @@ final class QuickAccessWindow: NSPanel {
 
     var canFollowPointer: Bool {
         isVisible && !isClosing && !isAnimatingEntrance && transitionWindow == nil
-            && alphaValueBeforeDrag == nil && !isAutoDismissSuspended
+            && alphaValueBeforeDrag == nil && !isAutoDismissHeld
     }
 
     init(
@@ -147,9 +152,60 @@ final class QuickAccessWindow: NSPanel {
         hostingView.layer?.cornerCurve = .continuous
         hostingView.layer?.masksToBounds = true
 
+        let menu = NSMenu()
+        menu.delegate = self
+        hostingView.menu = menu
         self.contentView = hostingView
+        rebuildContextMenu()
         self.contentView?.wantsLayer = true
         self.contentView?.layer?.backgroundColor = NSColor.clear.cgColor
+    }
+
+    private func rebuildContextMenu() {
+        guard let menu = contentView?.menu else { return }
+        menu.removeAllItems()
+        func add(_ title: String, _ action: Selector) {
+            menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
+        }
+
+        add(String(localized: "Copy"), #selector(menuCopy))
+        add(String(localized: "Save"), #selector(menuSave))
+        add(String(localized: "Save As…"), #selector(menuSaveAs))
+        menu.addItem(.separator())
+        add(String(localized: "Annotate"), #selector(menuAnnotate))
+        add(String(localized: "Extract Text"), #selector(menuOCR))
+        add(String(localized: "Translate"), #selector(menuTranslate))
+        add(String(localized: "Pin to Screen"), #selector(menuPin))
+        menu.addItem(.separator())
+        if onShowInFinder != nil {
+            add(String(localized: "Show in Finder"), #selector(menuShowInFinder))
+            menu.addItem(.separator())
+        }
+        add(String(localized: "Close"), #selector(menuClose))
+    }
+
+    @objc private func menuCopy() { onCopy?() }
+    @objc private func menuSave() { onSave?() }
+    @objc private func menuSaveAs() { onSaveAs?() }
+    @objc private func menuAnnotate() { onAnnotate?() }
+    @objc private func menuOCR() { onOCR?() }
+    @objc private func menuTranslate() { onTranslate?() }
+    @objc private func menuPin() { onPin?() }
+    @objc private func menuShowInFinder() { onShowInFinder?() }
+    @objc private func menuClose() { onClose?() }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        rebuildContextMenu()
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        isContextMenuOpen = true
+        stopAutoDismissTimer()
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        isContextMenuOpen = false
+        refreshAutoDismissAfterInteraction()
     }
 
     private static func targetLanguageDisplay(settings: AppSettings) -> String? {
@@ -195,16 +251,13 @@ final class QuickAccessWindow: NSPanel {
 
     func resumeAutoDismiss() {
         isAutoDismissSuspended = false
-        // No hover exit arrives while the modal panel owns the events, so the
-        // flag still says "inside" from the click that opened it. Ask where the
-        // pointer actually is.
-        isPointerInside = frame.contains(pointerLocation())
-        guard !isClosing, alphaValueBeforeDrag == nil else { return }
-        if isPointerInside {
-            stopAutoDismissTimer()
-        } else {
-            scheduleAutoDismissTimerIfNeeded()
-        }
+        refreshAutoDismissAfterInteraction()
+    }
+
+    private func refreshAutoDismissAfterInteraction() {
+        guard !isAutoDismissHeld else { return }
+        // A menu or save panel can consume the hover exit event.
+        hoverChanged(frame.contains(pointerLocation()))
     }
 
     private func showAfterExternalDrag() {
@@ -468,7 +521,7 @@ final class QuickAccessWindow: NSPanel {
 
     private func scheduleAutoDismissTimerIfNeeded() {
         stopAutoDismissTimer()
-        guard !isAutoDismissSuspended, !isClosing, alphaValueBeforeDrag == nil,
+        guard !isAutoDismissHeld, !isClosing, alphaValueBeforeDrag == nil,
               settings.quickAccessAutoClose else { return }
 
         autoDismissTimer = Timer.scheduledTimer(
@@ -478,7 +531,7 @@ final class QuickAccessWindow: NSPanel {
             Task { @MainActor in
                 // The timer can fire on the same turn as Save As; a close queued
                 // before suspendAutoDismiss() must not take the card away.
-                guard let self, !self.isClosing, !self.isAutoDismissSuspended,
+                guard let self, !self.isClosing, !self.isAutoDismissHeld,
                       self.alphaValueBeforeDrag == nil else { return }
                 self.onClose?()
             }
