@@ -107,7 +107,7 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
         self.isOpaque = false
         self.backgroundColor = .clear
         self.hasShadow = false
-        self.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        self.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         self.isMovableByWindowBackground = true
         self.animationBehavior = .utilityWindow
         self.hidesOnDeactivate = false
@@ -570,7 +570,7 @@ private final class QuickAccessTransitionWindow: NSPanel {
         isOpaque = false
         backgroundColor = .clear
         hasShadow = true
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         hidesOnDeactivate = false
         contentView = imageView
     }
