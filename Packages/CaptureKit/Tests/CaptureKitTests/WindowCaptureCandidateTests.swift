@@ -78,6 +78,7 @@ struct WindowCaptureCandidateTests {
         "Excludes full-screen system overlay windows",
         arguments: [
             ("Dock", "com.apple.dock"),
+            ("Notification Center", "com.apple.notificationcenterui"),
             ("Window Manager", "com.apple.WindowManager"),
             ("Wallpaper", "com.apple.wallpaper"),
         ]
