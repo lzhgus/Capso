@@ -162,6 +162,7 @@ final class CaptureOverlayView: NSView {
                 let newPreset = self.settings.capturePreset
                 guard newPreset != self.activePreset else { return }
                 self.activePreset = newPreset
+                guard self.window?.isVisible == true else { return }
 
                 if self.activePreset.isFixedSize {
                     self.restoreCursorIfNeeded()

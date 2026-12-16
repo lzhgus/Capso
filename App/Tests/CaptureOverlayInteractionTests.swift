@@ -5,6 +5,31 @@ import SharedKit
 
 @MainActor
 final class CaptureOverlayInteractionTests: XCTestCase {
+    func testDismissedOverlayReleasesItsViewWhileWindowLookupIsPending() throws {
+        let (settings, suite) = makeSettings()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let screen = try XCTUnwrap(NSScreen.main)
+        weak var dismissedWindow: CaptureOverlayWindow?
+        weak var dismissedView: CaptureOverlayView?
+        let callback = try autoreleasepool {
+            let window = CaptureOverlayWindow(
+                screen: screen, settings: settings, handlesGlobalKeyEvents: false,
+                smartSelection: .recording
+            )
+            let view = try XCTUnwrap(window.contentView as? CaptureOverlayView)
+            dismissedWindow = window
+            dismissedView = view
+            // Stay on the main actor until after dismissal so the lookup cannot finish first.
+            CaptureOverlayWindow.attachWindowSnapCandidates(to: [window], excluding: []) { [] }
+            window.deactivate()
+            return try XCTUnwrap(view.onWindowSelected)
+        }
+        withExtendedLifetime(callback) {
+            XCTAssertNil(dismissedWindow)
+            XCTAssertNil(dismissedView)
+        }
+    }
+
     func testEscapeEventClearsMultiSelectionWithoutCancellingOtherDisplayOverlay() throws {
         let (settings, defaultsSuiteName) = makeSettings()
         defer { UserDefaults.standard.removePersistentDomain(forName: defaultsSuiteName) }

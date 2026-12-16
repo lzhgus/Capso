@@ -99,8 +99,8 @@ final class CaptureOverlayWindow: NSPanel {
             self.onAreaSelected?(rect, screen)
         }
         overlayView.onWindowSelected = { [weak self] windowID in
-            guard let self, let window = overlayView.windowInfo(for: windowID) else { return }
-            onWindowSelected?(window)
+            guard let self, let window = self.overlayView.windowInfo(for: windowID) else { return }
+            self.onWindowSelected?(window)
         }
         overlayView.onWindowsSelected = { [weak self] windowIDs in
             self?.onWindowsSelected?(windowIDs)
@@ -151,13 +151,19 @@ final class CaptureOverlayWindow: NSPanel {
     }
 
     /// Present first. Window enumeration can take a few hundred milliseconds on a cold launch.
-    static func attachWindowSnapCandidates(to overlays: [CaptureOverlayWindow], excluding panels: [NSWindow]) {
+    static func attachWindowSnapCandidates(
+        to overlays: [CaptureOverlayWindow],
+        excluding panels: [NSWindow],
+        enumerateWindows: @escaping @Sendable () async throws -> [WindowInfo] = ContentEnumerator.windows
+    ) {
         guard !overlays.isEmpty else { return }
         let excluded = Set((panels + overlays).map { CGWindowID($0.windowNumber) })
+        let targets = NSHashTable<CaptureOverlayWindow>.weakObjects()
+        overlays.forEach(targets.add)
         Task {
-            guard let windows = try? await ContentEnumerator.windows() else { return }
+            guard let windows = try? await enumerateWindows() else { return }
             let candidates = windows.filter { !excluded.contains($0.id) }
-            for overlay in overlays where overlay.isVisible {
+            for overlay in targets.allObjects where overlay.isVisible {
                 overlay.setWindowSnapCandidates(candidates)
             }
         }
