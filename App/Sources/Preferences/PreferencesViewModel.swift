@@ -82,6 +82,17 @@ final class PreferencesViewModel {
     }
 
     // MARK: Screenshots
+    var quickScreenshot: Bool {
+        get {
+            access(keyPath: \.quickScreenshot)
+            return settings.quickScreenshot
+        }
+        set {
+            withMutation(keyPath: \.quickScreenshot) {
+                settings.quickScreenshot = newValue
+            }
+        }
+    }
     var screenshotShowPreview: Bool {
         get {
             access(keyPath: \.screenshotShowPreview)
@@ -441,14 +452,14 @@ final class PreferencesViewModel {
             }
         }
     }
-    var openEditorAfterRecording: Bool {
+    var recordingCompletion: RecordingCompletion {
         get {
-            access(keyPath: \.openEditorAfterRecording)
-            return settings.openEditorAfterRecording
+            access(keyPath: \.recordingCompletion)
+            return settings.recordingCompletion
         }
         set {
-            withMutation(keyPath: \.openEditorAfterRecording) {
-                settings.openEditorAfterRecording = newValue
+            withMutation(keyPath: \.recordingCompletion) {
+                settings.recordingCompletion = newValue
             }
         }
     }

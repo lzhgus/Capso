@@ -43,4 +43,21 @@ struct RecordingVideoGeometryTests {
 
         #expect(dims == RecordingVideoDimensions(w: 320, h: 242))
     }
+
+    @Test("Resolution fits the selected pixels without stretching or upscaling")
+    func limitsRecordingResolution() {
+        let landscape = CGRect(x: 100, y: 80, width: 1440, height: 900)
+        let portrait = CGRect(x: 0, y: 0, width: 900, height: 1440)
+        #expect(RecordingVideoGeometry.dimensions(for: landscape, pointPixelScale: 2, resolution: .hd1080)
+                == RecordingVideoDimensions(w: 1728, h: 1080))
+        #expect(RecordingVideoGeometry.dimensions(for: portrait, pointPixelScale: 2, resolution: .hd720)
+                == RecordingVideoDimensions(w: 720, h: 1152))
+        #expect(RecordingVideoGeometry.dimensions(for: landscape, pointPixelScale: 1, resolution: .uhd4K)
+                == RecordingVideoDimensions(w: 1440, h: 900))
+        #expect(RecordingVideoGeometry.dimensions(for: portrait, pointPixelScale: 2, resolution: .gif720)
+                == RecordingVideoDimensions(w: 450, h: 720))
+        let wide = CGRect(x: 0, y: 0, width: 3840, height: 1080)
+        #expect(RecordingVideoGeometry.dimensions(for: wide, pointPixelScale: 2, resolution: .uhd4K)
+                == RecordingVideoDimensions(w: 3840, h: 1080))
+    }
 }

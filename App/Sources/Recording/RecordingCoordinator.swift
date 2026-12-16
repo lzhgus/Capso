@@ -28,12 +28,7 @@ enum KeyPressOverlayPermissionDecision: Equatable {
     }
 }
 
-/// Orchestrates recording flow:
-/// 1. Show overlay for area selection (drag, or Space to switch to window selection)
-/// 2. Show recording toolbar (format, camera, mic, audio)
-/// 3. User clicks Record → start recording with selected area
-/// 4. Show controls (pause/stop/timer) + red border
-/// 5. Stop → finalize MP4
+/// Coordinates selection, recording and the session's preview, save or editor action.
 @MainActor
 @Observable
 final class RecordingCoordinator {
@@ -82,10 +77,7 @@ final class RecordingCoordinator {
     private var activeSelectionMode: RecordingSelectionMode?
 
     // Current recording inputs (used by restart)
-    private var currentRecordingFormat: RecordingFormatChoice?
-    private var currentCameraEnabled = false
-    private var currentMicEnabled = false
-    private var currentSystemAudioEnabled = false
+    private var currentRequest: RecordingRequest?
 
     init(settings: AppSettings) {
         self.settings = settings
@@ -103,18 +95,17 @@ final class RecordingCoordinator {
 
     // MARK: - Public API
 
-    /// Start the recording flow: show overlay for area selection.
+    var canStartRecordingFlow: Bool {
+        recorder.state == .idle && countdownWindow == nil && toolbarWindow == nil && overlayWindows.isEmpty
+    }
+
     func startRecordingFlow() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            guard let self else { return }
+            guard let self, canStartRecordingFlow else { return }
             if self.showRememberedRecordingArea() {
                 return
             }
-            if self.settings.recordingSelectsWindow {
-                self.requestWindowSelectionOverlay()
-            } else {
-                self.showAreaSelectionOverlay()
-            }
+            self.showAreaSelectionOverlay()
         }
     }
 
@@ -123,13 +114,13 @@ final class RecordingCoordinator {
     /// can confirm camera, microphone, system audio, format, and countdown.
     func startFullScreenRecordingFlow() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            self?.selectFullScreenForRecording()
+            guard let self, canStartRecordingFlow else { return }
+            selectFullScreenForRecording()
         }
     }
 
     func startRecordingFlow(withSelectedArea rect: CGRect, screen: NSScreen) {
-        dismissOverlay()
-        dismissToolbarUI()
+        guard canStartRecordingFlow else { return }
         handleAreaSelected(rect: rect, screen: screen)
     }
 
@@ -186,7 +177,6 @@ final class RecordingCoordinator {
     ) {
         dismissOverlay()
         activeSelectionMode = selectedMode
-        settings.recordingSelectsWindow = selectedMode == .window
 
         for screen in NSScreen.screens {
             let overlay = CaptureOverlayWindow(
@@ -194,15 +184,16 @@ final class RecordingCoordinator {
                 settings: settings,
                 handlesGlobalKeyEvents: overlayWindows.isEmpty,
                 presetsDisabled: true,
-                allowsMultiWindowSelection: false
+                allowsMultiWindowSelection: false,
+                smartSelection: selectedMode == .area ? .recording : nil
             )
             overlay.onAreaSelected = { [weak self] rect, screen in
                 self?.dismissOverlay()
                 self?.handleAreaSelected(rect: rect, screen: screen)
             }
-            overlay.onWindowSelected = { [weak self] windowID in
+            overlay.onWindowSelected = { [weak self] window in
                 self?.dismissOverlay()
-                self?.handleWindowSelected(windowID: windowID)
+                self?.handleWindowSelected(window)
             }
             overlay.onCancelled = { [weak self] in
                 self?.dismissOverlay()
@@ -217,6 +208,11 @@ final class RecordingCoordinator {
         }
 
         showSelectionModeWindow(selectedMode: selectedMode)
+        if selectedMode == .area {
+            CaptureOverlayWindow.attachWindowSnapCandidates(
+                to: overlayWindows, excluding: [selectionModeWindow].compactMap { $0 }
+            )
+        }
     }
 
     private func showRememberedRecordingArea() -> Bool {
@@ -273,7 +269,7 @@ final class RecordingCoordinator {
     }
 
     private func selectFullScreenForRecording() {
-        guard let screen = screenUnderPointer else {
+        guard let screen = CaptureOverlayWindow.screenUnderPointer else {
             return
         }
 
@@ -287,7 +283,7 @@ final class RecordingCoordinator {
     }
 
     private func showSelectionModeWindow(selectedMode: RecordingSelectionMode) {
-        guard let screen = screenUnderPointer else {
+        guard let screen = CaptureOverlayWindow.screenUnderPointer else {
             return
         }
 
@@ -308,13 +304,6 @@ final class RecordingCoordinator {
         )
         window.show()
         selectionModeWindow = window
-    }
-
-    private var screenUnderPointer: NSScreen? {
-        let location = NSEvent.mouseLocation
-        return NSScreen.screens.first(where: { $0.frame.contains(location) })
-            ?? NSScreen.main
-            ?? NSScreen.screens.first
     }
 
     static func windowEnumerationFallbackMode(
@@ -361,38 +350,20 @@ final class RecordingCoordinator {
         showToolbar(selectionViewRect: rect, screen: screen)
     }
 
-    private func handleWindowSelected(windowID: CGWindowID) {
-        Task {
-            let windows = try? await ContentEnumerator.windows()
-            guard let window = windows?.first(where: { $0.id == windowID }) else { return }
-
-            guard let screen = screenWithLargestIntersection(forGlobalTopLeftRect: window.frame)
-                    ?? NSScreen.main ?? NSScreen.screens.first else {
-                return
-            }
-            let pickedDisplayID = screen.displayID
-            selectedScreen = screen
-            selectedDisplayID = pickedDisplayID
-
-            let displayBounds = CGDisplayBounds(pickedDisplayID)
-            let displayLocalRect = CaptureDisplayGeometry.displayLocalRect(
-                fromGlobalTopLeftRect: window.frame,
-                displayBounds: displayBounds
-            )
-            guard !displayLocalRect.isNull, !displayLocalRect.isEmpty else { return }
-            selectedRect = displayLocalRect
-            selectedTarget = .window(windowID: windowID)
-
-            let screenFrame = screen.frame
-            let viewY = screenFrame.height - selectedRect.origin.y - selectedRect.height
-            let viewRect = CGRect(
-                x: selectedRect.origin.x,
-                y: viewY,
-                width: selectedRect.width,
-                height: selectedRect.height
-            )
-            showToolbar(selectionViewRect: viewRect, screen: screen)
-        }
+    private func handleWindowSelected(_ window: WindowInfo) {
+        guard let screen = screenWithLargestIntersection(forGlobalTopLeftRect: window.frame) else { return }
+        // Place the controls on the visible portion. ScreenCaptureKit records the entire window.
+        let visible = CaptureDisplayGeometry.displayLocalRect(
+            fromGlobalTopLeftRect: window.frame, displayBounds: CGDisplayBounds(screen.displayID)
+        )
+        guard !visible.isNull, !visible.isEmpty else { return }
+        selectedScreen = screen
+        selectedDisplayID = screen.displayID
+        selectedRect = visible
+        selectedTarget = .window(windowID: window.id)
+        var viewRect = visible
+        viewRect.origin.y = screen.frame.height - visible.maxY
+        showToolbar(selectionViewRect: viewRect, screen: screen, windowSize: window.frame.size)
     }
 
     private func screenWithLargestIntersection(forGlobalTopLeftRect rect: CGRect) -> NSScreen? {
@@ -406,7 +377,7 @@ final class RecordingCoordinator {
 
     // MARK: - Step 2: Recording Toolbar
 
-    private func showToolbar(selectionViewRect: CGRect, screen: NSScreen) {
+    private func showToolbar(selectionViewRect: CGRect, screen: NSScreen, windowSize: CGSize? = nil) {
         // `selectionViewRect` is view-local (0-based, bottom-left origin on
         // the given screen). Both `SelectionBorderWindow` and
         // `RecordingToolbarWindow` position themselves in GLOBAL AppKit
@@ -425,21 +396,17 @@ final class RecordingCoordinator {
 
         toolbarWindow = RecordingToolbarWindow(
             selectionRect: globalSelectionRect,
+            windowSize: windowSize,
             screen: screen,
             settings: settings,
-            onRecord: { [weak self] format, cameraEnabled, cameraDeviceID, micEnabled, systemAudioEnabled in
+            onRecord: { [weak self] request in
                 guard let self else { return }
                 let willShowCountdown = self.settings.showCountdown && self.selectedScreen != nil
-                self.dismissToolbarUI(keepCamera: cameraEnabled, removeEscapeMonitors: !willShowCountdown)
-                if let cameraDeviceID {
+                self.dismissToolbarUI(keepCamera: request.cameraEnabled, removeEscapeMonitors: !willShowCountdown)
+                if let cameraDeviceID = request.cameraDeviceID {
                     self.cameraManager.selectedDeviceID = cameraDeviceID
                 }
-                self.startRecording(
-                    format: format,
-                    cameraEnabled: cameraEnabled,
-                    micEnabled: micEnabled,
-                    systemAudioEnabled: systemAudioEnabled
-                )
+                self.startRecording(request)
             },
             onCameraToggled: { [weak self] enabled, deviceID in
                 guard let self else { return false }
@@ -586,41 +553,8 @@ final class RecordingCoordinator {
 
     // MARK: - Step 3: Start Recording
 
-    private func makeRecordingConfig(
-        format: RecordingKit.RecordingFormat,
-        fps: Int,
-        captureSystemAudio: Bool,
-        captureMicrophone: Bool,
-        showCursor: Bool
-    ) -> RecordingConfig {
-        switch selectedTarget ?? .displayArea(displayID: selectedDisplayID, rect: selectedRect) {
-        case .displayArea(let displayID, let rect):
-            return RecordingConfig(
-                captureRect: rect,
-                displayID: displayID,
-                format: format,
-                fps: fps,
-                captureSystemAudio: captureSystemAudio,
-                captureMicrophone: captureMicrophone,
-                showCursor: showCursor
-            )
-        case .window(let windowID):
-            return RecordingConfig(
-                windowID: windowID,
-                format: format,
-                fps: fps,
-                captureSystemAudio: captureSystemAudio,
-                captureMicrophone: captureMicrophone,
-                showCursor: showCursor
-            )
-        }
-    }
-
     private func startRecording(
-        format: RecordingFormatChoice,
-        cameraEnabled: Bool,
-        micEnabled: Bool,
-        systemAudioEnabled: Bool,
+        _ request: RecordingRequest,
         restoredCameraPiPState: CameraPiPRestorationState? = nil
     ) {
         // Resolve Input Monitoring before creating any recording UI. Opening
@@ -640,24 +574,18 @@ final class RecordingCoordinator {
         }
         let keyPressOverlayReady = keyPressOverlayDecision == .showOverlay
 
-        currentRecordingFormat = format
-        currentCameraEnabled = cameraEnabled
-        currentMicEnabled = micEnabled
-        currentSystemAudioEnabled = systemAudioEnabled
-
-        // Editor flow renders the cursor from telemetry, so avoid baking the
-        // hardware cursor into the source video in that path. The quick-preview
-        // flow still keeps the native hardware cursor in the captured file.
-        var config = makeRecordingConfig(
-            format: format == .gif ? .gif : .video,
-            fps: 30,
-            captureSystemAudio: systemAudioEnabled,
-            captureMicrophone: micEnabled,
-            showCursor: settings.openEditorAfterRecording ? false : settings.showCursor
+        currentRequest = request
+        let cameraEnabled = request.cameraEnabled
+        // The editor reconstructs the cursor from telemetry instead of baking it in.
+        var config = RecordingConfig(
+            target: selectedTarget ?? .displayArea(displayID: selectedDisplayID, rect: selectedRect),
+            profile: request.profile,
+            captureSystemAudio: request.systemAudioEnabled,
+            captureMicrophone: request.micEnabled,
+            showCursor: request.completion != .edit && settings.showCursor
         )
-        if micEnabled {
-            // An unplugged device falls back to the system default, matching the toolbar.
-            config.microphoneDeviceID = settings.recordingMicDeviceID
+        if config.captureMicrophone {
+            config.microphoneDeviceID = request.microphoneDeviceID
                 .flatMap { AVCaptureDevice(uniqueID: $0)?.uniqueID }
         }
 
@@ -726,48 +654,19 @@ final class RecordingCoordinator {
 
     /// `afterStop` runs only once the recording was stopped and saved.
     func stopRecording(afterStop: (@MainActor () -> Void)? = nil) {
+        let completion = currentRequest?.completion ?? settings.recordingCompletion
         Task {
             do {
                 let result = try await recorder.stopRecording()
                 let cursorTelemetryURL = stopCursorTelemetry()
                 hideRecordingUI()
-
-                let tempURL = result.fileURL
-
-                // Save to history immediately (before user decides to Save/discard)
-                let format = result.format as RecordingKit.RecordingFormat
-                let entryID = UUID()
-                saveRecordingToHistory(
-                    url: tempURL,
-                    format: format,
-                    entryID: entryID,
-                    cursorTelemetryURL: cursorTelemetryURL,
-                    info: HistoryRecordingInfo(
-                        showsCursor: settings.showCursor,
-                        recordingAreaWidth: result.size.width,
-                        recordingAreaHeight: result.size.height
-                    )
-                )
-                startAutomaticClipboardCopyIfNeeded(url: tempURL, format: format)
-                startAutomaticUploadIfNeeded(url: tempURL, format: format, entryID: entryID)
-
-                if settings.openEditorAfterRecording {
-                    // Open the full recording editor (trim, zoom, export)
-                    openEditor(
-                        tempURL: tempURL,
-                        cursorTelemetryURL: cursorTelemetryURL,
-                        showsCursor: settings.showCursor,
-                        recordingAreaSize: result.size,
-                        outputFormat: EditorOutputFormat(recordingFormat: format)
-                    )
-                } else {
-                    // Quick-preview flow: show thumbnail preview with Save/Copy/Discard
-                    let thumbnail = await VideoThumbnail.extractThumbnail(from: tempURL)
-                    let nsThumb = thumbnail.map { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }
-                    let size = VideoThumbnail.formattedFileSize(VideoThumbnail.fileSize(at: tempURL))
-                    let duration = VideoThumbnail.formattedDuration(result.duration)
-                    showRecordingPreview(thumbnail: nsThumb, duration: duration, fileSize: size,
-                                        tempURL: tempURL, format: format)
+                let saved = await finishRecording(result, cursorTelemetryURL: cursorTelemetryURL, completion: completion)
+                if completion == .save {
+                    if let saved {
+                        CaptureCoordinator.postNotification(title: String(localized: "Recording saved"), body: saved.path)
+                    } else {
+                        showRecordingSaveFailureAlert(format: result.format)
+                    }
                 }
                 afterStop?()
             } catch {
@@ -775,6 +674,48 @@ final class RecordingCoordinator {
                 hideRecordingUI()
             }
         }
+    }
+
+    /// Only direct save produces a final file here. A failed export keeps the source available for retry.
+    func finishRecording(
+        _ result: RecordingResult, cursorTelemetryURL: URL?, completion: RecordingCompletion
+    ) async -> URL? {
+        let url = result.fileURL
+        let format = result.format
+        let entryID = UUID()
+        // Finish copying the editable source before a fast export can remove it.
+        await saveRecordingToHistory(
+            url: url, format: format, entryID: entryID, cursorTelemetryURL: cursorTelemetryURL,
+            info: HistoryRecordingInfo(
+                showsCursor: settings.showCursor,
+                recordingAreaWidth: result.size.width,
+                recordingAreaHeight: result.size.height
+            )
+        )
+        startAutomaticClipboardCopyIfNeeded(url: url, format: format)
+        startAutomaticUploadIfNeeded(url: url, format: format, entryID: entryID)
+        switch completion {
+        case .edit:
+            openEditor(
+                tempURL: url, cursorTelemetryURL: cursorTelemetryURL, showsCursor: settings.showCursor,
+                recordingAreaSize: result.size, outputFormat: EditorOutputFormat(recordingFormat: format)
+            )
+            return nil
+        case .save:
+            if let saved = await exportRecording(url, format: format) { return saved }
+        case .preview:
+            break
+        }
+        let thumbnail = await VideoThumbnail.extractThumbnail(from: url)
+        let image = thumbnail.map { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }
+        showRecordingPreview(
+            thumbnail: image, duration: VideoThumbnail.formattedDuration(result.duration),
+            fileSize: VideoThumbnail.formattedFileSize(VideoThumbnail.fileSize(at: url)),
+            tempURL: url, format: format
+        )
+        // A failed direct save leaves a retry prompt. Keep it until the user acts.
+        if completion == .save { recordingPreviewWindow?.cancelAutoDismissForSave() }
+        return nil
     }
 
     private func handleRecordingInterrupted(error: Error) {
@@ -853,8 +794,8 @@ final class RecordingCoordinator {
     }
 
     private func restartRecording() {
-        guard let format = currentRecordingFormat else { return }
-        let restoredCameraPiPState = currentCameraEnabled ? cameraPiPWindow?.restartRestorationState : nil
+        guard let request = currentRequest else { return }
+        let restoredCameraPiPState = request.cameraEnabled ? cameraPiPWindow?.restartRestorationState : nil
 
         Task {
             do {
@@ -863,13 +804,7 @@ final class RecordingCoordinator {
                 try? FileManager.default.removeItem(at: result.fileURL)
                 hideRecordingUI()
 
-                startRecording(
-                    format: format,
-                    cameraEnabled: currentCameraEnabled,
-                    micEnabled: currentMicEnabled,
-                    systemAudioEnabled: currentSystemAudioEnabled,
-                    restoredCameraPiPState: restoredCameraPiPState
-                )
+                startRecording(request, restoredCameraPiPState: restoredCameraPiPState)
             } catch {
                 print("Failed to restart recording: \(error)")
                 hideRecordingUI()
@@ -909,29 +844,41 @@ final class RecordingCoordinator {
     ) async -> URL? {
         let exportFormat: ExportFormat = format == .gif ? .gif : .mp4
         let fileFormat: FileFormat = format == .gif ? .gif : .mp4
-        let destURL: URL
-        if let destinationOverride {
-            destURL = destinationOverride
-        } else {
-            let exportDir = settings.exportLocation
-            let fileName = FileNaming.generateFileName(for: .recording, format: fileFormat)
-            destURL = exportDir.appendingPathComponent(fileName)
-        }
+        let destURL = destinationOverride ?? FileNaming.generateFileURL(
+            in: settings.exportLocation, type: .recording, format: fileFormat
+        )
         let exportDir = destURL.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
-
+        // Both encoders may replace their destination. Publish only a completed file.
+        let stagingURL = exportDir.appendingPathComponent(".capso-\(UUID().uuidString)")
+            .appendingPathExtension(destURL.pathExtension)
+        defer { try? FileManager.default.removeItem(at: stagingURL) }
         let options = ExportOptions(
             format: exportFormat,
-            quality: settings.exportQuality,
-            destination: destURL
+            // ScreenRecorder has already encoded the session's selected dimensions and frame rate.
+            quality: .maximum,
+            destination: stagingURL
         )
 
         do {
+            try FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
             if deleteSourceOnSuccess,
                let copyTask = automaticClipboardCopyTasks[tempURL] {
                 _ = await copyTask.value
             }
-            let result = try await VideoExporter.export(source: tempURL, options: options, progress: progress)
+            let exported = try await VideoExporter.export(source: tempURL, options: options, progress: progress)
+            var result = destURL
+            var suffix = 2
+            while true {
+                do {
+                    try FileManager.default.moveItem(at: exported, to: result)
+                    break
+                } catch CocoaError.fileWriteFileExists {
+                    let name = destURL.deletingPathExtension().lastPathComponent
+                    result = exportDir.appendingPathComponent("\(name) \(suffix)")
+                        .appendingPathExtension(destURL.pathExtension)
+                    suffix += 1
+                }
+            }
             if deleteSourceOnSuccess {
                 if let sourceTask = automaticUploadSourceTasks[tempURL] {
                     _ = await sourceTask.value
@@ -959,7 +906,7 @@ final class RecordingCoordinator {
                 return
             }
             guard let savedURL = await exportRecording(url, format: .video) else { return }
-            saveRecordingToHistory(url: savedURL, format: .video, entryID: UUID())
+            await saveRecordingToHistory(url: savedURL, format: .video, entryID: UUID())
             CaptureCoordinator.postNotification(
                 title: String(localized: "Recording recovered"),
                 body: String(localized: "Capso quit unexpectedly during a recording. What was captured has been saved to \(savedURL.deletingLastPathComponent().path).")
@@ -1156,17 +1103,13 @@ final class RecordingCoordinator {
         let destinationURL = clipboardDir
             .appendingPathComponent("capso_clipboard_\(UUID().uuidString).\(FileNaming.fileExtension(for: fileFormat))")
 
-        let exportedURL = await exportRecording(
+        return await exportRecording(
             tempURL,
             format: format,
             destinationOverride: destinationURL,
             deleteSourceOnSuccess: deleteSourceOnSuccess,
             progress: progress
         )
-        if exportedURL == nil {
-            try? FileManager.default.removeItem(at: destinationURL)
-        }
-        return exportedURL
     }
 
     private func copyRecordingToClipboard(
@@ -1483,10 +1426,10 @@ final class RecordingCoordinator {
         entryID: UUID,
         cursorTelemetryURL: URL? = nil,
         info: HistoryRecordingInfo? = nil
-    ) {
+    ) async {
         guard let historyCoordinator else { return }
         let mode: HistoryCaptureMode = format == .gif ? .gif : .recording
-        historyCoordinator.saveRecording(
+        await historyCoordinator.saveRecording(
             url: url,
             mode: mode,
             entryID: entryID,

@@ -49,7 +49,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Show tooltips faster (default is ~2s, reduce to 0.3s)
         UserDefaults.standard.set(300, forKey: "NSInitialToolTipDelay")
 
-        migrateShortcutsIfNeeded()
+        CaptureShortcuts.installIfNeeded(defaults: .standard, storedNames: KeyboardShortcuts.storedNames) {
+            KeyboardShortcuts.setShortcut($1, for: $0)
+        }
         settings.startTrial()
         captureCoordinator = CaptureCoordinator(settings: settings)
         recordingCoordinator = RecordingCoordinator(settings: settings)
@@ -125,23 +127,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 await TextRecognizer.prewarm()
             }
         }
-    }
-
-    /// One-time migration: clear stale KeyboardShortcuts UserDefaults so new defaults apply.
-    private func migrateShortcutsIfNeeded() {
-        let migrationKey = "shortcutsMigratedToOptionShift"
-        if !UserDefaults.standard.bool(forKey: migrationKey) {
-            KeyboardShortcuts.reset(.captureArea, .captureFullscreen, .captureWindow, .captureText, .recordScreen)
-            UserDefaults.standard.set(true, forKey: migrationKey)
-        }
-
-        let translationMigrationKey = "captureAndTranslateShortcutMigratedToOptionShift"
-        guard !UserDefaults.standard.bool(forKey: translationMigrationKey) else { return }
-        let oldDefault = KeyboardShortcuts.Shortcut(.t, modifiers: [.command, .shift])
-        if KeyboardShortcuts.getShortcut(for: .captureAndTranslate) == oldDefault {
-            KeyboardShortcuts.reset(.captureAndTranslate)
-        }
-        UserDefaults.standard.set(true, forKey: translationMigrationKey)
     }
 
     private func registerGlobalShortcuts() {

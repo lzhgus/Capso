@@ -41,6 +41,7 @@ final class CaptureOverlayView: NSView {
     /// Screenshot window capture supports Shift multi-select; recording keeps
     /// its existing single-window behavior even though it shares this view.
     private let allowsMultiWindowSelection: Bool
+    let smartSelection: SmartSelection?
 
     private var mode: CaptureOverlayMode = .area
     private var isDragging = false
@@ -70,7 +71,7 @@ final class CaptureOverlayView: NSView {
     private var selectedWindowIDs: [CGWindowID] = []
     private var isShiftHeld = false
 
-    // Window snapping for the All-in-One overlay: hovering a window highlights
+    // In smart selection, hovering a window highlights
     // it and a plain click snaps the selection to its frame. Only an area
     // overlay that explicitly receives candidates uses this; every other area
     // capture gets an empty list and behaves exactly as before.
@@ -113,9 +114,11 @@ final class CaptureOverlayView: NSView {
         settings: AppSettings,
         safeAreaTopInset: CGFloat,
         presetsDisabled: Bool = false,
-        allowsMultiWindowSelection: Bool = true
+        allowsMultiWindowSelection: Bool = true,
+        smartSelection: SmartSelection? = nil
     ) {
         self.settings = settings
+        self.smartSelection = smartSelection
         self.safeAreaTopInset = safeAreaTopInset
         // Presets are disabled when explicitly requested (OCR/Recording) or when
         // the user has turned off the feature in Settings.
@@ -431,6 +434,14 @@ final class CaptureOverlayView: NSView {
                     }
                 }
                 drawPresetBadge(in: context)
+                if smartSelection != nil {
+                    drawBottomHintBadge(
+                        text: smartSelection == .screenshot && settings.quickScreenshot
+                            ? String(localized: "Click or drag to copy · Hold ⌘ for tools · F for full screen")
+                            : String(localized: "Click a window · Drag for an area · F for full screen · Esc to cancel"),
+                        in: context
+                    )
+                }
             }
         }
     }
@@ -867,6 +878,10 @@ final class CaptureOverlayView: NSView {
         return windowSnapCandidates
     }
 
+    func windowInfo(for id: CGWindowID) -> WindowInfo? {
+        hitTestWindows.first { $0.id == id }
+    }
+
     private func windowAtViewPoint(_ point: NSPoint) -> WindowInfo? {
         guard !windowSnapCandidates.isEmpty else { return nil }
         return windowUnderCursor(at: viewPointToScreenPoint(point))
@@ -1066,7 +1081,11 @@ final class CaptureOverlayView: NSView {
                let window = snapPressWindow,
                let snapped = snappedSelectionRect(for: window) {
                 restoreCursorIfNeeded()
-                onSelectionComplete?(snapped)
+                if smartSelection == .recording {
+                    onWindowSelected?(window.id)
+                } else {
+                    onSelectionComplete?(snapped)
+                }
                 needsDisplay = true
                 return
             }

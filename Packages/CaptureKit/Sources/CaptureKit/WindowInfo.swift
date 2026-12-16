@@ -11,16 +11,27 @@ public struct WindowInfo: Identifiable, Sendable {
     public let isOnScreen: Bool
     public let windowLayer: Int
 
+    public init(
+        id: CGWindowID, title: String, appName: String, appBundleIdentifier: String? = nil,
+        frame: CGRect, isOnScreen: Bool = true, windowLayer: Int = 0
+    ) {
+        self.id = id
+        self.title = title
+        self.appName = appName
+        self.appBundleIdentifier = appBundleIdentifier
+        self.frame = frame
+        self.isOnScreen = isOnScreen
+        self.windowLayer = windowLayer
+    }
+
     public init(from scWindow: SCWindow) {
-        let trimmedTitle = scWindow.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let fallbackTitle = scWindow.owningApplication?.applicationName ?? "Untitled Window"
-        self.id = scWindow.windowID
-        self.title = trimmedTitle.isEmpty ? fallbackTitle : trimmedTitle
-        self.appName = scWindow.owningApplication?.applicationName ?? ""
-        self.appBundleIdentifier = scWindow.owningApplication?.bundleIdentifier
-        self.frame = scWindow.frame
-        self.isOnScreen = scWindow.isOnScreen
-        self.windowLayer = scWindow.windowLayer
+        let title = scWindow.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let app = scWindow.owningApplication
+        self.init(
+            id: scWindow.windowID, title: title.isEmpty ? (app?.applicationName ?? "Untitled Window") : title,
+            appName: app?.applicationName ?? "", appBundleIdentifier: app?.bundleIdentifier,
+            frame: scWindow.frame, isOnScreen: scWindow.isOnScreen, windowLayer: scWindow.windowLayer
+        )
     }
 }
 

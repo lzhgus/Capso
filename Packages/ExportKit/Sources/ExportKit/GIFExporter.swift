@@ -128,11 +128,16 @@ enum GIFExporter {
         // Subsample to target fps and emit frames with their actual
         // presentation-time gaps as the GIF delay (so the GIF's total
         // duration always matches the source).
-        let targetInterval = 1.0 / targetFps
-        let minGifDelay = 0.02
         var nextSampleTime: Double = 0
         var pendingImage: CGImage?
-        var pendingTime: Double = 0
+        // GIF stores whole centiseconds. Round the timeline rather than each
+        // delay independently so rates like 15 fps stay in sync.
+        var writtenCentiseconds = 0
+        func writeFrame(_ image: CGImage, until end: Double) {
+            let delay = max(2, Int((end * 100).rounded()) - writtenCentiseconds)
+            addGifFrame(dest: dest, image: image, delay: Double(delay) / 100)
+            writtenCentiseconds += delay
+        }
         var emittedCount = 0
         let sRGB = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
@@ -142,9 +147,6 @@ enum GIFExporter {
             let pts = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
             guard pts.isFinite else { continue }
 
-            // Subsample to target fps using `+= interval` (drift-tolerant
-            // greedy keep). For dense sources this gives an even subsample;
-            // for sparse sources it always emits the next available frame.
             if pts < nextSampleTime { continue }
 
             guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { continue }
@@ -156,14 +158,14 @@ enum GIFExporter {
 
             // Flush the previously-held frame with its true on-screen delay.
             if let prev = pendingImage {
-                let delay = max(minGifDelay, pts - pendingTime)
-                addGifFrame(dest: dest, image: prev, delay: delay)
+                writeFrame(prev, until: pts)
                 emittedCount += 1
             }
 
             pendingImage = cgImage
-            pendingTime = pts
-            nextSampleTime += targetInterval
+            // Derive each deadline from its index. Adding 0.04 repeatedly
+            // can move the deadline just beyond a valid 25 fps timestamp.
+            nextSampleTime = Double(emittedCount + 1) / targetFps
 
             progress?(min(0.99, pts / totalSeconds))
             status?(ExportStatus(stage: .encoding, fractionCompleted: min(0.99, pts / totalSeconds)))
@@ -173,9 +175,8 @@ enum GIFExporter {
             throw ExportError.frameExtractionFailed
         }
 
-        // Flush the final pending frame with one target-interval delay.
         if let last = pendingImage {
-            addGifFrame(dest: dest, image: last, delay: max(minGifDelay, targetInterval))
+            writeFrame(last, until: totalSeconds)
             emittedCount += 1
         }
 

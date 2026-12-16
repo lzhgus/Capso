@@ -29,7 +29,10 @@ final class CaptureAllInOneToolbarWindow {
 
     var onPresetChanged: ((CapturePreset) -> Void)?
     var onArea: ((CGRect) -> Void)?
-    var onFullscreen: (() -> Void)?
+    enum LongCapture { case scrolling, subtitles }
+    enum ImageAction { case translate, share }
+    var onImageAction: ((ImageAction, CGImage?, CGRect) -> Void)?
+    var canShareToCloud = false
     var onWindow: (() -> Void)?
     var onScrolling: ((CGRect) -> Void)?
     var onSubtitles: ((CGRect) -> Void)?
@@ -168,24 +171,17 @@ final class CaptureAllInOneToolbarWindow {
         let hostingView = AllInOneToolbarHostingView(rootView: CaptureAllInOneToolbarView(
             state: toolbarState,
             isSideRail: frozenImage != nil,
-            onChromeStateChanged: { [weak self] in
-                self?.layoutChrome(animated: true)
-            },
             onArea: { [weak self] in
                 guard let self else { return }
                 self.onArea?(self.screenLocalSelectionRect)
             },
-            onFullscreen: { [weak self] in self?.onFullscreen?() },
+            onFullscreen: { [weak self] in self?.selectFullScreen() },
             onWindow: { [weak self] in self?.onWindow?() },
-            onScrolling: { [weak self] in
-                guard let self else { return }
-                self.onScrolling?(self.screenLocalSelectionRect)
-            },
             canCaptureSubtitles: onSubtitles != nil,
-            onSubtitles: { [weak self] in
-                guard let self else { return }
-                self.onSubtitles?(self.screenLocalSelectionRect)
-            },
+            canShareToCloud: canShareToCloud,
+            canRecordSelection: onRecording != nil,
+            onLongCapture: { [weak self] mode in self?.startLongCapture(mode) },
+            onImageAction: { [weak self] action in self?.performImageAction(action) },
             onTimer: { [weak self] in
                 guard let self else { return }
                 self.onTimer?(self.screenLocalSelectionRect)
@@ -239,7 +235,7 @@ final class CaptureAllInOneToolbarWindow {
 
         let margin: CGFloat = 12
         let gap: CGFloat = 12
-        let toolbarWidth = min(max(1060, selectionRect.width), screen.visibleFrame.width - margin * 2)
+        let toolbarWidth = min(660, screen.visibleFrame.width - margin * 2)
         let toolbarHeight: CGFloat = 78
 
         let minX = screen.visibleFrame.minX + margin
@@ -308,11 +304,33 @@ final class CaptureAllInOneToolbarWindow {
     private func updateToolbarState() {
         toolbarState.width = max(1, Int(screenLocalSelectionRect.width.rounded()))
         toolbarState.height = max(1, Int(screenLocalSelectionRect.height.rounded()))
-        let shouldCompact = frozenImage != nil
-            && CaptureChromeLayout.startsWithCompactSideRail
-        if toolbarState.isCompact != shouldCompact {
-            toolbarState.isCompact = shouldCompact
-            toolbarState.showsOverflow = false
+    }
+
+    func selectFullScreen() {
+        activePreset = .freeform
+        toolbarState.activePreset = .freeform
+        selectionOverlayView?.setActivePreset(.freeform)
+        selectionOverlayView?.setSelectionRect(screenLocalBounds)
+        updateSelection(screenLocalBounds)
+    }
+
+    func startLongCapture(_ mode: LongCapture) {
+        switch mode {
+        case .scrolling: onScrolling?(screenLocalSelectionRect)
+        case .subtitles: onSubtitles?(screenLocalSelectionRect)
+        }
+    }
+
+    private func performImageAction(_ action: ImageAction) {
+        let rect = screenLocalSelectionRect
+        guard let annotationOverlay else {
+            onImageAction?(action, nil, rect)
+            return
+        }
+        annotationOverlay.renderImage { [weak self] image in
+            // Never share the unredacted original if rendering annotations failed.
+            guard let image else { NSSound.beep(); return }
+            self?.onImageAction?(action, image, rect)
         }
     }
 
@@ -654,31 +672,9 @@ private final class CaptureAllInOneToolbarState {
     var height: Int
     let presets: [CapturePreset]
     var activePreset: CapturePreset
-    var isCompact = false
-    var showsOverflow = false
-
     var preferredRailHeight: CGFloat {
-        let gap: CGFloat = 7
-        let verticalPadding: CGFloat = 20
-        let rowHeight: CGFloat = 38
-        let presetHeight: CGFloat = 42
-        let dividerHeight: CGFloat = 5
-
-        var itemHeights: [CGFloat] = []
-        if !isCompact || showsOverflow {
-            itemHeights += Array(repeating: rowHeight, count: CaptureAllInOneToolbarView.ModeAction.allCases.count)
-            itemHeights.append(dividerHeight)
-            itemHeights.append(presetHeight)
-        }
-        itemHeights += Array(repeating: rowHeight, count: 4)
-        if isCompact {
-            itemHeights.append(dividerHeight)
-            itemHeights.append(rowHeight)
-        }
-
-        return verticalPadding
-            + itemHeights.reduce(0, +)
-            + CGFloat(max(0, itemHeights.count - 1)) * gap
+        // Long capture, OCR, More, four utility buttons and one divider.
+        20 + 7 * 38 + 5 + 7 * 7
     }
 
     init(selectionRect: CGRect, presets: [CapturePreset], activePreset: CapturePreset) {
@@ -690,23 +686,22 @@ private final class CaptureAllInOneToolbarState {
 }
 
 private struct CaptureAllInOneToolbarView: View {
-    fileprivate enum ModeAction: Hashable, CaseIterable {
-        case area, fullscreen, window, scrolling, subtitles, timer, ocr, recording
-    }
+    private enum ModeAction { case ocr, longCapture, more }
 
     private enum UtilityAction: Hashable {
-        case annotate, copy, save, pin, cancel, overflow
+        case annotate, copy, save, pin, cancel
     }
 
     let state: CaptureAllInOneToolbarState
     let isSideRail: Bool
-    let onChromeStateChanged: () -> Void
     let onArea: () -> Void
     let onFullscreen: () -> Void
     let onWindow: () -> Void
-    let onScrolling: () -> Void
     let canCaptureSubtitles: Bool
-    let onSubtitles: () -> Void
+    let canShareToCloud: Bool
+    let canRecordSelection: Bool
+    let onLongCapture: (CaptureAllInOneToolbarWindow.LongCapture) -> Void
+    let onImageAction: (CaptureAllInOneToolbarWindow.ImageAction) -> Void
     let onTimer: () -> Void
     let onOCR: () -> Void
     let onRecording: () -> Void
@@ -731,16 +726,8 @@ private struct CaptureAllInOneToolbarView: View {
     private var horizontalBar: some View {
         HStack(spacing: 12) {
             HStack(spacing: 3) {
-                modeButton(.area, icon: "viewfinder", title: "Area", action: onArea)
-                modeButton(.fullscreen, icon: "display", title: "Fullscreen", action: onFullscreen)
-                modeButton(.window, icon: "macwindow", title: "Window", action: onWindow)
-                modeButton(.scrolling, icon: "arrow.down.to.line.compact", title: "Scrolling", action: onScrolling)
-                modeButton(.subtitles, icon: "captions.bubble", title: "Subtitles", action: onSubtitles)
-                    .disabled(!canCaptureSubtitles)
-                    .opacity(canCaptureSubtitles ? 1 : 0.4)
-                modeButton(.timer, icon: "timer", title: "Timer", action: onTimer)
-                modeButton(.ocr, textIcon: "Aa", title: "OCR", action: onOCR)
-                modeButton(.recording, icon: "video", title: "Recording", action: onRecording)
+                iconButton("pencil.tip", kind: .annotate, help: "Annotate", action: onAnnotate)
+                selectionActions
             }
 
             divider
@@ -773,40 +760,13 @@ private struct CaptureAllInOneToolbarView: View {
 
     private var sideRail: some View {
         VStack(spacing: 7) {
-            if !state.isCompact || state.showsOverflow {
-                railActionButton(.area, icon: "viewfinder", title: "Area", label: String(localized: "Area"), action: onArea)
-                railActionButton(.fullscreen, icon: "display", title: "Fullscreen", label: String(localized: "Full"), action: onFullscreen)
-                railActionButton(.window, icon: "macwindow", title: "Window", label: String(localized: "Window"), action: onWindow)
-                railActionButton(.scrolling, icon: "arrow.down.to.line.compact", title: "Scrolling", label: String(localized: "Scroll"), action: onScrolling)
-                railActionButton(.subtitles, icon: "captions.bubble", title: "Subtitle Capture", label: String(localized: "Subtitles"), action: onSubtitles)
-                    .disabled(!canCaptureSubtitles)
-                    .opacity(canCaptureSubtitles ? 1 : 0.4)
-                railActionButton(.timer, icon: "timer", title: "Timer", label: String(localized: "Timer"), action: onTimer)
-                railActionButton(.ocr, textIcon: "Aa", title: "OCR", label: String(localized: "OCR"), action: onOCR)
-                railActionButton(.recording, icon: "video", title: "Recording", label: String(localized: "Record"), action: onRecording)
-
-                railDivider
-            }
-
-            if !state.isCompact || state.showsOverflow {
-                railPresetMenu
-            }
-
+            selectionActions
+            railDivider
             railIconButton("doc.on.doc", kind: .copy, help: "Copy Image and Close", label: String(localized: "Copy"), action: onCopy)
             railIconButton("square.and.arrow.down", kind: .save, help: "Save selected area", label: String(localized: "Save"), action: onSave)
             railIconButton("pin", kind: .pin, help: "Pin selected area", label: String(localized: "Pin"), action: onPin)
             railIconButton("xmark", kind: .cancel, help: "Cancel", label: String(localized: "Close"), action: onCancel)
 
-            if state.isCompact {
-                railDivider
-                railIconButton(
-                    state.showsOverflow ? "chevron.up" : "ellipsis",
-                    kind: .overflow,
-                    help: state.showsOverflow ? "Hide actions" : "More actions",
-                    label: state.showsOverflow ? String(localized: "Less") : String(localized: "More"),
-                    action: toggleOverflow
-                )
-            }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 10)
@@ -818,7 +778,6 @@ private struct CaptureAllInOneToolbarView: View {
                 .stroke(Color.white.opacity(0.16), lineWidth: 0.5)
         )
         .environment(\.colorScheme, .dark)
-        .animation(.spring(response: 0.20, dampingFraction: 0.88), value: state.showsOverflow)
         .onHover { hovering in
             if hovering {
                 NSCursor.arrow.set()
@@ -883,44 +842,6 @@ private struct CaptureAllInOneToolbarView: View {
         .help("Capture preset")
     }
 
-    private var railPresetMenu: some View {
-        Menu {
-            ForEach(state.presets) { preset in
-                Button {
-                    onPresetSelected(preset)
-                } label: {
-                    if preset == state.activePreset {
-                        Label(localizedPresetDisplayName(preset), systemImage: "checkmark")
-                    } else {
-                        Text(localizedPresetDisplayName(preset))
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Text(railPresetLabel)
-                    .font(.system(size: 11, weight: .semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.68)
-                    .frame(maxWidth: .infinity)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8, weight: .heavy))
-                    .foregroundStyle(.white.opacity(0.72))
-            }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 8)
-            .frame(width: 60, height: 42)
-            .background(Color.white.opacity(0.13), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(Color.white.opacity(0.08), lineWidth: 0.5)
-            )
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .help(localizedPresetDisplayName(state.activePreset))
-    }
-
     private var presetLabel: String {
         switch state.activePreset {
         case .freeform:
@@ -929,20 +850,6 @@ private struct CaptureAllInOneToolbarView: View {
             return "\(width):\(height)"
         case .fixedSize(let width, let height, let name):
             return name ?? "\(width)x\(height)"
-        }
-    }
-
-    private var railPresetLabel: String {
-        switch state.activePreset {
-        case .freeform:
-            return String(localized: "Free")
-        case .aspectRatio(let width, let height, _):
-            return "\(width):\(height)"
-        case .fixedSize(let width, let height, let name):
-            if let name, name.count <= 6 {
-                return localizedPresetName(name)
-            }
-            return "\(width)x\(height)"
         }
     }
 
@@ -991,82 +898,79 @@ private struct CaptureAllInOneToolbarView: View {
         .help("Selected area size")
     }
 
-    private func modeButton(
-        _ kind: ModeAction,
-        icon: String? = nil,
-        textIcon: String? = nil,
-        title: LocalizedStringKey,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            VStack(spacing: 5) {
-                Group {
-                    if let textIcon {
-                        Text(verbatim: textIcon)
-                            .font(.system(size: 15, weight: .bold))
-                    } else if let icon {
-                        Image(systemName: icon)
-                            .font(.system(size: 17, weight: .semibold))
-                    }
-                }
-                .frame(height: 20)
+    @ViewBuilder
+    private var selectionActions: some View {
+        Menu {
+            Button("Scrolling Capture", systemImage: "arrow.down.to.line.compact") { onLongCapture(.scrolling) }
+            Button("Subtitle Capture", systemImage: "captions.bubble") { onLongCapture(.subtitles) }
+                .disabled(!canCaptureSubtitles)
+        } label: {
+            actionLabel(.longCapture, icon: "arrow.up.and.down.square", title: "Long Capture")
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .onHover { hoveredMode = $0 ? .longCapture : nil }
+        .help("Long Capture")
 
-                Text(title)
-                    .font(.system(size: 11, weight: .semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.72)
-            }
-            .foregroundStyle(.white)
-            .frame(width: 78, height: 54)
-            .background(modeBackground(kind), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        Button(action: onOCR) {
+            actionLabel(.ocr, icon: "text.viewfinder", title: "OCR")
         }
         .buttonStyle(.plain)
-        .onHover { hoveredMode = $0 ? kind : nil }
-        .help(title)
-    }
+        .onHover { hoveredMode = $0 ? .ocr : nil }
+        .help("Capture Text (OCR)")
 
-    private func railActionButton(
-        _ kind: ModeAction,
-        icon: String? = nil,
-        textIcon: String? = nil,
-        title: LocalizedStringKey,
-        label: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            VStack(spacing: hoveredMode == kind ? 1 : 0) {
-                Group {
-                    if let textIcon {
-                        Text(verbatim: textIcon)
-                            .font(.system(size: 15, weight: .bold))
-                    } else if let icon {
-                        Image(systemName: icon)
-                            .font(.system(size: 16, weight: .semibold))
+        Menu {
+            Button("Translate", systemImage: "character.bubble") { onImageAction(.translate) }
+            Button("Share to Cloud", systemImage: "icloud.and.arrow.up") { onImageAction(.share) }
+                .disabled(!canShareToCloud)
+                .help(canShareToCloud ? "Share to Cloud" : "Cloud Share is not configured.")
+            Button("Self-Timer", systemImage: "timer", action: onTimer)
+            Button("Record Selection", systemImage: "video", action: onRecording)
+                .disabled(!canRecordSelection)
+            Divider()
+            Button("Select Full Screen", systemImage: "display", action: onFullscreen)
+            Button("Capture Window", systemImage: "macwindow", action: onWindow)
+            Button("Change Area", systemImage: "viewfinder", action: onArea)
+            if isSideRail, state.presets.count > 1 {
+                Menu("Capture preset") {
+                    ForEach(state.presets) { preset in
+                        Button { onPresetSelected(preset) } label: {
+                            if preset == state.activePreset {
+                                Label(localizedPresetDisplayName(preset), systemImage: "checkmark")
+                            } else {
+                                Text(localizedPresetDisplayName(preset))
+                            }
+                        }
                     }
                 }
-                .frame(height: hoveredMode == kind ? 17 : 38)
-
-                if hoveredMode == kind {
-                    Text(label)
-                        .font(.system(size: 8.5, weight: .semibold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.68)
-                        .transition(.opacity)
-                }
             }
-            .foregroundStyle(.white)
-            .frame(width: 60, height: 38)
-            .background(modeBackground(kind), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        } label: {
+            actionLabel(.more, icon: "ellipsis", title: "More")
         }
+        .menuStyle(.button)
         .buttonStyle(.plain)
-        .onHover { hoveredMode = $0 ? kind : nil }
-        .help(title)
+        .menuIndicator(.hidden)
+        .onHover { hoveredMode = $0 ? .more : nil }
+        .help("More actions")
     }
 
-    private func modeBackground(_ kind: ModeAction) -> Color {
-        hoveredMode == kind ? Color.white.opacity(0.12) : Color.white.opacity(0.001)
+    private func actionLabel(_ kind: ModeAction, icon: String, title: LocalizedStringKey) -> some View {
+        VStack(spacing: 3) {
+            Image(systemName: icon)
+                .font(.system(size: 15, weight: .semibold))
+                .frame(height: 17)
+            Text(title)
+                .font(.system(size: 10, weight: .medium))
+                .lineLimit(1)
+                .allowsTightening(true)
+                .minimumScaleFactor(0.7)
+        }
+        .foregroundStyle(.white)
+        .frame(width: isSideRail ? 68 : 72, height: isSideRail ? 38 : 50)
+        .background(hoveredMode == kind ? Color.white.opacity(0.16) : .clear,
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .contentShape(Rectangle())
     }
 
     private func iconButton(
@@ -1153,7 +1057,7 @@ private struct CaptureAllInOneToolbarView: View {
             return "⌘P"
         case .cancel:
             return "Esc"
-        case .annotate, .overflow:
+        case .annotate:
             return nil
         }
     }
@@ -1166,7 +1070,7 @@ private struct CaptureAllInOneToolbarView: View {
         switch kind {
         case .copy:
             return "⌘C · ⏎ · ⌘⇧C"
-        case .save, .pin, .cancel, .annotate, .overflow:
+        case .save, .pin, .cancel, .annotate:
             return utilityShortcut(for: kind)
         }
     }
@@ -1185,16 +1089,11 @@ private struct CaptureAllInOneToolbarView: View {
             return Text(String(localized: "Pin selected area (\(shortcut))"))
         case .cancel:
             return Text(String(localized: "Cancel (\(shortcut))"))
-        case .annotate, .overflow:
+        case .annotate:
             return Text(fallback)
         }
     }
 
-    private func toggleOverflow() {
-        guard state.isCompact else { return }
-        state.showsOverflow.toggle()
-        onChromeStateChanged()
-    }
 }
 
 private struct UtilityShortcutBadge: View {

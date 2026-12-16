@@ -16,6 +16,19 @@ struct ScreenshotSettingsView: View {
             Text("Screenshots")
                 .font(.system(size: 20, weight: .bold))
 
+            SettingGroup(title: "Smart Screenshot") {
+                SettingCard {
+                    SettingRow(
+                        label: "Quick Screenshot",
+                        sublabel: "Copy immediately after selecting. Hold ⌘ when releasing the mouse to show the toolbar instead."
+                    ) {
+                        Toggle("", isOn: $viewModel.quickScreenshot)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                    }
+                }
+            }
+
             SettingGroup(title: "After Capture") {
                 SettingCard {
                     SettingRow(label: "Show Preview", sublabel: "Display thumbnail with quick actions") {

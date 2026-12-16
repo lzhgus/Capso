@@ -5,6 +5,7 @@ import AVFoundation
 import CoreMedia
 import CoreVideo
 import Observation
+import enum SharedKit.RecordingResolution
 @preconcurrency import ScreenCaptureKit
 
 // MARK: - Debug Log
@@ -194,7 +195,7 @@ public final class ScreenRecorder {
     private func setupStream(config: RecordingConfig, excludeWindowIDs: [CGWindowID]) async throws -> RecordingStreamSetup {
         let excludeSet = Set(excludeWindowIDs)
         let content = try await shareableContent(excludingWindowIDs: excludeSet)
-        let target = try makeStreamTarget(for: config.target, content: content, excludeSet: excludeSet)
+        let target = try makeStreamTarget(for: config, content: content, excludeSet: excludeSet)
         let sc = SCStreamConfiguration()
 
         sc.width = target.dimensions.w
@@ -258,11 +259,11 @@ public final class ScreenRecorder {
     }
 
     private func makeStreamTarget(
-        for target: RecordingTarget,
+        for config: RecordingConfig,
         content: SCShareableContent,
         excludeSet: Set<CGWindowID>
     ) throws -> RecordingResolvedTarget {
-        switch target {
+        switch config.target {
         case .displayArea(let displayID, let rect):
             guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
                 throw RecordingError.noMatchingDisplay
@@ -282,7 +283,8 @@ public final class ScreenRecorder {
             let filter = SCContentFilter(display: display, excludingWindows: excludedWindows)
             let dimensions = RecordingVideoGeometry.dimensions(
                 for: rect,
-                pointPixelScale: CGFloat(filter.pointPixelScale)
+                pointPixelScale: CGFloat(filter.pointPixelScale),
+                resolution: config.resolution
             )
             return RecordingResolvedTarget(
                 filter: filter,
@@ -299,7 +301,8 @@ public final class ScreenRecorder {
             let sourceSize = filter.contentRect.size
             let dimensions = RecordingVideoGeometry.dimensions(
                 for: CGRect(origin: .zero, size: sourceSize),
-                pointPixelScale: CGFloat(filter.pointPixelScale)
+                pointPixelScale: CGFloat(filter.pointPixelScale),
+                resolution: config.resolution
             )
             return RecordingResolvedTarget(
                 filter: filter,
@@ -405,22 +408,36 @@ private struct RecordingResolvedTarget {
     let sourceSize: CGSize
 }
 
-struct RecordingVideoDimensions: Sendable, Equatable {
-    let w: Int
-    let h: Int
+public struct RecordingVideoDimensions: Sendable, Equatable {
+    public let w: Int
+    public let h: Int
 }
 
-enum RecordingVideoGeometry {
-    static func dimensions(for rect: CGRect, pointPixelScale: CGFloat) -> RecordingVideoDimensions {
+public enum RecordingVideoGeometry {
+    public static func dimensions(
+        for rect: CGRect,
+        pointPixelScale: CGFloat,
+        resolution: RecordingResolution = .original
+    ) -> RecordingVideoDimensions {
         let scale = max(pointPixelScale, 1)
+        let width = rect.width * scale
+        let height = rect.height * scale
+        if let bounds = resolution.bounds {
+            let maxWidth = width >= height ? bounds.width : bounds.height
+            let maxHeight = width >= height ? bounds.height : bounds.width
+            let ratio = min(maxWidth / max(width, 1), maxHeight / max(height, 1))
+            if ratio < 1 {
+                // Round each scaled side to the nearest even pixel for NV12 / H.264.
+                return RecordingVideoDimensions(
+                    w: max(2, Int((width * ratio / 2).rounded()) * 2),
+                    h: max(2, Int((height * ratio / 2).rounded()) * 2)
+                )
+            }
+        }
         return RecordingVideoDimensions(
-            w: ensureEven(max(1, Int(ceil(rect.width * scale)))),
-            h: ensureEven(max(1, Int(ceil(rect.height * scale))))
+            w: max(2, Int(ceil(width / 2)) * 2),
+            h: max(2, Int(ceil(height / 2)) * 2)
         )
-    }
-
-    private static func ensureEven(_ v: Int) -> Int {
-        v % 2 == 0 ? v : v + 1
     }
 }
 

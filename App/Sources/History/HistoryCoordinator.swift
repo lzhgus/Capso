@@ -593,7 +593,7 @@ final class HistoryCoordinator {
             throw ShareError.unknown("Source file not found")
         }
 
-        let prepared = try await prepareUpload(sourceURL: sourceURL, mode: entry.captureMode)
+        let prepared = try await prepareUpload(sourceURL: sourceURL, mode: entry.captureMode, quality: settings.exportQuality)
         defer { prepared.removeTemporaryFile() }
 
         let cloudURL = try await coord.upload(file: prepared.url, contentType: prepared.contentType)
@@ -609,7 +609,7 @@ final class HistoryCoordinator {
             throw ShareError.notConfigured
         }
 
-        let prepared = try await prepareUpload(sourceURL: url, mode: mode)
+        let prepared = try await prepareUpload(sourceURL: url, mode: mode, quality: .maximum)
         defer { prepared.removeTemporaryFile() }
 
         let cloudURL = try await coord.upload(file: prepared.url, contentType: prepared.contentType)
@@ -629,7 +629,7 @@ final class HistoryCoordinator {
         }
     }
 
-    private func prepareUpload(sourceURL: URL, mode: HistoryCaptureMode) async throws -> PreparedUpload {
+    private func prepareUpload(sourceURL: URL, mode: HistoryCaptureMode, quality: ExportQuality) async throws -> PreparedUpload {
         let format: ExportFormat
         let fileExtension: String
         let contentType: String
@@ -652,7 +652,6 @@ final class HistoryCoordinator {
             )
         }
 
-        let quality = settings.exportQuality
         let temporaryURL = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString)
             .appendingPathExtension(fileExtension)
@@ -764,14 +763,14 @@ final class HistoryCoordinator {
         entryID: UUID = UUID(),
         cursorTelemetryURL: URL? = nil,
         info: HistoryRecordingInfo? = nil
-    ) -> UUID {
+    ) async -> UUID {
         guard settings.historyEnabled, let store else { return entryID }
 
         pendingCloudURLs.begin(id: entryID)
         let entryDir = store.entriesDirectory.appendingPathComponent(entryID.uuidString, isDirectory: true)
         let fm = FileManager.default
 
-        Task.detached(priority: .utility) {
+        await Task.detached(priority: .utility) {
             do {
                 try fm.createDirectory(at: entryDir, withIntermediateDirectories: true)
 
@@ -811,7 +810,7 @@ final class HistoryCoordinator {
             } catch {
                 await MainActor.run { self.cancelPendingHistoryInsert(id: entryID) }
             }
-        }
+        }.value
         return entryID
     }
 

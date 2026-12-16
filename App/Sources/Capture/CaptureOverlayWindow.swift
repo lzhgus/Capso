@@ -3,6 +3,11 @@ import AppKit
 import CaptureKit
 import SharedKit
 
+enum SmartSelection {
+    case screenshot
+    case recording
+}
+
 enum CaptureOverlayShortcutAction: Equatable {
     case selectArea
     case selectWindow
@@ -32,7 +37,7 @@ enum CaptureOverlayShortcutAction: Equatable {
 @MainActor
 final class CaptureOverlayWindow: NSPanel {
     var onAreaSelected: ((CGRect, NSScreen) -> Void)?
-    var onWindowSelected: ((CGWindowID) -> Void)?
+    var onWindowSelected: ((WindowInfo) -> Void)?
     var onWindowsSelected: (([CGWindowID]) -> Void)?
     var onCancelled: (() -> Void)?
     var onSpaceToggle: (() -> Void)?
@@ -52,7 +57,8 @@ final class CaptureOverlayWindow: NSPanel {
         settings: AppSettings,
         handlesGlobalKeyEvents: Bool,
         presetsDisabled: Bool = false,
-        allowsMultiWindowSelection: Bool = true
+        allowsMultiWindowSelection: Bool = true,
+        smartSelection: SmartSelection? = nil
     ) {
         self.settings = settings
         self.handlesGlobalKeyEvents = handlesGlobalKeyEvents
@@ -85,14 +91,16 @@ final class CaptureOverlayWindow: NSPanel {
             settings: settings,
             safeAreaTopInset: screen.safeAreaInsets.top,
             presetsDisabled: presetsDisabled,
-            allowsMultiWindowSelection: allowsMultiWindowSelection
+            allowsMultiWindowSelection: allowsMultiWindowSelection,
+            smartSelection: smartSelection
         )
         overlayView.onSelectionComplete = { [weak self] rect in
             guard let self, let screen = self.screen else { return }
             self.onAreaSelected?(rect, screen)
         }
         overlayView.onWindowSelected = { [weak self] windowID in
-            self?.onWindowSelected?(windowID)
+            guard let self, let window = overlayView.windowInfo(for: windowID) else { return }
+            onWindowSelected?(window)
         }
         overlayView.onWindowsSelected = { [weak self] windowIDs in
             self?.onWindowsSelected?(windowIDs)
@@ -140,6 +148,19 @@ final class CaptureOverlayWindow: NSPanel {
         // Pre-render the frozen image into the view's backing store
         overlayView.needsDisplay = true
         overlayView.displayIfNeeded()
+    }
+
+    /// Present first. Window enumeration can take a few hundred milliseconds on a cold launch.
+    static func attachWindowSnapCandidates(to overlays: [CaptureOverlayWindow], excluding panels: [NSWindow]) {
+        guard !overlays.isEmpty else { return }
+        let excluded = Set((panels + overlays).map { CGWindowID($0.windowNumber) })
+        Task {
+            guard let windows = try? await ContentEnumerator.windows() else { return }
+            let candidates = windows.filter { !excluded.contains($0.id) }
+            for overlay in overlays where overlay.isVisible {
+                overlay.setWindowSnapCandidates(candidates)
+            }
+        }
     }
 
     /// Feed the area overlay the windows it can hover and click to snap to.
@@ -201,6 +222,25 @@ final class CaptureOverlayWindow: NSPanel {
         overlayView.handleFlagsChanged(event, allowsNonKeyConfirmation: true)
     }
 
+    static var screenUnderPointer: NSScreen? {
+        let location = NSEvent.mouseLocation
+        return NSScreen.screens.first(where: { $0.frame.contains(location) })
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
+    }
+
+    private func handleSelectionShortcut(_ event: NSEvent) -> Bool {
+        guard let action = CaptureOverlayShortcutAction(event: event) else { return false }
+        if overlayView.smartSelection == .screenshot, action == .selectFullScreen,
+           let target = Self.screenUnderPointer {
+            onAreaSelected?(CGRect(origin: .zero, size: target.frame.size), target)
+            return true
+        }
+        guard let onShortcutAction else { return false }
+        onShortcutAction(action)
+        return true
+    }
+
     func handleGlobalKeyEvent(_ event: NSEvent) {
         guard handlesGlobalKeyEvents else { return }
         switch event.keyCode {
@@ -210,9 +250,7 @@ final class CaptureOverlayWindow: NSPanel {
         case 49:
             overlayView.requestSpaceToggle()
         default:
-            if let action = CaptureOverlayShortcutAction(event: event) {
-                onShortcutAction?(action)
-            }
+            _ = handleSelectionShortcut(event)
         }
     }
 
@@ -248,12 +286,7 @@ final class CaptureOverlayWindow: NSPanel {
             overlayView.requestSpaceToggle()
             return nil
         default:
-            guard let action = CaptureOverlayShortcutAction(event: event),
-                  onShortcutAction != nil else {
-                return event
-            }
-            onShortcutAction?(action)
-            return nil
+            return handleSelectionShortcut(event) ? nil : event
         }
     }
 

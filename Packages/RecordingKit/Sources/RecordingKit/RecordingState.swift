@@ -1,6 +1,8 @@
 // Packages/RecordingKit/Sources/RecordingKit/RecordingState.swift
 import Foundation
 import CoreGraphics
+import enum SharedKit.RecordingResolution
+import struct SharedKit.RecordingProfile
 
 public enum RecordingState: String, Sendable {
     case idle
@@ -27,12 +29,29 @@ public enum RecordingTarget: Sendable, Equatable {
 public struct RecordingConfig: Sendable {
     public let target: RecordingTarget
     public var format: RecordingFormat
+    public var resolution: RecordingResolution = .original
     public var fps: Int
     public var captureSystemAudio: Bool
     public var captureMicrophone: Bool
     /// `AVCaptureDevice.uniqueID` to record from; `nil` uses the system default input.
     public var microphoneDeviceID: String?
     public var showCursor: Bool
+
+    public init(
+        target: RecordingTarget,
+        profile: RecordingProfile,
+        captureSystemAudio: Bool,
+        captureMicrophone: Bool,
+        showCursor: Bool
+    ) {
+        self.target = target
+        self.format = profile.format == .gif ? .gif : .video
+        self.resolution = profile.resolution
+        self.fps = profile.fps
+        self.captureSystemAudio = profile.format == .mp4 && captureSystemAudio
+        self.captureMicrophone = profile.format == .mp4 && captureMicrophone
+        self.showCursor = showCursor
+    }
 
     public init(
         captureRect: CGRect,

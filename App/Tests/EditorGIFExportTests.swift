@@ -54,14 +54,13 @@ enum EditorVideoFixture {
 
     static func make(
         frames: [(tick: Int64, shade: UInt8)] = (0..<6).map { (Int64($0), 0x44) },
-        timescale: Int32 = 15
+        timescale: Int32 = 15,
+        width: Int = 160, height: Int = 120
     ) throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("capso-editor-source-\(UUID().uuidString)")
             .appendingPathExtension("mov")
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
-        let width = 160
-        let height = 120
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264,
             AVVideoWidthKey: width,

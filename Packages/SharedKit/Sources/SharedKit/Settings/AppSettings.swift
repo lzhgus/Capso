@@ -504,6 +504,34 @@ public final class AppSettings: @unchecked Sendable {
         set { defaults.set(newValue.rawValue, forKey: "recordingFormat") }
     }
 
+    public func recordingProfile(for format: RecordingFormat) -> RecordingProfile {
+        let initial: RecordingResolution = switch (format, exportQuality) {
+        case (.mp4, .maximum): .original
+        case (.mp4, .social): .hd1080
+        case (.mp4, .web): .hd720
+        case (.gif, .maximum): .gif1920
+        case (.gif, .social): .gif1080
+        case (.gif, .web): .gif720
+        }
+        let stored = defaults.string(forKey: "recordingResolution.\(format.rawValue)")
+        return RecordingProfile(
+            format: format,
+            resolution: stored.flatMap(RecordingResolution.init(rawValue:)) ?? initial,
+            fps: defaults.integer(forKey: "recordingFPS.\(format.rawValue)")
+        )
+    }
+
+    public func saveRecordingProfile(_ profile: RecordingProfile) {
+        recordingFormat = profile.format
+        defaults.set(profile.resolution.rawValue, forKey: "recordingResolution.\(profile.format.rawValue)")
+        defaults.set(profile.fps, forKey: "recordingFPS.\(profile.format.rawValue)")
+    }
+
+    public var recordingSystemAudioEnabled: Bool {
+        get { defaults.object(forKey: "recordingSystemAudioEnabled") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "recordingSystemAudioEnabled") }
+    }
+
     public var exportQuality: ExportQuality {
         get {
             guard let raw = defaults.string(forKey: "exportQuality"),
@@ -672,12 +700,19 @@ public final class AppSettings: @unchecked Sendable {
         set { defaults.set(newValue, forKey: "warnAboutLowDiskSpace") }
     }
 
-    /// When `true`, the recording editor opens after every recording stops.
-    /// When `false` (default), the quick-preview flow is used instead.
-    /// Default is `false` to preserve existing behaviour for existing users.
+    public var recordingCompletion: RecordingCompletion {
+        get {
+            if let value = defaults.string(forKey: "recordingCompletion").flatMap(RecordingCompletion.init(rawValue:)) {
+                return value
+            }
+            return defaults.bool(forKey: "openEditorAfterRecording") ? .edit : .preview
+        }
+        set { defaults.set(newValue.rawValue, forKey: "recordingCompletion") }
+    }
+
     public var openEditorAfterRecording: Bool {
-        get { defaults.object(forKey: "openEditorAfterRecording") as? Bool ?? false }
-        set { defaults.set(newValue, forKey: "openEditorAfterRecording") }
+        get { recordingCompletion == .edit }
+        set { recordingCompletion = newValue ? .edit : .preview }
     }
 
     /// When `true`, the finished recording is exported to the selected MP4/GIF
@@ -745,6 +780,11 @@ public final class AppSettings: @unchecked Sendable {
     }
 
     // MARK: Screenshots
+    public var quickScreenshot: Bool {
+        get { defaults.bool(forKey: "quickScreenshot") }
+        set { defaults.set(newValue, forKey: "quickScreenshot") }
+    }
+
     public var screenshotShowPreview: Bool {
         get { defaults.object(forKey: "screenshotShowPreview") as? Bool ?? true }
         set { defaults.set(newValue, forKey: "screenshotShowPreview") }

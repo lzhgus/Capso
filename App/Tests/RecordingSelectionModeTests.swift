@@ -227,6 +227,26 @@ final class RecordingSelectionModeTests: XCTestCase {
         XCTAssertTrue(NSApp.windows.contains { $0 is RecordingToolbarWindow && $0.isVisible })
     }
 
+    func testRepeatedRecordingShortcutKeepsTheCurrentSetup() async throws {
+        let suite = "RecordingSelectionModeTests.\(UUID().uuidString)"
+        defer {
+            closeRecordingSelectionWindows()
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        let coordinator = RecordingCoordinator(settings: settings)
+        coordinator.startRecordingFlow(
+            withSelectedArea: CGRect(x: 50, y: 50, width: 460, height: 280), screen: try XCTUnwrap(NSScreen.main)
+        )
+        let setup = try XCTUnwrap(NSApp.windows.first { $0 is RecordingToolbarWindow && $0.isVisible })
+        coordinator.startRecordingFlow()
+        coordinator.startFullScreenRecordingFlow()
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(setup.isVisible)
+        XCTAssertEqual(NSApp.windows.filter { $0 is RecordingToolbarWindow && $0.isVisible }.count, 1)
+        XCTAssertFalse(NSApp.windows.contains { $0 is CaptureOverlayWindow && $0.isVisible })
+    }
+
     private func makeKeyEvent(_ characters: String, keyCode: UInt16, windowNumber: Int) throws -> NSEvent {
         try XCTUnwrap(NSEvent.keyEvent(
             with: .keyDown,

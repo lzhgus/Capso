@@ -165,12 +165,12 @@ struct GeneralSettingsView: View {
     }
 
     private var hideMenuBarMessage: String {
-        let captureArea = shortcutDescription(for: .captureArea) ?? String(localized: "not set")
+        let screenshot = shortcutDescription(for: .captureAllInOne) ?? String(localized: "not set")
         let recordScreen = shortcutDescription(for: .recordScreen) ?? String(localized: "not set")
         let history = shortcutDescription(for: .screenshotHistory) ?? String(localized: "not set")
         return String(
-            format: String(localized: "Capso will keep running, and your global shortcuts still work:\n\n• Capture Area: %@\n• Record Screen: %@\n• Screenshot History: %@\n\nTo open Preferences again, launch Capso from Spotlight, Launchpad, or Finder — even while it's still running."),
-            captureArea, recordScreen, history
+            format: String(localized: "Capso will keep running, and your global shortcuts still work:\n\n• Smart Screenshot: %@\n• Smart Recording: %@\n• Screenshot History: %@\n\nTo open Preferences again, launch Capso from Spotlight, Launchpad, or Finder — even while it's still running."),
+            screenshot, recordScreen, history
         )
     }
 

@@ -55,10 +55,14 @@ struct RecordingSettingsView: View {
                             .toggleStyle(.switch)
                             .controlSize(.small)
                     }
-                    SettingRow(label: "Open Editor After Recording", sublabel: "Edit, trim, and add effects before exporting", showDivider: true) {
-                        Toggle("", isOn: $viewModel.openEditorAfterRecording)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
+                    SettingRow(label: "After Recording", showDivider: true) {
+                        Picker("", selection: $viewModel.recordingCompletion) {
+                            ForEach(RecordingCompletion.allCases, id: \.self) { action in
+                                Text(action.title).tag(action)
+                            }
+                        }
+                        .labelsHidden()
+                        .fixedSize()
                     }
                     SettingRow(
                         label: "Copy to Clipboard",
@@ -108,25 +112,19 @@ struct RecordingSettingsView: View {
                 }
             }
 
-            // TODO: Re-enable the "Format" group once AppSettings.recordingFormat
-            // is actually honored as the *default* pick in RecordingToolbar.
-            // Today the format (MP4 / GIF) is chosen per-session via the
-            // toolbar button and the setting value is never read anywhere,
-            // so this picker is dead UI.
-            // SettingGroup(title: "Format") {
-            //     SettingCard {
-            //         SettingRow(label: "Default Recording Format") {
-            //             Picker("", selection: $viewModel.recordingFormat) {
-            //                 Text("MP4").tag(RecordingFormat.mp4)
-            //                 Text("GIF").tag(RecordingFormat.gif)
-            //             }
-            //             .pickerStyle(.segmented)
-            //             .frame(width: 140)
-            //         }
-            //     }
-            // }
+            SettingGroup(title: "Format") {
+                SettingCard {
+                    SettingRow(label: "Default Recording Format", sublabel: "The toolbar remembers your last choice for each format.") {
+                        Picker("", selection: $viewModel.recordingFormat) {
+                            Text("MP4").tag(RecordingFormat.mp4)
+                            Text("GIF").tag(RecordingFormat.gif)
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .frame(width: 140)
+                    }
+                }
+            }
         }
     }
-
-
 }

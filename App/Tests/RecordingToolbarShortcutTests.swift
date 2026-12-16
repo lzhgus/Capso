@@ -15,7 +15,7 @@ final class RecordingToolbarShortcutTests: XCTestCase {
         )
 
         NSApp.sendEvent(event)
-        XCTAssertEqual(harness.recordedFormats(), [.video])
+        XCTAssertEqual(harness.recordedFormats(), [.mp4])
     }
 
     func testOptionReturnStartsGIFRecording() throws {
@@ -36,14 +36,14 @@ final class RecordingToolbarShortcutTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         let settings = AppSettings(defaults: defaults)
         let screen = try XCTUnwrap(NSScreen.main)
-        var recordedFormats: [RecordingFormatChoice] = []
+        var recordedFormats: [RecordingFormat] = []
 
         let window = RecordingToolbarWindow(
             selectionRect: CGRect(x: 100, y: 100, width: 640, height: 480),
             screen: screen,
             settings: settings,
-            onRecord: { format, _, _, _, _ in
-                recordedFormats.append(format)
+            onRecord: { request in
+                recordedFormats.append(request.profile.format)
             },
             onCameraToggled: { _, _ in true },
             onChangeArea: {},
@@ -134,7 +134,7 @@ final class CaptureWindowPolicyTests: XCTestCase {
 private struct RecordingToolbarHarness {
     let window: RecordingToolbarWindow
     let suiteName: String
-    let recordedFormats: () -> [RecordingFormatChoice]
+    let recordedFormats: () -> [RecordingFormat]
 
     func cleanUp() {
         window.close()

@@ -16,6 +16,7 @@ import ShareKit
 final class CaptureCoordinator {
     private let settings: AppSettings
     private let pointerLocation: () -> NSPoint
+    private let capturePasteboard: NSPasteboard
     private var overlayWindows: [CaptureOverlayWindow] = []
     private var isSelectionFlowStarting = false
     private var pendingSelectionWorkItem: DispatchWorkItem?
@@ -84,6 +85,7 @@ final class CaptureCoordinator {
         case annotate     // Open the full annotation editor directly
         case inlineAnnotate // Open the All-in-One inline annotation editor
         case ocr          // Open visual OCR directly
+        case translate
         case pin          // Pin selected capture to screen
         case save         // Save to file only, no preview
         case share        // Upload to cloud, skip Quick Access, save to history
@@ -92,14 +94,14 @@ final class CaptureCoordinator {
             switch self {
             case .annotate, .inlineAnnotate:
                 false
-            case .default, .clipboard, .ocr, .pin, .save, .share:
+            case .default, .clipboard, .ocr, .translate, .pin, .save, .share:
                 true
             }
         }
 
         var savesOriginalCaptureToHistory: Bool {
             switch self {
-            case .annotate, .inlineAnnotate, .pin:
+            case .annotate, .inlineAnnotate, .pin, .translate:
                 false
             case .default, .clipboard, .ocr, .save, .share:
                 true
@@ -109,10 +111,12 @@ final class CaptureCoordinator {
 
     init(
         settings: AppSettings,
+        capturePasteboard: NSPasteboard = .general,
         pointerLocation: @escaping () -> NSPoint = { NSEvent.mouseLocation }
     ) {
         self.settings = settings
         self.pointerLocation = pointerLocation
+        self.capturePasteboard = capturePasteboard
     }
 
     private func rememberSourceApplication() {
@@ -176,7 +180,7 @@ final class CaptureCoordinator {
     private func beautifiedResultIfNeeded(_ result: CaptureResult, action: PostCaptureAction) -> CaptureResult {
         // Editors start from the plain capture so Beautify stays adjustable there.
         guard settings.autoBeautifyScreenshots,
-              ![.pin, .ocr, .annotate, .inlineAnnotate].contains(action) else { return result }
+              ![.pin, .ocr, .translate, .annotate, .inlineAnnotate].contains(action) else { return result }
         var style = BeautifySettings.saved(settings: settings)
         style.isEnabled = true
         guard let image = BeautifyRenderer.render(image: result.image, settings: style) else { return result }
@@ -732,7 +736,8 @@ final class CaptureCoordinator {
             let overlay = CaptureOverlayWindow(
                 screen: screen,
                 settings: settings,
-                handlesGlobalKeyEvents: overlayWindows.isEmpty
+                handlesGlobalKeyEvents: overlayWindows.isEmpty,
+                smartSelection: isAllInOne ? .screenshot : nil
             )
             overlay.onAreaSelected = { [weak self] rect, screen in
                 self?.dismissOverlay()
@@ -740,8 +745,7 @@ final class CaptureCoordinator {
                     self?.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
                     areaSelected(rect, screen, nil)
                 } else if isAllInOne {
-                    self?.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
-                    self?.showAllInOneToolbar(selectionRect: rect, screen: screen)
+                    self?.finishSmartSelection(rect: rect, screen: screen, frozenImage: nil, modifiers: NSEvent.modifierFlags)
                 } else if isScrollingCapture {
                     self?.startScrollingCapture(rect: rect, screen: screen)
                 } else if let seconds = selfTimerSeconds {
@@ -751,11 +755,11 @@ final class CaptureCoordinator {
                     self?.performAreaCapture(rect: rect, screen: screen)
                 }
             }
-            overlay.onWindowSelected = { [weak self] windowID in
+            overlay.onWindowSelected = { [weak self] window in
                 self?.dismissOverlay()
                 // Window captures are intentionally not persisted for replay;
                 // see `StoredCaptureSelection` docs for the rationale.
-                self?.performWindowCapture(windowID: windowID)
+                self?.performWindowCapture(windowID: window.id)
             }
             overlay.onWindowsSelected = { [weak self] windowIDs in
                 self?.dismissOverlay()
@@ -770,7 +774,9 @@ final class CaptureCoordinator {
         }
 
         if isAllInOne {
-            attachWindowSnapCandidates(to: overlayWindows)
+            CaptureOverlayWindow.attachWindowSnapCandidates(
+                to: overlayWindows, excluding: freezeWindows + quickAccessWindows
+            )
         }
     }
 
@@ -792,21 +798,19 @@ final class CaptureCoordinator {
             let overlay = CaptureOverlayWindow(
                 screen: screen,
                 settings: settings,
-                handlesGlobalKeyEvents: overlayWindows.isEmpty
+                handlesGlobalKeyEvents: overlayWindows.isEmpty,
+                smartSelection: .screenshot
             )
             overlay.onAreaSelected = { [weak self] rect, screen in
-                guard let self else { return }
-                self.dismissSelectionOverlays()
-                self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
-                self.showAllInOneToolbar(
-                    selectionRect: rect,
-                    screen: screen,
-                    frozenImage: frozenImagesByDisplayID[screen.displayID]
+                self?.finishSmartSelection(
+                    rect: rect, screen: screen,
+                    frozenImage: frozenImagesByDisplayID[screen.displayID],
+                    modifiers: NSEvent.modifierFlags
                 )
             }
-            overlay.onWindowSelected = { [weak self] windowID in
+            overlay.onWindowSelected = { [weak self] window in
                 self?.dismissOverlay()
-                self?.performWindowCapture(windowID: windowID)
+                self?.performWindowCapture(windowID: window.id)
             }
             overlay.onWindowsSelected = { [weak self] windowIDs in
                 self?.dismissOverlay()
@@ -820,33 +824,24 @@ final class CaptureCoordinator {
             overlayWindows.append(overlay)
         }
 
-        attachWindowSnapCandidates(to: overlayWindows)
+        CaptureOverlayWindow.attachWindowSnapCandidates(
+            to: overlayWindows, excluding: freezeWindows + quickAccessWindows
+        )
     }
 
-    /// Give the All-in-One overlay a window list so hovering highlights a window
-    /// and a click snaps the selection to it — no detour through Window mode.
-    ///
-    /// Enumeration starts only after the overlays are on screen: the freeze and
-    /// the first frame stay instant, because `SCShareableContent` is a
-    /// cross-process call that can take a few hundred milliseconds cold.
-    private func attachWindowSnapCandidates(to overlays: [CaptureOverlayWindow]) {
-        guard !overlays.isEmpty else { return }
-        Task { [weak self] in
-            guard let self else { return }
-            // Our own capture chrome (freeze backdrops and overlays) covers the
-            // display and `ContentEnumerator` keeps same-bundle windows, so it
-            // must be filtered out or every hover would hit Capso itself.
-            let excluded = Set(
-                overlayWindows.map { CGWindowID($0.windowNumber) }
-                    + freezeWindows.map { CGWindowID($0.windowNumber) }
-                    + quickAccessWindows.map { CGWindowID($0.windowNumber) }
-            )
-            guard let windows = try? await ContentEnumerator.windows() else { return }
-            let candidates = windows.filter { !excluded.contains($0.id) }
-            guard !candidates.isEmpty else { return }
-            for overlay in overlays {
-                overlay.setWindowSnapCandidates(candidates)
+    func finishSmartSelection(
+        rect: CGRect, screen: NSScreen, frozenImage: CGImage?, modifiers: NSEvent.ModifierFlags
+    ) {
+        dismissSelectionOverlays()
+        settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
+        if settings.quickScreenshot && !modifiers.contains(.command) {
+            if !handleFrozenAllInOneAction(rect: rect, screen: screen, frozenImage: frozenImage, action: .clipboard) {
+                dismissFreezeWindows()
+                pendingAction = .clipboard
+                performAreaCapture(rect: rect, screen: screen)
             }
+        } else {
+            showAllInOneToolbar(selectionRect: rect, screen: screen, frozenImage: frozenImage)
         }
     }
 
@@ -876,11 +871,21 @@ final class CaptureCoordinator {
             self.dismissFreezeWindows()
             self.captureAllInOne()
         }
-        toolbar.onFullscreen = { [weak self] in
-            guard let self else { return }
+        toolbar.canShareToCloud = shareCoordinator != nil
+        toolbar.onImageAction = { [weak self] action, image, rect in
+            guard let self, action != .share || self.shareCoordinator != nil else { return }
             self.dismissAllInOneToolbar()
             self.dismissFreezeWindows()
-            self.captureFullscreen()
+            self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
+            self.pendingAction = action == .share ? .share : .translate
+            if let image {
+                let topDown = CGRect(x: rect.minX, y: screen.frame.height - rect.maxY, width: rect.width, height: rect.height)
+                self.handleCaptureResult(CaptureResult(
+                    image: image, mode: .area, captureRect: topDown, displayID: screen.displayID
+                ))
+            } else {
+                self.performAreaCapture(rect: rect, screen: screen)
+            }
         }
         toolbar.onWindow = { [weak self] in
             guard let self else { return }
@@ -937,12 +942,14 @@ final class CaptureCoordinator {
             self.dismissFreezeWindows()
             self.ocrCoordinator?.startVisualOCR(image: image, anchorScreen: screen)
         }
-        toolbar.onRecording = { [weak self] rect in
-            guard let self else { return }
-            self.dismissAllInOneToolbar()
-            self.dismissFreezeWindows()
-            self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
-            self.recordingCoordinator?.startRecordingFlow(withSelectedArea: rect, screen: screen)
+        if recordingCoordinator?.canStartRecordingFlow == true {
+            toolbar.onRecording = { [weak self] rect in
+                guard let self, let recordingCoordinator, recordingCoordinator.canStartRecordingFlow else { return }
+                dismissAllInOneToolbar()
+                dismissFreezeWindows()
+                settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
+                recordingCoordinator.startRecordingFlow(withSelectedArea: rect, screen: screen)
+            }
         }
         toolbar.onAnnotate = { [weak self] rect in
             guard let self else { return }
@@ -1137,13 +1144,6 @@ final class CaptureCoordinator {
             return
         }
 
-        let selectableWindowsByID: [CGWindowID: WindowInfo]
-        if case let .windowSelection(windows) = mode {
-            selectableWindowsByID = Dictionary(uniqueKeysWithValues: windows.map { ($0.id, $0) })
-        } else {
-            selectableWindowsByID = [:]
-        }
-
         showFreezeWindows(frozenScreens)
 
         // Step 2: Create transparent overlay windows (top layer) for selection
@@ -1163,11 +1163,10 @@ final class CaptureCoordinator {
                     self.handleCaptureResult(result)
                 }
             }
-            overlay.onWindowSelected = { [weak self] windowID in
+            overlay.onWindowSelected = { [weak self] window in
                 guard let self else { return }
                 self.dismissOverlay()
-                if let window = selectableWindowsByID[windowID],
-                   Self.shouldUseFrozenWindowCapture(windowLayer: window.windowLayer),
+                if Self.shouldUseFrozenWindowCapture(windowLayer: window.windowLayer),
                    let result = self.frozenWindowResult(
                        window: window,
                        screen: screen,
@@ -1175,7 +1174,7 @@ final class CaptureCoordinator {
                    ) {
                     self.handleCaptureResult(result)
                 } else {
-                    self.performWindowCapture(windowID: windowID)
+                    self.performWindowCapture(windowID: window.id)
                 }
             }
             overlay.onWindowsSelected = { [weak self] windowIDs in
@@ -1881,12 +1880,14 @@ final class CaptureCoordinator {
 
         switch action {
         case .clipboard:
-            copyScreenshotToClipboard(outputResult, entryID: entryID)
+            copyScreenshotToClipboard(outputResult, entryID: entryID, pasteboard: capturePasteboard)
         case .annotate:
             // Open the editor on the same screen the capture came from.
             openAnnotationEditor(outputResult, anchorScreen: screenFor(result: result))
         case .inlineAnnotate:
             openInlineAnnotationEditor(outputResult, anchorScreen: screenFor(result: result))
+        case .translate:
+            translationCoordinator?.translate(image: result.image, anchorScreen: screenFor(result: result))
         case .ocr:
             ocrCoordinator?.startVisualOCR(image: result.image, anchorScreen: screenFor(result: result))
         case .pin:
