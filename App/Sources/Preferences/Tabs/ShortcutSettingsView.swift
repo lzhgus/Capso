@@ -45,6 +45,14 @@ extension KeyboardShortcuts.Name {
 
 struct ShortcutSettingsView: View {
     @Bindable var viewModel: PreferencesViewModel
+    static func swapShortcuts(_ first: KeyboardShortcuts.Name, _ second: KeyboardShortcuts.Name) {
+        let firstShortcut = KeyboardShortcuts.getShortcut(for: first)
+        let secondShortcut = KeyboardShortcuts.getShortcut(for: second)
+        KeyboardShortcuts.setShortcut(nil, for: first)
+        KeyboardShortcuts.setShortcut(firstShortcut, for: second)
+        KeyboardShortcuts.setShortcut(secondShortcut, for: first)
+    }
+
     private struct ContextualShortcut: Identifiable {
         let id: String
         let scope: LocalizedStringKey
@@ -164,6 +172,16 @@ struct ShortcutSettingsView: View {
         help: LocalizedStringKey? = nil
     ) -> some View {
         let row = SettingRow(label: label, showDivider: showDivider) {
+            if name == .captureAllInOne {
+                Button {
+                    Self.swapShortcuts(.captureAllInOne, .captureArea)
+                } label: {
+                    Label("Swap All-in-One and Capture Area shortcuts", systemImage: "arrow.up.arrow.down")
+                        .labelStyle(.iconOnly)
+                }
+                .buttonStyle(.borderless)
+                .help("Swap All-in-One and Capture Area shortcuts")
+            }
             KeyboardShortcuts.Recorder(for: name)
                 .controlSize(.small)
         }
