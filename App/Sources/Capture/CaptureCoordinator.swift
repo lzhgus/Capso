@@ -283,6 +283,10 @@ final class CaptureCoordinator {
     /// Test seam — injected by tests so no real NSOpenPanel appears.
     var openPanelURLsProvider: (() -> [URL])?
 
+    var revealInFinder: (URL) -> Void = { url in
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
     @discardableResult
     func openImageFiles(_ urls: [URL]) -> Bool {
         let candidates = urls.filter(ImageFileReader.isSupported)
@@ -1995,6 +1999,15 @@ final class CaptureCoordinator {
             let anchor = window.targetScreen
             self.dismissQuickAccessWindow(window)
             self.translationCoordinator?.translate(image: result.image, anchorScreen: anchor)
+        }
+        if let savedFileURL = preferredFileURL,
+           FileManager.default.isReadableFile(atPath: savedFileURL.path) {
+            window.onShowInFinder = { [weak self, weak window] in
+                guard let self, let window,
+                      FileManager.default.isReadableFile(atPath: savedFileURL.path) else { return }
+                self.revealInFinder(savedFileURL)
+                self.dismissQuickAccessWindow(window)
+            }
         }
         window.onDismissedUnused = { [weak self] in
             self?.reopenLastClosedQuickAccess = { [weak self] in

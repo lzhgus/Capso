@@ -46,6 +46,8 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         XCTAssertFalse(window.hidesOnDeactivate)
         XCTAssertTrue(window.collectionBehavior.contains(.canJoinAllSpaces))
         XCTAssertTrue(window.collectionBehavior.contains(.fullScreenAuxiliary))
+        XCTAssertTrue(window.collectionBehavior.contains(.stationary))
+        XCTAssertFalse(window.collectionBehavior.contains(.transient))
     }
 
     func testShowPresentsVisibleKeyWindow() throws {
@@ -179,6 +181,153 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         settleRunLoop(for: 0.7)
         XCTAssertEqual(first.targetScreen.displayID, source.displayID)
         XCTAssertEqual(second.targetScreen.displayID, source.displayID)
+    }
+
+    func testContextMenuGroupsAndActions() throws {
+        let (window, suite) = try makeWindow(autoClose: false)
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let menu = try XCTUnwrap(window.contentView?.menu)
+        XCTAssertTrue(menu.delegate === window)
+        var calls: [String] = []
+        window.onCopy = { calls.append("copy") }
+        window.onSave = { calls.append("save") }
+        window.onSaveAs = { calls.append("saveAs") }
+        window.onAnnotate = { calls.append("annotate") }
+        window.onOCR = { calls.append("ocr") }
+        window.onTranslate = { calls.append("translate") }
+        window.onPin = { calls.append("pin") }
+        window.onClose = { calls.append("close") }
+
+        let groups: [String?] = [
+            String(localized: "Copy"), String(localized: "Save"), String(localized: "Save As…"), nil,
+            String(localized: "Annotate"), String(localized: "Extract Text"), String(localized: "Translate"),
+            String(localized: "Pin to Screen"), nil
+        ]
+        let close = String(localized: "Close")
+        func titles() -> [String?] { menu.items.map { $0.isSeparatorItem ? nil : $0.title } }
+        XCTAssertEqual(titles(), groups + [close])
+        window.onShowInFinder = { calls.append("finder") }
+        XCTAssertEqual(titles(), groups + [String(localized: "Show in Finder"), nil, close])
+        for (index, item) in menu.items.enumerated() {
+            XCTAssertEqual(item.keyEquivalent, "")
+            if !item.isSeparatorItem { menu.performActionForItem(at: index) }
+        }
+        XCTAssertEqual(calls, ["copy", "save", "saveAs", "annotate", "ocr", "translate", "pin", "finder", "close"])
+        window.onShowInFinder = nil
+        XCTAssertEqual(titles(), groups + [close])
+    }
+
+    func testContextMenuHoldsAutoCloseAndRefreshesPointerOnClose() throws {
+        let (window, suite) = try makeWindow(autoClose: true, interval: 1)
+        defer {
+            window.orderOut(nil)
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        let hosting = try XCTUnwrap(window.contentView as? NSHostingView<QuickAccessView>)
+        let menu = try XCTUnwrap(hosting.menu)
+        var closeCount = 0
+        window.onClose = { closeCount += 1 }
+        window.orderFrontRegardless()
+        XCTAssertTrue(window.canFollowPointer)
+        hosting.rootView.onHoverChanged(false)
+        window.menuWillOpen(menu)
+        hosting.rootView.onHoverChanged(true)
+        hosting.rootView.onHoverChanged(false)
+        XCTAssertFalse(window.canFollowPointer)
+        settleRunLoop(for: 1.2)
+        XCTAssertEqual(closeCount, 0)
+
+        let inside = NSPoint(x: window.frame.midX, y: window.frame.midY)
+        window.pointerLocation = { inside }
+        window.menuDidClose(menu)
+        XCTAssertTrue(window.canFollowPointer)
+        settleRunLoop(for: 1.2)
+        XCTAssertEqual(closeCount, 0)
+
+        window.menuWillOpen(menu)
+        window.pointerLocation = { NSPoint(x: -10_000, y: -10_000) }
+        window.menuDidClose(menu)
+        settleRunLoop(for: 0.4)
+        XCTAssertEqual(closeCount, 0)
+        settleRunLoop(for: 0.8)
+        XCTAssertEqual(closeCount, 1)
+    }
+
+    func testClosingContextMenuDoesNotResumeAutoCloseDuringSaveAs() throws {
+        let (window, suite) = try makeWindow(autoClose: true, interval: 1)
+        defer {
+            window.orderOut(nil)
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        let menu = try XCTUnwrap(window.contentView?.menu)
+        window.pointerLocation = { NSPoint(x: -10_000, y: -10_000) }
+        window.onSaveAs = { [weak window] in window?.suspendAutoDismiss() }
+        window.onClose = { XCTFail("Auto-close fired during Save As") }
+        window.orderFrontRegardless()
+        window.menuWillOpen(menu)
+        let index = try XCTUnwrap(menu.items.firstIndex { $0.title == String(localized: "Save As…") })
+        menu.performActionForItem(at: index)
+        window.menuDidClose(menu)
+        settleRunLoop(for: 1.2)
+        XCTAssertFalse(window.canFollowPointer)
+    }
+
+    func testContextClicksDoNotStartFileDrag() throws {
+        let size = NSSize(width: 20, height: 20)
+        let source = DragSourceNSView(
+            thumbnail: NSImage(size: size), dragImageSize: size,
+            fileURLProvider: { XCTFail("Context click requested a drag file"); return nil },
+            dragImageProvider: { nil },
+            onDragStarted: { XCTFail("Context click started a drag") },
+            onDragEnded: { _ in }
+        )
+        func event(_ type: NSEvent.EventType, flags: NSEvent.ModifierFlags = [], x: CGFloat = 0) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: NSPoint(x: x, y: 0), modifierFlags: flags,
+                timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ))
+        }
+        source.rightMouseDown(with: try event(.rightMouseDown))
+        source.mouseDragged(with: try event(.leftMouseDragged, x: 12))
+        source.mouseDown(with: try event(.leftMouseDown, flags: .control))
+        source.mouseDragged(with: try event(.leftMouseDragged, flags: .control, x: 12))
+    }
+
+    func testShowInFinderRevealsOnlyReadableSavedCapturesAndDismissesCard() throws {
+        let suite = "QuickAccessFinderTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let settings = AppSettings(defaults: defaults)
+        settings.quickAccessAutoClose = false
+        let coordinator = CaptureCoordinator(settings: settings)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            coordinator.closeAllQuickAccess()
+            try? FileManager.default.removeItem(at: url)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        var revealed: [URL] = []
+        coordinator.revealInFinder = { revealed.append($0) }
+        let result = CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero)
+        let title = String(localized: "Show in Finder")
+        try Data([1]).write(to: url)
+        let saved = coordinator.showQuickAccess(for: result, entryID: UUID(), autoUpload: false, preferredFileURL: url)
+        let menu = try XCTUnwrap(saved.contentView?.menu)
+        let index = try XCTUnwrap(menu.items.firstIndex { $0.title == title })
+        menu.performActionForItem(at: index)
+        XCTAssertEqual(revealed, [url])
+        XCTAssertFalse(coordinator.hasQuickAccess)
+
+        let deleted = coordinator.showQuickAccess(for: result, entryID: UUID(), autoUpload: false, preferredFileURL: url)
+        try FileManager.default.removeItem(at: url)
+        deleted.onShowInFinder?()
+        XCTAssertEqual(revealed, [url])
+        for preferredURL in [url, nil] {
+            let card = coordinator.showQuickAccess(
+                for: result, entryID: UUID(), autoUpload: false, preferredFileURL: preferredURL
+            )
+            let cardMenu = try XCTUnwrap(card.contentView?.menu)
+            XCTAssertNil(cardMenu.item(withTitle: title))
+        }
     }
 
     func testAutoCloseCallbackFiresOnlyAfterConfiguredInterval() throws {
