@@ -3,6 +3,7 @@ import AppKit
 import Combine
 import CoreImage
 import Observation
+import UniformTypeIdentifiers
 import UserNotifications
 import AnnotationKit
 import CaptureKit
@@ -41,6 +42,8 @@ final class CaptureCoordinator {
     private var freezeWindows: [NSWindow] = []
     private var scrollCaptureController: ScrollCaptureController?
     private var scrollCaptureOverlay: ScrollCaptureOverlay?
+    private(set) var subtitleWindow: SubtitleCaptureWindow?
+    private var isOpeningSubtitles = false
     private var selfTimerHUD: SelfTimerHUD?
     private var toastWindow: ToastWindow?
 
@@ -501,8 +504,123 @@ final class CaptureCoordinator {
         // frozen backdrop. After selection, dismiss the freeze layer and run
         // the live scrolling capture on the real desktop.
         scheduleSelectionStart { [weak self] in
-            self?.showFrozenOverlay { rect, screen in
+            self?.showFrozenOverlay { rect, screen, _ in
                 self?.startScrollingCapture(rect: rect, screen: screen)
+            }
+        }
+    }
+
+    private func beginSubtitleRequest() -> Bool {
+        guard !isCaptureSelectionActive, !isOpeningSubtitles else { return false }
+        if let subtitleWindow, let screen = NSScreen.main {
+            subtitleWindow.show(on: screen)
+            return false
+        }
+        return true
+    }
+
+    func captureSubtitles() {
+        guard beginSubtitleRequest() else { return }
+        isSelectionFlowStarting = true
+        pendingAction = .default
+        rememberSourceApplication()
+        scheduleSelectionStart { [weak self] in
+            self?.showFrozenOverlay { [weak self] rect, screen, frozenImage in
+                self?.startSubtitleCapture(rect: rect, screen: screen, frozenImage: frozenImage)
+            }
+        }
+    }
+
+    func openSubtitleVideo() {
+        guard beginSubtitleRequest() else { return }
+        let open: @MainActor ([URL]) -> Void = { [weak self] urls in
+            guard let url = urls.first, let screen = NSScreen.main else { return }
+            self?.openSubtitles(.video(url), on: screen)
+        }
+        if let openPanelURLsProvider {
+            open(openPanelURLsProvider())
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.movie]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        SavePanelPresentation.presentOpenPanel(panel, completion: open)
+    }
+
+    private enum SubtitleInput {
+        case screen(CGRect, CGImage?, SourceApplication?)
+        case video(URL)
+    }
+
+    private func startSubtitleCapture(rect: CGRect, screen: NSScreen, frozenImage: CGImage?) {
+        let app = pendingSourceApplication
+        pendingSourceApplication = nil
+        openSubtitles(.screen(rect, frozenImage, app), on: screen)
+    }
+
+    private func openSubtitles(_ input: SubtitleInput, on screen: NSScreen) {
+        if let subtitleWindow {
+            subtitleWindow.show(on: screen)
+            return
+        }
+        guard !isOpeningSubtitles else { return }
+        isOpeningSubtitles = true
+        Task {
+            defer { isOpeningSubtitles = false }
+            do {
+                let session: SubtitleSession
+                let captureRect: CGRect
+                let sourceApp: SourceApplication?
+                let displayID = screen.displayID
+                switch input {
+                case .screen(let rect, let frozenImage, let app):
+                    let selection = try SubtitleScreenSelection(
+                        rect: rect, screenSize: screen.frame.size, frozenImage: frozenImage
+                    )
+                    captureRect = selection.captureRect
+                    session = try await SubtitleSession(
+                        source: .screen(displayID: displayID, selection: selection), firstFrame: selection.firstFrame
+                    )
+                    sourceApp = app
+                case .video(let url):
+                    session = try await SubtitleSession(source: .video(url: url))
+                    captureRect = .zero
+                    sourceApp = nil
+                }
+                let window = SubtitleCaptureWindow(session: session)
+                window.onClose = { [weak self] in self?.subtitleWindow = nil }
+                window.hasDefaultDestination = { [weak self] in
+                    guard let self else { return false }
+                    return settings.screenshotShowPreview || settings.screenshotAutoCopy || settings.screenshotAutoSave
+                        || historyCoordinator?.canSaveCaptures == true
+                        || (settings.cloudShareAutoUploadEnabled && shareCoordinator != nil)
+                }
+                window.onOutput = { [weak self] image, output in
+                    guard let self else { return }
+                    let result = CaptureResult(
+                        image: image, mode: .subtitles, captureRect: captureRect,
+                        appName: sourceApp?.name, appBundleIdentifier: sourceApp?.bundleIdentifier,
+                        displayID: displayID
+                    )
+                    switch output {
+                    case .done:
+                        guard self.deliverCaptureResult(result, action: .default) else {
+                            throw CocoaError(.fileWriteUnknown)
+                        }
+                    case .copy, .png:
+                        let id = UUID()
+                        if case .copy = output, !self.copyScreenshotToClipboard(result, entryID: id) {
+                            throw CocoaError(.fileWriteUnknown)
+                        }
+                        self.lastCaptureResult = result
+                        self.historyCoordinator?.saveCapture(result: result, entryID: id)
+                    }
+                }
+                subtitleWindow = window
+                window.show(on: screen)
+            } catch {
+                showToast(error.localizedDescription, icon: "exclamationmark.triangle", iconColor: .systemOrange, screen: screen)
             }
         }
     }
@@ -519,7 +637,7 @@ final class CaptureCoordinator {
         // frozen backdrop. After selection, dismiss the freeze layer and run
         // the self-timer countdown + live capture.
         scheduleSelectionStart { [weak self] in
-            self?.showFrozenOverlay { rect, screen in
+            self?.showFrozenOverlay { rect, screen, _ in
                 self?.runSelfTimerThenCapture(rect: rect, screen: screen, seconds: seconds)
             }
         }
@@ -606,7 +724,7 @@ final class CaptureCoordinator {
         isScrollingCapture: Bool = false,
         selfTimerSeconds: Int? = nil,
         isAllInOne: Bool = false,
-        areaSelected: ((CGRect, NSScreen) -> Void)? = nil
+        areaSelected: ((CGRect, NSScreen, CGImage?) -> Void)? = nil
     ) {
         dismissOverlay()
         dismissAllInOneToolbar()
@@ -620,7 +738,7 @@ final class CaptureCoordinator {
                 self?.dismissOverlay()
                 if let areaSelected {
                     self?.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
-                    areaSelected(rect, screen)
+                    areaSelected(rect, screen, nil)
                 } else if isAllInOne {
                     self?.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
                     self?.showAllInOneToolbar(selectionRect: rect, screen: screen)
@@ -776,6 +894,15 @@ final class CaptureCoordinator {
             self.dismissFreezeWindows()
             self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
             self.startScrollingCapture(rect: rect, screen: screen)
+        }
+        if subtitleWindow == nil, !isOpeningSubtitles {
+            toolbar.onSubtitles = { [weak self] rect in
+                guard let self else { return }
+                self.dismissAllInOneToolbar()
+                self.dismissFreezeWindows()
+                self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
+                self.startSubtitleCapture(rect: rect, screen: screen, frozenImage: frozenImage)
+            }
         }
         toolbar.onTimer = { [weak self] rect in
             guard let self else { return }
@@ -933,12 +1060,14 @@ final class CaptureCoordinator {
     }
 
 #if DEBUG
+    @discardableResult
     func showAllInOneToolbarForTesting(
         selectionRect: CGRect,
         screen: NSScreen,
         frozenImage: CGImage?
-    ) {
+    ) -> CaptureAllInOneToolbarWindow? {
         showAllInOneToolbar(selectionRect: selectionRect, screen: screen, frozenImage: frozenImage)
+        return allInOneToolbarWindow
     }
 
     func dismissAllInOneForTesting() {
@@ -990,7 +1119,7 @@ final class CaptureCoordinator {
     /// scrolling capture or the self-timer.
     private func showFrozenOverlay(
         mode: CaptureOverlayMode = .area,
-        areaSelected: ((CGRect, NSScreen) -> Void)? = nil
+        areaSelected: ((CGRect, NSScreen, CGImage?) -> Void)? = nil
     ) {
         // Starting a replacement overlay is not the end of capture. In
         // particular, posting `capsoCaptureDidEnd` here would briefly resume a
@@ -1029,7 +1158,7 @@ final class CaptureCoordinator {
                 self.dismissOverlay()
                 self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
                 if let areaSelected {
-                    areaSelected(rect, screen)
+                    areaSelected(rect, screen, frozenImage)
                 } else if let result = self.frozenAreaResult(rect: rect, screen: screen, frozenImage: frozenImage) {
                     self.handleCaptureResult(result)
                 }
@@ -1508,8 +1637,8 @@ final class CaptureCoordinator {
         guard let screen = screenFor(result: result) else { return nil }
 
         switch result.mode {
-        case .area, .scrolling:
-            // Area and scrolling captures store a display-local, top-left
+        case .area, .scrolling, .subtitles:
+            // Region captures store a display-local, top-left
             // capture rect. Convert it back to AppKit's global bottom-left
             // coordinate space for the window animation.
             let localRect = CaptureDisplayGeometry.screenLocalRect(
@@ -1732,6 +1861,12 @@ final class CaptureCoordinator {
         let result = captureResultWithPendingSource(capturedResult)
         let action = pendingAction
         pendingAction = .default
+        deliverCaptureResult(result, action: action)
+    }
+
+    /// Returns false if no default destination accepted the image.
+    @discardableResult
+    private func deliverCaptureResult(_ result: CaptureResult, action: PostCaptureAction) -> Bool {
         let outputResult = beautifiedResultIfNeeded(timestampedResultIfNeeded(result), action: action)
         lastCaptureResult = result
 
@@ -1771,16 +1906,16 @@ final class CaptureCoordinator {
                     body: String(localized: "Cloud Share is not configured.")
                 )
             }
-            return  // history already saved above; skip the call below
+            return true  // history already saved above; skip the call below
         case .default:
             let shouldAutoUpload = settings.cloudShareAutoUploadEnabled && shareCoordinator != nil
-            let savedFileURL = applyDefaultPostCaptureActions(outputResult, entryID: entryID)
+            let delivery = applyDefaultPostCaptureActions(outputResult, entryID: entryID)
             if settings.screenshotShowPreview {
                 showQuickAccess(
                     for: outputResult,
                     entryID: entryID,
                     autoUpload: shouldAutoUpload,
-                    preferredFileURL: savedFileURL,
+                    preferredFileURL: delivery.savedFileURL,
                     animationSourceFrame: quickAccessAnimationSourceFrame(for: outputResult)
                 )
             } else if shouldAutoUpload, let coord = shareCoordinator {
@@ -1791,12 +1926,15 @@ final class CaptureCoordinator {
                         coord: coord
                     )
                 }
+            } else if !delivery.copied, delivery.savedFileURL == nil, historyCoordinator?.canSaveCaptures != true {
+                return false
             }
         }
 
         if action.savesOriginalCaptureToHistory {
             historyCoordinator?.saveCapture(result: action == .ocr ? result : outputResult, entryID: entryID)
         }
+        return true
     }
 
     /// The real camera-shutter sound macOS itself plays for Cmd+Shift+3/4.
@@ -2379,10 +2517,11 @@ final class CaptureCoordinator {
         _ result: CaptureResult,
         entryID: UUID,
         pasteboard: NSPasteboard = .general
-    ) -> URL? {
+    ) -> (savedFileURL: URL?, copied: Bool) {
+        var copied = false
         if settings.screenshotAutoCopy,
            settings.screenshotClipboardContent == .image {
-            copyScreenshotToClipboard(
+            copied = copyScreenshotToClipboard(
                 result,
                 entryID: entryID,
                 pasteboard: pasteboard
@@ -2393,14 +2532,14 @@ final class CaptureCoordinator {
             : nil
         if settings.screenshotAutoCopy,
            settings.screenshotClipboardContent == .filePath {
-            copyScreenshotToClipboard(
+            copied = copyScreenshotToClipboard(
                 result,
                 entryID: entryID,
                 preferredFileURL: savedFileURL,
                 pasteboard: pasteboard
             )
         }
-        return savedFileURL
+        return (savedFileURL, copied)
     }
 
     @discardableResult

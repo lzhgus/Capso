@@ -32,6 +32,7 @@ final class CaptureAllInOneToolbarWindow {
     var onFullscreen: (() -> Void)?
     var onWindow: (() -> Void)?
     var onScrolling: ((CGRect) -> Void)?
+    var onSubtitles: ((CGRect) -> Void)?
     var onTimer: ((CGRect) -> Void)?
     var onOCR: ((CGRect) -> Void)?
     var onRecording: ((CGRect) -> Void)?
@@ -180,6 +181,11 @@ final class CaptureAllInOneToolbarWindow {
                 guard let self else { return }
                 self.onScrolling?(self.screenLocalSelectionRect)
             },
+            canCaptureSubtitles: onSubtitles != nil,
+            onSubtitles: { [weak self] in
+                guard let self else { return }
+                self.onSubtitles?(self.screenLocalSelectionRect)
+            },
             onTimer: { [weak self] in
                 guard let self else { return }
                 self.onTimer?(self.screenLocalSelectionRect)
@@ -233,7 +239,7 @@ final class CaptureAllInOneToolbarWindow {
 
         let margin: CGFloat = 12
         let gap: CGFloat = 12
-        let toolbarWidth = min(max(980, selectionRect.width), screen.visibleFrame.width - margin * 2)
+        let toolbarWidth = min(max(1060, selectionRect.width), screen.visibleFrame.width - margin * 2)
         let toolbarHeight: CGFloat = 78
 
         let minX = screen.visibleFrame.minX + margin
@@ -660,7 +666,7 @@ private final class CaptureAllInOneToolbarState {
 
         var itemHeights: [CGFloat] = []
         if !isCompact || showsOverflow {
-            itemHeights += Array(repeating: rowHeight, count: 7)
+            itemHeights += Array(repeating: rowHeight, count: CaptureAllInOneToolbarView.ModeAction.allCases.count)
             itemHeights.append(dividerHeight)
             itemHeights.append(presetHeight)
         }
@@ -684,8 +690,8 @@ private final class CaptureAllInOneToolbarState {
 }
 
 private struct CaptureAllInOneToolbarView: View {
-    private enum ModeAction: Hashable {
-        case area, fullscreen, window, scrolling, timer, ocr, recording
+    fileprivate enum ModeAction: Hashable, CaseIterable {
+        case area, fullscreen, window, scrolling, subtitles, timer, ocr, recording
     }
 
     private enum UtilityAction: Hashable {
@@ -699,6 +705,8 @@ private struct CaptureAllInOneToolbarView: View {
     let onFullscreen: () -> Void
     let onWindow: () -> Void
     let onScrolling: () -> Void
+    let canCaptureSubtitles: Bool
+    let onSubtitles: () -> Void
     let onTimer: () -> Void
     let onOCR: () -> Void
     let onRecording: () -> Void
@@ -727,6 +735,9 @@ private struct CaptureAllInOneToolbarView: View {
                 modeButton(.fullscreen, icon: "display", title: "Fullscreen", action: onFullscreen)
                 modeButton(.window, icon: "macwindow", title: "Window", action: onWindow)
                 modeButton(.scrolling, icon: "arrow.down.to.line.compact", title: "Scrolling", action: onScrolling)
+                modeButton(.subtitles, icon: "captions.bubble", title: "Subtitles", action: onSubtitles)
+                    .disabled(!canCaptureSubtitles)
+                    .opacity(canCaptureSubtitles ? 1 : 0.4)
                 modeButton(.timer, icon: "timer", title: "Timer", action: onTimer)
                 modeButton(.ocr, textIcon: "Aa", title: "OCR", action: onOCR)
                 modeButton(.recording, icon: "video", title: "Recording", action: onRecording)
@@ -767,6 +778,9 @@ private struct CaptureAllInOneToolbarView: View {
                 railActionButton(.fullscreen, icon: "display", title: "Fullscreen", label: String(localized: "Full"), action: onFullscreen)
                 railActionButton(.window, icon: "macwindow", title: "Window", label: String(localized: "Window"), action: onWindow)
                 railActionButton(.scrolling, icon: "arrow.down.to.line.compact", title: "Scrolling", label: String(localized: "Scroll"), action: onScrolling)
+                railActionButton(.subtitles, icon: "captions.bubble", title: "Subtitle Capture", label: String(localized: "Subtitles"), action: onSubtitles)
+                    .disabled(!canCaptureSubtitles)
+                    .opacity(canCaptureSubtitles ? 1 : 0.4)
                 railActionButton(.timer, icon: "timer", title: "Timer", label: String(localized: "Timer"), action: onTimer)
                 railActionButton(.ocr, textIcon: "Aa", title: "OCR", label: String(localized: "OCR"), action: onOCR)
                 railActionButton(.recording, icon: "video", title: "Recording", label: String(localized: "Record"), action: onRecording)

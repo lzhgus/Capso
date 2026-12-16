@@ -76,7 +76,7 @@ Capso exists to give back to the macOS community and to show what a modern, modu
 ## Features
 
 ### All-in-One Capture
-- **CleanShot-style capture HUD** — choose Area, Fullscreen, Window, Scrolling, Timer, OCR, or Recording from one floating toolbar
+- **CleanShot-style capture HUD** — choose Area, Fullscreen, Window, Scrolling, Subtitles, Timer, OCR, or Recording from one floating toolbar
 - **Adjustable selection** — resize or move the capture area before committing, with dimmed surroundings and a bright selected region
 - **Aspect-ratio and fixed-size presets** — quickly switch between Freeform, 1:1, 4:3, 16:9, and custom fixed pixel sizes
 - **Inline annotation** — draw arrows, shapes, text, highlights, and pixelation directly on the captured area before saving or copying
@@ -87,6 +87,16 @@ Capso exists to give back to the macOS community and to show what a modern, modu
 - **Window capture** — click any window to capture
 - **Scrolling capture** — capture long webpages, chat threads, and documents into one stitched image
 - **Quick Access** — floating preview with copy, save, annotate, OCR, pin, and a dedicated drag handle for sending the fresh screenshot to other apps without saving first
+
+### Subtitle Capture
+
+Choose **Subtitle Capture → Select Video Area…** from the menu bar and select the picture inside the player, or choose **Open Video…** for a local movie. Drag over the subtitles and adjust the top and bottom edges. Capso keeps the whole first frame and stacks the original pixels from each new subtitle strip below it.
+
+- **Manual** — Press Return or click **Append Subtitle** for each new line. For local files, press Space to pause and the arrow keys to step through frames. For screen capture, switch to compact controls and press **⌥⇧↩** while the player has focus.
+- **Automatic** — Click **Start Scan**. On-device OCR skips blank frames and consecutive repeats. Local movies are sampled about three times per second from the current position. Screen capture follows live playback. Pause to make manual corrections.
+- **Review and save** — Select a strip in the preview to move or delete it. Choose **Save PNG…** for the original composite or **Done** to apply your usual screenshot actions.
+
+OCR reads visible text. For external subtitle tracks, enable them in your player and capture its screen area. Brief, blurred or stylized captions can be missed. Images are limited to 30,000 pixels in height and 64 megapixels overall. Save longer sequences in sections.
 
 ### Screen Recording
 - **Video (MP4)** and **GIF** recording
@@ -147,6 +157,11 @@ Capso exists to give back to the macOS community and to show what a modern, modu
 <p align="center">
   <img src=".github/assets/recording-pip.jpeg" alt="Screen Recording with Webcam PiP" width="600"><br>
   <em>Screen recording with webcam PiP and GIF/Video options</em>
+</p>
+
+<p align="center">
+  <img src=".github/assets/subtitle-capture.png" alt="A selected subtitle strip beside the full first frame and two appended lines" width="600"><br>
+  <em>Subtitle Capture keeps the full first frame and stacks the original subtitle strips below it</em>
 </p>
 
 ## Comparison

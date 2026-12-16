@@ -169,6 +169,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         KeyboardShortcuts.onKeyDown(for: .captureScrolling) { [weak self] in
             self?.captureCoordinator?.captureScrolling()
         }
+        KeyboardShortcuts.onKeyDown(for: .captureSubtitles) { [weak self] in
+            self?.captureCoordinator?.captureSubtitles()
+        }
         KeyboardShortcuts.onKeyDown(for: .selfTimerCapture) { [weak self] in
             self?.captureCoordinator?.captureAreaWithSelfTimer()
         }

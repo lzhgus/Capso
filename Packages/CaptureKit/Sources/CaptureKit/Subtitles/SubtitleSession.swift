@@ -1,0 +1,129 @@
+import CoreGraphics
+import Foundation
+import Observation
+import SharedKit
+
+@MainActor
+@Observable
+public final class SubtitleSession {
+    public let source: SubtitleSource
+    public private(set) var position: TimeInterval = 0
+    public private(set) var currentFrame: CGImage
+    public var stack: SubtitleStack
+    public var band: SubtitleBand
+    private enum Cue {
+        case manual(CGImage)
+        case automatic(SubtitleDetector)
+    }
+
+    @ObservationIgnored private var lastCue: (rows: Range<Int>, cue: Cue)?
+
+    public init(source: SubtitleSource, firstFrame: CGImage? = nil) async throws {
+        let first: CGImage
+        if let firstFrame {
+            first = firstFrame
+        } else {
+            first = try await source.frame(0)
+        }
+        self.source = source
+        self.currentFrame = first
+        self.stack = SubtitleStack(firstFrame: first)
+        self.band = SubtitleBand(frameHeight: first.height)
+    }
+
+    public func seek(to time: TimeInterval) async throws {
+        try await syncPlayback(at: time)
+        lastCue = nil
+    }
+
+    /// Following the player keeps the previous cue. Scrubbing or stepping
+    /// explicitly starts a new scan from the edited composition.
+    public func syncPlayback(at time: TimeInterval) async throws {
+        guard let duration = source.duration else { return }
+        let target = min(max(0, time), duration)
+        let image = try await source.frame(target)
+        try Task.checkCancellation()
+        currentFrame = image
+        position = target
+    }
+
+    private func refreshLiveFrame() async throws {
+        if source.duration == nil {
+            let image = try await source.frame(0)
+            try Task.checkCancellation()
+            currentFrame = image
+        }
+    }
+
+    public func replaceFirstFrame() async throws {
+        guard stack.strips.isEmpty else { return }
+        try await refreshLiveFrame()
+        stack = SubtitleStack(firstFrame: currentFrame)
+        lastCue = nil
+    }
+
+    public func append() async throws {
+        try await refreshLiveFrame()
+        try stack.append(frame: currentFrame, rows: band.rows)
+        lastCue = stack.strips.last.map { (band.rows, .manual($0.image)) }
+    }
+
+    /// Keep the last captured cue across edits. Only recognize a manual strip if
+    /// the user switches to automatic mode, even if playback has advanced.
+    public func scan(
+        startingAt playbackTime: TimeInterval? = nil,
+        recognize: (CGImage) async throws -> String
+    ) async throws {
+        let rows = band.rows
+        try Task.checkCancellation()
+        var detector: SubtitleDetector
+        switch lastCue?.rows == rows ? lastCue?.cue : nil {
+        case .automatic(let saved):
+            detector = saved
+        case .manual(let strip):
+            detector = SubtitleDetector(previous: try await recognize(strip))
+        case nil:
+            let previous = try stack.strips.last?.image ?? stack.crop(frame: stack.firstFrame, rows: rows)
+            detector = SubtitleDetector(previous: try await recognize(previous))
+        }
+        let start = source.duration.map { min(max(0, playbackTime ?? position), $0) } ?? 0
+        var sample = 0
+        var time = start
+        while true {
+            try Task.checkCancellation()
+            let image = try await source.frame(time)
+            try Task.checkCancellation()
+            let crop = try stack.crop(frame: image, rows: rows)
+            let text = try await recognize(crop)
+            try Task.checkCancellation()
+            if detector.accepts(text) {
+                try stack.append(frame: image, rows: rows)
+            }
+            lastCue = (rows, .automatic(detector))
+            currentFrame = image
+            position = time
+            if let duration = source.duration {
+                if time >= duration { return }
+                sample += 1
+                time = min(duration, start + Double(sample) / 3)
+            } else {
+                try await Task.sleep(for: .milliseconds(300))
+            }
+        }
+    }
+
+    @discardableResult
+    public func render(savingPNGTo url: URL? = nil) async throws -> CGImage {
+        try await Self.export(stack, to: url)
+    }
+
+    nonisolated private static func export(_ stack: SubtitleStack, to url: URL?) async throws -> CGImage {
+        let image = try stack.render()
+        guard let url else { return image }
+        guard let data = ImageEncoders.default.encode(image, format: .png, quality: 1) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        try data.write(to: url, options: .atomic)
+        return image
+    }
+}

@@ -687,6 +687,8 @@ final class HistoryCoordinator {
 
     // MARK: - Save Capture to History
 
+    var canSaveCaptures: Bool { settings.historyEnabled && store != nil }
+
     /// Save a capture result to history.
     /// - Parameter entryID: A pre-generated UUID so the caller can reference
     ///   this entry before the async save completes (e.g. to wire the cloud URL).
@@ -723,20 +725,19 @@ final class HistoryCoordinator {
                 case .area: .area
                 case .fullscreen: .fullscreen
                 case .window: .window
-                case .scrolling: .area
+                case .scrolling, .subtitles: .area
                 }
 
-                let appName = result.appName
-                    ?? NSWorkspace.shared.frontmostApplication?.localizedName
+                // Subtitle editing can finish long after selection, or start from a local movie.
+                let fallbackApp = result.mode == .subtitles ? nil : NSWorkspace.shared.frontmostApplication
 
                 let entry = HistoryEntry(
                     id: entryID,
                     captureMode: mode,
                     imageWidth: result.image.width,
                     imageHeight: result.image.height,
-                    sourceAppName: appName,
-                    sourceAppBundleID: result.appBundleIdentifier
-                        ?? NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+                    sourceAppName: result.appName ?? fallbackApp?.localizedName,
+                    sourceAppBundleID: result.appBundleIdentifier ?? fallbackApp?.bundleIdentifier,
                     sourceWindowTitle: result.windowName,
                     thumbnailFileName: thumbName,
                     fullImageFileName: fullImageName,

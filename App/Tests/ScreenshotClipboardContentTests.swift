@@ -157,7 +157,7 @@ final class ScreenshotClipboardContentTests: XCTestCase {
             result,
             entryID: entryID,
             pasteboard: pasteboard
-        ))
+        ).savedFileURL)
         let window = coordinator.showQuickAccess(
             for: result,
             entryID: entryID,

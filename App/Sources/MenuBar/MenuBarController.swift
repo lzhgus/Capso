@@ -133,6 +133,15 @@ final class MenuBarController: NSObject {
         captureScrolling.setShortcut(for: .captureScrolling)
         menu.addItem(captureScrolling)
 
+        let subtitles = NSMenuItem(title: String(localized: "Subtitle Capture"), action: nil, keyEquivalent: "")
+        let sources = NSMenu()
+        let area = menuItem(String(localized: "Select Video Area…"), action: #selector(captureSubtitles))
+        area.setShortcut(for: .captureSubtitles)
+        sources.addItem(area)
+        sources.addItem(menuItem(String(localized: "Open Video…"), action: #selector(openSubtitleVideo)))
+        subtitles.submenu = sources
+        menu.addItem(subtitles)
+
         let selfTimer = selfTimerMenuItem()
         menu.addItem(selfTimer)
 
@@ -298,6 +307,14 @@ final class MenuBarController: NSObject {
 
     @objc private func captureScrolling() {
         captureCoordinator.captureScrolling()
+    }
+
+    @objc private func captureSubtitles() {
+        captureCoordinator.captureSubtitles()
+    }
+
+    @objc private func openSubtitleVideo() {
+        captureCoordinator.openSubtitleVideo()
     }
 
     @objc private func captureSelfTimer() {

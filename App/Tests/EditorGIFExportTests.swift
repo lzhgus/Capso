@@ -45,21 +45,23 @@ final class EditorGIFExportTests: XCTestCase {
     }
 }
 
-private enum EditorVideoFixture {
+enum EditorVideoFixture {
     enum FixtureError: Error {
         case writerSetupFailed
         case pixelBufferCreationFailed
         case writerFinishFailed(Error?)
     }
 
-    static func make() throws -> URL {
+    static func make(
+        frames: [(tick: Int64, shade: UInt8)] = (0..<6).map { (Int64($0), 0x44) },
+        timescale: Int32 = 15
+    ) throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("capso-editor-source-\(UUID().uuidString)")
             .appendingPathExtension("mov")
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         let width = 160
         let height = 120
-        let fps: Int32 = 15
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264,
             AVVideoWidthKey: width,
@@ -79,14 +81,14 @@ private enum EditorVideoFixture {
         guard writer.startWriting() else { throw FixtureError.writerSetupFailed }
         writer.startSession(atSourceTime: .zero)
 
-        for frame in 0..<6 {
+        for (tick, shade) in frames {
             while !input.isReadyForMoreMediaData {
                 Thread.sleep(forTimeInterval: 0.001)
             }
-            guard let pixelBuffer = makePixelBuffer(width: width, height: height) else {
+            guard let pixelBuffer = makePixelBuffer(width: width, height: height, shade: shade) else {
                 throw FixtureError.pixelBufferCreationFailed
             }
-            let presentationTime = CMTime(value: Int64(frame), timescale: fps)
+            let presentationTime = CMTime(value: tick, timescale: timescale)
             guard adaptor.append(pixelBuffer, withPresentationTime: presentationTime) else {
                 throw FixtureError.writerFinishFailed(writer.error)
             }
@@ -103,7 +105,7 @@ private enum EditorVideoFixture {
         return url
     }
 
-    private static func makePixelBuffer(width: Int, height: Int) -> CVPixelBuffer? {
+    private static func makePixelBuffer(width: Int, height: Int, shade: UInt8) -> CVPixelBuffer? {
         var pixelBuffer: CVPixelBuffer?
         guard CVPixelBufferCreate(
             kCFAllocatorDefault,
@@ -118,7 +120,7 @@ private enum EditorVideoFixture {
 
         CVPixelBufferLockBaseAddress(pixelBuffer, [])
         if let address = CVPixelBufferGetBaseAddress(pixelBuffer) {
-            memset(address, 0x44, CVPixelBufferGetDataSize(pixelBuffer))
+            memset(address, Int32(shade), CVPixelBufferGetDataSize(pixelBuffer))
         }
         CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
         return pixelBuffer

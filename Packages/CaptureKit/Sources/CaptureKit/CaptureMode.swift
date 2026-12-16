@@ -7,6 +7,7 @@ public enum CaptureMode: String, Sendable {
     case fullscreen
     case window
     case scrolling
+    case subtitles
 }
 
 public struct CaptureResult: Sendable {
