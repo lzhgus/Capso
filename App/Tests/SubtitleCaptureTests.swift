@@ -3,6 +3,7 @@ import AVFoundation
 import CaptureKit
 import HistoryKit
 import ImageIO
+import Observation
 import SharedKit
 import XCTest
 @testable import Capso
@@ -19,7 +20,7 @@ final class SubtitleCaptureTests: XCTestCase {
         return try XCTUnwrap(coordinator.subtitleWindow)
     }
 
-    func testFailedAutoSaveKeepsTheCompositionAvailableForPNGRetry() async throws {
+    func testFailedAutoSaveKeepsOneHistoryEntryPerCompositionAndAllowsPNGRetry() async throws {
         let movie = try EditorVideoFixture.make()
         let png = movie.deletingPathExtension().appendingPathExtension("png")
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -39,7 +40,8 @@ final class SubtitleCaptureTests: XCTestCase {
         settings.playShutterSound = false
         settings.setExportLocation(movie) // A regular file cannot be a destination directory.
         let coordinator = CaptureCoordinator(settings: settings)
-        coordinator.historyCoordinator = HistoryCoordinator(settings: settings, store: try HistoryStore(directory: root))
+        let history = HistoryCoordinator(settings: settings, store: try HistoryStore(directory: root))
+        coordinator.historyCoordinator = history
         let editor = try await openMovie(movie, on: coordinator)
         editor.capture()
         await editor.operation?.value
@@ -48,6 +50,37 @@ final class SubtitleCaptureTests: XCTestCase {
         XCTAssertTrue(coordinator.subtitleWindow === editor)
         XCTAssertNotNil(editor.message)
         XCTAssertEqual(editor.session.stack.strips.count, 1)
+
+        func waitForHistory(count: Int) async throws {
+            let deadline = Date(timeIntervalSinceNow: 2)
+            while history.entries.count < count && Date() < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertEqual(history.entries.count, count)
+        }
+        try await waitForHistory(count: 1)
+        let entry = try XCTUnwrap(history.entries.first)
+        let recovered = try XCTUnwrap(history.loadFullImage(for: entry))
+        XCTAssertEqual(recovered.width, 160)
+        XCTAssertEqual(recovered.height, 144)
+
+        editor.capture()
+        await editor.operation?.value
+        editor.finish(.done)
+        await editor.operation?.value
+        try await waitForHistory(count: 2)
+        XCTAssertEqual(history.entries.map(\.imageHeight).sorted(), [144, 168])
+
+        let duplicate = expectation(description: "Retry should reuse the same history entry")
+        duplicate.isInverted = true
+        withObservationTracking {
+            _ = history.entries
+        } onChange: {
+            duplicate.fulfill()
+        }
+        editor.finish(.done)
+        await editor.operation?.value
+        XCTAssertTrue(coordinator.subtitleWindow === editor)
         editor.finish(.png(png))
         await editor.operation?.value
         XCTAssertNil(coordinator.subtitleWindow)
@@ -55,7 +88,8 @@ final class SubtitleCaptureTests: XCTestCase {
         XCTAssertEqual(CGImageSourceGetType(file) as String?, "public.png")
         let exported = try XCTUnwrap(CGImageSourceCreateImageAtIndex(file, 0, nil))
         XCTAssertEqual(exported.width, 160)
-        XCTAssertEqual(exported.height, 144)
+        XCTAssertEqual(exported.height, 168)
+        await fulfillment(of: [duplicate], timeout: 0.5)
     }
 
     func testAllInOneDoesNotAcceptAnotherRegionWhileEditingAMovie() async throws {

@@ -694,7 +694,7 @@ final class HistoryCoordinator {
     /// - Returns: The UUID used for the new entry.
     @discardableResult
     func saveCapture(result: CaptureResult, entryID: UUID = UUID()) -> UUID {
-        guard settings.historyEnabled, let store else { return entryID }
+        guard settings.historyEnabled, let store, !pendingCloudURLs.contains(entryID) else { return entryID }
 
         pendingCloudURLs.begin(id: entryID)
         let entryDir = store.entriesDirectory.appendingPathComponent(entryID.uuidString, isDirectory: true)
@@ -702,6 +702,11 @@ final class HistoryCoordinator {
 
         Task.detached(priority: .utility) {
             do {
+                // Retry an unsuccessful History insert, but never overwrite a saved composition.
+                if result.mode == .subtitles, try store.contains(id: entryID) {
+                    await MainActor.run { self.finishPendingHistoryInsert(id: entryID, inserted: false) }
+                    return
+                }
                 try fm.createDirectory(at: entryDir, withIntermediateDirectories: true)
 
                 // Save full image
@@ -838,9 +843,9 @@ final class HistoryCoordinator {
         return Task { _ = await copyTask.value }
     }
 
-    private func finishPendingHistoryInsert(id: UUID) {
-        _ = pendingCloudURLs.finish(id: id)
-        loadEntries()
+    private func finishPendingHistoryInsert(id: UUID, inserted: Bool = true) {
+        let heldURL = pendingCloudURLs.finish(id: id)
+        if inserted || heldURL != nil { loadEntries() }
     }
 
     private func cancelPendingHistoryInsert(id: UUID) {

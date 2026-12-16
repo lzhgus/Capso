@@ -16,7 +16,11 @@ public struct SubtitleStack: Sendable {
     }
 
     public let firstFrame: CGImage
-    public private(set) var strips: [Strip] = []
+    /// Re-exporting the same composition keeps its identity until an edit.
+    public private(set) var revisionID = UUID()
+    public private(set) var strips: [Strip] = [] {
+        didSet { revisionID = UUID() }
+    }
 
     public init(firstFrame: CGImage) {
         self.firstFrame = firstFrame

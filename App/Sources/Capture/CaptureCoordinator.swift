@@ -602,6 +602,7 @@ final class CaptureCoordinator {
                 }
                 window.onOutput = { [weak self] image, output in
                     guard let self else { return }
+                    let id = session.stack.revisionID
                     let result = CaptureResult(
                         image: image, mode: .subtitles, captureRect: captureRect,
                         appName: sourceApp?.name, appBundleIdentifier: sourceApp?.bundleIdentifier,
@@ -609,11 +610,10 @@ final class CaptureCoordinator {
                     )
                     switch output {
                     case .done:
-                        guard self.deliverCaptureResult(result, action: .default) else {
+                        guard self.deliverCaptureResult(result, action: .default, entryID: id) else {
                             throw CocoaError(.fileWriteUnknown)
                         }
                     case .copy, .png:
-                        let id = UUID()
                         if case .copy = output, !self.copyScreenshotToClipboard(result, entryID: id) {
                             throw CocoaError(.fileWriteUnknown)
                         }
@@ -1863,9 +1863,11 @@ final class CaptureCoordinator {
         deliverCaptureResult(result, action: action)
     }
 
-    /// Returns false if no default destination accepted the image.
+    /// Returns false when the caller should keep the image available for retry.
     @discardableResult
-    private func deliverCaptureResult(_ result: CaptureResult, action: PostCaptureAction) -> Bool {
+    private func deliverCaptureResult(
+        _ result: CaptureResult, action: PostCaptureAction, entryID: UUID = UUID()
+    ) -> Bool {
         let outputResult = beautifiedResultIfNeeded(timestampedResultIfNeeded(result), action: action)
         lastCaptureResult = result
 
@@ -1874,9 +1876,10 @@ final class CaptureCoordinator {
             Self.shutterSound?.play()
         }
 
-        // Pre-generate the history entry ID so we can wire the cloud URL callback
-        // before the async save completes.
-        let entryID = UUID()
+        // History is independent of file delivery, even when auto-save needs a retry.
+        if action.savesOriginalCaptureToHistory {
+            historyCoordinator?.saveCapture(result: action == .ocr ? result : outputResult, entryID: entryID)
+        }
 
         switch action {
         case .clipboard:
@@ -1895,9 +1898,8 @@ final class CaptureCoordinator {
         case .save:
             saveImageToFile(outputResult)
         case .share:
-            // Skip Quick Access, save to history, then upload in background.
+            // Skip Quick Access and upload in the background.
             logDiagnostic("Cloud Share capture completed mode=\(outputResult.mode) displayID=\(outputResult.displayID)")
-            historyCoordinator?.saveCapture(result: outputResult, entryID: entryID)
             if let coord = shareCoordinator {
                 Task { await self.performShareAfterCapture(result: outputResult, entryID: entryID, coord: coord) }
             } else {
@@ -1907,7 +1909,6 @@ final class CaptureCoordinator {
                     body: String(localized: "Cloud Share is not configured.")
                 )
             }
-            return true  // history already saved above; skip the call below
         case .default:
             let shouldAutoUpload = settings.cloudShareAutoUploadEnabled && shareCoordinator != nil
             let delivery = applyDefaultPostCaptureActions(outputResult, entryID: entryID)
@@ -1933,9 +1934,6 @@ final class CaptureCoordinator {
             }
         }
 
-        if action.savesOriginalCaptureToHistory {
-            historyCoordinator?.saveCapture(result: action == .ocr ? result : outputResult, entryID: entryID)
-        }
         return true
     }
 
