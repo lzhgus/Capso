@@ -1,3 +1,4 @@
+import KeyboardShortcuts
 import SharedKit
 import ShareKit
 import XCTest
@@ -5,6 +6,27 @@ import XCTest
 
 @MainActor
 final class CaptureSelectionActionTests: XCTestCase {
+    func testSwapCaptureShortcutsPreservesBothKeysAndSupportsAnEmptyBinding() {
+        let area = KeyboardShortcuts.Name("testArea-\(UUID())")
+        let all = KeyboardShortcuts.Name("testAll-\(UUID())")
+        defer {
+            KeyboardShortcuts.setShortcut(nil, for: area)
+            KeyboardShortcuts.setShortcut(nil, for: all)
+        }
+        let four = KeyboardShortcuts.Shortcut(.four, modifiers: [.command, .shift])
+        let five = KeyboardShortcuts.Shortcut(.five, modifiers: [.command, .shift])
+        KeyboardShortcuts.setShortcut(four, for: area)
+        KeyboardShortcuts.setShortcut(five, for: all)
+        ShortcutSettingsView.swapShortcuts(all, area)
+        XCTAssertEqual(KeyboardShortcuts.getShortcut(for: all), four)
+        XCTAssertEqual(KeyboardShortcuts.getShortcut(for: area), five)
+
+        KeyboardShortcuts.setShortcut(nil, for: area)
+        ShortcutSettingsView.swapShortcuts(all, area)
+        XCTAssertNil(KeyboardShortcuts.getShortcut(for: all))
+        XCTAssertEqual(KeyboardShortcuts.getShortcut(for: area), four)
+    }
+
     func testRejectedAreaShortcutsPreserveTheActiveCaptureAction() throws {
         let actions: [CaptureCoordinator.PostCaptureAction] = [.default, .clipboard, .annotate, .pin, .share]
 

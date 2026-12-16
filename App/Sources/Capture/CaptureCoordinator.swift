@@ -652,7 +652,8 @@ final class CaptureCoordinator {
             let overlay = CaptureOverlayWindow(
                 screen: screen,
                 settings: settings,
-                handlesGlobalKeyEvents: overlayWindows.isEmpty
+                handlesGlobalKeyEvents: overlayWindows.isEmpty,
+                dimAreaSelection: settings.dimScreenWhileSelecting
             )
             overlay.onAreaSelected = { [weak self] rect, screen in
                 self?.dismissOverlay()
@@ -712,7 +713,8 @@ final class CaptureCoordinator {
             let overlay = CaptureOverlayWindow(
                 screen: screen,
                 settings: settings,
-                handlesGlobalKeyEvents: overlayWindows.isEmpty
+                handlesGlobalKeyEvents: overlayWindows.isEmpty,
+                dimAreaSelection: settings.dimScreenWhileSelecting
             )
             overlay.onAreaSelected = { [weak self] rect, screen in
                 guard let self else { return }
@@ -1065,7 +1067,8 @@ final class CaptureCoordinator {
             let overlay = CaptureOverlayWindow(
                 screen: screen,
                 settings: settings,
-                handlesGlobalKeyEvents: overlayWindows.isEmpty
+                handlesGlobalKeyEvents: overlayWindows.isEmpty,
+                dimAreaSelection: settings.dimScreenWhileSelecting
             )
             overlay.onAreaSelected = { [weak self] rect, screen in
                 guard let self else { return }

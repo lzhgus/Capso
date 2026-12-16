@@ -78,6 +78,11 @@ struct ScreenshotSettingsView: View {
                             .toggleStyle(.switch)
                             .controlSize(.small)
                     }
+                    SettingRow(label: "Dim Screen While Selecting", showDivider: true) {
+                        Toggle("", isOn: $viewModel.dimScreenWhileSelecting)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                    }
                     SettingRow(label: "Capture Window Shadow", sublabel: "Include shadow in window captures", showDivider: true) {
                         Toggle("", isOn: $viewModel.captureWindowShadow)
                             .toggleStyle(.switch)

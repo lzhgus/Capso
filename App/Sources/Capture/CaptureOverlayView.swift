@@ -87,6 +87,7 @@ final class CaptureOverlayView: NSView {
     var frozenBackground: CGImage?
 
     // Overlay appearance
+    var dimAreaSelection = true
     private let overlayColor = NSColor.black.withAlphaComponent(0.3)
     private let selectionBorderColor = NSColor.white
     // Use a neutral gray glass tint instead of pure white so the selected
@@ -437,7 +438,9 @@ final class CaptureOverlayView: NSView {
 
     private func drawDimmedBackdrop(clearing clearRect: CGRect?, in context: CGContext) {
         context.saveGState()
-        context.setFillColor(NSColor.black.withAlphaComponent(0.38).cgColor)
+        // Keep a hit-testable surface on the transparent selection panel.
+        let alpha: CGFloat = dimAreaSelection ? 0.38 : 1.0 / 255
+        context.setFillColor(NSColor.black.withAlphaComponent(alpha).cgColor)
         context.fill(bounds)
         if let clearRect {
             context.setBlendMode(.clear)

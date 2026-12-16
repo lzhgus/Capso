@@ -51,6 +51,7 @@ final class CaptureOverlayWindow: NSPanel {
         screen: NSScreen,
         settings: AppSettings,
         handlesGlobalKeyEvents: Bool,
+        dimAreaSelection: Bool = true,
         presetsDisabled: Bool = false,
         allowsMultiWindowSelection: Bool = true
     ) {
@@ -87,6 +88,7 @@ final class CaptureOverlayWindow: NSPanel {
             presetsDisabled: presetsDisabled,
             allowsMultiWindowSelection: allowsMultiWindowSelection
         )
+        overlayView.dimAreaSelection = dimAreaSelection
         overlayView.onSelectionComplete = { [weak self] rect in
             guard let self, let screen = self.screen else { return }
             self.onAreaSelected?(rect, screen)
