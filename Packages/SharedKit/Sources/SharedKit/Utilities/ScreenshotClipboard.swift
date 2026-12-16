@@ -8,6 +8,7 @@ public enum ScreenshotClipboard {
         _ image: CGImage,
         content: ScreenshotClipboardContent,
         imageFormat: ScreenshotClipboardFormat,
+        pixelScale: CGFloat = 1,
         pasteboard: NSPasteboard = .general,
         fileURLProvider: () throws -> URL
     ) -> Bool {
@@ -16,6 +17,7 @@ public enum ScreenshotClipboard {
             return ImageUtilities.copyToPasteboard(
                 image,
                 format: imageFormat,
+                pixelScale: pixelScale,
                 pasteboard: pasteboard
             )
         case .filePath:

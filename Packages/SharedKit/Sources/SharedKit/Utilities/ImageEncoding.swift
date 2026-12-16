@@ -8,7 +8,16 @@ import UniformTypeIdentifiers
 public protocol ImageEncoding: Sendable {
     /// Returns nil when the format cannot be encoded, so callers can surface a failure
     /// rather than write bytes that disagree with the file's extension.
-    func encode(_ image: CGImage, format: ScreenshotOutputFormat, quality: Double) -> Data?
+    /// `pixelScale` is the image's pixels per point, written as DPI so a
+    /// Retina capture opens at its on-screen size.
+    func encode(_ image: CGImage, format: ScreenshotOutputFormat, quality: Double, pixelScale: CGFloat) -> Data?
+}
+
+extension ImageEncoding {
+    /// Encodes at standard density (72 DPI).
+    public func encode(_ image: CGImage, format: ScreenshotOutputFormat, quality: Double) -> Data? {
+        encode(image, format: format, quality: quality, pixelScale: 1)
+    }
 }
 
 /// Encodes through ImageIO, covering every format macOS can write natively.
@@ -20,7 +29,12 @@ public struct ImageIOEncoder: ImageEncoding {
         return Set(identifiers)
     }()
 
-    public func encode(_ image: CGImage, format: ScreenshotOutputFormat, quality: Double) -> Data? {
+    public func encode(
+        _ image: CGImage,
+        format: ScreenshotOutputFormat,
+        quality: Double,
+        pixelScale: CGFloat
+    ) -> Data? {
         let data = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(
             data, format.fileFormat.contentType.identifier as CFString, 1, nil
@@ -28,10 +42,11 @@ public struct ImageIOEncoder: ImageEncoding {
             return nil
         }
 
-        let properties = format.isLossy
-            ? [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary
-            : nil
-        CGImageDestinationAddImage(destination, image, properties)
+        var properties = ImagePixelScale.dpiProperties(for: pixelScale)
+        if format.isLossy {
+            properties[kCGImageDestinationLossyCompressionQuality] = quality
+        }
+        CGImageDestinationAddImage(destination, image, properties.isEmpty ? nil : properties as CFDictionary)
 
         guard CGImageDestinationFinalize(destination) else { return nil }
         return data as Data

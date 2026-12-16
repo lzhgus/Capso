@@ -35,6 +35,24 @@ struct CaptureModeTests {
         #expect(result.image.width == 1)
     }
 
+    @Test("CaptureResult keeps an explicit pixel scale, and falls back to 1 for an unknown display")
+    func captureResultPixelScale() {
+        let context = CGContext(
+            data: nil, width: 2, height: 2,
+            bitsPerComponent: 8, bytesPerRow: 8,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        let image = context.makeImage()!
+        let rect = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+        let retina = CaptureResult(image: image, mode: .area, captureRect: rect, displayID: 1, pixelScale: 2)
+        let unknownDisplay = CaptureResult(image: image, mode: .area, captureRect: rect, displayID: 0xDEAD_BEEF)
+
+        #expect(retina.pixelScale == 2)
+        #expect(unknownDisplay.pixelScale == 1)
+    }
+
     @Test("CaptureResult with window metadata")
     func captureResultWindow() {
         let colorSpace = CGColorSpaceCreateDeviceRGB()

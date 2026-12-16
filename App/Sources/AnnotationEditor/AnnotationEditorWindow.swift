@@ -29,6 +29,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         sourceAppName: String? = nil,
         sourceWindowTitle: String? = nil,
         captureDate: Date = Date(),
+        pixelScale: CGFloat = 1,
         screenshotOutput: ScreenshotOutputOptions,
         screenshotFilenameTemplate: String,
         onSave: @escaping (CGImage) -> Bool,
@@ -97,6 +98,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
             sourceAppName: sourceAppName,
             sourceWindowTitle: sourceWindowTitle,
             captureDate: captureDate,
+            pixelScale: pixelScale,
             screenshotOutput: screenshotOutput,
             screenshotFilenameTemplate: screenshotFilenameTemplate,
             onSave: { [weak self] rendered in
@@ -113,6 +115,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
                     ScreenshotSavePanel.save(
                         rendered,
                         output: screenshotOutput,
+                        pixelScale: pixelScale,
                         date: captureDate,
                         sourceAppName: sourceAppName,
                         sourceWindowTitle: sourceWindowTitle,

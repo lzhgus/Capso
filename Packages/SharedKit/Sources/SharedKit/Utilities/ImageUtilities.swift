@@ -14,14 +14,12 @@ public enum ImageUtilities {
         nsImage.cgImage(forProposedRect: nil, context: nil, hints: nil)
     }
 
-    public static func pngData(from cgImage: CGImage) -> Data? {
-        let rep = NSBitmapImageRep(cgImage: cgImage)
-        return rep.representation(using: .png, properties: [:])
+    public static func pngData(from cgImage: CGImage, pixelScale: CGFloat = 1) -> Data? {
+        ImagePixelScale.bitmapRep(for: cgImage, scale: pixelScale).representation(using: .png, properties: [:])
     }
 
-    public static func tiffData(from cgImage: CGImage) -> Data? {
-        let rep = NSBitmapImageRep(cgImage: cgImage)
-        return rep.representation(using: .tiff, properties: [:])
+    public static func tiffData(from cgImage: CGImage, pixelScale: CGFloat = 1) -> Data? {
+        ImagePixelScale.bitmapRep(for: cgImage, scale: pixelScale).representation(using: .tiff, properties: [:])
     }
 
     /// Copies an explicitly encoded image to the pasteboard.
@@ -33,6 +31,7 @@ public enum ImageUtilities {
         _ cgImage: CGImage,
         format: ScreenshotClipboardFormat,
         jpegQuality: Double = 0.85,
+        pixelScale: CGFloat = 1,
         pasteboard: NSPasteboard = .general
     ) -> Bool {
         let data: Data?
@@ -40,13 +39,13 @@ public enum ImageUtilities {
 
         switch format {
         case .png:
-            data = pngData(from: cgImage)
+            data = pngData(from: cgImage, pixelScale: pixelScale)
             pasteboardType = .png
         case .jpeg:
-            data = jpegData(from: cgImage, quality: jpegQuality)
+            data = jpegData(from: cgImage, quality: jpegQuality, pixelScale: pixelScale)
             pasteboardType = jpegPasteboardType
         case .tiff:
-            data = tiffData(from: cgImage)
+            data = tiffData(from: cgImage, pixelScale: pixelScale)
             pasteboardType = .tiff
         }
 
@@ -57,8 +56,8 @@ public enum ImageUtilities {
         return pasteboard.writeObjects([item])
     }
 
-    public static func jpegData(from cgImage: CGImage, quality: Double = 0.85) -> Data? {
-        let rep = NSBitmapImageRep(cgImage: cgImage)
+    public static func jpegData(from cgImage: CGImage, quality: Double = 0.85, pixelScale: CGFloat = 1) -> Data? {
+        let rep = ImagePixelScale.bitmapRep(for: cgImage, scale: pixelScale)
         return rep.representation(using: .jpeg, properties: [.compressionFactor: quality])
     }
 

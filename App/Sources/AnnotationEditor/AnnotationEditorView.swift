@@ -12,6 +12,7 @@ struct AnnotationEditorView: View {
     let sourceAppName: String?
     let sourceWindowTitle: String?
     let captureDate: Date
+    let pixelScale: CGFloat
     let screenshotOutput: ScreenshotOutputOptions
     let screenshotFilenameTemplate: String
     let onSave: (CGImage) -> Void
@@ -33,6 +34,7 @@ struct AnnotationEditorView: View {
         sourceAppName: String?,
         sourceWindowTitle: String?,
         captureDate: Date,
+        pixelScale: CGFloat = 1,
         screenshotOutput: ScreenshotOutputOptions,
         screenshotFilenameTemplate: String,
         onSave: @escaping (CGImage) -> Void,
@@ -48,6 +50,7 @@ struct AnnotationEditorView: View {
         self.sourceAppName = sourceAppName
         self.sourceWindowTitle = sourceWindowTitle
         self.captureDate = captureDate
+        self.pixelScale = pixelScale
         self.screenshotOutput = screenshotOutput
         self.screenshotFilenameTemplate = screenshotFilenameTemplate
         self.onSave = onSave
@@ -703,7 +706,8 @@ struct AnnotationEditorView: View {
                 date: captureDate,
                 sourceAppName: sourceAppName,
                 sourceWindowTitle: sourceWindowTitle,
-                template: screenshotFilenameTemplate
+                template: screenshotFilenameTemplate,
+                pixelScale: pixelScale
             )
             cache.fileURL = fileURL
             dragRenderCache = cache

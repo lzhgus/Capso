@@ -40,7 +40,8 @@ public final class QuickAccessDragFileStore {
         date: Date = Date(),
         sourceAppName: String? = nil,
         sourceWindowTitle: String? = nil,
-        template: String? = nil
+        template: String? = nil,
+        pixelScale: CGFloat = 1
     ) throws -> URL {
         try prepareStorage()
 
@@ -48,7 +49,7 @@ public final class QuickAccessDragFileStore {
             return cachedURL
         }
 
-        guard let data = encodedData(from: image, output: output) else {
+        guard let data = encodedData(from: image, output: output, pixelScale: pixelScale) else {
             throw QuickAccessDragFileStoreError.encodingFailed
         }
 
@@ -113,11 +114,13 @@ public final class QuickAccessDragFileStore {
         ScreenshotOutputFormat.allCases.map { $0.fileFormat.rawValue }
     ).union(["jpg"])
 
-    private func encodedData(from image: CGImage, output: ScreenshotOutputOptions) -> Data? {
+    private func encodedData(from image: CGImage, output: ScreenshotOutputOptions, pixelScale: CGFloat) -> Data? {
         if let encoder {
             return encoder(image)
         }
-        return ImageEncoders.default.encode(image, format: output.format, quality: output.quality)
+        return ImageEncoders.default.encode(
+            image, format: output.format, quality: output.quality, pixelScale: pixelScale
+        )
     }
 
     private func availableFileURL(for preferredURL: URL) -> URL {

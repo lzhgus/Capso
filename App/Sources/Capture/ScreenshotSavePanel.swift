@@ -10,6 +10,7 @@ enum ScreenshotSavePanel {
     static func save(
         _ image: CGImage,
         output: ScreenshotOutputOptions,
+        pixelScale: CGFloat = 1,
         date: Date,
         sourceAppName: String?,
         sourceWindowTitle: String?,
@@ -31,15 +32,20 @@ enum ScreenshotSavePanel {
         panel.canCreateDirectories = true
 
         presentation.present(panel) { url in
-            completion(write(image, output: output, to: url))
+            completion(write(image, output: output, pixelScale: pixelScale, to: url))
         }
     }
 
-    private static func write(_ image: CGImage, output: ScreenshotOutputOptions, to url: URL?) -> URL? {
+    private static func write(
+        _ image: CGImage,
+        output: ScreenshotOutputOptions,
+        pixelScale: CGFloat,
+        to url: URL?
+    ) -> URL? {
         guard let url else { return nil }
         do {
             guard let data = ImageEncoders.default.encode(
-                image, format: output.format, quality: output.quality
+                image, format: output.format, quality: output.quality, pixelScale: pixelScale
             ) else {
                 throw CocoaError(.fileWriteUnknown)
             }

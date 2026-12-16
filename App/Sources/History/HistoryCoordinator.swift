@@ -706,8 +706,8 @@ final class HistoryCoordinator {
                 // Save full image
                 let fullImageName = "capture.png"
                 let fullImageURL = entryDir.appendingPathComponent(fullImageName)
-                let rep = NSBitmapImageRep(cgImage: result.image)
-                guard let pngData = rep.representation(using: .png, properties: [:]) else {
+                // Record the capture's density so exports and drags keep it.
+                guard let pngData = ImageUtilities.pngData(from: result.image, pixelScale: result.pixelScale) else {
                     throw HistorySaveError.pngEncodingFailed
                 }
                 try pngData.write(to: fullImageURL)
@@ -875,6 +875,12 @@ final class HistoryCoordinator {
         }
     }
 
+    /// The density recorded in the entry's stored image, or 1 for entries
+    /// saved before Capso wrote one.
+    private func pixelScale(for entry: HistoryEntry) -> CGFloat {
+        fullImageURL(for: entry).map(ImagePixelScale.ofImageFile(at:)) ?? 1
+    }
+
     func fullImageURL(for entry: HistoryEntry) -> URL? {
         guard let store else { return nil }
         let url = store.entriesDirectory
@@ -927,7 +933,8 @@ final class HistoryCoordinator {
                     date: date,
                     sourceAppName: sourceAppName,
                     sourceWindowTitle: sourceWindowTitle,
-                    template: template
+                    template: template,
+                    pixelScale: ImagePixelScale.ofImageFile(at: fullURL)
                 )
             }.value
             let wasCancelled = Task.isCancelled
@@ -973,7 +980,8 @@ final class HistoryCoordinator {
                 date: entry.createdAt,
                 sourceAppName: entry.sourceAppName,
                 sourceWindowTitle: entry.sourceWindowTitle,
-                template: settings.screenshotFilenameTemplate
+                template: settings.screenshotFilenameTemplate,
+                pixelScale: pixelScale(for: entry)
             )
             dragFileURLs[entry.id] = fileURL
             return fileURL
@@ -990,6 +998,7 @@ final class HistoryCoordinator {
             return
         }
         guard let image = loadFullImage(for: entry) else { return }
+        let pixelScale = pixelScale(for: entry)
 
         let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }
             ?? NSScreen.main
@@ -1002,15 +1011,16 @@ final class HistoryCoordinator {
             sourceAppName: entry.sourceAppName,
             sourceWindowTitle: entry.sourceWindowTitle,
             captureDate: entry.createdAt,
+            pixelScale: pixelScale,
             screenshotOutput: settings.screenshotOutputOptions,
             screenshotFilenameTemplate: settings.screenshotFilenameTemplate,
             onSave: { [weak self] rendered in
-                self?.replaceImage(for: entry, with: rendered)
+                self?.replaceImage(for: entry, with: rendered, pixelScale: pixelScale)
                 self?.annotationWindow = nil
                 return true
             },
             onCopy: { [weak self] rendered in
-                self?.copyScreenshotToClipboard(rendered)
+                self?.copyScreenshotToClipboard(rendered, pixelScale: pixelScale)
                 self?.annotationWindow = nil
             },
             onPin: { [weak self] rendered, frame in
@@ -1019,7 +1029,8 @@ final class HistoryCoordinator {
                     anchor: frame,
                     sourceAppName: entry.sourceAppName,
                     sourceWindowTitle: entry.sourceWindowTitle,
-                    date: entry.createdAt
+                    date: entry.createdAt,
+                    pixelScale: pixelScale
                 )
                 self?.annotationWindow = nil
             },
@@ -1031,14 +1042,14 @@ final class HistoryCoordinator {
         window.show()
     }
 
-    private func replaceImage(for entry: HistoryEntry, with image: CGImage) {
+    private func replaceImage(for entry: HistoryEntry, with image: CGImage, pixelScale: CGFloat) {
         guard isScreenshot(entry),
               let store,
               let fullURL = fullImageURL(for: entry),
               let thumbnailURL = thumbnailURL(for: entry) else { return }
 
         Task.detached(priority: .utility) {
-            guard let pngData = ImageUtilities.pngData(from: image) else { return }
+            guard let pngData = ImageUtilities.pngData(from: image, pixelScale: pixelScale) else { return }
             do {
                 try pngData.write(to: fullURL, options: [.atomic])
                 if let thumbnailData = ThumbnailGenerator.generateThumbnail(from: image) {
@@ -1114,6 +1125,7 @@ final class HistoryCoordinator {
     func copyScreenshotToClipboard(
         _ image: CGImage,
         preferredFileURL: URL? = nil,
+        pixelScale: CGFloat = 1,
         pasteboard: NSPasteboard = .general
     ) -> Bool {
         let temporaryFileStore = QuickAccessDragFileStore()
@@ -1121,6 +1133,7 @@ final class HistoryCoordinator {
             image,
             content: settings.screenshotClipboardContent,
             imageFormat: settings.screenshotClipboardFormat,
+            pixelScale: pixelScale,
             pasteboard: pasteboard
         ) {
             if let preferredFileURL,
@@ -1131,7 +1144,8 @@ final class HistoryCoordinator {
                 for: image,
                 id: UUID(),
                 output: self.settings.screenshotOutputOptions,
-                template: self.settings.screenshotFilenameTemplate
+                template: self.settings.screenshotFilenameTemplate,
+                pixelScale: pixelScale
             )
         }
     }
@@ -1141,20 +1155,22 @@ final class HistoryCoordinator {
         anchor: CGRect?,
         sourceAppName: String?,
         sourceWindowTitle: String?,
-        date: Date
+        date: Date,
+        pixelScale: CGFloat
     ) {
         let controller = PinnedScreenshotController(
             image: image,
             anchorRect: anchor,
             onCopy: { [weak self] in
-                self?.copyScreenshotToClipboard(image)
+                self?.copyScreenshotToClipboard(image, pixelScale: pixelScale)
             },
             onSave: { [weak self] in
                 self?.saveImageToExportLocation(
                     image,
                     sourceAppName: sourceAppName,
                     sourceWindowTitle: sourceWindowTitle,
-                    date: date
+                    date: date,
+                    pixelScale: pixelScale
                 )
             },
             onDidClose: { [weak self] controllerID in
@@ -1169,11 +1185,12 @@ final class HistoryCoordinator {
         _ image: CGImage,
         sourceAppName: String?,
         sourceWindowTitle: String?,
-        date: Date
+        date: Date,
+        pixelScale: CGFloat
     ) {
         let output = settings.screenshotOutputOptions
         guard let data = ImageEncoders.default.encode(
-            image, format: output.format, quality: output.quality
+            image, format: output.format, quality: output.quality, pixelScale: pixelScale
         ) else { return }
 
         let directory = settings.screenshotMonthlyFolders
@@ -1203,7 +1220,11 @@ final class HistoryCoordinator {
 
         case .area, .fullscreen, .window, .pdfPage:
             guard let image = Self.loadCGImage(from: sourceURL) else { return }
-            copyScreenshotToClipboard(image, preferredFileURL: sourceURL)
+            copyScreenshotToClipboard(
+                image,
+                preferredFileURL: sourceURL,
+                pixelScale: ImagePixelScale.ofImageFile(at: sourceURL)
+            )
         }
     }
 
