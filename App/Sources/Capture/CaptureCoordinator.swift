@@ -16,6 +16,7 @@ final class CaptureCoordinator {
     private let settings: AppSettings
     private let pointerLocation: () -> NSPoint
     private var overlayWindows: [CaptureOverlayWindow] = []
+    private var pendingWindowToggle: Task<Void, Never>?
     private var isSelectionFlowStarting = false
     private var pendingSelectionWorkItem: DispatchWorkItem?
     /// Stack of active preview windows:
@@ -573,12 +574,7 @@ final class CaptureCoordinator {
         // and won't disappear when our overlay becomes key.
         Task {
             do {
-                // Exclude capture chrome (not all Capso windows like Settings)
-                // so Quick Access cards cannot be selected as screenshot content.
-                let overlayIDs = Set(overlayWindows.map { CGWindowID($0.windowNumber) })
-                let quickAccessIDs = Set(quickAccessWindows.map { CGWindowID($0.windowNumber) })
-                let windows = try await ContentEnumerator.windows()
-                    .filter { !overlayIDs.contains($0.id) && !quickAccessIDs.contains($0.id) }
+                let windows = try await selectableWindows()
 
                 guard !windows.isEmpty else {
                     isSelectionFlowStarting = false
@@ -691,6 +687,8 @@ final class CaptureCoordinator {
 
         if isAllInOne {
             attachWindowSnapCandidates(to: overlayWindows)
+        } else if areaSelected == nil, !isScrollingCapture, selfTimerSeconds == nil {
+            enableSpaceToggle()
         }
     }
 
@@ -753,16 +751,7 @@ final class CaptureCoordinator {
         guard !overlays.isEmpty else { return }
         Task { [weak self] in
             guard let self else { return }
-            // Our own capture chrome (freeze backdrops and overlays) covers the
-            // display and `ContentEnumerator` keeps same-bundle windows, so it
-            // must be filtered out or every hover would hit Capso itself.
-            let excluded = Set(
-                overlayWindows.map { CGWindowID($0.windowNumber) }
-                    + freezeWindows.map { CGWindowID($0.windowNumber) }
-                    + quickAccessWindows.map { CGWindowID($0.windowNumber) }
-            )
-            guard let windows = try? await ContentEnumerator.windows() else { return }
-            let candidates = windows.filter { !excluded.contains($0.id) }
+            guard let candidates = try? await selectableWindows() else { return }
             guard !candidates.isEmpty else { return }
             for overlay in overlays {
                 overlay.setWindowSnapCandidates(candidates)
@@ -1051,13 +1040,6 @@ final class CaptureCoordinator {
             return
         }
 
-        let selectableWindowsByID: [CGWindowID: WindowInfo]
-        if case let .windowSelection(windows) = mode {
-            selectableWindowsByID = Dictionary(uniqueKeysWithValues: windows.map { ($0.id, $0) })
-        } else {
-            selectableWindowsByID = [:]
-        }
-
         showFreezeWindows(frozenScreens)
 
         // Step 2: Create transparent overlay windows (top layer) for selection
@@ -1077,10 +1059,10 @@ final class CaptureCoordinator {
                     self.handleCaptureResult(result)
                 }
             }
-            overlay.onWindowSelected = { [weak self] windowID in
-                guard let self else { return }
+            overlay.onWindowSelected = { [weak self, weak overlay] windowID in
+                guard let self, case let .windowSelection(windows) = overlay?.selectionMode else { return }
                 self.dismissOverlay()
-                if let window = selectableWindowsByID[windowID],
+                if let window = windows.first(where: { $0.id == windowID }),
                    Self.shouldUseFrozenWindowCapture(windowLayer: window.windowLayer),
                    let result = self.frozenWindowResult(
                        window: window,
@@ -1102,6 +1084,42 @@ final class CaptureCoordinator {
             }
             overlay.activate(mode: mode)
             overlayWindows.append(overlay)
+        }
+        if areaSelected == nil { enableSpaceToggle() }
+    }
+
+    private func selectableWindows() async throws -> [WindowInfo] {
+        // Skip our capture chrome, but keep normal Capso windows such as Settings.
+        let excluded = Set((overlayWindows + freezeWindows + quickAccessWindows).map { CGWindowID($0.windowNumber) })
+        return try await ContentEnumerator.windows().filter { !excluded.contains($0.id) }
+    }
+
+    private func enableSpaceToggle() {
+        for overlay in overlayWindows {
+            overlay.onSpaceToggle = { [weak self] in self?.toggleSelectionMode() }
+        }
+    }
+
+    private func toggleSelectionMode() {
+        guard let first = overlayWindows.first, !overlayWindows.contains(where: \.isDraggingSelection) else { return }
+        if let pendingWindowToggle {
+            pendingWindowToggle.cancel()
+            self.pendingWindowToggle = nil
+            return
+        }
+        if case .windowSelection = first.selectionMode {
+            for overlay in overlayWindows { overlay.switchSelectionMode(to: .area) }
+            return
+        }
+
+        // Keep the same frozen frames. A second Space or dismissal cancels the lookup.
+        pendingWindowToggle = Task { [weak self] in
+            guard let self else { return }
+            let windows = try? await selectableWindows()
+            guard !Task.isCancelled else { return }
+            pendingWindowToggle = nil
+            guard let windows, !windows.isEmpty, !overlayWindows.contains(where: \.isDraggingSelection) else { return }
+            for overlay in overlayWindows { overlay.switchSelectionMode(to: .windowSelection(windows)) }
         }
     }
 
@@ -1401,6 +1419,8 @@ final class CaptureCoordinator {
     }
 
     private func dismissSelectionOverlays() {
+        pendingWindowToggle?.cancel()
+        pendingWindowToggle = nil
         for window in overlayWindows {
             window.deactivate()
         }

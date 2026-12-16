@@ -42,8 +42,8 @@ final class CaptureOverlayView: NSView {
     /// its existing single-window behavior even though it shares this view.
     private let allowsMultiWindowSelection: Bool
 
-    private var mode: CaptureOverlayMode = .area
-    private var isDragging = false
+    private(set) var mode: CaptureOverlayMode = .area
+    private(set) var isDragging = false
     private var dragStart: NSPoint = .zero
     private var dragEnd: NSPoint = .zero
     /// Whether Shift is currently held, locking the area drag to a 1:1 square.
@@ -230,6 +230,7 @@ final class CaptureOverlayView: NSView {
             }
         } else {
             restoreCursorIfNeeded()
+            refreshWindowHover()
         }
 
         window?.invalidateCursorRects(for: self)
@@ -1088,25 +1089,21 @@ final class CaptureOverlayView: NSView {
             // a trip through the separate Window mode.
             refreshWindowSnapHover()
         case .windowSelection:
-            if let currentMouseLocation {
-                let screenPoint = viewPointToScreenPoint(currentMouseLocation)
-                if let window = windowUnderCursor(at: screenPoint) {
-                    hoveredWindowID = window.id
-                    hoveredWindowFrame = window.frame
-                    if window.appName.isEmpty || window.title == window.appName {
-                        hoveredWindowName = window.title
-                    } else {
-                        hoveredWindowName = "\(window.appName) — \(window.title)"
-                    }
-                } else {
-                    hoveredWindowID = nil
-                }
-            } else {
-                hoveredWindowID = nil
-            }
+            refreshWindowHover()
         }
 
         needsDisplay = true
+    }
+
+    private func refreshWindowHover() {
+        guard let currentMouseLocation,
+              let window = windowUnderCursor(at: viewPointToScreenPoint(currentMouseLocation)) else {
+            hoveredWindowID = nil
+            return
+        }
+        hoveredWindowID = window.id
+        hoveredWindowFrame = window.frame
+        hoveredWindowName = displayName(for: window)
     }
 
     override func rightMouseDown(with event: NSEvent) {
@@ -1135,7 +1132,7 @@ final class CaptureOverlayView: NSView {
             if !handleEscapeKey() {
                 cancelOverlay()
             }
-        } else if event.keyCode == 49 { // Space
+        } else if event.keyCode == 49, !event.isARepeat { // Space
             requestSpaceToggle()
         } else if event.keyCode == 15 { // R key
             guard case .area = mode, !isDragging, !presetsDisabled else { return }

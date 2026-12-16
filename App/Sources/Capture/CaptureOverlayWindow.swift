@@ -135,6 +135,15 @@ final class CaptureOverlayWindow: NSPanel {
         installKeyMonitor()
     }
 
+    var selectionMode: CaptureOverlayMode { overlayView.mode }
+    var isDraggingSelection: Bool { overlayView.isDragging }
+
+    func switchSelectionMode(to mode: CaptureOverlayMode) {
+        overlayView.resetSelection()
+        overlayView.setMode(mode)
+        overlayView.prepareForPresentation()
+    }
+
     func setFrozenBackground(_ image: CGImage) {
         overlayView.frozenBackground = image
         // Pre-render the frozen image into the view's backing store
@@ -208,7 +217,7 @@ final class CaptureOverlayWindow: NSPanel {
             if overlayView.handleEscapeKey() { return }
             onCancelled?()
         case 49:
-            overlayView.requestSpaceToggle()
+            if !event.isARepeat { overlayView.requestSpaceToggle() }
         default:
             if let action = CaptureOverlayShortcutAction(event: event) {
                 onShortcutAction?(action)
@@ -245,7 +254,7 @@ final class CaptureOverlayWindow: NSPanel {
             onCancelled?()
             return nil
         case 49:
-            overlayView.requestSpaceToggle()
+            if !event.isARepeat { overlayView.requestSpaceToggle() }
             return nil
         default:
             guard let action = CaptureOverlayShortcutAction(event: event),
