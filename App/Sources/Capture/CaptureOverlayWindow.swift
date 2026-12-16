@@ -51,6 +51,7 @@ final class CaptureOverlayWindow: NSPanel {
         screen: NSScreen,
         settings: AppSettings,
         handlesGlobalKeyEvents: Bool,
+        dimAreaSelection: Bool = true,
         presetsDisabled: Bool = false,
         allowsMultiWindowSelection: Bool = true
     ) {
@@ -87,6 +88,7 @@ final class CaptureOverlayWindow: NSPanel {
             presetsDisabled: presetsDisabled,
             allowsMultiWindowSelection: allowsMultiWindowSelection
         )
+        overlayView.dimAreaSelection = dimAreaSelection
         overlayView.onSelectionComplete = { [weak self] rect in
             guard let self, let screen = self.screen else { return }
             self.onAreaSelected?(rect, screen)
@@ -133,6 +135,15 @@ final class CaptureOverlayWindow: NSPanel {
         // Also install global ESC monitor as fallback
         // (in case the window doesn't receive key events)
         installKeyMonitor()
+    }
+
+    var selectionMode: CaptureOverlayMode { overlayView.mode }
+    var isDraggingSelection: Bool { overlayView.isDragging }
+
+    func switchSelectionMode(to mode: CaptureOverlayMode) {
+        overlayView.resetSelection()
+        overlayView.setMode(mode)
+        overlayView.prepareForPresentation()
     }
 
     func setFrozenBackground(_ image: CGImage) {
@@ -208,7 +219,7 @@ final class CaptureOverlayWindow: NSPanel {
             if overlayView.handleEscapeKey() { return }
             onCancelled?()
         case 49:
-            overlayView.requestSpaceToggle()
+            if !event.isARepeat { overlayView.requestSpaceToggle() }
         default:
             if let action = CaptureOverlayShortcutAction(event: event) {
                 onShortcutAction?(action)
@@ -245,7 +256,7 @@ final class CaptureOverlayWindow: NSPanel {
             onCancelled?()
             return nil
         case 49:
-            overlayView.requestSpaceToggle()
+            if !event.isARepeat { overlayView.requestSpaceToggle() }
             return nil
         default:
             guard let action = CaptureOverlayShortcutAction(event: event),

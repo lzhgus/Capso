@@ -5,6 +5,41 @@ import SharedKit
 
 @MainActor
 final class CaptureOverlayInteractionTests: XCTestCase {
+    func testSpaceSwitchesTheExistingOverlayAndIgnoresRepeatAndDrag() throws {
+        let (settings, suite) = makeSettings()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let panel = CaptureOverlayWindow(
+            screen: try XCTUnwrap(NSScreen.main), settings: settings, handlesGlobalKeyEvents: true
+        )
+        defer { panel.deactivate() }
+        let view = try XCTUnwrap(panel.contentView as? CaptureOverlayView)
+        var toggles = 0
+        panel.onSpaceToggle = { [weak panel] in
+            guard let panel else { return }
+            toggles += 1
+            switch panel.selectionMode {
+            case .area: panel.switchSelectionMode(to: .windowSelection([]))
+            case .windowSelection: panel.switchSelectionMode(to: .area)
+            }
+        }
+        let space = try makeKeyEvent(keyCode: 49, characters: " ", modifierFlags: [])
+        panel.handleGlobalKeyEvent(space)
+        guard case .windowSelection = panel.selectionMode else { return XCTFail("Expected window mode") }
+        let repeated = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: panel.windowNumber, context: nil, characters: " ",
+            charactersIgnoringModifiers: " ", isARepeat: true, keyCode: 49
+        ))
+        XCTAssertNil(panel.handleLocalKeyEvent(repeated))
+        XCTAssertEqual(toggles, 1)
+        view.keyDown(with: space)
+        guard case .area = panel.selectionMode else { return XCTFail("Expected area mode") }
+        view.mouseDown(with: try makeMouseEvent(.leftMouseDown, at: CGPoint(x: 30, y: 30)))
+        panel.handleGlobalKeyEvent(space)
+        XCTAssertEqual(toggles, 2)
+        XCTAssertTrue(panel.isDraggingSelection)
+    }
+
     func testEscapeEventClearsMultiSelectionWithoutCancellingOtherDisplayOverlay() throws {
         let (settings, defaultsSuiteName) = makeSettings()
         defer { UserDefaults.standard.removePersistentDomain(forName: defaultsSuiteName) }
@@ -629,6 +664,27 @@ final class CaptureOverlayInteractionTests: XCTestCase {
             clickCount: 1,
             pressure: 1
         ))
+    }
+
+    func testAreaDimmingCanBeDisabledWithoutChangingWindowSelection() throws {
+        let (settings, suite) = makeSettings()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        XCTAssertTrue(settings.dimScreenWhileSelecting)
+        settings.dimScreenWhileSelecting = false
+        let stored = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        XCTAssertFalse(stored.dimScreenWhileSelecting)
+        let view = CaptureOverlayView(frame: NSRect(x: 0, y: 0, width: 100, height: 100),
+                                      settings: stored, safeAreaTopInset: 0, presetsDisabled: true)
+        func backdropAlpha() throws -> CGFloat {
+            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            return try XCTUnwrap(bitmap.colorAt(x: 5, y: 5)).alphaComponent
+        }
+        XCTAssertEqual(try backdropAlpha(), 0.38, accuracy: 0.01)
+        view.dimAreaSelection = stored.dimScreenWhileSelecting
+        XCTAssertLessThan(try backdropAlpha(), 0.01)
+        view.setMode(.windowSelection([]))
+        XCTAssertEqual(try backdropAlpha(), 0.3, accuracy: 0.01)
     }
 
     private func makeSettings() -> (AppSettings, String) {
