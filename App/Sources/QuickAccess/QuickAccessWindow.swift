@@ -115,6 +115,7 @@ final class QuickAccessWindow: NSPanel {
         let view = QuickAccessView(
             thumbnail: nsImage,
             captureImage: result.image,
+            pixelScale: result.pixelScale,
             dimensions: dimensions,
             capturedAt: result.timestamp,
             sourceAppName: result.appName,

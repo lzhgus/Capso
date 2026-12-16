@@ -39,7 +39,8 @@ public enum ScreenCaptureManager {
             image: image,
             mode: .fullscreen,
             captureRect: display.frame,
-            displayID: display.displayID
+            displayID: display.displayID,
+            pixelScale: scaleFactor
         )
     }
 
@@ -115,7 +116,8 @@ public enum ScreenCaptureManager {
             windowName: scWindow.title,
             appName: scWindow.owningApplication?.applicationName,
             appBundleIdentifier: scWindow.owningApplication?.bundleIdentifier,
-            displayID: display.displayID
+            displayID: display.displayID,
+            pixelScale: CGFloat(filter.pointPixelScale)
         )
     }
 
@@ -162,7 +164,8 @@ public enum ScreenCaptureManager {
             windowName: "\(windowIDs.count) windows",
             appName: nil,
             appBundleIdentifier: nil,
-            displayID: displayID
+            displayID: displayID,
+            pixelScale: union.width > 0 ? CGFloat(image.width) / union.width : nil
         )
     }
 
@@ -210,7 +213,8 @@ public enum ScreenCaptureManager {
             windowName: scWindow.title,
             appName: scWindow.owningApplication?.applicationName,
             appBundleIdentifier: scWindow.owningApplication?.bundleIdentifier,
-            displayID: display.displayID
+            displayID: display.displayID,
+            pixelScale: CGFloat(filter.pointPixelScale)
         )
     }
 
@@ -293,7 +297,9 @@ public enum ScreenCaptureManager {
             image: image,
             mode: .area,
             captureRect: rect,
-            displayID: displayID
+            displayID: displayID,
+            // Area captures are always taken at 2× (see config above).
+            pixelScale: 2
         )
     }
 }

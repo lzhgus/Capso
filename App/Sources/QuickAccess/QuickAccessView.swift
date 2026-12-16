@@ -8,6 +8,7 @@ import ShareKit
 struct QuickAccessView: View {
     let thumbnail: NSImage
     let captureImage: CGImage           // used for cloud upload (temp-file write)
+    let pixelScale: CGFloat             // pixels per point, written to files as DPI
     let dimensions: String           // e.g. "1920×1080"
     let capturedAt: Date
     let sourceAppName: String?
@@ -377,7 +378,8 @@ struct QuickAccessView: View {
                 date: capturedAt,
                 sourceAppName: sourceAppName,
                 sourceWindowTitle: sourceWindowTitle,
-                template: screenshotFilenameTemplate
+                template: screenshotFilenameTemplate,
+                pixelScale: pixelScale
             )
             preparedDragFileURL = url
             dragError = nil
@@ -395,6 +397,7 @@ struct QuickAccessView: View {
         guard preparedDragFileURL == nil, dragPreparationTask == nil else { return }
 
         let image = captureImage
+        let pixelScale = pixelScale
         let id = dragFileID
         let output = screenshotOutput
         let date = capturedAt
@@ -413,7 +416,8 @@ struct QuickAccessView: View {
                         date: date,
                         sourceAppName: sourceAppName,
                         sourceWindowTitle: sourceWindowTitle,
-                        template: template
+                        template: template,
+                        pixelScale: pixelScale
                     )
                     return .success(url)
                 } catch let error as QuickAccessDragFileStoreError {
@@ -467,6 +471,7 @@ struct QuickAccessView: View {
         defer { uploadAttemptGate.finish() }
 
         let image = captureImage  // capture into local for the detached closure
+        let pixelScale = pixelScale
         let output = screenshotOutput
 
         // Encode + write off main actor — large images block UI for hundreds of ms otherwise
@@ -475,7 +480,7 @@ struct QuickAccessView: View {
                 .appendingPathComponent(UUID().uuidString)
                 .appendingPathExtension(output.format.fileFormat.rawValue)
             guard let data = ImageEncoders.default.encode(
-                image, format: output.format, quality: output.quality
+                image, format: output.format, quality: output.quality, pixelScale: pixelScale
             ) else { return nil }
             do {
                 try data.write(to: url)

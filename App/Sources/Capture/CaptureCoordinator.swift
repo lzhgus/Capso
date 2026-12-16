@@ -160,7 +160,8 @@ final class CaptureCoordinator {
             appName: result.appName ?? source.name,
             appBundleIdentifier: result.appBundleIdentifier ?? source.bundleIdentifier,
             timestamp: result.timestamp,
-            displayID: result.displayID
+            displayID: result.displayID,
+            pixelScale: result.pixelScale
         )
     }
 
@@ -183,7 +184,8 @@ final class CaptureCoordinator {
             appName: result.appName,
             appBundleIdentifier: result.appBundleIdentifier,
             timestamp: result.timestamp,
-            displayID: result.displayID
+            displayID: result.displayID,
+            pixelScale: result.pixelScale
         )
     }
 
@@ -203,7 +205,8 @@ final class CaptureCoordinator {
             appName: result.appName,
             appBundleIdentifier: result.appBundleIdentifier,
             timestamp: result.timestamp,
-            displayID: result.displayID
+            displayID: result.displayID,
+            pixelScale: result.pixelScale
         )
     }
 
@@ -271,7 +274,8 @@ final class CaptureCoordinator {
             mode: .area,
             captureRect: CGRect(x: 0, y: 0, width: image.width, height: image.height),
             appName: String(localized: "Clipboard"),
-            displayID: screen?.displayID ?? CGMainDisplayID()
+            displayID: screen?.displayID ?? CGMainDisplayID(),
+            pixelScale: 1
         )
         openAnnotationEditor(result, anchorScreen: screen)
     }
@@ -303,7 +307,8 @@ final class CaptureCoordinator {
             mode: .area,
             captureRect: CGRect(x: 0, y: 0, width: image.width, height: image.height),
             appName: url.deletingPathExtension().lastPathComponent,
-            displayID: screen?.displayID ?? CGMainDisplayID()
+            displayID: screen?.displayID ?? CGMainDisplayID(),
+            pixelScale: ImagePixelScale.ofImageFile(at: url)
         )
 
         if candidates.count > 1 {
@@ -353,7 +358,13 @@ final class CaptureCoordinator {
         case .overwrite:
             return overwriteOriginalFile(rendered, at: originalURL)
         case .copy:
-            saveRenderedImage(rendered, sourceAppName: sourceAppName, sourceWindowTitle: sourceWindowTitle, date: date)
+            saveRenderedImage(
+                rendered,
+                sourceAppName: sourceAppName,
+                sourceWindowTitle: sourceWindowTitle,
+                date: date,
+                pixelScale: ImagePixelScale.ofImageFile(at: originalURL)
+            )
             return true
         case .ask:
             let choice = saveChoicePrompt?(originalURL) ?? promptSaveChoice(for: originalURL)
@@ -361,7 +372,13 @@ final class CaptureCoordinator {
             case .overwrite:
                 return overwriteOriginalFile(rendered, at: originalURL)
             case .saveAsCopy:
-                saveRenderedImage(rendered, sourceAppName: sourceAppName, sourceWindowTitle: sourceWindowTitle, date: date)
+                saveRenderedImage(
+                    rendered,
+                    sourceAppName: sourceAppName,
+                    sourceWindowTitle: sourceWindowTitle,
+                    date: date,
+                    pixelScale: ImagePixelScale.ofImageFile(at: originalURL)
+                )
                 return true
             case .cancel:
                 return false
@@ -873,7 +890,7 @@ final class CaptureCoordinator {
             self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
             let sourceApp = self.pendingSourceApplication
             self.pendingSourceApplication = nil
-            self.copyRenderedImage(image)
+            self.copyRenderedImage(image, pixelScale: ImagePixelScale.ofDisplay(screen.displayID))
             self.saveRenderedAllInOneCaptureToHistory(
                 image: image,
                 rect: rect,
@@ -904,7 +921,11 @@ final class CaptureCoordinator {
             self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
             let sourceApp = self.pendingSourceApplication
             self.pendingSourceApplication = nil
-            self.saveRenderedImage(image, sourceAppName: sourceApp?.name)
+            self.saveRenderedImage(
+                image,
+                sourceAppName: sourceApp?.name,
+                pixelScale: ImagePixelScale.ofDisplay(screen.displayID)
+            )
             self.saveRenderedAllInOneCaptureToHistory(
                 image: image,
                 rect: rect,
@@ -935,7 +956,8 @@ final class CaptureCoordinator {
             self.pinRenderedImage(
                 image,
                 anchor: self.globalRect(fromScreenLocalRect: rect, screen: screen),
-                sourceAppName: self.pendingSourceApplication?.name
+                sourceAppName: self.pendingSourceApplication?.name,
+                pixelScale: ImagePixelScale.ofDisplay(screen.displayID)
             )
             self.pendingSourceApplication = nil
         }
@@ -1224,7 +1246,8 @@ final class CaptureCoordinator {
                         appName: result.appName,
                         appBundleIdentifier: result.appBundleIdentifier,
                         timestamp: result.timestamp,
-                        displayID: result.displayID
+                        displayID: result.displayID,
+                        pixelScale: result.pixelScale
                     )
                     handleCaptureResult(enhanced)
                     return
@@ -1922,6 +1945,7 @@ final class CaptureCoordinator {
             ScreenshotSavePanel.save(
                 result.image,
                 output: self.settings.screenshotOutputOptions,
+                pixelScale: result.pixelScale,
                 date: result.timestamp,
                 sourceAppName: result.appName,
                 sourceWindowTitle: result.windowName,
@@ -2143,6 +2167,7 @@ final class CaptureCoordinator {
             sourceAppName: result.appName,
             sourceWindowTitle: result.windowName,
             captureDate: result.timestamp,
+            pixelScale: result.pixelScale,
             screenshotOutput: settings.screenshotOutputOptions,
             screenshotFilenameTemplate: settings.screenshotFilenameTemplate,
             onSave: { [weak self] (rendered: CGImage) -> Bool in
@@ -2164,14 +2189,15 @@ final class CaptureCoordinator {
                         rendered,
                         sourceAppName: result.appName,
                         sourceWindowTitle: result.windowName,
-                        date: result.timestamp
+                        date: result.timestamp,
+                        pixelScale: result.pixelScale
                     )
                     self.annotationWindow = nil
                     return true
                 }
             },
             onCopy: { [weak self] (rendered: CGImage) in
-                self?.copyRenderedImage(rendered)
+                self?.copyRenderedImage(rendered, pixelScale: result.pixelScale)
                 self?.annotationWindow = nil
             },
             onPin: { [weak self] (rendered: CGImage, anchor: CGRect?) in
@@ -2180,7 +2206,8 @@ final class CaptureCoordinator {
                     anchor: anchor,
                     sourceAppName: result.appName,
                     sourceWindowTitle: result.windowName,
-                    date: result.timestamp
+                    date: result.timestamp,
+                    pixelScale: result.pixelScale
                 )
                 self?.annotationWindow = nil
             },
@@ -2227,12 +2254,13 @@ final class CaptureCoordinator {
                     rendered,
                     sourceAppName: result.appName,
                     sourceWindowTitle: result.windowName,
-                    date: result.timestamp
+                    date: result.timestamp,
+                    pixelScale: result.pixelScale
                 )
                 self?.inlineAnnotationWindow = nil
             },
             onCopy: { [weak self] rendered in
-                self?.copyRenderedImage(rendered)
+                self?.copyRenderedImage(rendered, pixelScale: result.pixelScale)
                 self?.inlineAnnotationWindow = nil
             },
             onPin: { [weak self] rendered, anchor in
@@ -2241,7 +2269,8 @@ final class CaptureCoordinator {
                     anchor: anchor,
                     sourceAppName: result.appName,
                     sourceWindowTitle: result.windowName,
-                    date: result.timestamp
+                    date: result.timestamp,
+                    pixelScale: result.pixelScale
                 )
                 self?.inlineAnnotationWindow = nil
             },
@@ -2308,7 +2337,8 @@ final class CaptureCoordinator {
             anchor: anchor,
             sourceAppName: result.appName,
             sourceWindowTitle: result.windowName,
-            date: result.timestamp
+            date: result.timestamp,
+            pixelScale: result.pixelScale
         )
     }
 
@@ -2318,6 +2348,7 @@ final class CaptureCoordinator {
         sourceAppName: String? = nil,
         sourceWindowTitle: String? = nil,
         date: Date = Date(),
+        pixelScale: CGFloat = 1,
         activatesApp: Bool = true
     ) {
         let controller = PinnedScreenshotController(
@@ -2325,14 +2356,15 @@ final class CaptureCoordinator {
             anchorRect: anchor,
             activatesApp: activatesApp,
             onCopy: { [weak self] in
-                self?.copyRenderedScreenshotToClipboard(image)
+                self?.copyRenderedScreenshotToClipboard(image, pixelScale: pixelScale)
             },
             onSave: { [weak self] in
                 self?.saveImageToFile(
                     image,
                     sourceAppName: sourceAppName,
                     sourceWindowTitle: sourceWindowTitle,
-                    date: date
+                    date: date,
+                    pixelScale: pixelScale
                 )
             },
             onDidClose: { [weak self] controllerID in
@@ -2352,18 +2384,20 @@ final class CaptureCoordinator {
         pinnedControllers.forEach { $0.setHidden(hide) }
     }
 
-    private func copyRenderedScreenshotToClipboard(_ image: CGImage) {
+    private func copyRenderedScreenshotToClipboard(_ image: CGImage, pixelScale: CGFloat) {
         let temporaryFileStore = QuickAccessDragFileStore()
         ScreenshotClipboard.copy(
             image,
             content: settings.screenshotClipboardContent,
-            imageFormat: settings.screenshotClipboardFormat
+            imageFormat: settings.screenshotClipboardFormat,
+            pixelScale: pixelScale
         ) {
             try temporaryFileStore.fileURL(
                 for: image,
                 id: UUID(),
                 output: self.settings.screenshotOutputOptions,
-                template: self.settings.screenshotFilenameTemplate
+                template: self.settings.screenshotFilenameTemplate,
+                pixelScale: pixelScale
             )
         }
     }
@@ -2380,6 +2414,7 @@ final class CaptureCoordinator {
             result.image,
             content: settings.screenshotClipboardContent,
             imageFormat: settings.screenshotClipboardFormat,
+            pixelScale: result.pixelScale,
             pasteboard: pasteboard
         ) {
             if let preferredFileURL,
@@ -2393,7 +2428,8 @@ final class CaptureCoordinator {
                 date: result.timestamp,
                 sourceAppName: result.appName,
                 sourceWindowTitle: result.windowName,
-                template: self.settings.screenshotFilenameTemplate
+                template: self.settings.screenshotFilenameTemplate,
+                pixelScale: result.pixelScale
             )
         }
     }
@@ -2433,7 +2469,8 @@ final class CaptureCoordinator {
             result.image,
             sourceAppName: result.appName,
             sourceWindowTitle: result.windowName,
-            date: result.timestamp
+            date: result.timestamp,
+            pixelScale: result.pixelScale
         )
     }
 
@@ -2442,9 +2479,10 @@ final class CaptureCoordinator {
         _ image: CGImage,
         sourceAppName: String? = nil,
         sourceWindowTitle: String? = nil,
-        date: Date = Date()
+        date: Date = Date(),
+        pixelScale: CGFloat = 1
     ) -> URL? {
-        guard let encoded = screenshotData(from: image) else { return nil }
+        guard let encoded = screenshotData(from: image, pixelScale: pixelScale) else { return nil }
         let directory = settings.screenshotMonthlyFolders
             ? FileNaming.monthlyDirectory(in: settings.exportLocation)
             : settings.exportLocation
@@ -2466,10 +2504,13 @@ final class CaptureCoordinator {
         }
     }
 
-    private func screenshotData(from image: CGImage) -> (data: Data, format: ScreenshotOutputFormat)? {
+    private func screenshotData(
+        from image: CGImage,
+        pixelScale: CGFloat
+    ) -> (data: Data, format: ScreenshotOutputFormat)? {
         let output = settings.screenshotOutputOptions
         guard let data = ImageEncoders.default.encode(
-            image, format: output.format, quality: output.quality
+            image, format: output.format, quality: output.quality, pixelScale: pixelScale
         ) else { return nil }
         return (data, output.format)
     }
@@ -2478,18 +2519,20 @@ final class CaptureCoordinator {
         _ image: CGImage,
         sourceAppName: String? = nil,
         sourceWindowTitle: String? = nil,
-        date: Date = Date()
+        date: Date = Date(),
+        pixelScale: CGFloat
     ) {
         saveImageToFile(
             image,
             sourceAppName: sourceAppName,
             sourceWindowTitle: sourceWindowTitle,
-            date: date
+            date: date,
+            pixelScale: pixelScale
         )
     }
 
-    private func copyRenderedImage(_ image: CGImage) {
-        copyRenderedScreenshotToClipboard(image)
+    private func copyRenderedImage(_ image: CGImage, pixelScale: CGFloat) {
+        copyRenderedScreenshotToClipboard(image, pixelScale: pixelScale)
     }
 
     private func saveRenderedAllInOneCaptureToHistory(
@@ -2534,6 +2577,7 @@ final class CaptureCoordinator {
         coord: ShareCoordinator
     ) async {
         let image = result.image
+        let pixelScale = result.pixelScale
         let output = settings.screenshotOutputOptions
 
         // Encode + write off the main actor so large images don't block the UI.
@@ -2543,7 +2587,7 @@ final class CaptureCoordinator {
                 .appendingPathComponent(UUID().uuidString)
                 .appendingPathExtension(output.format.fileFormat.rawValue)
             guard let data = ImageEncoders.default.encode(
-                image, format: output.format, quality: output.quality
+                image, format: output.format, quality: output.quality, pixelScale: pixelScale
             ) else { return nil }
             do {
                 try data.write(to: url)

@@ -137,6 +137,35 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         XCTAssertTrue(FileManager.default.isReadableFile(atPath: copiedPath))
     }
 
+    func testAutoSaveRecordsTheCapturesPixelScaleAsDPI() throws {
+        let settings = makeSettings()
+        let exportDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ScreenshotAutoSaveDPITests", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: exportDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: exportDirectory) }
+        settings.setExportLocation(exportDirectory)
+        settings.screenshotAutoCopy = false
+        settings.screenshotAutoSave = true
+        let coordinator = CaptureCoordinator(settings: settings)
+
+        // Both captures share a timestamp, so they save to the same name:
+        // check each file before the next save replaces it.
+        let retinaURL = try XCTUnwrap(coordinator.applyDefaultPostCaptureActions(
+            try makeCaptureResult(pixelScale: 2),
+            entryID: UUID(),
+            pasteboard: makePasteboard()
+        ))
+        XCTAssertEqual(ImagePixelScale.ofImageFile(at: retinaURL), 2)
+
+        let standardURL = try XCTUnwrap(coordinator.applyDefaultPostCaptureActions(
+            try makeCaptureResult(pixelScale: 1),
+            entryID: UUID(),
+            pasteboard: makePasteboard()
+        ))
+        XCTAssertEqual(ImagePixelScale.ofImageFile(at: standardURL), 1)
+    }
+
     func testQuickAccessCopyReusesAutoSaveOutputPath() throws {
         let settings = makeSettings()
         let exportDirectory = FileManager.default.temporaryDirectory
@@ -258,7 +287,7 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         return pasteboard
     }
 
-    private func makeCaptureResult() throws -> CaptureResult {
+    private func makeCaptureResult(pixelScale: CGFloat? = nil) throws -> CaptureResult {
         let context = try XCTUnwrap(CGContext(
             data: nil,
             width: 8,
@@ -277,7 +306,8 @@ final class ScreenshotClipboardContentTests: XCTestCase {
             windowName: "Terminal",
             appName: "Agent",
             timestamp: Date(timeIntervalSince1970: 1_800),
-            displayID: 1
+            displayID: 1,
+            pixelScale: pixelScale
         )
     }
 }

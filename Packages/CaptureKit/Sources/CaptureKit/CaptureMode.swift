@@ -1,6 +1,7 @@
 // Packages/CaptureKit/Sources/CaptureKit/CaptureMode.swift
 import Foundation
 import CoreGraphics
+import SharedKit
 
 public enum CaptureMode: String, Sendable {
     case area
@@ -19,7 +20,11 @@ public struct CaptureResult: Sendable {
     public let timestamp: Date
     /// The display where this capture originated.
     public let displayID: CGDirectDisplayID
+    /// Pixels per point of `image`, written to saved files as DPI.
+    public let pixelScale: CGFloat
 
+    /// - Parameter pixelScale: Defaults to the scale of `displayID`, which is
+    ///   what a screen capture of that display uses.
     public init(
         image: CGImage,
         mode: CaptureMode,
@@ -28,7 +33,8 @@ public struct CaptureResult: Sendable {
         appName: String? = nil,
         appBundleIdentifier: String? = nil,
         timestamp: Date = Date(),
-        displayID: CGDirectDisplayID = CGMainDisplayID()
+        displayID: CGDirectDisplayID = CGMainDisplayID(),
+        pixelScale: CGFloat? = nil
     ) {
         self.image = image
         self.mode = mode
@@ -38,5 +44,6 @@ public struct CaptureResult: Sendable {
         self.appBundleIdentifier = appBundleIdentifier
         self.timestamp = timestamp
         self.displayID = displayID
+        self.pixelScale = ImagePixelScale.normalized(pixelScale ?? ImagePixelScale.ofDisplay(displayID))
     }
 }
