@@ -631,6 +631,27 @@ final class CaptureOverlayInteractionTests: XCTestCase {
         ))
     }
 
+    func testAreaDimmingCanBeDisabledWithoutChangingWindowSelection() throws {
+        let (settings, suite) = makeSettings()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        XCTAssertTrue(settings.dimScreenWhileSelecting)
+        settings.dimScreenWhileSelecting = false
+        let stored = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        XCTAssertFalse(stored.dimScreenWhileSelecting)
+        let view = CaptureOverlayView(frame: NSRect(x: 0, y: 0, width: 100, height: 100),
+                                      settings: stored, safeAreaTopInset: 0, presetsDisabled: true)
+        func backdropAlpha() throws -> CGFloat {
+            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            return try XCTUnwrap(bitmap.colorAt(x: 5, y: 5)).alphaComponent
+        }
+        XCTAssertEqual(try backdropAlpha(), 0.38, accuracy: 0.01)
+        view.dimAreaSelection = stored.dimScreenWhileSelecting
+        XCTAssertLessThan(try backdropAlpha(), 0.01)
+        view.setMode(.windowSelection([]))
+        XCTAssertEqual(try backdropAlpha(), 0.3, accuracy: 0.01)
+    }
+
     private func makeSettings() -> (AppSettings, String) {
         let suiteName = "CaptureOverlayInteractionTests.\(UUID().uuidString)"
         return (AppSettings(defaults: UserDefaults(suiteName: suiteName)!), suiteName)

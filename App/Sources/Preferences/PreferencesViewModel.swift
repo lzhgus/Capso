@@ -106,6 +106,18 @@ final class PreferencesViewModel {
     }
 
     // MARK: Screenshots
+    var dimScreenWhileSelecting: Bool {
+        get {
+            access(keyPath: \.dimScreenWhileSelecting)
+            return settings.dimScreenWhileSelecting
+        }
+        set {
+            withMutation(keyPath: \.dimScreenWhileSelecting) {
+                settings.dimScreenWhileSelecting = newValue
+            }
+        }
+    }
+
     var screenshotShowPreview: Bool {
         get {
             access(keyPath: \.screenshotShowPreview)
