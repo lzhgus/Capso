@@ -160,9 +160,9 @@ struct SubtitleSessionTests {
         #expect(result.colorAt(x: 50, y: 100)?.redComponent == 1)
     }
 
-    @Test("Video file scan batches frame decoding and captures changed subtitle bands")
-    func testVideoFileScanBatchesDecoding() async throws {
-        let url = try makeTwoToneVideo()
+    @Test("Video scan reaches the end even when samples share a frame", arguments: [Int32(1), 3, 10])
+    func testVideoFileScanBatchesDecoding(fps: Int32) async throws {
+        let url = try makeTwoToneVideo(fps: fps)
         defer { try? FileManager.default.removeItem(at: url) }
 
         let source = try await SubtitleSource.video(url: url)
@@ -172,18 +172,18 @@ struct SubtitleSessionTests {
             return brightness > 0.5 ? "second-line" : "first-line"
         }
 
+        #expect(session.position == source.duration)
         #expect(session.stack.strips.count == 1)
         #expect(session.stack.height == session.stack.firstFrame.height + session.band.rows.count)
     }
 
-    private func makeTwoToneVideo() throws -> URL {
+    private func makeTwoToneVideo(fps: Int32) throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("subtitle-scan-\(UUID().uuidString).mov")
         try? FileManager.default.removeItem(at: url)
 
         let width = 80
         let height = 60
-        let fps: Int32 = 10
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264,

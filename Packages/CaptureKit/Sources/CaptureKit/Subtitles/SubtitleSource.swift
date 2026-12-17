@@ -117,10 +117,13 @@ public struct SubtitleSource {
         generator.appliesPreferredTrackTransform = true
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
-        var source = Self(duration: duration, frameInterval: fps > 0 ? 1 / Double(fps) : 1 / 30) { seconds in
-            var frames = generator.images(for: [timestamp(seconds)])
+        func singleFrame(at time: CMTime) async throws -> CGImage {
+            var frames = generator.images(for: [time])
             guard let result = await frames.next() else { throw CocoaError(.fileReadCorruptFile) }
             return try result.image
+        }
+        var source = Self(duration: duration, frameInterval: fps > 0 ? 1 / Double(fps) : 1 / 30) { seconds in
+            try await singleFrame(at: timestamp(seconds))
         }
         source.videoAsset = asset
         source.videoStart = start
@@ -150,7 +153,13 @@ public struct SubtitleSource {
                 var index = 0
                 for await result in generator.images(for: cmTimes) {
                     try Task.checkCancellation()
-                    let image = try result.image
+                    let image: CGImage
+                    do {
+                        image = try result.image
+                    } catch let error as AVError where error.code == .decodeFailed {
+                        // A batch can fail when two timestamps land on the same video frame.
+                        image = try await singleFrame(at: result.requestedTime)
+                    }
                     let sampleTime = times[min(index, times.count - 1)]
                     index += 1
                     try await body(sampleTime, image)
