@@ -49,8 +49,8 @@ final class CaptureOverlayView: NSView {
     private var dragEnd: NSPoint = .zero
     /// Whether Shift is currently held, locking the area drag to a 1:1 square.
     private var squareLock = false
-    /// Whether the configurable extra key (default C) is held. Center lock is
-    /// `squareLock && centerLockKeyHeld`.
+    /// Tracks whether the configurable extra key (default C) is held. Center lock is
+    /// `squareLock && centerLockTracker.isHeld`.
     private var centerLockTracker = CenterLockKeyTracker()
     /// Last raw (unconstrained) pointer location during an area drag, so a live
     /// Shift toggle can recompute the constrained corner.

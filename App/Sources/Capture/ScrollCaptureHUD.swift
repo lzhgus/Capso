@@ -65,8 +65,10 @@ final class ScrollCaptureOverlay {
         viewModel.frameCount = frameCount
     }
 
-    /// Downscales tall/high-res merged scroll captures to fit the ~280pt preview HUD
-    /// (560px @ 2x) so SwiftUI isn't holding & scaling multi-megapixel bitmaps every frame.
+    /// Safety guard ensuring preview bitmaps fit within the ~280pt preview HUD
+    /// (560px @ 2x). `ScrollCaptureController.currentPreviewImage` already supplies
+    /// an incrementally downscaled preview within these bounds, so this acts as a
+    /// fast passthrough for live scroll frames.
     private static func downscaledPreviewImage(
         from image: CGImage,
         maxWidth: CGFloat = 560,

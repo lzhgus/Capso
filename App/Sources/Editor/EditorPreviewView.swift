@@ -2,14 +2,14 @@ import SwiftUI
 import AVKit
 @preconcurrency import EditorKit
 
-/// Video preview with real-time timeline effects (Metal) + background effects (SwiftUI).
+/// Video preview with real-time timeline effects (Metal) and background styling.
 ///
 /// Architecture:
-/// - Timeline effects: rendered in real time via MetalPreviewView
-/// - Background: SwiftUI decorations (padding, color, shadow, corners) — reliable and flicker-free
-///
-/// The FrameCompositor in the Metal renderer is configured with background DISABLED
-/// so it only applies timeline effects. Background styling is handled by the SwiftUI layer.
+/// - Timeline effects: rendered in real time via `MetalPreviewView`
+/// - Solid / gradient backgrounds: SwiftUI decorations (padding, color, shadow, corners)
+///   with `FrameCompositor` background compositing disabled
+/// - `.liquidGlass` background: composited directly by `FrameCompositor` in the single
+///   `MetalPreviewView` pass (blurred backdrop, shadow, and rounded video frame)
 struct EditorPreviewView: View {
     let coordinator: EditorCoordinator
 
@@ -83,7 +83,7 @@ struct EditorPreviewView: View {
     //       .padding(bg.padding)
     //   }
 
-    /// Metal preview configured for zoom-only (no background compositing).
+    /// Metal preview for timeline effects, optionally compositing a `.liquidGlass` background.
     ///
     /// Corner rounding is applied INSIDE `MetalPreviewView` at the CAMetalLayer
     /// level rather than via `.clipShape` — SwiftUI's clipShape on a

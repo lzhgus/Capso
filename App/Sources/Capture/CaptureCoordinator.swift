@@ -1495,9 +1495,9 @@ final class CaptureCoordinator {
         controller.start(
             onProgress: { [weak self] progress in
                 Task { @MainActor in
-                    if let mergedImage = controller.currentMergedImage {
+                    if let previewImage = controller.currentPreviewImage {
                         self?.scrollCaptureOverlay?.updatePreview(
-                            image: mergedImage,
+                            image: previewImage,
                             height: progress.currentHeight,
                             frameCount: progress.frameCount
                         )

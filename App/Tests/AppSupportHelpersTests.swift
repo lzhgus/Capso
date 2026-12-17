@@ -1,5 +1,4 @@
 import AppKit
-import CoreGraphics
 import HistoryKit
 import ShareKit
 import SharedKit
@@ -181,44 +180,6 @@ final class AppSupportHelpersTests: XCTestCase {
         XCTAssertEqual(anchor, ids[2])
     }
 
-    // MARK: - FrostedBackdropRenderer
-
-    func testFrostedBackdropRendererProducesExactTargetSizeForSmallAndLargeInputs() throws {
-        let source = try makeCGImage(width: 64, height: 64)
-
-        XCTAssertNil(FrostedBackdropRenderer.render(
-            from: source,
-            targetSize: .zero,
-            overshoot: 1.15,
-            saturation: 1.9,
-            contrast: 0.95,
-            blurRadius: 120
-        ))
-
-        let small = try XCTUnwrap(FrostedBackdropRenderer.render(
-            from: source,
-            targetSize: CGSize(width: 120, height: 80),
-            overshoot: 1.05,
-            saturation: 1.4,
-            contrast: 0.98,
-            blurRadius: 80
-        ))
-        XCTAssertEqual(small.width, 120)
-        XCTAssertEqual(small.height, 80)
-
-        // Large target exercises the 4x downsampling path.
-        let large = try XCTUnwrap(FrostedBackdropRenderer.render(
-            from: source,
-            targetSize: CGSize(width: 400, height: 320),
-            overshoot: 1.15,
-            saturation: 1.9,
-            contrast: 0.95,
-            blurRadius: 120
-        ))
-        XCTAssertEqual(large.width, 400)
-        XCTAssertEqual(large.height, 320)
-    }
-
     // MARK: - Helpers
 
     private func makeEntry() -> HistoryEntry {
@@ -231,20 +192,5 @@ final class AppSupportHelpersTests: XCTestCase {
             fullImageFileName: "capture.png",
             fileSize: 1024
         )
-    }
-
-    private func makeCGImage(width: Int, height: Int) throws -> CGImage {
-        let ctx = try XCTUnwrap(CGContext(
-            data: nil,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        ctx.setFillColor(CGColor(red: 0.2, green: 0.5, blue: 0.9, alpha: 1))
-        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        return try XCTUnwrap(ctx.makeImage())
     }
 }

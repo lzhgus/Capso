@@ -37,11 +37,7 @@ final class PreferencesViewModel {
         self.permissionManager = permissionManager
         self.lastObservedRecordingFormat = settings.recordingFormat
         self.lastObservedRecordingCompletion = settings.recordingCompletion
-        self.defaultsObserver = NotificationCenter.default.addObserver(
-            forName: UserDefaults.didChangeNotification,
-            object: settings.defaults,
-            queue: nil
-        ) { [weak self] _ in
+        self.defaultsObserver = settings.observeDefaultsChanges { [weak self] in
             if Thread.isMainThread {
                 MainActor.assumeIsolated { self?.syncExternalRecordingSettings() }
             } else {

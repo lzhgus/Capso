@@ -51,6 +51,7 @@ public final class ScrollCaptureController: @unchecked Sendable {
     private var cachedStreamConfig: SCStreamConfiguration?
 
     public var currentMergedImage: CGImage? { stitcher.mergedImage }
+    public var currentPreviewImage: CGImage? { stitcher.previewImage }
 
     public init(config: ScrollCaptureConfig) {
         self.config = config

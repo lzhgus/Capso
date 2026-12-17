@@ -27,6 +27,7 @@ public final class CursorTelemetry: @unchecked Sendable {
     private var tapThread: Thread?
     private var watchdogTimer: DispatchSourceTimer?
     private var receivedEventCount: Int = 0
+    private var isStopped: Bool = false
 
     // NSEvent monitors — fallback capture path when the HID tap is nil or
     // disabled (e.g. Secure Input mode). Gated on `eventTap` enabled state so
@@ -143,6 +144,7 @@ public final class CursorTelemetry: @unchecked Sendable {
         // Record the reference time for relative timestamps.
         startTime = ProcessInfo.processInfo.systemUptime
         lock.withLock {
+            isStopped = false
             receivedEventCount = 0
             nsEventCount = 0
         }
@@ -181,8 +183,10 @@ public final class CursorTelemetry: @unchecked Sendable {
                 // rest of the recording.
                 if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
                     CursorTelemetry.debugLog("CALLBACK: tap disabled (type=\(type.rawValue)); re-enabling")
-                    if let t = telemetry.lock.withLock({ telemetry.eventTap }) {
-                        CGEvent.tapEnable(tap: t, enable: true)
+                    telemetry.lock.withLock {
+                        if !telemetry.isStopped, let t = telemetry.eventTap {
+                            CGEvent.tapEnable(tap: t, enable: true)
+                        }
                     }
                     return Unmanaged.passUnretained(event)
                 }
@@ -240,16 +244,17 @@ public final class CursorTelemetry: @unchecked Sendable {
             let nsDelta = nsCount - lastNSCount
             lastTapCount = tapCount
             lastNSCount = nsCount
-            let tapAlive: String
-            if let t = self.lock.withLock({ self.eventTap }) {
+            let tapAlive: String = self.lock.withLock {
+                guard !self.isStopped, let t = self.eventTap else {
+                    return "tap=nil"
+                }
                 let enabled = CGEvent.tapIsEnabled(tap: t)
-                tapAlive = enabled ? "enabled" : "DISABLED"
                 if !enabled {
                     CursorTelemetry.debugLog("WATCHDOG: tap disabled; re-enabling")
                     CGEvent.tapEnable(tap: t, enable: true)
+                    return "DISABLED"
                 }
-            } else {
-                tapAlive = "tap=nil"
+                return "enabled"
             }
             CursorTelemetry.debugLog(
                 "heartbeat: tap=(total=\(tapCount) delta=\(tapDelta) \(tapAlive)) ns=(total=\(nsCount) delta=\(nsDelta))"
@@ -337,12 +342,24 @@ public final class CursorTelemetry: @unchecked Sendable {
         watchdogTimer?.cancel()
         watchdogTimer = nil
 
-        if let g = globalNSMonitor { NSEvent.removeMonitor(g) }
-        if let l = localNSMonitor { NSEvent.removeMonitor(l) }
+        nonisolated(unsafe) let g = globalNSMonitor
+        nonisolated(unsafe) let l = localNSMonitor
         globalNSMonitor = nil
         localNSMonitor = nil
+        if g != nil || l != nil {
+            if Thread.isMainThread {
+                if let g { NSEvent.removeMonitor(g) }
+                if let l { NSEvent.removeMonitor(l) }
+            } else {
+                DispatchQueue.main.async {
+                    if let g { NSEvent.removeMonitor(g) }
+                    if let l { NSEvent.removeMonitor(l) }
+                }
+            }
+        }
 
         let (tap, rl) = lock.withLock { () -> (CFMachPort?, CFRunLoop?) in
+            isStopped = true
             let t = eventTap
             let r = runLoop
             eventTap = nil
@@ -435,9 +452,27 @@ public final class CursorTelemetry: @unchecked Sendable {
 
     deinit {
         watchdogTimer?.cancel()
-        if let g = globalNSMonitor { NSEvent.removeMonitor(g) }
-        if let l = localNSMonitor { NSEvent.removeMonitor(l) }
-        let (tap, rl) = lock.withLock { (eventTap, runLoop) }
+        nonisolated(unsafe) let g = globalNSMonitor
+        nonisolated(unsafe) let l = localNSMonitor
+        if g != nil || l != nil {
+            if Thread.isMainThread {
+                if let g { NSEvent.removeMonitor(g) }
+                if let l { NSEvent.removeMonitor(l) }
+            } else {
+                DispatchQueue.main.async {
+                    if let g { NSEvent.removeMonitor(g) }
+                    if let l { NSEvent.removeMonitor(l) }
+                }
+            }
+        }
+        let (tap, rl) = lock.withLock { () -> (CFMachPort?, CFRunLoop?) in
+            isStopped = true
+            let t = eventTap
+            let r = runLoop
+            eventTap = nil
+            runLoop = nil
+            return (t, r)
+        }
         if let tap {
             CGEvent.tapEnable(tap: tap, enable: false)
         }

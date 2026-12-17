@@ -1,14 +1,14 @@
-// App/Sources/Support/FrostedBackdropRenderer.swift
+// Packages/SharedKit/Sources/SharedKit/Utilities/FrostedBackdropRenderer.swift
 import CoreGraphics
 import CoreImage
 
 /// Shared Core Image renderer for frosted / liquid-glass blurred backdrops.
 /// Reuses a single `CIContext` and downsamples 4× before large-radius Gaussian
 /// blur (`radius / 4`) to reduce pixel throughput by ~16× with visually identical output.
-enum FrostedBackdropRenderer {
+public enum FrostedBackdropRenderer {
     private static let sharedCIContext = CIContext(options: [.cacheIntermediates: false])
 
-    static func render(
+    public static func render(
         from image: CGImage,
         targetSize: CGSize,
         overshoot: CGFloat,

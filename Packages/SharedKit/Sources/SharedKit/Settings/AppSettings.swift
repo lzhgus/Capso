@@ -345,7 +345,7 @@ public enum CameraSize: String, CaseIterable, Sendable {
 /// Pass a custom `UserDefaults` suite (e.g. `UserDefaults(suiteName: "test")`) in tests
 /// to avoid polluting real user preferences.
 public final class AppSettings: @unchecked Sendable {
-    public let defaults: UserDefaults
+    private let defaults: UserDefaults
 
     private static let jsonEncoder = JSONEncoder()
     private static let jsonDecoder = JSONDecoder()
@@ -1244,6 +1244,16 @@ public final class AppSettings: @unchecked Sendable {
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+    }
+
+    public func observeDefaultsChanges(_ handler: @escaping @Sendable () -> Void) -> NSObjectProtocol {
+        NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification,
+            object: defaults,
+            queue: .main
+        ) { _ in
+            handler()
+        }
     }
 }
 

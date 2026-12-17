@@ -222,48 +222,46 @@ enum MP4Exporter {
         func start() {
             if let pair = videoPair {
                 pair.input.requestMediaDataWhenReady(on: queue) { [self] in
-                    self.drainVideo()
+                    guard !self.videoDone, let pair = self.videoPair else { return }
+                    self.drain(
+                        output: pair.output,
+                        input: pair.input,
+                        failureMessage: "Failed to append video sample"
+                    ) {
+                        self.videoDone = true
+                    }
                 }
             }
             audioInput.requestMediaDataWhenReady(on: queue) { [self] in
-                self.drainAudio()
-            }
-        }
-
-        private func drainVideo() {
-            guard !completed, !videoDone, let pair = videoPair else { return }
-            while pair.input.isReadyForMoreMediaData {
-                let keepGoing: Bool = autoreleasepool {
-                    if let buffer = pair.output.copyNextSampleBuffer() {
-                        if !pair.input.append(buffer) {
-                            fail("Failed to append video sample")
-                            return false
-                        }
-                        return true
-                    } else {
-                        pair.input.markAsFinished()
-                        videoDone = true
-                        checkFinished()
-                        return false
-                    }
+                guard !self.audioDone else { return }
+                self.drain(
+                    output: self.audioOutput,
+                    input: self.audioInput,
+                    failureMessage: "Failed to append audio sample"
+                ) {
+                    self.audioDone = true
                 }
-                if !keepGoing { return }
             }
         }
 
-        private func drainAudio() {
-            guard !completed, !audioDone else { return }
-            while audioInput.isReadyForMoreMediaData {
+        private func drain(
+            output: AVAssetReaderOutput,
+            input: AVAssetWriterInput,
+            failureMessage: String,
+            markDone: () -> Void
+        ) {
+            guard !completed else { return }
+            while input.isReadyForMoreMediaData {
                 let keepGoing: Bool = autoreleasepool {
-                    if let buffer = audioOutput.copyNextSampleBuffer() {
-                        if !audioInput.append(buffer) {
-                            fail("Failed to append audio sample")
+                    if let buffer = output.copyNextSampleBuffer() {
+                        if !input.append(buffer) {
+                            fail(failureMessage)
                             return false
                         }
                         return true
                     } else {
-                        audioInput.markAsFinished()
-                        audioDone = true
+                        input.markAsFinished()
+                        markDone()
                         checkFinished()
                         return false
                     }

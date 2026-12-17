@@ -92,7 +92,7 @@ struct AnnotationCanvasView: NSViewRepresentable {
         let needsRedraw =
             nsView.sourceImage !== sourceImage ||
             toolChanged ||
-            !Self.stylesEqual(nsView.currentStyle, currentStyle) ||
+            nsView.currentStyle != currentStyle ||
             nsView.redactionMode != redactionMode ||
             nsView.currentTextFontSize != textFontSize ||
             nsView.currentTextFillColor != textFillColor ||
@@ -138,15 +138,6 @@ struct AnnotationCanvasView: NSViewRepresentable {
         if toolChanged {
             nsView.window?.invalidateCursorRects(for: nsView)
         }
-    }
-
-    private static func stylesEqual(_ lhs: AnnotationKit.StrokeStyle, _ rhs: AnnotationKit.StrokeStyle) -> Bool {
-        lhs.color == rhs.color &&
-            lhs.lineWidth == rhs.lineWidth &&
-            lhs.opacity == rhs.opacity &&
-            lhs.filled == rhs.filled &&
-            lhs.pattern == rhs.pattern &&
-            lhs.arrowHead == rhs.arrowHead
     }
 
     final class Coordinator {

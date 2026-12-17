@@ -7,7 +7,7 @@ public enum QuickAccessDragFileStoreError: Error, Equatable {
     case storageUnavailable
 }
 
-public final class QuickAccessDragFileStore {
+public final class QuickAccessDragFileStore: @unchecked Sendable {
     public typealias Encoder = (CGImage) -> Data?
 
     public static let defaultStaleFileAge: TimeInterval = 24 * 60 * 60
@@ -17,6 +17,7 @@ public final class QuickAccessDragFileStore {
 
     private static let autoPruneInterval: TimeInterval = 300
 
+    private let lock = NSLock()
     private let fileManager: FileManager
     private let encoder: Encoder?
     private var cachedFileURLs: [UUID: URL] = [:]
@@ -45,11 +46,15 @@ public final class QuickAccessDragFileStore {
         sourceWindowTitle: String? = nil,
         template: String? = nil
     ) throws -> URL {
-        if let cachedURL = cachedFileURLs[id], fileManager.isReadableFile(atPath: cachedURL.path) {
+        if let cachedURL = try lock.withLock({ () throws -> URL? in
+            if let cachedURL = cachedFileURLs[id], fileManager.isReadableFile(atPath: cachedURL.path) {
+                return cachedURL
+            }
+            try prepareStorageLocked()
+            return nil
+        }) {
             return cachedURL
         }
-
-        try prepareStorage()
 
         guard let data = encodedData(from: image, output: output) else {
             throw QuickAccessDragFileStoreError.encodingFailed
@@ -64,52 +69,39 @@ public final class QuickAccessDragFileStore {
             sourceWindowTitle: sourceWindowTitle,
             template: template
         )
-        let fileURL = availableFileURL(for: preferredURL)
 
-        do {
-            try data.write(to: fileURL, options: [.atomic])
-        } catch {
-            throw QuickAccessDragFileStoreError.storageUnavailable
+        return try lock.withLock {
+            if let cachedURL = cachedFileURLs[id], fileManager.isReadableFile(atPath: cachedURL.path) {
+                return cachedURL
+            }
+
+            let fileURL = availableFileURL(for: preferredURL)
+
+            do {
+                try data.write(to: fileURL, options: [.atomic])
+            } catch {
+                throw QuickAccessDragFileStoreError.storageUnavailable
+            }
+
+            cachedFileURLs[id] = fileURL
+            return fileURL
         }
-
-        cachedFileURLs[id] = fileURL
-        return fileURL
     }
 
     @discardableResult
     public func pruneStaleFiles(referenceDate: Date = Date()) throws -> [URL] {
-        guard fileManager.fileExists(atPath: directory.path) else { return [] }
-
-        let preservedURLs = Set(cachedFileURLs.values.map { $0.standardizedFileURL })
-        let cutoff = referenceDate.addingTimeInterval(-staleFileAge)
-        let fileURLs = try fileManager.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
-            options: [.skipsHiddenFiles]
-        )
-
-        var removed: [URL] = []
-        for fileURL in fileURLs where Self.prunableExtensions.contains(fileURL.pathExtension.lowercased()) {
-            let standardizedURL = fileURL.standardizedFileURL
-            guard !preservedURLs.contains(standardizedURL) else { continue }
-
-            let values = try fileURL.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey])
-            guard values.isRegularFile == true,
-                  let modificationDate = values.contentModificationDate,
-                  modificationDate < cutoff else { continue }
-
-            try fileManager.removeItem(at: fileURL)
-            removed.append(fileURL)
+        try lock.withLock {
+            try pruneStaleFilesLocked(referenceDate: referenceDate)
         }
-
-        return removed
     }
 
     public func removeFile(for id: UUID) throws {
-        guard let fileURL = cachedFileURLs.removeValue(forKey: id),
-              fileManager.fileExists(atPath: fileURL.path) else { return }
+        try lock.withLock {
+            guard let fileURL = cachedFileURLs.removeValue(forKey: id),
+                  fileManager.fileExists(atPath: fileURL.path) else { return }
 
-        try fileManager.removeItem(at: fileURL)
+            try fileManager.removeItem(at: fileURL)
+        }
     }
 
     private static let prunableExtensions: Set<String> = Set(
@@ -144,12 +136,40 @@ public final class QuickAccessDragFileStore {
         }
     }
 
-    private func prepareStorage() throws {
+    private func pruneStaleFilesLocked(referenceDate: Date) throws -> [URL] {
+        guard fileManager.fileExists(atPath: directory.path) else { return [] }
+
+        let preservedURLs = Set(cachedFileURLs.values.map { $0.standardizedFileURL })
+        let cutoff = referenceDate.addingTimeInterval(-staleFileAge)
+        let fileURLs = try fileManager.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        )
+
+        var removed: [URL] = []
+        for fileURL in fileURLs where Self.prunableExtensions.contains(fileURL.pathExtension.lowercased()) {
+            let standardizedURL = fileURL.standardizedFileURL
+            guard !preservedURLs.contains(standardizedURL) else { continue }
+
+            let values = try fileURL.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey])
+            guard values.isRegularFile == true,
+                  let modificationDate = values.contentModificationDate,
+                  modificationDate < cutoff else { continue }
+
+            try fileManager.removeItem(at: fileURL)
+            removed.append(fileURL)
+        }
+
+        return removed
+    }
+
+    private func prepareStorageLocked() throws {
         do {
             try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
             let now = Date()
             if lastAutoPruneDate.map({ now.timeIntervalSince($0) >= Self.autoPruneInterval }) ?? true {
-                _ = try pruneStaleFiles(referenceDate: now)
+                _ = try pruneStaleFilesLocked(referenceDate: now)
                 lastAutoPruneDate = now
             }
         } catch {

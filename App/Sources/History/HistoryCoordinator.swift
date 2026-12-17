@@ -41,7 +41,6 @@ final class HistoryCoordinator {
     private(set) var totalSize: Int64 = 0
     private var filterCounts: [HistoryFilter: Int] = [:]
     @ObservationIgnored private var hasLoadedFilterCounts = false
-    @ObservationIgnored private var lastImportedPageCount = 0
     @ObservationIgnored
     private let thumbnailCache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
@@ -67,7 +66,7 @@ final class HistoryCoordinator {
     private var dragFileURLs: [UUID: URL] = [:]
     private var dragPreparationTasks: [UUID: Task<Void, Never>] = [:]
     private var pendingCloudURLs = PendingHistoryCloudURLTracker()
-    private var pdfImportTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var pdfImportTask: Task<Void, Never>?
     @ObservationIgnored private var activePDFImportToken: UUID?
 
     init(settings: AppSettings, store: HistoryStore? = nil) {
@@ -369,27 +368,33 @@ final class HistoryCoordinator {
 
         pdfImportTask?.cancel()
         pdfImportError = nil
+        let batchToken = UUID()
+        activePDFImportToken = batchToken
         pdfImportTask = Task { @MainActor [weak self] in
             guard let self else { return }
             var currentInsertIndex = index
             var lastCreatedCollectionID: UUID?
             for url in pdfURLs {
-                if Task.isCancelled { break }
-                if let collectionID = await self.importPDF(
+                guard !Task.isCancelled, self.activePDFImportToken == batchToken else { break }
+                if let result = await self.importPDF(
                     from: url,
                     intoCollectionID: intoCollectionID,
-                    insertAt: currentInsertIndex
+                    insertAt: currentInsertIndex,
+                    importToken: batchToken
                 ) {
-                    lastCreatedCollectionID = collectionID
+                    lastCreatedCollectionID = result.collectionID
                     if let idx = currentInsertIndex {
-                        currentInsertIndex = idx + self.lastImportedPageCount
+                        currentInsertIndex = idx + result.importedCount
                     }
                 }
             }
-            self.pdfImportProgress = nil
-            self.pdfImportTask = nil
-            if let lastCreatedCollectionID, intoCollectionID == nil {
-                self.openCollection(lastCreatedCollectionID)
+            if self.activePDFImportToken == batchToken {
+                self.activePDFImportToken = nil
+                self.pdfImportProgress = nil
+                self.pdfImportTask = nil
+                if !Task.isCancelled, let lastCreatedCollectionID, intoCollectionID == nil {
+                    self.openCollection(lastCreatedCollectionID)
+                }
             }
         }
     }
@@ -402,17 +407,45 @@ final class HistoryCoordinator {
     }
 
     /// Imports every page of `url` into a new collection (or into `intoCollectionID` when provided).
-    /// Returns the target collection ID on success.
+    /// Returns the target collection ID and imported page count on success.
     @discardableResult
     func importPDF(
         from url: URL,
         intoCollectionID: UUID? = nil,
         insertAt index: Int? = nil,
-        password: String? = nil
-    ) async -> UUID? {
+        password: String? = nil,
+        importToken: UUID? = nil
+    ) async -> (collectionID: UUID, importedCount: Int)? {
         guard let store else { return nil }
+
+        let resolvedToken: UUID
+        let ownsImportToken: Bool
+        if let importToken {
+            guard !Task.isCancelled, activePDFImportToken == importToken else { return nil }
+            resolvedToken = importToken
+            ownsImportToken = false
+        } else {
+            resolvedToken = UUID()
+            activePDFImportToken = resolvedToken
+            ownsImportToken = true
+        }
+
+        func recordErrorIfActive(_ message: String) {
+            if activePDFImportToken == resolvedToken {
+                pdfImportError = message
+            }
+        }
+
+        func clearOwnedTokenIfActive() {
+            if ownsImportToken, activePDFImportToken == resolvedToken {
+                activePDFImportToken = nil
+                pdfImportProgress = nil
+            }
+        }
+
         guard let document = PDFDocument(url: url) else {
-            pdfImportError = String(localized: "Could not open PDF file \"\(url.lastPathComponent)\".")
+            recordErrorIfActive(String(localized: "Could not open PDF file \"\(url.lastPathComponent)\"."))
+            clearOwnedTokenIfActive()
             return nil
         }
 
@@ -423,10 +456,16 @@ final class HistoryCoordinator {
             } else if let prompted = promptForPDFPassword(fileName: url.lastPathComponent) {
                 resolvedPassword = prompted
             } else {
+                clearOwnedTokenIfActive()
+                return nil
+            }
+            guard !Task.isCancelled, activePDFImportToken == resolvedToken else {
+                clearOwnedTokenIfActive()
                 return nil
             }
             guard let resolvedPassword, document.unlock(withPassword: resolvedPassword) else {
-                pdfImportError = String(localized: "Incorrect password for \"\(url.lastPathComponent)\".")
+                recordErrorIfActive(String(localized: "Incorrect password for \"\(url.lastPathComponent)\"."))
+                clearOwnedTokenIfActive()
                 return nil
             }
         } else {
@@ -435,7 +474,13 @@ final class HistoryCoordinator {
 
         let pageCount = document.pageCount
         guard pageCount > 0 else {
-            pdfImportError = String(localized: "PDF file \"\(url.lastPathComponent)\" has no pages.")
+            recordErrorIfActive(String(localized: "PDF file \"\(url.lastPathComponent)\" has no pages."))
+            clearOwnedTokenIfActive()
+            return nil
+        }
+
+        guard !Task.isCancelled, activePDFImportToken == resolvedToken else {
+            clearOwnedTokenIfActive()
             return nil
         }
 
@@ -452,15 +497,13 @@ final class HistoryCoordinator {
                 collectionID = collection.id
                 createdNewCollection = true
             } catch {
-                pdfImportError = error.localizedDescription
+                recordErrorIfActive(error.localizedDescription)
+                clearOwnedTokenIfActive()
                 return nil
             }
         }
 
         let fileName = url.lastPathComponent
-        let importToken = UUID()
-        activePDFImportToken = importToken
-        lastImportedPageCount = 0
         pdfImportProgress = PDFImportProgress(fileName: fileName, completedPages: 0, totalPages: pageCount)
         loadEntries()
 
@@ -501,6 +544,11 @@ final class HistoryCoordinator {
                             try thumbData.write(to: entryDir.appendingPathComponent(thumbName), options: [.atomic])
                         }
 
+                        guard !Task.isCancelled else {
+                            try? FileManager.default.removeItem(at: entryDir)
+                            return nil
+                        }
+
                         let entry = HistoryEntry(
                             id: entryID,
                             captureMode: .pdfPage,
@@ -533,7 +581,7 @@ final class HistoryCoordinator {
                 await MainActor.run {
                     self?.recordImportedPDFPage(
                         entry: insertedEntry,
-                        importToken: importToken,
+                        importToken: resolvedToken,
                         fileName: fileName,
                         completedPages: pageIndex + 1,
                         totalPages: pageCount,
@@ -551,10 +599,7 @@ final class HistoryCoordinator {
             workerTask.cancel()
         }
 
-        if activePDFImportToken == importToken {
-            activePDFImportToken = nil
-        }
-        lastImportedPageCount = workerResult.importedCount
+        clearOwnedTokenIfActive()
 
         if !workerResult.importedAny, createdNewCollection {
             _ = try? store.deleteCollection(id: collectionID)
@@ -563,7 +608,7 @@ final class HistoryCoordinator {
         }
 
         loadEntries()
-        return collectionID
+        return (collectionID: collectionID, importedCount: workerResult.importedCount)
     }
 
     private func recordImportedPDFPage(
@@ -1064,11 +1109,11 @@ final class HistoryCoordinator {
         let sourceAppName = entry.sourceAppName
         let sourceWindowTitle = entry.sourceWindowTitle
         let template = settings.screenshotFilenameTemplate
+        let store = self.dragFileStore
 
         dragPreparationTasks[id] = Task { [weak self] in
             let preparedURL = await Task.detached(priority: .utility) { () -> URL? in
                 guard let image = ImageFileReader.image(at: fullURL) else { return nil }
-                let store = QuickAccessDragFileStore()
                 return try? store.fileURL(
                     for: image,
                     id: id,

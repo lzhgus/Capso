@@ -70,6 +70,90 @@ struct ScrollStitcherTests {
         #expect(classify(samplePixel(finalImage, x: 16, y: 0)) == .blue)
     }
 
+    @Test("Incremental previewImage stays bounded across wide and tall stitches without reading mergedImage")
+    func incrementalPreviewImageBoundedAcrossMultipleStitches() throws {
+        let stitcher = ScrollStitcher()
+        let initial = makeSolidFrame(width: 1120, height: 1000, color: .red)
+        stitcher.setInitialFrame(initial)
+
+        let preview1 = try #require(stitcher.previewImage)
+        let preview1Cached = try #require(stitcher.previewImage)
+        #expect(preview1 === preview1Cached)
+        #expect(preview1.width == 560)
+        #expect(preview1.height == 500)
+        #expect(classify(samplePixel(preview1, x: preview1.width / 2, y: preview1.height - 1)) == .red)
+
+        // Stitch past 5000px so scaled height exceeds 2400px and triggers preview compaction.
+        let greenFrame = makeSolidFrame(width: 1120, height: 1000, color: .green)
+        for _ in 0..<5 {
+            guard case .stitched(800) = stitcher.stitch(newFrame: greenFrame, detectedOffset: 800) else {
+                Issue.record("Expected stitched(800)")
+                return
+            }
+            let stepPreview = try #require(stitcher.previewImage)
+            #expect(stepPreview.width <= 560)
+            #expect(stepPreview.height <= 2400)
+            #expect(stepPreview.width > 0 && stepPreview.height > 0)
+        }
+
+        // Append a blue strip at the bottom and verify both ends + sticky footer compositing.
+        let blueFrame = makeBandedFrame(width: 1120, topHeight: 900, topColor: .blue, bottomHeight: 100, bottomColor: .yellow)
+        stitcher.setFooterHeight(100)
+        guard case .stitched(600) = stitcher.stitch(newFrame: blueFrame, detectedOffset: 600) else {
+            Issue.record("Expected stitched(600)")
+            return
+        }
+
+        let finalPreview = try #require(stitcher.previewImage)
+        #expect(finalPreview !== preview1)
+        #expect(finalPreview.width <= 560)
+        #expect(finalPreview.height <= 2400)
+        #expect(classify(samplePixel(finalPreview, x: finalPreview.width / 2, y: finalPreview.height - 1)) == .red)
+        #expect(classify(samplePixel(finalPreview, x: finalPreview.width / 2, y: 0)) == .yellow)
+    }
+
+    private func makeSolidFrame(width: Int, height: Int, color: RowColor) -> CGImage {
+        let context = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        let c = color.components
+        context.setFillColor(red: c.0, green: c.1, blue: c.2, alpha: c.3)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()!
+    }
+
+    private func makeBandedFrame(
+        width: Int,
+        topHeight: Int,
+        topColor: RowColor,
+        bottomHeight: Int,
+        bottomColor: RowColor
+    ) -> CGImage {
+        let totalHeight = topHeight + bottomHeight
+        let context = CGContext(
+            data: nil,
+            width: width,
+            height: totalHeight,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        let tc = topColor.components
+        context.setFillColor(red: tc.0, green: tc.1, blue: tc.2, alpha: tc.3)
+        context.fill(CGRect(x: 0, y: bottomHeight, width: width, height: topHeight))
+        let bc = bottomColor.components
+        context.setFillColor(red: bc.0, green: bc.1, blue: bc.2, alpha: bc.3)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: bottomHeight))
+        return context.makeImage()!
+    }
+
     private enum RowColor: Equatable {
         case red, orange, yellow, green, cyan, blue, purple, white
 

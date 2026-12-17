@@ -17,7 +17,7 @@ public enum SegmentSource: String, Codable, Sendable {
 }
 
 /// A time-bounded segment of the video that applies a zoom effect.
-public struct ZoomSegment: Codable, Sendable, Identifiable {
+public struct ZoomSegment: Codable, Sendable, Identifiable, Equatable {
     public var id: UUID
     public var startTime: TimeInterval
     public var endTime: TimeInterval

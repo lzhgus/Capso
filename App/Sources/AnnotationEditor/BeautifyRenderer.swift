@@ -1,6 +1,6 @@
 import AppKit
 import CoreGraphics
-import CoreImage
+import SharedKit
 import SwiftUI
 
 enum BeautifyRenderer {

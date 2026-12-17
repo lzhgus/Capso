@@ -47,8 +47,10 @@ final class HistoryPDFExportTests: XCTestCase {
         let settings = AppSettings()
         let coordinator = HistoryCoordinator(settings: settings, store: store)
 
-        let importedID = await coordinator.importPDF(from: inputPDF)
-        let collectionID = try XCTUnwrap(importedID)
+        let importedResult = await coordinator.importPDF(from: inputPDF)
+        let imported = try XCTUnwrap(importedResult)
+        XCTAssertEqual(imported.importedCount, 2)
+        let collectionID = imported.collectionID
         coordinator.openCollection(collectionID)
 
         XCTAssertEqual(coordinator.collections.count, 1)

@@ -104,7 +104,7 @@ final class MetalPreviewRenderer: NSObject {
     /// Rebuilds the zoom interpolator when segments or frame size change.
     @discardableResult
     func updateZoom(segments: [ZoomSegment], frameSize: CGSize) -> Bool {
-        if zoomFrameSize == frameSize, Self.zoomSegmentsEqual(zoomSegments, segments) {
+        if zoomFrameSize == frameSize, zoomSegments == segments {
             return false
         }
         zoomSegments = segments
@@ -203,19 +203,19 @@ final class MetalPreviewRenderer: NSObject {
         }
     }
 
-    private static func zoomSegmentsEqual(_ lhs: [ZoomSegment], _ rhs: [ZoomSegment]) -> Bool {
-        guard lhs.count == rhs.count else { return false }
-        for (a, b) in zip(lhs, rhs) {
-            if a.id != b.id ||
-                a.startTime != b.startTime ||
-                a.endTime != b.endTime ||
-                a.zoomLevel != b.zoomLevel ||
-                a.focusMode != b.focusMode ||
-                a.source != b.source {
-                return false
-            }
+    private func finishPausedPollTick(in view: MTKView, receivedNewFrame: Bool) {
+        guard !isPlaying, !view.isPaused else { return }
+        if receivedNewFrame {
+            pendingFrameTicks = 0
+            setContinuousRendering(false, in: view)
+            return
         }
-        return true
+        if pendingFrameTicks > 0 {
+            pendingFrameTicks -= 1
+        }
+        if pendingFrameTicks == 0 {
+            setContinuousRendering(false, in: view)
+        }
     }
 
     // MARK: - Frame rendering
@@ -295,14 +295,7 @@ final class MetalPreviewRenderer: NSObject {
         } else {
             // Nothing to show yet
             commandBuffer.commit()
-            if !isPlaying && !view.isPaused {
-                if pendingFrameTicks > 0 {
-                    pendingFrameTicks -= 1
-                }
-                if pendingFrameTicks == 0 {
-                    setContinuousRendering(false, in: view)
-                }
-            }
+            finishPausedPollTick(in: view, receivedNewFrame: false)
             return
         }
 
@@ -341,19 +334,7 @@ final class MetalPreviewRenderer: NSObject {
 
         // Once paused and our target frame has landed (or safety budget exhausted),
         // switch back to event-driven mode so idle preview uses 0% GPU.
-        if !isPlaying && !view.isPaused {
-            if gotNewPixelBuffer {
-                pendingFrameTicks = 0
-                setContinuousRendering(false, in: view)
-            } else if pendingFrameTicks > 0 {
-                pendingFrameTicks -= 1
-                if pendingFrameTicks == 0 {
-                    setContinuousRendering(false, in: view)
-                }
-            } else {
-                setContinuousRendering(false, in: view)
-            }
-        }
+        finishPausedPollTick(in: view, receivedNewFrame: gotNewPixelBuffer)
     }
 }
 
