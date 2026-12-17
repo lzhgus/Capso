@@ -33,6 +33,7 @@ struct QuickAccessView: View {
     let onHoverChanged: (Bool) -> Void
     let onClose: () -> Void
     var dragFileStore: QuickAccessDragFileStore = .shared
+    var preferredFileState: QuickAccessPreferredFileState? = nil
     var preferredFileURLProvider: () -> URL? = { nil }
     var isAutoSavePendingProvider: () -> Bool = { false }
 
@@ -109,6 +110,14 @@ struct QuickAccessView: View {
         .onAppear {
             isFocused = false
             startAutoUploadIfNeeded()
+            if (preferredFileState?.dragPreparationRequestCount ?? 0) > 0 {
+                prepareDragFileIfNeeded()
+            }
+        }
+        .onChange(of: preferredFileState?.dragPreparationRequestCount ?? 0) { _, count in
+            if count > 0 {
+                prepareDragFileIfNeeded()
+            }
         }
         .onDisappear { cleanupPreparedDragFile() }
         .focusable()

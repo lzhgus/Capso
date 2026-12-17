@@ -2,6 +2,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import os
 import UniformTypeIdentifiers
 import Testing
 @testable import SharedKit
@@ -252,6 +253,81 @@ struct QuickAccessDragFileStoreTests {
 
         #expect(backgroundURL == immediateURL)
         #expect(gate.callCount == 2)
+    }
+
+    @Test("deduplicates concurrent in-flight prepares into a single encode")
+    func deduplicatesConcurrentInFlightEncodes() async throws {
+        let directory = temporaryDirectory()
+        defer { remove(directory) }
+
+        let encodeCount = OSAllocatedUnfairLock(initialState: 0)
+        let store = QuickAccessDragFileStore(directory: directory) { image in
+            encodeCount.withLock { $0 += 1 }
+            Thread.sleep(forTimeInterval: 0.05)
+            return ImageUtilities.pngData(from: image)
+        }
+        let image = try makeImage()
+        let id = UUID()
+
+        let urls = try await withThrowingTaskGroup(of: URL.self) { group in
+            for _ in 0..<4 {
+                group.addTask {
+                    try await store.prepareFileURL(for: image, id: id)
+                }
+            }
+            var collected: [URL] = []
+            for try await url in group {
+                collected.append(url)
+            }
+            return collected
+        }
+
+        #expect(Set(urls.map(\.standardizedFileURL)).count == 1)
+        #expect(encodeCount.withLock { $0 } == 1)
+    }
+
+    @MainActor
+    @Test("main-thread fileURL joins in-flight prepare without duplicate encode or priority inversion")
+    func mainThreadFileURLJoinsInFlightPrepareWithoutDuplicateEncodeOrPriorityInversion() async throws {
+        let directory = temporaryDirectory()
+        defer { remove(directory) }
+
+        let encodeCount = OSAllocatedUnfairLock(initialState: 0)
+        let enteredEncode = DispatchSemaphore(value: 0)
+        let releaseEncode = DispatchSemaphore(value: 0)
+        let waitForStart: @Sendable () -> Bool = {
+            enteredEncode.wait(timeout: .now() + 2) == .success
+        }
+        let store = QuickAccessDragFileStore(directory: directory) { image in
+            encodeCount.withLock { $0 += 1 }
+            enteredEncode.signal()
+            _ = releaseEncode.wait(timeout: .now() + 2)
+            return ImageUtilities.pngData(from: image)
+        }
+        let image = try makeImage()
+        let id = UUID()
+
+        let prepareTask = Task {
+            try await store.prepareFileURL(for: image, id: id)
+        }
+        defer { releaseEncode.signal() }
+
+        let started = await Task.detached {
+            waitForStart()
+        }.value
+        #expect(started)
+
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.03) {
+            releaseEncode.signal()
+        }
+
+        // Main-thread synchronous join on an in-flight prepareFileURL must coalesce without TPC QoS warnings.
+        let mainThreadURL = try store.fileURL(for: image, id: id)
+        let preparedURL = try await prepareTask.value
+
+        #expect(mainThreadURL.standardizedFileURL == preparedURL.standardizedFileURL)
+        #expect(encodeCount.withLock { $0 } == 1)
+        #expect(FileManager.default.isReadableFile(atPath: mainThreadURL.path))
     }
 
     private final class EncodeGate: @unchecked Sendable {

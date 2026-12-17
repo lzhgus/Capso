@@ -19,8 +19,19 @@ struct ImageUtilitiesTests {
     func scalingBoundsAndReuse() throws {
         let image = try makeSolidImage(width: 8, height: 6, color: CGColor(gray: 0.5, alpha: 1))
         #expect(ImageUtilities.scaled(image, maxWidth: 536, maxHeight: 284) === image)
+        #expect(ImageUtilities.scaled(image, maxWidth: 536, maxHeight: 284, interpolationQuality: .low) === image)
         #expect(ImageUtilities.scaled(image, maxWidth: 0, maxHeight: 284) == nil)
-        #expect(ImageUtilities.scaled(image, maxWidth: 536, maxHeight: -1) == nil)
+        #expect(ImageUtilities.scaled(image, maxWidth: 536, maxHeight: -1, interpolationQuality: .low) == nil)
+    }
+
+    @Test("Low-interpolation scaling downsamples large images within bounds")
+    func lowInterpolationScaling() throws {
+        let image = try makeSolidImage(width: 2000, height: 1000, color: CGColor(red: 0.3, green: 0.6, blue: 0.9, alpha: 1))
+        let scaled = try #require(
+            ImageUtilities.scaled(image, maxWidth: 536, maxHeight: 284, interpolationQuality: .low)
+        )
+        #expect(scaled.width == 536)
+        #expect(scaled.height == 268)
     }
 
     @Test("Exact resize creates requested pixel dimensions")

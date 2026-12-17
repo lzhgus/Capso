@@ -1,5 +1,7 @@
 import AppKit
 import CaptureKit
+import ImageIO
+import os
 import SharedKit
 import XCTest
 @testable import Capso
@@ -295,12 +297,12 @@ final class ScreenshotClipboardContentTests: XCTestCase {
             XCTAssertEqual(clipboardEncodeCount, 0, "Matching clipboard format must reuse the Auto-Save encoded bytes")
             let savedURL = try XCTUnwrap(payload.savedFileURL)
             let savedData = try Data(contentsOf: savedURL)
-            guard case let .imageData(clipboardData, pasteboardType)? = payload.clipboardPayload else {
-                XCTFail("Expected imageData clipboard payload")
+            guard case let .image(clipboardPayload)? = payload.clipboardPayload else {
+                XCTFail("Expected image clipboard payload")
                 return
             }
-            XCTAssertEqual(pasteboardType, expectedType)
-            XCTAssertEqual(clipboardData, savedData)
+            XCTAssertEqual(clipboardPayload.pasteboardType, expectedType)
+            XCTAssertEqual(clipboardPayload.data, savedData)
         }
     }
 
@@ -330,21 +332,21 @@ final class ScreenshotClipboardContentTests: XCTestCase {
                 outputEncodeCount += 1
                 return ImageEncoders.default.encode(image, format: format, quality: quality)
             },
-            encodeClipboard: { image, _ in
+            encodeClipboard: { image, format in
                 clipboardEncodeCount += 1
-                return ImageUtilities.tiffData(from: image)
+                return ScreenshotClipboard.prepareImagePayload(from: image, format: format)
             }
         )
 
         XCTAssertEqual(outputEncodeCount, 1)
         XCTAssertEqual(clipboardEncodeCount, 1)
         XCTAssertNotNil(payload.savedFileURL)
-        guard case let .imageData(clipboardData, pasteboardType)? = payload.clipboardPayload else {
-            XCTFail("Expected imageData clipboard payload")
+        guard case let .image(clipboardPayload)? = payload.clipboardPayload else {
+            XCTFail("Expected image clipboard payload")
             return
         }
-        XCTAssertEqual(pasteboardType, .tiff)
-        XCTAssertFalse(clipboardData.isEmpty)
+        XCTAssertEqual(clipboardPayload.pasteboardType, .tiff)
+        XCTAssertFalse(clipboardPayload.data.isEmpty)
     }
 
     func testScreenshotSavePanelWritesAtomicallyOffMainThreadWhenAsync() throws {
@@ -459,6 +461,257 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         XCTAssertEqual(overwritten.height, 6)
     }
 
+    func testStaleAsyncDeliveryDoesNotOverwriteNewerAsyncClipboardAndStillAutoSaves() async throws {
+        let exportDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("StaleClipboardAsyncTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: exportDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: exportDirectory) }
+
+        let settings = makeSettings()
+        settings.setExportLocation(exportDirectory)
+        settings.screenshotShowPreview = false
+        settings.screenshotAutoCopy = true
+        settings.screenshotAutoSave = true
+        settings.screenshotClipboardContent = .image
+        settings.screenshotClipboardFormat = .png
+        settings.screenshotOutputFormat = .png
+        settings.playShutterSound = false
+
+        let pasteboard = makePasteboard()
+        let coordinator = CaptureCoordinator(settings: settings, capturePasteboard: pasteboard)
+
+        let enteredSlow = DispatchSemaphore(value: 0)
+        let releaseSlow = DispatchSemaphore(value: 0)
+        defer { releaseSlow.signal() }
+        let waitForSlowStart: @Sendable () -> Bool = {
+            enteredSlow.wait(timeout: .now() + 5) == .success
+        }
+
+        let slowResult = try makeCaptureResult(width: 24, height: 14, timestamp: Date(timeIntervalSince1970: 1_800))
+        let fastResult = try makeCaptureResult(width: 10, height: 6, timestamp: Date(timeIntervalSince1970: 1_801))
+
+        let slowTask = coordinator.deliverCaptureResultAsync(
+            slowResult,
+            action: .default,
+            prepareDelivery: { result, entryID, config in
+                enteredSlow.signal()
+                _ = releaseSlow.wait(timeout: .now() + 5)
+                return CaptureCoordinator.prepareDeliveryPayload(for: result, entryID: entryID, config: config)
+            }
+        )
+
+        let slowStarted = await Task.detached {
+            waitForSlowStart()
+        }.value
+        XCTAssertTrue(slowStarted)
+
+        let fastTask = coordinator.deliverCaptureResultAsync(fastResult, action: .default)
+        await fastTask.value
+
+        let fastPasteboardImage = try XCTUnwrap(decodedImage(from: try XCTUnwrap(pasteboard.data(forType: .png))))
+        XCTAssertEqual(fastPasteboardImage.width, 10)
+        XCTAssertEqual(fastPasteboardImage.height, 6)
+
+        releaseSlow.signal()
+        await slowTask.value
+
+        // Slow capture must NOT clobber the newer fast capture on the clipboard.
+        let finalPasteboardImage = try XCTUnwrap(decodedImage(from: try XCTUnwrap(pasteboard.data(forType: .png))))
+        XCTAssertEqual(finalPasteboardImage.width, 10)
+        XCTAssertEqual(finalPasteboardImage.height, 6)
+
+        // Auto-save for BOTH captures must still succeed on disk.
+        let savedFiles = try FileManager.default.contentsOfDirectory(
+            at: exportDirectory,
+            includingPropertiesForKeys: nil
+        )
+        XCTAssertEqual(savedFiles.count, 2, "Stale clipboard suppression must not cancel auto-save disk writes")
+        let savedDimensions = Set(savedFiles.compactMap { url -> String? in
+            guard let img = ImageFileReader.image(at: url) else { return nil }
+            return "\(img.width)x\(img.height)"
+        })
+        XCTAssertEqual(savedDimensions, ["24x14", "10x6"])
+    }
+
+    func testStaleAsyncDeliveryDoesNotOverwriteManualCopyOrExternalPasteboardWrite() async throws {
+        let exportDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("StaleClipboardManualTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: exportDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: exportDirectory) }
+
+        let settings = makeSettings()
+        settings.setExportLocation(exportDirectory)
+        settings.screenshotShowPreview = false
+        settings.screenshotAutoCopy = true
+        settings.screenshotAutoSave = true
+        settings.screenshotClipboardContent = .image
+        settings.screenshotClipboardFormat = .png
+        settings.screenshotOutputFormat = .png
+        settings.playShutterSound = false
+
+        let pasteboard = makePasteboard()
+        let coordinator = CaptureCoordinator(settings: settings, capturePasteboard: pasteboard)
+
+        // 1. Slow async delivery superseded by explicit manual copyRenderedImageAsync
+        let enteredSlow = DispatchSemaphore(value: 0)
+        let releaseSlow = DispatchSemaphore(value: 0)
+        defer { releaseSlow.signal() }
+        let waitForSlowStart: @Sendable () -> Bool = {
+            enteredSlow.wait(timeout: .now() + 5) == .success
+        }
+
+        let slowResult = try makeCaptureResult(width: 20, height: 12, timestamp: Date(timeIntervalSince1970: 1_900))
+        let manualImage = try makeCaptureResult(width: 12, height: 8).image
+
+        let slowTask = coordinator.deliverCaptureResultAsync(
+            slowResult,
+            action: .default,
+            prepareDelivery: { result, entryID, config in
+                enteredSlow.signal()
+                _ = releaseSlow.wait(timeout: .now() + 5)
+                return CaptureCoordinator.prepareDeliveryPayload(for: result, entryID: entryID, config: config)
+            }
+        )
+
+        let slowStarted = await Task.detached {
+            waitForSlowStart()
+        }.value
+        XCTAssertTrue(slowStarted)
+
+        let manualCopyTask = coordinator.copyRenderedImageAsync(manualImage)
+        await manualCopyTask.value
+
+        releaseSlow.signal()
+        await slowTask.value
+
+        let afterManualImage = try XCTUnwrap(decodedImage(from: try XCTUnwrap(pasteboard.data(forType: .png))))
+        XCTAssertEqual(afterManualImage.width, 12)
+        XCTAssertEqual(afterManualImage.height, 8)
+        let savedAfterManual = try FileManager.default.contentsOfDirectory(at: exportDirectory, includingPropertiesForKeys: nil)
+        XCTAssertEqual(savedAfterManual.count, 1)
+
+        // 2. Slow async delivery superseded by an external pasteboard write (changeCount bump)
+        let enteredSlow2 = DispatchSemaphore(value: 0)
+        let releaseSlow2 = DispatchSemaphore(value: 0)
+        defer { releaseSlow2.signal() }
+        let waitForSlow2Start: @Sendable () -> Bool = {
+            enteredSlow2.wait(timeout: .now() + 5) == .success
+        }
+
+        let slowResult2 = try makeCaptureResult(width: 18, height: 10, timestamp: Date(timeIntervalSince1970: 1_901))
+        let slowTask2 = coordinator.deliverCaptureResultAsync(
+            slowResult2,
+            action: .default,
+            prepareDelivery: { result, entryID, config in
+                enteredSlow2.signal()
+                _ = releaseSlow2.wait(timeout: .now() + 5)
+                return CaptureCoordinator.prepareDeliveryPayload(for: result, entryID: entryID, config: config)
+            }
+        )
+
+        let slow2Started = await Task.detached {
+            waitForSlow2Start()
+        }.value
+        XCTAssertTrue(slow2Started)
+
+        pasteboard.clearContents()
+        pasteboard.setString("external-user-copy", forType: .string)
+
+        releaseSlow2.signal()
+        await slowTask2.value
+
+        XCTAssertEqual(pasteboard.string(forType: .string), "external-user-copy")
+        XCTAssertNil(pasteboard.data(forType: .png))
+        let savedAfterExternal = try FileManager.default.contentsOfDirectory(at: exportDirectory, includingPropertiesForKeys: nil)
+        XCTAssertEqual(savedAfterExternal.count, 2)
+    }
+
+    func testResolvedBeautifyStyleResolvesDynamicColorsOnMainActorForBackgroundRendering() async throws {
+        let settings = makeSettings()
+        settings.autoBeautifyScreenshots = false
+        let coordinator = CaptureCoordinator(settings: settings)
+        XCTAssertNil(coordinator.resolvedBeautifyStyle(for: .default))
+
+        settings.autoBeautifyScreenshots = true
+        for excluded: CaptureCoordinator.PostCaptureAction in [.pin, .ocr, .translate, .annotate, .inlineAnnotate] {
+            XCTAssertNil(coordinator.resolvedBeautifyStyle(for: excluded))
+        }
+
+        // Default BeautifySettings uses dynamic SwiftUI `.white`; resolvedBeautifyStyle must
+        // convert it to a concrete sRGB color on @MainActor so background rendering is thread-safe.
+        let resolved = try XCTUnwrap(coordinator.resolvedBeautifyStyle(for: .default))
+        XCTAssertTrue(resolved.isEnabled)
+        XCTAssertEqual(resolved.backgroundStyle, .solid)
+        let nsColor = NSColor(resolved.backgroundColor)
+        XCTAssertEqual(nsColor.colorSpace, .sRGB)
+
+        let source = try makeCaptureResult(width: 32, height: 24).image
+        let rendered = await Task.detached(priority: .userInitiated) {
+            BeautifyRenderer.render(image: source, settings: resolved)
+        }.value
+        let output = try XCTUnwrap(rendered)
+        XCTAssertGreaterThan(output.width, source.width)
+        XCTAssertGreaterThan(output.height, source.height)
+    }
+
+    func testQuickAccessAutoSaveFailureClearsPendingShowsToastAndPreparesDragFile() async throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("QuickAccessAutoSaveFailureTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let blockedExportLocation = tempRoot.appendingPathComponent("blocked-file")
+        try Data([1]).write(to: blockedExportLocation)
+
+        let settings = makeSettings()
+        settings.setExportLocation(blockedExportLocation)
+        settings.screenshotShowPreview = true
+        settings.screenshotAutoSave = true
+        settings.screenshotAutoCopy = false
+        settings.quickAccessAutoClose = false
+        settings.playShutterSound = false
+
+        let dragEncodeCount = OSAllocatedUnfairLock(initialState: 0)
+        let dragStore = QuickAccessDragFileStore(
+            directory: tempRoot.appendingPathComponent("drag", isDirectory: true)
+        ) { image in
+            dragEncodeCount.withLock { $0 += 1 }
+            return ImageUtilities.pngData(from: image)
+        }
+
+        let coordinator = CaptureCoordinator(settings: settings, capturePasteboard: makePasteboard())
+        defer {
+            coordinator.closeAllQuickAccess()
+        }
+
+        let result = try makeCaptureResult(width: 16, height: 12)
+        let task = coordinator.deliverCaptureResultAsync(
+            result,
+            action: .default,
+            dragFileStore: dragStore
+        )
+        await task.value
+
+        XCTAssertTrue(coordinator.hasQuickAccess)
+        XCTAssertNotNil(coordinator.toastWindow, "Auto-save failure with Quick Access preview must show failure toast")
+
+        // Allow QuickAccessWindow entrance & QuickAccessView background drag preparation to complete.
+        let deadline = Date(timeIntervalSinceNow: 3.0)
+        while Date() < deadline, dragEncodeCount.withLock({ $0 }) == 0 {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(
+            dragEncodeCount.withLock { $0 },
+            1,
+            "QuickAccessView must trigger background drag-file preparation when background auto-save fails"
+        )
+    }
+
+    private func decodedImage(from data: Data) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    }
+
     private func makeSettings() -> AppSettings {
         let suite = "ScreenshotClipboardContentTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
@@ -474,25 +727,29 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         return pasteboard
     }
 
-    private func makeCaptureResult() throws -> CaptureResult {
+    private func makeCaptureResult(
+        width: Int = 8,
+        height: Int = 6,
+        timestamp: Date = Date(timeIntervalSince1970: 1_800)
+    ) throws -> CaptureResult {
         let context = try XCTUnwrap(CGContext(
             data: nil,
-            width: 8,
-            height: 6,
+            width: width,
+            height: height,
             bitsPerComponent: 8,
-            bytesPerRow: 32,
+            bytesPerRow: width * 4,
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ))
         context.setFillColor(CGColor(red: 0.1, green: 0.5, blue: 0.8, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: 8, height: 6))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
         return CaptureResult(
             image: try XCTUnwrap(context.makeImage()),
             mode: .area,
-            captureRect: CGRect(x: 0, y: 0, width: 8, height: 6),
+            captureRect: CGRect(x: 0, y: 0, width: width, height: height),
             windowName: "Terminal",
             appName: "Agent",
-            timestamp: Date(timeIntervalSince1970: 1_800),
+            timestamp: timestamp,
             displayID: 1
         )
     }

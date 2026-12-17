@@ -35,26 +35,14 @@ public enum ImageUtilities {
         jpegQuality: Double = 0.85,
         pasteboard: NSPasteboard = .general
     ) -> Bool {
-        let data: Data?
-        let pasteboardType: NSPasteboard.PasteboardType
-
-        switch format {
-        case .png:
-            data = pngData(from: cgImage)
-            pasteboardType = .png
-        case .jpeg:
-            data = jpegData(from: cgImage, quality: jpegQuality)
-            pasteboardType = jpegPasteboardType
-        case .tiff:
-            data = tiffData(from: cgImage)
-            pasteboardType = .tiff
+        guard let payload = ScreenshotClipboard.prepareImagePayload(
+            from: cgImage,
+            format: format,
+            jpegQuality: jpegQuality
+        ) else {
+            return false
         }
-
-        guard let data else { return false }
-        let item = NSPasteboardItem()
-        guard item.setData(data, forType: pasteboardType) else { return false }
-        pasteboard.clearContents()
-        return pasteboard.writeObjects([item])
+        return ScreenshotClipboard.writePreparedPayloadUnisolated(payload, to: pasteboard)
     }
 
     public static func jpegData(from cgImage: CGImage, quality: Double = 0.85) -> Data? {
@@ -85,7 +73,12 @@ public enum ImageUtilities {
         "\(cgImage.width) x \(cgImage.height)"
     }
 
-    public static func scaled(_ cgImage: CGImage, maxWidth: Int, maxHeight: Int) -> CGImage? {
+    public static func scaled(
+        _ cgImage: CGImage,
+        maxWidth: Int,
+        maxHeight: Int,
+        interpolationQuality: CGInterpolationQuality = .high
+    ) -> CGImage? {
         guard maxWidth > 0, maxHeight > 0 else { return nil }
         let widthRatio = Double(maxWidth) / Double(cgImage.width)
         let heightRatio = Double(maxHeight) / Double(cgImage.height)
@@ -105,7 +98,7 @@ public enum ImageUtilities {
             bitmapInfo: cgImage.bitmapInfo.rawValue
         ) else { return nil }
 
-        context.interpolationQuality = .high
+        context.interpolationQuality = interpolationQuality
         context.draw(cgImage, in: CGRect(x: 0, y: 0, width: newWidth, height: newHeight))
         return context.makeImage()
     }

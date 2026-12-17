@@ -1,9 +1,23 @@
 // App/Sources/QuickAccess/QuickAccessWindow.swift
 import AppKit
+import Observation
 import SwiftUI
 import CaptureKit
 import SharedKit
 import ShareKit
+
+@MainActor
+@Observable
+final class QuickAccessPreferredFileState {
+    var url: URL?
+    var isAutoSavePending: Bool
+    var dragPreparationRequestCount: UInt64 = 0
+
+    init(url: URL?, isAutoSavePending: Bool) {
+        self.url = url
+        self.isAutoSavePending = isAutoSavePending
+    }
+}
 
 @MainActor
 final class QuickAccessWindow: NSPanel {
@@ -40,18 +54,7 @@ final class QuickAccessWindow: NSPanel {
     private let transitionImage: NSImage
     private(set) var targetScreen: NSScreen
 
-    @MainActor
-    private final class PreferredFileState {
-        var url: URL?
-        var isAutoSavePending: Bool
-
-        init(url: URL?, isAutoSavePending: Bool) {
-            self.url = url
-            self.isAutoSavePending = isAutoSavePending
-        }
-    }
-
-    private let preferredFileState: PreferredFileState
+    private let preferredFileState: QuickAccessPreferredFileState
 
     var preferredFileURL: URL? {
         get { preferredFileState.url }
@@ -61,6 +64,15 @@ final class QuickAccessWindow: NSPanel {
     var isAutoSavePending: Bool {
         get { preferredFileState.isAutoSavePending }
         set { preferredFileState.isAutoSavePending = newValue }
+    }
+
+    /// Clears the pending auto-save flag after a background auto-save failure
+    /// and notifies `QuickAccessView` to start background drag-file preparation
+    /// while the card is still open.
+    func handleAutoSaveFailure() {
+        preferredFileState.isAutoSavePending = false
+        guard !isClosing else { return }
+        preferredFileState.dragPreparationRequestCount &+= 1
     }
 
     var canFollowPointer: Bool {
@@ -93,31 +105,12 @@ final class QuickAccessWindow: NSPanel {
 
         let maxWidth = Int(268 * clampedScale)
         let maxHeight = Int(142 * clampedScale)
-        if interpolationQuality == .high {
-            return ImageUtilities.scaled(cropped, maxWidth: maxWidth, maxHeight: maxHeight) ?? image
-        }
-
-        let widthRatio = Double(maxWidth) / Double(cropped.width)
-        let heightRatio = Double(maxHeight) / Double(cropped.height)
-        let scale = min(widthRatio, heightRatio, 1.0)
-        guard scale < 1 else { return cropped }
-
-        let newWidth = max(1, Int(Double(cropped.width) * scale))
-        let newHeight = max(1, Int(Double(cropped.height) * scale))
-        guard let context = CGContext(
-            data: nil,
-            width: newWidth,
-            height: newHeight,
-            bitsPerComponent: cropped.bitsPerComponent,
-            bytesPerRow: 0,
-            space: cropped.colorSpace ?? CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: cropped.bitmapInfo.rawValue
-        ) else {
-            return ImageUtilities.scaled(cropped, maxWidth: maxWidth, maxHeight: maxHeight) ?? image
-        }
-        context.interpolationQuality = interpolationQuality
-        context.draw(cropped, in: CGRect(x: 0, y: 0, width: newWidth, height: newHeight))
-        return context.makeImage() ?? cropped
+        return ImageUtilities.scaled(
+            cropped,
+            maxWidth: maxWidth,
+            maxHeight: maxHeight,
+            interpolationQuality: interpolationQuality
+        ) ?? cropped
     }
 
     init(
@@ -134,7 +127,7 @@ final class QuickAccessWindow: NSPanel {
         self.settings = settings
         self.anchoredPosition = settings.quickAccessPosition
         self.targetScreen = screen ?? NSScreen.main ?? NSScreen.screens.first!
-        self.preferredFileState = PreferredFileState(
+        self.preferredFileState = QuickAccessPreferredFileState(
             url: preferredFileURL,
             isAutoSavePending: isAutoSavePending
         )
@@ -212,6 +205,7 @@ final class QuickAccessWindow: NSPanel {
             onHoverChanged: { [weak self] hovering in self?.hoverChanged(hovering) },
             onClose:     { [weak self] in self?.onClose?() },
             dragFileStore: dragFileStore,
+            preferredFileState: preferredFileState,
             preferredFileURLProvider: { [preferredFileState] in preferredFileState.url },
             isAutoSavePendingProvider: { [preferredFileState] in preferredFileState.isAutoSavePending }
         )
