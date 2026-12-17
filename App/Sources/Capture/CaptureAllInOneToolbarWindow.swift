@@ -89,6 +89,7 @@ final class CaptureAllInOneToolbarWindow {
         annotationOverlay = nil
         removeSelectionMouseMonitor()
         toolbarWindow?.close()
+        // Clear hosted SwiftUI views immediately so view-owned monitors tear down before panel deallocation.
         toolbarWindow?.contentView = nil
         toolbarWindow = nil
         selectionOverlayWindow?.close()
@@ -374,7 +375,7 @@ final class CaptureAllInOneToolbarWindow {
     private func makeAnnotationOverlay() -> CaptureAllInOneAnnotationOverlay {
         let overlay = CaptureAllInOneAnnotationOverlay(screen: screen)
         overlay.additionalShortcutWindowCheck = { [weak self] window in
-            guard let self, let window else { return false }
+            guard let self else { return false }
             return window === self.selectionOverlayWindow || window === self.toolbarWindow
         }
         return overlay

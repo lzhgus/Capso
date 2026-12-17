@@ -9,6 +9,11 @@ import XCTest
 
 @MainActor
 final class AnnotationFocusTests: XCTestCase {
+    override func setUp() async throws {
+        try await super.setUp()
+        NSApp.activate(ignoringOtherApps: true)
+        pumpRunLoop()
+    }
     func testToolShortcutMonitorHandlesOwningWindowAndIgnoresOtherWindows() throws {
         let stateA = ShortcutHostState(tool: .select)
         let stateB = ShortcutHostState(tool: .select)
@@ -170,6 +175,261 @@ final class AnnotationFocusTests: XCTestCase {
         XCTAssertFalse(toolbarWindow.isKeyWindow)
         XCTAssertTrue(canvasWindow.firstResponder === textView)
         XCTAssertTrue(canvas.isEditingText)
+    }
+
+    func testAllInOneRestoreCanvasFocusRestoresActiveTextEditorAndKeyWindow() throws {
+        let previousTool = UserDefaults.standard.object(forKey: "annotationLastTool")
+        UserDefaults.standard.set(AnnotationTool.text.rawValue, forKey: "annotationLastTool")
+        defer { UserDefaults.standard.set(previousTool, forKey: "annotationLastTool") }
+
+        let screen = try XCTUnwrap(NSScreen.main)
+        let overlay = CaptureAllInOneAnnotationOverlay(screen: screen)
+        let (popoverProxy, _) = makeKeyRecordingPanel()
+        defer {
+            if let toolbarWindow = overlay.toolbarWindow {
+                toolbarWindow.removeChildWindow(popoverProxy)
+            }
+            popoverProxy.close()
+            overlay.close()
+        }
+
+        overlay.show(
+            sourceImage: try makeImage(size: CGSize(width: 320, height: 220)),
+            selectionRect: CGRect(x: 100, y: 100, width: 320, height: 220),
+            avoidingFrame: nil
+        )
+        pumpRunLoop()
+
+        let canvasWindow = try XCTUnwrap(overlay.canvasWindow)
+        let toolbarWindow = try XCTUnwrap(overlay.toolbarWindow)
+        canvasWindow.contentView?.layoutSubtreeIfNeeded()
+
+        let canvas = try XCTUnwrap(canvasWindow.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
+        let clickPoint = NSPoint(x: 80, y: 100)
+        canvas.mouseDown(with: try mouseEvent(type: .leftMouseDown, location: clickPoint, windowNumber: canvasWindow.windowNumber))
+        canvas.mouseUp(with: try mouseEvent(type: .leftMouseUp, location: clickPoint, windowNumber: canvasWindow.windowNumber))
+        pumpRunLoop()
+
+        XCTAssertTrue(canvas.isEditingText)
+        let textView = try XCTUnwrap(canvasWindow.firstResponder as? NSTextView)
+
+        // Simulate a toolbar-owned child popover window temporarily taking key focus
+        // and clearing the canvas first responder.
+        canvasWindow.makeFirstResponder(nil)
+        toolbarWindow.addChildWindow(popoverProxy, ordered: .above)
+        popoverProxy.makeKey()
+        pumpRunLoop()
+        XCTAssertTrue(popoverProxy.parent === toolbarWindow)
+        XCTAssertTrue(popoverProxy.isKeyWindow)
+        XCTAssertFalse(canvasWindow.isKeyWindow)
+
+        overlay.restoreCanvasFocusIfNeeded()
+        pumpRunLoop()
+
+        XCTAssertTrue(canvasWindow.isKeyWindow)
+        XCTAssertTrue(canvasWindow.firstResponder === textView)
+        XCTAssertTrue(canvas.isEditingText)
+
+        // Direct focusCanvas() also restores key window and active text editor responder.
+        canvasWindow.makeFirstResponder(nil)
+        popoverProxy.makeKey()
+        pumpRunLoop()
+        XCTAssertFalse(canvasWindow.isKeyWindow)
+
+        overlay.focusCanvas()
+        pumpRunLoop()
+
+        XCTAssertTrue(canvasWindow.isKeyWindow)
+        XCTAssertTrue(canvasWindow.firstResponder === textView)
+    }
+
+    func testAllInOneRestoreCanvasFocusRestoresCanvasViewWhenNotEditingTextAndRespectsUnrelatedWindows() throws {
+        let previousTool = UserDefaults.standard.object(forKey: "annotationLastTool")
+        UserDefaults.standard.set(AnnotationTool.arrow.rawValue, forKey: "annotationLastTool")
+        defer { UserDefaults.standard.set(previousTool, forKey: "annotationLastTool") }
+
+        let screen = try XCTUnwrap(NSScreen.main)
+        let overlay = CaptureAllInOneAnnotationOverlay(screen: screen)
+        let (popoverProxy, _) = makeKeyRecordingPanel()
+        let (unrelatedWindow, _) = makeKeyRecordingPanel()
+        defer {
+            if let toolbarWindow = overlay.toolbarWindow {
+                toolbarWindow.removeChildWindow(popoverProxy)
+            }
+            popoverProxy.close()
+            unrelatedWindow.close()
+            overlay.close()
+        }
+
+        overlay.show(
+            sourceImage: try makeImage(size: CGSize(width: 320, height: 220)),
+            selectionRect: CGRect(x: 100, y: 100, width: 320, height: 220),
+            avoidingFrame: nil
+        )
+        pumpRunLoop()
+
+        let canvasWindow = try XCTUnwrap(overlay.canvasWindow)
+        let toolbarWindow = try XCTUnwrap(overlay.toolbarWindow)
+        canvasWindow.contentView?.layoutSubtreeIfNeeded()
+        let canvas = try XCTUnwrap(canvasWindow.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
+        XCTAssertFalse(canvas.isEditingText)
+
+        // When a toolbar child popover holds key, restoreCanvasFocusIfNeeded() returns focus to canvas.
+        canvasWindow.makeFirstResponder(nil)
+        toolbarWindow.addChildWindow(popoverProxy, ordered: .above)
+        popoverProxy.makeKey()
+        pumpRunLoop()
+        XCTAssertTrue(popoverProxy.isKeyWindow)
+        XCTAssertFalse(canvasWindow.isKeyWindow)
+
+        overlay.restoreCanvasFocusIfNeeded()
+        pumpRunLoop()
+
+        XCTAssertTrue(canvasWindow.isKeyWindow)
+        XCTAssertTrue(canvasWindow.firstResponder === canvas)
+
+        // After the toolbar child popover orders out, restoreCanvasFocusIfNeeded()
+        // still restores canvasWindow key status and AnnotationCanvasNSView first responder.
+        canvasWindow.makeFirstResponder(nil)
+        popoverProxy.makeKey()
+        pumpRunLoop()
+        toolbarWindow.removeChildWindow(popoverProxy)
+        popoverProxy.orderOut(nil)
+        pumpRunLoop()
+        XCTAssertFalse(canvasWindow.firstResponder === canvas)
+
+        overlay.restoreCanvasFocusIfNeeded()
+        pumpRunLoop()
+
+        XCTAssertTrue(canvasWindow.isKeyWindow)
+        XCTAssertTrue(canvasWindow.firstResponder === canvas)
+
+        // When an unrelated window is active/key, restoreCanvasFocusIfNeeded() must not steal focus.
+        unrelatedWindow.orderFrontRegardless()
+        unrelatedWindow.makeKey()
+        pumpRunLoop()
+        XCTAssertTrue(unrelatedWindow.isKeyWindow)
+
+        overlay.restoreCanvasFocusIfNeeded()
+        pumpRunLoop()
+
+        XCTAssertTrue(unrelatedWindow.isKeyWindow)
+        XCTAssertFalse(canvasWindow.isKeyWindow)
+    }
+
+    func testAllInOneTextStylePopoverToggleRestoresCanvasFocusWithoutStealingFromUnrelatedWindow() throws {
+        let previousTool = UserDefaults.standard.object(forKey: "annotationLastTool")
+        UserDefaults.standard.set(AnnotationTool.text.rawValue, forKey: "annotationLastTool")
+        defer { UserDefaults.standard.set(previousTool, forKey: "annotationLastTool") }
+
+        let screen = try XCTUnwrap(NSScreen.main)
+        let overlay = CaptureAllInOneAnnotationOverlay(screen: screen)
+        let (unrelatedWindow, _) = makeKeyRecordingPanel()
+        defer {
+            unrelatedWindow.close()
+            overlay.close()
+        }
+
+        // 320pt width selects mini/compact toolbar where textStyleButton (.popover) is mounted.
+        overlay.show(
+            sourceImage: try makeImage(size: CGSize(width: 320, height: 220)),
+            selectionRect: CGRect(x: 100, y: 100, width: 320, height: 220),
+            avoidingFrame: nil
+        )
+        pumpRunLoop(duration: 0.1)
+
+        let session = try XCTUnwrap(overlay.session)
+        let canvasWindow = try XCTUnwrap(overlay.canvasWindow)
+        let toolbarWindow = try XCTUnwrap(overlay.toolbarWindow)
+        canvasWindow.contentView?.layoutSubtreeIfNeeded()
+        toolbarWindow.contentView?.layoutSubtreeIfNeeded()
+
+        let canvas = try XCTUnwrap(canvasWindow.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
+
+        // 1. Not editing text (text tool selected): opening and closing the real popover
+        //    restores canvasWindow key status and AnnotationCanvasNSView first responder.
+        session.showsTextStylePopover = true
+        pumpRunLoop(duration: 0.15)
+
+        session.showsTextStylePopover = false
+        pumpRunLoop(duration: 0.15)
+
+        XCTAssertTrue(canvasWindow.isKeyWindow)
+        XCTAssertTrue(canvasWindow.firstResponder === canvas)
+        XCTAssertFalse(toolbarWindow.isKeyWindow)
+
+        // 2. Active text editing: opening and closing the real popover preserves
+        //    text editing and restores canvasWindow key status + NSTextView first responder.
+        let clickPoint = NSPoint(x: 80, y: 100)
+        canvas.mouseDown(with: try mouseEvent(type: .leftMouseDown, location: clickPoint, windowNumber: canvasWindow.windowNumber))
+        canvas.mouseUp(with: try mouseEvent(type: .leftMouseUp, location: clickPoint, windowNumber: canvasWindow.windowNumber))
+        pumpRunLoop(duration: 0.1)
+
+        XCTAssertTrue(canvas.isEditingText)
+        let textView = try XCTUnwrap(canvasWindow.firstResponder as? NSTextView)
+
+        session.showsTextStylePopover = true
+        pumpRunLoop(duration: 0.15)
+
+        session.showsTextStylePopover = false
+        pumpRunLoop(duration: 0.15)
+
+        XCTAssertTrue(canvasWindow.isKeyWindow)
+        XCTAssertTrue(canvasWindow.firstResponder === textView)
+        XCTAssertTrue(canvas.isEditingText)
+
+        // 3. If an unrelated window becomes key while the popover closes, neither the
+        //    immediate nor the deferred restore may steal key focus from it.
+        session.showsTextStylePopover = true
+        pumpRunLoop(duration: 0.15)
+
+        unrelatedWindow.orderFrontRegardless()
+        unrelatedWindow.makeKey()
+        session.showsTextStylePopover = false
+        pumpRunLoop(duration: 0.15)
+
+        XCTAssertTrue(unrelatedWindow.isKeyWindow)
+        XCTAssertFalse(canvasWindow.isKeyWindow)
+    }
+
+    func testToolShortcutMonitorDeinitRemovesMonitorWithoutClearingContentView() throws {
+        let state = ShortcutHostState(tool: .select)
+        let (targetWindow, recorder) = makeKeyRecordingPanel()
+        defer { targetWindow.close() }
+
+        targetWindow.orderFrontRegardless()
+        targetWindow.makeKey()
+
+        weak var weakHostingView: NSView?
+        try autoreleasepool {
+            let hostingView = NSHostingView(rootView: ShortcutHostView(
+                state: state,
+                shouldHandleWindow: { [weak targetWindow] window in
+                    window === targetWindow
+                }
+            ))
+            hostingView.frame = NSRect(x: 0, y: 0, width: 100, height: 80)
+            hostingView.layoutSubtreeIfNeeded()
+            weakHostingView = hostingView
+            pumpRunLoop()
+
+            // Confirm the monitor is active before deallocation.
+            NSApp.sendEvent(try keyEvent(character: "r", keyCode: 15, windowNumber: targetWindow.windowNumber))
+            pumpRunLoop()
+            XCTAssertEqual(state.tool, .rectangle)
+        }
+        autoreleasepool {
+            pumpRunLoop()
+        }
+
+        XCTAssertNil(weakHostingView)
+
+        // Dropping the hosting view without dismantleNSView/contentView = nil
+        // must still remove the local monitor via Coordinator.deinit.
+        NSApp.sendEvent(try keyEvent(character: "t", keyCode: 17, windowNumber: targetWindow.windowNumber))
+        pumpRunLoop()
+        XCTAssertEqual(state.tool, .rectangle)
+        XCTAssertEqual(recorder.receivedCharacters, ["t"])
     }
 
     func testAllInOnePanelWindowFocusPropertiesAndKeyboardMonitorScoping() throws {
@@ -338,8 +598,8 @@ final class AnnotationFocusTests: XCTestCase {
         ))
     }
 
-    private func pumpRunLoop() {
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+    private func pumpRunLoop(duration: TimeInterval = 0.05) {
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: duration))
     }
 }
 
@@ -359,11 +619,16 @@ private final class ShortcutHostState: ObservableObject {
 
 private struct ShortcutHostView: View {
     @ObservedObject var state: ShortcutHostState
+    var shouldHandleWindow: ((NSWindow) -> Bool)? = nil
 
     var body: some View {
         Color.clear
             .frame(width: 100, height: 80)
-            .annotationToolShortcuts(currentTool: $state.tool, isEnabled: true)
+            .annotationToolShortcuts(
+                currentTool: $state.tool,
+                isEnabled: true,
+                shouldHandleWindow: shouldHandleWindow
+            )
     }
 }
 

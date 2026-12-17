@@ -220,14 +220,14 @@ final class SelfTimerHUD {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak self] in
             panel.orderOut(nil)
             border?.orderOut(nil)
-            if let self, self.panel === panel {
-                self.panel = nil
-                self.isDismissing = false
-            }
             if let self, self.borderPanel === border {
                 self.borderPanel = nil
             }
-            completion?()
+            if let self, self.panel === panel {
+                self.panel = nil
+                self.isDismissing = false
+                completion?()
+            }
         }
     }
 
@@ -235,12 +235,7 @@ final class SelfTimerHUD {
     func dismiss() {
         countdownTask?.cancel()
         countdownTask = nil
-        isDismissing = false
-        removeKeyMonitors()
-        panel?.orderOut(nil)
-        panel = nil
-        borderPanel?.orderOut(nil)
-        borderPanel = nil
+        dismissImmediate()
         onCancel = nil
         positionPersist = nil
     }

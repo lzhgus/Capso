@@ -9,9 +9,9 @@ final class CaptureAllInOneAnnotationOverlay {
     private let screen: NSScreen
     private(set) var canvasWindow: NSPanel?
     private(set) var toolbarWindow: NSPanel?
-    private var session: AllInOneAnnotationSession?
+    private(set) var session: AllInOneAnnotationSession?
     private var currentSelectionRect: CGRect?
-    var additionalShortcutWindowCheck: ((NSWindow?) -> Bool)?
+    var additionalShortcutWindowCheck: ((NSWindow) -> Bool)?
 
     init(screen: NSScreen) {
         self.screen = screen
@@ -35,7 +35,7 @@ final class CaptureAllInOneAnnotationOverlay {
             self?.focusCanvas()
         }
         session.onRequestFocusRestore = { [weak self] in
-            self?.restoreCanvasFocusIfNeeded()
+            self?.scheduleCanvasFocusRestore()
         }
         session.shouldHandleShortcutWindow = { [weak self] window in
             guard let self else { return false }
@@ -97,6 +97,8 @@ final class CaptureAllInOneAnnotationOverlay {
 
     func close() {
         toolbarWindow?.close()
+        // Clear hosted SwiftUI views immediately so view-owned monitors
+        // (e.g. AnnotationToolShortcutMonitor) tear down before panel deallocation.
         toolbarWindow?.contentView = nil
         toolbarWindow = nil
         canvasWindow?.close()
@@ -191,7 +193,7 @@ final class CaptureAllInOneAnnotationOverlay {
         }
     }
 
-    private func focusCanvas() {
+    func focusCanvas() {
         guard let canvasWindow else { return }
         canvasWindow.makeKey()
         if let textEditor = canvasWindow.contentView?.firstSubview(of: AnnotationTextEditor.self) {
@@ -203,14 +205,25 @@ final class CaptureAllInOneAnnotationOverlay {
         }
     }
 
-    private func restoreCanvasFocusIfNeeded() {
+    func restoreCanvasFocusIfNeeded() {
         guard let canvasWindow, canvasWindow.isVisible else { return }
+        guard session?.isTextStylePopoverPresented != true else { return }
         let keyWindow = NSApp.keyWindow
         let shouldRestore = keyWindow == nil
             || owns(window: keyWindow)
             || keyWindow?.parent === toolbarWindow
         guard shouldRestore else { return }
         focusCanvas()
+    }
+
+    private func scheduleCanvasFocusRestore() {
+        restoreCanvasFocusIfNeeded()
+        // AppKit's _NSPopoverWindow can finish ordering out and resigning key
+        // on the next run-loop turn after SwiftUI flips the presentation binding.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.canvasWindow != nil else { return }
+            self.restoreCanvasFocusIfNeeded()
+        }
     }
 
     private func canvasFrame(for selectionRect: CGRect) -> CGRect {
@@ -397,11 +410,13 @@ final class AllInOneAnnotationSession: ObservableObject {
     @Published var textRegions: [CGRect] = []
     @Published var availableWidth: CGFloat = 0
     @Published var showsOverflow = false
+    @Published var showsTextStylePopover = false
+    var isTextStylePopoverPresented = false
 
     let document: AnnotationDocument
     var onRequestCanvasFocus: (() -> Void)?
     var onRequestFocusRestore: (() -> Void)?
-    var shouldHandleShortcutWindow: ((NSWindow?) -> Bool)?
+    var shouldHandleShortcutWindow: ((NSWindow) -> Bool)?
     var onRequestToolbarLayout: (() -> Void)?
 
     private var savedLineWidth: Double {
@@ -700,7 +715,19 @@ private struct AllInOneAnnotationToolbarView: View {
                 showsTextStylePopover = false
             }
         }
+        .onChange(of: session.showsTextStylePopover) { _, requested in
+            if showsTextStylePopover != requested {
+                showsTextStylePopover = requested
+            }
+        }
         .onChange(of: showsTextStylePopover) { _, isPresented in
+            session.isTextStylePopoverPresented = isPresented
+            if session.showsTextStylePopover != isPresented {
+                DispatchQueue.main.async { [weak session] in
+                    guard let session, session.isTextStylePopoverPresented == isPresented else { return }
+                    session.showsTextStylePopover = isPresented
+                }
+            }
             if !isPresented {
                 session.onRequestFocusRestore?()
             }

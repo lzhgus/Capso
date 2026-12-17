@@ -757,6 +757,84 @@ final class CaptureOverlayInteractionTests: XCTestCase {
         XCTAssertEqual(cancelCount, 1)
     }
 
+    func testSelfTimerHUDDismissDuringCancelFadeOutDoesNotFireSupersededOnCancel() async throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let hud = SelfTimerHUD()
+        defer { hud.dismiss() }
+
+        var cancelCount = 0
+        hud.show(
+            on: screen,
+            selectionRect: CGRect(x: 100, y: 100, width: 200, height: 150),
+            duration: 5,
+            playTickSound: false,
+            savedPosition: nil,
+            persistPosition: { _ in },
+            onComplete: {},
+            onCancel: { cancelCount += 1 }
+        )
+
+        let escape = try makeEscapeEvent(windowNumber: 0)
+        XCTAssertNil(hud.handleLocalKeyEvent(escape))
+
+        // External dismiss during the 160ms cancel fade-out must suppress the superseded onCancel.
+        hud.dismiss()
+        XCTAssertFalse(hud.isShowing)
+
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(cancelCount, 0)
+        XCTAssertFalse(hud.isShowing)
+    }
+
+    func testSelfTimerHUDNewShowDuringCancelFadeOutDoesNotFireSupersededOnCancel() async throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let hud = SelfTimerHUD()
+        defer { hud.dismiss() }
+
+        var firstCancelCount = 0
+        var secondCancelCount = 0
+        hud.show(
+            on: screen,
+            selectionRect: CGRect(x: 100, y: 100, width: 200, height: 150),
+            duration: 5,
+            playTickSound: false,
+            savedPosition: nil,
+            persistPosition: { _ in },
+            onComplete: {},
+            onCancel: { firstCancelCount += 1 }
+        )
+
+        let escape = try makeEscapeEvent(windowNumber: 0)
+        hud.handleGlobalKeyEvent(escape)
+
+        // Starting a fresh countdown while the prior one is fading out must not
+        // fire the superseded onCancel or tear down the new HUD.
+        hud.show(
+            on: screen,
+            selectionRect: CGRect(x: 120, y: 120, width: 220, height: 160),
+            duration: 5,
+            playTickSound: false,
+            savedPosition: nil,
+            persistPosition: { _ in },
+            onComplete: {},
+            onCancel: { secondCancelCount += 1 }
+        )
+
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(firstCancelCount, 0)
+        XCTAssertEqual(secondCancelCount, 0)
+        XCTAssertTrue(hud.isShowing)
+        XCTAssertTrue(hud.hasLocalKeyMonitor)
+        XCTAssertTrue(hud.hasGlobalKeyMonitor)
+
+        // Cancelling the second HUD still fires only its own callback.
+        XCTAssertNil(hud.handleLocalKeyEvent(escape))
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(firstCancelCount, 0)
+        XCTAssertEqual(secondCancelCount, 1)
+        XCTAssertFalse(hud.isShowing)
+    }
+
     /// Hosts the all-in-one selection overlay and records every live preview it
     /// publishes, which is how the window observes selection changes.
     private func makeAllInOneOverlayView(

@@ -6,7 +6,7 @@ import SharedKit
 private struct AnnotationToolShortcutMonitor: NSViewRepresentable {
     @Binding var currentTool: AnnotationTool
     let isEnabled: Bool
-    let shouldHandleWindow: ((NSWindow?) -> Bool)?
+    let shouldHandleWindow: ((NSWindow) -> Bool)?
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -38,8 +38,14 @@ private struct AnnotationToolShortcutMonitor: NSViewRepresentable {
         weak var hostView: NSView?
         var currentTool: Binding<AnnotationTool>?
         var isEnabled = true
-        var shouldHandleWindow: ((NSWindow?) -> Bool)?
-        private var monitor: Any?
+        var shouldHandleWindow: ((NSWindow) -> Bool)?
+        nonisolated(unsafe) private var monitor: Any?
+
+        deinit {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+            }
+        }
 
         func install() {
             guard monitor == nil else { return }
@@ -106,7 +112,7 @@ extension View {
     func annotationToolShortcuts(
         currentTool: Binding<AnnotationTool>,
         isEnabled: Bool,
-        shouldHandleWindow: ((NSWindow?) -> Bool)? = nil
+        shouldHandleWindow: ((NSWindow) -> Bool)? = nil
     ) -> some View {
         background(
             AnnotationToolShortcutMonitor(
