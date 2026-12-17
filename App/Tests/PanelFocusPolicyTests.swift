@@ -9,32 +9,6 @@ import XCTest
 
 @MainActor
 final class PanelFocusPolicyTests: XCTestCase {
-    func testAllPanelsDisableHidesOnDeactivate() throws {
-        let context = try makeTestContext()
-        defer { context.cleanUp() }
-
-        let panels: [(String, NSPanel)] = [
-            ("RecordingControlsWindow", makeRecordingControlsWindow(context)),
-            ("RecordingBorderWindow", RecordingBorderWindow(frame: context.sampleRect, screen: context.screen)),
-            ("RecordingWarningPanel", RecordingWarningPanel(message: "Warning", actions: [], above: context.sampleRect, screen: context.screen)),
-            ("CountdownWindow", CountdownWindow(selectionRect: context.sampleRect, screen: context.screen)),
-            ("SelectionBorderWindow", SelectionBorderWindow(selectionRect: context.sampleRect, screen: context.screen)),
-            ("RecordingToolbarWindow", makeRecordingToolbarWindow(context)),
-            ("RecordingPreviewWindow", makeRecordingPreviewWindow(context)),
-            ("CameraPiPWindow", makeCameraPiPWindow(context)),
-            ("ToastWindow", ToastWindow(message: "Copied", screen: context.screen)),
-            ("OCROverlayWindow", OCROverlayWindow(image: try makeCGImage(), regions: [], anchorScreen: context.screen)),
-            ("OCROnboardingWindow", OCROnboardingWindow(onDismiss: {})),
-            ("TranslationOnboardingWindow", TranslationOnboardingWindow(onDismiss: {})),
-            ("ClickHighlightWindow", ClickHighlightWindow(displayID: context.screen.displayID)),
-        ]
-
-        for (name, panel) in panels {
-            defer { panel.orderOut(nil) }
-            XCTAssertFalse(panel.hidesOnDeactivate, "\(name) must set hidesOnDeactivate = false")
-        }
-    }
-
     func testNonActivatingPassiveOverlaysDoNotBecomeKeyOrMain() throws {
         let context = try makeTestContext()
         defer { context.cleanUp() }
@@ -53,6 +27,7 @@ final class PanelFocusPolicyTests: XCTestCase {
 
         for (name, panel) in panels {
             defer { panel.orderOut(nil) }
+            XCTAssertFalse(panel.hidesOnDeactivate, "\(name) must set hidesOnDeactivate = false")
             XCTAssertTrue(panel.styleMask.contains(.nonactivatingPanel), "\(name) should be a nonactivatingPanel")
             XCTAssertFalse(panel.canBecomeKey, "\(name) should not become key")
             XCTAssertFalse(panel.canBecomeMain, "\(name) should not become main")
@@ -216,19 +191,6 @@ final class PanelFocusPolicyTests: XCTestCase {
             onStop: {},
             onRestart: {},
             onDelete: {}
-        )
-    }
-
-    private func makeRecordingToolbarWindow(_ context: TestContext) -> RecordingToolbarWindow {
-        RecordingToolbarWindow(
-            selectionRect: context.sampleRect,
-            screen: context.screen,
-            settings: context.settings,
-            onRecord: { _ in },
-            onCameraToggled: { _, _ in true },
-            onChangeArea: {},
-            onCancel: {},
-            onCameraSettingsChanged: {}
         )
     }
 

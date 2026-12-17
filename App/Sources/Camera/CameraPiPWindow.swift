@@ -9,8 +9,9 @@ import SharedKit
 private final class CameraPiPTrackingHostingView<Content: View>: NSHostingView<Content> {
     var onPointerInsideChange: ((Bool) -> Void)?
 
-    /// The PiP is rarely the key window; without this the first press only
-    /// focuses it and never reaches `CameraPiPWindow.mouseDown`.
+    /// `CameraPiPWindow` is non-key (`canBecomeKey == false`); accepting first
+    /// mouse ensures clicks and drags reach `CameraPiPWindow.mouseDown` without
+    /// requiring an active or key window.
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func updateTrackingAreas() {

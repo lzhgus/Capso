@@ -190,7 +190,15 @@ final class DockPresenceControllerIntegrationTests: XCTestCase {
         XCTAssertEqual(NSApp.activationPolicy(), .accessory)
     }
 
-    func testBackgroundTransitionToRegularDoesNotCallActivate() throws {
+    private func assertTransitionToRegular(
+        isAppActive: @escaping @MainActor () -> Bool,
+        setActivationPolicy: @escaping @MainActor (NSApplication.ActivationPolicy) -> Void = { _ = NSApp.setActivationPolicy($0) },
+        onActivate: @escaping @MainActor () -> Void = {},
+        presentWindow: (NSWindow) -> Void,
+        expectedActivateCount: Int,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
         let originalPolicy = NSApp.activationPolicy()
         defer {
             NSApp.setActivationPolicy(originalPolicy)
@@ -199,8 +207,12 @@ final class DockPresenceControllerIntegrationTests: XCTestCase {
         NSApp.setActivationPolicy(.accessory)
         var activateCount = 0
         let controller = DockPresenceController(
-            isAppActive: { false },
-            activateApp: { activateCount += 1 }
+            isAppActive: isAppActive,
+            setActivationPolicy: setActivationPolicy,
+            activateApp: {
+                activateCount += 1
+                onActivate()
+            }
         )
         _ = controller
 
@@ -214,47 +226,52 @@ final class DockPresenceControllerIntegrationTests: XCTestCase {
         window.identifier = DockPresenceController.windowIdentifier
         defer { window.close() }
 
-        window.orderFront(nil)
+        presentWindow(window)
         drainMainQueue()
         try XCTSkipIf(
             DockPresenceController.activeSpace(of: [window]) == .otherAppFullScreen,
             "Run from a desktop Space; another app's full-screen Space keeps Capso out of the Dock"
         )
-        XCTAssertEqual(NSApp.activationPolicy(), .regular)
-        XCTAssertEqual(activateCount, 0)
+        XCTAssertEqual(NSApp.activationPolicy(), .regular, file: file, line: line)
+        XCTAssertEqual(activateCount, expectedActivateCount, file: file, line: line)
+    }
+
+    func testBackgroundTransitionToRegularDoesNotCallActivate() throws {
+        try assertTransitionToRegular(
+            isAppActive: { false },
+            presentWindow: { $0.orderFront(nil) },
+            expectedActivateCount: 0
+        )
     }
 
     func testActiveTransitionToRegularCallsActivate() throws {
-        let originalPolicy = NSApp.activationPolicy()
-        defer {
-            NSApp.setActivationPolicy(originalPolicy)
-            NSApp.activate(ignoringOtherApps: true)
-        }
-        NSApp.setActivationPolicy(.accessory)
-        var activateCount = 0
-        let controller = DockPresenceController(
+        try assertTransitionToRegular(
             isAppActive: { true },
-            activateApp: { activateCount += 1 }
+            presentWindow: { $0.makeKeyAndOrderFront(nil) },
+            expectedActivateCount: 1
         )
-        _ = controller
+    }
 
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
+    func testTransitionToRegularSamplesPreTransitionActiveStateBeforePolicyChange() throws {
+        var active = true
+        var events: [String] = []
+        try assertTransitionToRegular(
+            isAppActive: {
+                events.append("isAppActive")
+                return active
+            },
+            setActivationPolicy: { policy in
+                events.append("setActivationPolicy:\(policy == .regular ? "regular" : "other")")
+                // Simulate macOS transiently dropping NSApp.isActive during `.accessory -> .regular`.
+                active = false
+                _ = NSApp.setActivationPolicy(policy)
+            },
+            onActivate: {
+                events.append("activateApp")
+            },
+            presentWindow: { $0.orderFront(nil) },
+            expectedActivateCount: 1
         )
-        window.isReleasedWhenClosed = false
-        window.identifier = DockPresenceController.windowIdentifier
-        defer { window.close() }
-
-        window.makeKeyAndOrderFront(nil)
-        drainMainQueue()
-        try XCTSkipIf(
-            DockPresenceController.activeSpace(of: [window]) == .otherAppFullScreen,
-            "Run from a desktop Space; another app's full-screen Space keeps Capso out of the Dock"
-        )
-        XCTAssertEqual(NSApp.activationPolicy(), .regular)
-        XCTAssertEqual(activateCount, 1)
+        XCTAssertEqual(events, ["isAppActive", "setActivationPolicy:regular", "activateApp"])
     }
 }

@@ -14,13 +14,16 @@ final class DockPresenceController {
     nonisolated(unsafe) private var workspaceObservers: [NSObjectProtocol] = []
     private var updateScheduled = false
     private let isAppActive: @MainActor () -> Bool
+    private let setActivationPolicy: @MainActor (NSApplication.ActivationPolicy) -> Void
     private let activateApp: @MainActor () -> Void
 
     init(
         isAppActive: @escaping @MainActor () -> Bool = { NSApp.isActive },
+        setActivationPolicy: @escaping @MainActor (NSApplication.ActivationPolicy) -> Void = { _ = NSApp.setActivationPolicy($0) },
         activateApp: @escaping @MainActor () -> Void = { NSApp.activate(ignoringOtherApps: true) }
     ) {
         self.isAppActive = isAppActive
+        self.setActivationPolicy = setActivationPolicy
         self.activateApp = activateApp
         let windowNotifications: [Notification.Name] = [
             NSWindow.didBecomeKeyNotification,
@@ -163,15 +166,19 @@ final class DockPresenceController {
             activeSpace: Self.activeSpace(of: windows)
         )
         guard current != policy else { return }
-        NSApp.setActivationPolicy(policy)
-        // Switching to `.regular` does not always keep the app forward when
-        // Capso is already actively presenting a window.
-        if Self.shouldActivateOnPolicyTransition(
+        // Sample pre-transition state before switching policies: macOS
+        // `.accessory -> .regular` transitions can transiently drop
+        // `NSApp.isActive` / `isKeyWindow`.
+        let shouldActivate = Self.shouldActivateOnPolicyTransition(
             from: current,
             to: policy,
             windows: windows,
             appIsActive: isAppActive()
-        ) {
+        )
+        setActivationPolicy(policy)
+        // Switching to `.regular` does not always keep the app forward when
+        // Capso is already actively presenting a window.
+        if shouldActivate {
             activateApp()
         }
     }

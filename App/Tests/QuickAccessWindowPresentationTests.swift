@@ -690,91 +690,90 @@ final class HistoryWindowShortcutToggleTests: XCTestCase {
     }
 
     func testHistoryViewFocusesGridOnAppearForImmediateKeyboardNavigation() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let suiteName = "HistoryInitialFocusTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defaults.removePersistentDomain(forName: suiteName)
-        defer {
-            try? FileManager.default.removeItem(at: dir)
-            defaults.removePersistentDomain(forName: suiteName)
-        }
-
-        let store = try HistoryStore(directory: dir.appendingPathComponent("store", isDirectory: true))
-        let entry = try insertTestScreenshot(into: store)
-        let coordinator = HistoryCoordinator(settings: AppSettings(defaults: defaults), store: store)
+        let fixture = try makeHistoryFixture(suitePrefix: "HistoryInitialFocusTests")
+        defer { fixture.cleanUp() }
 
         var quickLookURLs: [URL] = []
-        let window = NSWindow(
-            contentRect: NSRect(x: 120, y: 120, width: 760, height: 560),
-            styleMask: [.titled, .closable, .resizable],
-            backing: .buffered,
-            defer: false
-        )
-        window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: HistoryView(coordinator: coordinator) { urls in
+        let window = presentHistoryWindow(coordinator: fixture.coordinator) { urls in
             quickLookURLs = urls
-        })
+        }
         defer { window.orderOut(nil) }
 
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
-        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
-
-        let rightArrow = try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [],
-            timestamp: ProcessInfo.processInfo.systemUptime,
-            windowNumber: window.windowNumber,
-            context: nil,
+        try sendKeyDown(
             characters: String(UnicodeScalar(NSRightArrowFunctionKey)!),
-            charactersIgnoringModifiers: String(UnicodeScalar(NSRightArrowFunctionKey)!),
-            isARepeat: false,
-            keyCode: 124
-        ))
-        window.sendEvent(rightArrow)
-        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            keyCode: 124,
+            to: window
+        )
+        try sendKeyDown(characters: " ", keyCode: 49, to: window)
 
-        let space = try XCTUnwrap(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [],
-            timestamp: ProcessInfo.processInfo.systemUptime,
-            windowNumber: window.windowNumber,
-            context: nil,
-            characters: " ",
-            charactersIgnoringModifiers: " ",
-            isARepeat: false,
-            keyCode: 49
-        ))
-        window.sendEvent(space)
-        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-
-        XCTAssertEqual(quickLookURLs, [try XCTUnwrap(coordinator.fullImageURL(for: entry))])
+        XCTAssertEqual(quickLookURLs, [try XCTUnwrap(fixture.coordinator.fullImageURL(for: fixture.entry))])
     }
 
     func testHistoryCollectionDetailViewFocusesGridOnAppearForImmediateEscape() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let suiteName = "HistoryCollectionFocusTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defaults.removePersistentDomain(forName: suiteName)
-        defer {
+        let fixture = try makeHistoryFixture(suitePrefix: "HistoryCollectionFocusTests")
+        defer { fixture.cleanUp() }
+
+        fixture.coordinator.loadEntries()
+        let collection = HistoryCollection(title: "Deck")
+        try fixture.store.createCollection(collection)
+        fixture.coordinator.addEntries([fixture.entry], toCollection: collection.id)
+        fixture.coordinator.openCollection(collection.id)
+        XCTAssertNotNil(fixture.coordinator.activeCollection)
+
+        let window = presentHistoryWindow(coordinator: fixture.coordinator)
+        defer { window.orderOut(nil) }
+
+        try sendKeyDown(characters: "\u{1B}", keyCode: 53, to: window)
+
+        XCTAssertNil(
+            fixture.coordinator.activeCollection,
+            "Pressing Escape should exit the collection immediately without clicking first"
+        )
+    }
+
+    private struct HistoryFixture {
+        let dir: URL
+        let suiteName: String
+        let defaults: UserDefaults
+        let store: HistoryStore
+        let entry: HistoryEntry
+        let coordinator: HistoryCoordinator
+
+        func cleanUp() {
             try? FileManager.default.removeItem(at: dir)
             defaults.removePersistentDomain(forName: suiteName)
         }
+    }
 
-        let store = try HistoryStore(directory: dir.appendingPathComponent("store", isDirectory: true))
-        let entry = try insertTestScreenshot(into: store)
-        let coordinator = HistoryCoordinator(settings: AppSettings(defaults: defaults), store: store)
-        coordinator.loadEntries()
-        let collection = HistoryCollection(title: "Deck")
-        try store.createCollection(collection)
-        coordinator.addEntries([entry], toCollection: collection.id)
-        coordinator.openCollection(collection.id)
-        XCTAssertNotNil(coordinator.activeCollection)
+    private func makeHistoryFixture(suitePrefix: String) throws -> HistoryFixture {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let suiteName = "\(suitePrefix).\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        do {
+            let store = try HistoryStore(directory: dir.appendingPathComponent("store", isDirectory: true))
+            let entry = try insertTestScreenshot(into: store)
+            let coordinator = HistoryCoordinator(settings: AppSettings(defaults: defaults), store: store)
+            return HistoryFixture(
+                dir: dir,
+                suiteName: suiteName,
+                defaults: defaults,
+                store: store,
+                entry: entry,
+                coordinator: coordinator
+            )
+        } catch {
+            try? FileManager.default.removeItem(at: dir)
+            defaults.removePersistentDomain(forName: suiteName)
+            throw error
+        }
+    }
 
+    private func presentHistoryWindow(
+        coordinator: HistoryCoordinator,
+        onQuickLook: @escaping ([URL]) -> Void = { _ in }
+    ) -> NSWindow {
         let window = NSWindow(
             contentRect: NSRect(x: 120, y: 120, width: 760, height: 560),
             styleMask: [.titled, .closable, .resizable],
@@ -782,29 +781,28 @@ final class HistoryWindowShortcutToggleTests: XCTestCase {
             defer: false
         )
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: HistoryView(coordinator: coordinator))
-        defer { window.orderOut(nil) }
-
+        window.contentView = NSHostingView(rootView: HistoryView(coordinator: coordinator, onQuickLook: onQuickLook))
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
         RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        return window
+    }
 
-        let escape = try XCTUnwrap(NSEvent.keyEvent(
+    private func sendKeyDown(characters: String, keyCode: UInt16, to window: NSWindow) throws {
+        let event = try XCTUnwrap(NSEvent.keyEvent(
             with: .keyDown,
             location: .zero,
             modifierFlags: [],
             timestamp: ProcessInfo.processInfo.systemUptime,
             windowNumber: window.windowNumber,
             context: nil,
-            characters: "\u{1B}",
-            charactersIgnoringModifiers: "\u{1B}",
+            characters: characters,
+            charactersIgnoringModifiers: characters,
             isARepeat: false,
-            keyCode: 53
+            keyCode: keyCode
         ))
-        window.sendEvent(escape)
+        window.sendEvent(event)
         RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-
-        XCTAssertNil(coordinator.activeCollection, "Pressing Escape should exit the collection immediately without clicking first")
     }
 
     private func insertTestScreenshot(into store: HistoryStore) throws -> HistoryEntry {
