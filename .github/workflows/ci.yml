@@ -44,22 +44,22 @@ jobs:
             build
 
       - name: Test SharedKit
-        run: swift test --package-path Packages/SharedKit
+        run: swift test --package-path Packages/SharedKit --scratch-path "$RUNNER_TEMP/capso-spm-build"
 
       - name: Test AnnotationKit
-        run: swift test --package-path Packages/AnnotationKit
+        run: swift test --package-path Packages/AnnotationKit --scratch-path "$RUNNER_TEMP/capso-spm-build"
 
       - name: Test CaptureKit
-        run: swift test --package-path Packages/CaptureKit
+        run: swift test --package-path Packages/CaptureKit --scratch-path "$RUNNER_TEMP/capso-spm-build"
 
       - name: Test RecordingKit
-        run: swift test --package-path Packages/RecordingKit
+        run: swift test --package-path Packages/RecordingKit --scratch-path "$RUNNER_TEMP/capso-spm-build"
 
       - name: Test OCRKit
-        run: swift test --package-path Packages/OCRKit
+        run: swift test --package-path Packages/OCRKit --scratch-path "$RUNNER_TEMP/capso-spm-build"
 
       - name: Test ExportKit
-        run: swift test --package-path Packages/ExportKit
+        run: swift test --package-path Packages/ExportKit --scratch-path "$RUNNER_TEMP/capso-spm-build"
 
       - name: Test Capso app interactions
         run: |
