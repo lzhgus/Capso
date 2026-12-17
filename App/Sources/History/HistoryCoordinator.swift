@@ -25,6 +25,17 @@ final class HistoryCoordinator {
         }
     }
 
+    private struct LoadedHistorySnapshot: Sendable {
+        let snapshot: HistorySnapshot
+        let groupedEntries: [(String, [HistoryEntry])]
+        let persistedCloudURLs: [(UUID, String)]
+    }
+
+    private struct DetachedDragCleanup: Sendable {
+        let ids: [UUID]
+        let managedURLs: [URL]
+    }
+
     private enum HistorySaveError: Error {
         case pngEncodingFailed
         case imageEncodingFailed
@@ -41,7 +52,11 @@ final class HistoryCoordinator {
     private(set) var pdfImportError: String?
     private(set) var totalSize: Int64 = 0
     private var filterCounts: [HistoryFilter: Int] = [:]
-    @ObservationIgnored private var hasLoadedFilterCounts = false
+    @ObservationIgnored private var loadTask: Task<Void, Never>?
+    @ObservationIgnored private var loadGeneration: UInt64 = 0
+    #if DEBUG
+    @ObservationIgnored private(set) var loadEntriesCallCountForTesting: Int = 0
+    #endif
     @ObservationIgnored
     private let thumbnailCache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
@@ -123,52 +138,145 @@ final class HistoryCoordinator {
 
     // MARK: - Data Loading
 
-    func loadEntries() {
-        guard let store else { return }
-        persistHeldCloudURLs(using: store)
-        do {
-            entries = try store.fetchAll(filter: currentFilter)
-            groupedEntries = Self.groupEntriesByDate(entries)
-            collections = try store.fetchCollectionSummaries()
-            if let activeCollectionID {
-                if collections.contains(where: { $0.id == activeCollectionID }) {
-                    activeCollectionEntries = try store.fetchCollectionEntries(collectionID: activeCollectionID)
-                } else {
-                    self.activeCollectionID = nil
-                    activeCollectionEntries = []
+    @discardableResult
+    func loadEntries() -> Task<Void, Never>? {
+        guard let store else { return nil }
+
+        loadTask?.cancel()
+        loadGeneration &+= 1
+        let generation = loadGeneration
+        let filter = currentFilter
+        let requestedActiveCollectionID = activeCollectionID
+        let heldURLs = pendingCloudURLs.heldURLsForPersistence
+
+        #if DEBUG
+        loadEntriesCallCountForTesting += 1
+        #endif
+
+        let task = Task { @MainActor [weak self] in
+            let workerTask = Task.detached(priority: .userInitiated) { () -> LoadedHistorySnapshot? in
+                guard !Task.isCancelled else { return nil }
+                var persistedCloudURLs: [(UUID, String)] = []
+                for (id, cloudURL) in heldURLs {
+                    guard !Task.isCancelled else { return nil }
+                    do {
+                        if try store.setCloudURL(id: id, url: cloudURL) {
+                            persistedCloudURLs.append((id, cloudURL))
+                        }
+                    } catch {
+                        // Keep the URL in the tracker so a later load can retry.
+                        print("Failed to persist pending cloud URL: \(error)")
+                    }
                 }
-            } else {
-                activeCollectionEntries = []
+                guard !Task.isCancelled else { return nil }
+                do {
+                    let snapshot = try store.fetchSnapshot(
+                        filter: filter,
+                        activeCollectionID: requestedActiveCollectionID
+                    )
+                    guard !Task.isCancelled else { return nil }
+                    let grouped = Self.groupEntriesByDate(snapshot.entries)
+                    guard !Task.isCancelled else { return nil }
+                    return LoadedHistorySnapshot(
+                        snapshot: snapshot,
+                        groupedEntries: grouped,
+                        persistedCloudURLs: persistedCloudURLs
+                    )
+                } catch {
+                    print("Failed to load history: \(error)")
+                    return nil
+                }
             }
-            totalSize = try store.totalFileSize()
-            filterCounts = [
-                .all: (try? store.count(filter: .all)) ?? entries.count,
-                .screenshots: (try? store.count(filter: .screenshots)) ?? 0,
-                .recordings: (try? store.count(filter: .recordings)) ?? 0,
-                .collections: collections.count,
-            ]
-            hasLoadedFilterCounts = true
-        } catch {
-            print("Failed to load history: \(error)")
+
+            let loaded = await withTaskCancellationHandler {
+                await workerTask.value
+            } onCancel: {
+                workerTask.cancel()
+            }
+
+            guard let self else { return }
+            if let loaded {
+                for (id, cloudURL) in loaded.persistedCloudURLs {
+                    if self.pendingCloudURLs.heldURL(for: id) == cloudURL {
+                        self.pendingCloudURLs.completePersistence(id: id)
+                    }
+                }
+            }
+
+            guard !Task.isCancelled, self.loadGeneration == generation else { return }
+            self.loadTask = nil
+
+            guard let loaded else { return }
+            self.applyLoadedSnapshot(
+                loaded.snapshot,
+                groupedEntries: loaded.groupedEntries,
+                requestedActiveCollectionID: requestedActiveCollectionID
+            )
         }
+
+        loadTask = task
+        return task
     }
 
-    private static func groupEntriesByDate(_ entries: [HistoryEntry]) -> [(String, [HistoryEntry])] {
+    /// Triggers a fresh asynchronous snapshot load and suspends until MainActor state is updated.
+    func reloadEntries() async {
+        guard let task = loadEntries() else { return }
+        await task.value
+    }
+
+    /// Suspends until the latest in-flight load (if any) finishes.
+    func awaitCurrentLoad() async {
+        await loadTask?.value
+    }
+
+    private func applyLoadedSnapshot(
+        _ snapshot: HistorySnapshot,
+        groupedEntries: [(String, [HistoryEntry])],
+        requestedActiveCollectionID: UUID?
+    ) {
+        entries = snapshot.entries
+        self.groupedEntries = groupedEntries
+        collections = snapshot.collections
+        if activeCollectionID == requestedActiveCollectionID {
+            activeCollectionID = snapshot.activeCollectionID
+            activeCollectionEntries = snapshot.activeCollectionEntries
+        }
+        totalSize = snapshot.totalFileSize
+        filterCounts = snapshot.filterCounts
+    }
+
+    private nonisolated static func groupEntriesByDate(_ entries: [HistoryEntry]) -> [(String, [HistoryEntry])] {
         let calendar = Calendar.current
         let now = Date()
+        let todayLabel = String(localized: "Today")
+        let yesterdayLabel = String(localized: "Yesterday")
+        var weekdayFormatter: DateFormatter?
+        var mediumDateFormatter: DateFormatter?
         var groups: [String: [HistoryEntry]] = [:]
         var order: [String] = []
 
         for entry in entries {
             let key: String
             if calendar.isDateInToday(entry.createdAt) {
-                key = String(localized: "Today")
+                key = todayLabel
             } else if calendar.isDateInYesterday(entry.createdAt) {
-                key = String(localized: "Yesterday")
+                key = yesterdayLabel
             } else if let daysAgo = calendar.dateComponents([.day], from: entry.createdAt, to: now).day, daysAgo < 7 {
-                key = HistoryFormatters.weekday.string(from: entry.createdAt)
+                let formatter = weekdayFormatter ?? {
+                    let formatter = DateFormatter()
+                    formatter.dateFormat = "EEEE"
+                    weekdayFormatter = formatter
+                    return formatter
+                }()
+                key = formatter.string(from: entry.createdAt)
             } else {
-                key = HistoryFormatters.mediumDate.string(from: entry.createdAt)
+                let formatter = mediumDateFormatter ?? {
+                    let formatter = DateFormatter()
+                    formatter.dateFormat = "MMM d, yyyy"
+                    mediumDateFormatter = formatter
+                    return formatter
+                }()
+                key = formatter.string(from: entry.createdAt)
             }
 
             if groups[key] == nil {
@@ -183,9 +291,10 @@ final class HistoryCoordinator {
         }
     }
 
-    func setFilter(_ filter: HistoryFilter) {
+    @discardableResult
+    func setFilter(_ filter: HistoryFilter) -> Task<Void, Never>? {
         currentFilter = filter
-        loadEntries()
+        return loadEntries()
     }
 
     /// Returns all regular screenshots in history (used by the "Add Screenshots to Deck" picker).
@@ -198,6 +307,19 @@ final class HistoryCoordinator {
 
     func openCollection(_ id: UUID) {
         activeCollectionID = id
+        if let store, let detail = try? store.fetchCollectionDetail(collectionID: id) {
+            if let summary = detail.summary {
+                if let existingIndex = collections.firstIndex(where: { $0.id == id }) {
+                    collections[existingIndex] = summary
+                } else {
+                    collections.insert(summary, at: 0)
+                }
+                activeCollectionEntries = detail.entries
+            } else {
+                activeCollectionID = nil
+                activeCollectionEntries = []
+            }
+        }
         loadEntries()
     }
 
@@ -224,7 +346,8 @@ final class HistoryCoordinator {
         guard let store else { return }
         do {
             let orphanedPages = try store.deleteCollection(id: id)
-            removeEntryDirectories(for: orphanedPages, in: store)
+            removeEntryDirectoriesInBackground(for: orphanedPages, in: store)
+            collections.removeAll { $0.id == id }
             if activeCollectionID == id {
                 activeCollectionID = nil
                 activeCollectionEntries = []
@@ -237,10 +360,19 @@ final class HistoryCoordinator {
 
     func addEntries(_ entries: [HistoryEntry], toCollection collectionID: UUID, insertAt index: Int? = nil) {
         guard let store else { return }
-        let screenshotIDs = entries.filter { isScreenshot($0) }.map(\.id)
+        let screenshots = entries.filter { isScreenshot($0) }
+        let screenshotIDs = screenshots.map(\.id)
         guard !screenshotIDs.isEmpty else { return }
         do {
             try store.addEntries(screenshotIDs, toCollection: collectionID, insertAt: index)
+            if activeCollectionID == collectionID {
+                var existingIDs = Set(activeCollectionEntries.map(\.id))
+                let inserted = screenshots.filter { existingIDs.insert($0.id).inserted }
+                if !inserted.isEmpty {
+                    let targetIndex = max(0, min(index ?? activeCollectionEntries.count, activeCollectionEntries.count))
+                    activeCollectionEntries.insert(contentsOf: inserted, at: targetIndex)
+                }
+            }
             loadEntries()
         } catch {
             print("Failed to add entries to collection: \(error)")
@@ -288,8 +420,12 @@ final class HistoryCoordinator {
     func removeEntries(_ entries: [HistoryEntry], fromCollection collectionID: UUID) {
         guard let store, !entries.isEmpty else { return }
         do {
+            let removedIDs = Set(entries.map(\.id))
             let orphanedPages = try store.removeEntries(entries.map(\.id), fromCollection: collectionID)
-            removeEntryDirectories(for: orphanedPages, in: store)
+            removeEntryDirectoriesInBackground(for: orphanedPages, in: store)
+            if activeCollectionID == collectionID {
+                activeCollectionEntries.removeAll { removedIDs.contains($0.id) }
+            }
             loadEntries()
         } catch {
             print("Failed to remove entries from collection: \(error)")
@@ -378,9 +514,7 @@ final class HistoryCoordinator {
             }
 
             if insertedAny {
-                await MainActor.run {
-                    self?.loadEntries()
-                }
+                await self?.reloadEntries()
             }
         }
     }
@@ -428,7 +562,7 @@ final class HistoryCoordinator {
                     fileSize: Int64(pngData.count)
                 )
                 try store.insertEntryAndAddToCollection(entry, collectionID: collectionID, insertAt: index)
-                await MainActor.run { self.loadEntries() }
+                await self.reloadEntries()
             } catch {
                 try? FileManager.default.removeItem(at: entryDir)
                 print("Failed to add image to collection: \(error)")
@@ -493,6 +627,7 @@ final class HistoryCoordinator {
                 self.pdfImportTask = nil
                 if !Task.isCancelled, let lastCreatedCollectionID, intoCollectionID == nil {
                     self.openCollection(lastCreatedCollectionID)
+                    await self.reloadEntries()
                 }
             }
         }
@@ -607,7 +742,7 @@ final class HistoryCoordinator {
 
         let fileName = url.lastPathComponent
         pdfImportProgress = PDFImportProgress(fileName: fileName, completedPages: 0, totalPages: pageCount)
-        loadEntries()
+        await reloadEntries()
 
         let entriesDirectory = store.entriesDirectory
         let workerTask = Task.detached(priority: .userInitiated) { [weak self] () -> (importedAny: Bool, importedCount: Int) in
@@ -705,11 +840,11 @@ final class HistoryCoordinator {
 
         if !workerResult.importedAny, createdNewCollection {
             _ = try? store.deleteCollection(id: collectionID)
-            loadEntries()
+            await reloadEntries()
             return nil
         }
 
-        loadEntries()
+        await reloadEntries()
         return (collectionID: collectionID, importedCount: workerResult.importedCount)
     }
 
@@ -730,7 +865,8 @@ final class HistoryCoordinator {
         )
         guard let entry else { return }
         totalSize += entry.fileSize
-        if activeCollectionID == collectionID {
+        if activeCollectionID == collectionID,
+           !activeCollectionEntries.contains(where: { $0.id == entry.id }) {
             if let idx = targetInsertIndex {
                 let clamped = max(0, min(activeCollectionEntries.count, idx))
                 activeCollectionEntries.insert(entry, at: clamped)
@@ -800,12 +936,23 @@ final class HistoryCoordinator {
         return field.stringValue
     }
 
-    private func removeEntryDirectories(for entries: [HistoryEntry], in store: HistoryStore) {
-        let fm = FileManager.default
-        for entry in entries {
-            let entryDir = store.entriesDirectory.appendingPathComponent(entry.id.uuidString, isDirectory: true)
-            try? fm.removeItem(at: entryDir)
-            clearDragFileCache(for: entry)
+    private func removeEntryDirectoriesInBackground(for entries: [HistoryEntry], in store: HistoryStore) {
+        guard !entries.isEmpty else { return }
+        let entryIDs = entries.map(\.id)
+        let dragCleanup = detachDragFileCacheState(for: entryIDs)
+        let dragFileStore = self.dragFileStore
+        let directories = entryIDs.map { store.entryDirectory(for: $0) }
+        Task.detached(priority: .utility) {
+            let fm = FileManager.default
+            for dir in directories {
+                try? fm.removeItem(at: dir)
+            }
+            for fileURL in dragCleanup.managedURLs {
+                try? fm.removeItem(at: fileURL)
+            }
+            for id in dragCleanup.ids {
+                try? dragFileStore.removeFile(for: id)
+            }
         }
     }
 
@@ -1106,43 +1253,79 @@ final class HistoryCoordinator {
         pendingCloudURLs.cancel(id: id)
     }
 
-    private func persistHeldCloudURLs(using store: HistoryStore) {
-        for (id, cloudURL) in pendingCloudURLs.heldURLsForPersistence {
-            do {
-                if try store.setCloudURL(id: id, url: cloudURL) {
-                    pendingCloudURLs.completePersistence(id: id)
-                }
-            } catch {
-                // Keep the URL in the tracker so a later load can retry.
-                print("Failed to persist pending cloud URL: \(error)")
-            }
-        }
-    }
-
     // MARK: - Actions
 
-    func deleteEntry(_ entry: HistoryEntry) {
-        guard let store else { return }
-        do {
-            try store.delete(id: entry.id)
-            let entryDir = store.entriesDirectory.appendingPathComponent(entry.id.uuidString, isDirectory: true)
-            try? FileManager.default.removeItem(at: entryDir)
-            clearDragFileCache(for: entry)
-            loadEntries()
-        } catch {
-            print("Failed to delete history entry: \(error)")
+    @discardableResult
+    func deleteEntry(_ entry: HistoryEntry) -> Task<Void, Never>? {
+        deleteEntries([entry.id])
+    }
+
+    @discardableResult
+    func deleteEntries(_ ids: Set<UUID>) -> Task<Void, Never>? {
+        guard let store, !ids.isEmpty else { return nil }
+
+        loadTask?.cancel()
+        loadGeneration &+= 1
+        let dragCleanup = detachDragFileCacheState(for: ids)
+        let dragFileStore = self.dragFileStore
+        let targetIDs = Array(ids)
+
+        return Task { @MainActor [weak self] in
+            let didDelete = await Task.detached(priority: .userInitiated) { () -> Bool in
+                let fm = FileManager.default
+                for fileURL in dragCleanup.managedURLs {
+                    try? fm.removeItem(at: fileURL)
+                }
+                for id in dragCleanup.ids {
+                    try? dragFileStore.removeFile(for: id)
+                }
+                do {
+                    let directories = try store.deleteEntries(ids: targetIDs)
+                    for entryDir in directories {
+                        try? fm.removeItem(at: entryDir)
+                    }
+                    return true
+                } catch {
+                    print("Failed to delete history entries: \(error)")
+                    return false
+                }
+            }.value
+
+            guard didDelete, let self else { return }
+            await self.reloadEntries()
         }
     }
 
-    func clearAll() {
-        guard let store else { return }
-        do {
-            try HistoryCleanup.clearAll(store: store)
-            clearDragFileCaches()
-            thumbnailCache.removeAllObjects()
-            loadEntries()
-        } catch {
-            print("Failed to clear history: \(error)")
+    @discardableResult
+    func clearAll() -> Task<Void, Never>? {
+        guard let store else { return nil }
+
+        loadTask?.cancel()
+        loadGeneration &+= 1
+        let dragCleanup = detachAllDragFileCacheState()
+        let dragFileStore = self.dragFileStore
+        thumbnailCache.removeAllObjects()
+
+        return Task { @MainActor [weak self] in
+            let didClear = await Task.detached(priority: .userInitiated) { () -> Bool in
+                let fm = FileManager.default
+                for fileURL in dragCleanup.managedURLs {
+                    try? fm.removeItem(at: fileURL)
+                }
+                for id in dragCleanup.ids {
+                    try? dragFileStore.removeFile(for: id)
+                }
+                do {
+                    try HistoryCleanup.clearAll(store: store)
+                    return true
+                } catch {
+                    print("Failed to clear history: \(error)")
+                    return false
+                }
+            }.value
+
+            guard didClear, let self else { return }
+            await self.reloadEntries()
         }
     }
 
@@ -1498,6 +1681,45 @@ final class HistoryCoordinator {
         }
     }
 
+    private func detachDragFileCacheState(for ids: some Sequence<UUID>) -> DetachedDragCleanup {
+        var removedIDs: [UUID] = []
+        var managedURLs: [URL] = []
+        let managedRoot = dragFileStore.directory.standardizedFileURL.path
+        for id in ids {
+            dragPreparationTasks[id]?.cancel()
+            dragPreparationTasks[id] = nil
+            dragPreparationTokens[id] = nil
+            dragFileOutputOptions[id] = nil
+            if let fileURL = dragFileURLs.removeValue(forKey: id),
+               fileURL.standardizedFileURL.path.hasPrefix(managedRoot + "/") {
+                managedURLs.append(fileURL)
+            }
+            removedIDs.append(id)
+        }
+        return DetachedDragCleanup(ids: removedIDs, managedURLs: managedURLs)
+    }
+
+    private func detachAllDragFileCacheState() -> DetachedDragCleanup {
+        for task in dragPreparationTasks.values {
+            task.cancel()
+        }
+        dragPreparationTasks.removeAll()
+        dragPreparationTokens.removeAll()
+        dragFileOutputOptions.removeAll()
+        let managedRoot = dragFileStore.directory.standardizedFileURL.path
+        var ids: [UUID] = []
+        var managedURLs: [URL] = []
+        ids.reserveCapacity(dragFileURLs.count)
+        for (id, fileURL) in dragFileURLs {
+            ids.append(id)
+            if fileURL.standardizedFileURL.path.hasPrefix(managedRoot + "/") {
+                managedURLs.append(fileURL)
+            }
+        }
+        dragFileURLs.removeAll()
+        return DetachedDragCleanup(ids: ids, managedURLs: managedURLs)
+    }
+
     private func clearDragFileCache(for entry: HistoryEntry) {
         clearDragFileCache(for: entry.id)
     }
@@ -1511,20 +1733,6 @@ final class HistoryCoordinator {
             removeManagedDragFileIfSafe(fileURL)
         }
         try? dragFileStore.removeFile(for: id)
-    }
-
-    private func clearDragFileCaches() {
-        for task in dragPreparationTasks.values {
-            task.cancel()
-        }
-        dragPreparationTasks.removeAll()
-        dragPreparationTokens.removeAll()
-        dragFileOutputOptions.removeAll()
-        for (id, fileURL) in dragFileURLs {
-            removeManagedDragFileIfSafe(fileURL)
-            try? dragFileStore.removeFile(for: id)
-        }
-        dragFileURLs.removeAll()
     }
 
     private func removeManagedDragFileIfSafe(_ fileURL: URL) {
@@ -1966,26 +2174,33 @@ final class HistoryCoordinator {
         }
     }
 
-    func runCleanup() {
-        guard let store else { return }
+    @discardableResult
+    func runCleanup() -> Task<Int, Never>? {
+        guard let store else { return nil }
         let retention = HistoryRetention(rawValue: settings.historyRetention) ?? .oneMonth
-        do {
-            let removed = try HistoryCleanup.enforce(store: store, retention: retention)
-            if removed > 0 {
-                print("History cleanup: removed \(removed) expired entries")
-                loadEntries()
+        guard retention.days != nil else { return nil }
+
+        return Task { @MainActor [weak self] in
+            let removed = await Task.detached(priority: .utility) { () -> Int in
+                do {
+                    return try HistoryCleanup.enforce(store: store, retention: retention)
+                } catch {
+                    print("History cleanup failed: \(error)")
+                    return 0
+                }
+            }.value
+
+            guard removed > 0 else { return 0 }
+            print("History cleanup: removed \(removed) expired entries")
+            if let self {
+                await self.reloadEntries()
             }
-        } catch {
-            print("History cleanup failed: \(error)")
+            return removed
         }
     }
 
     func entryCount(for filter: HistoryFilter) -> Int {
-        if hasLoadedFilterCounts {
-            return filterCounts[filter] ?? 0
-        }
-        guard let store else { return 0 }
-        return (try? store.count(filter: filter)) ?? 0
+        filterCounts[filter] ?? 0
     }
 }
 

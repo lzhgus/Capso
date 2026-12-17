@@ -150,6 +150,93 @@ final class HistoryRecordingSourceTests: XCTestCase {
         XCTAssertEqual(decoded.height, 12)
     }
 
+    @MainActor
+    func testBatchDeleteEntriesDeletesRowsAndFilesWithSingleRefresh() async throws {
+        let settings = makeSettings()
+        let store = try HistoryStore(directory: dir.appendingPathComponent("store", isDirectory: true))
+        var entries: [HistoryEntry] = []
+        for index in 0..<5 {
+            let (entry, _) = try insertPNGScreenshot(in: store, width: 20 + index, height: 14)
+            entries.append(entry)
+        }
+
+        let coordinator = HistoryCoordinator(settings: settings, store: store)
+        await coordinator.reloadEntries()
+        XCTAssertEqual(coordinator.entries.count, 5)
+
+        let toDelete = Array(entries.prefix(4))
+        let survivor = entries[4]
+        let loadCountBeforeDelete = coordinator.loadEntriesCallCountForTesting
+
+        let deleteTask = try XCTUnwrap(coordinator.deleteEntries(Set(toDelete.map(\.id))))
+        await deleteTask.value
+
+        XCTAssertEqual(coordinator.loadEntriesCallCountForTesting, loadCountBeforeDelete + 1)
+        XCTAssertEqual(coordinator.entries.map(\.id), [survivor.id])
+        XCTAssertEqual(coordinator.entryCount(for: .screenshots), 1)
+        for deleted in toDelete {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: store.entryDirectory(for: deleted.id).path))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: store.entryDirectory(for: survivor.id).path))
+    }
+
+    @MainActor
+    func testRapidFilterSwitchCancelsStaleLoadAndKeepsLatestFilterState() async throws {
+        let settings = makeSettings()
+        let store = try HistoryStore(directory: dir.appendingPathComponent("store", isDirectory: true))
+        let (shot, _) = try insertPNGScreenshot(in: store, width: 20, height: 12)
+        let recording = HistoryEntry(
+            captureMode: .recording,
+            imageWidth: 1920,
+            imageHeight: 1080,
+            sourceAppName: "Screen",
+            thumbnailFileName: "thumbnail.jpg",
+            fullImageFileName: "rec.mp4",
+            fileSize: 4096
+        )
+        try store.insert(recording)
+
+        let coordinator = HistoryCoordinator(settings: settings, store: store)
+        let firstTask = coordinator.setFilter(.screenshots)
+        let latestTask = coordinator.setFilter(.recordings)
+
+        await firstTask?.value
+        await latestTask?.value
+
+        XCTAssertEqual(coordinator.currentFilter, .recordings)
+        XCTAssertEqual(coordinator.entries.map(\.id), [recording.id])
+        XCTAssertFalse(coordinator.entries.contains { $0.id == shot.id })
+        XCTAssertEqual(coordinator.entryCount(for: .screenshots), 1)
+        XCTAssertEqual(coordinator.entryCount(for: .recordings), 1)
+    }
+
+    @MainActor
+    func testAsyncRunCleanupAndClearAllRemoveFilesAndRefreshCoordinator() async throws {
+        let settings = makeSettings()
+        settings.historyRetention = HistoryRetention.oneWeek.rawValue
+        let store = try HistoryStore(directory: dir.appendingPathComponent("store", isDirectory: true))
+
+        let oldDate = Calendar.current.date(byAdding: .day, value: -30, to: Date())!
+        let (expiredEntry, _) = try insertPNGScreenshot(in: store, width: 16, height: 12, createdAt: oldDate)
+        let (recentEntry, _) = try insertPNGScreenshot(in: store, width: 24, height: 16, createdAt: Date())
+
+        let coordinator = HistoryCoordinator(settings: settings, store: store)
+        await coordinator.reloadEntries()
+        XCTAssertEqual(coordinator.entries.count, 2)
+
+        let removed = await coordinator.runCleanup()?.value
+        XCTAssertEqual(removed, 1)
+        XCTAssertEqual(coordinator.entries.map(\.id), [recentEntry.id])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.entryDirectory(for: expiredEntry.id).path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: store.entryDirectory(for: recentEntry.id).path))
+
+        await coordinator.clearAll()?.value
+        XCTAssertTrue(coordinator.entries.isEmpty)
+        XCTAssertTrue(coordinator.collections.isEmpty)
+        XCTAssertEqual(coordinator.totalSize, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.entryDirectory(for: recentEntry.id).path))
+    }
+
     private func makeSettings() -> AppSettings {
         let suite = "HistoryRecordingSourceTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
@@ -187,7 +274,12 @@ final class HistoryRecordingSourceTests: XCTestCase {
         return url
     }
 
-    private func insertPNGScreenshot(in store: HistoryStore, width: Int, height: Int) throws -> (HistoryEntry, URL) {
+    private func insertPNGScreenshot(
+        in store: HistoryStore,
+        width: Int,
+        height: Int,
+        createdAt: Date = Date()
+    ) throws -> (HistoryEntry, URL) {
         let id = UUID()
         let entryDir = store.entriesDirectory.appendingPathComponent(id.uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: entryDir, withIntermediateDirectories: true)
@@ -195,6 +287,7 @@ final class HistoryRecordingSourceTests: XCTestCase {
         let size = (try FileManager.default.attributesOfItem(atPath: sourceURL.path)[.size] as? Int64) ?? 0
         let entry = HistoryEntry(
             id: id,
+            createdAt: createdAt,
             captureMode: .area,
             imageWidth: width,
             imageHeight: height,

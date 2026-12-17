@@ -420,13 +420,19 @@ struct HistoryView: View {
             .flatMap { first in ids.dropFirst(first).first { !selection.contains($0) } }
         selection = nextID.map { [$0] } ?? []
         anchorID = nextID
+        let entryIDs = Set(entries.map(\.id))
+        let cloudEntries = alsoDeleteCloud ? entries.filter { $0.cloudURL != nil } : []
         Task {
-            for entry in entries {
-                if alsoDeleteCloud, entry.cloudURL != nil {
-                    await coordinator.deleteCloudCopy(for: entry)
+            if !cloudEntries.isEmpty {
+                await withTaskGroup(of: Void.self) { group in
+                    for entry in cloudEntries {
+                        group.addTask {
+                            await coordinator.deleteCloudCopy(for: entry)
+                        }
+                    }
                 }
-                coordinator.deleteEntry(entry)
             }
+            await coordinator.deleteEntries(entryIDs)?.value
         }
     }
 

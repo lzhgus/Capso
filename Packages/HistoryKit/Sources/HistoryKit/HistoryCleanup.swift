@@ -29,7 +29,7 @@ public enum HistoryRetention: String, CaseIterable, Sendable {
 }
 
 /// Enforces retention policy by deleting expired entries and their files.
-public enum HistoryCleanup {
+public enum HistoryCleanup: Sendable {
     /// Delete entries older than the retention period.
     /// Returns the number of entries removed.
     @discardableResult
@@ -41,22 +41,42 @@ public enum HistoryCleanup {
 
         let fm = FileManager.default
         for entry in expired {
-            let entryDir = store.entriesDirectory.appendingPathComponent(entry.id.uuidString, isDirectory: true)
+            let entryDir = store.entryDirectory(for: entry.id)
             try? fm.removeItem(at: entryDir)
         }
 
         return expired.count
     }
 
+    /// Asynchronously deletes entries older than the retention period on a detached background task.
+    @discardableResult
+    public static func enforceAsync(
+        store: HistoryStore,
+        retention: HistoryRetention,
+        priority: TaskPriority = .utility
+    ) async throws -> Int {
+        guard retention.days != nil else { return 0 }
+        return try await Task.detached(priority: priority) {
+            try Self.enforce(store: store, retention: retention)
+        }.value
+    }
+
     /// Delete all history entries, collections, and their files.
     public static func clearAll(store: HistoryStore) throws {
-        let all = try store.fetchAllIncludingCollectionPages()
-        try store.deleteAllCollections()
-        try store.deleteAllEntries()
+        let directories = try store.deleteAllRecords()
         let fm = FileManager.default
-        for entry in all {
-            let entryDir = store.entriesDirectory.appendingPathComponent(entry.id.uuidString, isDirectory: true)
+        for entryDir in directories {
             try? fm.removeItem(at: entryDir)
         }
+    }
+
+    /// Asynchronously deletes all history entries, collections, and their files on a detached background task.
+    public static func clearAllAsync(
+        store: HistoryStore,
+        priority: TaskPriority = .userInitiated
+    ) async throws {
+        try await Task.detached(priority: priority) {
+            try Self.clearAll(store: store)
+        }.value
     }
 }

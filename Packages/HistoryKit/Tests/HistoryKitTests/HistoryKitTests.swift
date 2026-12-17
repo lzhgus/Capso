@@ -351,3 +351,329 @@ func removeMoreThan1000EntriesFromCollection() throws {
     #expect(try store.fetchAll(filter: .screenshots).map(\.id) == [keptScreenshot.id])
     #expect(Set(try store.fetchAllIncludingCollectionPages().map(\.id)) == Set([keptScreenshot.id, survivorPage.id]))
 }
+
+@Test("disk store uses DatabasePool with WAL and in-memory store falls back to DatabaseQueue")
+func databasePoolAndInMemoryFallback() throws {
+    let tmpDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+    let diskStore = try HistoryStore(directory: tmpDir)
+    #expect(diskStore.usesDatabasePool == true)
+    #expect(try diskStore.journalModeForTesting().lowercased() == "wal")
+
+    let memoryDir = tmpDir.appendingPathComponent("mem", isDirectory: true)
+    let memoryStore = try HistoryStore(directory: memoryDir, inMemory: true)
+    #expect(memoryStore.usesDatabasePool == false)
+
+    let entry = HistoryEntry(
+        captureMode: .area,
+        imageWidth: 320,
+        imageHeight: 240,
+        thumbnailFileName: "t.jpg",
+        fullImageFileName: "capture.png",
+        fileSize: 512
+    )
+    try memoryStore.insert(entry)
+    let snapshot = try memoryStore.fetchSnapshot(filter: .all)
+    #expect(snapshot.entries.map(\.id) == [entry.id])
+    #expect(snapshot.totalFileSize == 512)
+    #expect(snapshot.filterCounts[.screenshots] == 1)
+}
+
+@Test("DatabasePool allows concurrent WAL snapshot reads while a write transaction is active")
+func databasePoolConcurrentWALReadsAndWrites() async throws {
+    let tmpDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+    let store = try HistoryStore(directory: tmpDir)
+    let seed = HistoryEntry(
+        captureMode: .area,
+        imageWidth: 100,
+        imageHeight: 100,
+        thumbnailFileName: "t.jpg",
+        fullImageFileName: "capture.png",
+        fileSize: 256
+    )
+    try store.insert(seed)
+
+    let allowWriteCommit = DispatchSemaphore(value: 0)
+    let committedEntry = HistoryEntry(
+        captureMode: .recording,
+        imageWidth: 1920,
+        imageHeight: 1080,
+        thumbnailFileName: "t.jpg",
+        fullImageFileName: "rec.mp4",
+        fileSize: 4096
+    )
+
+    let writerDone = DispatchGroup()
+    writerDone.enter()
+    let writerState = LockedWriterState()
+
+    await withCheckedContinuation { (writeEntered: CheckedContinuation<Void, Never>) in
+        DispatchQueue.global(qos: .userInitiated).async {
+            defer { writerDone.leave() }
+            do {
+                try store.writeForTesting { db in
+                    try committedEntry.insert(db)
+                    if writerState.claimResume() {
+                        writeEntered.resume()
+                    }
+                    _ = allowWriteCommit.wait(timeout: .now() + 5)
+                }
+            } catch {
+                writerState.setError(error)
+                if writerState.claimResume() {
+                    writeEntered.resume()
+                }
+            }
+        }
+    }
+
+    // With DatabasePool + WAL, this read completes immediately without waiting for the open write
+    // transaction and observes the pre-commit snapshot consistently.
+    let duringWriteSnapshot = try await Task.detached {
+        try store.fetchSnapshot(filter: .all)
+    }.value
+    #expect(duringWriteSnapshot.entries.map(\.id) == [seed.id])
+    #expect(duringWriteSnapshot.totalFileSize == 256)
+
+    allowWriteCommit.signal()
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        writerDone.notify(queue: .global()) {
+            continuation.resume()
+        }
+    }
+    if let writerError = writerState.getError() {
+        throw writerError
+    }
+
+    // Concurrent mixed reader/writer stress after commit.
+    try await withThrowingTaskGroup(of: Void.self) { group in
+        for i in 0..<4 {
+            group.addTask {
+                for j in 0..<15 {
+                    let entry = HistoryEntry(
+                        captureMode: j.isMultiple(of: 2) ? .area : .recording,
+                        imageWidth: 100 + i,
+                        imageHeight: 100 + j,
+                        thumbnailFileName: "t.jpg",
+                        fullImageFileName: "f.png",
+                        fileSize: 100
+                    )
+                    try store.insert(entry)
+                }
+            }
+        }
+        for _ in 0..<4 {
+            group.addTask {
+                for _ in 0..<25 {
+                    let snapshot = try store.fetchSnapshot(filter: .all)
+                    let screenshotCount = snapshot.filterCounts[.screenshots] ?? 0
+                    let recordingCount = snapshot.filterCounts[.recordings] ?? 0
+                    #expect(snapshot.entries.count == screenshotCount + recordingCount)
+                }
+            }
+        }
+        try await group.waitForAll()
+    }
+
+    let finalSnapshot = try store.fetchSnapshot(filter: .all)
+    #expect(finalSnapshot.entries.count == 62)
+    #expect(finalSnapshot.totalFileSize == 256 + 4096 + 60 * 100)
+}
+
+@Test("fetchSnapshot returns consistent entries, collections, active deck, size, and counts")
+func fetchSnapshotConsistency() throws {
+    let tmpDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+    let store = try HistoryStore(directory: tmpDir)
+    let now = Date()
+    let shot = HistoryEntry(
+        createdAt: now,
+        captureMode: .window,
+        imageWidth: 800,
+        imageHeight: 600,
+        thumbnailFileName: "t.jpg",
+        fullImageFileName: "capture.png",
+        fileSize: 1000
+    )
+    let rec = HistoryEntry(
+        createdAt: now.addingTimeInterval(-10),
+        captureMode: .recording,
+        imageWidth: 1920,
+        imageHeight: 1080,
+        thumbnailFileName: "t.jpg",
+        fullImageFileName: "rec.mp4",
+        fileSize: 5000
+    )
+    let gif = HistoryEntry(
+        createdAt: now.addingTimeInterval(-20),
+        captureMode: .gif,
+        imageWidth: 640,
+        imageHeight: 480,
+        thumbnailFileName: "t.jpg",
+        fullImageFileName: "rec.gif",
+        fileSize: 2000
+    )
+    let pdfPage = HistoryEntry(
+        createdAt: now.addingTimeInterval(-30),
+        captureMode: .pdfPage,
+        imageWidth: 1200,
+        imageHeight: 900,
+        thumbnailFileName: "t.jpg",
+        fullImageFileName: "capture.png",
+        fileSize: 3000
+    )
+    let deck = HistoryCollection(title: "Slides", createdAt: now)
+    try store.createCollection(deck)
+    try store.insert(shot)
+    try store.insert(rec)
+    try store.insert(gif)
+    try store.insertEntryAndAddToCollection(pdfPage, collectionID: deck.id)
+    try store.addEntries([shot.id], toCollection: deck.id)
+
+    let allSnapshot = try store.fetchSnapshot(filter: .all, activeCollectionID: deck.id)
+    #expect(allSnapshot.entries == (try store.fetchAll(filter: .all)))
+    #expect(allSnapshot.collections == (try store.fetchCollectionSummaries()))
+    #expect(allSnapshot.activeCollectionID == deck.id)
+    #expect(allSnapshot.activeCollectionEntries.map(\.id) == [pdfPage.id, shot.id])
+    #expect(allSnapshot.totalFileSize == (try store.totalFileSize()))
+    #expect(allSnapshot.totalFileSize == 11_000)
+    #expect(allSnapshot.filterCounts[.all] == (try store.count(filter: .all)))
+    #expect(allSnapshot.filterCounts[.screenshots] == (try store.count(filter: .screenshots)))
+    #expect(allSnapshot.filterCounts[.recordings] == (try store.count(filter: .recordings)))
+    #expect(allSnapshot.filterCounts[.collections] == (try store.count(filter: .collections)))
+
+    let recordingsSnapshot = try store.fetchSnapshot(filter: .recordings, activeCollectionID: UUID())
+    #expect(recordingsSnapshot.entries.map(\.id) == [rec.id, gif.id])
+    #expect(recordingsSnapshot.activeCollectionID == nil)
+    #expect(recordingsSnapshot.activeCollectionEntries.isEmpty)
+    #expect(recordingsSnapshot.filterCounts[.screenshots] == 1)
+    #expect(recordingsSnapshot.filterCounts[.recordings] == 2)
+    #expect(recordingsSnapshot.filterCounts[.collections] == 1)
+
+    let collectionsSnapshot = try store.fetchSnapshot(filter: .collections)
+    #expect(collectionsSnapshot.entries.isEmpty)
+    #expect(collectionsSnapshot.collections.count == 1)
+}
+
+@Test("deleteEntries removes batches in one transaction and returns exact entry directories")
+func batchDeleteEntriesAndChunking() throws {
+    let tmpDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+    let store = try HistoryStore(directory: tmpDir)
+    let deleteCount = 1_020
+    var deleteIDs: [UUID] = []
+    deleteIDs.reserveCapacity(deleteCount)
+
+    for _ in 0..<deleteCount {
+        let entry = HistoryEntry(
+            captureMode: .area,
+            imageWidth: 100,
+            imageHeight: 100,
+            thumbnailFileName: "t.jpg",
+            fullImageFileName: "capture.png",
+            fileSize: 64
+        )
+        try store.insert(entry)
+        deleteIDs.append(entry.id)
+    }
+
+    let survivor = HistoryEntry(
+        captureMode: .fullscreen,
+        imageWidth: 200,
+        imageHeight: 200,
+        thumbnailFileName: "t.jpg",
+        fullImageFileName: "capture.png",
+        fileSize: 128
+    )
+    try store.insert(survivor)
+
+    let missingID = UUID()
+    let returnedDirs = try store.deleteEntries(ids: deleteIDs + [deleteIDs[0], missingID])
+
+    let expectedDirs = Set(deleteIDs.map { store.entryDirectory(for: $0).standardizedFileURL })
+    #expect(returnedDirs.count == deleteCount)
+    #expect(Set(returnedDirs.map(\.standardizedFileURL)) == expectedDirs)
+    #expect(try store.fetchAll(filter: .all).map(\.id) == [survivor.id])
+    #expect(try store.totalFileSize() == 128)
+}
+
+@Test("HistoryCleanup async enforce and clearAll prune database rows and disk directories")
+func asyncCleanupEnforceAndClearAll() async throws {
+    let tmpDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+    let store = try HistoryStore(directory: tmpDir)
+    let oldDate = Calendar.current.date(byAdding: .day, value: -45, to: Date())!
+    let expiredEntry = HistoryEntry(
+        createdAt: oldDate,
+        captureMode: .area,
+        imageWidth: 100,
+        imageHeight: 100,
+        thumbnailFileName: "t.jpg",
+        fullImageFileName: "capture.png",
+        fileSize: 100
+    )
+    let freshEntry = HistoryEntry(
+        createdAt: Date(),
+        captureMode: .area,
+        imageWidth: 100,
+        imageHeight: 100,
+        thumbnailFileName: "t.jpg",
+        fullImageFileName: "capture.png",
+        fileSize: 200
+    )
+    try store.insert(expiredEntry)
+    try store.insert(freshEntry)
+
+    let expiredDir = store.entryDirectory(for: expiredEntry.id)
+    let freshDir = store.entryDirectory(for: freshEntry.id)
+    try FileManager.default.createDirectory(at: expiredDir, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: freshDir, withIntermediateDirectories: true)
+
+    let removedCount = try await HistoryCleanup.enforceAsync(store: store, retention: .oneWeek)
+    #expect(removedCount == 1)
+    #expect(!FileManager.default.fileExists(atPath: expiredDir.path))
+    #expect(FileManager.default.fileExists(atPath: freshDir.path))
+    #expect(try store.fetchAll(filter: .all).map(\.id) == [freshEntry.id])
+
+    try await HistoryCleanup.clearAllAsync(store: store)
+    #expect(!FileManager.default.fileExists(atPath: freshDir.path))
+    #expect(try store.fetchAllIncludingCollectionPages().isEmpty)
+}
+
+private final class LockedWriterState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var resumed = false
+    private var error: (any Error)?
+
+    func claimResume() -> Bool {
+        lock.withLock {
+            guard !resumed else { return false }
+            resumed = true
+            return true
+        }
+    }
+
+    func setError(_ error: any Error) {
+        lock.withLock { self.error = error }
+    }
+
+    func getError() -> (any Error)? {
+        lock.withLock { self.error }
+    }
+}
