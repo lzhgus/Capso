@@ -8,6 +8,8 @@ import OCRKit
 final class InlineAnnotationEditorWindow: NSPanel, NSWindowDelegate {
     let document: AnnotationDocument
     private let onCloseCallback: () -> Void
+    private let exportController = InlineAnnotationExportController()
+    private var isClosed = false
     /// Injectable so tests never present a real modal alert.
     var confirmDiscard: () -> Bool = { false }
 
@@ -61,17 +63,21 @@ final class InlineAnnotationEditorWindow: NSPanel, NSWindowDelegate {
             document: document,
             screenSize: screen.frame.size,
             screenLocalRect: screenLocalRect,
+            exportController: exportController,
             onSave: { [weak self] rendered in
+                guard let self, !self.isClosed else { return }
                 onSave(rendered)
-                self?.close()
+                self.close()
             },
             onCopy: { [weak self] rendered in
+                guard let self, !self.isClosed else { return }
                 onCopy(rendered)
-                self?.close()
+                self.close()
             },
             onPin: { [weak self] rendered in
+                guard let self, !self.isClosed else { return }
                 onPin(rendered, pinAnchor)
-                self?.close()
+                self.close()
             },
             onCancel: { [weak self] in
                 self?.requestClose()
@@ -109,6 +115,8 @@ final class InlineAnnotationEditorWindow: NSPanel, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        isClosed = true
+        exportController.cancel()
         onCloseCallback()
     }
 
@@ -139,6 +147,7 @@ private struct InlineAnnotationEditorView: View {
     let document: AnnotationDocument
     let screenSize: CGSize
     let screenLocalRect: CGRect
+    let exportController: InlineAnnotationExportController
     let onSave: (CGImage) -> Void
     let onCopy: (CGImage) -> Void
     let onPin: (CGImage) -> Void
@@ -171,7 +180,6 @@ private struct InlineAnnotationEditorView: View {
     /// space. Panned during focal zoom so the pinch point stays fixed.
     @State private var contentOrigin: CGPoint = .zero
     @State private var didInitOrigin = false
-    @State private var isExporting = false
 
     private var imageSize: CGSize {
         CGSize(width: sourceImage.width, height: sourceImage.height)
@@ -270,6 +278,7 @@ private struct InlineAnnotationEditorView: View {
         .frame(width: screenSize.width, height: screenSize.height)
         .background(Color.clear)
         .onAppear(perform: handleAppear)
+        .onDisappear { exportController.cancel() }
         .onChange(of: currentTool, handleToolChange)
         .onChange(of: currentColor) { _, _ in updateSelectedStyle() }
         .onChange(of: lineWidth, handleLineWidthChange)
@@ -597,22 +606,14 @@ private struct InlineAnnotationEditorView: View {
     }
 
     private func performExportAction(_ completion: @escaping (CGImage) -> Void) {
-        guard !isExporting else { return }
-        isExporting = true
-        commitEditingTrigger += 1
-        DispatchQueue.main.async {
-            let image = sourceImage
-            let objects = document.objects.map { $0.copy() }
-            Task { @MainActor in
-                let rendered = await Task.detached(priority: .userInitiated) {
-                    AnnotationRenderer.render(sourceImage: image, objects: objects)
-                }.value
-                isExporting = false
-                if let rendered {
-                    completion(rendered)
-                }
-            }
-        }
+        exportController.startExport(
+            beforeCommit: { commitEditingTrigger += 1 },
+            makeSnapshot: { (sourceImage, document.objects.map { $0.copy() }) },
+            render: { image, objects in
+                AnnotationRenderer.render(sourceImage: image, objects: objects)
+            },
+            completion: completion
+        )
     }
 
     private func save() {
@@ -625,6 +626,54 @@ private struct InlineAnnotationEditorView: View {
 
     private func pin() {
         performExportAction(onPin)
+    }
+}
+
+@MainActor
+private final class InlineAnnotationExportController {
+    private var isExporting = false
+    private var isClosed = false
+    private var exportTask: Task<Void, Never>?
+
+    func cancel() {
+        isClosed = true
+        isExporting = false
+        exportTask?.cancel()
+        exportTask = nil
+    }
+
+    func startExport(
+        beforeCommit: () -> Void,
+        makeSnapshot: @escaping () -> (CGImage, [any AnnotationObject]),
+        render: @escaping @Sendable (CGImage, [any AnnotationObject]) -> CGImage?,
+        completion: @escaping (CGImage) -> Void
+    ) {
+        guard !isExporting, !isClosed else { return }
+        isExporting = true
+        beforeCommit()
+        exportTask = Task { @MainActor [weak self] in
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async {
+                    continuation.resume()
+                }
+            }
+            guard let self, !Task.isCancelled, !self.isClosed else { return }
+            let (image, objects) = makeSnapshot()
+            let renderWork = Task.detached(priority: .userInitiated) {
+                render(image, objects)
+            }
+            let rendered = await withTaskCancellationHandler {
+                await renderWork.value
+            } onCancel: {
+                renderWork.cancel()
+            }
+            guard !Task.isCancelled, !self.isClosed else { return }
+            self.isExporting = false
+            self.exportTask = nil
+            if let rendered {
+                completion(rendered)
+            }
+        }
     }
 }
 

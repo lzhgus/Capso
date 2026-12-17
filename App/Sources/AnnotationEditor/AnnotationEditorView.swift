@@ -113,7 +113,7 @@ struct AnnotationEditorView: View {
     @State private var liquidGlassBackdropCache: LiquidGlassBackdropCache?
     @State private var liquidGlassSourceVersion = 0
     @State private var activeCropRect: CGRect?
-    @State private var isExporting = false
+    @State private var exportController = AnnotationExportController()
     /// Cached text line bounding boxes for smart highlighter snapping.
     @State private var textRegions: [CGRect] = []
 
@@ -299,13 +299,24 @@ struct AnnotationEditorView: View {
         }
         .background(escapeKeyHandler)
         .background(saveAsKeyHandler)
+        .background(
+            AnnotationWindowAccessor { window in
+                exportController.attachWindow(window)
+            }
+        )
         .task(id: liquidGlassPreviewTaskID) {
             await refreshLiquidGlassBackdropIfNeeded()
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { _ in
-            flushPendingBeautifyChanges()
+        .onAppear {
+            exportController.markActive()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { notification in
+            if exportController.handleWindowWillClose(notification.object as? NSWindow) {
+                flushPendingBeautifyChanges()
+            }
         }
         .onDisappear {
+            exportController.cancel()
             flushPendingBeautifyChanges()
             invalidateDragCache()
         }
@@ -851,22 +862,15 @@ struct AnnotationEditorView: View {
     }
 
     private func performExportAction(_ completion: @escaping (CGImage) -> Void) {
-        guard !isExporting else { return }
-        isExporting = true
-        flushPendingBeautifyChanges()
-        commitEditingTrigger += 1
-        DispatchQueue.main.async {
-            let snapshot = makeRenderSnapshot()
-            Task { @MainActor in
-                let rendered = await Task.detached(priority: .userInitiated) {
-                    Self.renderOutputImage(from: snapshot)
-                }.value
-                isExporting = false
-                if let rendered {
-                    completion(rendered)
-                }
-            }
-        }
+        exportController.startExport(
+            beforeCommit: {
+                flushPendingBeautifyChanges()
+                commitEditingTrigger += 1
+            },
+            makeSnapshot: { makeRenderSnapshot() },
+            render: { snapshot in Self.renderOutputImage(from: snapshot) },
+            completion: completion
+        )
     }
 
     private func save() {
@@ -888,5 +892,98 @@ struct AnnotationEditorView: View {
 
     private func pin() {
         performExportAction(onPin)
+    }
+}
+
+@MainActor
+private final class AnnotationExportController {
+    weak var hostWindow: NSWindow?
+    private var isExporting = false
+    private var isInactive = false
+    private var exportTask: Task<Void, Never>?
+
+    func markActive() {
+        isInactive = false
+    }
+
+    func attachWindow(_ window: NSWindow?) {
+        guard let window else { return }
+        hostWindow = window
+        isInactive = false
+    }
+
+    func handleWindowWillClose(_ closingWindow: NSWindow?) -> Bool {
+        guard let hostWindow, let closingWindow, closingWindow === hostWindow else {
+            return false
+        }
+        cancel()
+        return true
+    }
+
+    func cancel() {
+        isInactive = true
+        isExporting = false
+        exportTask?.cancel()
+        exportTask = nil
+    }
+
+    func startExport<Snapshot: Sendable>(
+        beforeCommit: () -> Void,
+        makeSnapshot: @escaping () -> Snapshot,
+        render: @escaping @Sendable (Snapshot) -> CGImage?,
+        completion: @escaping (CGImage) -> Void
+    ) {
+        guard !isExporting, !isInactive else { return }
+        isExporting = true
+        beforeCommit()
+        exportTask = Task { @MainActor [weak self] in
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async {
+                    continuation.resume()
+                }
+            }
+            guard let self, !Task.isCancelled, !self.isInactive else { return }
+            let snapshot = makeSnapshot()
+            let renderWork = Task.detached(priority: .userInitiated) {
+                render(snapshot)
+            }
+            let rendered = await withTaskCancellationHandler {
+                await renderWork.value
+            } onCancel: {
+                renderWork.cancel()
+            }
+            guard !Task.isCancelled, !self.isInactive else { return }
+            self.isExporting = false
+            self.exportTask = nil
+            if let rendered {
+                completion(rendered)
+            }
+        }
+    }
+}
+
+private struct AnnotationWindowAccessor: NSViewRepresentable {
+    let onWindowChange: (NSWindow?) -> Void
+
+    func makeNSView(context: Context) -> WindowObserverNSView {
+        let view = WindowObserverNSView()
+        view.onWindowChange = onWindowChange
+        return view
+    }
+
+    func updateNSView(_ nsView: WindowObserverNSView, context: Context) {
+        nsView.onWindowChange = onWindowChange
+        if let window = nsView.window {
+            onWindowChange(window)
+        }
+    }
+
+    final class WindowObserverNSView: NSView {
+        var onWindowChange: ((NSWindow?) -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            onWindowChange?(window)
+        }
     }
 }

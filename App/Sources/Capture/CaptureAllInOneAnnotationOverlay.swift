@@ -96,6 +96,7 @@ final class CaptureAllInOneAnnotationOverlay {
     }
 
     func close() {
+        session?.invalidate()
         toolbarWindow?.close()
         // Clear hosted SwiftUI views immediately so view-owned monitors
         // (e.g. AnnotationToolShortcutMonitor) tear down before panel deallocation.
@@ -412,6 +413,9 @@ final class AllInOneAnnotationSession: ObservableObject {
     @Published var showsOverflow = false
     @Published var showsTextStylePopover = false
     var isTextStylePopoverPresented = false
+    private var isRendering = false
+    private var isInvalidated = false
+    private var renderTask: Task<Void, Never>?
 
     let document: AnnotationDocument
     var onRequestCanvasFocus: (() -> Void)?
@@ -558,21 +562,38 @@ final class AllInOneAnnotationSession: ObservableObject {
         }
     }
 
+    func invalidate() {
+        isInvalidated = true
+        isRendering = false
+        renderTask?.cancel()
+        renderTask = nil
+    }
+
     func renderImage(afterCommit completion: @escaping (CGImage?) -> Void) {
+        guard !isRendering, !isInvalidated else { return }
+        isRendering = true
         commitEditingTrigger += 1
-        DispatchQueue.main.async { [weak self] in
-            guard let self else {
-                completion(nil)
-                return
+        renderTask = Task { @MainActor [weak self] in
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async {
+                    continuation.resume()
+                }
             }
+            guard let self, !Task.isCancelled, !self.isInvalidated else { return }
             let image = self.sourceImage
             let objects = self.document.objects.map { $0.copy() }
-            Task { @MainActor in
-                let rendered = await Task.detached(priority: .userInitiated) {
-                    AnnotationRenderer.render(sourceImage: image, objects: objects)
-                }.value
-                completion(rendered)
+            let renderWork = Task.detached(priority: .userInitiated) {
+                AnnotationRenderer.render(sourceImage: image, objects: objects)
             }
+            let rendered = await withTaskCancellationHandler {
+                await renderWork.value
+            } onCancel: {
+                renderWork.cancel()
+            }
+            guard !Task.isCancelled, !self.isInvalidated else { return }
+            self.isRendering = false
+            self.renderTask = nil
+            completion(rendered)
         }
     }
 

@@ -325,6 +325,128 @@ final class AnnotationCanvasClipboardShortcutTests: XCTestCase {
         XCTAssertEqual(pasted.rect, clipboardSource.rect)
     }
 
+    func testAllInOneSessionRenderImagePreventsReentrancyAndSuppressesCallbackAfterInvalidate() throws {
+        let image = try makeImage()
+
+        // Rapid double invocation should only deliver one rendered callback.
+        let session = AllInOneAnnotationSession(sourceImage: image, displayScale: 1)
+        let firstDone = expectation(description: "First render completes")
+        var callCount = 0
+        session.renderImage { rendered in
+            XCTAssertNotNil(rendered)
+            callCount += 1
+            firstDone.fulfill()
+        }
+        session.renderImage { _ in
+            callCount += 1
+        }
+        wait(for: [firstDone], timeout: 1)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(callCount, 1)
+
+        // Closing/invalidating mid-render must suppress completion completely (even nil).
+        let cancelledSession = AllInOneAnnotationSession(sourceImage: image, displayScale: 1)
+        let shouldNotFire = expectation(description: "Invalidated session must not invoke completion")
+        shouldNotFire.isInverted = true
+        cancelledSession.renderImage { _ in
+            shouldNotFire.fulfill()
+        }
+        cancelledSession.invalidate()
+        wait(for: [shouldNotFire], timeout: 0.25)
+    }
+
+    func testFullEditorClosingWindowMidExportCancelsCopyCallback() throws {
+        let shouldNotCopy = expectation(description: "Closed full editor must not invoke onCopy")
+        shouldNotCopy.isInverted = true
+        let window = AnnotationEditorWindow(
+            image: try makeImage(),
+            screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
+            screenshotFilenameTemplate: "Screenshot",
+            onSave: { _ in true },
+            onCopy: { _ in shouldNotCopy.fulfill() },
+            onPin: { _, _ in },
+            onClose: {}
+        )
+
+        window.show()
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.sendEvent(try commandEvent(character: "c", keyCode: 8, windowNumber: window.windowNumber))
+        window.close()
+
+        wait(for: [shouldNotCopy], timeout: 0.3)
+    }
+
+    func testFullEditorRapidDoubleCommandCOnlyCopiesOnce() throws {
+        let copied = expectation(description: "Full editor copies once")
+        copied.assertForOverFulfill = true
+        let window = AnnotationEditorWindow(
+            image: try makeImage(),
+            screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
+            screenshotFilenameTemplate: "Screenshot",
+            onSave: { _ in true },
+            onCopy: { _ in copied.fulfill() },
+            onPin: { _, _ in },
+            onClose: {}
+        )
+        defer { window.close() }
+
+        window.show()
+        window.contentView?.layoutSubtreeIfNeeded()
+        let event = try commandEvent(character: "c", keyCode: 8, windowNumber: window.windowNumber)
+        window.sendEvent(event)
+        window.sendEvent(event)
+
+        wait(for: [copied], timeout: 1)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+    }
+
+    func testInlineEditorClosingWindowMidExportCancelsCopyCallback() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let shouldNotCopy = expectation(description: "Closed inline editor must not invoke onCopy")
+        shouldNotCopy.isInverted = true
+        let window = InlineAnnotationEditorWindow(
+            image: try makeImage(),
+            screen: screen,
+            screenLocalRect: CGRect(x: 100, y: 100, width: 400, height: 300),
+            onSave: { _ in },
+            onCopy: { _ in shouldNotCopy.fulfill() },
+            onPin: { _, _ in },
+            onClose: {}
+        )
+
+        window.show()
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.sendEvent(try commandEvent(character: "c", keyCode: 8, windowNumber: window.windowNumber))
+        window.close()
+
+        wait(for: [shouldNotCopy], timeout: 0.3)
+    }
+
+    func testInlineEditorRapidDoubleCommandCOnlyCopiesOnce() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let copied = expectation(description: "Inline editor copies once")
+        copied.assertForOverFulfill = true
+        let window = InlineAnnotationEditorWindow(
+            image: try makeImage(),
+            screen: screen,
+            screenLocalRect: CGRect(x: 100, y: 100, width: 400, height: 300),
+            onSave: { _ in },
+            onCopy: { _ in copied.fulfill() },
+            onPin: { _, _ in },
+            onClose: {}
+        )
+        defer { window.close() }
+
+        window.show()
+        window.contentView?.layoutSubtreeIfNeeded()
+        let event = try commandEvent(character: "c", keyCode: 8, windowNumber: window.windowNumber)
+        window.sendEvent(event)
+        window.sendEvent(event)
+
+        wait(for: [copied], timeout: 1)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+    }
+
     private func makeImage() throws -> CGImage {
         let context = try XCTUnwrap(CGContext(
             data: nil,
