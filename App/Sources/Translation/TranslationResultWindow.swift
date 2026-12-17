@@ -66,7 +66,7 @@ final class TranslationResultWindow: NSPanel {
         contentView = NSHostingView(rootView: TranslationRecognizingView(
             onClose: { [weak self] in self?.onClose?() }
         ))
-        makeKeyAndOrderFront(nil)
+        orderFrontRegardless()
     }
 
     func showTranslation(
@@ -99,7 +99,7 @@ final class TranslationResultWindow: NSPanel {
         // the window <=> SwiftUI layout feedback loop that was causing stack overflow.
         contentView = NSHostingView(rootView: view)
 
-        makeKeyAndOrderFront(nil)
+        orderFrontRegardless()
     }
 
     static func preferredHeight(for text: String) -> CGFloat {

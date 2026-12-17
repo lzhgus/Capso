@@ -769,9 +769,10 @@ final class CaptureCoordinator {
                 self?.pendingSourceApplication = nil
                 self?.dismissOverlay()
             }
-            overlay.activate(mode: mode)
+            overlay.activate(mode: mode, makeKey: false)
             overlayWindows.append(overlay)
         }
+        CaptureOverlayWindow.focusOverlayUnderPointer(overlayWindows)
 
         if isAllInOne {
             CaptureOverlayWindow.attachWindowSnapCandidates(
@@ -820,9 +821,10 @@ final class CaptureCoordinator {
                 self?.pendingSourceApplication = nil
                 self?.dismissOverlay()
             }
-            overlay.activate(mode: .area)
+            overlay.activate(mode: .area, makeKey: false)
             overlayWindows.append(overlay)
         }
+        CaptureOverlayWindow.focusOverlayUnderPointer(overlayWindows)
 
         CaptureOverlayWindow.attachWindowSnapCandidates(
             to: overlayWindows, excluding: freezeWindows + quickAccessWindows
@@ -1141,9 +1143,10 @@ final class CaptureCoordinator {
                 self?.pendingSourceApplication = nil
                 self?.dismissOverlay()
             }
-            overlay.activate(mode: mode)
+            overlay.activate(mode: mode, makeKey: false)
             overlayWindows.append(overlay)
         }
+        CaptureOverlayWindow.focusOverlayUnderPointer(overlayWindows)
     }
 
     nonisolated static func shouldUseFrozenWindowCapture(windowLayer: Int) -> Bool {

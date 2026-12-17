@@ -96,6 +96,9 @@ struct HistoryView: View {
                     .focusable()
                     .focused($isGridFocused)
                     .focusEffectDisabled()
+                    .onAppear {
+                        requestInitialGridFocus()
+                    }
                     .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { press in
                         moveSelection(press.key, extending: press.modifiers.contains(.shift))
                         if let anchorID { proxy.scrollTo(anchorID) }
@@ -362,6 +365,14 @@ struct HistoryView: View {
 
     private func updateColumns(_ width: CGFloat) {
         columns = HistoryGridSelection.columnCount(for: width)
+    }
+
+    private func requestInitialGridFocus() {
+        guard !isContentEmpty, coordinator.activeCollection == nil else { return }
+        DispatchQueue.main.async {
+            guard !isContentEmpty, coordinator.activeCollection == nil else { return }
+            isGridFocused = true
+        }
     }
 
     private func select(_ id: UUID, modifiers: NSEvent.ModifierFlags) {

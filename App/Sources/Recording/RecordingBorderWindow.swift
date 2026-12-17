@@ -32,6 +32,7 @@ final class RecordingBorderWindow: NSPanel {
         // Avoid the default panel fade-in so the first captured frame never
         // sees a half-rendered border.
         self.animationBehavior = .none
+        self.hidesOnDeactivate = false
 
         let borderView = RecordingBorderView(frame: NSRect(origin: .zero, size: outsetFrame.size))
         self.contentView = borderView

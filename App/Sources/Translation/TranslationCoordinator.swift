@@ -112,9 +112,10 @@ final class TranslationCoordinator {
                 self?.captureAndPerform(rect: rect, screen: screen)
             }
             overlay.onCancelled = { [weak self] in self?.dismissOverlay() }
-            overlay.activate(mode: .area)
+            overlay.activate(mode: .area, makeKey: false)
             overlayWindows.append(overlay)
         }
+        CaptureOverlayWindow.focusOverlayUnderPointer(overlayWindows)
     }
 
     private func captureAndPerform(rect: CGRect, screen: NSScreen) {

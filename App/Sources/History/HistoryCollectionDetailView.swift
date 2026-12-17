@@ -76,6 +76,9 @@ struct HistoryCollectionDetailView: View {
                     .focusable()
                     .focused($isGridFocused)
                     .focusEffectDisabled()
+                    .onAppear {
+                        requestInitialGridFocus()
+                    }
                     .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { press in
                         moveSelection(press.key, extending: press.modifiers.contains(.shift))
                         if let anchorID { proxy.scrollTo(anchorID) }
@@ -125,6 +128,16 @@ struct HistoryCollectionDetailView: View {
                     showRenameSheet = false
                 }
             )
+        }
+        .onChange(of: showAddScreenshotsSheet) { _, isPresented in
+            if !isPresented {
+                requestInitialGridFocus()
+            }
+        }
+        .onChange(of: showRenameSheet) { _, isPresented in
+            if !isPresented {
+                requestInitialGridFocus()
+            }
         }
     }
 
@@ -300,6 +313,14 @@ struct HistoryCollectionDetailView: View {
 
     private func updateColumns(_ width: CGFloat) {
         columns = HistoryGridSelection.columnCount(for: width)
+    }
+
+    private func requestInitialGridFocus() {
+        guard !entries.isEmpty, !showAddScreenshotsSheet, !showRenameSheet else { return }
+        DispatchQueue.main.async {
+            guard !entries.isEmpty, !showAddScreenshotsSheet, !showRenameSheet else { return }
+            isGridFocused = true
+        }
     }
 
     private func select(_ id: UUID, modifiers: NSEvent.ModifierFlags) {

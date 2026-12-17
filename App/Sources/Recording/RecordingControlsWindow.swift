@@ -36,12 +36,13 @@ final class RecordingControlsWindow: NSPanel {
         self.collectionBehavior = [.canJoinAllSpaces, .transient]
         self.isMovableByWindowBackground = true
         self.sharingType = .none
+        self.hidesOnDeactivate = false
 
         let view = RecordingControlsView(recorder: recorder, onStop: onStop, onRestart: onRestart, onDelete: onDelete)
         self.contentView = NSHostingView(rootView: view)
     }
 
-    func show() { makeKeyAndOrderFront(nil) }
+    func show() { orderFrontRegardless() }
 }
 
 private struct RecordingControlsView: View {

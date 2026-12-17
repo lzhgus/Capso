@@ -173,6 +173,7 @@ final class RecordingCoordinator {
             showAreaSelectionOverlay()
         } else {
             selectionModeWindow?.setSelectedMode(mode)
+            CaptureOverlayWindow.focusOverlayUnderPointer(overlayWindows)
         }
     }
 
@@ -215,10 +216,11 @@ final class RecordingCoordinator {
             overlay.onShortcutAction = { [weak self] action in
                 self?.handleRecordingModeRequest(RecordingSelectionMode(action: action))
             }
-            overlay.activate(mode: mode)
+            overlay.activate(mode: mode, makeKey: false)
             overlayWindows.append(overlay)
         }
 
+        CaptureOverlayWindow.focusOverlayUnderPointer(overlayWindows)
         showSelectionModeWindow(selectedMode: selectedMode)
         if selectedMode == .area {
             CaptureOverlayWindow.attachWindowSnapCandidates(

@@ -58,9 +58,10 @@ final class OCRCoordinator {
             overlay.onCancelled = { [weak self] in
                 self?.dismissOverlay()
             }
-            overlay.activate(mode: .area)
+            overlay.activate(mode: .area, makeKey: false)
             overlayWindows.append(overlay)
         }
+        CaptureOverlayWindow.focusOverlayUnderPointer(overlayWindows)
     }
 
     private func performInstantOCR(rect: CGRect, screen: NSScreen) {

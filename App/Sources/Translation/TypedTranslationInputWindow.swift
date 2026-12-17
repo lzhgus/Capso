@@ -55,6 +55,21 @@ final class TypedTranslationInputWindow: NSPanel {
     func show() {
         NSApp.activate(ignoringOtherApps: true)
         makeKeyAndOrderFront(nil)
+        focusTextEditor()
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isVisible else { return }
+            self.focusTextEditor()
+        }
+    }
+
+    private func focusTextEditor() {
+        guard isVisible else { return }
+        contentView?.layoutSubtreeIfNeeded()
+        guard let textView = contentView?.firstSubview(of: NSTextView.self),
+              firstResponder !== textView else {
+            return
+        }
+        makeFirstResponder(textView)
     }
 
     override func close() {
@@ -66,7 +81,6 @@ final class TypedTranslationInputWindow: NSPanel {
 
 private struct TypedTranslationInputView: View {
     @State private var text = ""
-    @FocusState private var textEditorFocused: Bool
 
     let onSubmit: (String) -> Void
     let onCancel: () -> Void
@@ -94,7 +108,6 @@ private struct TypedTranslationInputView: View {
                     .font(.system(size: 14))
                     .scrollContentBackground(.hidden)
                     .padding(8)
-                    .focused($textEditorFocused)
                     .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
                     .overlay(
                         RoundedRectangle(cornerRadius: 8)
@@ -116,9 +129,6 @@ private struct TypedTranslationInputView: View {
         }
         .padding(20)
         .frame(width: 460, height: 300)
-        .onAppear {
-            textEditorFocused = true
-        }
     }
 
     private func submit() {

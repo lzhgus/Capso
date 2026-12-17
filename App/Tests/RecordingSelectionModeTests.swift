@@ -247,6 +247,132 @@ final class RecordingSelectionModeTests: XCTestCase {
         XCTAssertFalse(NSApp.windows.contains { $0 is CaptureOverlayWindow && $0.isVisible })
     }
 
+    func testSelectionModeWindowShowDoesNotStealKeyFocusFromCaptureOverlay() throws {
+        let suite = "RecordingSelectionModeTests.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        let screen = try XCTUnwrap(NSScreen.main)
+
+        let overlay = CaptureOverlayWindow(
+            screen: screen,
+            settings: settings,
+            handlesGlobalKeyEvents: true,
+            presetsDisabled: true,
+            allowsMultiWindowSelection: false,
+            smartSelection: .recording
+        )
+        let modeWindow = RecordingSelectionModeWindow(
+            screen: screen,
+            selectedMode: .area,
+            canUseLastArea: false,
+            onSelect: { _ in },
+            onCancel: {}
+        )
+        defer {
+            modeWindow.close()
+            overlay.deactivate()
+        }
+
+        overlay.activate(mode: .area)
+        let overlayWasKey = overlay.isKeyWindow
+        modeWindow.show()
+
+        XCTAssertTrue(modeWindow.isVisible)
+        XCTAssertTrue(modeWindow.canBecomeKey)
+        XCTAssertFalse(modeWindow.isKeyWindow)
+        XCTAssertEqual(overlay.isKeyWindow, overlayWasKey)
+        XCTAssertTrue(overlay.firstResponder === overlay.contentView)
+    }
+
+    func testRecordingSelectionFlowKeepsPointerOverlayFocusedForCenterLockAndShortcuts() async throws {
+        let suite = "RecordingSelectionModeTests.\(UUID().uuidString)"
+        defer {
+            closeRecordingSelectionWindows()
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        let coordinator = RecordingCoordinator(settings: settings)
+
+        coordinator.startRecordingFlow()
+        try await Task.sleep(for: .milliseconds(250))
+
+        let modeWindow = try XCTUnwrap(
+            NSApp.windows.first { $0 is RecordingSelectionModeWindow && $0.isVisible }
+                as? RecordingSelectionModeWindow
+        )
+        let visibleOverlays = NSApp.windows.compactMap { $0 as? CaptureOverlayWindow }.filter(\.isVisible)
+        let pointerOverlay = try XCTUnwrap(
+            CaptureOverlayWindow.overlayToFocus(
+                in: visibleOverlays,
+                preferredDisplayID: CaptureOverlayWindow.screenUnderPointer?.displayID
+            )
+        )
+
+        XCTAssertFalse(modeWindow.isKeyWindow)
+        XCTAssertTrue(pointerOverlay.firstResponder === pointerOverlay.contentView)
+
+        // Center-lock (Shift+C) routes through the active overlay's local key monitor.
+        let overlayView = try XCTUnwrap(pointerOverlay.contentView as? CaptureOverlayView)
+        let mouseDown = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: NSPoint(x: 180, y: 140),
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: pointerOverlay.windowNumber,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1
+        ))
+        let mouseDrag = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDragged,
+            location: NSPoint(x: 300, y: 200),
+            modifierFlags: .shift,
+            timestamp: 0,
+            windowNumber: pointerOverlay.windowNumber,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1
+        ))
+        let shiftFlags = try XCTUnwrap(NSEvent.keyEvent(
+            with: .flagsChanged,
+            location: .zero,
+            modifierFlags: .shift,
+            timestamp: 0,
+            windowNumber: pointerOverlay.windowNumber,
+            context: nil,
+            characters: "",
+            charactersIgnoringModifiers: "",
+            isARepeat: false,
+            keyCode: 56
+        ))
+        let centerLockKey = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: .shift,
+            timestamp: 0,
+            windowNumber: pointerOverlay.windowNumber,
+            context: nil,
+            characters: "c",
+            charactersIgnoringModifiers: "c",
+            isARepeat: false,
+            keyCode: 8
+        ))
+
+        overlayView.mouseDown(with: mouseDown)
+        overlayView.mouseDragged(with: mouseDrag)
+        overlayView.handleFlagsChanged(shiftFlags)
+        XCTAssertNil(pointerOverlay.handleLocalKeyEvent(centerLockKey))
+        XCTAssertEqual(overlayView.selectionRect, CGRect(x: 60, y: 20, width: 240, height: 240))
+
+        // Fullscreen shortcut ('f') also works through the key overlay.
+        XCTAssertNil(pointerOverlay.handleLocalKeyEvent(
+            try makeKeyEvent("f", keyCode: 3, windowNumber: pointerOverlay.windowNumber)
+        ))
+        XCTAssertTrue(NSApp.windows.contains { $0 is RecordingToolbarWindow && $0.isVisible })
+    }
+
     private func makeKeyEvent(_ characters: String, keyCode: UInt16, windowNumber: Int) throws -> NSEvent {
         try XCTUnwrap(NSEvent.keyEvent(
             with: .keyDown,

@@ -40,6 +40,63 @@ final class TranslationResultUXTests: XCTestCase {
         XCTAssertTrue(window.isVisible)
         XCTAssertNotNil(window.contentView)
         XCTAssertLessThan(window.frame.height, 400)
+        XCTAssertTrue(window.canBecomeKey)
+        XCTAssertFalse(window.isKeyWindow, "Recognizing card must float without stealing keyboard focus")
+    }
+
+    func testShowTranslationDoesNotStealFocus() {
+        let window = makeWindow(autoDismissDelay: 1)
+        let hostWindow = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 200, height: 120),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        hostWindow.isReleasedWhenClosed = false
+        defer {
+            window.close()
+            hostWindow.orderOut(nil)
+        }
+
+        hostWindow.makeKeyAndOrderFront(nil)
+        let hostWasKey = hostWindow.isKeyWindow
+
+        window.showRecognizing()
+        XCTAssertTrue(window.isVisible)
+        XCTAssertFalse(window.isKeyWindow)
+
+        let region = TextRegion(text: "Hello world", boundingBox: .zero, confidence: 1)
+        window.showTranslation(
+            regions: [region],
+            target: "ja",
+            provider: .apple,
+            providerConfig: TranslationProviderConfiguration(apiKey: "", endpoint: "", model: "")
+        )
+
+        XCTAssertTrue(window.isVisible)
+        XCTAssertTrue(window.canBecomeKey)
+        XCTAssertFalse(window.isKeyWindow, "Translation result card must not steal keyboard focus")
+        if hostWasKey {
+            XCTAssertTrue(hostWindow.isKeyWindow)
+        }
+    }
+
+    func testTypedTranslationInputWindowFocusesTextEditorOnShow() {
+        let window = TypedTranslationInputWindow(
+            onSubmit: { _ in },
+            onCancel: {},
+            onClose: {}
+        )
+        defer { window.close() }
+
+        window.show()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+
+        XCTAssertTrue(window.isVisible)
+        XCTAssertTrue(
+            window.firstResponder is NSTextView,
+            "TypedTranslationInputWindow should focus its TextEditor NSTextView on show, got \(String(describing: window.firstResponder))"
+        )
     }
 
     func testAutoDismissWaitsUntilTranslationCompletes() {

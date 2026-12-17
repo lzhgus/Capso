@@ -24,6 +24,7 @@ final class SelectionBorderWindow: NSPanel {
         self.hasShadow = false
         self.ignoresMouseEvents = true
         self.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        self.hidesOnDeactivate = false
 
         let borderView = SelectionBorderView(
             frame: NSRect(origin: .zero, size: paddedRect.size),
@@ -32,7 +33,7 @@ final class SelectionBorderWindow: NSPanel {
         self.contentView = borderView
     }
 
-    func show() { makeKeyAndOrderFront(nil) }
+    func show() { orderFrontRegardless() }
 }
 
 private class SelectionBorderView: NSView {

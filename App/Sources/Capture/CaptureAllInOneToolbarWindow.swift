@@ -9,10 +9,10 @@ final class CaptureAllInOneToolbarWindow {
     private static let minimumSelectionSize = CGSize(width: 24, height: 24)
     private static let toolbarCornerRadius: CGFloat = 16
 
-    private var selectionOverlayWindow: NSPanel?
+    private(set) var selectionOverlayWindow: NSPanel?
     private weak var selectionOverlayView: AllInOneSelectionOverlayView?
-    private var toolbarWindow: NSPanel?
-    private var annotationOverlay: CaptureAllInOneAnnotationOverlay?
+    private(set) var toolbarWindow: NSPanel?
+    private(set) var annotationOverlay: CaptureAllInOneAnnotationOverlay?
     private var globalEscMonitor: Any?
     private var localEscMonitor: Any?
     private var localFlagsMonitor: Any?
@@ -89,8 +89,11 @@ final class CaptureAllInOneToolbarWindow {
         annotationOverlay = nil
         removeSelectionMouseMonitor()
         toolbarWindow?.close()
+        // Clear hosted SwiftUI views immediately so view-owned monitors tear down before panel deallocation.
+        toolbarWindow?.contentView = nil
         toolbarWindow = nil
         selectionOverlayWindow?.close()
+        selectionOverlayWindow?.contentView = nil
         selectionOverlayWindow = nil
         selectionOverlayView = nil
     }
@@ -362,9 +365,25 @@ final class CaptureAllInOneToolbarWindow {
         )
     }
 
+    func owns(window: NSWindow?) -> Bool {
+        guard let window else { return false }
+        return window === selectionOverlayWindow
+            || window === toolbarWindow
+            || annotationOverlay?.owns(window: window) == true
+    }
+
+    private func makeAnnotationOverlay() -> CaptureAllInOneAnnotationOverlay {
+        let overlay = CaptureAllInOneAnnotationOverlay(screen: screen)
+        overlay.additionalShortcutWindowCheck = { [weak self] window in
+            guard let self else { return false }
+            return window === self.selectionOverlayWindow || window === self.toolbarWindow
+        }
+        return overlay
+    }
+
     private func showAnnotationOverlayIfPossible() {
         guard let sourceImage = croppedFrozenImage(for: screenLocalSelectionRect) else { return }
-        let overlay = CaptureAllInOneAnnotationOverlay(screen: screen)
+        let overlay = makeAnnotationOverlay()
         annotationOverlay = overlay
         overlay.show(
             sourceImage: sourceImage,
@@ -376,7 +395,7 @@ final class CaptureAllInOneToolbarWindow {
     private func updateAnnotationOverlayIfPossible(isLive: Bool) {
         guard let sourceImage = croppedFrozenImage(for: screenLocalSelectionRect) else { return }
         if annotationOverlay == nil {
-            let overlay = CaptureAllInOneAnnotationOverlay(screen: screen)
+            let overlay = makeAnnotationOverlay()
             annotationOverlay = overlay
             overlay.show(
                 sourceImage: sourceImage,
@@ -479,13 +498,15 @@ final class CaptureAllInOneToolbarWindow {
             Task { @MainActor in self?.onCancel?() }
         }
         localEscMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
-            self?.handleKeyboardEvent(event)
+            guard let self else { return event }
+            return self.handleKeyboardEvent(event)
         }
         // The toolbar panel can be key while the selection is being dragged, so
         // route flags changes to the selection view here too. Double delivery
         // (view + monitor) is a no-op.
         localFlagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
-            self?.selectionOverlayView?.handleFlagsChanged(event)
+            guard let self, self.owns(window: event.window) else { return event }
+            self.selectionOverlayView?.handleFlagsChanged(event)
             return event
         }
     }
@@ -506,6 +527,7 @@ final class CaptureAllInOneToolbarWindow {
     }
 
     private func handleKeyboardEvent(_ event: NSEvent) -> NSEvent? {
+        guard owns(window: event.window) else { return event }
         if selectionOverlayView?.handleCenterLockKeyEvent(event) == true {
             return nil
         }
@@ -632,7 +654,7 @@ private final class AllInOnePanel: NSPanel {
     var onEscape: (() -> Void)?
 
     override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { true }
+    override var canBecomeMain: Bool { false }
 
     override func keyDown(with event: NSEvent) {
         guard event.keyCode == 53 else {
