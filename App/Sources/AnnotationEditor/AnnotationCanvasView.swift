@@ -78,7 +78,8 @@ struct AnnotationCanvasView: NSViewRepresentable {
         // of swallowing it in a no-op wrapper.
         view.onMagnify = onMagnify
         view.onScroll = onScroll
-        view.squareCenterLockShortcut = AppSettings().squareCenterLockShortcut
+        view.squareCenterLockShortcut = context.coordinator.settings.squareCenterLockShortcut
+        context.coordinator.lastRefreshTrigger = refreshTrigger
         return view
     }
 
@@ -88,6 +89,20 @@ struct AnnotationCanvasView: NSViewRepresentable {
 
     func updateNSView(_ nsView: AnnotationCanvasNSView, context: Context) {
         let toolChanged = nsView.currentTool != currentTool
+        let needsRedraw =
+            nsView.sourceImage !== sourceImage ||
+            toolChanged ||
+            nsView.currentStyle != currentStyle ||
+            nsView.redactionMode != redactionMode ||
+            nsView.currentTextFontSize != textFontSize ||
+            nsView.currentTextFillColor != textFillColor ||
+            nsView.currentTextOutlineColor != textOutlineColor ||
+            nsView.currentTextGlyphStrokeColor != textGlyphStrokeColor ||
+            nsView.zoomScale != zoomScale ||
+            nsView.canvasOrigin != canvasOrigin ||
+            nsView.textRegions != textRegions ||
+            context.coordinator.lastRefreshTrigger != refreshTrigger
+
         nsView.sourceImage = sourceImage
         nsView.currentTool = currentTool
         nsView.currentStyle = currentStyle
@@ -111,18 +126,23 @@ struct AnnotationCanvasView: NSViewRepresentable {
         nsView.onTextEditingEnded = { onTextEditingEnded?() }
         nsView.onMagnify = onMagnify
         nsView.onScroll = onScroll
-        nsView.squareCenterLockShortcut = AppSettings().squareCenterLockShortcut
+        nsView.squareCenterLockShortcut = context.coordinator.settings.squareCenterLockShortcut
         if context.coordinator.lastCommitEditingTrigger != commitEditingTrigger {
             context.coordinator.lastCommitEditingTrigger = commitEditingTrigger
             nsView.commitTextEditingIfNeeded()
         }
-        nsView.needsDisplay = true
+        context.coordinator.lastRefreshTrigger = refreshTrigger
+        if needsRedraw {
+            nsView.needsDisplay = true
+        }
         if toolChanged {
             nsView.window?.invalidateCursorRects(for: nsView)
         }
     }
 
     final class Coordinator {
+        let settings = AppSettings()
         var lastCommitEditingTrigger = 0
+        var lastRefreshTrigger = 0
     }
 }

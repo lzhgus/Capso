@@ -33,10 +33,22 @@ public final class CursorOverlayProvider: Sendable {
         let clicks = sorted.filter { $0.type == .leftClick || $0.type == .rightClick }
         let ups = sorted.filter { $0.type == .mouseUp }.map(\.timestamp)
         self.clicks = clicks
-        self.releases = clicks.enumerated().map { index, click in
+        // Two-pointer sweep matches each click to its release in O(C + U_up).
+        var releases: [TimeInterval] = []
+        releases.reserveCapacity(clicks.count)
+        var upIndex = 0
+        for (index, click) in clicks.enumerated() {
             let nextClick = index + 1 < clicks.count ? clicks[index + 1].timestamp : .infinity
-            return ups.first { $0 >= click.timestamp && $0 < nextClick } ?? click.timestamp + Self.assumedPressLength
+            while upIndex < ups.count && ups[upIndex] < click.timestamp {
+                upIndex += 1
+            }
+            if upIndex < ups.count && ups[upIndex] < nextClick {
+                releases.append(ups[upIndex])
+            } else {
+                releases.append(click.timestamp + Self.assumedPressLength)
+            }
         }
+        self.releases = releases
 
         guard hidesIdleCursor else {
             self.idleGaps = []
@@ -55,19 +67,16 @@ public final class CursorOverlayProvider: Sendable {
     }
 
     public func clickScale(at time: TimeInterval) -> Double {
-        for click in clicks.reversed() {
-            let elapsed = time - click.timestamp
-            if elapsed < 0 { continue }
-            if elapsed > Self.clickDuration { break }
-            let progress = elapsed / Self.clickDuration
-            return Self.clickMinScale + (1.0 - Self.clickMinScale) * smoothstep(progress)
-        }
-        return 1.0
+        guard let index = lastIndex(in: clicks, atOrBefore: time, timestamp: \.timestamp) else { return 1.0 }
+        let elapsed = time - clicks[index].timestamp
+        guard elapsed <= Self.clickDuration else { return 1.0 }
+        let progress = elapsed / Self.clickDuration
+        return Self.clickMinScale + (1.0 - Self.clickMinScale) * smoothstep(progress)
     }
 
     /// The ripple at `time` as a radius (fraction of the full radius) and opacity, or `nil`.
     public func ripple(at time: TimeInterval) -> (radius: Double, opacity: Double)? {
-        guard let index = clicks.lastIndex(where: { $0.timestamp <= time }) else { return nil }
+        guard let index = lastIndex(in: clicks, atOrBefore: time, timestamp: \.timestamp) else { return nil }
         let down = clicks[index].timestamp
         let pressed = down + Self.ripplePressDuration
         let released = max(releases[index], pressed)
@@ -98,11 +107,32 @@ public final class CursorOverlayProvider: Sendable {
 
     /// 1 when the cursor is fully shown, 0 when hidden.
     public func opacity(at time: TimeInterval) -> Double {
-        guard let gap = idleGaps.first(where: { $0.start <= time && time < $0.end }) else { return 1 }
+        guard let index = lastIndex(in: idleGaps, atOrBefore: time, timestamp: \.start) else { return 1 }
+        let gap = idleGaps[index]
+        guard time < gap.end else { return 1 }
         let fadeOutStart = gap.start + Self.idleFadeDelay
         let fadeOut = (time - fadeOutStart) / Self.idleFadeDuration
         let fadeIn = (gap.end - time) / Self.idleFadeDuration
         return 1 - smoothstep(min(fadeOut, fadeIn))
+    }
+
+    private func lastIndex<T>(
+        in elements: [T],
+        atOrBefore time: TimeInterval,
+        timestamp: (T) -> TimeInterval
+    ) -> Int? {
+        guard !elements.isEmpty, timestamp(elements[0]) <= time else { return nil }
+        var lo = 0
+        var hi = elements.count - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if timestamp(elements[mid]) <= time {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        return lo
     }
 
     /// The cursor image as it should be drawn at `time` (click squeeze and idle fade

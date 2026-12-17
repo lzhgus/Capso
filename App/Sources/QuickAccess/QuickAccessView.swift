@@ -99,9 +99,11 @@ struct QuickAccessView: View {
         .onHover { hovering in
             isHovering = hovering
             onHoverChanged(hovering)
+            if hovering {
+                prepareDragFileIfNeeded()
+            }
         }
         .onAppear {
-            prepareDragFileIfNeeded()
             startAutoUploadIfNeeded()
         }
         .onDisappear { cleanupPreparedDragFile() }
@@ -187,9 +189,7 @@ struct QuickAccessView: View {
     }
 
     private var relativeTime: String {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .abbreviated
-        return formatter.localizedString(for: capturedAt, relativeTo: Date())
+        HistoryFormatters.relativeString(for: capturedAt)
     }
 
     // MARK: - Chrome (revealed on hover/focus)
@@ -655,21 +655,6 @@ private struct FailureToast: View {
     }
 
     private var message: String {
-        switch error {
-        case .invalidCredentials:
-            return String(localized: "Cloud credentials are invalid. Open Settings to fix.")
-        case .network(let underlying):
-            return String(localized: "Upload failed — network error: \(underlying)")
-        case .quotaExceeded:
-            return String(localized: "Cloud quota exceeded.")
-        case .publicAccessUnreachable:
-            return String(localized: "Upload OK but public URL unreachable. Check bucket settings.")
-        case .invalidURLPrefix(let reason):
-            return String(localized: "Cloud URL prefix is invalid: \(reason)")
-        case .notConfigured:
-            return String(localized: "Cloud sharing is not configured.")
-        case .unknown(let detail):
-            return String(localized: "Upload failed: \(detail)")
-        }
+        error.localizedSummary
     }
 }

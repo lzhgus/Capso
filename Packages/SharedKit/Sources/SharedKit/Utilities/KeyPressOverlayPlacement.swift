@@ -75,25 +75,16 @@ public enum KeyPressOverlayPlacement {
             max(0, margin),
             max(0, (recordingFrame.height - result.height) / 2)
         )
-        result.origin.x = clampedOrigin(
+        result.origin.x = OverlayPlacementMath.clampedOrigin(
             value: result.origin.x,
             lowerBound: recordingFrame.minX + horizontalMargin,
             upperBound: recordingFrame.maxX - result.width - horizontalMargin
         )
-        result.origin.y = clampedOrigin(
+        result.origin.y = OverlayPlacementMath.clampedOrigin(
             value: result.origin.y,
             lowerBound: recordingFrame.minY + verticalMargin,
             upperBound: recordingFrame.maxY - result.height - verticalMargin
         )
         return result
-    }
-
-    private static func clampedOrigin(
-        value: CGFloat,
-        lowerBound: CGFloat,
-        upperBound: CGFloat
-    ) -> CGFloat {
-        guard lowerBound <= upperBound else { return lowerBound }
-        return max(lowerBound, min(value, upperBound))
     }
 }

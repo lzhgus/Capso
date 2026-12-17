@@ -44,19 +44,40 @@ jobs:
             build
 
       - name: Test SharedKit
-        run: swift test --package-path Packages/SharedKit
+        run: swift test --package-path Packages/SharedKit --scratch-path "$RUNNER_TEMP/capso-spm/SharedKit" -Xcc -fmodules-cache-path="$RUNNER_TEMP/capso-clang-cache"
 
       - name: Test AnnotationKit
-        run: swift test --package-path Packages/AnnotationKit
+        run: swift test --package-path Packages/AnnotationKit --scratch-path "$RUNNER_TEMP/capso-spm/AnnotationKit" -Xcc -fmodules-cache-path="$RUNNER_TEMP/capso-clang-cache"
+
+      - name: Test CameraKit
+        run: swift test --package-path Packages/CameraKit --scratch-path "$RUNNER_TEMP/capso-spm/CameraKit" -Xcc -fmodules-cache-path="$RUNNER_TEMP/capso-clang-cache"
 
       - name: Test CaptureKit
-        run: swift test --package-path Packages/CaptureKit
+        run: swift test --package-path Packages/CaptureKit --scratch-path "$RUNNER_TEMP/capso-spm/CaptureKit" -Xcc -fmodules-cache-path="$RUNNER_TEMP/capso-clang-cache"
 
-      - name: Test RecordingKit
-        run: swift test --package-path Packages/RecordingKit
+      - name: Test EditorKit
+        run: swift test --package-path Packages/EditorKit --scratch-path "$RUNNER_TEMP/capso-spm/EditorKit" -Xcc -fmodules-cache-path="$RUNNER_TEMP/capso-clang-cache"
+
+      - name: Test EffectsKit
+        run: swift test --package-path Packages/EffectsKit --scratch-path "$RUNNER_TEMP/capso-spm/EffectsKit" -Xcc -fmodules-cache-path="$RUNNER_TEMP/capso-clang-cache"
+
+      - name: Test ExportKit
+        run: swift test --package-path Packages/ExportKit --scratch-path "$RUNNER_TEMP/capso-spm/ExportKit" -Xcc -fmodules-cache-path="$RUNNER_TEMP/capso-clang-cache"
+
+      - name: Test HistoryKit
+        run: swift test --package-path Packages/HistoryKit --scratch-path "$RUNNER_TEMP/capso-spm/HistoryKit" -Xcc -fmodules-cache-path="$RUNNER_TEMP/capso-clang-cache"
 
       - name: Test OCRKit
-        run: swift test --package-path Packages/OCRKit
+        run: swift test --package-path Packages/OCRKit --scratch-path "$RUNNER_TEMP/capso-spm/OCRKit" -Xcc -fmodules-cache-path="$RUNNER_TEMP/capso-clang-cache"
+
+      - name: Test RecordingKit
+        run: swift test --package-path Packages/RecordingKit --scratch-path "$RUNNER_TEMP/capso-spm/RecordingKit" -Xcc -fmodules-cache-path="$RUNNER_TEMP/capso-clang-cache"
+
+      - name: Test ShareKit
+        run: swift test --package-path Packages/ShareKit --scratch-path "$RUNNER_TEMP/capso-spm/ShareKit" -Xcc -fmodules-cache-path="$RUNNER_TEMP/capso-clang-cache"
+
+      - name: Test TranslationKit
+        run: swift test --package-path Packages/TranslationKit --scratch-path "$RUNNER_TEMP/capso-spm/TranslationKit" -Xcc -fmodules-cache-path="$RUNNER_TEMP/capso-clang-cache"
 
       - name: Test Capso app interactions
         run: |

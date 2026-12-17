@@ -164,6 +164,35 @@ public final class CursorSmoother: Sendable {
         var xs = [Double](repeating: 0, count: count)
         var ys = [Double](repeating: 0, count: count)
 
+        let events = telemetry.events
+        var eventCursor = 0
+
+        @inline(__always)
+        func monotonicRawPosition(at time: TimeInterval) -> (x: Double, y: Double) {
+            guard !events.isEmpty else { return (0, 0) }
+            if events.count == 1 || time <= events[0].timestamp {
+                return (events[0].x, events[0].y)
+            }
+            let lastIndex = events.count - 1
+            if time >= events[lastIndex].timestamp {
+                return (events[lastIndex].x, events[lastIndex].y)
+            }
+            while eventCursor + 1 < lastIndex && events[eventCursor + 1].timestamp <= time {
+                eventCursor += 1
+            }
+            let before = events[eventCursor]
+            let after = events[eventCursor + 1]
+            let span = after.timestamp - before.timestamp
+            guard span > 0, span <= Self.maxInterpolationGap else {
+                return (before.x, before.y)
+            }
+            let t = (time - before.timestamp) / span
+            return (
+                before.x + t * (after.x - before.x),
+                before.y + t * (after.y - before.y)
+            )
+        }
+
         if config.enabled {
             var spring = Spring2D(
                 stiffness: config.stiffness,
@@ -172,12 +201,12 @@ public final class CursorSmoother: Sendable {
             )
 
             // Seed the spring at the first raw position so we don't start from (0,0).
-            let seed = rawPosition(at: 0)
+            let seed = monotonicRawPosition(at: 0)
             spring.reset(x: seed.x, y: seed.y)
 
             for i in 0..<count {
                 let t = Double(i) * dt
-                let raw = rawPosition(at: t)
+                let raw = monotonicRawPosition(at: t)
                 let pos = spring.step(towardX: raw.x, y: raw.y, deltaTime: dt)
                 xs[i] = pos.x
                 ys[i] = pos.y
@@ -195,7 +224,7 @@ public final class CursorSmoother: Sendable {
             // Smoothing disabled: copy raw positions verbatim.
             for i in 0..<count {
                 let t = Double(i) * dt
-                let raw = rawPosition(at: t)
+                let raw = monotonicRawPosition(at: t)
                 xs[i] = raw.x
                 ys[i] = raw.y
             }

@@ -54,7 +54,7 @@ public enum ArrowHeadStyle: String, Codable, CaseIterable, Sendable {
     case tapered
 }
 
-public struct StrokeStyle: Sendable {
+public struct StrokeStyle: Sendable, Equatable {
     public var color: AnnotationColor
     public var lineWidth: CGFloat
     public var opacity: CGFloat

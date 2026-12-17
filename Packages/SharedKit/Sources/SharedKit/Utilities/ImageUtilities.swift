@@ -1,6 +1,8 @@
 // Packages/SharedKit/Sources/SharedKit/Utilities/ImageUtilities.swift
 import AppKit
 import CoreGraphics
+import ImageIO
+import UniformTypeIdentifiers
 
 public enum ImageUtilities {
     static let jpegPasteboardType = NSPasteboard.PasteboardType("public.jpeg")
@@ -15,13 +17,11 @@ public enum ImageUtilities {
     }
 
     public static func pngData(from cgImage: CGImage) -> Data? {
-        let rep = NSBitmapImageRep(cgImage: cgImage)
-        return rep.representation(using: .png, properties: [:])
+        encodeImageIO(cgImage, type: .png)
     }
 
     public static func tiffData(from cgImage: CGImage) -> Data? {
-        let rep = NSBitmapImageRep(cgImage: cgImage)
-        return rep.representation(using: .tiff, properties: [:])
+        encodeImageIO(cgImage, type: .tiff)
     }
 
     /// Copies an explicitly encoded image to the pasteboard.
@@ -58,8 +58,27 @@ public enum ImageUtilities {
     }
 
     public static func jpegData(from cgImage: CGImage, quality: Double = 0.85) -> Data? {
-        let rep = NSBitmapImageRep(cgImage: cgImage)
-        return rep.representation(using: .jpeg, properties: [.compressionFactor: quality])
+        encodeImageIO(
+            cgImage,
+            type: .jpeg,
+            properties: [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary
+        )
+    }
+
+    static func encodeImageIO(
+        _ cgImage: CGImage,
+        type: UTType,
+        properties: CFDictionary? = nil
+    ) -> Data? {
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(
+            data, type.identifier as CFString, 1, nil
+        ) else {
+            return nil
+        }
+        CGImageDestinationAddImage(destination, cgImage, properties)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return data as Data
     }
 
     public static func dimensionString(for cgImage: CGImage) -> String {

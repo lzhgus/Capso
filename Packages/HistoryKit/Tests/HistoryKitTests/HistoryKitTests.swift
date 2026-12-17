@@ -1,11 +1,9 @@
 // Packages/HistoryKit/Tests/HistoryKitTests/HistoryKitTests.swift
 import Testing
 @testable import HistoryKit
+import CoreGraphics
 import Foundation
-
-@Test func placeholder() async throws {
-    // Placeholder test
-}
+import ImageIO
 
 @Test("setCloudURL round-trips through GRDB")
 func setCloudURLRoundTrip() throws {
@@ -186,4 +184,170 @@ func collectionsLifecycleAndRetentionProtection() throws {
     #expect(orphanedFromDelete.map(\.id) == [page2.id])
     #expect(try store.count(filter: .collections) == 0)
     #expect(try store.fetchAll(filter: .screenshots).map(\.id) == [screenshot.id])
+}
+
+@Test("fetchCollectionSummaries handles empty and populated collections and clearAll removes all records and files")
+func collectionSummariesAndClearAll() throws {
+    let tmpDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+    let store = try HistoryStore(directory: tmpDir)
+    let olderDate = Date(timeIntervalSince1970: 1_000)
+    let newerDate = Date(timeIntervalSince1970: 2_000)
+
+    let emptyCollection = HistoryCollection(title: "Empty Deck", createdAt: olderDate, updatedAt: olderDate)
+    let filledCollection = HistoryCollection(title: "Slides", createdAt: newerDate, updatedAt: newerDate)
+    try store.createCollection(emptyCollection)
+    try store.createCollection(filledCollection)
+
+    let page1 = HistoryEntry(
+        createdAt: newerDate,
+        captureMode: .pdfPage,
+        imageWidth: 1200,
+        imageHeight: 900,
+        thumbnailFileName: "t.jpg",
+        fullImageFileName: "capture.png",
+        fileSize: 100
+    )
+    let page2 = HistoryEntry(
+        createdAt: newerDate,
+        captureMode: .pdfPage,
+        imageWidth: 1200,
+        imageHeight: 900,
+        thumbnailFileName: "t.jpg",
+        fullImageFileName: "capture.png",
+        fileSize: 100
+    )
+    try store.insertEntryAndAddToCollection(page1, collectionID: filledCollection.id)
+    try store.insertEntryAndAddToCollection(page2, collectionID: filledCollection.id)
+
+    // Create dummy entry directory to verify clearAll removes disk files too.
+    let entryDir = store.entriesDirectory.appendingPathComponent(page1.id.uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: entryDir, withIntermediateDirectories: true)
+    try Data([1, 2, 3]).write(to: entryDir.appendingPathComponent("capture.png"))
+
+    let summaries = try store.fetchCollectionSummaries()
+    #expect(summaries.count == 2)
+    #expect(summaries[0].collection.id == filledCollection.id)
+    #expect(summaries[0].pageCount == 2)
+    #expect(summaries[0].coverEntry?.id == page1.id)
+    #expect(summaries[1].collection.id == emptyCollection.id)
+    #expect(summaries[1].pageCount == 0)
+    #expect(summaries[1].coverEntry == nil)
+
+    try HistoryCleanup.clearAll(store: store)
+    #expect(try store.fetchAllIncludingCollectionPages().isEmpty)
+    #expect(try store.fetchCollectionSummaries().isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: entryDir.path))
+}
+
+@Test("ThumbnailGenerator does not upscale small images and caps tall scroll captures")
+func thumbnailGeneratorBounds() throws {
+    func makeImage(width: Int, height: Int) throws -> CGImage {
+        let ctx = try #require(CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        ctx.setFillColor(CGColor(red: 0.2, green: 0.5, blue: 0.8, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        return try #require(ctx.makeImage())
+    }
+
+    func decodedSize(_ data: Data) throws -> (width: Int, height: Int) {
+        let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        return (image.width, image.height)
+    }
+
+    // Small image must not be upscaled to 640px.
+    let smallData = try #require(ThumbnailGenerator.generateThumbnail(from: try makeImage(width: 120, height: 80)))
+    let smallSize = try decodedSize(smallData)
+    #expect(smallSize.width == 120)
+    #expect(smallSize.height == 80)
+
+    // Wide desktop image scales down to 640px wide.
+    let wideData = try #require(ThumbnailGenerator.generateThumbnail(from: try makeImage(width: 2560, height: 1440)))
+    let wideSize = try decodedSize(wideData)
+    #expect(wideSize.width == 640)
+    #expect(wideSize.height == 360)
+
+    // Tall scrolling screenshot caps height at <= 1280 while preserving aspect ratio.
+    let tallData = try #require(ThumbnailGenerator.generateThumbnail(from: try makeImage(width: 800, height: 16000)))
+    let tallSize = try decodedSize(tallData)
+    #expect(tallSize.height <= 1280)
+    #expect(tallSize.width == 64)
+}
+
+@Test("removeEntries chunks deletions cleanly for more than 1000 entry IDs")
+func removeMoreThan1000EntriesFromCollection() throws {
+    let tmpDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+    let store = try HistoryStore(directory: tmpDir)
+    let collection = HistoryCollection(title: "Large Deck")
+    try store.createCollection(collection)
+
+    let removedPageCount = 1_050
+    var removedPageIDs: [UUID] = []
+    removedPageIDs.reserveCapacity(removedPageCount)
+
+    for index in 0..<removedPageCount {
+        let entry = HistoryEntry(
+            captureMode: .pdfPage,
+            imageWidth: 100,
+            imageHeight: 100,
+            sourceAppName: "Large Deck",
+            sourceWindowTitle: "Page \(index + 1)",
+            thumbnailFileName: "t.jpg",
+            fullImageFileName: "capture.png",
+            fileSize: 64
+        )
+        try store.insert(entry)
+        removedPageIDs.append(entry.id)
+    }
+
+    let keptScreenshot = HistoryEntry(
+        captureMode: .area,
+        imageWidth: 100,
+        imageHeight: 100,
+        sourceAppName: "Safari",
+        thumbnailFileName: "t.jpg",
+        fullImageFileName: "capture.png",
+        fileSize: 128
+    )
+    let survivorPage = HistoryEntry(
+        captureMode: .pdfPage,
+        imageWidth: 100,
+        imageHeight: 100,
+        sourceAppName: "Large Deck",
+        sourceWindowTitle: "Survivor",
+        thumbnailFileName: "t.jpg",
+        fullImageFileName: "capture.png",
+        fileSize: 64
+    )
+    try store.insert(keptScreenshot)
+    try store.insert(survivorPage)
+
+    let allCollectionEntryIDs = removedPageIDs + [keptScreenshot.id, survivorPage.id]
+    try store.addEntries(allCollectionEntryIDs, toCollection: collection.id)
+    #expect(try store.fetchCollectionEntries(collectionID: collection.id).count == removedPageCount + 2)
+
+    // Remove 1,051 IDs (> 999 SQLite bind limit) spanning multiple sqlBatchSize chunks.
+    let idsToRemove = removedPageIDs + [keptScreenshot.id]
+    let orphaned = try store.removeEntries(idsToRemove, fromCollection: collection.id)
+
+    #expect(orphaned.count == removedPageCount)
+    #expect(Set(orphaned.map(\.id)) == Set(removedPageIDs))
+    #expect(try store.fetchCollectionEntries(collectionID: collection.id).map(\.id) == [survivorPage.id])
+    #expect(try store.fetchAll(filter: .screenshots).map(\.id) == [keptScreenshot.id])
+    #expect(Set(try store.fetchAllIncludingCollectionPages().map(\.id)) == Set([keptScreenshot.id, survivorPage.id]))
 }

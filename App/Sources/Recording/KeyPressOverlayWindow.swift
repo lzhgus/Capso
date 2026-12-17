@@ -74,7 +74,11 @@ final class KeyPressOverlayWindow: NSPanel {
         )
     }
 
+    nonisolated(unsafe) private var persistOffsetWorkItem: DispatchWorkItem?
+    private var pendingOffset: (x: Double, y: Double)?
+
     deinit {
+        persistOffsetWorkItem?.cancel()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -83,6 +87,7 @@ final class KeyPressOverlayWindow: NSPanel {
     }
 
     func hideAndClose() {
+        flushPendingOffsetIfNeeded()
         NSObject.cancelPreviousPerformRequests(withTarget: self)
         orderOut(nil)
         close()
@@ -217,6 +222,22 @@ final class KeyPressOverlayWindow: NSPanel {
             windowOrigin: clamped.origin,
             recordingFrame: recordingFrame
         )
+        pendingOffset = off
+        persistOffsetWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                self?.flushPendingOffsetIfNeeded()
+            }
+        }
+        persistOffsetWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+    }
+
+    private func flushPendingOffsetIfNeeded() {
+        persistOffsetWorkItem?.cancel()
+        persistOffsetWorkItem = nil
+        guard let off = pendingOffset else { return }
+        pendingOffset = nil
         settings.keyPressOverlayOffsetX = off.x
         settings.keyPressOverlayOffsetY = off.y
     }

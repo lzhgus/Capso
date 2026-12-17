@@ -31,7 +31,12 @@ struct HistoryCollectionDetailView: View {
     }
 
     private var insertIndexAfterSelection: Int? {
-        guard let anchorID, let idx = entries.firstIndex(of: entries.first(where: { $0.id == anchorID }) ?? entries[0]) else {
+        Self.insertIndex(after: anchorID, in: entries)
+    }
+
+    static func insertIndex(after anchorID: UUID?, in entries: [HistoryEntry]) -> Int? {
+        guard let anchorID,
+              let idx = entries.firstIndex(where: { $0.id == anchorID }) else {
             return nil
         }
         return idx + 1
@@ -43,23 +48,9 @@ struct HistoryCollectionDetailView: View {
             Divider()
 
             if let progress = coordinator.pdfImportProgress {
-                HStack(spacing: 10) {
-                    ProgressView(value: progress.fraction)
-                        .frame(width: 120)
-                    Text("Importing \(progress.fileName) (\(progress.completedPages)/\(progress.totalPages))…")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    Spacer()
-                    Button("Cancel") {
-                        coordinator.cancelPDFImport()
-                    }
-                    .buttonStyle(.borderless)
-                    .font(.system(size: 11.5, weight: .medium))
+                HistoryPDFImportProgressBanner(progress: progress) {
+                    coordinator.cancelPDFImport()
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 7)
-                .background(.quaternary.opacity(0.25))
                 Divider()
             }
 
@@ -113,11 +104,7 @@ struct HistoryCollectionDetailView: View {
         }
         .overlay {
             if isExternalDropTargeted {
-                RoundedRectangle(cornerRadius: 10)
-                    .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
-                    .background(Color.accentColor.opacity(0.08))
-                    .padding(6)
-                    .allowsHitTesting(false)
+                HistoryDropBorderOverlay()
             }
         }
         .onDrop(of: [.fileURL], isTargeted: $isExternalDropTargeted, perform: handleExternalFileDrop)
@@ -130,24 +117,14 @@ struct HistoryCollectionDetailView: View {
             )
         }
         .sheet(isPresented: $showRenameSheet) {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("Rename PDF Collection")
-                    .font(.system(size: 14, weight: .semibold))
-                TextField("Collection Title", text: $renameDraft)
-                    .textFieldStyle(.roundedBorder)
-                HStack {
-                    Spacer()
-                    Button("Cancel") { showRenameSheet = false }
-                    Button("Save") {
-                        coordinator.renameCollection(collection.id, to: renameDraft)
-                        showRenameSheet = false
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(renameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            HistoryRenameCollectionSheet(
+                title: $renameDraft,
+                onCancel: { showRenameSheet = false },
+                onSave: {
+                    coordinator.renameCollection(collection.id, to: renameDraft)
+                    showRenameSheet = false
                 }
-            }
-            .padding(20)
-            .frame(width: 300)
+            )
         }
     }
 
@@ -322,46 +299,29 @@ struct HistoryCollectionDetailView: View {
     // MARK: - Helpers
 
     private func updateColumns(_ width: CGFloat) {
-        columns = max(1, Int((width - 32 + 12) / (165 + 12)))
+        columns = HistoryGridSelection.columnCount(for: width)
     }
 
     private func select(_ id: UUID, modifiers: NSEvent.ModifierFlags) {
         isGridFocused = true
-        let ids = entries.map(\.id)
-        if modifiers.contains(.command) {
-            if selection.remove(id) == nil { selection.insert(id) }
-            anchorID = id
-        } else if modifiers.contains(.shift), let anchorID,
-                  let from = ids.firstIndex(of: anchorID), let to = ids.firstIndex(of: id) {
-            selection = Set(ids[min(from, to)...max(from, to)])
-        } else {
-            selection = [id]
-            anchorID = id
-        }
+        HistoryGridSelection.applyClick(
+            id: id,
+            orderedIDs: entries.map(\.id),
+            modifiers: modifiers,
+            selection: &selection,
+            anchorID: &anchorID
+        )
     }
 
     private func moveSelection(_ key: KeyEquivalent, extending: Bool) {
-        let ids = entries.map(\.id)
-        guard !ids.isEmpty else { return }
-        guard let current = anchorID.flatMap(ids.firstIndex(of:)) else {
-            selection = [ids[0]]
-            anchorID = ids[0]
-            return
-        }
-        let step: Int
-        switch key {
-        case .leftArrow: step = -1
-        case .rightArrow: step = 1
-        case .upArrow: step = -columns
-        default: step = columns
-        }
-        let next = ids[min(max(current + step, 0), ids.count - 1)]
-        if extending {
-            selection.insert(next)
-        } else {
-            selection = [next]
-        }
-        anchorID = next
+        HistoryGridSelection.move(
+            key,
+            extending: extending,
+            columns: columns,
+            orderedIDs: entries.map(\.id),
+            selection: &selection,
+            anchorID: &anchorID
+        )
     }
 
     private func handleExternalFileDrop(providers: [NSItemProvider]) -> Bool {
@@ -403,9 +363,6 @@ private struct CollectionPageDropDelegate: DropDelegate {
     func dropEntered(info: DropInfo) {
         guard let draggingEntryID, draggingEntryID != targetEntryID else { return }
         dropTargetEntryID = targetEntryID
-        withAnimation(.easeInOut(duration: 0.15)) {
-            coordinator.moveEntry(draggingEntryID, before: targetEntryID, inCollection: collectionID)
-        }
     }
 
     func dropExited(info: DropInfo) {
@@ -419,6 +376,11 @@ private struct CollectionPageDropDelegate: DropDelegate {
     }
 
     func performDrop(info: DropInfo) -> Bool {
+        if let draggingEntryID, draggingEntryID != targetEntryID {
+            withAnimation(.easeInOut(duration: 0.15)) {
+                coordinator.moveEntry(draggingEntryID, before: targetEntryID, inCollection: collectionID)
+            }
+        }
         draggingEntryID = nil
         dropTargetEntryID = nil
         return true
@@ -560,10 +522,12 @@ private struct PickerScreenshotTile: View {
             RoundedRectangle(cornerRadius: 8)
                 .strokeBorder(orderBadge != nil ? Color.accentColor : .white.opacity(0.06), lineWidth: orderBadge != nil ? 2 : 0.5)
         )
-        .onAppear {
-            if let url = coordinator.thumbnailURL(for: entry) {
-                thumbnail = NSImage(contentsOf: url)
+        .task(id: entry.id) {
+            if let cached = coordinator.cachedThumbnail(for: entry) {
+                thumbnail = cached
+                return
             }
+            thumbnail = await coordinator.loadThumbnail(for: entry)
         }
     }
 }

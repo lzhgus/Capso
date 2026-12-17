@@ -13,40 +13,6 @@ struct HistoryView: View {
     @State private var isDropTargeted = false
     @FocusState private var isGridFocused: Bool
 
-    private var groupedEntries: [(String, [HistoryEntry])] {
-        let calendar = Calendar.current
-        let now = Date()
-        var groups: [String: [HistoryEntry]] = [:]
-        var order: [String] = []
-
-        for entry in coordinator.entries {
-            let key: String
-            if calendar.isDateInToday(entry.createdAt) {
-                key = String(localized: "Today")
-            } else if calendar.isDateInYesterday(entry.createdAt) {
-                key = String(localized: "Yesterday")
-            } else if let daysAgo = calendar.dateComponents([.day], from: entry.createdAt, to: now).day, daysAgo < 7 {
-                let formatter = DateFormatter()
-                formatter.dateFormat = "EEEE"
-                key = formatter.string(from: entry.createdAt)
-            } else {
-                let formatter = DateFormatter()
-                formatter.dateFormat = "MMM d, yyyy"
-                key = formatter.string(from: entry.createdAt)
-            }
-
-            if groups[key] == nil {
-                order.append(key)
-            }
-            groups[key, default: []].append(entry)
-        }
-
-        return order.compactMap { key in
-            guard let entries = groups[key] else { return nil }
-            return (key, entries)
-        }
-    }
-
     private var showsCollectionsSection: Bool {
         switch coordinator.currentFilter {
         case .all:
@@ -94,7 +60,9 @@ struct HistoryView: View {
             Divider()
 
             if let progress = coordinator.pdfImportProgress {
-                pdfImportProgressBanner(progress)
+                HistoryPDFImportProgressBanner(progress: progress) {
+                    coordinator.cancelPDFImport()
+                }
                 Divider()
             }
 
@@ -114,7 +82,7 @@ struct HistoryView: View {
                             }
 
                             if coordinator.currentFilter != .collections {
-                                ForEach(groupedEntries, id: \.0) { section, entries in
+                                ForEach(coordinator.groupedEntries, id: \.0) { section, entries in
                                     sectionView(title: section, count: entries.count, entries: entries)
                                 }
                             }
@@ -151,11 +119,7 @@ struct HistoryView: View {
         }
         .overlay {
             if isDropTargeted {
-                RoundedRectangle(cornerRadius: 10)
-                    .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
-                    .background(Color.accentColor.opacity(0.08))
-                    .padding(6)
-                    .allowsHitTesting(false)
+                HistoryDropBorderOverlay()
             }
         }
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted, perform: handlePDFDrop)
@@ -237,26 +201,6 @@ struct HistoryView: View {
     }
 
     // MARK: - PDF Import Banners
-
-    private func pdfImportProgressBanner(_ progress: HistoryCoordinator.PDFImportProgress) -> some View {
-        HStack(spacing: 10) {
-            ProgressView(value: progress.fraction)
-                .frame(width: 120)
-            Text("Importing \(progress.fileName) (\(progress.completedPages)/\(progress.totalPages))…")
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-            Spacer()
-            Button("Cancel") {
-                coordinator.cancelPDFImport()
-            }
-            .buttonStyle(.borderless)
-            .font(.system(size: 11.5, weight: .medium))
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 7)
-        .background(.quaternary.opacity(0.25))
-    }
 
     private func pdfImportErrorBanner(_ message: String) -> some View {
         HStack(spacing: 8) {
@@ -347,18 +291,22 @@ struct HistoryView: View {
                 }
             }
 
+            let selectedShots = selectedScreenshots
+            let useBatchSelection = selectedShots.count > 1
+
             LazyVGrid(
                 columns: [GridItem(.adaptive(minimum: 165), spacing: 12)],
                 spacing: 12
             ) {
                 ForEach(entries) { entry in
-                    let collectionTargets: [HistoryEntry] = selection.contains(entry.id) && selectedScreenshots.count > 1
-                        ? selectedScreenshots
+                    let isSelected = selection.contains(entry.id)
+                    let collectionTargets: [HistoryEntry] = isSelected && useBatchSelection
+                        ? selectedShots
                         : [entry]
                     HistoryItemView(
                         entry: entry,
                         coordinator: coordinator,
-                        isSelected: selection.contains(entry.id),
+                        isSelected: isSelected,
                         entriesForCollectionAction: collectionTargets
                     )
                     .id(entry.id)
@@ -413,46 +361,29 @@ struct HistoryView: View {
     }
 
     private func updateColumns(_ width: CGFloat) {
-        columns = max(1, Int((width - 32 + 12) / (165 + 12)))
+        columns = HistoryGridSelection.columnCount(for: width)
     }
 
     private func select(_ id: UUID, modifiers: NSEvent.ModifierFlags) {
         isGridFocused = true
-        let ids = coordinator.entries.map(\.id)
-        if modifiers.contains(.command) {
-            if selection.remove(id) == nil { selection.insert(id) }
-            anchorID = id
-        } else if modifiers.contains(.shift), let anchorID,
-                  let from = ids.firstIndex(of: anchorID), let to = ids.firstIndex(of: id) {
-            selection = Set(ids[min(from, to)...max(from, to)])
-        } else {
-            selection = [id]
-            anchorID = id
-        }
+        HistoryGridSelection.applyClick(
+            id: id,
+            orderedIDs: coordinator.entries.map(\.id),
+            modifiers: modifiers,
+            selection: &selection,
+            anchorID: &anchorID
+        )
     }
 
     private func moveSelection(_ key: KeyEquivalent, extending: Bool) {
-        let ids = coordinator.entries.map(\.id)
-        guard !ids.isEmpty else { return }
-        guard let current = anchorID.flatMap(ids.firstIndex(of:)) else {
-            selection = [ids[0]]
-            anchorID = ids[0]
-            return
-        }
-        let step: Int
-        switch key {
-        case .leftArrow: step = -1
-        case .rightArrow: step = 1
-        case .upArrow: step = -columns
-        default: step = columns
-        }
-        let next = ids[min(max(current + step, 0), ids.count - 1)]
-        if extending {
-            selection.insert(next)
-        } else {
-            selection = [next]
-        }
-        anchorID = next
+        HistoryGridSelection.move(
+            key,
+            extending: extending,
+            columns: columns,
+            orderedIDs: coordinator.entries.map(\.id),
+            selection: &selection,
+            anchorID: &anchorID
+        )
     }
 
     private func confirmDelete(_ entries: [HistoryEntry]) {
@@ -544,7 +475,7 @@ struct HistoryView: View {
                 .fill(.tertiary)
                 .frame(width: 2.5, height: 2.5)
 
-            Text(formattedSize(coordinator.totalSize))
+            Text(HistoryFormatters.formattedSize(coordinator.totalSize))
                 .font(.system(size: 11))
                 .foregroundStyle(.tertiary)
 
@@ -557,12 +488,6 @@ struct HistoryView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 5)
-    }
-
-    private func formattedSize(_ bytes: Int64) -> String {
-        let formatter = ByteCountFormatter()
-        formatter.countStyle = .file
-        return formatter.string(fromByteCount: bytes)
     }
 }
 
@@ -578,9 +503,12 @@ private struct HistoryCollectionCard: View {
     @State private var renameDraft = ""
 
     private var timeString: String {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .abbreviated
-        return formatter.localizedString(for: summary.collection.updatedAt, relativeTo: Date())
+        HistoryFormatters.relativeString(for: summary.collection.updatedAt)
+    }
+
+    private var coverLoadKey: String {
+        guard let cover = summary.coverEntry else { return "none" }
+        return "\(cover.id.uuidString):\(cover.fileSize)"
     }
 
     var body: some View {
@@ -666,9 +594,17 @@ private struct HistoryCollectionCard: View {
         .onTapGesture {
             coordinator.openCollection(summary.id)
         }
-        .onAppear { loadCover() }
-        .onChange(of: summary.coverEntry?.id) { _, _ in loadCover() }
-        .onChange(of: summary.coverEntry?.fileSize) { _, _ in loadCover() }
+        .task(id: coverLoadKey) {
+            guard let cover = summary.coverEntry else {
+                coverImage = nil
+                return
+            }
+            if let cached = coordinator.cachedThumbnail(for: cover) {
+                coverImage = cached
+                return
+            }
+            coverImage = await coordinator.loadThumbnail(for: cover)
+        }
         .contextMenu {
             Button("Open") { coordinator.openCollection(summary.id) }
             Button("Export PDF…") { coordinator.exportCollectionAsPDF(summary.collection) }
@@ -682,24 +618,14 @@ private struct HistoryCollectionCard: View {
             }
         }
         .sheet(isPresented: $showRenameSheet) {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("Rename PDF Collection")
-                    .font(.system(size: 14, weight: .semibold))
-                TextField("Collection Title", text: $renameDraft)
-                    .textFieldStyle(.roundedBorder)
-                HStack {
-                    Spacer()
-                    Button("Cancel") { showRenameSheet = false }
-                    Button("Save") {
-                        coordinator.renameCollection(summary.id, to: renameDraft)
-                        showRenameSheet = false
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(renameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            HistoryRenameCollectionSheet(
+                title: $renameDraft,
+                onCancel: { showRenameSheet = false },
+                onSave: {
+                    coordinator.renameCollection(summary.id, to: renameDraft)
+                    showRenameSheet = false
                 }
-            }
-            .padding(20)
-            .frame(width: 300)
+            )
         }
     }
 
@@ -735,15 +661,6 @@ private struct HistoryCollectionCard: View {
         }
         .buttonStyle(.plain)
         .help(help)
-    }
-
-    private func loadCover() {
-        guard let cover = summary.coverEntry,
-              let url = coordinator.thumbnailURL(for: cover) else {
-            coverImage = nil
-            return
-        }
-        coverImage = NSImage(contentsOf: url)
     }
 
     private func confirmDeleteCollection() {

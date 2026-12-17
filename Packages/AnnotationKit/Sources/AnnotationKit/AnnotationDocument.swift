@@ -11,6 +11,7 @@ public final class AnnotationDocument {
     public private(set) var selectedObjectID: ObjectID?
     public private(set) var cropRect: CGRect?
 
+    private static let maxUndoDepth = 50
     private var undoStack: [Snapshot] = []
     private var redoStack: [Snapshot] = []
 
@@ -133,6 +134,9 @@ public final class AnnotationDocument {
 
     private func pushUndo() {
         undoStack.append(currentSnapshot())
+        if undoStack.count > Self.maxUndoDepth {
+            undoStack.removeFirst(undoStack.count - Self.maxUndoDepth)
+        }
         redoStack.removeAll()
     }
 

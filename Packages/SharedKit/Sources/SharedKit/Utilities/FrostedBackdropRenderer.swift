@@ -1,0 +1,67 @@
+// Packages/SharedKit/Sources/SharedKit/Utilities/FrostedBackdropRenderer.swift
+import CoreGraphics
+import CoreImage
+
+/// Shared Core Image renderer for frosted / liquid-glass blurred backdrops.
+/// Reuses a single `CIContext` and downsamples 4× before large-radius Gaussian
+/// blur (`radius / 4`) to reduce pixel throughput by ~16× with visually identical output.
+public enum FrostedBackdropRenderer {
+    private static let sharedCIContext = CIContext(options: [.cacheIntermediates: false])
+
+    public static func render(
+        from image: CGImage,
+        targetSize: CGSize,
+        overshoot: CGFloat,
+        saturation: CGFloat,
+        contrast: CGFloat,
+        blurRadius: CGFloat
+    ) -> CGImage? {
+        let srcW = CGFloat(image.width)
+        let srcH = CGFloat(image.height)
+        guard srcW > 0, srcH > 0, targetSize.width > 0, targetSize.height > 0 else { return nil }
+
+        // Downsample 4× for large images so large-radius Gaussian blur runs ~16× faster.
+        let downsample: CGFloat = (targetSize.width >= 320 && targetSize.height >= 320) ? 4.0 : 1.0
+        let workSize = CGSize(
+            width: max(1, (targetSize.width / downsample).rounded(.up)),
+            height: max(1, (targetSize.height / downsample).rounded(.up))
+        )
+
+        let coverScale = max(workSize.width / srcW, workSize.height / srcH) * overshoot
+        var ci = CIImage(cgImage: image)
+            .transformed(by: CGAffineTransform(scaleX: coverScale, y: coverScale))
+
+        let tx = (workSize.width - ci.extent.width) / 2 - ci.extent.minX
+        let ty = (workSize.height - ci.extent.height) / 2 - ci.extent.minY
+        ci = ci.transformed(by: CGAffineTransform(translationX: tx, y: ty))
+
+        if let filter = CIFilter(name: "CIColorControls", parameters: [
+            kCIInputImageKey: ci,
+            kCIInputSaturationKey: saturation,
+            kCIInputBrightnessKey: 0.0,
+            kCIInputContrastKey: contrast,
+        ]), let output = filter.outputImage {
+            ci = output
+        }
+
+        let clamped = ci.clampedToExtent()
+        if let filter = CIFilter(name: "CIGaussianBlur", parameters: [
+            kCIInputImageKey: clamped,
+            kCIInputRadiusKey: blurRadius / downsample,
+        ]), let output = filter.outputImage {
+            ci = output
+        }
+
+        let croppedWork = ci.cropped(to: CGRect(origin: .zero, size: workSize))
+        let finalImage: CIImage
+        if downsample > 1.0 {
+            let scaleX = targetSize.width / workSize.width
+            let scaleY = targetSize.height / workSize.height
+            finalImage = croppedWork.transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
+        } else {
+            finalImage = croppedWork
+        }
+
+        return sharedCIContext.createCGImage(finalImage, from: CGRect(origin: .zero, size: targetSize))
+    }
+}

@@ -21,6 +21,19 @@ settings:
     LOCALIZATION_PREFERS_STRING_CATALOGS: YES
     MARKETING_VERSION: "1.2.12"
     CURRENT_PROJECT_VERSION: "73"
+  configs:
+    Release:
+      SWIFT_OPTIMIZATION_LEVEL: -Osize
+      SWIFT_COMPILATION_MODE: wholemodule
+      LLVM_LTO: YES_THIN
+      DEAD_CODE_STRIPPING: YES
+      DEPLOYMENT_POSTPROCESSING: YES
+      STRIP_INSTALLED_PRODUCT: YES
+      STRIP_STYLE: non-global
+      STRIP_SWIFT_SYMBOLS: YES
+      COPY_PHASE_STRIP: YES
+      DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
+      ASSETCATALOG_COMPILER_OPTIMIZATION: space
 
 packages:
   SharedKit:
@@ -50,9 +63,6 @@ packages:
   KeyboardShortcuts:
     url: https://github.com/sindresorhus/KeyboardShortcuts
     exactVersion: "3.1.0"
-  Defaults:
-    url: https://github.com/sindresorhus/Defaults
-    exactVersion: "9.0.6"
   LaunchAtLogin:
     url: https://github.com/sindresorhus/LaunchAtLogin-Modern
     exactVersion: "1.1.0"
@@ -93,7 +103,6 @@ targets:
       - package: HistoryKit
       - package: ShareKit
       - package: KeyboardShortcuts
-      - package: Defaults
       - package: LaunchAtLogin
       - package: Sparkle
     entitlements:

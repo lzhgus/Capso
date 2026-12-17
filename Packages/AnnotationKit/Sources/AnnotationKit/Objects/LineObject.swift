@@ -32,24 +32,19 @@ public final class LineObject: AnnotationObject, @unchecked Sendable {
     }
 
     public func hitTest(point: CGPoint, threshold: CGFloat) -> Bool {
+        let maxDistance = threshold + style.lineWidth / 2
         if let controlPoint {
             return AnnotationGeometry.distanceToQuadraticCurve(
                 point: point,
                 start: start,
                 control: controlPoint,
                 end: end
-            ) <= threshold + style.lineWidth / 2
+            ) <= maxDistance
         }
-
-        let dx = end.x - start.x
-        let dy = end.y - start.y
-        let lengthSq = dx * dx + dy * dy
-        guard lengthSq > 0 else { return hypot(point.x - start.x, point.y - start.y) <= threshold }
-
-        var t = ((point.x - start.x) * dx + (point.y - start.y) * dy) / lengthSq
-        t = max(0, min(1, t))
-        let projection = CGPoint(x: start.x + t * dx, y: start.y + t * dy)
-        return hypot(point.x - projection.x, point.y - projection.y) <= threshold + style.lineWidth / 2
+        if start == end {
+            return hypot(point.x - start.x, point.y - start.y) <= threshold
+        }
+        return AnnotationGeometry.distanceToSegment(point: point, start: start, end: end) <= maxDistance
     }
 
     public func render(in ctx: CGContext) {

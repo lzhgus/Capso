@@ -21,8 +21,11 @@ struct MetalPreviewView: NSViewRepresentable {
     let effectSegments: [RecordingEffectSegment]
     let videoSize: CGSize
     let cursorTimeline: SmoothedCursorTimeline?
+    let cursorTimelineRevision: Int
     let cursorCIImage: CIImage?
     let cursorOverlayProvider: CursorOverlayProvider?
+    let isPlaying: Bool
+    let currentTime: TimeInterval
     /// Corner radius applied directly to the MTKView's CALayer so the
     /// Metal texture itself is clipped evenly on all four sides. SwiftUI's
     /// `.clipShape` on an `NSViewRepresentable` backed by `CAMetalLayer`
@@ -36,7 +39,9 @@ struct MetalPreviewView: NSViewRepresentable {
     final class Coordinator {
         var renderer: MetalPreviewRenderer?
         var videoOutput: AVPlayerItemVideoOutput?
+        weak var playerItem: AVPlayerItem?
         weak var mtkView: MTKView?
+        var lastCurrentTime: TimeInterval = .nan
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -68,28 +73,31 @@ struct MetalPreviewView: NSViewRepresentable {
         view.layer?.isOpaque = false
         view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
 
-        // Continuous rendering at ~30 fps — smooth enough for a preview without hammering GPU.
+        // Start unpaused briefly so the initial frame renders once AVPlayerItem is ready;
+        // MetalPreviewRenderer automatically pauses into event-driven mode when idle.
         view.isPaused = false
         view.enableSetNeedsDisplay = false
         view.preferredFramesPerSecond = 30
 
         // Build the AVPlayerItemVideoOutput that the renderer will poll each frame.
-        let pixelBufferAttributes: [String: Any] = [
+        let videoOutput = AVPlayerItemVideoOutput(pixelBufferAttributes: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
             kCVPixelBufferMetalCompatibilityKey as String: true,
-        ]
-        let videoOutput = AVPlayerItemVideoOutput(pixelBufferAttributes: pixelBufferAttributes)
+        ])
         playerItem.add(videoOutput)
         context.coordinator.videoOutput = videoOutput
+        context.coordinator.playerItem = playerItem
+        context.coordinator.lastCurrentTime = currentTime
 
         // Create the renderer; if Metal is unavailable, leave delegate nil (black view).
         if let renderer = MetalPreviewRenderer(player: player, videoOutput: videoOutput) {
             renderer.updateCompositor(sourceSize: videoSize, backgroundStyle: backgroundStyle)
             renderer.updateZoom(segments: zoomSegments, frameSize: videoSize)
             renderer.updateEffects(effectSegments)
-            renderer.updateCursorTimeline(cursorTimeline)
+            renderer.updateCursorTimeline(cursorTimeline, revision: cursorTimelineRevision)
             renderer.updateCursor(image: cursorCIImage, provider: cursorOverlayProvider)
-            view.device = MTLCreateSystemDefaultDevice()
+            renderer.syncPlaybackState(isPlaying: isPlaying, didSeek: false, settingsChanged: false, in: view)
+            view.device = renderer.device
             view.delegate = renderer
             context.coordinator.renderer = renderer
         }
@@ -110,14 +118,53 @@ struct MetalPreviewView: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
-        guard let renderer = context.coordinator.renderer else { return }
-        renderer.updateCompositor(sourceSize: videoSize, backgroundStyle: backgroundStyle)
-        renderer.updateZoom(segments: zoomSegments, frameSize: videoSize)
-        renderer.updateEffects(effectSegments)
-        renderer.updateCursorTimeline(cursorTimeline)
-        renderer.updateCursor(image: cursorCIImage, provider: cursorOverlayProvider)
+        guard let renderer = context.coordinator.renderer,
+              let mtkView = context.coordinator.mtkView else { return }
+
+        var settingsChanged = false
+        if renderer.updateCompositor(sourceSize: videoSize, backgroundStyle: backgroundStyle) {
+            settingsChanged = true
+        }
+        if renderer.updateZoom(segments: zoomSegments, frameSize: videoSize) {
+            settingsChanged = true
+        }
+        if renderer.updateEffects(effectSegments) {
+            settingsChanged = true
+        }
+        if renderer.updateCursorTimeline(cursorTimeline, revision: cursorTimelineRevision) {
+            settingsChanged = true
+        }
+        if renderer.updateCursor(image: cursorCIImage, provider: cursorOverlayProvider) {
+            settingsChanged = true
+        }
+
+        let didSeek = !isPlaying && context.coordinator.lastCurrentTime != currentTime
+        context.coordinator.lastCurrentTime = currentTime
+        renderer.syncPlaybackState(
+            isPlaying: isPlaying,
+            didSeek: didSeek,
+            settingsChanged: settingsChanged,
+            in: mtkView
+        )
+
         // Keep container-level rounding in sync with the slider value.
-        nsView.layer?.cornerRadius = cornerRadius
-        nsView.layer?.masksToBounds = true
+        if nsView.layer?.cornerRadius != cornerRadius {
+            nsView.layer?.cornerRadius = cornerRadius
+        }
+        if nsView.layer?.masksToBounds != true {
+            nsView.layer?.masksToBounds = true
+        }
+    }
+
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        coordinator.mtkView?.isPaused = true
+        coordinator.mtkView?.delegate = nil
+        if let videoOutput = coordinator.videoOutput {
+            videoOutput.setDelegate(nil, queue: nil)
+            coordinator.playerItem?.remove(videoOutput)
+        }
+        coordinator.videoOutput = nil
+        coordinator.playerItem = nil
+        coordinator.renderer = nil
     }
 }

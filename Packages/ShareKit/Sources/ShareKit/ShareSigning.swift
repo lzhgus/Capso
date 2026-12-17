@@ -14,8 +14,24 @@ enum ShareSigning {
         hex(Data(Insecure.SHA1.hash(data: Data(text.utf8))))
     }
 
+    private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
+    private static let rfc1123Lock = NSLock()
+    private static let rfc1123Formatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "GMT")
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+        return formatter
+    }()
+
     static func hex(_ data: Data) -> String {
-        data.map { String(format: "%02x", $0) }.joined()
+        var bytes = [UInt8]()
+        bytes.reserveCapacity(data.count * 2)
+        for byte in data {
+            bytes.append(hexDigits[Int(byte >> 4)])
+            bytes.append(hexDigits[Int(byte & 0x0F)])
+        }
+        return String(decoding: bytes, as: UTF8.self)
     }
 
     static func base64(_ data: Data) -> String {
@@ -23,11 +39,7 @@ enum ShareSigning {
     }
 
     static func rfc1123Date(_ date: Date = Date()) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(identifier: "GMT")
-        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
-        return formatter.string(from: date)
+        rfc1123Lock.withLock { rfc1123Formatter.string(from: date) }
     }
 }
 

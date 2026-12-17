@@ -88,11 +88,15 @@ public final class TextObject: AnnotationObject, @unchecked Sendable {
     }
 
     public func render(in ctx: CGContext) {
+        let fillAttrs = fillAttributes
         let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: true)
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = nsCtx
         if fillColor != nil || outlineColor != nil {
-            let path = NSBezierPath(roundedRect: effectBounds, xRadius: 4, yRadius: 4)
+            let textRect = boxSize.map { CGRect(origin: origin, size: $0) }
+                ?? CGRect(origin: origin, size: (text as NSString).size(withAttributes: fillAttrs))
+            let bgRect = textRect.insetBy(dx: -effectPadding, dy: -effectPadding)
+            let path = NSBezierPath(roundedRect: bgRect, xRadius: 4, yRadius: 4)
             if let fillColor {
                 fillColor.nsColor.withAlphaComponent(0.5).setFill()
                 path.fill()
@@ -103,10 +107,13 @@ public final class TextObject: AnnotationObject, @unchecked Sendable {
                 path.stroke()
             }
         }
-        if let traceAttributes {
-            drawText(with: traceAttributes)
+        if let glyphStrokeColor {
+            var traceAttrs = fillAttrs
+            traceAttrs[.strokeColor] = glyphStrokeColor.nsColor
+            traceAttrs[.strokeWidth] = Self.glyphTraceStrokeWidth
+            drawText(with: traceAttrs)
         }
-        drawText(with: fillAttributes)
+        drawText(with: fillAttrs)
         NSGraphicsContext.restoreGraphicsState()
     }
 

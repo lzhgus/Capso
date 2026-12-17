@@ -26,6 +26,8 @@ struct AnnotationEditorView: View {
     /// `initialSourceImage` and is swapped if a crop commit includes a
     /// rotate or flip. Annotations live in this image's coordinate space.
     @State private var sourceImage: CGImage
+    @State private var cachedDragFallbackImage: NSImage
+    @State private var cachedPresets: [AnnotationStylePreset]
 
     init(
         sourceImage: CGImage,
@@ -58,6 +60,11 @@ struct AnnotationEditorView: View {
         self.onDragEnded = onDragEnded
         self.onCancel = onCancel
         self._sourceImage = State(initialValue: sourceImage)
+        self._cachedDragFallbackImage = State(
+            initialValue: NSImage(cgImage: sourceImage, size: NSSize(width: sourceImage.width, height: sourceImage.height))
+        )
+        let savedPresetsData = UserDefaults.standard.data(forKey: "annotationStylePresets") ?? Data()
+        self._cachedPresets = State(initialValue: AnnotationStylePreset.decodeList(savedPresetsData))
     }
 
     // MARK: - Persisted tool preferences (issue #75)
@@ -381,7 +388,9 @@ struct AnnotationEditorView: View {
             .onChange(of: textOutlineEnabled) { _, _ in updateSelectedStyle() }
             .onChange(of: textStrokeEnabled) { _, _ in updateSelectedStyle() }
             .onChange(of: redactionMode) { _, _ in updateSelectedStyle() }
-            .onChange(of: geo.size, handleCanvasSizeChange)
+            .onChange(of: presetsData) { _, newData in
+                cachedPresets = AnnotationStylePreset.decodeList(newData)
+            }
         }
     }
 
@@ -492,12 +501,16 @@ struct AnnotationEditorView: View {
     }
 
     private var dragFallbackImage: NSImage {
-        NSImage(cgImage: sourceImage, size: NSSize(width: sourceImage.width, height: sourceImage.height))
+        cachedDragFallbackImage
     }
 
     private func commitCrop(newImage: CGImage?, newRect: CGRect?, newOutputSize: CGSize?) {
         if let newImage {
             sourceImage = newImage
+            cachedDragFallbackImage = NSImage(
+                cgImage: newImage,
+                size: NSSize(width: newImage.width, height: newImage.height)
+            )
             document.replaceImage(size: CGSize(width: newImage.width, height: newImage.height))
             document.setCropRect(newRect)
         } else {
@@ -528,7 +541,7 @@ struct AnnotationEditorView: View {
         pendingPresetWidth = nil
     }
 
-    private var presets: [AnnotationStylePreset] { AnnotationStylePreset.decodeList(presetsData) }
+    private var presets: [AnnotationStylePreset] { cachedPresets }
 
     private func saveCurrentStyleAsPreset() {
         let preset = AnnotationStylePreset(
@@ -536,8 +549,10 @@ struct AnnotationEditorView: View {
             pattern: strokePattern, arrowHead: arrowHead,
             textFill: textFillEnabled, textOutline: textOutlineEnabled, textStroke: textStrokeEnabled
         )
-        let others = presets.filter { var p = $0; p.id = preset.id; return p != preset }
-        presetsData = AnnotationStylePreset.encodeList(others + [preset])
+        let others = cachedPresets.filter { var p = $0; p.id = preset.id; return p != preset }
+        let updated = others + [preset]
+        cachedPresets = updated
+        presetsData = AnnotationStylePreset.encodeList(updated)
     }
 
     private func applyPreset(_ preset: AnnotationStylePreset) {
@@ -559,7 +574,9 @@ struct AnnotationEditorView: View {
     }
 
     private func removePreset(_ preset: AnnotationStylePreset) {
-        presetsData = AnnotationStylePreset.encodeList(presets.filter { $0.id != preset.id })
+        let updated = cachedPresets.filter { $0.id != preset.id }
+        cachedPresets = updated
+        presetsData = AnnotationStylePreset.encodeList(updated)
     }
 
     private func handleLineWidthChange(oldValue: CGFloat, newValue: CGFloat) {
@@ -570,10 +587,6 @@ struct AnnotationEditorView: View {
     private func handleStrokePatternChange(oldValue: StrokePattern, newValue: StrokePattern) {
         savedStrokePattern = newValue
         updateSelectedStyle()
-    }
-
-    private func handleCanvasSizeChange(oldSize: CGSize, newSize: CGSize) {
-        if zoomScale == fitScale(for: newSize) { return }
     }
 
     private func handleDocumentChanged() {

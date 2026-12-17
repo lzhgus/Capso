@@ -7,8 +7,6 @@ public enum CaptureChromeDensity: Sendable {
 }
 
 public enum CaptureChromeLayout {
-    public static let startsWithCompactSideRail = true
-
     public static func annotationDensity(for availableWidth: CGFloat) -> CaptureChromeDensity {
         if availableWidth < 480 {
             return .mini

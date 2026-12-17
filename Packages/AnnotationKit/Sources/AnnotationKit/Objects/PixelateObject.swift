@@ -3,11 +3,27 @@ import CoreGraphics
 import CoreImage
 
 public final class PixelateObject: AnnotationObject, @unchecked Sendable {
+    private static let sharedCIContext = CIContext(options: [.cacheIntermediates: false])
+
+    private struct CacheEntry {
+        // Retain the matched source CGImage so its address cannot be reused by a
+        // different CGImage (eliminates ABA cache collisions). `copy()` creates a
+        // fresh PixelateObject with `cachedRedacted = nil`, so undo snapshots
+        // never retain source or redacted images.
+        let sourceImage: CGImage
+        let cropRect: CGRect
+        let blockSize: CGFloat
+        let mode: RedactionMode
+        let image: CGImage
+    }
+
     public let id = ObjectID()
     public var style: StrokeStyle
     public var rect: CGRect
     public var blockSize: CGFloat = 12
     public var mode: RedactionMode
+    private let cacheLock = NSLock()
+    private var cachedRedacted: CacheEntry?
 
     public init(rect: CGRect, blockSize: CGFloat = 12, mode: RedactionMode = .pixelate) {
         self.rect = rect
@@ -75,11 +91,31 @@ public final class PixelateObject: AnnotationObject, @unchecked Sendable {
             height: CGFloat(sourceImage.height)
         ))
 
-        guard !cropRect.isEmpty,
-              let cropped = sourceImage.cropping(to: cropRect),
-              let redacted = Self.makeRedactedImage(from: cropped, blockSize: blockSize, mode: mode)
-        else { return }
+        guard !cropRect.isEmpty else { return }
 
+        let redacted: CGImage?
+        if let cached = cacheLock.withLock({ cachedRedacted }),
+           cached.sourceImage === sourceImage,
+           cached.cropRect == cropRect,
+           cached.blockSize == blockSize,
+           cached.mode == mode {
+            redacted = cached.image
+        } else if let cropped = sourceImage.cropping(to: cropRect),
+                  let generated = Self.makeRedactedImage(from: cropped, blockSize: blockSize, mode: mode) {
+            let entry = CacheEntry(
+                sourceImage: sourceImage,
+                cropRect: cropRect,
+                blockSize: blockSize,
+                mode: mode,
+                image: generated
+            )
+            cacheLock.withLock { cachedRedacted = entry }
+            redacted = generated
+        } else {
+            redacted = nil
+        }
+
+        guard let redacted else { return }
         draw(redacted, in: cropRect, context: ctx)
     }
 
@@ -90,7 +126,7 @@ public final class PixelateObject: AnnotationObject, @unchecked Sendable {
     ) -> CGImage? {
         switch mode {
         case .pixelate:
-            makePixelatedImage(from: image, blockSize: blockSize)
+            makeChunkyImage(from: image, blockSize: blockSize)
         case .blur:
             // Pixelating first leaves only block averages, so the blur can't be undone to reveal text.
             makePixelatedImage(from: image, blockSize: blockSize)
@@ -109,7 +145,7 @@ public final class PixelateObject: AnnotationObject, @unchecked Sendable {
         ctx.restoreGState()
     }
 
-    private static func makePixelatedImage(from image: CGImage, blockSize: CGFloat) -> CGImage? {
+    private static func makeChunkyImage(from image: CGImage, blockSize: CGFloat) -> CGImage? {
         let block = max(4, Int(blockSize.rounded()))
         let tinyWidth = max(1, image.width / block)
         let tinyHeight = max(1, image.height / block)
@@ -142,8 +178,13 @@ public final class PixelateObject: AnnotationObject, @unchecked Sendable {
         ) else { return nil }
         chunkyContext.interpolationQuality = .low
         chunkyContext.draw(downsampled, in: CGRect(x: 0, y: 0, width: chunkyWidth, height: chunkyHeight))
-        guard let chunky = chunkyContext.makeImage() else { return nil }
+        return chunkyContext.makeImage()
+    }
 
+    private static func makePixelatedImage(from image: CGImage, blockSize: CGFloat) -> CGImage? {
+        guard let chunky = makeChunkyImage(from: image, blockSize: blockSize) else { return nil }
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
         guard let outputContext = CGContext(
             data: nil,
             width: max(1, image.width),
@@ -164,7 +205,7 @@ public final class PixelateObject: AnnotationObject, @unchecked Sendable {
         filter?.setValue(ciImage.clampedToExtent(), forKey: kCIInputImageKey)
         filter?.setValue(radius, forKey: kCIInputRadiusKey)
         guard let outputImage = filter?.outputImage?.cropped(to: ciImage.extent) else { return nil }
-        return CIContext().createCGImage(outputImage, from: ciImage.extent)
+        return sharedCIContext.createCGImage(outputImage, from: ciImage.extent)
     }
 
     public func move(by delta: CGSize) {

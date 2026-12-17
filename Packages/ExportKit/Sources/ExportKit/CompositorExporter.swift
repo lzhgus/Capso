@@ -71,12 +71,6 @@ public enum CompositorExporter {
         let ciContext = CIContext(options: [.useSoftwareRenderer: false])
 
         // Build the video composition with per-frame CIFilter handler
-        let videoComposition = AVMutableVideoComposition()
-        videoComposition.renderSize = outSize
-        videoComposition.frameDuration = CMTime(value: 1, timescale: CMTimeScale(fps))
-
-        // Use the customVideoCompositorClass approach is complex; instead use
-        // the simpler CIFilter handler. But we must create it properly.
         let filterComposition = try await AVMutableVideoComposition.videoComposition(
             with: asset,
             applyingCIFiltersWithHandler: { request in
@@ -139,16 +133,24 @@ public enum CompositorExporter {
         session.shouldOptimizeForNetworkUse = true
 
         // Apply trim
-        let sortedTrims = project.trimRegions.sorted { $0.startTime < $1.startTime }
-        let effectiveStart = sortedTrims.filter { $0.startTime < 0.01 }.map(\.endTime).max() ?? 0
-        let duration = try await asset.load(.duration).seconds
-        let effectiveEnd = sortedTrims.filter { $0.endTime >= duration - 0.01 }.map(\.startTime).min() ?? duration
-
-        if applyTrimRegions && (effectiveStart > 0.01 || effectiveEnd < duration - 0.01) {
-            let cmStart = CMTime(seconds: effectiveStart, preferredTimescale: 600)
-            let cmDuration = CMTime(seconds: effectiveEnd - effectiveStart, preferredTimescale: 600)
-            session.timeRange = CMTimeRange(start: cmStart, duration: cmDuration)
-            status?(ExportStatus(stage: .trimming, fractionCompleted: 0.12))
+        if applyTrimRegions, !project.trimRegions.isEmpty {
+            let duration = try await asset.load(.duration).seconds
+            var effectiveStart: TimeInterval = 0
+            var effectiveEnd: TimeInterval = duration
+            for trim in project.trimRegions {
+                if trim.startTime < 0.01 {
+                    effectiveStart = max(effectiveStart, trim.endTime)
+                }
+                if trim.endTime >= duration - 0.01 {
+                    effectiveEnd = min(effectiveEnd, trim.startTime)
+                }
+            }
+            if effectiveStart > 0.01 || effectiveEnd < duration - 0.01 {
+                let cmStart = CMTime(seconds: effectiveStart, preferredTimescale: 600)
+                let cmDuration = CMTime(seconds: effectiveEnd - effectiveStart, preferredTimescale: 600)
+                session.timeRange = CMTimeRange(start: cmStart, duration: cmDuration)
+                status?(ExportStatus(stage: .trimming, fractionCompleted: 0.12))
+            }
         }
 
         try? FileManager.default.removeItem(at: destination)

@@ -175,7 +175,7 @@ final class AnnotationCanvasNSView: NSView {
     /// that precedes the drag is honored.
     private var squareLock = false
     /// Whether the configurable extra key (default C) is held.
-    private var centerLockKeyHeld = false
+    private var centerLockTracker = CenterLockKeyTracker()
     /// Extra key that, with Shift, grows a constrained creation from the click.
     var squareCenterLockShortcut = SquareCenterLockShortcut.default
     private var isDragging = false
@@ -399,23 +399,47 @@ final class AnnotationCanvasNSView: NSView {
         ))
     }
 
-    private func cursorForHandle(_ handle: ResizeHandle) -> NSCursor {
-        let symbolName: String
-        switch handle {
-        case .pathStart, .pathEnd, .pathControl, .counterTip:
-            return NSCursor.openHand
-        case .topLeft, .bottomRight:
-            // ↖↘ diagonal
-            symbolName = "arrow.up.left.and.arrow.down.right"
-        case .topRight, .bottomLeft:
-            // ↗↙ diagonal
-            symbolName = "arrow.up.right.and.arrow.down.left"
-        }
-        if let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
+    private static let diagonalNWSECursor: NSCursor = {
+        if let img = NSImage(systemSymbolName: "arrow.up.left.and.arrow.down.right", accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 14, weight: .medium)) {
             return NSCursor(image: img, hotSpot: NSPoint(x: 8, y: 8))
         }
         return NSCursor.crosshair
+    }()
+
+    private static let diagonalNESWCursor: NSCursor = {
+        if let img = NSImage(systemSymbolName: "arrow.up.right.and.arrow.down.left", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 14, weight: .medium)) {
+            return NSCursor(image: img, hotSpot: NSPoint(x: 8, y: 8))
+        }
+        return NSCursor.crosshair
+    }()
+
+    private static let transparencyCheckerColor: CGColor = {
+        let tile: CGFloat = 8
+        let patternSize = NSSize(width: tile * 2, height: tile * 2)
+        let image = NSImage(size: patternSize, flipped: false) { _ in
+            NSColor(white: 1.0, alpha: 1.0).setFill()
+            NSRect(origin: .zero, size: patternSize).fill()
+            NSColor(white: 0.85, alpha: 1.0).setFill()
+            NSRect(x: 0, y: 0, width: tile, height: tile).fill()
+            NSRect(x: tile, y: tile, width: tile, height: tile).fill()
+            return true
+        }
+        return NSColor(patternImage: image).cgColor
+    }()
+
+    private var activeCounterPreviewNumber: Int?
+
+    private func cursorForHandle(_ handle: ResizeHandle) -> NSCursor {
+        switch handle {
+        case .pathStart, .pathEnd, .pathControl, .counterTip:
+            return NSCursor.openHand
+        case .topLeft, .bottomRight:
+            return Self.diagonalNWSECursor
+        case .topRight, .bottomLeft:
+            return Self.diagonalNESWCursor
+        }
     }
 
     // MARK: - Drawing
@@ -424,22 +448,9 @@ final class AnnotationCanvasNSView: NSView {
     private func drawTransparencyChecker(ctx: CGContext, outside imageRect: CGRect, dirtyRect: CGRect) {
         let area = bounds.intersection(dirtyRect)
         guard !imageRect.contains(area) else { return }
-        let tile: CGFloat = 8
         ctx.saveGState()
-        ctx.setFillColor(CGColor(gray: 1, alpha: 1))
+        ctx.setFillColor(Self.transparencyCheckerColor)
         ctx.fill(area)
-        ctx.setFillColor(CGColor(gray: 0.85, alpha: 1))
-        var y = (area.minY / tile).rounded(.down) * tile
-        while y < area.maxY {
-            var x = (area.minX / tile).rounded(.down) * tile
-            if Int((x + y) / tile) % 2 != 0 { x += tile }
-            while x < area.maxX {
-                ctx.addRect(CGRect(x: x, y: y, width: tile, height: tile))
-                x += tile * 2
-            }
-            y += tile
-        }
-        ctx.fillPath()
         ctx.restoreGState()
     }
 
@@ -835,7 +846,7 @@ final class AnnotationCanvasNSView: NSView {
             from: start,
             to: end,
             tool: currentTool,
-            centerLock: centerLockKeyHeld
+            centerLock: centerLockTracker.isHeld
         )
     }
 
@@ -867,7 +878,8 @@ final class AnnotationCanvasNSView: NSView {
         case .pixelate: ctx.setFillColor(CGColor(gray: 0.5, alpha: 0.3)); ctx.fill(rect)
         case .counter:
             let tip = counterTip(from: start, to: end, radius: currentStyle.lineWidth)
-            CounterObject(center: start, tip: tip, number: nextCounterNumber(), radius: currentStyle.lineWidth, style: currentStyle)
+            let number = activeCounterPreviewNumber ?? nextCounterNumber()
+            CounterObject(center: start, tip: tip, number: number, radius: currentStyle.lineWidth, style: currentStyle)
                 .render(in: ctx)
         default: break
         }
@@ -926,8 +938,10 @@ final class AnnotationCanvasNSView: NSView {
         dragStart = point
         dragCurrent = point
         squareLock = event.modifierFlags.contains(.shift)
-        centerLockKeyHeld = event.modifierFlags.intersection([.command, .option, .control]).isEmpty
-            && squareCenterLockShortcut.isHardwareKeyPressed
+        centerLockTracker.syncOnMouseDown(
+            modifiers: event.modifierFlags,
+            shortcut: squareCenterLockShortcut
+        )
         isDragging = true
         activeResizeHandle = nil
         resizeOriginalTextFontSize = nil
@@ -1020,6 +1034,10 @@ final class AnnotationCanvasNSView: NSView {
             } else {
                 activeFreehand = FreehandObject(points: [point], style: currentStyle)
             }
+        } else if currentTool == .counter {
+            activeCounterPreviewNumber = nextCounterNumber()
+        } else {
+            activeCounterPreviewNumber = nil
         }
 
         needsDisplay = true
@@ -1196,6 +1214,7 @@ final class AnnotationCanvasNSView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        activeCounterPreviewNumber = nil
         if isResizingTextEditor {
             isResizingTextEditor = false
             isDragging = false
@@ -1363,22 +1382,11 @@ final class AnnotationCanvasNSView: NSView {
     /// when the extra key was handled and should not propagate.
     @discardableResult
     func handleCenterLockKeyEvent(_ event: NSEvent) -> Bool {
-        guard event.keyCode == squareCenterLockShortcut.keyCode, !event.isARepeat else {
-            return false
-        }
-
-        if event.type == .keyUp {
-            centerLockKeyHeld = false
-        } else if event.modifierFlags.intersection([.command, .option, .control]).isEmpty {
-            centerLockKeyHeld = true
-        } else {
-            return false
-        }
-
-        if isDragging, AnnotationDragConstraint.kind(for: currentTool) != .none {
+        let result = centerLockTracker.handle(event, shortcut: squareCenterLockShortcut)
+        if result.shouldUpdateGeometry, isDragging, AnnotationDragConstraint.kind(for: currentTool) != .none {
             needsDisplay = true
         }
-        return true
+        return result.consumed
     }
 
     /// Handles annotation-object shortcuts (⌘C / ⌘V / ⌘D / ⌘Z / ⇧⌘Z).

@@ -1004,4 +1004,30 @@ struct AppSettingsTests {
         let settings = AppSettings(defaults: defaults)
         #expect(settings.squareCenterLockShortcut == .default)
     }
+
+    @Test("Recording remembers separate MP4 and GIF choices and honors legacy editor settings")
+    func remembersRecordingChoices() {
+        let suite = "test.recordingOptions.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "openEditorAfterRecording")
+        let settings = AppSettings(defaults: defaults)
+        settings.exportQuality = .web
+        #expect(settings.recordingCompletion == .edit)
+        #expect(settings.recordingProfile(for: .mp4).resolution == .hd720)
+        let movie = RecordingProfile(format: .mp4, resolution: .uhd4K, fps: 60)
+        let gif = RecordingProfile(format: .gif, resolution: .gif1080, fps: 15)
+        settings.saveRecordingProfile(movie)
+        settings.saveRecordingProfile(gif)
+        settings.recordingCompletion = .save
+        settings.recordingSystemAudioEnabled = false
+
+        let next = AppSettings(defaults: defaults)
+        #expect(next.recordingFormat == .gif)
+        #expect(next.recordingProfile(for: .mp4) == movie)
+        #expect(next.recordingProfile(for: .gif) == gif)
+        #expect(next.recordingCompletion == .save)
+        #expect(!next.recordingSystemAudioEnabled)
+        #expect(next.exportQuality == .web)
+    }
 }

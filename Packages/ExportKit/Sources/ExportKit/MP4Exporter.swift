@@ -194,59 +194,116 @@ enum MP4Exporter {
         return destination
     }
 
-    /// Round-robin pull from each reader output into the matching writer input
-    /// until both sources are drained. Runs on a private dispatch queue so the
-    /// caller's actor isn't blocked.
+    /// Event-driven pull from each reader output into the matching writer input
+    /// using `requestMediaDataWhenReady(on:)` on a single serial dispatch queue.
+    private final class DrainState: @unchecked Sendable {
+        let queue = DispatchQueue(label: "com.capso.mp4exporter.drain")
+        let videoPair: (output: AVAssetReaderOutput, input: AVAssetWriterInput)?
+        let audioOutput: AVAssetReaderOutput
+        let audioInput: AVAssetWriterInput
+        let continuation: CheckedContinuation<Void, Error>
+        var videoDone: Bool
+        var audioDone = false
+        var completed = false
+
+        init(
+            videoPair: (output: AVAssetReaderOutput, input: AVAssetWriterInput)?,
+            audioOutput: AVAssetReaderOutput,
+            audioInput: AVAssetWriterInput,
+            continuation: CheckedContinuation<Void, Error>
+        ) {
+            self.videoPair = videoPair
+            self.audioOutput = audioOutput
+            self.audioInput = audioInput
+            self.continuation = continuation
+            self.videoDone = videoPair == nil
+        }
+
+        func start() {
+            if let pair = videoPair {
+                pair.input.requestMediaDataWhenReady(on: queue) { [self] in
+                    guard !self.videoDone, let pair = self.videoPair else { return }
+                    self.drain(
+                        output: pair.output,
+                        input: pair.input,
+                        failureMessage: "Failed to append video sample"
+                    ) {
+                        self.videoDone = true
+                    }
+                }
+            }
+            audioInput.requestMediaDataWhenReady(on: queue) { [self] in
+                guard !self.audioDone else { return }
+                self.drain(
+                    output: self.audioOutput,
+                    input: self.audioInput,
+                    failureMessage: "Failed to append audio sample"
+                ) {
+                    self.audioDone = true
+                }
+            }
+        }
+
+        private func drain(
+            output: AVAssetReaderOutput,
+            input: AVAssetWriterInput,
+            failureMessage: String,
+            markDone: () -> Void
+        ) {
+            guard !completed else { return }
+            while input.isReadyForMoreMediaData {
+                let keepGoing: Bool = autoreleasepool {
+                    if let buffer = output.copyNextSampleBuffer() {
+                        if !input.append(buffer) {
+                            fail(failureMessage)
+                            return false
+                        }
+                        return true
+                    } else {
+                        input.markAsFinished()
+                        markDone()
+                        checkFinished()
+                        return false
+                    }
+                }
+                if !keepGoing { return }
+            }
+        }
+
+        private func fail(_ message: String) {
+            guard !completed else { return }
+            completed = true
+            if !videoDone {
+                videoPair?.input.markAsFinished()
+                videoDone = true
+            }
+            if !audioDone {
+                audioInput.markAsFinished()
+                audioDone = true
+            }
+            continuation.resume(throwing: ExportError.exportSessionFailed(message))
+        }
+
+        private func checkFinished() {
+            guard !completed, videoDone, audioDone else { return }
+            completed = true
+            continuation.resume()
+        }
+    }
+
     private static func runDrain(
         videoPair: (output: AVAssetReaderOutput, input: AVAssetWriterInput)?,
         audioOutput: AVAssetReaderOutput,
         audioInput: AVAssetWriterInput
     ) async throws {
-        let queue = DispatchQueue(label: "com.capso.mp4exporter.drain")
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            queue.async {
-                var videoDone = videoPair == nil
-                var audioDone = false
-                while !videoDone || !audioDone {
-                    var madeProgress = false
-                    if !videoDone, let pair = videoPair, pair.input.isReadyForMoreMediaData {
-                        if let buffer = pair.output.copyNextSampleBuffer() {
-                            if !pair.input.append(buffer) {
-                                pair.input.markAsFinished()
-                                audioInput.markAsFinished()
-                                cont.resume(throwing: ExportError.exportSessionFailed(
-                                    "Failed to append video sample"))
-                                return
-                            }
-                            madeProgress = true
-                        } else {
-                            pair.input.markAsFinished()
-                            videoDone = true
-                            madeProgress = true
-                        }
-                    }
-                    if !audioDone, audioInput.isReadyForMoreMediaData {
-                        if let buffer = audioOutput.copyNextSampleBuffer() {
-                            if !audioInput.append(buffer) {
-                                audioInput.markAsFinished()
-                                videoPair?.input.markAsFinished()
-                                cont.resume(throwing: ExportError.exportSessionFailed(
-                                    "Failed to append audio sample"))
-                                return
-                            }
-                            madeProgress = true
-                        } else {
-                            audioInput.markAsFinished()
-                            audioDone = true
-                            madeProgress = true
-                        }
-                    }
-                    if !madeProgress {
-                        Thread.sleep(forTimeInterval: 0.001)
-                    }
-                }
-                cont.resume()
-            }
+            let state = DrainState(
+                videoPair: videoPair,
+                audioOutput: audioOutput,
+                audioInput: audioInput,
+                continuation: cont
+            )
+            state.start()
         }
     }
 }

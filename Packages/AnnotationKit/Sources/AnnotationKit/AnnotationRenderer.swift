@@ -29,9 +29,22 @@ public enum AnnotationRenderer {
         expandsCanvas: Bool = false
     ) -> CGImage? {
         let imageSize = CGSize(width: sourceImage.width, height: sourceImage.height)
-        let canvas = expandsCanvas && cropRect == nil
-            ? canvasRect(imageSize: imageSize, objects: objects)
-            : CGRect(origin: .zero, size: imageSize)
+        let imageBounds = CGRect(origin: .zero, size: imageSize)
+        let canvas: CGRect
+        if let crop = cropRect {
+            // Round to the nearest pixel; `cropping(to:)` would otherwise round outward.
+            let rounded = CGRect(
+                x: crop.minX.rounded(), y: crop.minY.rounded(),
+                width: crop.maxX.rounded() - crop.minX.rounded(),
+                height: crop.maxY.rounded() - crop.minY.rounded()
+            )
+            let clipped = rounded.intersection(imageBounds)
+            canvas = (!clipped.isEmpty && Int(clipped.width) > 0 && Int(clipped.height) > 0) ? clipped : imageBounds
+        } else if expandsCanvas {
+            canvas = canvasRect(imageSize: imageSize, objects: objects)
+        } else {
+            canvas = imageBounds
+        }
         let width = Int(canvas.width)
         let height = Int(canvas.height)
 
@@ -63,21 +76,6 @@ public enum AnnotationRenderer {
         }
         ctx.restoreGState()
 
-        guard var outputImage = ctx.makeImage() else { return nil }
-
-        if let crop = cropRect {
-            // Round to the nearest pixel; `cropping(to:)` would otherwise round outward.
-            let rounded = CGRect(
-                x: crop.minX.rounded(), y: crop.minY.rounded(),
-                width: crop.maxX.rounded() - crop.minX.rounded(),
-                height: crop.maxY.rounded() - crop.minY.rounded()
-            )
-            let clipped = rounded.intersection(CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
-            if !clipped.isEmpty, let cropped = outputImage.cropping(to: clipped) {
-                outputImage = cropped
-            }
-        }
-
-        return outputImage
+        return ctx.makeImage()
     }
 }

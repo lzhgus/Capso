@@ -5,6 +5,7 @@ import AVFoundation
 import CoreMedia
 import CoreVideo
 import Observation
+import enum SharedKit.RecordingResolution
 @preconcurrency import ScreenCaptureKit
 
 // MARK: - Debug Log
@@ -66,10 +67,12 @@ public final class ScreenRecorder {
 
     public static var recordingDirectory: URL { FileManager.default.temporaryDirectory }
     static let diskSpaceCheckInterval: TimeInterval = 10
+    static let audioIssueCheckInterval: TimeInterval = 1
 
     @ObservationIgnored
     var availableDiskBytes: (URL) -> Int64? = DiskSpace.availableBytes(at:)
     private var lastDiskSpaceCheck: TimeInterval = 0
+    private var lastAudioIssueCheck: TimeInterval = 0
     private var diskSpaceLowReported = false
 
     private var stream: SCStream?
@@ -78,7 +81,7 @@ public final class ScreenRecorder {
     private let writer = RecordingWriter()
     private var elapsedTimer: Timer?
     private var recordingStartTime: Date?
-    private var outputFileURL: URL?
+    var outputFileURL: URL?
     private var recordingConfig: RecordingConfig?
     private var recordingSourceSize: CGSize?
     private var streamInterrupted = false
@@ -133,7 +136,7 @@ public final class ScreenRecorder {
             startElapsedTimer()
             capsoLog("Recording started")
         } catch {
-            state = .idle; self.error = error; cleanup(); throw error
+            state = .idle; self.error = error; cleanup(removeOutputFile: true); throw error
         }
     }
 
@@ -163,14 +166,14 @@ public final class ScreenRecorder {
         }
 
         guard writer.hasWrittenFrames else {
-            capsoLog("No frames written"); cleanup(); state = .idle
+            capsoLog("No frames written"); cleanup(removeOutputFile: true); state = .idle
             throw RecordingError.noFramesCaptured
         }
 
         await writer.finalize()
 
         if let e = writer.error {
-            capsoLog("Writer error: \(e)"); cleanup(); state = .idle
+            capsoLog("Writer error: \(e)"); cleanup(removeOutputFile: true); state = .idle
             throw RecordingError.writerFailed(e)
         }
 
@@ -194,7 +197,7 @@ public final class ScreenRecorder {
     private func setupStream(config: RecordingConfig, excludeWindowIDs: [CGWindowID]) async throws -> RecordingStreamSetup {
         let excludeSet = Set(excludeWindowIDs)
         let content = try await shareableContent(excludingWindowIDs: excludeSet)
-        let target = try makeStreamTarget(for: config.target, content: content, excludeSet: excludeSet)
+        let target = try makeStreamTarget(for: config, content: content, excludeSet: excludeSet)
         let sc = SCStreamConfiguration()
 
         sc.width = target.dimensions.w
@@ -232,7 +235,8 @@ public final class ScreenRecorder {
             wr.appendSystemAudio(buf)
         }
         output.onMicAudio = { buf in
-            monitor.microphoneBuffer(peakDecibels: AudioLevel.peakDecibels(of: buf), at: Date())
+            let peak = monitor.needsMicrophonePeak ? AudioLevel.peakDecibels(of: buf) : nil
+            monitor.microphoneBuffer(peakDecibels: peak, at: Date())
             wr.appendMicAudio(buf)
         }
         let outputID = ObjectIdentifier(output)
@@ -258,11 +262,11 @@ public final class ScreenRecorder {
     }
 
     private func makeStreamTarget(
-        for target: RecordingTarget,
+        for config: RecordingConfig,
         content: SCShareableContent,
         excludeSet: Set<CGWindowID>
     ) throws -> RecordingResolvedTarget {
-        switch target {
+        switch config.target {
         case .displayArea(let displayID, let rect):
             guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
                 throw RecordingError.noMatchingDisplay
@@ -282,7 +286,8 @@ public final class ScreenRecorder {
             let filter = SCContentFilter(display: display, excludingWindows: excludedWindows)
             let dimensions = RecordingVideoGeometry.dimensions(
                 for: rect,
-                pointPixelScale: CGFloat(filter.pointPixelScale)
+                pointPixelScale: CGFloat(filter.pointPixelScale),
+                resolution: config.resolution
             )
             return RecordingResolvedTarget(
                 filter: filter,
@@ -299,7 +304,8 @@ public final class ScreenRecorder {
             let sourceSize = filter.contentRect.size
             let dimensions = RecordingVideoGeometry.dimensions(
                 for: CGRect(origin: .zero, size: sourceSize),
-                pointPixelScale: CGFloat(filter.pointPixelScale)
+                pointPixelScale: CGFloat(filter.pointPixelScale),
+                resolution: config.resolution
             )
             return RecordingResolvedTarget(
                 filter: filter,
@@ -315,8 +321,13 @@ public final class ScreenRecorder {
         guard !excludeSet.isEmpty else { return content }
 
         for attempt in 1...Self.excludedWindowLookupAttempts {
-            let matchedIDs = Set(content.windows.map(\.windowID)).intersection(excludeSet)
-            if matchedIDs == excludeSet {
+            var missingIDs = excludeSet
+            for window in content.windows {
+                if missingIDs.remove(window.windowID) != nil, missingIDs.isEmpty {
+                    break
+                }
+            }
+            if missingIDs.isEmpty {
                 if attempt > 1 {
                     capsoLog("Excluded windows became visible after \(attempt) attempts")
                 }
@@ -324,7 +335,6 @@ public final class ScreenRecorder {
             }
 
             if attempt == Self.excludedWindowLookupAttempts {
-                let missingIDs = excludeSet.subtracting(matchedIDs)
                 capsoLog("Timed out waiting for excluded windows: \(missingIDs)")
                 return content
             }
@@ -352,11 +362,15 @@ public final class ScreenRecorder {
         recordingStartTime = Date()
         let base = elapsedTime
         elapsedTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
+            MainActor.assumeIsolated {
                 guard let self, let s = self.recordingStartTime else { return }
-                self.elapsedTime = base + Date().timeIntervalSince(s)
+                let now = Date()
+                self.elapsedTime = base + now.timeIntervalSince(s)
                 self.checkDiskSpaceIfDue(elapsed: self.elapsedTime)
-                self.reportAudioIssues(at: Date())
+                if self.elapsedTime - self.lastAudioIssueCheck >= Self.audioIssueCheckInterval {
+                    self.lastAudioIssueCheck = self.elapsedTime
+                    self.reportAudioIssues(at: now)
+                }
             }
         }
     }
@@ -384,10 +398,14 @@ public final class ScreenRecorder {
         elapsedTimer?.invalidate(); elapsedTimer = nil; recordingStartTime = nil
     }
 
-    private func cleanup() {
+    private func cleanup(removeOutputFile: Bool = false) {
+        if removeOutputFile, let url = outputFileURL {
+            try? FileManager.default.removeItem(at: url)
+        }
+        outputFileURL = nil
         stream = nil; streamOutput = nil; recordingConfig = nil; recordingQueue = nil; recordingSourceSize = nil
         streamInterrupted = false
-        lastDiskSpaceCheck = 0; diskSpaceLowReported = false
+        lastDiskSpaceCheck = 0; lastAudioIssueCheck = 0; diskSpaceLowReported = false
         writer.reset(); stopElapsedTimer()
         InterruptedRecording.clear()
     }
@@ -405,22 +423,36 @@ private struct RecordingResolvedTarget {
     let sourceSize: CGSize
 }
 
-struct RecordingVideoDimensions: Sendable, Equatable {
-    let w: Int
-    let h: Int
+public struct RecordingVideoDimensions: Sendable, Equatable {
+    public let w: Int
+    public let h: Int
 }
 
-enum RecordingVideoGeometry {
-    static func dimensions(for rect: CGRect, pointPixelScale: CGFloat) -> RecordingVideoDimensions {
+public enum RecordingVideoGeometry {
+    public static func dimensions(
+        for rect: CGRect,
+        pointPixelScale: CGFloat,
+        resolution: RecordingResolution = .original
+    ) -> RecordingVideoDimensions {
         let scale = max(pointPixelScale, 1)
+        let width = rect.width * scale
+        let height = rect.height * scale
+        if let bounds = resolution.bounds {
+            let maxWidth = width >= height ? bounds.width : bounds.height
+            let maxHeight = width >= height ? bounds.height : bounds.width
+            let ratio = min(maxWidth / max(width, 1), maxHeight / max(height, 1))
+            if ratio < 1 {
+                // Round each scaled side to the nearest even pixel for NV12 / H.264.
+                return RecordingVideoDimensions(
+                    w: max(2, Int((width * ratio / 2).rounded()) * 2),
+                    h: max(2, Int((height * ratio / 2).rounded()) * 2)
+                )
+            }
+        }
         return RecordingVideoDimensions(
-            w: ensureEven(max(1, Int(ceil(rect.width * scale)))),
-            h: ensureEven(max(1, Int(ceil(rect.height * scale))))
+            w: max(2, Int(ceil(width / 2)) * 2),
+            h: max(2, Int(ceil(height / 2)) * 2)
         )
-    }
-
-    private static func ensureEven(_ v: Int) -> Int {
-        v % 2 == 0 ? v : v + 1
     }
 }
 
@@ -431,7 +463,7 @@ enum RecordingVideoGeometry {
 /// - .mov container
 /// - AAC 48kHz 256kbps with quality + strategy keys
 /// - startSession deferred to first frame PTS
-private final class RecordingWriter: @unchecked Sendable {
+final class RecordingWriter: @unchecked Sendable {
     private let lock = NSLock()
     private var assetWriter: AVAssetWriter?
     private var videoInput: AVAssetWriterInput?
@@ -544,45 +576,47 @@ private final class RecordingWriter: @unchecked Sendable {
     private var micAudioLogCount = 0
 
     func appendSystemAudio(_ buf: CMSampleBuffer) {
-        lock.lock(); defer { lock.unlock() }
-        guard active, sessionStarted else { return }
-        guard let w = assetWriter, w.status == .writing else { return }
-        guard let ai = sysAudioInput, ai.isReadyForMoreMediaData else { return }
-        guard let converted = createCleanAudioBuffer(buf, label: "sys") else { return }
-        if !ai.append(converted) {
-            if sysAudioLogCount < 3 { capsoLog("SysAudio append FAILED: \(String(describing: w.error))"); sysAudioLogCount += 1 }
-        } else if sysAudioLogCount == 0 { capsoLog("SysAudio append OK"); sysAudioLogCount += 1 }
+        lock.withLock {
+            appendAudio(buf, to: sysAudioInput, label: "sys", logCount: &sysAudioLogCount)
+        }
     }
 
     func appendMicAudio(_ buf: CMSampleBuffer) {
-        lock.lock(); defer { lock.unlock() }
+        lock.withLock {
+            appendAudio(buf, to: micAudioInput, label: "mic", logCount: &micAudioLogCount)
+        }
+    }
+
+    private func appendAudio(
+        _ buf: CMSampleBuffer,
+        to input: AVAssetWriterInput?,
+        label: String,
+        logCount: inout Int
+    ) {
         guard active, sessionStarted else { return }
         guard let w = assetWriter, w.status == .writing else { return }
-        guard let ai = micAudioInput, ai.isReadyForMoreMediaData else { return }
-        guard let converted = createCleanAudioBuffer(buf, label: "mic") else { return }
-        if !ai.append(converted) {
-            if micAudioLogCount < 3 { capsoLog("MicAudio append FAILED: \(String(describing: w.error))"); micAudioLogCount += 1 }
-        } else if micAudioLogCount == 0 { capsoLog("MicAudio append OK"); micAudioLogCount += 1 }
+        guard let ai = input, ai.isReadyForMoreMediaData else { return }
+        let formatLabel = logCount == 0 ? label : nil
+        guard let converted = Self.createCleanAudioBuffer(buf, logFormatAs: formatLabel) else { return }
+        if ai.append(converted) {
+            guard logCount == 0 else { return }
+            capsoLog("\(label) audio append OK")
+        } else {
+            guard logCount < 3 else { return }
+            capsoLog("\(label) audio append FAILED: \(String(describing: w.error))")
+        }
+        logCount += 1
     }
 
     /// Creates a clean CMSampleBuffer from SCStream audio data by copying
     /// the plane data sequentially into a new CMBlockBuffer, preserving the
     /// non-interleaved layout. We deep-copy the sample data so AVAssetWriter
     /// doesn't hold on to buffers owned by the SCStream lifecycle.
-    private var audioFormatLogged = false
-    private func createCleanAudioBuffer(_ buf: CMSampleBuffer, label: String) -> CMSampleBuffer? {
+    private static func createCleanAudioBuffer(_ buf: CMSampleBuffer, logFormatAs label: String?) -> CMSampleBuffer? {
         guard let formatDesc = CMSampleBufferGetFormatDescription(buf),
               let srcASBD = CMAudioFormatDescriptionGetStreamBasicDescription(formatDesc) else { return nil }
 
         let numSamples = CMSampleBufferGetNumSamples(buf)
-        let channels = Int(srcASBD.pointee.mChannelsPerFrame)
-        let bytesPerSample = Int(srcASBD.pointee.mBitsPerChannel / 8)
-
-        if !audioFormatLogged || (label == "mic" && micAudioLogCount == 0) {
-            let a = srcASBD.pointee
-            capsoLog("\(label) audio: rate=\(a.mSampleRate) ch=\(channels) flags=\(a.mFormatFlags) samples=\(numSamples) bps=\(bytesPerSample)")
-            audioFormatLogged = true
-        }
 
         // Get the raw audio data via CMSampleBufferGetDataBuffer (flat data, no ABL needed)
         guard let dataBuffer = CMSampleBufferGetDataBuffer(buf) else { return nil }
@@ -593,10 +627,6 @@ private final class RecordingWriter: @unchecked Sendable {
                                           totalLengthOut: &dataLength,
                                           dataPointerOut: &dataPointer) == noErr,
               let srcPtr = dataPointer else { return nil }
-
-        if !audioFormatLogged {
-            capsoLog("\(label) data: \(dataLength) bytes, expected=\(numSamples * bytesPerSample * channels)")
-        }
 
         // Create a NEW block buffer with a copy of the data.
         var newBlockBuf: CMBlockBuffer?
@@ -634,6 +664,13 @@ private final class RecordingWriter: @unchecked Sendable {
             sampleBufferOut: &newSampleBuf
         ) == noErr else { return nil }
 
+        if let label {
+            let a = srcASBD.pointee
+            capsoLog(
+                "\(label) audio: rate=\(a.mSampleRate) ch=\(a.mChannelsPerFrame) flags=\(a.mFormatFlags) " +
+                "samples=\(numSamples) bps=\(a.mBitsPerChannel / 8)"
+            )
+        }
         return newSampleBuf
     }
 
@@ -653,7 +690,7 @@ private final class RecordingWriter: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         assetWriter = nil; videoInput = nil; sysAudioInput = nil; micAudioInput = nil
         sessionStarted = false; active = false; _written = false
-        sysAudioLogCount = 0; micAudioLogCount = 0; audioFormatLogged = false
+        sysAudioLogCount = 0; micAudioLogCount = 0
     }
 }
 

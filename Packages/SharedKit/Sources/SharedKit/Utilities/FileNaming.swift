@@ -219,7 +219,7 @@ public enum FileNaming {
         var result = ""
         var usedBytes = 0
         for scalar in value.unicodeScalars {
-            let scalarBytes = String(scalar).utf8.count
+            let scalarBytes = scalar.utf8.count
             guard usedBytes + scalarBytes <= bytes else { break }
             result.unicodeScalars.append(scalar)
             usedBytes += scalarBytes

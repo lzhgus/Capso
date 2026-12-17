@@ -12,14 +12,18 @@ final class ScrollCaptureOverlay {
     private var controlsWindow: NSPanel?
     private var previewWindow: NSPanel?
     private let viewModel = ScrollCaptureViewModel()
-    private var localKeyMonitor: Any?
-    private var globalKeyMonitor: Any?
-    private var keyEventTap: CFMachPort?
-    private var keyEventTapRunLoopSource: CFRunLoopSource?
+    nonisolated(unsafe) private var localKeyMonitor: Any?
+    nonisolated(unsafe) private var globalKeyMonitor: Any?
+    nonisolated(unsafe) private var keyEventTap: CFMachPort?
+    nonisolated(unsafe) private var keyEventTapRunLoopSource: CFRunLoopSource?
 
     var onStart: (() -> Void)?
     var onDone: (() -> Void)?
     var onCancel: (() -> Void)?
+
+    deinit {
+        tearDownKeyHandlers()
+    }
 
     func show(selectionRect: CGRect, screen: NSScreen) {
         let screenOrigin = screen.frame.origin
@@ -41,12 +45,25 @@ final class ScrollCaptureOverlay {
     }
 
     func updatePreview(image: CGImage, height: Int, frameCount: Int) {
-        viewModel.previewImage = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+        viewModel.previewImage = NSImage(
+            cgImage: image,
+            size: NSSize(width: image.width, height: image.height)
+        )
         viewModel.currentHeight = height
         viewModel.frameCount = frameCount
     }
 
     func close() {
+        tearDownKeyHandlers()
+        borderWindow?.orderOut(nil)
+        borderWindow = nil
+        controlsWindow?.orderOut(nil)
+        controlsWindow = nil
+        previewWindow?.orderOut(nil)
+        previewWindow = nil
+    }
+
+    nonisolated private func tearDownKeyHandlers() {
         if let localKeyMonitor {
             NSEvent.removeMonitor(localKeyMonitor)
             self.localKeyMonitor = nil
@@ -63,21 +80,6 @@ final class ScrollCaptureOverlay {
             CGEvent.tapEnable(tap: tap, enable: false)
             keyEventTap = nil
         }
-        borderWindow?.orderOut(nil)
-        borderWindow = nil
-        controlsWindow?.orderOut(nil)
-        controlsWindow = nil
-        previewWindow?.orderOut(nil)
-        previewWindow = nil
-    }
-
-    /// CGWindowIDs of all overlay panels, for excluding from capture.
-    var windowIDs: [CGWindowID] {
-        var ids: [CGWindowID] = []
-        if let w = borderWindow { ids.append(CGWindowID(w.windowNumber)) }
-        if let w = controlsWindow { ids.append(CGWindowID(w.windowNumber)) }
-        if let w = previewWindow { ids.append(CGWindowID(w.windowNumber)) }
-        return ids
     }
 
     private func installKeyHandlers() {
@@ -243,30 +245,39 @@ final class ScrollCaptureOverlay {
 // MARK: - Border View
 
 final class ScrollCaptureBorderView: NSView {
-    private var dashPhase: CGFloat = 0
-    private nonisolated(unsafe) var animTimer: Timer?
+    private let borderLayer = CAShapeLayer()
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        animTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                self?.dashPhase += 2
-                self?.needsDisplay = true
-            }
-        }
+        wantsLayer = true
+
+        borderLayer.fillColor = nil
+        borderLayer.strokeColor = NSColor.systemBlue.withAlphaComponent(0.8).cgColor
+        borderLayer.lineWidth = 2.5
+        borderLayer.lineDashPattern = [6, 4]
+        layer?.addSublayer(borderLayer)
+
+        updateBorderPath()
+
+        let dashAnimation = CABasicAnimation(keyPath: "lineDashPhase")
+        dashAnimation.fromValue = 0
+        dashAnimation.toValue = -10
+        dashAnimation.duration = 0.75
+        dashAnimation.repeatCount = .infinity
+        dashAnimation.isRemovedOnCompletion = false
+        borderLayer.add(dashAnimation, forKey: "marchingAnts")
     }
 
     required init?(coder: NSCoder) { nil }
 
-    deinit { animTimer?.invalidate() }
+    override func layout() {
+        super.layout()
+        updateBorderPath()
+    }
 
-    override func draw(_ dirtyRect: NSRect) {
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        let rect = bounds.insetBy(dx: 3, dy: 3)
-        ctx.setStrokeColor(NSColor.systemBlue.withAlphaComponent(0.8).cgColor)
-        ctx.setLineWidth(2.5)
-        ctx.setLineDash(phase: dashPhase, lengths: [6, 4])
-        ctx.stroke(rect)
+    private func updateBorderPath() {
+        borderLayer.frame = bounds
+        borderLayer.path = CGPath(rect: bounds.insetBy(dx: 3, dy: 3), transform: nil)
     }
 }
 

@@ -75,8 +75,14 @@ Capso exists to give back to the macOS community and to show what a modern, modu
 
 ## Features
 
-### All-in-One Capture
-- **CleanShot-style capture HUD** — choose Area, Fullscreen, Window, Scrolling, Timer, OCR, or Recording from one floating toolbar
+### Smart Screenshot and Smart Recording
+
+New installations enable two global shortcuts. **⌥⇧1** opens Smart Screenshot and **⌥⇧2** opens Smart Recording. In either mode, click a window, drag to select an area, or press **F** for the display under the pointer.
+
+Upgrades preserve existing shortcuts, including custom and disabled bindings. To adopt the new defaults, confirm **Settings → Shortcuts → Use Two Shortcuts…**. This replaces your global bindings and keeps the manual subtitle shortcut. You can assign individual actions under **Advanced Shortcuts**.
+
+- **Selection toolbar** — Press Return to copy, **⌘S** to save, or **Esc** to cancel. Choose **Long Capture** to scroll or capture subtitles in the same selection. **More** includes translation, a self-timer and Record Selection.
+- **Quick Screenshot** — Enable this under **Settings → Screenshots** to copy immediately. Hold **⌘** when releasing the mouse to show the toolbar.
 - **Adjustable selection** — resize or move the capture area before committing, with dimmed surroundings and a bright selected region
 - **Aspect-ratio and fixed-size presets** — quickly switch between Freeform, 1:1, 4:3, 16:9, and custom fixed pixel sizes
 - **Inline annotation** — draw arrows, shapes, text, highlights, and pixelation directly on the captured area before saving or copying
@@ -88,8 +94,27 @@ Capso exists to give back to the macOS community and to show what a modern, modu
 - **Scrolling capture** — capture long webpages, chat threads, and documents into one stitched image
 - **Quick Access** — floating preview with copy, save, annotate, OCR, pin, and a dedicated drag handle for sending the fresh screenshot to other apps without saving first
 
+### Subtitle Capture
+
+Select the picture inside the player with Smart Screenshot and choose **Long Capture → Subtitle Capture**. For a local movie, choose **More Capture Tools → Subtitle Capture → Open Video…** from the menu bar. Drag over the subtitles and adjust the top and bottom edges. Capso keeps the whole first frame and stacks the original pixels from each new subtitle strip below it.
+
+- **Manual** — Press Return or click **Append Subtitle** for each new line. For local files, press Space to pause and the arrow keys to step through frames. For screen capture, switch to compact controls and press **⌥⇧↩** while the player has focus.
+- **Automatic** — Click **Start Scan**. On-device OCR skips blank frames and consecutive repeats. Local movies are sampled about three times per second from the current position. Screen capture follows live playback. Pause to make manual corrections.
+- **Review and save** — Select a strip in the preview to move or delete it. Choose **Save PNG…** for the original composite or **Done** to apply your usual screenshot actions.
+
+OCR reads visible text. For external subtitle tracks, enable them in your player and capture its screen area. Brief, blurred or stylized captions can be missed. Images are limited to 30,000 pixels in height and 64 megapixels overall. Save longer sequences in sections.
+
 ### Screen Recording
-- **Video (MP4)** and **GIF** recording
+
+<p align="center">
+  <img src=".github/assets/smart-capture/recording.png" alt="Smart Recording with MP4, original size, 30 fps and direct save selected" width="468">
+</p>
+
+Choose a format, size and frame rate after selecting the target. The toolbar shows the expected output size. Capso preserves the aspect ratio and never upscales a smaller selection. Press Return to record with the current settings or **⌥↩** to record a GIF. Capso remembers size and frame rate separately for each format.
+
+- **MP4** — Original size, 4K, 1080p or 720p at up to 15, 24, 30 or 60 fps. Static scenes may use fewer frames.
+- **GIF** — Limit the longer edge to 1920, 1080 or 720 pixels at 10, 15, 20 or 25 fps. GIF recording skips audio and reduces the frame rate for long clips to stay within 600 frames.
+- **After Recording** — Show a preview, save directly to the export folder or open the editor. A failed direct save leaves the preview open for retry.
 - **Webcam PiP** — 4 shapes (circle, square, portrait, landscape), drag-resize, snap-to-corners, and restart recording without losing your PiP placement or size
 - **Camera presentation mode** — click PiP to expand fullscreen, click again to restore
 - **System audio + microphone** capture
@@ -128,7 +153,7 @@ Capso exists to give back to the macOS community and to show what a modern, modu
 
 ### Cloud Sharing (Optional)
 - **Bring-your-own storage** — point Capso at your own Cloudflare R2 bucket; we never run a hosted service
-- **One-click upload** — click the cloud icon in Quick Access, or use the **⌥⇧0** shortcut to capture-and-share in one step
+- **One-click upload** — After configuring Cloud Share, choose **More → Share to Cloud** in Smart Screenshot or click the cloud icon in Quick Access.
 - **History integration** — upload past captures from the History window, or copy any previously-shared link with one click
 - **Setup wizard** in Preferences → Cloud Share — 5-minute guided R2 configuration, with Test Connection and Reset
 - **Zero project cost** — your captures, your storage, your bill (R2 has 10 GB free + zero egress fees)
@@ -147,6 +172,11 @@ Capso exists to give back to the macOS community and to show what a modern, modu
 <p align="center">
   <img src=".github/assets/recording-pip.jpeg" alt="Screen Recording with Webcam PiP" width="600"><br>
   <em>Screen recording with webcam PiP and GIF/Video options</em>
+</p>
+
+<p align="center">
+  <img src=".github/assets/subtitle-capture.png" alt="A selected subtitle strip beside the full first frame and two appended lines" width="600"><br>
+  <em>Subtitle Capture keeps the full first frame and stacks the original subtitle strips below it</em>
 </p>
 
 ## Comparison
@@ -202,6 +232,7 @@ Capso/
 │   ├── CapsoApp.swift       # @main entry point
 │   ├── MenuBar/             # Menu bar controller
 │   ├── Capture/             # Capture overlay, All-in-One HUD, pinned screenshots
+│   ├── SubtitleCapture/     # Manual and automatic subtitle screenshot panel & view
 │   ├── Recording/           # Recording coordinator, controls, toolbar
 │   ├── Editor/              # Recording editor, timeline, preview, export UI
 │   ├── Camera/              # Webcam PiP window
@@ -210,7 +241,8 @@ Capso/
 │   ├── Translation/         # Capture translation flow and result card
 │   ├── History/             # Screenshot history window
 │   ├── QuickAccess/         # Floating preview window
-│   └── Preferences/         # Settings window
+│   ├── Preferences/         # Settings window
+│   └── Support/             # Shared app-level helpers (shortcuts, window drag, localized errors)
 ├── Packages/
 │   ├── SharedKit/           # Settings, permissions, utilities
 │   ├── CaptureKit/          # ScreenCaptureKit wrapper

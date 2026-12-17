@@ -60,7 +60,7 @@ public final class KeyPressMonitor: @unchecked Sendable {
     // MARK: - CGEventTap (KeyCastr path)
 
     private func installEventTap() -> Bool {
-        let mask = (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.keyUp.rawValue)
+        let mask = 1 << CGEventType.keyDown.rawValue
         let callback: CGEventTapCallBack = { proxy, type, event, refcon in
             guard let refcon else { return Unmanaged.passUnretained(event) }
             let monitor = Unmanaged<KeyPressMonitor>.fromOpaque(refcon).takeUnretainedValue()
@@ -132,10 +132,10 @@ public final class KeyPressMonitor: @unchecked Sendable {
     }
 
     private func emit(from event: NSEvent) {
-        // Use the NSEvent overload so autorepeats (`isARepeat`) are dropped —
-        // the Keystroke-only path has no repeat flag and would flood the bezel.
-        guard let label = KeystrokeFormatter.displayString(for: event) else { return }
+        // Drop autorepeats (`isARepeat`) and build `Keystroke` once per event.
+        guard event.type == .keyDown, !event.isARepeat else { return }
         let keystroke = KeystrokeFormatter.Keystroke(event: event)
+        guard let label = KeystrokeFormatter.displayString(for: keystroke) else { return }
         onKeyDisplayDetailed?(label, keystroke.isCommand)
         onKeyDisplay?(label)
     }

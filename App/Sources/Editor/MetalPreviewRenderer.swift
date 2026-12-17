@@ -19,7 +19,9 @@ final class MetalPreviewRenderer: NSObject {
 
     // MARK: - Metal / CI infrastructure
 
-    private let device: MTLDevice
+    private static let deviceRGBColorSpace = CGColorSpaceCreateDeviceRGB()
+
+    let device: MTLDevice
     private let commandQueue: MTLCommandQueue
     private let ciContext: CIContext
 
@@ -31,11 +33,14 @@ final class MetalPreviewRenderer: NSObject {
     // MARK: - Compositing state (mutated only on MainActor)
 
     private var compositor: FrameCompositor?
+    private var lastSourceSize: CGSize = .zero
+    private var lastBackgroundStyle: EditorKit.BackgroundStyle?
     private var zoomInterpolator: ZoomInterpolator?
     private var zoomSegments: [ZoomSegment] = []
     private var zoomFrameSize: CGSize = .zero
     private var blurEffects: [RecordingEffectSegment] = []
     private var cursorTimeline: SmoothedCursorTimeline?
+    private var cursorTimelineRevision: Int = -1
     private var cursorCIImage: CIImage?
     private var cursorOverlayProvider: CursorOverlayProvider?
 
@@ -45,6 +50,13 @@ final class MetalPreviewRenderer: NSObject {
     private var lastCompositedFrame: CIImage?
     /// Set to true when compositor/zoom/cursor settings change, forcing a re-composite of lastRawFrame.
     private var needsRecomposite = false
+
+    /// Playback / frame-delivery state so `MTKView` can pause completely when idle.
+    private var isPlaying = false
+    private var hasRenderedInitialFrame = false
+    private weak var idleView: MTKView?
+    /// Bounded countdown of ticks to stay unpaused while waiting for initial or post-seek video frames.
+    private var pendingFrameTicks = 60
 
     // MARK: - Init
 
@@ -64,27 +76,41 @@ final class MetalPreviewRenderer: NSObject {
         // render directly into the drawable texture without any extra copy.
         self.ciContext = CIContext(
             mtlDevice: device,
-            options: [.workingColorSpace: CGColorSpaceCreateDeviceRGB()]
+            options: [.workingColorSpace: Self.deviceRGBColorSpace]
         )
+        super.init()
+        videoOutput.setDelegate(self, queue: .main)
     }
 
     // MARK: - Public API
 
     /// Creates (or recreates) the `FrameCompositor` when source size or background changes.
-    func updateCompositor(sourceSize: CGSize, backgroundStyle: EditorKit.BackgroundStyle) {
+    @discardableResult
+    func updateCompositor(sourceSize: CGSize, backgroundStyle: EditorKit.BackgroundStyle) -> Bool {
+        if compositor != nil, lastSourceSize == sourceSize, lastBackgroundStyle == backgroundStyle {
+            return false
+        }
+        lastSourceSize = sourceSize
+        lastBackgroundStyle = backgroundStyle
         compositor = FrameCompositor(
             sourceSize: sourceSize,
             backgroundStyle: backgroundStyle,
             outputScale: 1.0
         )
         needsRecomposite = true
+        return true
     }
 
     /// Rebuilds the zoom interpolator when segments or frame size change.
-    func updateZoom(segments: [ZoomSegment], frameSize: CGSize) {
+    @discardableResult
+    func updateZoom(segments: [ZoomSegment], frameSize: CGSize) -> Bool {
+        if zoomFrameSize == frameSize, zoomSegments == segments {
+            return false
+        }
         zoomSegments = segments
         zoomFrameSize = frameSize
         rebuildZoomInterpolator()
+        return true
     }
 
     private func rebuildZoomInterpolator() {
@@ -94,23 +120,102 @@ final class MetalPreviewRenderer: NSObject {
         needsRecomposite = true
     }
 
-    func updateEffects(_ effects: [RecordingEffectSegment]) {
-        blurEffects = effects.filter { $0.kind == .blur }
+    @discardableResult
+    func updateEffects(_ effects: [RecordingEffectSegment]) -> Bool {
+        let nextBlurEffects = effects.filter { $0.kind == .blur }
+        if blurEffects == nextBlurEffects {
+            return false
+        }
+        blurEffects = nextBlurEffects
         needsRecomposite = true
+        return true
     }
 
     /// Replaces the cursor timeline used to composite cursor overlays.
-    func updateCursorTimeline(_ timeline: SmoothedCursorTimeline?) {
+    @discardableResult
+    func updateCursorTimeline(_ timeline: SmoothedCursorTimeline?, revision: Int) -> Bool {
+        if cursorTimelineRevision == revision && (cursorTimeline == nil) == (timeline == nil) {
+            return false
+        }
+        cursorTimelineRevision = revision
         cursorTimeline = timeline
         rebuildZoomInterpolator()
         needsRecomposite = true
+        return true
     }
 
     /// Updates the cursor image and click-shrink provider used for cursor rendering.
-    func updateCursor(image: CIImage?, provider: CursorOverlayProvider?) {
+    @discardableResult
+    func updateCursor(image: CIImage?, provider: CursorOverlayProvider?) -> Bool {
+        if cursorCIImage === image, cursorOverlayProvider === provider {
+            return false
+        }
         self.cursorCIImage = image
         self.cursorOverlayProvider = provider
         needsRecomposite = true
+        return true
+    }
+
+    /// Synchronizes `MTKView` pause/event-driven mode with playback and seek state.
+    func syncPlaybackState(isPlaying: Bool, didSeek: Bool, settingsChanged: Bool, in view: MTKView) {
+        self.isPlaying = isPlaying
+        if isPlaying {
+            pendingFrameTicks = 0
+            setContinuousRendering(true, in: view)
+            return
+        }
+
+        if didSeek {
+            resumeFramePolling(in: view)
+            return
+        }
+
+        if !hasRenderedInitialFrame && pendingFrameTicks > 0 {
+            setContinuousRendering(true, in: view)
+            return
+        }
+
+        if pendingFrameTicks == 0 {
+            setContinuousRendering(false, in: view)
+        }
+        if settingsChanged {
+            view.setNeedsDisplay(view.bounds)
+        }
+    }
+
+    private func resumeFramePolling(in view: MTKView) {
+        pendingFrameTicks = max(pendingFrameTicks, 15)
+        setContinuousRendering(true, in: view)
+    }
+
+    private func setContinuousRendering(_ continuous: Bool, in view: MTKView) {
+        let shouldPause = !continuous
+        if view.isPaused != shouldPause {
+            idleView = shouldPause ? view : nil
+            if shouldPause {
+                // Arm the one-shot wakeup before stopping, even if the frame is still decoding.
+                videoOutput.requestNotificationOfMediaDataChange(withAdvanceInterval: 0)
+            }
+            view.isPaused = shouldPause
+        }
+        if view.enableSetNeedsDisplay != shouldPause {
+            view.enableSetNeedsDisplay = shouldPause
+        }
+    }
+
+    private func finishPausedPollTick(in view: MTKView, receivedNewFrame: Bool) {
+        guard !isPlaying, !view.isPaused else { return }
+        if receivedNewFrame {
+            pendingFrameTicks = 0
+            setContinuousRendering(false, in: view)
+            return
+        }
+        if pendingFrameTicks > 0 {
+            pendingFrameTicks -= 1
+        }
+        if pendingFrameTicks == 0 {
+            setContinuousRendering(false, in: view)
+        }
     }
 
     // MARK: - Frame rendering
@@ -131,10 +236,13 @@ final class MetalPreviewRenderer: NSObject {
         let currentTime = player.currentTime()
         var rawFrame: CIImage?
 
+        var gotNewPixelBuffer = false
         if videoOutput.hasNewPixelBuffer(forItemTime: currentTime),
            let pixelBuffer = videoOutput.copyPixelBuffer(forItemTime: currentTime, itemTimeForDisplay: nil) {
             rawFrame = CIImage(cvPixelBuffer: pixelBuffer)
             lastRawFrame = rawFrame
+            hasRenderedInitialFrame = true
+            gotNewPixelBuffer = true
             needsRecomposite = true // new frame always needs compositing
         } else if needsRecomposite {
             // Settings changed while paused — re-composite from cached raw frame
@@ -187,6 +295,7 @@ final class MetalPreviewRenderer: NSObject {
         } else {
             // Nothing to show yet
             commandBuffer.commit()
+            finishPausedPollTick(in: view, receivedNewFrame: false)
             return
         }
 
@@ -217,11 +326,24 @@ final class MetalPreviewRenderer: NSObject {
             to: texture,
             commandBuffer: commandBuffer,
             bounds: dst,
-            colorSpace: CGColorSpaceCreateDeviceRGB()
+            colorSpace: Self.deviceRGBColorSpace
         )
 
         commandBuffer.present(drawable)
         commandBuffer.commit()
+
+        // Once paused and our target frame has landed (or safety budget exhausted),
+        // switch back to event-driven mode so idle preview uses 0% GPU.
+        finishPausedPollTick(in: view, receivedNewFrame: gotNewPixelBuffer)
+    }
+}
+
+extension MetalPreviewRenderer: AVPlayerItemOutputPullDelegate {
+    nonisolated func outputMediaDataWillChange(_ sender: AVPlayerItemOutput) {
+        MainActor.assumeIsolated {
+            guard let view = idleView, view.delegate === self else { return }
+            resumeFramePolling(in: view)
+        }
     }
 }
 
@@ -230,11 +352,16 @@ final class MetalPreviewRenderer: NSObject {
 extension MetalPreviewRenderer: MTKViewDelegate {
 
     nonisolated func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
-        // No stored size — drawableSize is read fresh each frame from view.drawableSize.
+        // Redraw when resizing while paused in event-driven mode.
+        MainActor.assumeIsolated {
+            if view.isPaused {
+                view.setNeedsDisplay(view.bounds)
+            }
+        }
     }
 
     nonisolated func draw(in view: MTKView) {
-        // MTKView calls this on the main thread when isPaused == false.
+        // MTKView calls this on the main thread.
         // MainActor.assumeIsolated lets us access @MainActor state without an async hop.
         MainActor.assumeIsolated {
             renderFrame(in: view)

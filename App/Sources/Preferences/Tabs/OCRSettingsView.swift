@@ -1,12 +1,10 @@
 // App/Sources/Preferences/Tabs/OCRSettingsView.swift
 import SwiftUI
-import Vision
 import SharedKit
 import TranslationKit
 
 struct TextAndTranslationSettingsView: View {
     @Bindable var viewModel: PreferencesViewModel
-    @State private var supportedLanguages: [(code: String, name: String)] = []
     @State private var translationLanguages: [(code: String, name: String)] = LanguagePreference.sortedLanguages()
     @State private var providerAPIKey: String = ""
     @State private var providerStatusMessage: String?
@@ -154,7 +152,6 @@ struct TextAndTranslationSettingsView: View {
         }
         .onAppear {
             loadProviderAPIKey()
-            // loadSupportedLanguages()
         }
     }
 
@@ -191,17 +188,6 @@ struct TextAndTranslationSettingsView: View {
                     isTestingProvider = false
                 }
             }
-        }
-    }
-
-    private func loadSupportedLanguages() {
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        let codes = (try? request.supportedRecognitionLanguages()) ?? []
-        let locale = Locale.current
-        supportedLanguages = codes.compactMap { code in
-            let name = locale.localizedString(forLanguageCode: code) ?? code
-            return (code: code, name: name)
         }
     }
 }

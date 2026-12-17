@@ -19,6 +19,10 @@ public final class FrameCompositor: Sendable {
     private let sourceSize: CGSize
     private let backgroundStyle: BackgroundStyle
     private let scale: CGFloat
+    private let frameRect: CGRect
+    private let cachedRoundedRectMask: CIImage?
+    private let cachedShadow: CIImage?
+    private let cachedStaticCanvas: CIImage?
 
     // MARK: - Computed Properties
 
@@ -40,11 +44,51 @@ public final class FrameCompositor: Sendable {
         self.sourceSize = sourceSize
         self.backgroundStyle = backgroundStyle
         self.scale = outputScale
-        self.outputSize = Self.computeOutputSize(
+        let computedOutputSize = Self.computeOutputSize(
             sourceSize: sourceSize,
             backgroundStyle: backgroundStyle,
             outputScale: outputScale
         )
+        self.outputSize = computedOutputSize
+
+        if backgroundStyle.enabled {
+            let padding = CGFloat(backgroundStyle.padding) * outputScale
+            let frameRect = CGRect(origin: CGPoint(x: padding, y: padding), size: sourceSize)
+            let canvasRect = CGRect(origin: .zero, size: computedOutputSize)
+            self.frameRect = frameRect
+
+            let clampedRadius = backgroundStyle.clampedCornerRadius(for: frameRect.size)
+            let radius = CGFloat(clampedRadius) * outputScale
+            self.cachedRoundedRectMask = radius > 0
+                ? Self.makeRoundedRectMask(rect: frameRect, radius: radius)
+                : nil
+
+            if backgroundStyle.shadowEnabled && backgroundStyle.shadowOpacity > 0 {
+                self.cachedShadow = Self.buildShadow(
+                    frameRect: frameRect,
+                    shadowRadius: CGFloat(backgroundStyle.shadowRadius) * outputScale,
+                    shadowOpacity: CGFloat(backgroundStyle.shadowOpacity)
+                )
+            } else {
+                self.cachedShadow = nil
+            }
+
+            switch backgroundStyle.colorType {
+            case .solid:
+                let c = backgroundStyle.solidColor
+                let color = CIColor(red: c.red, green: c.green, blue: c.blue, alpha: c.alpha)
+                self.cachedStaticCanvas = CIImage(color: color).cropped(to: canvasRect)
+            case .gradient:
+                self.cachedStaticCanvas = Self.buildGradientCanvas(in: canvasRect, backgroundStyle: backgroundStyle)
+            case .liquidGlass:
+                self.cachedStaticCanvas = nil
+            }
+        } else {
+            self.frameRect = CGRect(origin: .zero, size: sourceSize)
+            self.cachedRoundedRectMask = nil
+            self.cachedShadow = nil
+            self.cachedStaticCanvas = nil
+        }
     }
 
     // MARK: - Public API
@@ -218,26 +262,17 @@ public final class FrameCompositor: Sendable {
     // MARK: - Private: Background
 
     private func applyBackground(to frame: CIImage) -> CIImage {
-        let padding = CGFloat(backgroundStyle.padding) * scale
-        let canvasSize = outputSize
-        let canvasRect = CGRect(origin: .zero, size: canvasSize)
+        let canvasRect = CGRect(origin: .zero, size: outputSize)
 
-        // Position the frame centred inside the canvas (padding on all four sides).
-        let frameOrigin = CGPoint(x: padding, y: padding)
-        let frameRect = CGRect(origin: frameOrigin, size: sourceSize)
-
-        // 1. Optionally apply rounded corners to the frame image.
+        // 1. Optionally apply rounded corners to the frame image using cached mask.
         let roundedFrame = applyRoundedCorners(to: frame, frameRect: frameRect)
 
-        // 2. Optionally create a drop shadow underneath the frame.
-        var composite: CIImage
+        // 2. Reuse cached static canvas (.solid/.gradient) or render dynamic .liquidGlass.
+        let canvas = cachedStaticCanvas ?? buildLiquidGlassCanvas(in: canvasRect, sourceFrame: frame)
 
-        // 3. Build the background canvas.
-        let canvas = buildCanvas(in: canvasRect, sourceFrame: frame)
-
-        if backgroundStyle.shadowEnabled && backgroundStyle.shadowOpacity > 0 {
-            let shadow = buildShadow(frameRect: frameRect)
-            // shadow beneath canvas content, frame on top
+        // 3. Composite frame (+ optional cached drop shadow) onto canvas.
+        let composite: CIImage
+        if let shadow = cachedShadow {
             composite = roundedFrame
                 .composited(over: shadow)
                 .composited(over: canvas)
@@ -248,21 +283,12 @@ public final class FrameCompositor: Sendable {
         return composite.cropped(to: canvasRect)
     }
 
-    /// Applies rounded corners to the frame by using `CIRoundedRectangleGenerator`
-    /// as a mask via `CIBlendWithMask`.
+    /// Applies rounded corners to the frame using the precomputed continuous-corner mask.
     private func applyRoundedCorners(to frame: CIImage, frameRect: CGRect) -> CIImage {
-        let clampedRadius = backgroundStyle.clampedCornerRadius(for: frameRect.size)
-        let radius = CGFloat(clampedRadius) * scale
-        guard radius > 0 else {
-            // No rounding — just translate the frame to its canvas position.
-            return frame.transformed(by: CGAffineTransform(translationX: frameRect.origin.x, y: frameRect.origin.y))
-        }
-
-        // Translate the frame to its position on the canvas.
         let positioned = frame.transformed(by: CGAffineTransform(translationX: frameRect.origin.x, y: frameRect.origin.y))
-
-        // Build the rounded-rect mask.
-        let mask = makeRoundedRectMask(rect: frameRect, radius: radius)
+        guard let mask = cachedRoundedRectMask else {
+            return positioned
+        }
 
         // CIBlendWithMask: composites `inputImage` over `inputBackgroundImage` using `inputMaskImage`.
         // We want: `positioned` where mask is white, transparent elsewhere.
@@ -284,7 +310,7 @@ public final class FrameCompositor: Sendable {
     /// produce classic 90° circular arcs, so preview and export used to
     /// disagree at the same radius value. Draw the mask with a custom
     /// Bezier path instead so both paths converge.
-    private func makeRoundedRectMask(rect: CGRect, radius: CGFloat) -> CIImage {
+    private static func makeRoundedRectMask(rect: CGRect, radius: CGFloat) -> CIImage {
         let w = Int(rect.width.rounded())
         let h = Int(rect.height.rounded())
         guard w > 0, h > 0 else { return CIImage.empty() }
@@ -376,10 +402,11 @@ public final class FrameCompositor: Sendable {
 
     // MARK: - Private: Shadow
 
-    private func buildShadow(frameRect: CGRect) -> CIImage {
-        let blurRadius = CGFloat(backgroundStyle.shadowRadius) * scale
-        let opacity = CGFloat(backgroundStyle.shadowOpacity)
-
+    private static func buildShadow(
+        frameRect: CGRect,
+        shadowRadius blurRadius: CGFloat,
+        shadowOpacity opacity: CGFloat
+    ) -> CIImage {
         // Create a solid-black rectangle matching the frame footprint.
         let shadowColor = CIColor(red: 0, green: 0, blue: 0, alpha: opacity)
         let blackRect = CIImage(color: shadowColor).cropped(to: frameRect)
@@ -403,36 +430,20 @@ public final class FrameCompositor: Sendable {
 
     // MARK: - Private: Canvas
 
-    private func buildCanvas(in rect: CGRect, sourceFrame: CIImage) -> CIImage {
-        switch backgroundStyle.colorType {
-        case .solid:
-            let c = backgroundStyle.solidColor
-            let color = CIColor(red: c.red, green: c.green, blue: c.blue, alpha: c.alpha)
-            return CIImage(color: color).cropped(to: rect)
-
-        case .gradient:
-            return buildGradientCanvas(in: rect)
-
-        case .liquidGlass:
-            return buildLiquidGlassCanvas(in: rect, sourceFrame: sourceFrame)
-        }
-    }
-
     /// Blurred, saturation-boosted copy of the source frame scaled to fill the canvas.
+    /// Downsamples 4x before the radius-120 Gaussian blur (radius / 4 = 30) and scales
+    /// back up — visually identical to full-res blur at ~16x lower GPU cost.
     private func buildLiquidGlassCanvas(in rect: CGRect, sourceFrame: CIImage) -> CIImage {
         let srcExtent = sourceFrame.extent
         guard srcExtent.width > 0, srcExtent.height > 0 else {
             return CIImage(color: CIColor(red: 0.1, green: 0.1, blue: 0.1)).cropped(to: rect)
         }
 
-        // Aspect-fill scale with overshoot so blur edges stay inside canvas
+        let downsampleFactor: CGFloat = 0.25
         let coverScale = max(rect.width / srcExtent.width, rect.height / srcExtent.height) * 1.15
-        var ci = sourceFrame.transformed(by: CGAffineTransform(scaleX: coverScale, y: coverScale))
+        let preBlurScale = coverScale * downsampleFactor
 
-        // Centre on canvas
-        let tx = rect.midX - ci.extent.midX
-        let ty = rect.midY - ci.extent.midY
-        ci = ci.transformed(by: CGAffineTransform(translationX: tx, y: ty))
+        var ci = sourceFrame.transformed(by: CGAffineTransform(scaleX: preBlurScale, y: preBlurScale))
 
         // Boost saturation for richer glass-like colour bloom
         if let f = CIFilter(name: "CIColorControls", parameters: [
@@ -444,19 +455,27 @@ public final class FrameCompositor: Sendable {
             ci = out
         }
 
-        // Clamp before blur to prevent edge fade
+        // Clamp before blur to prevent edge fade; radius scales with downsample factor.
+        let smallExtent = ci.extent
         let clamped = ci.clampedToExtent()
         if let f = CIFilter(name: "CIGaussianBlur", parameters: [
             kCIInputImageKey: clamped,
-            kCIInputRadiusKey: 120.0,
+            kCIInputRadiusKey: 120.0 * downsampleFactor,
         ]), let out = f.outputImage {
-            ci = out
+            ci = out.cropped(to: smallExtent)
         }
+
+        // Upscale back to cover size and centre on canvas
+        let upscale = 1.0 / downsampleFactor
+        ci = ci.transformed(by: CGAffineTransform(scaleX: upscale, y: upscale))
+        let tx = rect.midX - ci.extent.midX
+        let ty = rect.midY - ci.extent.midY
+        ci = ci.transformed(by: CGAffineTransform(translationX: tx, y: ty))
 
         return ci.cropped(to: rect)
     }
 
-    private func buildGradientCanvas(in rect: CGRect) -> CIImage {
+    private static func buildGradientCanvas(in rect: CGRect, backgroundStyle: BackgroundStyle) -> CIImage {
         // Unit points are y-down like the SwiftUI preview; Core Image is y-up.
         let (start, end) = backgroundStyle.gradientUnitPoints
         let point0 = CIVector(x: rect.minX + start.x * rect.width, y: rect.maxY - start.y * rect.height)

@@ -61,6 +61,27 @@ struct AudioActivityMonitorTests {
         #expect(monitor.newIssues(at: t0 + 5.1) == [.systemAudioStopped])
     }
 
+    @Test("Peak measurement is no longer needed once speech is heard and resets on restart")
+    func needsMicrophonePeakStopsAfterSpeech() {
+        let monitor = AudioActivityMonitor()
+        monitor.start(expectMicrophone: true, expectSystemAudio: false, at: t0)
+        #expect(monitor.needsMicrophonePeak == true)
+
+        monitor.microphoneBuffer(peakDecibels: -95, at: t0 + 0.5)
+        #expect(monitor.needsMicrophonePeak == true)
+
+        monitor.microphoneBuffer(peakDecibels: -20, at: t0 + 1.0)
+        #expect(monitor.needsMicrophonePeak == false)
+
+        // Passing nil after speech is heard still updates last-buffer timestamp (no stall).
+        monitor.microphoneBuffer(peakDecibels: nil, at: t0 + 4.0)
+        #expect(monitor.newIssues(at: t0 + 8.5).isEmpty)
+
+        // Restarting a fresh recording resets needsMicrophonePeak.
+        monitor.start(expectMicrophone: true, expectSystemAudio: false, at: t0 + 10.0)
+        #expect(monitor.needsMicrophonePeak == true)
+    }
+
     @Test("Peak level of float PCM buffers", arguments: [
         (Float(1.0), Float(0)),
         (Float(-0.5), Float(-6.0206)),

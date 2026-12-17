@@ -14,6 +14,14 @@ public struct TranslationTextLine: Sendable {
 /// Reconstructs readable source text from OCR regions without flattening
 /// visually separate paragraphs, columns, lists, or code into one sentence.
 public enum TranslationTextLayout {
+    private static let numberedLineRegex = try! NSRegularExpression(pattern: #"^\d+[.)、]\s*"#, options: [])
+    private static let listPrefixes = ["• ", "- ", "* ", "– ", "— "]
+    private static let codePrefixes = [
+        "let ", "var ", "func ", "class ", "struct ", "enum ", "if ",
+        "for ", "while ", "guard ", "return ", "print(", "{", "}", "//",
+    ]
+    private static let cjkPunctuation = Set("，。！？、；：（）【】《》“”‘’」』〉》")
+
     public static func compose(_ sourceLines: [TranslationTextLine]) -> String {
         let lines = sourceLines.compactMap { sourceLine -> Line? in
             var text = sourceLine.text.trimmingCharacters(in: .newlines)
@@ -31,12 +39,7 @@ public enum TranslationTextLayout {
 
         let heights = lines.map(\.frame.height).filter { $0 > 0 }.sorted()
         let medianHeight = heights[heights.count / 2]
-        let rowOrdered = lines.sorted { left, right in
-            if abs(left.frame.midY - right.frame.midY) <= medianHeight * 0.5 {
-                return left.frame.minX < right.frame.minX
-            }
-            return left.frame.minY < right.frame.minY
-        }
+        let rowOrdered = rowOrder(lines: lines, tolerance: medianHeight * 0.5)
         let sorted = readingOrder(
             lines: lines,
             rowOrderedFallback: rowOrdered,
@@ -45,24 +48,57 @@ public enum TranslationTextLayout {
 
         var paragraphs: [String] = []
         var current = sorted[0].text
+        var previousStructured = isStructured(sorted[0].text)
 
         for index in sorted.indices.dropFirst() {
             let previous = sorted[index - 1]
             let line = sorted[index]
+            let currentStructured = isStructured(line.text)
             if startsNewParagraph(after: previous, before: line, medianHeight: medianHeight) {
                 paragraphs.append(current)
                 current = line.text
+                previousStructured = currentStructured
                 continue
             }
 
-            let separator = isStructured(previous.text) || isStructured(line.text)
+            let separator = previousStructured || currentStructured
                 ? "\n"
                 : naturalJoiner(between: previous.text, and: line.text)
             current += separator + line.text
+            previousStructured = currentStructured
         }
 
         paragraphs.append(current)
         return paragraphs.joined(separator: "\n\n")
+    }
+
+    /// Strict-weak-ordering row sort: sorts by `minY`, clusters lines within
+    /// `tolerance` of the row's `midY` anchor, and sorts each row by `minX`.
+    private static func rowOrder(lines: [Line], tolerance: CGFloat) -> [Line] {
+        guard lines.count > 1 else { return lines }
+        let byY = lines.sorted {
+            if $0.frame.minY != $1.frame.minY {
+                return $0.frame.minY < $1.frame.minY
+            }
+            return $0.frame.minX < $1.frame.minX
+        }
+        var ordered: [Line] = []
+        ordered.reserveCapacity(byY.count)
+        var rowStart = 0
+        while rowStart < byY.count {
+            let anchorMidY = byY[rowStart].frame.midY
+            var rowEnd = rowStart + 1
+            while rowEnd < byY.count && abs(byY[rowEnd].frame.midY - anchorMidY) <= tolerance {
+                rowEnd += 1
+            }
+            if rowEnd - rowStart > 1 {
+                ordered.append(contentsOf: byY[rowStart..<rowEnd].sorted { $0.frame.minX < $1.frame.minX })
+            } else {
+                ordered.append(byY[rowStart])
+            }
+            rowStart = rowEnd
+        }
+        return ordered
     }
 
     private static func readingOrder(
@@ -149,26 +185,21 @@ public enum TranslationTextLayout {
 
     private static func isStructured(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespaces)
-        let listPrefixes = ["• ", "- ", "* ", "– ", "— "]
         if listPrefixes.contains(where: trimmed.hasPrefix) {
             return true
         }
-        if trimmed.range(of: #"^\d+[.)、]\s*"#, options: .regularExpression) != nil {
+        let range = NSRange(trimmed.startIndex..., in: trimmed)
+        if numberedLineRegex.firstMatch(in: trimmed, range: range) != nil {
             return true
         }
 
-        let codePrefixes = [
-            "let ", "var ", "func ", "class ", "struct ", "enum ", "if ",
-            "for ", "while ", "guard ", "return ", "print(", "{", "}", "//",
-        ]
         return text.hasPrefix("\t")
             || text.hasPrefix("    ")
             || codePrefixes.contains(where: trimmed.hasPrefix)
     }
 
     private static func isCJK(_ character: Character) -> Bool {
-        let punctuation = "，。！？、；：（）【】《》“”‘’」』〉》"
-        if punctuation.contains(character) { return true }
+        if cjkPunctuation.contains(character) { return true }
 
         return character.unicodeScalars.allSatisfy { scalar in
             switch scalar.value {
@@ -186,23 +217,30 @@ public enum TranslationTextLayout {
     }
 
     private struct Column {
+        private var sumX: CGFloat
         private(set) var anchorX: CGFloat
+        private var minY: CGFloat
+        private var maxY: CGFloat
         private(set) var lines: [Line]
 
         init(line: Line) {
+            sumX = line.frame.minX
             anchorX = line.frame.minX
+            minY = line.frame.minY
+            maxY = line.frame.maxY
             lines = [line]
         }
 
         mutating func append(_ line: Line) {
             lines.append(line)
-            anchorX = lines.map(\.frame.minX).reduce(0, +) / CGFloat(lines.count)
+            sumX += line.frame.minX
+            anchorX = sumX / CGFloat(lines.count)
+            minY = min(minY, line.frame.minY)
+            maxY = max(maxY, line.frame.maxY)
         }
 
         var verticalRange: ClosedRange<CGFloat> {
-            let minimum = lines.map(\.frame.minY).min() ?? 0
-            let maximum = lines.map(\.frame.maxY).max() ?? 0
-            return minimum...maximum
+            minY...maxY
         }
     }
 }

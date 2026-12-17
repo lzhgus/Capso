@@ -41,6 +41,7 @@ final class CaptureOverlayView: NSView {
     /// Screenshot window capture supports Shift multi-select; recording keeps
     /// its existing single-window behavior even though it shares this view.
     private let allowsMultiWindowSelection: Bool
+    let smartSelection: SmartSelection?
 
     private var mode: CaptureOverlayMode = .area
     private var isDragging = false
@@ -48,9 +49,9 @@ final class CaptureOverlayView: NSView {
     private var dragEnd: NSPoint = .zero
     /// Whether Shift is currently held, locking the area drag to a 1:1 square.
     private var squareLock = false
-    /// Whether the configurable extra key (default C) is held. Center lock is
-    /// `squareLock && centerLockKeyHeld`.
-    private var centerLockKeyHeld = false
+    /// Tracks whether the configurable extra key (default C) is held. Center lock is
+    /// `squareLock && centerLockTracker.isHeld`.
+    private var centerLockTracker = CenterLockKeyTracker()
     /// Last raw (unconstrained) pointer location during an area drag, so a live
     /// Shift toggle can recompute the constrained corner.
     private var lastRawEnd: NSPoint = .zero
@@ -70,7 +71,7 @@ final class CaptureOverlayView: NSView {
     private var selectedWindowIDs: [CGWindowID] = []
     private var isShiftHeld = false
 
-    // Window snapping for the All-in-One overlay: hovering a window highlights
+    // In smart selection, hovering a window highlights
     // it and a plain click snaps the selection to its frame. Only an area
     // overlay that explicitly receives candidates uses this; every other area
     // capture gets an empty list and behaves exactly as before.
@@ -82,23 +83,26 @@ final class CaptureOverlayView: NSView {
 
     private var cursorHidden = false
 
-    /// Pre-captured frozen screenshot. When set, drawn as the background
-    /// instead of being transparent, preserving dropdown menus/popups.
-    var frozenBackground: CGImage?
-
     // Overlay appearance
     private let overlayColor = NSColor.black.withAlphaComponent(0.3)
-    private let selectionBorderColor = NSColor.white
-    // Use a neutral gray glass tint instead of pure white so the selected
-    // region still reads against bright backgrounds while remaining soft on
-    // dark ones.
-    private let selectionFillColor = NSColor(white: 0.78, alpha: 0.20)
     private let selectionInnerStrokeColor = NSColor.white.withAlphaComponent(0.30)
     private let windowHighlightColor = NSColor.systemBlue.withAlphaComponent(0.3)
     private let windowBorderColor = NSColor.systemBlue
     private let dimensionFont = NSFont.safeMonospacedSystemFont(ofSize: 12, weight: .medium)
     private let dimensionBgColor = NSColor.black.withAlphaComponent(0.7)
     private let dimensionTextColor = NSColor.white
+
+    private static let presetBadgeNameAttributes: [NSAttributedString.Key: Any] = [
+        .font: NSFont.safeSystemFont(ofSize: 12, weight: .semibold),
+        .foregroundColor: NSColor.white
+    ]
+    private static let presetBadgeHintAttributes: [NSAttributedString.Key: Any] = [
+        .font: NSFont.safeSystemFont(ofSize: 12, weight: .regular),
+        .foregroundColor: NSColor.white.withAlphaComponent(0.6)
+    ]
+
+    private var cachedDisplayID: CGDirectDisplayID?
+    private var cachedDisplayBounds: CGRect = .zero
 
     // MARK: - Context menu
 
@@ -113,9 +117,11 @@ final class CaptureOverlayView: NSView {
         settings: AppSettings,
         safeAreaTopInset: CGFloat,
         presetsDisabled: Bool = false,
-        allowsMultiWindowSelection: Bool = true
+        allowsMultiWindowSelection: Bool = true,
+        smartSelection: SmartSelection? = nil
     ) {
         self.settings = settings
+        self.smartSelection = smartSelection
         self.safeAreaTopInset = safeAreaTopInset
         // Presets are disabled when explicitly requested (OCR/Recording) or when
         // the user has turned off the feature in Settings.
@@ -159,6 +165,7 @@ final class CaptureOverlayView: NSView {
                 let newPreset = self.settings.capturePreset
                 guard newPreset != self.activePreset else { return }
                 self.activePreset = newPreset
+                guard self.window?.isVisible == true else { return }
 
                 if self.activePreset.isFixedSize {
                     self.restoreCursorIfNeeded()
@@ -193,15 +200,15 @@ final class CaptureOverlayView: NSView {
         currentMouseLocation = nil
         selectedWindowIDs = []
         isShiftHeld = false
-        centerLockKeyHeld = false
+        centerLockTracker.reset()
         snapPressWindow = nil
         snapDragExceeded = false
         needsDisplay = true
     }
 
-    /// Windows the area overlay can snap to. All-in-One calls this so a window
-    /// can be picked without leaving the first overlay for a separate Window
-    /// mode pass.
+    /// Windows the area overlay can snap to. Both Smart Screenshot (All-in-One)
+    /// and Smart Recording attach candidates so a window can be picked with one
+    /// click without leaving the selection overlay.
     func setWindowSnapCandidates(_ windows: [WindowInfo]) {
         windowSnapCandidates = windows
         // The list arrives asynchronously, often with the pointer already
@@ -431,6 +438,14 @@ final class CaptureOverlayView: NSView {
                     }
                 }
                 drawPresetBadge(in: context)
+                if smartSelection != nil {
+                    drawBottomHintBadge(
+                        text: smartSelection == .screenshot && settings.quickScreenshot
+                            ? String(localized: "Click or drag to copy · Hold ⌘ for tools · F for full screen")
+                            : String(localized: "Click a window · Drag for an area · F for full screen · Esc to cancel"),
+                        in: context
+                    )
+                }
             }
         }
     }
@@ -455,22 +470,9 @@ final class CaptureOverlayView: NSView {
 
         let presetName = activePreset.displayName
         let hintText = "   R to change"
-        let fullText = "\(presetName)\(hintText)"
 
-        let presetFont = NSFont.safeSystemFont(ofSize: 12, weight: .semibold)
-        let hintFont = NSFont.safeSystemFont(ofSize: 12, weight: .regular)
-
-        let presetAttrs: [NSAttributedString.Key: Any] = [
-            .font: presetFont,
-            .foregroundColor: NSColor.white
-        ]
-        let hintAttrs: [NSAttributedString.Key: Any] = [
-            .font: hintFont,
-            .foregroundColor: NSColor.white.withAlphaComponent(0.6)
-        ]
-
-        let presetStr = NSAttributedString(string: presetName, attributes: presetAttrs)
-        let hintStr = NSAttributedString(string: hintText, attributes: hintAttrs)
+        let presetStr = NSAttributedString(string: presetName, attributes: Self.presetBadgeNameAttributes)
+        let hintStr = NSAttributedString(string: hintText, attributes: Self.presetBadgeHintAttributes)
         let combined = NSMutableAttributedString(attributedString: presetStr)
         combined.append(hintStr)
 
@@ -680,11 +682,20 @@ final class CaptureOverlayView: NSView {
         )
     }
 
+    private func currentDisplayBounds(for screen: NSScreen) -> CGRect {
+        let displayID = screen.displayID
+        if cachedDisplayID != displayID {
+            cachedDisplayID = displayID
+            cachedDisplayBounds = CGDisplayBounds(displayID)
+        }
+        return cachedDisplayBounds
+    }
+
     /// Convert ScreenCaptureKit global top-left coordinates to view-local
     /// bottom-left coordinates for the overlay's display.
     private func screenRectToViewRect(_ screenRect: CGRect) -> CGRect {
         guard let screen = window?.screen else { return screenRect }
-        let displayBounds = CGDisplayBounds(screen.displayID)
+        let displayBounds = currentDisplayBounds(for: screen)
         let localTopLeftY = screenRect.origin.y - displayBounds.origin.y
         let viewY = displayBounds.height - localTopLeftY - screenRect.height
         return CGRect(
@@ -716,7 +727,7 @@ final class CaptureOverlayView: NSView {
     }
 
     private var isCenterLocked: Bool {
-        squareLock && centerLockKeyHeld
+        squareLock && centerLockTracker.isHeld
     }
 
     private func drawDimensionLabel(for rect: CGRect, in context: CGContext) {
@@ -867,6 +878,10 @@ final class CaptureOverlayView: NSView {
         return windowSnapCandidates
     }
 
+    func windowInfo(for id: CGWindowID) -> WindowInfo? {
+        hitTestWindows.first { $0.id == id }
+    }
+
     private func windowAtViewPoint(_ point: NSPoint) -> WindowInfo? {
         guard !windowSnapCandidates.isEmpty else { return nil }
         return windowUnderCursor(at: viewPointToScreenPoint(point))
@@ -901,7 +916,7 @@ final class CaptureOverlayView: NSView {
     /// top-left coordinates.
     private func viewPointToScreenPoint(_ viewPoint: NSPoint) -> CGPoint {
         guard let screen = window?.screen else { return viewPoint }
-        let displayBounds = CGDisplayBounds(screen.displayID)
+        let displayBounds = currentDisplayBounds(for: screen)
         let screenX = viewPoint.x + displayBounds.origin.x
         let screenY = displayBounds.origin.y + displayBounds.height - viewPoint.y
         return CGPoint(x: screenX, y: screenY)
@@ -919,7 +934,10 @@ final class CaptureOverlayView: NSView {
             // endpoint.
             lastRawEnd = loc
             squareLock = event.modifierFlags.contains(.shift)
-            centerLockKeyHeld = isCenterLockKeyPressed(alongside: event)
+            centerLockTracker.syncOnMouseDown(
+                modifiers: event.modifierFlags,
+                shortcut: settings.squareCenterLockShortcut
+            )
 
             // Remember what the press landed on. A drag past the threshold
             // cancels the snap so freeform selection still wins when the user
@@ -1066,7 +1084,11 @@ final class CaptureOverlayView: NSView {
                let window = snapPressWindow,
                let snapped = snappedSelectionRect(for: window) {
                 restoreCursorIfNeeded()
-                onSelectionComplete?(snapped)
+                if smartSelection == .recording {
+                    onWindowSelected?(window.id)
+                } else {
+                    onSelectionComplete?(snapped)
+                }
                 needsDisplay = true
                 return
             }
@@ -1084,10 +1106,13 @@ final class CaptureOverlayView: NSView {
 
         switch mode {
         case .area:
-            // Hover-to-select window, so All-in-One needs one click instead of
-            // a trip through the separate Window mode.
+            // Hover-to-select window for Smart Screenshot and Smart Recording so
+            // picking a window needs one click instead of a separate mode pass.
             refreshWindowSnapHover()
+            needsDisplay = true
         case .windowSelection:
+            let previousID = hoveredWindowID
+            let previousFrame = hoveredWindowFrame
             if let currentMouseLocation {
                 let screenPoint = viewPointToScreenPoint(currentMouseLocation)
                 if let window = windowUnderCursor(at: screenPoint) {
@@ -1104,9 +1129,10 @@ final class CaptureOverlayView: NSView {
             } else {
                 hoveredWindowID = nil
             }
+            if hoveredWindowID != previousID || hoveredWindowFrame != previousFrame {
+                needsDisplay = true
+            }
         }
-
-        needsDisplay = true
     }
 
     override func rightMouseDown(with event: NSEvent) {
@@ -1173,24 +1199,11 @@ final class CaptureOverlayView: NSView {
     /// not propagate (for example to ⌘C).
     @discardableResult
     func handleCenterLockKeyEvent(_ event: NSEvent) -> Bool {
-        let shortcut = settings.squareCenterLockShortcut
-        guard event.keyCode == shortcut.keyCode, !event.isARepeat else { return false }
-
-        if event.type == .keyUp {
-            centerLockKeyHeld = false
-        } else if event.modifierFlags.intersection([.command, .option, .control]).isEmpty {
-            centerLockKeyHeld = true
-        } else {
-            return false
+        let result = centerLockTracker.handle(event, shortcut: settings.squareCenterLockShortcut)
+        if result.shouldUpdateGeometry {
+            recomputeConstrainedSelection()
         }
-
-        recomputeConstrainedSelection()
-        return true
-    }
-
-    private func isCenterLockKeyPressed(alongside event: NSEvent) -> Bool {
-        event.modifierFlags.intersection([.command, .option, .control]).isEmpty
-            && settings.squareCenterLockShortcut.isHardwareKeyPressed
+        return result.consumed
     }
 
     private func recomputeConstrainedSelection() {

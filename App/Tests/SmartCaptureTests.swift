@@ -1,0 +1,493 @@
+import AppKit
+@preconcurrency import AVFoundation
+import HistoryKit
+import ImageIO
+import Observation
+import os
+import RecordingKit
+import CaptureKit
+import KeyboardShortcuts
+import SharedKit
+import XCTest
+@testable import Capso
+
+@MainActor
+final class SmartCaptureTests: XCTestCase {
+    func testFreshInstallBindsOnlyScreenshotAndRecording() throws {
+        let suite = "SmartCaptureTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var bindings: [KeyboardShortcuts.Name: KeyboardShortcuts.Shortcut] = [:]
+        CaptureShortcuts.installIfNeeded(defaults: defaults, storedNames: []) { name, shortcut in
+            bindings[name] = shortcut
+        }
+        XCTAssertEqual(bindings, [
+            .captureAllInOne: .init(.one, modifiers: [.option, .shift]),
+            .recordScreen: .init(.two, modifiers: [.option, .shift]),
+        ])
+    }
+
+    func testUpgradeAndRelaunchNeverOverwriteCustomOrDisabledShortcuts() throws {
+        let suite = "SmartCaptureTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let custom = KeyboardShortcuts.Shortcut(.k, modifiers: [.option, .command])
+        var bindings: [KeyboardShortcuts.Name: KeyboardShortcuts.Shortcut] = [.captureArea: custom]
+
+        // The library includes explicitly disabled keys in storedNames.
+        CaptureShortcuts.installIfNeeded(defaults: defaults, storedNames: [.captureArea, .recordScreen]) {
+            bindings[$0] = $1
+        }
+        XCTAssertEqual(bindings, [.captureArea: custom])
+
+        // The user removed every binding, including both new defaults.
+        bindings.removeAll()
+        CaptureShortcuts.installIfNeeded(defaults: defaults, storedNames: []) { bindings[$0] = $1 }
+        XCTAssertTrue(bindings.isEmpty)
+
+        defaults.removePersistentDomain(forName: suite)
+        defaults.set(true, forKey: "shortcutsMigratedToOptionShift")
+        CaptureShortcuts.installIfNeeded(defaults: defaults, storedNames: []) { bindings[$0] = $1 }
+        XCTAssertTrue(bindings.isEmpty)
+    }
+
+    func testSmartClickSnapsScreenshotButTracksWindowForRecordingAndDragAlwaysSelectsArea() throws {
+        let suite = "SmartCaptureTests.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        let screen = try XCTUnwrap(NSScreen.main)
+        let bounds = CGDisplayBounds(screen.displayID)
+        let candidate = WindowInfo(
+            id: 88, title: "Window", appName: "Example",
+            frame: CGRect(x: bounds.minX - 60, y: bounds.maxY - 310, width: 360, height: 240)
+        )
+        for kind in [SmartSelection.screenshot, .recording] {
+            let window = CaptureOverlayWindow(
+                screen: screen, settings: settings, handlesGlobalKeyEvents: true, smartSelection: kind
+            )
+            defer { window.deactivate() }
+            let view = try XCTUnwrap(window.contentView as? CaptureOverlayView)
+            window.setWindowSnapCandidates([candidate])
+            var areas: [CGRect] = []
+            var windows: [CGWindowID] = []
+            window.onAreaSelected = { rect, _ in areas.append(rect) }
+            window.onWindowSelected = { selected in
+                windows.append(selected.id)
+                XCTAssertEqual(selected.frame, candidate.frame)
+            }
+            func mouse(_ type: NSEvent.EventType, _ point: CGPoint) throws -> NSEvent {
+                try XCTUnwrap(NSEvent.mouseEvent(
+                    with: type, location: point, modifierFlags: [], timestamp: 1,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+                ))
+            }
+            let start = CGPoint(x: 80, y: 90)
+            let end = CGPoint(x: 280, y: 190)
+            view.mouseDown(with: try mouse(.leftMouseDown, start))
+            view.mouseUp(with: try mouse(.leftMouseUp, start))
+            XCTAssertEqual(windows, kind == .recording ? [88] : [])
+            XCTAssertEqual(areas, kind == .screenshot ? [CGRect(x: 0, y: 70, width: 300, height: 240)] : [])
+            areas.removeAll()
+            windows.removeAll()
+            view.mouseDown(with: try mouse(.leftMouseDown, start))
+            view.mouseDragged(with: try mouse(.leftMouseDragged, end))
+            view.mouseUp(with: try mouse(.leftMouseUp, end))
+            XCTAssertEqual(areas, [CGRect(x: 80, y: 90, width: 200, height: 100)])
+            XCTAssertTrue(windows.isEmpty)
+        }
+    }
+
+    func testFSelectsTheDisplayUnderThePointerWithoutTakingOverPresetKeys() throws {
+        let suite = "SmartCaptureTests.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let screen = try XCTUnwrap(NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) })
+        let window = CaptureOverlayWindow(
+            screen: NSScreen.screens.last ?? screen,
+            settings: AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite))),
+            handlesGlobalKeyEvents: true, smartSelection: .screenshot
+        )
+        defer { window.deactivate() }
+        var selections: [CGRect] = []
+        window.onAreaSelected = { rect, target in
+            XCTAssertEqual(target.displayID, screen.displayID)
+            selections.append(rect)
+        }
+        func key(_ code: UInt16, flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "",
+                isARepeat: false, keyCode: code
+            ))
+        }
+        XCTAssertNotNil(window.handleLocalKeyEvent(try key(15)))
+        XCTAssertNotNil(window.handleLocalKeyEvent(try key(3, flags: .command)))
+        XCTAssertNil(window.handleLocalKeyEvent(try key(3)))
+        XCTAssertEqual(selections, [CGRect(origin: .zero, size: screen.frame.size)])
+    }
+
+    func testQuickScreenshotCopiesTheFrozenSelectionAndCommandKeepsToolsAvailable() throws {
+        let suite = "SmartCaptureTests.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let coordinator = CaptureCoordinator(settings: settings, capturePasteboard: pasteboard)
+        defer { coordinator.dismissAllInOneForTesting() }
+        let screen = try XCTUnwrap(NSScreen.main)
+        let frame = try XCTUnwrap(CGContext(
+            data: nil, width: Int(screen.frame.width), height: Int(screen.frame.height),
+            bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )?.makeImage())
+        let rect = CGRect(x: 40, y: 50, width: 360, height: 210)
+        settings.playShutterSound = false
+        XCTAssertFalse(settings.quickScreenshot)
+        settings.quickScreenshot = true
+        coordinator.finishSmartSelection(rect: rect, screen: screen, frozenImage: frame, modifiers: [])
+        XCTAssertFalse(coordinator.isCaptureSelectionActive)
+        let image = try XCTUnwrap(NSImage(pasteboard: pasteboard))
+        XCTAssertEqual(image.representations.first?.pixelsWide, 360)
+        XCTAssertEqual(image.representations.first?.pixelsHigh, 210)
+        let originalChangeCount = pasteboard.changeCount
+        coordinator.finishSmartSelection(rect: rect, screen: screen, frozenImage: frame, modifiers: .command)
+        XCTAssertTrue(coordinator.isCaptureSelectionActive)
+        XCTAssertEqual(pasteboard.changeCount, originalChangeCount)
+    }
+
+    func testBothLongCapturesReuseCurrentSelectionIncludingFullScreen() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let original = CGRect(x: 40, y: 50, width: 360, height: 210)
+        let toolbar = CaptureAllInOneToolbarWindow(
+            selectionRect: original, screen: screen, presets: [.freeform], activePreset: .freeform
+        )
+        defer { toolbar.close() }
+        var scroll: [CGRect] = []
+        var subtitles: [CGRect] = []
+        toolbar.onScrolling = { scroll.append($0) }
+        toolbar.onSubtitles = { subtitles.append($0) }
+        toolbar.startLongCapture(.scrolling)
+        toolbar.startLongCapture(.subtitles)
+        toolbar.selectFullScreen()
+        toolbar.startLongCapture(.scrolling)
+        toolbar.startLongCapture(.subtitles)
+        let expected = [original, CGRect(origin: .zero, size: screen.frame.size)]
+        XCTAssertEqual(scroll, expected)
+        XCTAssertEqual(subtitles, expected)
+    }
+
+    func testReturnKeepsChosenRecordingOptionsAndOptionReturnUsesSilentGIF() throws {
+        let suite = "SmartCaptureTests.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        let screen = try XCTUnwrap(NSScreen.main)
+        let movie = RecordingProfile(format: .mp4, resolution: .hd720, fps: 24)
+        let gif = RecordingProfile(format: .gif, resolution: .gif720, fps: 10)
+        settings.saveRecordingProfile(gif)
+        settings.saveRecordingProfile(movie)
+        settings.recordingCompletion = .save
+        settings.recordingSystemAudioEnabled = true
+
+        for flags: NSEvent.ModifierFlags in [[], .option, []] {
+            var requests: [RecordingRequest] = []
+            let window = RecordingToolbarWindow(
+                selectionRect: CGRect(x: 30, y: 40, width: 1600, height: 900),
+                screen: screen, settings: settings, onRecord: { requests.append($0) },
+                onCameraToggled: { _, _ in true }, onChangeArea: {}, onCancel: {}, onCameraSettingsChanged: {}
+            )
+            defer { window.close() }
+            let expected = flags == .option || settings.recordingFormat == .gif ? gif : movie
+            let key = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+                isARepeat: false, keyCode: 36
+            ))
+            window.keyDown(with: key)
+            XCTAssertEqual(requests.count, 1)
+            let request = try XCTUnwrap(requests.first)
+            XCTAssertEqual(request.profile, expected)
+            XCTAssertEqual(request.completion, .save)
+            XCTAssertEqual(request.systemAudioEnabled, expected.format == .mp4)
+            XCTAssertFalse(request.micEnabled)
+            XCTAssertTrue(settings.recordingSystemAudioEnabled)
+        }
+        XCTAssertEqual(settings.recordingFormat, .gif)
+    }
+
+    func testDirectSavePreservesTheSelectedVideoSizeAndFrameRateDespiteGlobalWebQuality() async throws {
+        let suite = "SmartCaptureTests.\(UUID().uuidString)"
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        defer {
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        settings.setExportLocation(directory)
+        settings.exportQuality = .web
+        let coordinator = RecordingCoordinator(settings: settings)
+        let source = try EditorVideoFixture.make(timescale: 24, width: 1728, height: 1080)
+        defer { try? FileManager.default.removeItem(at: source) }
+        let result = RecordingResult(
+            fileURL: source, duration: 0.25, format: .video, size: CGSize(width: 1440, height: 900)
+        )
+        let saved = await coordinator.finishRecording(result, cursorTelemetryURL: nil, completion: .save)
+        let url = try XCTUnwrap(saved)
+        XCTAssertEqual(url.pathExtension, "mp4")
+        XCTAssertEqual(url.deletingLastPathComponent().standardizedFileURL, directory.standardizedFileURL)
+        let tracks = try await AVURLAsset(url: url).loadTracks(withMediaType: .video)
+        let track = try XCTUnwrap(tracks.first)
+        let size = try await track.load(.naturalSize)
+        let fps = try await track.load(.nominalFrameRate)
+        XCTAssertEqual(size, CGSize(width: 1728, height: 1080))
+        XCTAssertEqual(fps, 24, accuracy: 0.1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
+        XCTAssertEqual(settings.exportQuality, .web)
+    }
+
+    func testDirectGIFKeepsTheSelectedSizeAndFrameTiming() async throws {
+        let suite = "SmartCaptureTests.\(UUID().uuidString)"
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        defer {
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        settings.setExportLocation(directory)
+        settings.exportQuality = .web
+        let coordinator = RecordingCoordinator(settings: settings)
+        let source = try EditorVideoFixture.make(
+            frames: (0..<12).map { (Int64($0), UInt8($0 * 20)) },
+            timescale: 25, width: 1080, height: 540
+        )
+        defer { try? FileManager.default.removeItem(at: source) }
+        let result = RecordingResult(
+            fileURL: source, duration: 0.48, format: .gif, size: CGSize(width: 1440, height: 720)
+        )
+        let saved = await coordinator.finishRecording(result, cursorTelemetryURL: nil, completion: .save)
+        let url = try XCTUnwrap(saved)
+        XCTAssertEqual(url.pathExtension, "gif")
+        let gif = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+        XCTAssertEqual(CGImageSourceGetCount(gif), 12)
+        let frame = try XCTUnwrap(CGImageSourceCreateImageAtIndex(gif, 0, nil))
+        XCTAssertEqual(frame.width, 1080)
+        XCTAssertEqual(frame.height, 540)
+        for index in 0..<CGImageSourceGetCount(gif) {
+            let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(gif, index, nil) as? [CFString: Any])
+            let metadata = try XCTUnwrap(properties[kCGImagePropertyGIFDictionary] as? [CFString: Any])
+            let delay = try XCTUnwrap(metadata[kCGImagePropertyGIFUnclampedDelayTime] as? Double)
+            XCTAssertEqual(delay, 0.04, accuracy: 0.001)
+        }
+    }
+
+    func testSlowerGIFRatesKeepTheSourceDurationIncludingTheLastFrame() async throws {
+        for rate: Int32 in [10, 15, 20] {
+            let suite = "SmartCaptureTests.\(UUID().uuidString)"
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+            defer {
+                UserDefaults.standard.removePersistentDomain(forName: suite)
+                try? FileManager.default.removeItem(at: directory)
+            }
+            let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+            settings.setExportLocation(directory)
+            let source = try EditorVideoFixture.make(
+                frames: (0..<Int(rate)).map { (Int64($0), UInt8($0 * 10)) }, timescale: rate
+            )
+            defer { try? FileManager.default.removeItem(at: source) }
+            let result = RecordingResult(fileURL: source, duration: 1, format: .gif, size: CGSize(width: 160, height: 120))
+            let saved = await RecordingCoordinator(settings: settings)
+                .finishRecording(result, cursorTelemetryURL: nil, completion: .save)
+            let url = try XCTUnwrap(saved)
+            let gif = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+            XCTAssertEqual(CGImageSourceGetCount(gif), Int(rate))
+            var seconds = 0.0
+            for index in 0..<CGImageSourceGetCount(gif) {
+                let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(gif, index, nil) as? [CFString: Any])
+                let metadata = try XCTUnwrap(properties[kCGImagePropertyGIFDictionary] as? [CFString: Any])
+                seconds += try XCTUnwrap(metadata[kCGImagePropertyGIFUnclampedDelayTime] as? Double)
+            }
+            XCTAssertEqual(seconds, 1, accuracy: 0.005, "\(rate) fps")
+        }
+    }
+
+    func testFailedDirectSaveKeepsAPreviewForRetryEvenWithAutoClose() async throws {
+        let suite = "SmartCaptureTests.\(UUID().uuidString)"
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        let source = try EditorVideoFixture.make(timescale: 24)
+        defer {
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+            try? FileManager.default.removeItem(at: source)
+        }
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        settings.setExportLocation(source) // A regular file cannot contain a recording.
+        settings.quickAccessAutoClose = true
+        settings.quickAccessAutoCloseInterval = 0
+        let coordinator = RecordingCoordinator(settings: settings)
+        let result = RecordingResult(fileURL: source, duration: 0.25, format: .video, size: CGSize(width: 160, height: 120))
+        let saved = await coordinator.finishRecording(result, cursorTelemetryURL: nil, completion: .save)
+        XCTAssertNil(saved)
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+        let preview = try XCTUnwrap(NSApp.windows.compactMap { $0 as? RecordingPreviewWindow }.first { $0.isVisible })
+        defer { preview.close() }
+
+        settings.setExportLocation(directory)
+        preview.onSave?()
+        for _ in 0..<100 where FileManager.default.fileExists(atPath: source.path) {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        XCTAssertEqual(files.map(\.pathExtension), ["mp4"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
+    }
+
+    func testDirectSaveNeverReplacesAnExistingRecording() async throws {
+        let suite = "SmartCaptureTests.\(UUID().uuidString)"
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        let source = try EditorVideoFixture.make(timescale: 24)
+        defer {
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+            try? FileManager.default.removeItem(at: source)
+        }
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        settings.setExportLocation(directory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let now = Date()
+        let original = Data("existing recording".utf8)
+        let existing = try (0..<10).map { second in
+            let url = FileNaming.generateFileURL(
+                in: directory, type: .recording, format: .mp4, date: now.addingTimeInterval(Double(second))
+            )
+            try original.write(to: url)
+            return url
+        }
+        let result = RecordingResult(fileURL: source, duration: 0.25, format: .video, size: CGSize(width: 160, height: 120))
+        let saved = await RecordingCoordinator(settings: settings)
+            .finishRecording(result, cursorTelemetryURL: nil, completion: .save)
+        let url = try XCTUnwrap(saved)
+        XCTAssertEqual(url.pathExtension, "mp4")
+        XCTAssertFalse(existing.contains(url))
+        let tracks = try await AVURLAsset(url: url).loadTracks(withMediaType: .video)
+        XCTAssertEqual(tracks.count, 1)
+        for file in existing { XCTAssertEqual(try Data(contentsOf: file), original) }
+        let contents = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        XCTAssertEqual(contents.count, existing.count + 1)
+    }
+
+    func testDirectSaveRetainsSourceUntilHistoryCopyCompletes() async throws {
+        let suite = "SmartCaptureTests.\(UUID().uuidString)"
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        let historyRoot = FileManager.default.temporaryDirectory.appendingPathComponent("\(suite)-history", isDirectory: true)
+        let source = try EditorVideoFixture.make(timescale: 24)
+        defer {
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: directory)
+            try? FileManager.default.removeItem(at: historyRoot)
+            try? FileManager.default.removeItem(at: source)
+        }
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        settings.setExportLocation(directory)
+        settings.historyEnabled = true
+        let store = try HistoryStore(directory: historyRoot)
+        let history = HistoryCoordinator(settings: settings, store: store)
+        let coordinator = RecordingCoordinator(settings: settings)
+        coordinator.historyCoordinator = history
+
+        let result = RecordingResult(fileURL: source, duration: 0.25, format: .video, size: CGSize(width: 160, height: 120))
+        let saved = await coordinator.finishRecording(result, cursorTelemetryURL: nil, completion: .save)
+        XCTAssertNotNil(saved)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
+
+        let deadline = Date(timeIntervalSinceNow: 5)
+        while history.entries.isEmpty && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let entry = try XCTUnwrap(history.entries.first)
+        let copiedURL = store.entriesDirectory
+            .appendingPathComponent(entry.id.uuidString, isDirectory: true)
+            .appendingPathComponent(entry.fullImageFileName)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: copiedURL.path))
+    }
+
+    func testToolbarRecordingChangesNotifyPreferencesViewModel() throws {
+        let suite = "SmartCaptureTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        let viewModel = PreferencesViewModel(settings: settings, permissionManager: PermissionManager())
+
+        let formatChanged = OSAllocatedUnfairLock(initialState: false)
+        let completionChanged = OSAllocatedUnfairLock(initialState: false)
+        withObservationTracking {
+            _ = viewModel.recordingFormat
+        } onChange: {
+            formatChanged.withLock { $0 = true }
+        }
+        withObservationTracking {
+            _ = viewModel.recordingCompletion
+        } onChange: {
+            completionChanged.withLock { $0 = true }
+        }
+
+        let state = RecordingToolbarState(settings: settings, availableMicDeviceIDs: [], defaultMicDeviceID: nil)
+        state.format = .gif
+        state.completion = .save
+        _ = state.request()
+
+        XCTAssertTrue(formatChanged.withLock { $0 })
+        XCTAssertTrue(completionChanged.withLock { $0 })
+        XCTAssertEqual(viewModel.recordingFormat, .gif)
+        XCTAssertEqual(viewModel.recordingCompletion, .save)
+    }
+
+    func testFreshInstallIgnoresAppendSubtitleAndResetPreservesIt() throws {
+        let suite = "SmartCaptureTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var bindings: [KeyboardShortcuts.Name: KeyboardShortcuts.Shortcut] = [:]
+        CaptureShortcuts.installIfNeeded(defaults: defaults, storedNames: [.appendSubtitle]) { name, shortcut in
+            bindings[name] = shortcut
+        }
+        XCTAssertEqual(bindings, CaptureShortcuts.primary)
+
+        let subtitleShortcut = KeyboardShortcuts.Shortcut(.return, modifiers: [.option, .shift])
+        bindings[.appendSubtitle] = subtitleShortcut
+        bindings[.captureArea] = .init(.k, modifiers: [.option, .command])
+        CaptureShortcuts.applyTwoShortcuts { name, shortcut in
+            bindings[name] = shortcut
+        }
+        XCTAssertEqual(bindings[.appendSubtitle], subtitleShortcut)
+        XCTAssertNil(bindings[.captureArea])
+        XCTAssertEqual(bindings[.captureAllInOne], CaptureShortcuts.primary[.captureAllInOne])
+        XCTAssertEqual(bindings[.recordScreen], CaptureShortcuts.primary[.recordScreen])
+    }
+
+    func testRecordingToolbarStateRestoresMicWithoutMountingView() throws {
+        let suite = "SmartCaptureTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        settings.recordingFormat = .gif
+        settings.recordingMicEnabled = true
+        settings.recordingMicDeviceID = "usb-mic"
+
+        let state = RecordingToolbarState(
+            settings: settings,
+            availableMicDeviceIDs: ["built-in", "usb-mic"],
+            defaultMicDeviceID: "built-in"
+        )
+        XCTAssertTrue(state.micEnabled)
+        XCTAssertEqual(state.selectedMicID, "usb-mic")
+
+        let gifRequest = state.request()
+        XCTAssertFalse(gifRequest.micEnabled)
+        XCTAssertNil(gifRequest.microphoneDeviceID)
+
+        state.format = .mp4
+        let mp4Request = state.request()
+        XCTAssertTrue(mp4Request.micEnabled)
+        XCTAssertEqual(mp4Request.microphoneDeviceID, "usb-mic")
+    }
+}

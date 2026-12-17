@@ -50,11 +50,11 @@ public enum HistoryCleanup {
 
     /// Delete all history entries, collections, and their files.
     public static func clearAll(store: HistoryStore) throws {
-        try store.deleteAllCollections()
         let all = try store.fetchAllIncludingCollectionPages()
+        try store.deleteAllCollections()
+        try store.deleteAllEntries()
         let fm = FileManager.default
         for entry in all {
-            try store.delete(id: entry.id)
             let entryDir = store.entriesDirectory.appendingPathComponent(entry.id.uuidString, isDirectory: true)
             try? fm.removeItem(at: entryDir)
         }

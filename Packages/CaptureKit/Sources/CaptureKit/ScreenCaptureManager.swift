@@ -137,18 +137,55 @@ public enum ScreenCaptureManager {
             throw CaptureError.captureFailed("No windows selected")
         }
 
-        var layers: [MultiWindowCompositor.Layer] = []
-        layers.reserveCapacity(windowIDs.count)
-        var displayID = CGMainDisplayID()
+        // Fetch shareable content once for all windows (O(1) IPC instead of O(N))
+        // and index windows by ID in O(M).
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+        let windowsByID = Dictionary(
+            content.windows.map { ($0.windowID, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
 
-        for windowID in windowIDs {
-            let result = try await captureWindowForMultiComposite(
-                windowID: windowID,
-                showsCursor: showsCursor
-            )
-            layers.append(MultiWindowCompositor.Layer(image: result.image, frame: result.captureRect))
-            displayID = result.displayID
+        struct ResolvedWindow {
+            let index: Int
+            let window: SCWindow
+            let displayID: CGDirectDisplayID
         }
+
+        var resolved: [ResolvedWindow] = []
+        resolved.reserveCapacity(windowIDs.count)
+        for (index, windowID) in windowIDs.enumerated() {
+            guard let scWindow = windowsByID[windowID] else {
+                throw CaptureError.windowNotFound(windowID)
+            }
+            let windowCenter = CGPoint(x: scWindow.frame.midX, y: scWindow.frame.midY)
+            guard let display = content.displays.first(where: { $0.frame.contains(windowCenter) })
+                ?? content.displays.first else {
+                throw CaptureError.noDisplayFound
+            }
+            resolved.append(ResolvedWindow(index: index, window: scWindow, displayID: display.displayID))
+        }
+
+        // Capture windows concurrently while preserving front-to-back z-order.
+        var orderedLayers = [MultiWindowCompositor.Layer?](repeating: nil, count: resolved.count)
+        try await withThrowingTaskGroup(of: (Int, MultiWindowCompositor.Layer).self) { group in
+            for item in resolved {
+                let scWindow = item.window
+                let idx = item.index
+                group.addTask {
+                    let layer = try await captureWindowForMultiComposite(
+                        scWindow: scWindow,
+                        showsCursor: showsCursor
+                    )
+                    return (idx, layer)
+                }
+            }
+            for try await (idx, layer) in group {
+                orderedLayers[idx] = layer
+            }
+        }
+
+        let layers = orderedLayers.compactMap { $0 }
+        let displayID = resolved.last?.displayID ?? CGMainDisplayID()
 
         guard let union = MultiWindowCompositor.unionBounds(of: layers.map(\.frame)),
               let image = MultiWindowCompositor.composite(layers: layers) else {
@@ -170,21 +207,9 @@ public enum ScreenCaptureManager {
     /// backdrop, real window alpha, no drop shadow (so frames stay aligned to
     /// `SCWindow.frame` for layout).
     private static func captureWindowForMultiComposite(
-        windowID: CGWindowID,
+        scWindow: SCWindow,
         showsCursor: Bool
-    ) async throws -> CaptureResult {
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-
-        guard let scWindow = content.windows.first(where: { $0.windowID == windowID }) else {
-            throw CaptureError.windowNotFound(windowID)
-        }
-
-        let windowCenter = CGPoint(x: scWindow.frame.midX, y: scWindow.frame.midY)
-        guard let display = content.displays.first(where: { $0.frame.contains(windowCenter) })
-            ?? content.displays.first else {
-            throw CaptureError.noDisplayFound
-        }
-
+    ) async throws -> MultiWindowCompositor.Layer {
         let filter = SCContentFilter(desktopIndependentWindow: scWindow)
         let config = SCStreamConfiguration()
         config.captureResolution = .best
@@ -203,15 +228,7 @@ public enum ScreenCaptureManager {
             configuration: config
         )
 
-        return CaptureResult(
-            image: image,
-            mode: .window,
-            captureRect: scWindow.frame,
-            windowName: scWindow.title,
-            appName: scWindow.owningApplication?.applicationName,
-            appBundleIdentifier: scWindow.owningApplication?.bundleIdentifier,
-            displayID: display.displayID
-        )
+        return MultiWindowCompositor.Layer(image: image, frame: scWindow.frame)
     }
 
     // MARK: - Desktop Background Capture (for window shadow compositing)
@@ -281,8 +298,9 @@ public enum ScreenCaptureManager {
         config.captureResolution = .best
         config.showsCursor = showsCursor
         config.sourceRect = rect
-        config.width = Int(rect.width) * 2
-        config.height = Int(rect.height) * 2
+        let scaleFactor = CGFloat(filter.pointPixelScale)
+        config.width = max(1, Int((rect.width * scaleFactor).rounded()))
+        config.height = max(1, Int((rect.height * scaleFactor).rounded()))
 
         let image = try await SCScreenshotManager.captureImage(
             contentFilter: filter,

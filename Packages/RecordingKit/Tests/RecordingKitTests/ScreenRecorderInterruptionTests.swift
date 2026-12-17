@@ -69,4 +69,27 @@ struct ScreenRecorderInterruptionTests {
         recorder.handleStreamStopped(error: StreamStopped())
         #expect(interruptions == 1)
     }
+
+    @Test("Stopping with no captured frames removes the temporary output file")
+    func stopWithNoFramesDeletesTempFile() async throws {
+        let recorder = ScreenRecorder()
+        let tempFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso_test_empty_\(UUID().uuidString).mov")
+        try Data([0x01, 0x02]).write(to: tempFile)
+        defer { try? FileManager.default.removeItem(at: tempFile) }
+
+        recorder.state = .recording
+        recorder.outputFileURL = tempFile
+
+        do {
+            _ = try await recorder.stopRecording()
+            Issue.record("Expected stopRecording to throw noFramesCaptured")
+        } catch RecordingError.noFramesCaptured {
+            // Expected.
+        }
+
+        #expect(!FileManager.default.fileExists(atPath: tempFile.path))
+        #expect(recorder.outputFileURL == nil)
+        #expect(recorder.state == .idle)
+    }
 }

@@ -36,6 +36,9 @@ public final class HistoryStore: Sendable {
         let dbPath = base.appendingPathComponent("history.sqlite").path
         var config = Configuration()
         config.foreignKeysEnabled = true
+        config.prepareDatabase { db in
+            try db.execute(sql: "PRAGMA journal_mode = WAL")
+        }
         dbQueue = try DatabaseQueue(path: dbPath, configuration: config)
         try migrate()
     }
@@ -88,6 +91,13 @@ public final class HistoryStore: Sendable {
                 t.column("sortOrder", .integer).notNull()
             }
         }
+        migrator.registerMigration("v4_add_capture_mode_created_at_index") { db in
+            try db.create(
+                index: "idx_history_entries_mode_created_at",
+                on: HistoryEntry.databaseTableName,
+                columns: ["captureMode", "createdAt"]
+            )
+        }
         try migrator.migrate(dbQueue)
     }
 
@@ -97,6 +107,10 @@ public final class HistoryStore: Sendable {
         try dbQueue.write { db in
             try entry.insert(db)
         }
+    }
+
+    public func contains(id: UUID) throws -> Bool {
+        try dbQueue.read { db in try HistoryEntry.exists(db, id: id) }
     }
 
     public func fetchAll(filter: HistoryFilter = .all) throws -> [HistoryEntry] {
@@ -140,6 +154,12 @@ public final class HistoryStore: Sendable {
         }
     }
 
+    public func deleteAllEntries() throws {
+        try dbQueue.write { db in
+            _ = try HistoryEntry.deleteAll(db)
+        }
+    }
+
     /// Set or clear the cloud share URL for a capture.
     /// Returns whether a row matched `id`. Callers can use a `false` result to
     /// defer an update while an asynchronous history insert is still pending.
@@ -157,17 +177,13 @@ public final class HistoryStore: Sendable {
     /// from automatic retention cleanup.
     public func deleteOlderThan(_ date: Date) throws -> [HistoryEntry] {
         try dbQueue.write { db in
-            let protectedIDs = try UUID.fetchSet(
-                db,
-                sql: "SELECT DISTINCT entryID FROM \(HistoryCollectionItem.databaseTableName)"
-            )
-            let candidates = try HistoryEntry
-                .filter(Column("createdAt") < date)
-                .fetchAll(db)
-            let expired = candidates.filter { !protectedIDs.contains($0.id) }
-            for entry in expired {
-                _ = try HistoryEntry.deleteOne(db, id: entry.id)
-            }
+            let sql = """
+                SELECT * FROM \(HistoryEntry.databaseTableName)
+                WHERE createdAt < ?
+                  AND id NOT IN (SELECT entryID FROM \(HistoryCollectionItem.databaseTableName))
+                """
+            let expired = try HistoryEntry.fetchAll(db, sql: sql, arguments: [date])
+            try Self.deleteEntriesInBatches(ids: expired.map(\.id), in: db)
             return expired
         }
     }
@@ -220,23 +236,42 @@ public final class HistoryStore: Sendable {
 
     public func fetchCollectionSummaries() throws -> [HistoryCollectionSummary] {
         try dbQueue.read { db in
-            let collections = try HistoryCollection
-                .order(Column("updatedAt").desc, Column("createdAt").desc)
-                .fetchAll(db)
-            return try collections.map { collection in
-                let items = try HistoryCollectionItem
-                    .filter(Column("collectionID") == collection.id)
-                    .order(Column("sortOrder").asc)
-                    .fetchAll(db)
-                let coverEntry: HistoryEntry?
-                if let firstEntryID = items.first?.entryID {
-                    coverEntry = try HistoryEntry.fetchOne(db, id: firstEntryID)
-                } else {
-                    coverEntry = nil
-                }
+            let sql = """
+                SELECT e.*,
+                       c.id AS _col_id,
+                       c.title AS _col_title,
+                       c.createdAt AS _col_createdAt,
+                       c.updatedAt AS _col_updatedAt,
+                       COALESCE(stats.pageCount, 0) AS _col_pageCount
+                FROM \(HistoryCollection.databaseTableName) c
+                LEFT JOIN (
+                    SELECT collectionID, COUNT(*) AS pageCount
+                    FROM \(HistoryCollectionItem.databaseTableName)
+                    GROUP BY collectionID
+                ) stats ON stats.collectionID = c.id
+                LEFT JOIN \(HistoryEntry.databaseTableName) e
+                    ON e.id = (
+                        SELECT ci.entryID
+                        FROM \(HistoryCollectionItem.databaseTableName) ci
+                        WHERE ci.collectionID = c.id
+                        ORDER BY ci.sortOrder ASC
+                        LIMIT 1
+                    )
+                ORDER BY c.updatedAt DESC, c.createdAt DESC
+                """
+            let rows = try Row.fetchAll(db, sql: sql)
+            return try rows.map { row in
+                let collection = HistoryCollection(
+                    id: row["_col_id"],
+                    title: row["_col_title"],
+                    createdAt: row["_col_createdAt"],
+                    updatedAt: row["_col_updatedAt"]
+                )
+                let pageCount: Int = row["_col_pageCount"]
+                let coverEntry: HistoryEntry? = row["id"] == nil ? nil : try HistoryEntry(row: row)
                 return HistoryCollectionSummary(
                     collection: collection,
-                    pageCount: items.count,
+                    pageCount: pageCount,
                     coverEntry: coverEntry
                 )
             }
@@ -335,19 +370,26 @@ public final class HistoryStore: Sendable {
         _ entryIDs: [UUID],
         fromCollection collectionID: UUID
     ) throws -> [HistoryEntry] {
-        guard !entryIDs.isEmpty else { return [] }
+        let uniqueIDs = Array(Set(entryIDs))
+        guard !uniqueIDs.isEmpty else { return [] }
         return try dbQueue.write { db in
-            _ = try HistoryCollectionItem
-                .filter(Column("collectionID") == collectionID)
-                .filter(entryIDs.contains(Column("entryID")))
-                .deleteAll(db)
+            var start = 0
+            while start < uniqueIDs.count {
+                let end = min(start + Self.sqlBatchSize, uniqueIDs.count)
+                let batch = Array(uniqueIDs[start..<end])
+                _ = try HistoryCollectionItem
+                    .filter(Column("collectionID") == collectionID)
+                    .filter(batch.contains(Column("entryID")))
+                    .deleteAll(db)
+                start = end
+            }
 
             try Self.renumberCollectionItems(collectionID: collectionID, in: db)
             _ = try HistoryCollection
                 .filter(id: collectionID)
                 .updateAll(db, Column("updatedAt").set(to: Date()))
 
-            return try Self.deleteOrphanedPDFPages(candidateEntryIDs: entryIDs, in: db)
+            return try Self.deleteOrphanedPDFPages(candidateEntryIDs: uniqueIDs, in: db)
         }
     }
 
@@ -396,11 +438,17 @@ public final class HistoryStore: Sendable {
         guard !toInsert.isEmpty else { return }
 
         let targetIndex = max(0, min(index ?? items.count, items.count))
+        let newIDs = Set(toInsert.map(\.id))
         items.insert(contentsOf: toInsert, at: targetIndex)
 
         for (idx, var item) in items.enumerated() {
-            item.sortOrder = idx
-            try item.save(db)
+            if newIDs.contains(item.id) {
+                item.sortOrder = idx
+                try item.insert(db)
+            } else if item.sortOrder != idx {
+                item.sortOrder = idx
+                try item.update(db)
+            }
         }
         _ = try HistoryCollection
             .filter(id: collectionID)
@@ -418,23 +466,48 @@ public final class HistoryStore: Sendable {
         }
     }
 
+    private static let sqlBatchSize = 400
+
+    private static func deleteEntriesInBatches(ids: [UUID], in db: Database) throws {
+        guard !ids.isEmpty else { return }
+        var start = 0
+        while start < ids.count {
+            let end = min(start + sqlBatchSize, ids.count)
+            _ = try HistoryEntry.deleteAll(db, ids: Array(ids[start..<end]))
+            start = end
+        }
+    }
+
     private static func deleteOrphanedPDFPages(
         candidateEntryIDs: [UUID],
         in db: Database
     ) throws -> [HistoryEntry] {
-        guard !candidateEntryIDs.isEmpty else { return [] }
-        var deleted: [HistoryEntry] = []
-        for entryID in Set(candidateEntryIDs) {
-            guard let entry = try HistoryEntry.fetchOne(db, id: entryID),
-                  entry.captureMode == .pdfPage else { continue }
-            let remainingRefs = try HistoryCollectionItem
-                .filter(Column("entryID") == entryID)
-                .fetchCount(db)
-            if remainingRefs == 0 {
-                _ = try HistoryEntry.deleteOne(db, id: entryID)
-                deleted.append(entry)
+        let uniqueIDs = Array(Set(candidateEntryIDs))
+        guard !uniqueIDs.isEmpty else { return [] }
+        var orphaned: [HistoryEntry] = []
+        var start = 0
+        while start < uniqueIDs.count {
+            let end = min(start + sqlBatchSize, uniqueIDs.count)
+            let batch = uniqueIDs[start..<end]
+            let placeholders = Array(repeating: "?", count: batch.count).joined(separator: ",")
+            let sql = """
+                SELECT * FROM \(HistoryEntry.databaseTableName) e
+                WHERE e.captureMode = ?
+                  AND e.id IN (\(placeholders))
+                  AND NOT EXISTS (
+                      SELECT 1 FROM \(HistoryCollectionItem.databaseTableName) ci
+                      WHERE ci.entryID = e.id
+                  )
+                """
+            var arguments = StatementArguments([HistoryCaptureMode.pdfPage.rawValue])
+            for id in batch { arguments += [id] }
+            let batchOrphaned = try HistoryEntry.fetchAll(db, sql: sql, arguments: arguments)
+            if !batchOrphaned.isEmpty {
+                _ = try HistoryEntry.deleteAll(db, ids: batchOrphaned.map(\.id))
+                orphaned.append(contentsOf: batchOrphaned)
             }
+            start = end
         }
-        return deleted
+        return orphaned
     }
 }

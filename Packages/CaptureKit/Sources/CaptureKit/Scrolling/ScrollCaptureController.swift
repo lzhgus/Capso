@@ -42,6 +42,8 @@ public final class ScrollCaptureController: @unchecked Sendable {
 
     /// A/B frame model. `shotA` is the last frame that was stitched.
     private var shotA: CGImage?
+    private var shotAData: CFData?
+    private var shotACropped: CGImage?
     private var fixedRegions: FixedRegions?
 
     /// Cached ScreenCaptureKit objects (created once, reused)
@@ -49,6 +51,7 @@ public final class ScrollCaptureController: @unchecked Sendable {
     private var cachedStreamConfig: SCStreamConfiguration?
 
     public var currentMergedImage: CGImage? { stitcher.mergedImage }
+    public var currentPreviewImage: CGImage? { stitcher.previewImage }
 
     public init(config: ScrollCaptureConfig) {
         self.config = config
@@ -79,6 +82,8 @@ public final class ScrollCaptureController: @unchecked Sendable {
         }
         stitcher.setInitialFrame(firstFrame)
         shotA = firstFrame
+        shotAData = firstFrame.dataProvider?.data
+        shotACropped = nil
         frameCount = 1
 
         onProgress(ScrollCaptureProgress(
@@ -97,25 +102,41 @@ public final class ScrollCaptureController: @unchecked Sendable {
 
             guard let shotB = await captureFrame() else { continue }
 
-            // Skip if identical (user not scrolling)
-            if let dataA = shotA?.dataProvider?.data,
-               let dataB = shotB.dataProvider?.data,
+            // Skip if identical (user not scrolling); reuse cached shotA bytes.
+            let dataB = shotB.dataProvider?.data
+            if let dataA = shotAData,
+               let dataB,
                CFDataGetLength(dataA) == CFDataGetLength(dataB),
                memcmp(CFDataGetBytePtr(dataA)!, CFDataGetBytePtr(dataB)!, CFDataGetLength(dataA)) == 0 {
                 continue
             }
 
             if fixedRegions == nil {
-                let regions = FixedRegions.detect(frame1: shotA!, frame2: shotB)
+                let regions = FixedRegions.detect(
+                    frame1: shotA!,
+                    data1: shotAData,
+                    frame2: shotB,
+                    data2: dataB
+                )
                 fixedRegions = regions
                 stitcher.setFooterHeight(regions.footer)
+                shotACropped = nil
             }
 
-            guard let offset = fixedRegions.flatMap({ Self.verticalOffset(from: shotA!, to: shotB, ignoring: $0) }),
+            guard let regions = fixedRegions,
+                  let area = regions.scrollingArea(in: shotA!) else { continue }
+            if shotACropped == nil {
+                shotACropped = shotA!.cropping(to: area)
+            }
+            guard let croppedA = shotACropped,
+                  let croppedB = shotB.cropping(to: area),
+                  let offset = Self.verticalOffset(croppedEarlier: croppedA, croppedLater: croppedB),
                   offset >= 3 else { continue }
 
             if case .stitched = stitcher.stitch(newFrame: shotB, detectedOffset: offset) {
                 shotA = shotB
+                shotAData = dataB
+                shotACropped = croppedB
                 frameCount += 1
                 onProgress(ScrollCaptureProgress(
                     currentHeight: stitcher.totalHeight,
@@ -189,11 +210,19 @@ public final class ScrollCaptureController: @unchecked Sendable {
         var header = 0
         var footer = 0
 
-        static func detect(frame1: CGImage, frame2: CGImage) -> FixedRegions {
-            FixedRegions(
-                header: HeaderDetector.detectHeaderHeight(frame1: frame1, frame2: frame2),
-                footer: HeaderDetector.detectFooterHeight(frame1: frame1, frame2: frame2)
+        static func detect(
+            frame1: CGImage,
+            data1: CFData? = nil,
+            frame2: CGImage,
+            data2: CFData? = nil
+        ) -> FixedRegions {
+            let detected = HeaderDetector.detectFixedRegions(
+                frame1: frame1,
+                data1: data1,
+                frame2: frame2,
+                data2: data2
             )
+            return FixedRegions(header: detected.header, footer: detected.footer)
         }
 
         func scrollingArea(in frame: CGImage) -> CGRect? {
@@ -211,7 +240,10 @@ public final class ScrollCaptureController: @unchecked Sendable {
         guard let area = fixed.scrollingArea(in: earlier),
               let a = earlier.cropping(to: area),
               let b = later.cropping(to: area) else { return nil }
+        return verticalOffset(croppedEarlier: a, croppedLater: b)
+    }
 
+    private static func verticalOffset(croppedEarlier a: CGImage, croppedLater b: CGImage) -> Int? {
         let request = VNTranslationalImageRegistrationRequest(targetedCGImage: a)
         do {
             try VNImageRequestHandler(cgImage: b, options: [:]).perform([request])

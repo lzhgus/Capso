@@ -73,23 +73,74 @@ final class MenuBarController: NSObject {
         let menu = NSMenu()
         menu.delegate = self
 
-        let captureAllInOne = menuItem(String(localized: "All-in-One"), action: #selector(captureAllInOne))
+        let captureAllInOne = menuItem(String(localized: "Smart Screenshot"), action: #selector(captureAllInOne))
         captureAllInOne.setShortcut(for: .captureAllInOne)
         menu.addItem(captureAllInOne)
 
-        menu.addItem(.separator())
+        let recordArea = menuItem(String(localized: "Smart Recording"), action: #selector(recordArea))
+        recordArea.setShortcut(for: .recordScreen)
+        menu.addItem(recordArea)
+
+        let moreItem = NSMenuItem(title: String(localized: "More Capture Tools"), action: nil, keyEquivalent: "")
+        let more = NSMenu()
+        more.delegate = self
+        moreItem.submenu = more
+        menu.addItem(moreItem)
 
         let captureArea = menuItem(String(localized: "Capture Area"), action: #selector(captureArea))
         captureArea.setShortcut(for: .captureArea)
-        menu.addItem(captureArea)
+        more.addItem(captureArea)
 
         let captureFullscreen = menuItem(String(localized: "Capture Fullscreen"), action: #selector(captureFullscreen))
         captureFullscreen.setShortcut(for: .captureFullscreen)
-        menu.addItem(captureFullscreen)
+        more.addItem(captureFullscreen)
 
         let captureWindow = menuItem(String(localized: "Capture Window"), action: #selector(captureWindow))
         captureWindow.setShortcut(for: .captureWindow)
-        menu.addItem(captureWindow)
+        more.addItem(captureWindow)
+
+        more.addItem(.separator())
+
+        let captureText = menuItem(String(localized: "Capture Text (OCR)"), action: #selector(captureText))
+        captureText.setShortcut(for: .captureText)
+        more.addItem(captureText)
+
+        let captureAndTranslate = menuItem(String(localized: "Capture & Translate"), action: #selector(self.captureAndTranslate))
+        captureAndTranslate.setShortcut(for: .captureAndTranslate)
+        more.addItem(captureAndTranslate)
+
+        let translateSelectedText = menuItem(String(localized: "Translate Selected Text"), action: #selector(self.translateSelectedText))
+        translateSelectedText.setShortcut(for: .translateSelectedText)
+        more.addItem(translateSelectedText)
+
+        let translateTypedText = menuItem(String(localized: "Translate Typed Text"), action: #selector(self.translateTypedText))
+        translateTypedText.setShortcut(for: .translateTypedText)
+        more.addItem(translateTypedText)
+
+        let captureScrolling = menuItem(String(localized: "Scrolling Capture"), action: #selector(captureScrolling))
+        captureScrolling.setShortcut(for: .captureScrolling)
+        more.addItem(captureScrolling)
+
+        let subtitles = NSMenuItem(title: String(localized: "Subtitle Capture"), action: nil, keyEquivalent: "")
+        let sources = NSMenu()
+        sources.delegate = self
+        let area = menuItem(String(localized: "Select Video Area…"), action: #selector(captureSubtitles))
+        area.setShortcut(for: .captureSubtitles)
+        sources.addItem(area)
+        sources.addItem(menuItem(String(localized: "Open Video…"), action: #selector(openSubtitleVideo)))
+        subtitles.submenu = sources
+        more.addItem(subtitles)
+
+        let selfTimer = selfTimerMenuItem()
+        more.addItem(selfTimer)
+
+        more.addItem(.separator())
+
+        let recordFullscreen = menuItem(String(localized: "Record Full Screen"), action: #selector(recordFullscreen))
+        recordFullscreen.setShortcut(for: .recordFullscreen)
+        more.addItem(recordFullscreen)
+
+        menu.addItem(.separator())
 
         let pinFromClipboard = menuItem(String(localized: "Pin from Clipboard"), action: #selector(pinFromClipboard))
         pinFromClipboard.setShortcut(for: .pinFromClipboard)
@@ -112,39 +163,6 @@ final class MenuBarController: NSObject {
         menu.addItem(openImageFile)
 
         menu.addItem(.separator())
-
-        let captureText = menuItem(String(localized: "Capture Text (OCR)"), action: #selector(captureText))
-        captureText.setShortcut(for: .captureText)
-        menu.addItem(captureText)
-
-        let captureAndTranslate = menuItem(String(localized: "Capture & Translate"), action: #selector(self.captureAndTranslate))
-        captureAndTranslate.setShortcut(for: .captureAndTranslate)
-        menu.addItem(captureAndTranslate)
-
-        let translateSelectedText = menuItem(String(localized: "Translate Selected Text"), action: #selector(self.translateSelectedText))
-        translateSelectedText.setShortcut(for: .translateSelectedText)
-        menu.addItem(translateSelectedText)
-
-        let translateTypedText = menuItem(String(localized: "Translate Typed Text"), action: #selector(self.translateTypedText))
-        translateTypedText.setShortcut(for: .translateTypedText)
-        menu.addItem(translateTypedText)
-
-        let captureScrolling = menuItem(String(localized: "Scrolling Capture"), action: #selector(captureScrolling))
-        captureScrolling.setShortcut(for: .captureScrolling)
-        menu.addItem(captureScrolling)
-
-        let selfTimer = selfTimerMenuItem()
-        menu.addItem(selfTimer)
-
-        menu.addItem(.separator())
-
-        let recordArea = menuItem(String(localized: "Record Area"), action: #selector(recordArea))
-        recordArea.setShortcut(for: .recordScreen)
-        menu.addItem(recordArea)
-
-        let recordFullscreen = menuItem(String(localized: "Record Full Screen"), action: #selector(recordFullscreen))
-        recordFullscreen.setShortcut(for: .recordFullscreen)
-        menu.addItem(recordFullscreen)
 
         menu.addItem(cameraPiPMenuItem())
 
@@ -300,6 +318,14 @@ final class MenuBarController: NSObject {
         captureCoordinator.captureScrolling()
     }
 
+    @objc private func captureSubtitles() {
+        captureCoordinator.captureSubtitles()
+    }
+
+    @objc private func openSubtitleVideo() {
+        captureCoordinator.openSubtitleVideo()
+    }
+
     @objc private func captureSelfTimer() {
         captureCoordinator.captureAreaWithSelfTimer()
     }
@@ -379,6 +405,7 @@ extension MenuBarController: NSMenuDelegate {
             case #selector(translateTypedText): item.setShortcut(for: .translateTypedText)
             case #selector(recordArea): item.setShortcut(for: .recordScreen)
             case #selector(recordFullscreen): item.setShortcut(for: .recordFullscreen)
+            case #selector(captureSubtitles): item.setShortcut(for: .captureSubtitles)
             case #selector(captureScrolling): item.setShortcut(for: .captureScrolling)
             case #selector(captureSelfTimer):
                 item.setShortcut(for: .selfTimerCapture)

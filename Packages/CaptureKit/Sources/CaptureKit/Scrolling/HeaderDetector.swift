@@ -12,6 +12,25 @@ enum HeaderDetector {
     /// Per-pixel difference tolerance (accounts for sub-pixel rendering differences).
     private static let tolerance: Int = 2
 
+    /// Detect sticky header and footer heights together while copying each frame's
+    /// pixel data at most once (or reusing already-fetched `CFData` buffers).
+    static func detectFixedRegions(
+        frame1: CGImage,
+        data1: CFData? = nil,
+        frame2: CGImage,
+        data2: CFData? = nil
+    ) -> (header: Int, footer: Int) {
+        guard let resolved1 = data1 ?? frame1.dataProvider?.data,
+              let resolved2 = data2 ?? frame2.dataProvider?.data,
+              let ptr1 = CFDataGetBytePtr(resolved1),
+              let ptr2 = CFDataGetBytePtr(resolved2) else {
+            return (0, 0)
+        }
+        let header = unchangedRowCount(frame1: frame1, ptr1: ptr1, frame2: frame2, ptr2: ptr2, fromBottom: false)
+        let footer = unchangedRowCount(frame1: frame1, ptr1: ptr1, frame2: frame2, ptr2: ptr2, fromBottom: true)
+        return (header, footer)
+    }
+
     /// Detect the sticky header height by comparing two consecutive frames.
     /// Returns the number of pixel rows at the top that are identical (frozen).
     static func detectHeaderHeight(frame1: CGImage, frame2: CGImage) -> Int {
@@ -24,16 +43,25 @@ enum HeaderDetector {
     }
 
     private static func unchangedRowCount(frame1: CGImage, frame2: CGImage, fromBottom: Bool) -> Int {
+        guard let data1 = frame1.dataProvider?.data,
+              let data2 = frame2.dataProvider?.data,
+              let ptr1 = CFDataGetBytePtr(data1),
+              let ptr2 = CFDataGetBytePtr(data2) else { return 0 }
+        return unchangedRowCount(frame1: frame1, ptr1: ptr1, frame2: frame2, ptr2: ptr2, fromBottom: fromBottom)
+    }
+
+    private static func unchangedRowCount(
+        frame1: CGImage,
+        ptr1: UnsafePointer<UInt8>,
+        frame2: CGImage,
+        ptr2: UnsafePointer<UInt8>,
+        fromBottom: Bool
+    ) -> Int {
         let width = min(frame1.width, frame2.width)
         let height = min(frame1.height, frame2.height)
         let maxScanRows = Int(Double(height) * maxScanPercent)
         guard width > sampleColumns, maxScanRows > 0 else { return 0 }
 
-        guard let data1 = frame1.dataProvider?.data,
-              let data2 = frame2.dataProvider?.data else { return 0 }
-
-        let ptr1 = CFDataGetBytePtr(data1)!
-        let ptr2 = CFDataGetBytePtr(data2)!
         let bpr1 = frame1.bytesPerRow
         let bpr2 = frame2.bytesPerRow
         let bpp = frame1.bitsPerPixel / 8

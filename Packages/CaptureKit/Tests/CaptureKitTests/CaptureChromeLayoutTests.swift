@@ -4,11 +4,6 @@ import Testing
 
 @Suite("Capture chrome layout")
 struct CaptureChromeLayoutTests {
-    @Test("All-in-One side rail starts compact regardless of selection height")
-    func sideRailStartsCompact() {
-        #expect(CaptureChromeLayout.startsWithCompactSideRail)
-    }
-
     @Test("Annotation toolbar density follows available width")
     func annotationDensity() {
         #expect(CaptureChromeLayout.annotationDensity(for: 360) == .mini)

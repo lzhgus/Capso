@@ -6,24 +6,26 @@ import SharedKit
 
 extension KeyboardShortcuts.Name {
     static let captureAllInOne = Self("captureAllInOne")
-    static let captureArea = Self("captureArea", initial: .init(.one, modifiers: [.option, .shift]))
-    static let captureFullscreen = Self("captureFullscreen", initial: .init(.two, modifiers: [.option, .shift]))
-    static let captureWindow = Self("captureWindow", initial: .init(.three, modifiers: [.option, .shift]))
-    static let captureText = Self("captureText", initial: .init(.four, modifiers: [.option, .shift]))
+    static let captureArea = Self("captureArea")
+    static let captureFullscreen = Self("captureFullscreen")
+    static let captureWindow = Self("captureWindow")
+    static let captureText = Self("captureText")
     /// Keep the existing storage key so current users retain their recording shortcut.
-    static let recordScreen = Self("recordScreen", initial: .init(.five, modifiers: [.option, .shift]))
+    static let recordScreen = Self("recordScreen")
     /// Opt-in to avoid adding another default global shortcut.
     static let recordFullscreen = Self("recordFullscreen")
-    static let captureScrolling = Self("captureScrolling", initial: .init(.six, modifiers: [.option, .shift]))
-    static let captureAreaToClipboard = Self("captureAreaToClipboard", initial: .init(.seven, modifiers: [.option, .shift]))
-    static let captureAreaAndShare = Self("captureAreaAndShare", initial: .init(.zero, modifiers: [.option, .shift]))
-    static let captureAreaAndAnnotate = Self("captureAreaAndAnnotate", initial: .init(.eight, modifiers: [.option, .shift]))
+    static let captureScrolling = Self("captureScrolling")
+    static let captureSubtitles = Self("captureSubtitles")
+    static let appendSubtitle = Self("appendSubtitle", initial: .init(.return, modifiers: [.option, .shift]))
+    static let captureAreaToClipboard = Self("captureAreaToClipboard")
+    static let captureAreaAndShare = Self("captureAreaAndShare")
+    static let captureAreaAndAnnotate = Self("captureAreaAndAnnotate")
     static let captureAreaAndPin = Self("captureAreaAndPin")
     static let pinFromClipboard = Self("pinFromClipboard")
     static let editClipboardImage = Self("editClipboardImage")
-    static let screenshotHistory = Self("screenshotHistory", initial: .init(.nine, modifiers: [.option, .shift]))
-    static let captureAndTranslate = Self("captureAndTranslate", initial: .init(.t, modifiers: [.option, .shift]))
-    static let translateSelectedText = Self("translateSelectedText", initial: .init(.y, modifiers: [.option, .shift]))
+    static let screenshotHistory = Self("screenshotHistory")
+    static let captureAndTranslate = Self("captureAndTranslate")
+    static let translateSelectedText = Self("translateSelectedText")
     static let translateTypedText = Self("translateTypedText")
     /// No default binding — opt-in. Self-Timer is discoverable from the
     /// menu bar; shipping a default risks colliding with whatever the user
@@ -37,14 +39,53 @@ extension KeyboardShortcuts.Name {
 
     static let allCapso: [Self] = [
         .captureAllInOne, .captureArea, .captureFullscreen, .captureWindow, .captureText, .recordScreen,
-        .recordFullscreen, .captureScrolling, .captureAreaToClipboard, .captureAreaAndShare,
+        .recordFullscreen, .captureScrolling, .captureSubtitles, .appendSubtitle, .captureAreaToClipboard, .captureAreaAndShare,
         .captureAreaAndAnnotate, .captureAreaAndPin, .pinFromClipboard, .editClipboardImage, .screenshotHistory,
         .captureAndTranslate, .translateSelectedText, .translateTypedText, .selfTimerCapture, .captureLastArea, .togglePins,
     ]
 }
 
+@MainActor
+enum CaptureShortcuts {
+    static let primary: [KeyboardShortcuts.Name: KeyboardShortcuts.Shortcut] = [
+        .captureAllInOne: .init(.one, modifiers: [.option, .shift]),
+        .recordScreen: .init(.two, modifiers: [.option, .shift]),
+    ]
+
+    static func installIfNeeded(
+        defaults: UserDefaults,
+        storedNames: Set<KeyboardShortcuts.Name>,
+        assign: (KeyboardShortcuts.Name, KeyboardShortcuts.Shortcut) -> Void
+    ) {
+        let key = "didConfigureSmartCaptureShortcuts"
+        guard !defaults.bool(forKey: key) else { return }
+        defaults.set(true, forKey: key)
+        // Previous versions wrote a marker even if all shortcuts were cleared.
+        // Ignore `.appendSubtitle` because its `initial:` value persists on static access.
+        guard storedNames.subtracting([.appendSubtitle]).isEmpty,
+              !defaults.bool(forKey: "shortcutsMigratedToOptionShift") else { return }
+        for (name, shortcut) in primary {
+            assign(name, shortcut)
+        }
+    }
+
+    static func applyTwoShortcuts(
+        set: (KeyboardShortcuts.Name, KeyboardShortcuts.Shortcut?) -> Void = { KeyboardShortcuts.setShortcut($1, for: $0) }
+    ) {
+        for name in KeyboardShortcuts.Name.allCapso where name != .appendSubtitle {
+            set(name, nil)
+        }
+        for (name, shortcut) in primary {
+            set(name, shortcut)
+        }
+    }
+}
+
 struct ShortcutSettingsView: View {
     @Bindable var viewModel: PreferencesViewModel
+    @State private var confirmReset = false
+    @State private var showAdvanced = false
+
     private struct ContextualShortcut: Identifiable {
         let id: String
         let scope: LocalizedStringKey
@@ -56,10 +97,11 @@ struct ShortcutSettingsView: View {
     }
 
     private let contextualShortcuts: [ContextualShortcut] = [
-        ContextualShortcut(id: "all-in-one-copy", scope: "All-in-One", action: "Copy selected area", shortcuts: ["⌘C", "⏎", "⌘⇧C"]),
-        ContextualShortcut(id: "all-in-one-save", scope: "All-in-One", action: "Save selected area", shortcuts: ["⌘S"]),
-        ContextualShortcut(id: "all-in-one-pin", scope: "All-in-One", action: "Pin selected area", shortcuts: ["⌘P"]),
-        ContextualShortcut(id: "all-in-one-cancel", scope: "All-in-One", action: "Cancel", shortcuts: ["Esc"]),
+        ContextualShortcut(id: "select-full-screen", scope: "Selection", action: "Select Full Screen", shortcuts: ["F"]),
+        ContextualShortcut(id: "all-in-one-copy", scope: "Smart Screenshot", action: "Copy selected area", shortcuts: ["⌘C", "⏎", "⌘⇧C"]),
+        ContextualShortcut(id: "all-in-one-save", scope: "Smart Screenshot", action: "Save selected area", shortcuts: ["⌘S"]),
+        ContextualShortcut(id: "all-in-one-pin", scope: "Smart Screenshot", action: "Pin selected area", shortcuts: ["⌘P"]),
+        ContextualShortcut(id: "all-in-one-cancel", scope: "Smart Screenshot", action: "Cancel", shortcuts: ["Esc"]),
         ContextualShortcut(id: "window-multi-select", scope: "Window Capture", action: "Select multiple windows", shortcuts: ["⇧ + click"]),
         ContextualShortcut(id: "window-multi-confirm", scope: "Window Capture", action: "Capture selected windows", shortcuts: ["Release ⇧"]),
         ContextualShortcut(id: "quick-access-copy", scope: "Quick Access", action: "Copy", shortcuts: ["⌘C"]),
@@ -90,16 +132,35 @@ struct ShortcutSettingsView: View {
                     .stroke(Color.blue.opacity(0.2), lineWidth: 0.5)
             )
 
-            SystemScreenshotShortcutsCard()
-
-            SettingGroup(title: "Customizable Shortcuts") {
+            SettingGroup(title: "Capture Shortcuts") {
                 SettingCard {
-                    shortcutRow("All-in-One", name: .captureAllInOne)
-                    shortcutRow("Capture Area", name: .captureArea, showDivider: true)
+                    shortcutRow("Smart Screenshot", name: .captureAllInOne)
+                    shortcutRow("Smart Recording", name: .recordScreen, showDivider: true)
+                }
+                Button("Use Two Shortcuts…") { confirmReset = true }
+                    .controlSize(.small)
+                    .alert("Use Two Shortcuts?", isPresented: $confirmReset) {
+                        Button("Replace Shortcuts", role: .destructive) {
+                            CaptureShortcuts.applyTwoShortcuts()
+                        }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("Replace global shortcuts with ⌥⇧1 for screenshots and ⌥⇧2 for recording. This clears other custom global shortcuts. The manual subtitle shortcut is kept.")
+                    }
+            }
+
+            DisclosureGroup("Advanced Shortcuts", isExpanded: $showAdvanced) {
+                SettingCard {
+                    shortcutRow("Capture Area", name: .captureArea)
                     shortcutRow("Capture Fullscreen", name: .captureFullscreen, showDivider: true)
                     shortcutRow("Capture Window", name: .captureWindow, showDivider: true)
                     shortcutRow("Capture Text (OCR)", name: .captureText, showDivider: true)
                     shortcutRow("Scrolling Capture", name: .captureScrolling, showDivider: true)
+                    shortcutRow("Subtitle Capture", name: .captureSubtitles, showDivider: true)
+                    shortcutRow(
+                        "Append Subtitle", name: .appendSubtitle, showDivider: true,
+                        help: "Available during manual subtitle capture from the screen."
+                    )
                     shortcutRow("Self-Timer", name: .selfTimerCapture, showDivider: true)
                     shortcutRow("Capture Area to Clipboard", name: .captureAreaToClipboard, showDivider: true)
                     shortcutRow("Capture and Share to Cloud", name: .captureAreaAndShare, showDivider: true)
@@ -122,10 +183,11 @@ struct ShortcutSettingsView: View {
                     shortcutRow("Translate Selected Text", name: .translateSelectedText, showDivider: true)
                     shortcutRow("Translate Typed Text", name: .translateTypedText, showDivider: true)
                     shortcutRow("Capture Previous Area", name: .captureLastArea, showDivider: true)
-                    shortcutRow("Record Area", name: .recordScreen, showDivider: true)
                     shortcutRow("Record Full Screen", name: .recordFullscreen, showDivider: true)
                     shortcutRow("Screenshot History", name: .screenshotHistory, showDivider: true)
                 }
+                .padding(.top, 8)
+                SystemScreenshotShortcutsCard()
             }
 
             SettingGroup(title: "Contextual Shortcuts") {

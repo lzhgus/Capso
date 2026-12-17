@@ -22,10 +22,10 @@ public enum ImageFileWriter {
             return ImageUtilities.pngData(from: cgImage)
         }
         if type.conforms(to: .tiff) {
-            return NSBitmapImageRep(cgImage: cgImage).representation(using: .tiff, properties: [:])
+            return ImageUtilities.encodeImageIO(cgImage, type: .tiff)
         }
         if type.conforms(to: .gif) {
-            return NSBitmapImageRep(cgImage: cgImage).representation(using: .gif, properties: [:])
+            return ImageUtilities.encodeImageIO(cgImage, type: .gif)
         }
         return ImageUtilities.pngData(from: cgImage)
     }

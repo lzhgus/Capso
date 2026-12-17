@@ -31,6 +31,10 @@ final class AudioActivityMonitor: @unchecked Sendable {
         }
     }
 
+    var needsMicrophonePeak: Bool {
+        lock.withLock { !microphoneHeard }
+    }
+
     func microphoneBuffer(peakDecibels: Float?, at time: Date) {
         lock.withLock {
             lastMicrophoneBuffer = time

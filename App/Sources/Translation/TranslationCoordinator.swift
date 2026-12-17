@@ -388,17 +388,6 @@ final class TranslationCoordinator {
         return (NSRect(x: point.x, y: point.y, width: 1, height: 1), screen)
     }
 
-    /// Fetches the authoritative list of target language BCP-47 codes from
-    /// Apple's `LanguageAvailability`. Falls back to the passed list if the
-    /// framework returns an empty set (shouldn't happen on supported macOS).
-    ///
-    /// `supportedLanguages` returns regional variants (e.g. en-US, en-GB, zh-Hans-CN,
-    /// zh-Hant-TW). We deduplicate to unique canonical codes: language-only for most
-    /// languages, language-script for Chinese (which has two distinct scripts).
-    static func loadSupportedLanguageCodes(fallback: [String] = LanguagePreference.fallbackLanguageCodes) async -> [String] {
-        await LanguagePreference.loadSupportedLanguageCodes(fallback: fallback)
-    }
-
     // MARK: - Onboarding
 
     private func showOnboarding(then action: @escaping () -> Void) {
