@@ -145,6 +145,68 @@ struct RedactionObjectTests {
         #expect(sampled.r < 100)
         #expect(sampled.b < 100)
     }
+
+    @Test("Blur caches a downsampled image while rendering full target region")
+    func blurUsesDownsampledCacheImage() throws {
+        let source = try makeSplitImage(width: 240, height: 160)
+        let redaction = PixelateObject(
+            rect: CGRect(x: 20, y: 20, width: 200, height: 120),
+            blockSize: 12,
+            mode: .blur
+        )
+
+        let rendered = try #require(AnnotationRenderer.render(sourceImage: source, objects: [redaction]))
+        #expect(rendered.width == 240)
+        #expect(rendered.height == 160)
+
+        let cached = try #require(redaction.cachedRedactedImage)
+        #expect(cached.width > 0)
+        #expect(cached.height > 0)
+        #expect(cached.width <= 200 / 4)
+        #expect(cached.height <= 120 / 4)
+        #expect(redaction.cachedCropRect == CGRect(x: 20, y: 20, width: 200, height: 120))
+        // Exterior pixels stay untouched.
+        #expect(sampleRGBA(rendered, x: 5, y: 5) == sampleRGBA(source, x: 5, y: 5))
+        // Boundary inside the blur region blends white and black halves.
+        let seam = sampleRGBA(rendered, x: 120, y: 80)
+        #expect(seam.r > 20 && seam.r < 235)
+    }
+
+    @Test("Pixelate and blur normalize sub-pixel cropRect jitter to hit cache")
+    func subPixelCropRectJitterHitsCache() throws {
+        let source = try makeHorizontalGradientImage(width: 128, height: 128)
+        for mode in [RedactionMode.pixelate, RedactionMode.blur] {
+            let redaction = PixelateObject(
+                rect: CGRect(x: 16.1, y: 24.2, width: 64.1, height: 48.2),
+                blockSize: 8,
+                mode: mode
+            )
+            let firstRender = try #require(AnnotationRenderer.render(sourceImage: source, objects: [redaction]))
+            #expect(firstRender.width == 128)
+            #expect(firstRender.height == 128)
+            let firstCached = try #require(redaction.cachedRedactedImage)
+            #expect(redaction.cachedCropRect == CGRect(x: 16, y: 24, width: 64, height: 48))
+
+            // Jitter within ±0.4 px should normalize to the exact same integer pixel rect and reuse cache.
+            redaction.rect = CGRect(x: 16.4, y: 23.8, width: 63.9, height: 48.3)
+            _ = try #require(AnnotationRenderer.render(sourceImage: source, objects: [redaction]))
+            let secondCached = try #require(redaction.cachedRedactedImage)
+            #expect(firstCached === secondCached)
+
+            // Moving by >= 1 integer pixel must miss and regenerate cache.
+            redaction.rect = CGRect(x: 20, y: 24, width: 64, height: 48)
+            _ = try #require(AnnotationRenderer.render(sourceImage: source, objects: [redaction]))
+            let movedCached = try #require(redaction.cachedRedactedImage)
+            #expect(movedCached !== firstCached)
+            #expect(redaction.cachedCropRect == CGRect(x: 20, y: 24, width: 64, height: 48))
+
+            // Changing blockSize must miss and regenerate cache.
+            redaction.blockSize = 16
+            _ = try #require(AnnotationRenderer.render(sourceImage: source, objects: [redaction]))
+            let resizedBlockCached = try #require(redaction.cachedRedactedImage)
+            #expect(resizedBlockCached !== movedCached)
+        }
+    }
 }
 
 private struct RGBA: Equatable {

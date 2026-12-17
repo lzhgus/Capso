@@ -65,6 +65,7 @@ struct AnnotationEditorView: View {
         )
         let savedPresetsData = UserDefaults.standard.data(forKey: "annotationStylePresets") ?? Data()
         self._cachedPresets = State(initialValue: AnnotationStylePreset.decodeList(savedPresetsData))
+        self._activeCropRect = State(initialValue: document.cropRect)
     }
 
     // MARK: - Persisted tool preferences (issue #75)
@@ -99,6 +100,7 @@ struct AnnotationEditorView: View {
     /// re-editing via double-click).
     @State private var isEditingText = false
     @State private var beautifySettings = BeautifySettings.saved()
+    @State private var beautifyPersistence = BeautifyStylePersistenceDebouncer()
     @State private var showBeautifyPanel = false
     @State private var refreshTrigger = 0
     @State private var zoomScale: CGFloat = 1.0
@@ -108,6 +110,10 @@ struct AnnotationEditorView: View {
     @State private var dragFileStore = QuickAccessDragFileStore()
     @State private var dragFileID = UUID()
     @State private var dragRenderCache: DragRenderCache?
+    @State private var liquidGlassBackdropCache: LiquidGlassBackdropCache?
+    @State private var liquidGlassSourceVersion = 0
+    @State private var activeCropRect: CGRect?
+    @State private var isExporting = false
     /// Cached text line bounding boxes for smart highlighter snapping.
     @State private var textRegions: [CGRect] = []
 
@@ -115,6 +121,26 @@ struct AnnotationEditorView: View {
         let renderedImage: CGImage
         let previewImage: NSImage
         var fileURL: URL?
+    }
+
+    private struct LiquidGlassBackdropCache {
+        let sourceImage: CGImage
+        let cropRect: CGRect?
+        let backdrop: CGImage
+    }
+
+    private struct LiquidGlassPreviewTaskID: Equatable {
+        let isNeeded: Bool
+        let sourceVersion: Int
+        let cropRect: CGRect?
+    }
+
+    private struct RenderSnapshot: Sendable {
+        let sourceImage: CGImage
+        let objects: [any AnnotationObject]
+        let cropRect: CGRect?
+        let beautifySettings: BeautifySettings
+        let outputSize: CGSize?
     }
 
     /// The image, grown to hold annotations drawn past its edges. A crop turns growing off.
@@ -220,12 +246,27 @@ struct AnnotationEditorView: View {
         }
     }
 
+    private var liquidGlassPreviewTaskID: LiquidGlassPreviewTaskID {
+        LiquidGlassPreviewTaskID(
+            isNeeded: beautifySettings.isEnabled && beautifySettings.backgroundStyle == .liquidGlass,
+            sourceVersion: liquidGlassSourceVersion,
+            cropRect: activeCropRect
+        )
+    }
+
+    private var activeLiquidGlassBackdrop: CGImage? {
+        guard let cached = liquidGlassBackdropCache,
+              cached.sourceImage === sourceImage,
+              cached.cropRect == activeCropRect else {
+            return nil
+        }
+        return cached.backdrop
+    }
+
     /// Live preview of the Beautify background. For solid, just a filled Rect.
-    /// For liquid glass, a blurred & saturation-boosted copy of the screenshot
-    /// scaled to fill the background area — mirrors what `BeautifyRenderer`
-    /// produces on export. Blur radius is scaled by `zoomScale` so that the
-    /// perceived amount of blur matches the fixed 120-image-pixel blur used
-    /// by the renderer at any zoom level.
+    /// For liquid glass, renders a static frosted texture pre-generated off the
+    /// main thread via SharedKit's downsampled `FrostedBackdropRenderer` and
+    /// cached per source image / crop, avoiding live full-res SwiftUI blur.
     @ViewBuilder
     private var beautifyBackground: some View {
         switch beautifySettings.backgroundStyle {
@@ -233,13 +274,16 @@ struct AnnotationEditorView: View {
             Rectangle()
                 .fill(beautifySettings.backgroundColor)
         case .liquidGlass:
-            Image(decorative: sourceImage, scale: 1.0)
-                .resizable()
-                .scaledToFill()
-                .saturation(1.9)
-                .blur(radius: max(8, 120 * zoomScale), opaque: true)
-                .overlay(Color.white.opacity(0.03))
-                .clipped()
+            ZStack {
+                Color(white: 0.1)
+                if let backdrop = activeLiquidGlassBackdrop {
+                    Image(decorative: backdrop, scale: 1.0)
+                        .resizable()
+                        .scaledToFill()
+                }
+                Color.white.opacity(0.03)
+            }
+            .clipped()
         case .none:
             Color.clear
         }
@@ -255,7 +299,16 @@ struct AnnotationEditorView: View {
         }
         .background(escapeKeyHandler)
         .background(saveAsKeyHandler)
-        .onDisappear { invalidateDragCache() }
+        .task(id: liquidGlassPreviewTaskID) {
+            await refreshLiquidGlassBackdropIfNeeded()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { _ in
+            flushPendingBeautifyChanges()
+        }
+        .onDisappear {
+            flushPendingBeautifyChanges()
+            invalidateDragCache()
+        }
     }
 
     /// A zero-size button is the same key-equivalent mechanism the toolbar's
@@ -353,13 +406,15 @@ struct AnnotationEditorView: View {
             onCopy: { copy() },
             onPin: { pin() },
             dragThumbnail: dragFallbackImage,
-            onPrepareDrag: prepareDragFile,
             onDragFileURL: dragFileURL,
             onDragPreviewImage: dragPreviewImage,
             onDragStarted: onDragStarted,
             onDragEnded: onDragEnded,
             isDragDisabled: isEditingText,
-            onCancel: onCancel,
+            onCancel: {
+                flushPendingBeautifyChanges()
+                onCancel()
+            },
             onCrop: { isCropMode = true },
             presets: presets,
             onApplyPreset: applyPreset,
@@ -494,9 +549,31 @@ struct AnnotationEditorView: View {
             get: { beautifySettings },
             set: { newValue in
                 beautifySettings = newValue
-                newValue.saveStyle()
-                invalidateDragCache()
+                beautifyPersistence.schedule(newValue) {
+                    invalidateDragCache()
+                }
             }
+        )
+    }
+
+    private func flushPendingBeautifyChanges() {
+        beautifyPersistence.flush()
+    }
+
+    private func refreshLiquidGlassBackdropIfNeeded() async {
+        guard liquidGlassPreviewTaskID.isNeeded else { return }
+        if activeLiquidGlassBackdrop != nil { return }
+        let image = sourceImage
+        let crop = activeCropRect
+        let rendered = await Task.detached(priority: .userInitiated) {
+            LiquidGlassPreviewRenderer.render(from: image, cropRect: crop)
+        }.value
+        guard !Task.isCancelled, let rendered else { return }
+        guard sourceImage === image, activeCropRect == crop else { return }
+        liquidGlassBackdropCache = LiquidGlassBackdropCache(
+            sourceImage: image,
+            cropRect: crop,
+            backdrop: rendered
         )
     }
 
@@ -507,6 +584,7 @@ struct AnnotationEditorView: View {
     private func commitCrop(newImage: CGImage?, newRect: CGRect?, newOutputSize: CGSize?) {
         if let newImage {
             sourceImage = newImage
+            liquidGlassSourceVersion += 1
             cachedDragFallbackImage = NSImage(
                 cgImage: newImage,
                 size: NSSize(width: newImage.width, height: newImage.height)
@@ -516,6 +594,7 @@ struct AnnotationEditorView: View {
         } else {
             document.setCropRect(newRect)
         }
+        activeCropRect = document.cropRect
         outputSize = newOutputSize
         isCropMode = false
         invalidateDragCache()
@@ -590,6 +669,9 @@ struct AnnotationEditorView: View {
     }
 
     private func handleDocumentChanged() {
+        if activeCropRect != document.cropRect {
+            activeCropRect = document.cropRect
+        }
         refreshTrigger += 1
         invalidateDragCache()
     }
@@ -674,19 +756,29 @@ struct AnnotationEditorView: View {
         }
     }
 
-    private func renderedOutputImage() -> CGImage? {
-        guard let annotated = AnnotationRenderer.render(
+    private func makeRenderSnapshot() -> RenderSnapshot {
+        RenderSnapshot(
             sourceImage: sourceImage,
-            objects: document.objects,
+            objects: document.objects.map { $0.copy() },
             cropRect: document.cropRect,
+            beautifySettings: beautifySettings.resolvedForBackgroundRendering(),
+            outputSize: outputSize
+        )
+    }
+
+    nonisolated private static func renderOutputImage(from snapshot: RenderSnapshot) -> CGImage? {
+        guard let annotated = AnnotationRenderer.render(
+            sourceImage: snapshot.sourceImage,
+            objects: snapshot.objects,
+            cropRect: snapshot.cropRect,
             expandsCanvas: true
         ) else {
             return nil
         }
-        guard let rendered = BeautifyRenderer.render(image: annotated, settings: beautifySettings) else {
+        guard let rendered = BeautifyRenderer.render(image: annotated, settings: snapshot.beautifySettings) else {
             return nil
         }
-        guard let outputSize else { return rendered }
+        guard let outputSize = snapshot.outputSize else { return rendered }
 
         let width = max(1, Int(outputSize.width.rounded()))
         let height = max(1, Int(outputSize.height.rounded()))
@@ -696,10 +788,15 @@ struct AnnotationEditorView: View {
         return ImageUtilities.resized(rendered, width: width, height: height) ?? rendered
     }
 
+    private func renderedOutputImage() -> CGImage? {
+        Self.renderOutputImage(from: makeRenderSnapshot())
+    }
+
     private func dragFileURL() -> URL? {
         guard !isEditingText else {
             return nil
         }
+        flushPendingBeautifyChanges()
         if let fileURL = dragRenderCache?.fileURL,
            FileManager.default.isReadableFile(atPath: fileURL.path) {
             return fileURL
@@ -728,11 +825,8 @@ struct AnnotationEditorView: View {
 
     private func dragPreviewImage() -> NSImage? {
         guard !isEditingText else { return nil }
+        flushPendingBeautifyChanges()
         return (dragRenderCache ?? makeDragRenderCache())?.previewImage
-    }
-
-    private func prepareDragFile() {
-        _ = dragFileURL()
     }
 
     private func makeDragRenderCache() -> DragRenderCache? {
@@ -744,9 +838,35 @@ struct AnnotationEditorView: View {
     }
 
     private func invalidateDragCache() {
-        try? dragFileStore.removeFile(for: dragFileID)
-        dragFileID = UUID()
+        guard let existingCache = dragRenderCache else { return }
+        let previousID = dragFileID
         dragRenderCache = nil
+        dragFileID = UUID()
+        if existingCache.fileURL != nil {
+            let store = dragFileStore
+            Task.detached(priority: .utility) {
+                try? store.removeFile(for: previousID)
+            }
+        }
+    }
+
+    private func performExportAction(_ completion: @escaping (CGImage) -> Void) {
+        guard !isExporting else { return }
+        isExporting = true
+        flushPendingBeautifyChanges()
+        commitEditingTrigger += 1
+        DispatchQueue.main.async {
+            let snapshot = makeRenderSnapshot()
+            Task { @MainActor in
+                let rendered = await Task.detached(priority: .userInitiated) {
+                    Self.renderOutputImage(from: snapshot)
+                }.value
+                isExporting = false
+                if let rendered {
+                    completion(rendered)
+                }
+            }
+        }
     }
 
     private func save() {
@@ -754,39 +874,19 @@ struct AnnotationEditorView: View {
             saveAs()
             return
         }
-        commitEditingTrigger += 1
-        DispatchQueue.main.async {
-            if let rendered = renderedOutputImage() {
-                onSave(rendered)
-            }
-        }
+        performExportAction(onSave)
     }
 
     private func saveAs() {
         guard !isCropMode else { return }
-        commitEditingTrigger += 1
-        DispatchQueue.main.async {
-            if let rendered = renderedOutputImage() {
-                onSaveAs(rendered)
-            }
-        }
+        performExportAction(onSaveAs)
     }
 
     private func copy() {
-        commitEditingTrigger += 1
-        DispatchQueue.main.async {
-            if let rendered = renderedOutputImage() {
-                onCopy(rendered)
-            }
-        }
+        performExportAction(onCopy)
     }
 
     private func pin() {
-        commitEditingTrigger += 1
-        DispatchQueue.main.async {
-            if let rendered = renderedOutputImage() {
-                onPin(rendered)
-            }
-        }
+        performExportAction(onPin)
     }
 }

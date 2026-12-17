@@ -171,6 +171,7 @@ private struct InlineAnnotationEditorView: View {
     /// space. Panned during focal zoom so the pinch point stays fixed.
     @State private var contentOrigin: CGPoint = .zero
     @State private var didInitOrigin = false
+    @State private var isExporting = false
 
     private var imageSize: CGSize {
         CGSize(width: sourceImage.width, height: sourceImage.height)
@@ -595,35 +596,35 @@ private struct InlineAnnotationEditorView: View {
         }
     }
 
-    private func renderedOutputImage() -> CGImage? {
-        AnnotationRenderer.render(sourceImage: sourceImage, objects: document.objects)
+    private func performExportAction(_ completion: @escaping (CGImage) -> Void) {
+        guard !isExporting else { return }
+        isExporting = true
+        commitEditingTrigger += 1
+        DispatchQueue.main.async {
+            let image = sourceImage
+            let objects = document.objects.map { $0.copy() }
+            Task { @MainActor in
+                let rendered = await Task.detached(priority: .userInitiated) {
+                    AnnotationRenderer.render(sourceImage: image, objects: objects)
+                }.value
+                isExporting = false
+                if let rendered {
+                    completion(rendered)
+                }
+            }
+        }
     }
 
     private func save() {
-        commitEditingTrigger += 1
-        DispatchQueue.main.async {
-            if let rendered = renderedOutputImage() {
-                onSave(rendered)
-            }
-        }
+        performExportAction(onSave)
     }
 
     private func copy() {
-        commitEditingTrigger += 1
-        DispatchQueue.main.async {
-            if let rendered = renderedOutputImage() {
-                onCopy(rendered)
-            }
-        }
+        performExportAction(onCopy)
     }
 
     private func pin() {
-        commitEditingTrigger += 1
-        DispatchQueue.main.async {
-            if let rendered = renderedOutputImage() {
-                onPin(rendered)
-            }
-        }
+        performExportAction(onPin)
     }
 }
 

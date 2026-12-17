@@ -82,6 +82,104 @@ final class BeautifyRendererTests: XCTestCase {
         XCTAssertEqual(color.blueComponent, 0.6, accuracy: 0.01)
     }
 
+    func testLiquidGlassPreviewRendererDownsamplesAndRespectsCropRect() throws {
+        // Left half red, right half blue at 1280x720.
+        let width = 1280
+        let height = 720
+        let ctx = try XCTUnwrap(Self.context(width: width, height: height))
+        ctx.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: width / 2, height: height))
+        ctx.setFillColor(CGColor(red: 0, green: 0, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: width / 2, y: 0, width: width / 2, height: height))
+        let image = try XCTUnwrap(ctx.makeImage())
+
+        let fullPreview = try XCTUnwrap(LiquidGlassPreviewRenderer.render(from: image))
+        XCTAssertEqual(fullPreview.width, Int(LiquidGlassPreviewRenderer.defaultMaxDimension))
+        XCTAssertLessThan(fullPreview.height, height)
+
+        // Cropping to only the left (red) half should produce a predominantly red backdrop.
+        let croppedPreview = try XCTUnwrap(
+            LiquidGlassPreviewRenderer.render(
+                from: image,
+                cropRect: CGRect(x: 0, y: 0, width: width / 2, height: height),
+                maxDimension: 320
+            )
+        )
+        XCTAssertLessThanOrEqual(max(croppedPreview.width, croppedPreview.height), 320)
+        let rep = NSBitmapImageRep(cgImage: croppedPreview)
+        let center = try XCTUnwrap(
+            rep.colorAt(x: croppedPreview.width / 2, y: croppedPreview.height / 2)?
+                .usingColorSpace(.deviceRGB)
+        )
+        XCTAssertGreaterThan(center.redComponent, 0.7)
+        XCTAssertLessThan(center.blueComponent, 0.25)
+    }
+
+    @MainActor
+    func testBeautifyStylePersistenceDebouncerCoalescesAndFlushesLatestStyle() async throws {
+        var persistedPaddings: [CGFloat] = []
+        var invalidations = 0
+        let debouncer = BeautifyStylePersistenceDebouncer(
+            delayNanoseconds: 60_000_000,
+            persist: { persistedPaddings.append($0.padding) }
+        )
+
+        for step in stride(from: 10, through: 50, by: 10) {
+            var style = BeautifySettings()
+            style.padding = CGFloat(step)
+            debouncer.schedule(style) {
+                invalidations += 1
+            }
+        }
+
+        // Rapid ticks must not persist synchronously.
+        XCTAssertTrue(debouncer.hasPendingChanges)
+        XCTAssertTrue(persistedPaddings.isEmpty)
+        XCTAssertEqual(invalidations, 0)
+
+        // Waiting past debounce delay persists only the latest value once.
+        try await Task.sleep(nanoseconds: 120_000_000)
+        XCTAssertFalse(debouncer.hasPendingChanges)
+        XCTAssertEqual(persistedPaddings, [50])
+        XCTAssertEqual(invalidations, 1)
+
+        // Scheduling again and calling flush() persists immediately without waiting.
+        var finalStyle = BeautifySettings()
+        finalStyle.padding = 72
+        debouncer.schedule(finalStyle) {
+            invalidations += 1
+        }
+        XCTAssertTrue(debouncer.hasPendingChanges)
+        debouncer.flush()
+        XCTAssertFalse(debouncer.hasPendingChanges)
+        XCTAssertEqual(persistedPaddings, [50, 72])
+        XCTAssertEqual(invalidations, 2)
+    }
+
+    @MainActor
+    func testBeautifyRenderWorksOffMainActorWithResolvedSettings() async throws {
+        let size = 120
+        let ctx = try XCTUnwrap(Self.context(width: size, height: size))
+        ctx.setFillColor(CGColor(red: 0, green: 1, blue: 0, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: size, height: size))
+        let image = try XCTUnwrap(ctx.makeImage())
+
+        var settings = BeautifySettings()
+        settings.isEnabled = true
+        settings.backgroundStyle = .solid
+        settings.backgroundColor = .blue
+        settings.padding = 16
+        let resolved = settings.resolvedForBackgroundRendering()
+
+        let output = await Task.detached(priority: .userInitiated) {
+            BeautifyRenderer.render(image: image, settings: resolved)
+        }.value
+
+        let rendered = try XCTUnwrap(output)
+        XCTAssertGreaterThan(rendered.width, size)
+        XCTAssertGreaterThan(rendered.height, size)
+    }
+
     private static func context(width: Int, height: Int) -> CGContext? {
         CGContext(
             data: nil,

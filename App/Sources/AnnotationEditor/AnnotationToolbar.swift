@@ -28,7 +28,6 @@ struct AnnotationToolbar: View {
     let onCopy: () -> Void
     let onPin: () -> Void
     let dragThumbnail: NSImage
-    let onPrepareDrag: () -> Void
     let onDragFileURL: () -> URL?
     let onDragPreviewImage: () -> NSImage?
     let onDragStarted: () -> Void
@@ -260,11 +259,6 @@ struct AnnotationToolbar: View {
             .accessibilityHidden(true)
         }
         .help(isDragDisabled ? "Finish text editing before dragging" : "Drag Edited Image")
-        .onHover { hovering in
-            if hovering && !isDragDisabled {
-                onPrepareDrag()
-            }
-        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Drag Edited Image")
     }

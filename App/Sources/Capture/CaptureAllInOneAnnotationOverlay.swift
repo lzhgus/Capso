@@ -558,14 +558,21 @@ final class AllInOneAnnotationSession: ObservableObject {
         }
     }
 
-    private func renderedOutputImage() -> CGImage? {
-        return AnnotationRenderer.render(sourceImage: sourceImage, objects: document.objects)
-    }
-
     func renderImage(afterCommit completion: @escaping (CGImage?) -> Void) {
         commitEditingTrigger += 1
         DispatchQueue.main.async { [weak self] in
-            completion(self?.renderedOutputImage())
+            guard let self else {
+                completion(nil)
+                return
+            }
+            let image = self.sourceImage
+            let objects = self.document.objects.map { $0.copy() }
+            Task { @MainActor in
+                let rendered = await Task.detached(priority: .userInitiated) {
+                    AnnotationRenderer.render(sourceImage: image, objects: objects)
+                }.value
+                completion(rendered)
+            }
         }
     }
 

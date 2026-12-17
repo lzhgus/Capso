@@ -67,6 +67,26 @@ public final class PixelateObject: AnnotationObject, @unchecked Sendable {
         ctx.restoreGState()
     }
 
+    internal var cachedRedactedImage: CGImage? {
+        cacheLock.withLock { cachedRedacted?.image }
+    }
+
+    internal var cachedCropRect: CGRect? {
+        cacheLock.withLock { cachedRedacted?.cropRect }
+    }
+
+    internal static func normalizedCropRect(_ rect: CGRect, imageBounds: CGRect) -> CGRect {
+        let clipped = rect.standardized.intersection(imageBounds)
+        guard !clipped.isEmpty, imageBounds.width >= 1, imageBounds.height >= 1 else {
+            return .null
+        }
+        let minX = min(max(imageBounds.minX, clipped.minX.rounded()), imageBounds.maxX - 1)
+        let minY = min(max(imageBounds.minY, clipped.minY.rounded()), imageBounds.maxY - 1)
+        let maxX = min(imageBounds.maxX, max(minX + 1, clipped.maxX.rounded()))
+        let maxY = min(imageBounds.maxY, max(minY + 1, clipped.maxY.rounded()))
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+
     /// Apply the selected redaction filter on the source image region.
     /// `rect` is in image coordinates (top-left origin, matching source image pixel dimensions).
     /// The CGContext is assumed to be in a flipped coordinate system (isFlipped NSView).
@@ -79,18 +99,15 @@ public final class PixelateObject: AnnotationObject, @unchecked Sendable {
         }
 
         // Redaction bounds already use source-image pixel coordinates with a top-left origin.
-        let cropRect = CGRect(
-            x: rect.origin.x,
-            y: rect.origin.y,
-            width: rect.width,
-            height: rect.height
-        ).intersection(CGRect(
+        // Normalize to integer pixels so sub-pixel jitter during interactive drags/zooms
+        // does not repeatedly invalidate the cache.
+        let imageBounds = CGRect(
             x: 0,
             y: 0,
             width: CGFloat(sourceImage.width),
             height: CGFloat(sourceImage.height)
-        ))
-
+        )
+        let cropRect = Self.normalizedCropRect(rect, imageBounds: imageBounds)
         guard !cropRect.isEmpty else { return }
 
         let redacted: CGImage?
@@ -129,8 +146,9 @@ public final class PixelateObject: AnnotationObject, @unchecked Sendable {
             makeChunkyImage(from: image, blockSize: blockSize)
         case .blur:
             // Pixelating first leaves only block averages, so the blur can't be undone to reveal text.
-            makePixelatedImage(from: image, blockSize: blockSize)
-                .flatMap { makeBlurredImage(from: $0, radius: max(4, blockSize * 0.9)) }
+            // Blur directly at a downsampled working size (<= 1/4 full resolution) and scale the
+            // Gaussian radius proportionally; `draw(_:in:context:)` stretches it with `.high` quality.
+            makeBlurredImage(from: image, blockSize: blockSize)
         case .solid:
             nil
         }
@@ -181,31 +199,37 @@ public final class PixelateObject: AnnotationObject, @unchecked Sendable {
         return chunkyContext.makeImage()
     }
 
-    private static func makePixelatedImage(from image: CGImage, blockSize: CGFloat) -> CGImage? {
+    private static func makeBlurredImage(from image: CGImage, blockSize: CGFloat) -> CGImage? {
         guard let chunky = makeChunkyImage(from: image, blockSize: blockSize) else { return nil }
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
-        guard let outputContext = CGContext(
-            data: nil,
-            width: max(1, image.width),
-            height: max(1, image.height),
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: colorSpace,
-            bitmapInfo: bitmapInfo
-        ) else { return nil }
-        outputContext.interpolationQuality = .none
-        outputContext.draw(chunky, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-        return outputContext.makeImage()
-    }
+        if chunky.width <= 1 && chunky.height <= 1 {
+            return chunky
+        }
 
-    private static func makeBlurredImage(from image: CGImage, radius: CGFloat) -> CGImage? {
-        let ciImage = CIImage(cgImage: image)
+        // Work at <= 1/4 of full resolution (and <= 4× chunky resolution, i.e. 4 samples per block)
+        // so CIGaussianBlur processes 16×–600× fewer pixels while preserving smooth edges.
+        let maxDownsampledWidth = max(chunky.width, min(image.width, (image.width + 3) / 4))
+        let maxDownsampledHeight = max(chunky.height, min(image.height, (image.height + 3) / 4))
+        let workWidth = min(maxDownsampledWidth, chunky.width * 4)
+        let workHeight = min(maxDownsampledHeight, chunky.height * 4)
+
+        let fullRadius = max(4, blockSize * 0.9)
+        let scaleX = CGFloat(workWidth) / CGFloat(image.width)
+        let scaleY = CGFloat(workHeight) / CGFloat(image.height)
+        let scaledRadius = max(0.5, fullRadius * min(scaleX, scaleY))
+
+        let chunkyScaleX = CGFloat(workWidth) / CGFloat(chunky.width)
+        let chunkyScaleY = CGFloat(workHeight) / CGFloat(chunky.height)
+        let targetExtent = CGRect(x: 0, y: 0, width: workWidth, height: workHeight)
+        let ciImage = CIImage(cgImage: chunky)
+            .samplingNearest()
+            .transformed(by: CGAffineTransform(scaleX: chunkyScaleX, y: chunkyScaleY))
+            .cropped(to: targetExtent)
+
         let filter = CIFilter(name: "CIGaussianBlur")
         filter?.setValue(ciImage.clampedToExtent(), forKey: kCIInputImageKey)
-        filter?.setValue(radius, forKey: kCIInputRadiusKey)
-        guard let outputImage = filter?.outputImage?.cropped(to: ciImage.extent) else { return nil }
-        return sharedCIContext.createCGImage(outputImage, from: ciImage.extent)
+        filter?.setValue(scaledRadius, forKey: kCIInputRadiusKey)
+        guard let outputImage = filter?.outputImage?.cropped(to: targetExtent) else { return nil }
+        return sharedCIContext.createCGImage(outputImage, from: targetExtent)
     }
 
     public func move(by delta: CGSize) {
