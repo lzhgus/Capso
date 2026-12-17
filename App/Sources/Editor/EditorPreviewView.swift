@@ -39,32 +39,45 @@ struct EditorPreviewView: View {
     var body: some View {
         // Compute preview→source scale so corner radius, padding and shadow
         // — all stored in SOURCE-pixel units to match the export compositor
-        // — can be rendered in view points. Without this, the preview shows
-        // a different-sized corner than what the exported video contains,
-        // and the slider max is pinned to the preview's view-point range
-        // instead of the source's pixel range.
-        if bg.enabled {
-            GeometryReader { proxy in
-                let compositeSourceWidth = coordinator.project.videoSize.width + bg.padding * 2
-                let displayScale: CGFloat = compositeSourceWidth > 0
-                    ? proxy.size.width / compositeSourceWidth
-                    : 1.0
-                previewWithBackground(displayScale: displayScale)
-            }
-            .aspectRatio(compositeAspectRatio, contentMode: .fit)
-        } else {
-            GeometryReader { proxy in
-                let sourceWidth = coordinator.project.videoSize.width
-                let displayScale: CGFloat = sourceWidth > 0
-                    ? proxy.size.width / sourceWidth
-                    : 1.0
-                ZStack {
-                    metalPreview(cornerRadius: 4 * displayScale)
-                    BlurRegionOverlay(coordinator: coordinator)
+        // — can be rendered in view points. Keep a single structural branch
+        // so toggling `backgroundStyle.enabled` preserves the existing
+        // `MTKView`, `CIContext`, and `AVPlayerItemVideoOutput` instance.
+        GeometryReader { proxy in
+            let totalSourceWidth = bg.enabled
+                ? coordinator.project.videoSize.width + bg.padding * 2
+                : coordinator.project.videoSize.width
+            let displayScale: CGFloat = totalSourceWidth > 0
+                ? proxy.size.width / totalSourceWidth
+                : 1.0
+            let isLiquidGlass = bg.enabled && bg.colorType == .liquidGlass
+            let scaledCorner = bg.enabled
+                ? (isLiquidGlass ? 0 : frameCornerRadius * displayScale)
+                : (4 * displayScale)
+            let scaledPadding = bg.enabled ? bg.padding * displayScale : 0
+            let showSwiftUIShadow = bg.enabled && !isLiquidGlass && bg.shadowEnabled
+            let scaledShadowRadius = bg.shadowRadius * displayScale
+
+            ZStack {
+                if bg.enabled && !isLiquidGlass {
+                    backgroundFill
                 }
+
+                metalPreview(
+                    backgroundStyle: isLiquidGlass ? bg : EditorKit.BackgroundStyle(enabled: false),
+                    cornerRadius: scaledCorner
+                )
+                .shadow(
+                    color: showSwiftUIShadow ? .black.opacity(bg.shadowOpacity) : .clear,
+                    radius: showSwiftUIShadow ? scaledShadowRadius : 0,
+                    y: showSwiftUIShadow ? scaledShadowRadius * 0.3 : 0
+                )
+                .padding(isLiquidGlass ? 0 : scaledPadding)
+
+                BlurRegionOverlay(coordinator: coordinator)
+                    .padding(scaledPadding)
             }
-            .aspectRatio(videoAspectRatio, contentMode: .fit)
         }
+        .aspectRatio(bg.enabled ? compositeAspectRatio : videoAspectRatio, contentMode: .fit)
     }
 
     // NOTE on corner style: the Annotate tool is the user's reference.
@@ -106,50 +119,9 @@ struct EditorPreviewView: View {
             cursorCIImage: coordinator.cursorCIImage,
             cursorOverlayProvider: coordinator.cursorOverlayProvider,
             isPlaying: coordinator.isPlaying,
-            currentTime: coordinator.currentTime,
+            seekRevision: coordinator.seekRevision,
             cornerRadius: cornerRadius
         )
-    }
-
-    /// Renders the framed preview at a given preview→source scale.
-    ///
-    /// `displayScale` converts source-pixel units (slider values for
-    /// cornerRadius / padding / shadowRadius) into view points. This keeps
-    /// the preview visually consistent with the exported video, which is
-    /// drawn in source space by `FrameCompositor`.
-    private func previewWithBackground(displayScale: CGFloat) -> some View {
-        let isLiquidGlass = bg.colorType == .liquidGlass
-        let scaledCorner = frameCornerRadius * displayScale
-        let scaledPadding = bg.padding * displayScale
-        let scaledShadowRadius = bg.shadowRadius * displayScale
-
-        return ZStack {
-            // Flat background rectangle — no corner clipping. Matches
-            // Annotate's BeautifyBackground structure exactly.
-            // For `.liquidGlass`, `FrameCompositor` composites the blurred
-            // backdrop, shadow, and rounded video frame in a single Metal pass
-            // so we avoid spawning a second `MetalPreviewView` and
-            // `AVPlayerItemVideoOutput`.
-            if !isLiquidGlass {
-                backgroundFill
-            }
-
-            metalPreview(
-                backgroundStyle: isLiquidGlass ? bg : EditorKit.BackgroundStyle(enabled: false),
-                cornerRadius: isLiquidGlass ? 0 : scaledCorner
-            )
-            .shadow(
-                color: (!isLiquidGlass && bg.shadowEnabled)
-                    ? .black.opacity(bg.shadowOpacity)
-                    : .clear,
-                radius: (!isLiquidGlass && bg.shadowEnabled) ? scaledShadowRadius : 0,
-                y: (!isLiquidGlass && bg.shadowEnabled) ? scaledShadowRadius * 0.3 : 0
-            )
-            .padding(isLiquidGlass ? 0 : scaledPadding)
-
-            BlurRegionOverlay(coordinator: coordinator)
-                .padding(scaledPadding)
-        }
     }
 
     @ViewBuilder

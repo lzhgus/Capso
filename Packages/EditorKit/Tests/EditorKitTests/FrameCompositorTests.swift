@@ -6,7 +6,7 @@ import CoreImage
 import CoreGraphics
 @testable import EditorKit
 
-@Suite("FrameCompositor")
+@Suite("FrameCompositor", .serialized)
 struct FrameCompositorTests {
 
     private func makeTestImage(width: Int = 1920, height: Int = 1080, color: CIColor = .red) -> CIImage {
@@ -215,5 +215,155 @@ struct FrameCompositorTests {
         let topRight = luma(width - 2, 1), bottomLeft = luma(1, height - 2)
         #expect(topRight < 40, "top-right should hold the start colour, got \(topRight)")
         #expect(bottomLeft > 215, "bottom-left should hold the end colour, got \(bottomLeft)")
+    }
+
+    @Test("Drop shadow feathers smoothly outside the frame instead of clamping to a solid box")
+    func dropShadowFeathersOutward() {
+        let frameRect = CGRect(x: 40, y: 40, width: 120, height: 80)
+        let shadow = FrameCompositor.buildShadow(
+            frameRect: frameRect,
+            cornerRadius: 0,
+            shadowRadius: 10,
+            shadowOpacity: 0.8
+        )
+
+        #expect(shadow.extent == frameRect.insetBy(dx: -30, dy: -30))
+
+        let canvasWidth = 200
+        let canvasHeight = 160
+        let bytes = renderedBytes(shadow, width: canvasWidth, height: canvasHeight)
+        func alpha(_ x: Int, _ yFromBottom: Int) -> UInt8 {
+            let row = canvasHeight - 1 - yFromBottom
+            return bytes[(row * canvasWidth + x) * 4 + 3]
+        }
+
+        let centerAlpha = alpha(100, 80)        // deep inside frameRect
+        let edgeAlpha = alpha(160, 80)          // right edge of frameRect (x = 40 + 120)
+        let midFeatherAlpha = alpha(170, 80)    // 1x blurRadius outside right edge
+        let farFeatherAlpha = alpha(188, 80)    // ~2.8x blurRadius outside right edge
+
+        #expect(centerAlpha > 190, "interior shadow alpha should be near opacity (0.8 -> ~204), got \(centerAlpha)")
+        #expect(edgeAlpha > 70 && edgeAlpha < 140, "edge shadow alpha should be around half opacity, got \(edgeAlpha)")
+        #expect(midFeatherAlpha > 10 && midFeatherAlpha < edgeAlpha, "1-sigma outside should feather smoothly, got \(midFeatherAlpha)")
+        #expect(farFeatherAlpha < midFeatherAlpha, "far edge should fade further than 1-sigma, got \(farFeatherAlpha)")
+        #expect(farFeatherAlpha < 15, "near 3-sigma should fade close to transparent, got \(farFeatherAlpha)")
+    }
+
+    @Test("Rounded drop shadow follows frame corner radius")
+    func dropShadowRespectsCornerRadius() {
+        let frameRect = CGRect(x: 40, y: 40, width: 140, height: 140)
+        let squareShadow = FrameCompositor.buildShadow(
+            frameRect: frameRect,
+            cornerRadius: 0,
+            shadowRadius: 6,
+            shadowOpacity: 0.9
+        )
+        let roundedShadow = FrameCompositor.buildShadow(
+            frameRect: frameRect,
+            cornerRadius: 40,
+            shadowRadius: 6,
+            shadowOpacity: 0.9
+        )
+
+        let canvasSize = 220
+        let squareBytes = renderedBytes(squareShadow, width: canvasSize, height: canvasSize)
+        let roundedBytes = renderedBytes(roundedShadow, width: canvasSize, height: canvasSize)
+        func alpha(_ bytes: [UInt8], _ x: Int, _ yFromBottom: Int) -> UInt8 {
+            let row = canvasSize - 1 - yFromBottom
+            return bytes[(row * canvasSize + x) * 4 + 3]
+        }
+
+        // Exact top-right bounding-box vertex of frameRect (180, 180) is cut away by cornerRadius 40.
+        let squareCorner = alpha(squareBytes, 179, 179)
+        let roundedCorner = alpha(roundedBytes, 179, 179)
+        #expect(roundedCorner + 30 < squareCorner, "rounded corner alpha (\(roundedCorner)) should be much lower than square (\(squareCorner))")
+    }
+
+    @Test("Rasterized drop shadow is cached across compositors including padding-only changes")
+    func dropShadowCacheReusedAcrossPaddingChanges() throws {
+        FrameCompositor.clearShadowCache()
+
+        let styleA = BackgroundStyle(
+            enabled: true,
+            colorType: .solid,
+            padding: 20,
+            cornerRadius: 16,
+            shadowEnabled: true,
+            shadowRadius: 14,
+            shadowOpacity: 0.6
+        )
+        let styleB = BackgroundStyle(
+            enabled: true,
+            colorType: .solid,
+            padding: 48, // different padding, identical shadow geometry
+            cornerRadius: 16,
+            shadowEnabled: true,
+            shadowRadius: 14,
+            shadowOpacity: 0.6
+        )
+        let styleC = BackgroundStyle(
+            enabled: true,
+            colorType: .solid,
+            padding: 48,
+            cornerRadius: 16,
+            shadowEnabled: true,
+            shadowRadius: 22, // different blur radius -> cache miss
+            shadowOpacity: 0.6
+        )
+
+        let compositorA = FrameCompositor(sourceSize: CGSize(width: 640, height: 360), backgroundStyle: styleA, outputScale: 1)
+        let statsAfterA = FrameCompositor.shadowCacheStats()
+        #expect(compositorA.debugCachedShadow != nil)
+        #expect(statsAfterA.misses == 1)
+        #expect(statsAfterA.hits == 0)
+
+        let compositorB = FrameCompositor(sourceSize: CGSize(width: 640, height: 360), backgroundStyle: styleB, outputScale: 1)
+        let statsAfterB = FrameCompositor.shadowCacheStats()
+        #expect(compositorB.debugCachedShadow != nil)
+        #expect(statsAfterB.misses == 1)
+        #expect(statsAfterB.hits == 1)
+        // Translated to new padding origin while reusing the same rasterized bitmap.
+        let origin = try #require(compositorB.debugCachedShadow?.extent.origin)
+        #expect(abs(origin.x - (48 - 42)) < 0.001)
+        #expect(abs(origin.y - (48 - 42)) < 0.001)
+
+        _ = FrameCompositor(sourceSize: CGSize(width: 640, height: 360), backgroundStyle: styleC, outputScale: 1)
+        let statsAfterC = FrameCompositor.shadowCacheStats()
+        #expect(statsAfterC.misses == 2)
+        #expect(statsAfterC.hits == 1)
+    }
+
+    @Test("Large high-radius drop shadow downsamples cleanly and preserves feathering")
+    func largeDropShadowFeathersCleanly() {
+        let frameRect = CGRect(x: 80, y: 80, width: 1280, height: 720)
+        let shadow = FrameCompositor.buildShadow(
+            frameRect: frameRect,
+            cornerRadius: 20,
+            shadowRadius: 16,
+            shadowOpacity: 0.7
+        )
+
+        #expect(shadow.extent == frameRect.insetBy(dx: -48, dy: -48))
+
+        // Sample a horizontal strip crossing the right edge at y = 440 (mid-height).
+        let stripRect = CGRect(x: 1320, y: 440, width: 100, height: 1)
+        var bytes = [UInt8](repeating: 0, count: 100 * 4)
+        CIContext().render(
+            shadow,
+            toBitmap: &bytes,
+            rowBytes: 100 * 4,
+            bounds: stripRect,
+            format: .RGBA8,
+            colorSpace: CGColorSpaceCreateDeviceRGB()
+        )
+        let insideAlpha = bytes[0 * 4 + 3]    // x = 1320 (40px inside right edge 1360)
+        let edgeAlpha = bytes[40 * 4 + 3]     // x = 1360 (right edge)
+        let outsideAlpha = bytes[56 * 4 + 3]  // x = 1376 (1x blurRadius outside)
+        let farAlpha = bytes[86 * 4 + 3]      // x = 1406 (~2.9x blurRadius outside)
+
+        #expect(insideAlpha > 155)
+        #expect(edgeAlpha > 50 && edgeAlpha < insideAlpha)
+        #expect(outsideAlpha > 5 && outsideAlpha < edgeAlpha)
+        #expect(farAlpha < 15)
     }
 }

@@ -21,6 +21,9 @@ final class EditorCoordinator {
     private(set) var isPlaying: Bool = false
     private(set) var currentTime: TimeInterval = 0
     private(set) var duration: TimeInterval = 0
+    /// Incremented when a seek settles so Metal preview wakes on demand
+    /// without observing 30Hz `currentTime` updates during playback.
+    private(set) var seekRevision: Int = 0
 
     // MARK: - Export state
 
@@ -42,6 +45,8 @@ final class EditorCoordinator {
 
     @ObservationIgnored nonisolated(unsafe) private var timeObserver: Any?
     @ObservationIgnored nonisolated(unsafe) private var endObserverToken: NSObjectProtocol?
+    @ObservationIgnored private var seekCoalescer: SeekCoalescer?
+    @ObservationIgnored private var playbackGeneration: UInt64 = 0
     let playerItem: AVPlayerItem
 
     @ObservationIgnored private var sortedTrimRegions: [TrimRegion] = []
@@ -59,6 +64,24 @@ final class EditorCoordinator {
         self.player = AVPlayer(playerItem: playerItem)
         self.duration = project.videoDuration
         self.effectiveEndTime = project.videoDuration
+
+        self.seekCoalescer = SeekCoalescer(
+            performSeek: { [weak player = self.player] cmTime, tolerance, completion in
+                guard let player else {
+                    completion(false)
+                    return
+                }
+                player.seek(
+                    to: cmTime,
+                    toleranceBefore: tolerance,
+                    toleranceAfter: tolerance,
+                    completionHandler: completion
+                )
+            },
+            onSeekSettled: { [weak self] _, _ in
+                self?.seekRevision &+= 1
+            }
+        )
 
         rebuildTrimCache()
         setupTimeObserver()
@@ -80,7 +103,12 @@ final class EditorCoordinator {
         if isPlaying { pause() } else { play() }
     }
 
-    func play() {
+    func play(from time: TimeInterval? = nil) {
+        if let time {
+            let clamped = max(0, min(duration, time))
+            currentTime = skipTrimRegions(from: clamped)
+        }
+
         let start = effectiveStartTime
         let end = effectiveEndTime
 
@@ -96,11 +124,16 @@ final class EditorCoordinator {
             playFrom = start + 0.1
         }
 
+        seekCoalescer?.cancelPending()
+        playbackGeneration &+= 1
+        let expectedGeneration = playbackGeneration
+
         let cmTime = CMTime(seconds: playFrom, preferredTimescale: 600)
         let capturedTime = playFrom
         player.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             guard let self else { return }
-            Task { @MainActor [capturedTime] in
+            Task { @MainActor [capturedTime, expectedGeneration] in
+                guard self.playbackGeneration == expectedGeneration else { return }
                 self.currentTime = capturedTime
                 self.player.play()
                 self.isPlaying = true
@@ -109,16 +142,29 @@ final class EditorCoordinator {
     }
 
     func pause() {
+        playbackGeneration &+= 1
         player.pause()
         isPlaying = false
     }
 
-    func seek(to time: TimeInterval) {
+    func seek(to time: TimeInterval, exact: Bool = true) {
         let clamped = max(0, min(duration, time))
         let adjusted = skipTrimRegions(from: clamped)
-        let cmTime = CMTime(seconds: adjusted, preferredTimescale: 600)
-        player.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero)
+        playbackGeneration &+= 1
         currentTime = adjusted
+        seekCoalescer?.requestSeek(to: adjusted, exact: exact)
+    }
+
+    /// Coalesced approximate seek for interactive scrubbing/dragging.
+    func scrub(to time: TimeInterval) {
+        seek(to: time, exact: false)
+    }
+
+    /// Issues a final frame-accurate seek at `currentTime` if the most recent
+    /// interactive seek used approximate tolerance.
+    func commitExactSeekIfNeeded() {
+        guard let seekCoalescer, !seekCoalescer.lastRequestedExact else { return }
+        seek(to: currentTime, exact: true)
     }
 
     // MARK: - Trim
@@ -152,7 +198,7 @@ final class EditorCoordinator {
         }
     }
 
-    func setHeadTrim(to time: TimeInterval) {
+    func setHeadTrim(to time: TimeInterval, exact: Bool = true) {
         project.trimRegions.removeAll { $0.startTime < 0.01 }
         if time > 0.01 {
             project.trimRegions.append(
@@ -161,11 +207,11 @@ final class EditorCoordinator {
         }
         rebuildTrimCache()
         if currentTime < time {
-            seek(to: time)
+            seek(to: time, exact: exact)
         }
     }
 
-    func setTailTrim(to time: TimeInterval) {
+    func setTailTrim(to time: TimeInterval, exact: Bool = true) {
         project.trimRegions.removeAll { $0.endTime >= duration - 0.01 }
         if time < duration - 0.01 {
             project.trimRegions.append(
@@ -174,7 +220,7 @@ final class EditorCoordinator {
         }
         rebuildTrimCache()
         if currentTime > time {
-            seek(to: time)
+            seek(to: time, exact: exact)
         }
     }
 
@@ -204,7 +250,7 @@ final class EditorCoordinator {
         return project.trimRegions.first { $0.id == id }
     }
 
-    func moveCutRegion(id: UUID, to newStart: TimeInterval) {
+    func moveCutRegion(id: UUID, to newStart: TimeInterval, exact: Bool = true) {
         guard let index = project.trimRegions.firstIndex(where: { $0.id == id }) else { return }
         let dur = project.trimRegions[index].duration
         let clamped = max(0, min(duration - dur, newStart))
@@ -212,7 +258,7 @@ final class EditorCoordinator {
         project.trimRegions[index].endTime = clamped + dur
         rebuildTrimCache()
         if currentTime >= clamped && currentTime < clamped + dur {
-            seek(to: clamped + dur)
+            seek(to: clamped + dur, exact: exact)
         }
     }
 
@@ -755,7 +801,7 @@ final class EditorCoordinator {
                 // Only seek if we're meaningfully inside a trim region (>0.05s difference).
                 // Small differences are floating-point noise at boundaries.
                 if adjusted - time > 0.05 {
-                    self.seek(to: adjusted)
+                    self.seek(to: adjusted, exact: true)
                     return
                 }
                 self.currentTime = time
@@ -777,6 +823,99 @@ final class EditorCoordinator {
             Task { @MainActor in
                 self.pause()
             }
+        }
+    }
+}
+
+/// Implements Apple QA1820-style in-flight seek coalescing so high-frequency
+/// timeline scrubbing keeps at most one `AVPlayer.seek` in flight at a time
+/// and chases to the latest requested target when it completes.
+@MainActor
+final class SeekCoalescer {
+    struct Request: Equatable {
+        let time: TimeInterval
+        let exact: Bool
+    }
+
+    typealias PerformSeek = (
+        _ time: CMTime,
+        _ tolerance: CMTime,
+        _ completion: @escaping @Sendable (Bool) -> Void
+    ) -> Void
+
+    static let approximateTolerance = CMTime(seconds: 0.05, preferredTimescale: 600)
+
+    private let performSeek: PerformSeek
+    private let onSeekSettled: (Request, Bool) -> Void
+
+    private(set) var isSeekInProgress = false
+    private(set) var pendingRequest: Request?
+    private(set) var activeRequest: Request?
+    private(set) var lastRequestedExact = true
+    private var generation: UInt64 = 0
+
+    init(
+        performSeek: @escaping PerformSeek,
+        onSeekSettled: @escaping (Request, Bool) -> Void = { _, _ in }
+    ) {
+        self.performSeek = performSeek
+        self.onSeekSettled = onSeekSettled
+    }
+
+    func requestSeek(to time: TimeInterval, exact: Bool) {
+        let request = Request(time: time, exact: exact)
+        lastRequestedExact = exact
+
+        if isSeekInProgress {
+            pendingRequest = request
+            return
+        }
+
+        dispatch(request)
+    }
+
+    func cancelPending() {
+        generation &+= 1
+        isSeekInProgress = false
+        pendingRequest = nil
+        activeRequest = nil
+        lastRequestedExact = true
+    }
+
+    private func dispatch(_ request: Request) {
+        isSeekInProgress = true
+        activeRequest = request
+        pendingRequest = nil
+
+        let currentGeneration = generation
+        let cmTime = CMTime(seconds: request.time, preferredTimescale: 600)
+        let tolerance: CMTime = request.exact ? .zero : Self.approximateTolerance
+
+        performSeek(cmTime, tolerance) { [weak self] finished in
+            Task { @MainActor [weak self] in
+                self?.handleSeekCompletion(
+                    request: request,
+                    finished: finished,
+                    generation: currentGeneration
+                )
+            }
+        }
+    }
+
+    private func handleSeekCompletion(
+        request: Request,
+        finished: Bool,
+        generation completedGeneration: UInt64
+    ) {
+        guard completedGeneration == generation else { return }
+
+        isSeekInProgress = false
+        activeRequest = nil
+        onSeekSettled(request, finished)
+
+        if let next = pendingRequest {
+            pendingRequest = nil
+            dispatch(next)
         }
     }
 }

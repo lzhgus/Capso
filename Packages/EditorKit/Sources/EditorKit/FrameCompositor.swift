@@ -24,6 +24,101 @@ public final class FrameCompositor: Sendable {
     private let cachedShadow: CIImage?
     private let cachedStaticCanvas: CIImage?
 
+    /// Exposes the pre-rasterized shadow image for unit tests.
+    var debugCachedShadow: CIImage? { cachedShadow }
+
+    // MARK: - Static Raster Caches
+
+    private struct MaskCacheKey: Hashable, Sendable {
+        let width: Int
+        let height: Int
+        let radiusTenths: Int
+    }
+
+    private struct ShadowCacheKey: Hashable, Sendable {
+        let width: Int
+        let height: Int
+        let cornerRadiusTenths: Int
+        let blurRadiusTenths: Int
+        let opacityThousandths: Int
+    }
+
+    private struct CachedShadowEntry: Sendable {
+        let cgImage: CGImage
+        let expansion: CGFloat
+    }
+
+    private final class RasterCache<Key: Hashable & Sendable, Value: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        private let maxEntries: Int
+        private var entries: [Key: Value] = [:]
+        private var insertionOrder: [Key] = []
+        private var hits = 0
+        private var misses = 0
+
+        init(maxEntries: Int) {
+            self.maxEntries = maxEntries
+        }
+
+        func value(for key: Key, create: () -> Value?) -> Value? {
+            lock.lock()
+            if let existing = entries[key] {
+                hits += 1
+                lock.unlock()
+                return existing
+            }
+            lock.unlock()
+
+            guard let created = create() else { return nil }
+
+            lock.lock()
+            if let existing = entries[key] {
+                hits += 1
+                lock.unlock()
+                return existing
+            }
+            misses += 1
+            entries[key] = created
+            insertionOrder.append(key)
+            if insertionOrder.count > maxEntries {
+                let evicted = insertionOrder.removeFirst()
+                entries.removeValue(forKey: evicted)
+            }
+            lock.unlock()
+            return created
+        }
+
+        func stats() -> (hits: Int, misses: Int, count: Int) {
+            lock.lock()
+            defer { lock.unlock() }
+            return (hits, misses, entries.count)
+        }
+
+        func clear() {
+            lock.lock()
+            entries.removeAll()
+            insertionOrder.removeAll()
+            hits = 0
+            misses = 0
+            lock.unlock()
+        }
+    }
+
+    private static let maskCache = RasterCache<MaskCacheKey, CGImage>(maxEntries: 8)
+    private static let shadowCache = RasterCache<ShadowCacheKey, CachedShadowEntry>(maxEntries: 16)
+    private static let shadowRasterContext = CIContext(
+        options: [.cacheIntermediates: false]
+    )
+    private static let deviceRGBColorSpace = CGColorSpaceCreateDeviceRGB()
+
+    static func shadowCacheStats() -> (hits: Int, misses: Int, count: Int) {
+        shadowCache.stats()
+    }
+
+    static func clearShadowCache() {
+        shadowCache.clear()
+    }
+
     // MARK: - Computed Properties
 
     /// The pixel dimensions of the composited output image.
@@ -66,6 +161,7 @@ public final class FrameCompositor: Sendable {
             if backgroundStyle.shadowEnabled && backgroundStyle.shadowOpacity > 0 {
                 self.cachedShadow = Self.buildShadow(
                     frameRect: frameRect,
+                    cornerRadius: radius,
                     shadowRadius: CGFloat(backgroundStyle.shadowRadius) * outputScale,
                     shadowOpacity: CGFloat(backgroundStyle.shadowOpacity)
                 )
@@ -315,24 +411,33 @@ public final class FrameCompositor: Sendable {
         let h = Int(rect.height.rounded())
         guard w > 0, h > 0 else { return CIImage.empty() }
 
-        let colorSpace = CGColorSpaceCreateDeviceGray()
-        guard let ctx = CGContext(
-            data: nil,
+        let key = MaskCacheKey(
             width: w,
             height: h,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.none.rawValue
-        ) else { return CIImage.empty() }
+            radiusTenths: Int((radius * 10).rounded())
+        )
+        guard let cgImage = maskCache.value(for: key, create: {
+            let colorSpace = CGColorSpaceCreateDeviceGray()
+            guard let ctx = CGContext(
+                data: nil,
+                width: w,
+                height: h,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.none.rawValue
+            ) else { return nil }
 
-        ctx.setFillColor(gray: 1.0, alpha: 1.0)
-        let localRect = CGRect(x: 0, y: 0, width: rect.width, height: rect.height)
-        let path = Self.continuousRoundedRectPath(rect: localRect, cornerRadius: radius)
-        ctx.addPath(path)
-        ctx.fillPath()
+            ctx.setFillColor(gray: 1.0, alpha: 1.0)
+            let localRect = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
+            let path = Self.continuousRoundedRectPath(rect: localRect, cornerRadius: radius)
+            ctx.addPath(path)
+            ctx.fillPath()
+            return ctx.makeImage()
+        }) else {
+            return CIImage.empty()
+        }
 
-        guard let cgImage = ctx.makeImage() else { return CIImage.empty() }
         let ci = CIImage(cgImage: cgImage)
         return ci.transformed(by: CGAffineTransform(translationX: rect.origin.x, y: rect.origin.y))
     }
@@ -402,30 +507,143 @@ public final class FrameCompositor: Sendable {
 
     // MARK: - Private: Shadow
 
-    private static func buildShadow(
+    /// Builds a feathered, pre-rasterized drop shadow for `frameRect`.
+    ///
+    /// Blurs a finite black shape surrounded by transparent pixels (never
+    /// `.clampedToExtent()`, which turns a solid rectangle into an infinite
+    /// constant field with zero feathering) and rasterizes the result into a
+    /// cached `CGImage` so compositing frames does not re-run `CIGaussianBlur`.
+    static func buildShadow(
         frameRect: CGRect,
+        cornerRadius: CGFloat = 0,
         shadowRadius blurRadius: CGFloat,
         shadowOpacity opacity: CGFloat
     ) -> CIImage {
-        // Create a solid-black rectangle matching the frame footprint.
-        let shadowColor = CIColor(red: 0, green: 0, blue: 0, alpha: opacity)
-        let blackRect = CIImage(color: shadowColor).cropped(to: frameRect)
+        let clampedOpacity = min(max(opacity, 0), 1)
+        let clampedBlur = max(blurRadius, 0)
+        let clampedCorner = max(cornerRadius, 0)
+        let w = Int(frameRect.width.rounded())
+        let h = Int(frameRect.height.rounded())
+        guard w > 0, h > 0, clampedOpacity > 0 else { return CIImage.empty() }
 
-        // Blur it to simulate a drop shadow.
-        guard blurRadius > 0,
-              let blurFilter = CIFilter(name: "CIGaussianBlur") else {
-            return blackRect
+        if clampedBlur == 0 && clampedCorner == 0 {
+            let shadowColor = CIColor(red: 0, green: 0, blue: 0, alpha: clampedOpacity)
+            return CIImage(color: shadowColor).cropped(to: frameRect)
         }
-        // Clamp before blur to prevent edge artifacts
-        let clamped = blackRect.clampedToExtent()
-        blurFilter.setValue(clamped, forKey: kCIInputImageKey)
-        blurFilter.setValue(blurRadius, forKey: kCIInputRadiusKey)
-        let blurred = blurFilter.outputImage ?? blackRect
 
-        // The blur expands the image; crop it back to a reasonable bounding region.
-        let expansion = blurRadius * 3
-        let shadowRect = frameRect.insetBy(dx: -expansion, dy: -expansion)
-        return blurred.cropped(to: shadowRect)
+        let key = ShadowCacheKey(
+            width: w,
+            height: h,
+            cornerRadiusTenths: Int((clampedCorner * 10).rounded()),
+            blurRadiusTenths: Int((clampedBlur * 10).rounded()),
+            opacityThousandths: Int((clampedOpacity * 1000).rounded())
+        )
+
+        guard let entry = shadowCache.value(for: key, create: {
+            Self.rasterizeShadow(
+                size: CGSize(width: CGFloat(w), height: CGFloat(h)),
+                cornerRadius: clampedCorner,
+                blurRadius: clampedBlur,
+                opacity: clampedOpacity
+            )
+        }) else {
+            return CIImage.empty()
+        }
+
+        let expansion = entry.expansion
+        let targetWidth = frameRect.width + 2 * expansion
+        let targetHeight = frameRect.height + 2 * expansion
+        let ci = CIImage(cgImage: entry.cgImage)
+        let scaleX = targetWidth / CGFloat(entry.cgImage.width)
+        let scaleY = targetHeight / CGFloat(entry.cgImage.height)
+        let scaled = (abs(scaleX - 1.0) > 1e-4 || abs(scaleY - 1.0) > 1e-4)
+            ? ci.transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
+            : ci
+        return scaled.transformed(
+            by: CGAffineTransform(
+                translationX: frameRect.origin.x - expansion,
+                y: frameRect.origin.y - expansion
+            )
+        )
+    }
+
+    private static func rasterizeShadow(
+        size: CGSize,
+        cornerRadius: CGFloat,
+        blurRadius: CGFloat,
+        opacity: CGFloat
+    ) -> CachedShadowEntry? {
+        let expansion = blurRadius > 0 ? ceil(blurRadius * 3.0) : 0
+        let fullWidth = size.width + 2 * expansion
+        let fullHeight = size.height + 2 * expansion
+
+        // Large Gaussian blurs are strictly low-frequency; rasterizing on a
+        // reduced grid (down to 0.25x) preserves smooth feathering while cutting
+        // blur time and memory up to 16x.
+        let maxDimension = max(fullWidth, fullHeight)
+        let downsample: CGFloat = (blurRadius >= 4 && maxDimension > 512)
+            ? min(1.0, max(0.25, 4.0 / blurRadius))
+            : 1.0
+
+        let scaledW = max(1, Int((size.width * downsample).rounded()))
+        let scaledH = max(1, Int((size.height * downsample).rounded()))
+        let effectiveScale = min(CGFloat(scaledW) / size.width, CGFloat(scaledH) / size.height)
+        let scaledExpansion = blurRadius > 0 ? ceil(expansion * effectiveScale) : 0
+        let scaledShapeRect = CGRect(x: 0, y: 0, width: CGFloat(scaledW), height: CGFloat(scaledH))
+        let scaledCropRect = CGRect(
+            x: -scaledExpansion,
+            y: -scaledExpansion,
+            width: CGFloat(scaledW) + 2 * scaledExpansion,
+            height: CGFloat(scaledH) + 2 * scaledExpansion
+        )
+
+        let shapeImage: CIImage
+        if cornerRadius > 0 {
+            guard let ctx = CGContext(
+                data: nil,
+                width: scaledW,
+                height: scaledH,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: deviceRGBColorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return nil }
+            ctx.clear(scaledShapeRect)
+            ctx.setFillColor(red: 0, green: 0, blue: 0, alpha: opacity)
+            let path = continuousRoundedRectPath(
+                rect: scaledShapeRect,
+                cornerRadius: cornerRadius * effectiveScale
+            )
+            ctx.addPath(path)
+            ctx.fillPath()
+            guard let shapeCG = ctx.makeImage() else { return nil }
+            shapeImage = CIImage(cgImage: shapeCG)
+        } else {
+            let shadowColor = CIColor(red: 0, green: 0, blue: 0, alpha: opacity)
+            shapeImage = CIImage(color: shadowColor).cropped(to: scaledShapeRect)
+        }
+
+        let outputCI: CIImage
+        if blurRadius > 0, let blurFilter = CIFilter(name: "CIGaussianBlur") {
+            // Do NOT call clampedToExtent(): pixels outside `shapeImage.extent`
+            // are transparent, which produces a true feathered drop shadow.
+            blurFilter.setValue(shapeImage, forKey: kCIInputImageKey)
+            blurFilter.setValue(blurRadius * effectiveScale, forKey: kCIInputRadiusKey)
+            outputCI = (blurFilter.outputImage ?? shapeImage).cropped(to: scaledCropRect)
+        } else {
+            outputCI = shapeImage.cropped(to: scaledCropRect)
+        }
+
+        guard let rasterized = shadowRasterContext.createCGImage(
+            outputCI,
+            from: scaledCropRect,
+            format: .RGBA8,
+            colorSpace: deviceRGBColorSpace
+        ) else {
+            return nil
+        }
+
+        return CachedShadowEntry(cgImage: rasterized, expansion: expansion)
     }
 
     // MARK: - Private: Canvas
