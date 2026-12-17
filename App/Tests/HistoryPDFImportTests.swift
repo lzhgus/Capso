@@ -147,6 +147,115 @@ final class HistoryPDFImportTests: XCTestCase {
         XCTAssertNil(coordinator.pdfImportTask)
     }
 
+    func testSupersedingSameCollectionPDFImportSerializesWritesWithoutDuplicatesOrDoubleCountedSize() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let batchAPages = try (0..<24).map { index in
+            try writePNG(width: 320, height: 240, to: dir.appendingPathComponent("same_a_\(index).png"))
+        }
+        let batchAPDF = dir.appendingPathComponent("BatchA.pdf")
+        XCTAssertTrue(HistoryCoordinator.writePDF(pages: batchAPages, to: batchAPDF))
+
+        let batchBPages = try (0..<10).map { index in
+            try writePNG(width: 180, height: 120, to: dir.appendingPathComponent("same_b_\(index).png"))
+        }
+        let batchBPDF = dir.appendingPathComponent("BatchB.pdf")
+        XCTAssertTrue(HistoryCoordinator.writePDF(pages: batchBPages, to: batchBPDF))
+
+        let store = try HistoryStore(directory: dir.appendingPathComponent("store", isDirectory: true))
+        let coordinator = HistoryCoordinator(settings: AppSettings(), store: store)
+
+        let targetCollection = HistoryCollection(title: "Shared Deck")
+        try store.createCollection(targetCollection)
+        let anchor = try insertScreenshotEntry(name: "Anchor0", into: store)
+        try store.addEntries([anchor.id], toCollection: targetCollection.id, insertAt: nil)
+        coordinator.openCollection(targetCollection.id)
+
+        // Start Batch A into the active collection and wait until it has committed at least one page.
+        coordinator.importPDFFiles([batchAPDF], intoCollectionID: targetCollection.id)
+        let batchATask = try XCTUnwrap(coordinator.pdfImportTask)
+        try await waitUntil {
+            coordinator.pdfImportProgress?.fileName == "BatchA.pdf"
+                && (coordinator.pdfImportProgress?.completedPages ?? 0) >= 1
+        }
+
+        // Supersede Batch A with Batch B into the exact same collection.
+        coordinator.importPDFFiles([batchBPDF], intoCollectionID: targetCollection.id)
+        let batchBTask = try XCTUnwrap(coordinator.pdfImportTask)
+        XCTAssertNotEqual(batchATask, batchBTask)
+
+        while coordinator.pdfImportTask == batchBTask {
+            let activeIDs = coordinator.activeCollectionEntries.map(\.id)
+            XCTAssertEqual(Set(activeIDs).count, activeIDs.count)
+            XCTAssertLessThanOrEqual(coordinator.totalSize, try store.totalFileSize())
+            try await Task.sleep(for: .milliseconds(1))
+        }
+
+        await batchATask.value
+        await batchBTask.value
+
+        XCTAssertNil(coordinator.pdfImportProgress)
+        XCTAssertNil(coordinator.pdfImportTask)
+        XCTAssertEqual(coordinator.activeCollectionID, targetCollection.id)
+
+        let dbEntries = try store.fetchCollectionEntries(collectionID: targetCollection.id)
+        let activeIDs = coordinator.activeCollectionEntries.map(\.id)
+        XCTAssertEqual(activeIDs, dbEntries.map(\.id))
+        XCTAssertEqual(Set(activeIDs).count, activeIDs.count)
+        XCTAssertEqual(coordinator.totalSize, try store.totalFileSize())
+
+        // Writes must be strictly serialized: Anchor0, then any committed BatchA pages, then all 10 BatchB pages.
+        let names = dbEntries.compactMap(\.sourceAppName)
+        XCTAssertEqual(names.first, "Anchor0")
+        let firstBatchBIndex = try XCTUnwrap(names.firstIndex(of: "BatchB"))
+        let batchANames = Array(names[1..<firstBatchBIndex])
+        let batchBNames = Array(names[firstBatchBIndex...])
+        XCTAssertGreaterThanOrEqual(batchANames.count, 1)
+        XCTAssertTrue(batchANames.allSatisfy { $0 == "BatchA" })
+        XCTAssertEqual(batchBNames, Array(repeating: "BatchB", count: 10))
+    }
+
+    func testConcurrentPrepareDragFileAndDragFileURLDoesNotDeleteLiveDragFile() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = try HistoryStore(directory: dir.appendingPathComponent("store", isDirectory: true))
+        let entry = try insertScreenshotEntry(name: "Shot", into: store)
+        let gate = DragEncoderGate()
+        let dragFileStore = QuickAccessDragFileStore(
+            directory: dir.appendingPathComponent("drag", isDirectory: true),
+            encoder: { gate.encode($0) }
+        )
+        let coordinator = HistoryCoordinator(
+            settings: AppSettings(),
+            store: store,
+            dragFileStore: dragFileStore
+        )
+
+        coordinator.prepareDragFile(for: entry)
+        let prepTask = try XCTUnwrap(coordinator.dragPreparationTask(for: entry.id))
+        defer { gate.allowFirstEncodeToFinish() }
+
+        let enteredFirstEncode = await Task.detached {
+            gate.waitUntilFirstEncodeStarts()
+        }.value
+        XCTAssertTrue(enteredFirstEncode)
+
+        // Synchronously request the drag file while background preparation is mid-flight.
+        let liveURL = try XCTUnwrap(coordinator.dragFileURL(for: entry))
+        XCTAssertTrue(FileManager.default.isReadableFile(atPath: liveURL.path))
+
+        // Let the cancelled background preparation finish and return the shared cached URL.
+        gate.allowFirstEncodeToFinish()
+        await prepTask.value
+
+        XCTAssertTrue(FileManager.default.isReadableFile(atPath: liveURL.path))
+        XCTAssertEqual(coordinator.dragFileURL(for: entry), liveURL)
+    }
+
     private func waitUntil(
         timeout: Duration = .seconds(5),
         file: StaticString = #filePath,
@@ -189,5 +298,32 @@ final class HistoryPDFImportTests: XCTestCase {
         ))
         try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: url)
         return url
+    }
+}
+
+private final class DragEncoderGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var callCount = 0
+    private let enteredFirstEncode = DispatchSemaphore(value: 0)
+    private let releaseFirstEncode = DispatchSemaphore(value: 0)
+
+    func encode(_ image: CGImage) -> Data? {
+        let isFirstCall = lock.withLock { () -> Bool in
+            callCount += 1
+            return callCount == 1
+        }
+        if isFirstCall {
+            enteredFirstEncode.signal()
+            _ = releaseFirstEncode.wait(timeout: .now() + 5)
+        }
+        return ImageEncoders.default.encode(image, format: .png, quality: 0.85)
+    }
+
+    func waitUntilFirstEncodeStarts() -> Bool {
+        enteredFirstEncode.wait(timeout: .now() + 5) == .success
+    }
+
+    func allowFirstEncodeToFinish() {
+        releaseFirstEncode.signal()
     }
 }

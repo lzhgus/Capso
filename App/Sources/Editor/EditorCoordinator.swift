@@ -47,6 +47,7 @@ final class EditorCoordinator {
     @ObservationIgnored private var sortedTrimRegions: [TrimRegion] = []
     private(set) var effectiveStartTime: TimeInterval = 0
     private(set) var effectiveEndTime: TimeInterval = 0
+    private(set) var timelineCuts: [TrimRegion] = []
 
     // MARK: - Init
 
@@ -142,6 +143,13 @@ final class EditorCoordinator {
         if effectiveEndTime != end {
             effectiveEndTime = end
         }
+        let cuts = sorted.filter { $0.startTime > 0.01 && $0.endTime < duration - 0.01 }
+        let cutsChanged = timelineCuts.count != cuts.count || zip(timelineCuts, cuts).contains { lhs, rhs in
+            lhs.id != rhs.id || lhs.startTime != rhs.startTime || lhs.endTime != rhs.endTime
+        }
+        if cutsChanged {
+            timelineCuts = cuts
+        }
     }
 
     func setHeadTrim(to time: TimeInterval) {
@@ -194,10 +202,6 @@ final class EditorCoordinator {
     var selectedCutRegion: TrimRegion? {
         guard let id = selectedCutRegionID else { return nil }
         return project.trimRegions.first { $0.id == id }
-    }
-
-    var timelineCuts: [TrimRegion] {
-        sortedTrimRegions.filter { $0.startTime > 0.01 && $0.endTime < duration - 0.01 }
     }
 
     func moveCutRegion(id: UUID, to newStart: TimeInterval) {

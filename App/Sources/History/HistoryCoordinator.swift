@@ -62,16 +62,23 @@ final class HistoryCoordinator {
     private var historyWindow: HistoryWindow?
     private var annotationWindow: AnnotationEditorWindow?
     private var pinnedControllers: [PinnedScreenshotController] = []
-    private let dragFileStore = QuickAccessDragFileStore()
+    private let dragFileStore: QuickAccessDragFileStore
     private var dragFileURLs: [UUID: URL] = [:]
     private var dragPreparationTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var dragPreparationTokens: [UUID: UUID] = [:]
     private var pendingCloudURLs = PendingHistoryCloudURLTracker()
     @ObservationIgnored private(set) var pdfImportTask: Task<Void, Never>?
+    @ObservationIgnored private var cancellingPDFImportTask: Task<Void, Never>?
     @ObservationIgnored private var activePDFImportToken: UUID?
 
-    init(settings: AppSettings, store: HistoryStore? = nil) {
+    init(
+        settings: AppSettings,
+        store: HistoryStore? = nil,
+        dragFileStore: QuickAccessDragFileStore = QuickAccessDragFileStore()
+    ) {
         self.settings = settings
         self.store = store ?? (try? HistoryStore())
+        self.dragFileStore = dragFileStore
     }
 
     var activeCollection: HistoryCollectionSummary? {
@@ -366,12 +373,15 @@ final class HistoryCoordinator {
             showWindow()
         }
 
-        pdfImportTask?.cancel()
+        let previousTask = pdfImportTask ?? cancellingPDFImportTask
+        previousTask?.cancel()
+        cancellingPDFImportTask = nil
         pdfImportError = nil
         let batchToken = UUID()
         activePDFImportToken = batchToken
         pdfImportTask = Task { @MainActor [weak self] in
-            guard let self else { return }
+            await previousTask?.value
+            guard let self, !Task.isCancelled, self.activePDFImportToken == batchToken else { return }
             var currentInsertIndex = index
             var lastCreatedCollectionID: UUID?
             for url in pdfURLs {
@@ -401,8 +411,11 @@ final class HistoryCoordinator {
 
     func cancelPDFImport() {
         activePDFImportToken = nil
-        pdfImportTask?.cancel()
-        pdfImportTask = nil
+        if let currentTask = pdfImportTask {
+            currentTask.cancel()
+            cancellingPDFImportTask = currentTask
+            pdfImportTask = nil
+        }
         pdfImportProgress = nil
     }
 
@@ -1090,6 +1103,10 @@ final class HistoryCoordinator {
         return ImageFileReader.image(at: url)
     }
 
+    func dragPreparationTask(for id: UUID) -> Task<Void, Never>? {
+        dragPreparationTasks[id]
+    }
+
     func prepareDragFile(for entry: HistoryEntry) {
         guard isScreenshot(entry) else { return }
         if let cachedURL = dragFileURLs[entry.id] {
@@ -1104,6 +1121,7 @@ final class HistoryCoordinator {
               let fullURL = fullImageURL(for: entry) else { return }
 
         let id = entry.id
+        let token = UUID()
         let output = settings.screenshotOutputOptions
         let date = entry.createdAt
         let sourceAppName = entry.sourceAppName
@@ -1111,9 +1129,12 @@ final class HistoryCoordinator {
         let template = settings.screenshotFilenameTemplate
         let store = self.dragFileStore
 
+        dragPreparationTokens[id] = token
         dragPreparationTasks[id] = Task { [weak self] in
-            let preparedURL = await Task.detached(priority: .utility) { () -> URL? in
-                guard let image = ImageFileReader.image(at: fullURL) else { return nil }
+            let workerTask = Task.detached(priority: .utility) { () -> URL? in
+                guard !Task.isCancelled,
+                      let image = ImageFileReader.image(at: fullURL),
+                      !Task.isCancelled else { return nil }
                 return try? store.fileURL(
                     for: image,
                     id: id,
@@ -1123,21 +1144,39 @@ final class HistoryCoordinator {
                     sourceWindowTitle: sourceWindowTitle,
                     template: template
                 )
-            }.value
+            }
+
+            let preparedURL = await withTaskCancellationHandler {
+                await workerTask.value
+            } onCancel: {
+                workerTask.cancel()
+            }
             let wasCancelled = Task.isCancelled
 
             await MainActor.run {
                 guard let self else {
-                    if let preparedURL {
-                        try? FileManager.default.removeItem(at: preparedURL)
+                    if preparedURL != nil {
+                        try? store.removeFile(for: id)
                     }
                     return
                 }
 
-                self.dragPreparationTasks[id] = nil
+                if self.dragPreparationTokens[id] == token {
+                    self.dragPreparationTokens[id] = nil
+                    self.dragPreparationTasks[id] = nil
+                }
+
                 guard let preparedURL else { return }
-                if wasCancelled || self.dragFileURLs[id] != nil {
-                    try? FileManager.default.removeItem(at: preparedURL)
+                if let liveURL = self.dragFileURLs[id] {
+                    if preparedURL.standardizedFileURL != liveURL.standardizedFileURL {
+                        try? FileManager.default.removeItem(at: preparedURL)
+                    }
+                    return
+                }
+                if wasCancelled {
+                    if self.dragPreparationTasks[id] == nil {
+                        try? self.dragFileStore.removeFile(for: id)
+                    }
                     return
                 }
                 self.dragFileURLs[id] = preparedURL
@@ -1156,6 +1195,7 @@ final class HistoryCoordinator {
 
         dragPreparationTasks[entry.id]?.cancel()
         dragPreparationTasks[entry.id] = nil
+        dragPreparationTokens[entry.id] = nil
 
         guard let image = loadFullImage(for: entry) else { return nil }
 
@@ -1282,6 +1322,7 @@ final class HistoryCoordinator {
     private func clearDragFileCache(for id: UUID) {
         dragPreparationTasks[id]?.cancel()
         dragPreparationTasks[id] = nil
+        dragPreparationTokens[id] = nil
         if let fileURL = dragFileURLs.removeValue(forKey: id) {
             try? FileManager.default.removeItem(at: fileURL)
         }
@@ -1293,8 +1334,10 @@ final class HistoryCoordinator {
             task.cancel()
         }
         dragPreparationTasks.removeAll()
-        for fileURL in dragFileURLs.values {
+        dragPreparationTokens.removeAll()
+        for (id, fileURL) in dragFileURLs {
             try? FileManager.default.removeItem(at: fileURL)
+            try? dragFileStore.removeFile(for: id)
         }
         dragFileURLs.removeAll()
     }

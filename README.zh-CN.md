@@ -243,7 +243,8 @@ Capso/
 │   ├── Translation/         # 截图翻译流程与结果卡片
 │   ├── History/             # 截图历史窗口
 │   ├── QuickAccess/         # 快速操作浮窗
-│   └── Preferences/         # 设置
+│   ├── Preferences/         # 设置
+│   └── Support/             # App 层通用辅助工具（快捷键、窗口拖拽、本地化错误）
 ├── Packages/
 │   ├── SharedKit/           # 设置、权限、工具类
 │   ├── CaptureKit/          # ScreenCaptureKit 封装

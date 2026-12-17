@@ -343,6 +343,7 @@ public enum AutoZoomDetector {
         var accepted: [(candidate: Candidate, start: TimeInterval, end: TimeInterval)] = []
         for candidate in sorted {
             let candidateSpan = segmentSpan(for: candidate, videoDuration: videoDuration)
+                ?? (start: candidate.centerTime, end: candidate.centerTime)
             let conflicts = accepted.contains { other in
                 abs(candidate.centerTime - other.candidate.centerTime) < minSpacing
                     || (candidateSpan.start < other.end + mergeGap && other.start < candidateSpan.end + mergeGap)
@@ -357,7 +358,7 @@ public enum AutoZoomDetector {
     private static func segmentSpan(
         for candidate: Candidate,
         videoDuration: TimeInterval
-    ) -> (start: TimeInterval, end: TimeInterval) {
+    ) -> (start: TimeInterval, end: TimeInterval)? {
         let (rawStart, rawEnd): (TimeInterval, TimeInterval)
         switch candidate.kind {
         case .click:
@@ -366,46 +367,6 @@ public enum AutoZoomDetector {
         case .clickBurst(let first, let last, _):
             rawStart = first - clickPreRoll
             rawEnd = min(last + clickPostRoll, rawStart + maxSegmentDuration)
-        case .typing(let first, let last, let preRoll):
-            rawStart = first - preRoll
-            rawEnd = min(last + typingPostRoll, rawStart + maxSegmentDuration)
-        case .dwell(let dwellDuration):
-            let desired = max(defaultDuration, dwellDuration + 2 * dwellBuffer)
-            let half = desired / 2.0
-            rawStart = candidate.centerTime - half
-            rawEnd = candidate.centerTime + half
-        }
-
-        let segDuration = rawEnd - rawStart
-        var start = rawStart
-        var end = rawEnd
-        if start < 0 {
-            start = 0
-            end = min(videoDuration, segDuration)
-        } else if end > videoDuration {
-            end = videoDuration
-            start = max(0, end - segDuration)
-        }
-        guard end > start else { return (candidate.centerTime, candidate.centerTime) }
-        return (start, end)
-    }
-
-    // MARK: - Step C: segment construction
-
-    private static func makeSegment(
-        from candidate: Candidate,
-        videoDuration: TimeInterval
-    ) -> ZoomSegment? {
-        let (rawStart, rawEnd): (TimeInterval, TimeInterval)
-        var zoomLevel = defaultZoomLevel
-        switch candidate.kind {
-        case .click:
-            rawStart = candidate.centerTime - clickPreRoll
-            rawEnd = candidate.centerTime + clickPostRoll
-        case .clickBurst(let first, let last, let level):
-            rawStart = first - clickPreRoll
-            rawEnd = min(last + clickPostRoll, rawStart + maxSegmentDuration)
-            zoomLevel = level
         case .typing(let first, let last, let preRoll):
             rawStart = first - preRoll
             rawEnd = min(last + typingPostRoll, rawStart + maxSegmentDuration)
@@ -427,8 +388,26 @@ public enum AutoZoomDetector {
             end = videoDuration
             start = max(0, end - segDuration)
         }
-
         guard end > start else { return nil }
+        return (start, end)
+    }
+
+    // MARK: - Step C: segment construction
+
+    private static func makeSegment(
+        from candidate: Candidate,
+        videoDuration: TimeInterval
+    ) -> ZoomSegment? {
+        guard let (start, end) = segmentSpan(for: candidate, videoDuration: videoDuration) else {
+            return nil
+        }
+
+        let zoomLevel: Double
+        if case .clickBurst(_, _, let level) = candidate.kind {
+            zoomLevel = level
+        } else {
+            zoomLevel = defaultZoomLevel
+        }
 
         return ZoomSegment(
             startTime: start,

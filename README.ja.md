@@ -203,7 +203,8 @@ Capso/
 │   ├── Translation/         # キャプチャ翻訳フローと結果カード
 │   ├── History/             # スクリーンショット履歴ウィンドウ
 │   ├── QuickAccess/         # フローティングプレビュー
-│   └── Preferences/         # 設定ウィンドウ
+│   ├── Preferences/         # 設定ウィンドウ
+│   └── Support/             # アプリ共通ヘルパー（ショートカット、ウィンドウドラッグ、ローカライズエラー）
 ├── Packages/
 │   ├── SharedKit/           # 設定、権限、ユーティリティ
 │   ├── CaptureKit/          # ScreenCaptureKit ラッパー

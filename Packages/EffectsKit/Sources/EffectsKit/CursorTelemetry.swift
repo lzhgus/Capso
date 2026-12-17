@@ -18,13 +18,15 @@ public final class CursorTelemetry: @unchecked Sendable {
     // MARK: - Private state
 
     private let recordingRect: CGRect
-    private let lock = NSLock()
+    private let stateLock = NSLock()
     private var events: [CursorEvent] = []
 
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var runLoop: CFRunLoop?
     private var tapThread: Thread?
+    private var tapThreadStarted: Bool = false
+    private var isStarting: Bool = false
     private var watchdogTimer: DispatchSourceTimer?
     private var receivedEventCount: Int = 0
     private var isStopped: Bool = false
@@ -60,7 +62,8 @@ public final class CursorTelemetry: @unchecked Sendable {
     }
 
     /// Opaque pointer produced by `Unmanaged.passRetained(self)` in `start()`.
-    /// Stored here so both `stop()` and `deinit` can release it exactly once.
+    /// Synchronized by `stateLock` and released on `tapThread` after `CFRunLoopRun()`
+    /// exits (with fallback release in `teardownResources()` only if `tapThread` never started).
     private var selfRetainPointer: UnsafeMutableRawPointer?
 
     /// System uptime at the moment `start()` was called; used to produce
@@ -117,7 +120,7 @@ public final class CursorTelemetry: @unchecked Sendable {
     public func addEvent(timestamp: TimeInterval, globalPoint: CGPoint, type: CursorEventType) {
         let (nx, ny) = normalize(globalPoint: globalPoint)
         let event = CursorEvent(timestamp: timestamp, x: nx, y: ny, type: type)
-        lock.withLock { events.append(event) }
+        stateLock.withLock { events.append(event) }
     }
 
     // MARK: - CGEvent tap lifecycle
@@ -132,7 +135,18 @@ public final class CursorTelemetry: @unchecked Sendable {
     /// is stored before this method returns, eliminating the race window between
     /// `start()` and `stop()`.
     public func start() {
-        guard lock.withLock({ eventTap == nil }) else { return }
+        let canStart: Bool = stateLock.withLock {
+            guard !isStarting, eventTap == nil, selfRetainPointer == nil else { return false }
+            isStarting = true
+            isStopped = false
+            tapThreadStarted = false
+            receivedEventCount = 0
+            nsEventCount = 0
+            // Record the reference time for relative timestamps.
+            startTime = ProcessInfo.processInfo.systemUptime
+            return true
+        }
+        guard canStart else { return }
 
         #if DEBUG
         // Reset the debug log at the start of each recording so the file
@@ -140,14 +154,6 @@ public final class CursorTelemetry: @unchecked Sendable {
         try? FileManager.default.removeItem(at: Self.debugLogURL)
         #endif
         Self.debugLog("start() called; recordingRect=\(recordingRect)")
-
-        // Record the reference time for relative timestamps.
-        startTime = ProcessInfo.processInfo.systemUptime
-        lock.withLock {
-            isStopped = false
-            receivedEventCount = 0
-            nsEventCount = 0
-        }
 
         var mask: CGEventMask =
             (1 << CGEventType.mouseMoved.rawValue)
@@ -163,10 +169,10 @@ public final class CursorTelemetry: @unchecked Sendable {
             mask |= 1 << CGEventType.keyDown.rawValue
         }
 
-        // Retain self so the C callback can reach it. Store the opaque pointer
-        // so we can release it exactly once from stop() or deinit.
+        // Retain self so the C callback can reach it while tapThread's run loop is active.
+        // Ownership transfers to `tapThread` once started and is released on `tapThread`
+        // after `CFRunLoopRun()` returns (or released immediately on failure / early stop).
         let userInfo = Unmanaged.passRetained(self).toOpaque()
-        selfRetainPointer = userInfo
 
         guard let tap = CGEvent.tapCreate(
             tap: .cghidEventTap,
@@ -183,7 +189,7 @@ public final class CursorTelemetry: @unchecked Sendable {
                 // rest of the recording.
                 if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
                     CursorTelemetry.debugLog("CALLBACK: tap disabled (type=\(type.rawValue)); re-enabling")
-                    telemetry.lock.withLock {
+                    telemetry.stateLock.withLock {
                         if !telemetry.isStopped, let t = telemetry.eventTap {
                             CGEvent.tapEnable(tap: t, enable: true)
                         }
@@ -197,37 +203,106 @@ public final class CursorTelemetry: @unchecked Sendable {
             userInfo: userInfo
         ) else {
             // tapCreate failed; release the retained self to avoid leak.
+            stateLock.withLock { isStarting = false }
             Unmanaged<CursorTelemetry>.fromOpaque(userInfo).release()
-            selfRetainPointer = nil
             return
         }
 
-        lock.withLock { self.eventTap = tap }
-
-        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-        self.runLoopSource = source
+        guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
+            CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
+            stateLock.withLock { isStarting = false }
+            Unmanaged<CursorTelemetry>.fromOpaque(userInfo).release()
+            return
+        }
 
         // Semaphore ensures the background thread has stored `runLoop` in the
         // lock-protected property before `start()` returns, so `stop()` cannot
         // observe a nil runLoop after `start()` has been called.
         let readySemaphore = DispatchSemaphore(value: 0)
+        let retainedBits = UInt(bitPattern: userInfo)
 
         let bgThread = Thread { [weak self] in
-            guard let source, let self else { return }
+            defer {
+                if let self {
+                    let ptrToRelease: UnsafeMutableRawPointer? = self.stateLock.withLock {
+                        guard let current = self.selfRetainPointer,
+                              UInt(bitPattern: current) == retainedBits else {
+                            return nil
+                        }
+                        self.selfRetainPointer = nil
+                        self.tapThreadStarted = false
+                        return current
+                    }
+                    if let ptrToRelease {
+                        Unmanaged<CursorTelemetry>.fromOpaque(ptrToRelease).release()
+                    }
+                } else if let ptr = UnsafeMutableRawPointer(bitPattern: retainedBits) {
+                    Unmanaged<CursorTelemetry>.fromOpaque(ptr).release()
+                }
+            }
+
+            guard let self else {
+                readySemaphore.signal()
+                return
+            }
+
             let rl = CFRunLoopGetCurrent()
-            self.lock.withLock { self.runLoop = rl }
+            let shouldRun: Bool = self.stateLock.withLock {
+                guard !self.isStopped else { return false }
+                self.runLoop = rl
+                return true
+            }
+            guard shouldRun else {
+                readySemaphore.signal()
+                return
+            }
+
             CFRunLoopAddSource(rl, source, .commonModes)
             CGEvent.tapEnable(tap: tap, enable: true)
             readySemaphore.signal()
-            CFRunLoopRun()
+
+            if !self.stateLock.withLock({ self.isStopped }) {
+                CFRunLoopRun()
+            }
+
+            CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
+            CFRunLoopSourceInvalidate(source)
+            CFRunLoopRemoveSource(rl, source, .commonModes)
+            self.stateLock.withLock {
+                if self.runLoop === rl {
+                    self.runLoop = nil
+                }
+            }
         }
         bgThread.name = "com.capso.cursortelemetry"
         bgThread.qualityOfService = .userInteractive
+
+        let shouldStartThread: Bool = stateLock.withLock {
+            isStarting = false
+            guard !isStopped else { return false }
+            self.selfRetainPointer = userInfo
+            self.eventTap = tap
+            self.runLoopSource = source
+            self.tapThread = bgThread
+            self.tapThreadStarted = true
+            return true
+        }
+        guard shouldStartThread else {
+            CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
+            CFRunLoopSourceInvalidate(source)
+            Unmanaged<CursorTelemetry>.fromOpaque(userInfo).release()
+            return
+        }
+
         bgThread.start()
-        tapThread = bgThread
 
         // Block until the run loop is running and `runLoop` is set.
         readySemaphore.wait()
+
+        guard stateLock.withLock({ !isStopped }) else { return }
 
         Self.debugLog("tap created and enabled; bg thread running")
 
@@ -239,12 +314,12 @@ public final class CursorTelemetry: @unchecked Sendable {
         var lastNSCount = 0
         timer.setEventHandler { [weak self] in
             guard let self else { return }
-            let (tapCount, nsCount) = self.lock.withLock { (self.receivedEventCount, self.nsEventCount) }
+            let (tapCount, nsCount) = self.stateLock.withLock { (self.receivedEventCount, self.nsEventCount) }
             let tapDelta = tapCount - lastTapCount
             let nsDelta = nsCount - lastNSCount
             lastTapCount = tapCount
             lastNSCount = nsCount
-            let tapAlive: String = self.lock.withLock {
+            let tapAlive: String = self.stateLock.withLock {
                 guard !self.isStopped, let t = self.eventTap else {
                     return "tap=nil"
                 }
@@ -260,8 +335,18 @@ public final class CursorTelemetry: @unchecked Sendable {
                 "heartbeat: tap=(total=\(tapCount) delta=\(tapDelta) \(tapAlive)) ns=(total=\(nsCount) delta=\(nsDelta))"
             )
         }
-        timer.resume()
-        watchdogTimer = timer
+        let installedWatchdog: Bool = stateLock.withLock {
+            guard !isStopped else { return false }
+            watchdogTimer = timer
+            return true
+        }
+        if installedWatchdog {
+            timer.resume()
+        } else {
+            timer.cancel()
+            timer.resume()
+            return
+        }
 
         // Parallel capture path via NSEvent monitors — NSEvent uses a
         // different delivery mechanism than CGEventTap and is NOT killed
@@ -271,6 +356,8 @@ public final class CursorTelemetry: @unchecked Sendable {
     }
 
     private func installNSEventMonitors() {
+        guard stateLock.withLock({ !isStopped }) else { return }
+
         let mask: NSEvent.EventTypeMask = [
             .mouseMoved,
             .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
@@ -284,19 +371,46 @@ public final class CursorTelemetry: @unchecked Sendable {
             self.handleNSEvent(ns)
         }
 
-        globalNSMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: handler)
+        let g = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: handler)
         // Local monitor so we also see events when Capso is frontmost.
-        localNSMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { ns in
+        let l = NSEvent.addLocalMonitorForEvents(matching: mask) { ns in
             handler(ns)
             return ns
         }
-        Self.debugLog("NSEvent global+local monitors installed")
+        let installed: Bool = stateLock.withLock {
+            guard !isStopped else { return false }
+            globalNSMonitor = g
+            localNSMonitor = l
+            return true
+        }
+        if installed {
+            Self.debugLog("NSEvent global+local monitors installed")
+        } else {
+            Self.removeNSEventMonitors(global: g, local: l)
+        }
+    }
+
+    private static func removeNSEventMonitors(global: Any?, local: Any?) {
+        guard global != nil || local != nil else { return }
+        nonisolated(unsafe) let g = global
+        nonisolated(unsafe) let l = local
+        if Thread.isMainThread {
+            if let g { NSEvent.removeMonitor(g) }
+            if let l { NSEvent.removeMonitor(l) }
+        } else {
+            DispatchQueue.main.async {
+                if let g { NSEvent.removeMonitor(g) }
+                if let l { NSEvent.removeMonitor(l) }
+            }
+        }
     }
 
     private func handleNSEvent(_ ns: NSEvent) {
         // Only record via NSEvent when the CGEventTap is missing or disabled
         // (e.g. Secure Input), avoiding duplicate events after normal idle pauses.
-        if let tap = lock.withLock({ eventTap }), CGEvent.tapIsEnabled(tap: tap) {
+        let (tap, stopped, refTime) = stateLock.withLock { (eventTap, isStopped, startTime) }
+        guard !stopped else { return }
+        if let tap, CGEvent.tapIsEnabled(tap: tap) {
             return
         }
         let now = ProcessInfo.processInfo.systemUptime
@@ -326,66 +440,85 @@ public final class CursorTelemetry: @unchecked Sendable {
         default:              eventType = .move
         }
 
-        let timestamp = now - startTime
+        let timestamp = now - refTime
         let (nx, ny) = normalize(globalPoint: cgPoint)
         let cursorEvent = CursorEvent(timestamp: timestamp, x: nx, y: ny, type: eventType)
-        lock.withLock {
+        stateLock.withLock {
             events.append(cursorEvent)
             nsEventCount &+= 1
         }
     }
 
-    /// Stops the event tap and releases the retained self reference taken in `start()`.
+    /// Stops the event tap and tears down capture resources.
     public func stop() {
-        let (tapTotal, nsTotal) = lock.withLock { (receivedEventCount, nsEventCount) }
+        let (tapTotal, nsTotal) = stateLock.withLock { (receivedEventCount, nsEventCount) }
         Self.debugLog("stop() called; tap_total=\(tapTotal) ns_total=\(nsTotal)")
-        watchdogTimer?.cancel()
-        watchdogTimer = nil
+        teardownResources()
+    }
 
-        nonisolated(unsafe) let g = globalNSMonitor
-        nonisolated(unsafe) let l = localNSMonitor
-        globalNSMonitor = nil
-        localNSMonitor = nil
-        if g != nil || l != nil {
-            if Thread.isMainThread {
-                if let g { NSEvent.removeMonitor(g) }
-                if let l { NSEvent.removeMonitor(l) }
-            } else {
-                DispatchQueue.main.async {
-                    if let g { NSEvent.removeMonitor(g) }
-                    if let l { NSEvent.removeMonitor(l) }
-                }
-            }
-        }
-
-        let (tap, rl) = lock.withLock { () -> (CFMachPort?, CFRunLoop?) in
+    private func teardownResources() {
+        let resources = stateLock.withLock {
+            () -> (
+                watchdog: DispatchSourceTimer?,
+                globalMonitor: Any?,
+                localMonitor: Any?,
+                tap: CFMachPort?,
+                source: CFRunLoopSource?,
+                runLoop: CFRunLoop?,
+                fallbackRetain: UnsafeMutableRawPointer?
+            ) in
             isStopped = true
-            let t = eventTap
-            let r = runLoop
+            let watchdog = watchdogTimer
+            let g = globalNSMonitor
+            let l = localNSMonitor
+            let tap = eventTap
+            let source = runLoopSource
+            let rl = runLoop
+
+            watchdogTimer = nil
+            globalNSMonitor = nil
+            localNSMonitor = nil
             eventTap = nil
+            runLoopSource = nil
             runLoop = nil
-            return (t, r)
+            tapThread = nil
+
+            // Release the retained pointer here only if tapThread was never started;
+            // otherwise tapThread's defer releases it after CFRunLoopRun() returns.
+            let fallbackRetain: UnsafeMutableRawPointer?
+            if !tapThreadStarted, let ptr = selfRetainPointer {
+                selfRetainPointer = nil
+                fallbackRetain = ptr
+            } else {
+                fallbackRetain = nil
+            }
+
+            return (watchdog, g, l, tap, source, rl, fallbackRetain)
         }
-        if let tap {
+
+        resources.watchdog?.cancel()
+        Self.removeNSEventMonitors(global: resources.globalMonitor, local: resources.localMonitor)
+
+        if let tap = resources.tap {
             CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
         }
-        if let rl { CFRunLoopStop(rl) }
-
-        // Release the retain taken in start() — guarded to only happen once.
-        if let ptr = selfRetainPointer {
+        if let source = resources.source {
+            CFRunLoopSourceInvalidate(source)
+        }
+        if let rl = resources.runLoop {
+            CFRunLoopStop(rl)
+        }
+        if let ptr = resources.fallbackRetain {
             Unmanaged<CursorTelemetry>.fromOpaque(ptr).release()
-            selfRetainPointer = nil
         }
-
-        runLoopSource = nil
-        tapThread = nil
     }
 
     // MARK: - Export & persistence
 
     /// Returns a snapshot of all events collected so far, thread-safely.
     public func exportData() -> CursorTelemetryData {
-        let snapshot = lock.withLock { events }
+        let snapshot = stateLock.withLock { events }
         return CursorTelemetryData(
             recordingAreaWidth: Double(recordingRect.width),
             recordingAreaHeight: Double(recordingRect.height),
@@ -418,12 +551,13 @@ public final class CursorTelemetry: @unchecked Sendable {
         // Cursor outside the captured region — skip, same rationale as
         // handleNSEvent (avoid edge-clamped positions in telemetry).
         guard isInsideRecordingRect(point) else {
-            lock.withLock { receivedEventCount &+= 1 }
+            stateLock.withLock { receivedEventCount &+= 1 }
             return
         }
 
         // Timestamp is relative to when start() was called, not absolute uptime.
-        let timestamp = now - startTime
+        let refTime = stateLock.withLock { startTime }
+        let timestamp = now - refTime
 
         let eventType: CursorEventType
         switch type {
@@ -442,7 +576,7 @@ public final class CursorTelemetry: @unchecked Sendable {
 
         let (nx, ny) = normalize(globalPoint: point)
         let cursorEvent = CursorEvent(timestamp: timestamp, x: nx, y: ny, type: eventType)
-        lock.withLock {
+        stateLock.withLock {
             events.append(cursorEvent)
             receivedEventCount &+= 1
         }
@@ -451,37 +585,6 @@ public final class CursorTelemetry: @unchecked Sendable {
     // MARK: - Deinit
 
     deinit {
-        watchdogTimer?.cancel()
-        nonisolated(unsafe) let g = globalNSMonitor
-        nonisolated(unsafe) let l = localNSMonitor
-        if g != nil || l != nil {
-            if Thread.isMainThread {
-                if let g { NSEvent.removeMonitor(g) }
-                if let l { NSEvent.removeMonitor(l) }
-            } else {
-                DispatchQueue.main.async {
-                    if let g { NSEvent.removeMonitor(g) }
-                    if let l { NSEvent.removeMonitor(l) }
-                }
-            }
-        }
-        let (tap, rl) = lock.withLock { () -> (CFMachPort?, CFRunLoop?) in
-            isStopped = true
-            let t = eventTap
-            let r = runLoop
-            eventTap = nil
-            runLoop = nil
-            return (t, r)
-        }
-        if let tap {
-            CGEvent.tapEnable(tap: tap, enable: false)
-        }
-        if let rl { CFRunLoopStop(rl) }
-
-        // Release the retain taken in start() if stop() was never called.
-        if let ptr = selfRetainPointer {
-            Unmanaged<CursorTelemetry>.fromOpaque(ptr).release()
-            selfRetainPointer = nil
-        }
+        teardownResources()
     }
 }

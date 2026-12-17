@@ -5,10 +5,6 @@ import CoreGraphics
 import Foundation
 import ImageIO
 
-@Test func placeholder() async throws {
-    // Placeholder test
-}
-
 @Test("setCloudURL round-trips through GRDB")
 func setCloudURLRoundTrip() throws {
     // Set up an isolated on-disk store in a temporary directory so we exercise
@@ -287,4 +283,71 @@ func thumbnailGeneratorBounds() throws {
     let tallSize = try decodedSize(tallData)
     #expect(tallSize.height <= 1280)
     #expect(tallSize.width == 64)
+}
+
+@Test("removeEntries chunks deletions cleanly for more than 1000 entry IDs")
+func removeMoreThan1000EntriesFromCollection() throws {
+    let tmpDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+    let store = try HistoryStore(directory: tmpDir)
+    let collection = HistoryCollection(title: "Large Deck")
+    try store.createCollection(collection)
+
+    let removedPageCount = 1_050
+    var removedPageIDs: [UUID] = []
+    removedPageIDs.reserveCapacity(removedPageCount)
+
+    for index in 0..<removedPageCount {
+        let entry = HistoryEntry(
+            captureMode: .pdfPage,
+            imageWidth: 100,
+            imageHeight: 100,
+            sourceAppName: "Large Deck",
+            sourceWindowTitle: "Page \(index + 1)",
+            thumbnailFileName: "t.jpg",
+            fullImageFileName: "capture.png",
+            fileSize: 64
+        )
+        try store.insert(entry)
+        removedPageIDs.append(entry.id)
+    }
+
+    let keptScreenshot = HistoryEntry(
+        captureMode: .area,
+        imageWidth: 100,
+        imageHeight: 100,
+        sourceAppName: "Safari",
+        thumbnailFileName: "t.jpg",
+        fullImageFileName: "capture.png",
+        fileSize: 128
+    )
+    let survivorPage = HistoryEntry(
+        captureMode: .pdfPage,
+        imageWidth: 100,
+        imageHeight: 100,
+        sourceAppName: "Large Deck",
+        sourceWindowTitle: "Survivor",
+        thumbnailFileName: "t.jpg",
+        fullImageFileName: "capture.png",
+        fileSize: 64
+    )
+    try store.insert(keptScreenshot)
+    try store.insert(survivorPage)
+
+    let allCollectionEntryIDs = removedPageIDs + [keptScreenshot.id, survivorPage.id]
+    try store.addEntries(allCollectionEntryIDs, toCollection: collection.id)
+    #expect(try store.fetchCollectionEntries(collectionID: collection.id).count == removedPageCount + 2)
+
+    // Remove 1,051 IDs (> 999 SQLite bind limit) spanning multiple sqlBatchSize chunks.
+    let idsToRemove = removedPageIDs + [keptScreenshot.id]
+    let orphaned = try store.removeEntries(idsToRemove, fromCollection: collection.id)
+
+    #expect(orphaned.count == removedPageCount)
+    #expect(Set(orphaned.map(\.id)) == Set(removedPageIDs))
+    #expect(try store.fetchCollectionEntries(collectionID: collection.id).map(\.id) == [survivorPage.id])
+    #expect(try store.fetchAll(filter: .screenshots).map(\.id) == [keptScreenshot.id])
+    #expect(Set(try store.fetchAllIncludingCollectionPages().map(\.id)) == Set([keptScreenshot.id, survivorPage.id]))
 }

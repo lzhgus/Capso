@@ -8,15 +8,15 @@ extension ShareError {
         case .notConfigured:
             return String(localized: "Cloud sharing is not configured.")
         case .invalidCredentials:
-            return String(localized: "Invalid credentials. Check your key, secret, and bucket.")
+            return String(localized: "Cloud credentials are invalid.")
         case .invalidURLPrefix(let reason):
             return String(localized: "Invalid public URL prefix: \(reason)")
         case .network(let underlying):
             return String(localized: "Network error: \(underlying)")
         case .quotaExceeded:
-            return String(localized: "Cloud storage quota exceeded.")
+            return String(localized: "Cloud quota exceeded.")
         case .publicAccessUnreachable:
-            return String(localized: "Upload succeeded, but the public URL could not be reached.")
+            return String(localized: "Upload OK but public URL unreachable. Check bucket settings.")
         case .unknown(let detail):
             return String(localized: "Upload failed: \(detail)")
         }

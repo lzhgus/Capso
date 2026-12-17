@@ -68,14 +68,7 @@ public final class ScrollStitcher: @unchecked Sendable {
             let totalPreviewHeight = min(Self.maxPreviewHeight, previewBodyHeight + previewFooterHeight)
             guard totalPreviewHeight > 0 else { return nil }
 
-            if previewFooterHeight > 0,
-               let lastFrame,
-               let footer = lastFrame.cropping(to: CGRect(
-                   x: 0,
-                   y: lastFrame.height - footerHeight,
-                   width: lastFrame.width,
-                   height: footerHeight
-               )) {
+            if previewFooterHeight > 0, let footer = croppedFooter() {
                 guard ensurePreviewCapacityLocked(rows: previewBodyHeight + previewFooterHeight),
                       let previewBase = previewBytes else { return nil }
                 draw(
@@ -88,22 +81,12 @@ public final class ScrollStitcher: @unchecked Sendable {
                 )
             }
 
-            guard let previewBase = previewBytes else { return nil }
-            let byteCount = totalPreviewHeight * previewBytesPerRow
-            let snapshot = Data(bytes: previewBase, count: byteCount)
-            guard let provider = CGDataProvider(data: snapshot as CFData),
-                  let image = CGImage(
+            guard let previewBase = previewBytes,
+                  let image = makeSnapshotImage(
+                      bytes: previewBase,
                       width: previewWidth,
                       height: totalPreviewHeight,
-                      bitsPerComponent: 8,
-                      bitsPerPixel: 32,
-                      bytesPerRow: previewBytesPerRow,
-                      space: colorSpace,
-                      bitmapInfo: CGBitmapInfo(rawValue: Self.bitmapInfo),
-                      provider: provider,
-                      decode: nil,
-                      shouldInterpolate: false,
-                      intent: .defaultIntent
+                      bytesPerRow: previewBytesPerRow
                   ) else {
                 return nil
             }
@@ -120,35 +103,18 @@ public final class ScrollStitcher: @unchecked Sendable {
             }
             guard width > 0, _totalHeight > 0 else { return nil }
 
-            if footerHeight > 0,
-               let lastFrame,
-               let footer = lastFrame.cropping(to: CGRect(
-                   x: 0,
-                   y: lastFrame.height - footerHeight,
-                   width: lastFrame.width,
-                   height: footerHeight
-               )) {
+            if footerHeight > 0, let footer = croppedFooter() {
                 guard ensureCapacityLocked(rows: bodyHeight + footerHeight),
                       let base = bodyBytes else { return nil }
                 draw(footer, into: base.advanced(by: bodyHeight * bytesPerRow), height: footerHeight)
             }
 
-            guard let base = bodyBytes else { return nil }
-            let byteCount = _totalHeight * bytesPerRow
-            let snapshot = Data(bytes: base, count: byteCount)
-            guard let provider = CGDataProvider(data: snapshot as CFData),
-                  let image = CGImage(
+            guard let base = bodyBytes,
+                  let image = makeSnapshotImage(
+                      bytes: base,
                       width: width,
                       height: _totalHeight,
-                      bitsPerComponent: 8,
-                      bitsPerPixel: 32,
-                      bytesPerRow: bytesPerRow,
-                      space: colorSpace,
-                      bitmapInfo: CGBitmapInfo(rawValue: Self.bitmapInfo),
-                      provider: provider,
-                      decode: nil,
-                      shouldInterpolate: false,
-                      intent: .defaultIntent
+                      bytesPerRow: bytesPerRow
                   ) else {
                 return nil
             }
@@ -431,5 +397,40 @@ public final class ScrollStitcher: @unchecked Sendable {
         }
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
         return true
+    }
+
+    private func croppedFooter() -> CGImage? {
+        guard footerHeight > 0, let lastFrame else { return nil }
+        return lastFrame.cropping(to: CGRect(
+            x: 0,
+            y: lastFrame.height - footerHeight,
+            width: lastFrame.width,
+            height: footerHeight
+        ))
+    }
+
+    private func makeSnapshotImage(
+        bytes: UnsafeRawPointer,
+        width: Int,
+        height: Int,
+        bytesPerRow: Int
+    ) -> CGImage? {
+        guard width > 0, height > 0, bytesPerRow > 0 else { return nil }
+        let byteCount = height * bytesPerRow
+        let snapshot = Data(bytes: bytes, count: byteCount)
+        guard let provider = CGDataProvider(data: snapshot as CFData) else { return nil }
+        return CGImage(
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: bytesPerRow,
+            space: colorSpace,
+            bitmapInfo: CGBitmapInfo(rawValue: Self.bitmapInfo),
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: false,
+            intent: .defaultIntent
+        )
     }
 }

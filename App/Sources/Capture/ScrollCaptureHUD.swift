@@ -22,18 +22,7 @@ final class ScrollCaptureOverlay {
     var onCancel: (() -> Void)?
 
     deinit {
-        if let localKeyMonitor {
-            NSEvent.removeMonitor(localKeyMonitor)
-        }
-        if let globalKeyMonitor {
-            NSEvent.removeMonitor(globalKeyMonitor)
-        }
-        if let source = keyEventTapRunLoopSource {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
-        }
-        if let tap = keyEventTap {
-            CGEvent.tapEnable(tap: tap, enable: false)
-        }
+        tearDownKeyHandlers()
     }
 
     func show(selectionRect: CGRect, screen: NSScreen) {
@@ -56,49 +45,25 @@ final class ScrollCaptureOverlay {
     }
 
     func updatePreview(image: CGImage, height: Int, frameCount: Int) {
-        let previewCG = Self.downscaledPreviewImage(from: image) ?? image
         viewModel.previewImage = NSImage(
-            cgImage: previewCG,
-            size: NSSize(width: previewCG.width, height: previewCG.height)
+            cgImage: image,
+            size: NSSize(width: image.width, height: image.height)
         )
         viewModel.currentHeight = height
         viewModel.frameCount = frameCount
     }
 
-    /// Safety guard ensuring preview bitmaps fit within the ~280pt preview HUD
-    /// (560px @ 2x). `ScrollCaptureController.currentPreviewImage` already supplies
-    /// an incrementally downscaled preview within these bounds, so this acts as a
-    /// fast passthrough for live scroll frames.
-    private static func downscaledPreviewImage(
-        from image: CGImage,
-        maxWidth: CGFloat = 560,
-        maxHeight: CGFloat = 2400
-    ) -> CGImage? {
-        let srcW = CGFloat(image.width)
-        let srcH = CGFloat(image.height)
-        guard srcW > 0, srcH > 0 else { return nil }
-        let scale = min(1.0, min(maxWidth / srcW, maxHeight / srcH))
-        guard scale < 0.99 else { return image }
-
-        let dstW = max(1, Int((srcW * scale).rounded()))
-        let dstH = max(1, Int((srcH * scale).rounded()))
-        guard let ctx = CGContext(
-            data: nil,
-            width: dstW,
-            height: dstH,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-        ) else {
-            return nil
-        }
-        ctx.interpolationQuality = .low
-        ctx.draw(image, in: CGRect(x: 0, y: 0, width: dstW, height: dstH))
-        return ctx.makeImage()
+    func close() {
+        tearDownKeyHandlers()
+        borderWindow?.orderOut(nil)
+        borderWindow = nil
+        controlsWindow?.orderOut(nil)
+        controlsWindow = nil
+        previewWindow?.orderOut(nil)
+        previewWindow = nil
     }
 
-    func close() {
+    nonisolated private func tearDownKeyHandlers() {
         if let localKeyMonitor {
             NSEvent.removeMonitor(localKeyMonitor)
             self.localKeyMonitor = nil
@@ -115,12 +80,6 @@ final class ScrollCaptureOverlay {
             CGEvent.tapEnable(tap: tap, enable: false)
             keyEventTap = nil
         }
-        borderWindow?.orderOut(nil)
-        borderWindow = nil
-        controlsWindow?.orderOut(nil)
-        controlsWindow = nil
-        previewWindow?.orderOut(nil)
-        previewWindow = nil
     }
 
     private func installKeyHandlers() {

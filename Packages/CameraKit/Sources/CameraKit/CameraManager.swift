@@ -53,6 +53,7 @@ public final class CameraManager {
     private var captureSession: AVCaptureSession?
     private var videoOutput: AVCaptureVideoDataOutput?
     private var frameDelegate: CameraFrameDelegate?
+    private var frameCoalescer: CameraFrameCoalescer?
 
     public init() {}
 
@@ -103,7 +104,8 @@ public final class CameraManager {
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
         ]
         let coalescer = CameraFrameCoalescer { [weak self] image in
-            self?.currentFrame = image
+            guard let self, self.isRunning else { return }
+            self.currentFrame = image
         }
         let delegate = CameraFrameDelegate { image in
             coalescer.submit(image)
@@ -115,17 +117,20 @@ public final class CameraManager {
         captureSession = session
         videoOutput = output
         frameDelegate = delegate
+        frameCoalescer = coalescer
         session.startRunning()
         isRunning = true
     }
 
     public func stop() {
+        isRunning = false
+        frameCoalescer?.cancel()
+        frameCoalescer = nil
         captureSession?.stopRunning()
         captureSession = nil
         videoOutput = nil
         frameDelegate = nil
         currentFrame = nil
-        isRunning = false
     }
 }
 
@@ -133,6 +138,7 @@ final class CameraFrameCoalescer: @unchecked Sendable {
     private let lock = NSLock()
     private var pendingFrame: CGImage?
     private var isScheduled = false
+    private var isCancelled = false
     private let deliver: @MainActor (CGImage) -> Void
 
     init(deliver: @escaping @MainActor (CGImage) -> Void) {
@@ -141,6 +147,7 @@ final class CameraFrameCoalescer: @unchecked Sendable {
 
     func submit(_ image: CGImage) {
         let shouldSchedule: Bool = lock.withLock {
+            guard !isCancelled else { return false }
             pendingFrame = image
             if isScheduled { return false }
             isScheduled = true
@@ -153,10 +160,23 @@ final class CameraFrameCoalescer: @unchecked Sendable {
         }
     }
 
+    func cancel() {
+        lock.withLock {
+            isCancelled = true
+            pendingFrame = nil
+            isScheduled = false
+        }
+    }
+
     @MainActor
     private func drain() {
         while true {
             let next: CGImage? = lock.withLock {
+                if isCancelled {
+                    pendingFrame = nil
+                    isScheduled = false
+                    return nil
+                }
                 guard let frame = pendingFrame else {
                     isScheduled = false
                     return nil

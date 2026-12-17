@@ -1246,14 +1246,47 @@ public final class AppSettings: @unchecked Sendable {
         self.defaults = defaults
     }
 
-    public func observeDefaultsChanges(_ handler: @escaping @Sendable () -> Void) -> NSObjectProtocol {
-        NotificationCenter.default.addObserver(
+    public func observeDefaultsChanges(
+        _ handler: @escaping @MainActor @Sendable () -> Void
+    ) -> DefaultsObservationToken {
+        let observer = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification,
             object: defaults,
-            queue: .main
+            queue: nil
         ) { _ in
-            handler()
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { handler() }
+            } else {
+                Task { @MainActor in handler() }
+            }
         }
+        return DefaultsObservationToken(observer: observer)
+    }
+}
+
+/// Self-cancelling handle returned by ``AppSettings/observeDefaultsChanges(_:)``.
+/// Removes its `NotificationCenter` observer on ``invalidate()`` or deallocation.
+public final class DefaultsObservationToken: @unchecked Sendable {
+    private let lock = NSLock()
+    private var observer: NSObjectProtocol?
+
+    init(observer: NSObjectProtocol) {
+        self.observer = observer
+    }
+
+    public func invalidate() {
+        let token: NSObjectProtocol? = lock.withLock {
+            let existing = observer
+            observer = nil
+            return existing
+        }
+        if let token {
+            NotificationCenter.default.removeObserver(token)
+        }
+    }
+
+    deinit {
+        invalidate()
     }
 }
 

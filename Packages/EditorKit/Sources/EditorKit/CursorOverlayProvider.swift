@@ -67,7 +67,7 @@ public final class CursorOverlayProvider: Sendable {
     }
 
     public func clickScale(at time: TimeInterval) -> Double {
-        guard let index = lastClickIndex(atOrBefore: time) else { return 1.0 }
+        guard let index = lastIndex(in: clicks, atOrBefore: time, timestamp: \.timestamp) else { return 1.0 }
         let elapsed = time - clicks[index].timestamp
         guard elapsed <= Self.clickDuration else { return 1.0 }
         let progress = elapsed / Self.clickDuration
@@ -76,7 +76,7 @@ public final class CursorOverlayProvider: Sendable {
 
     /// The ripple at `time` as a radius (fraction of the full radius) and opacity, or `nil`.
     public func ripple(at time: TimeInterval) -> (radius: Double, opacity: Double)? {
-        guard let index = lastClickIndex(atOrBefore: time) else { return nil }
+        guard let index = lastIndex(in: clicks, atOrBefore: time, timestamp: \.timestamp) else { return nil }
         let down = clicks[index].timestamp
         let pressed = down + Self.ripplePressDuration
         let released = max(releases[index], pressed)
@@ -107,7 +107,7 @@ public final class CursorOverlayProvider: Sendable {
 
     /// 1 when the cursor is fully shown, 0 when hidden.
     public func opacity(at time: TimeInterval) -> Double {
-        guard let index = lastIdleGapIndex(atOrBefore: time) else { return 1 }
+        guard let index = lastIndex(in: idleGaps, atOrBefore: time, timestamp: \.start) else { return 1 }
         let gap = idleGaps[index]
         guard time < gap.end else { return 1 }
         let fadeOutStart = gap.start + Self.idleFadeDelay
@@ -116,28 +116,17 @@ public final class CursorOverlayProvider: Sendable {
         return 1 - smoothstep(min(fadeOut, fadeIn))
     }
 
-    private func lastClickIndex(atOrBefore time: TimeInterval) -> Int? {
-        guard !clicks.isEmpty, clicks[0].timestamp <= time else { return nil }
+    private func lastIndex<T>(
+        in elements: [T],
+        atOrBefore time: TimeInterval,
+        timestamp: (T) -> TimeInterval
+    ) -> Int? {
+        guard !elements.isEmpty, timestamp(elements[0]) <= time else { return nil }
         var lo = 0
-        var hi = clicks.count - 1
+        var hi = elements.count - 1
         while lo < hi {
             let mid = (lo + hi + 1) / 2
-            if clicks[mid].timestamp <= time {
-                lo = mid
-            } else {
-                hi = mid - 1
-            }
-        }
-        return lo
-    }
-
-    private func lastIdleGapIndex(atOrBefore time: TimeInterval) -> Int? {
-        guard !idleGaps.isEmpty, idleGaps[0].start <= time else { return nil }
-        var lo = 0
-        var hi = idleGaps.count - 1
-        while lo < hi {
-            let mid = (lo + hi + 1) / 2
-            if idleGaps[mid].start <= time {
+            if timestamp(elements[mid]) <= time {
                 lo = mid
             } else {
                 hi = mid - 1

@@ -8,7 +8,7 @@ public enum QuickAccessDragFileStoreError: Error, Equatable {
 }
 
 public final class QuickAccessDragFileStore: @unchecked Sendable {
-    public typealias Encoder = (CGImage) -> Data?
+    public typealias Encoder = @Sendable (CGImage) -> Data?
 
     public static let defaultStaleFileAge: TimeInterval = 24 * 60 * 60
 

@@ -36,6 +36,32 @@ struct CameraManagerTests {
         #expect(deliveredWidths == [30])
     }
 
+    @Test("CameraFrameCoalescer drops queued and subsequent frames after cancel")
+    @MainActor
+    func coalescerCancelDropsPendingAndSubsequentFrames() async {
+        var deliveredWidths: [Int] = []
+        let coalescer = CameraFrameCoalescer { image in
+            deliveredWidths.append(image.width)
+        }
+
+        // Queue a frame, then cancel before MainActor drains it.
+        coalescer.submit(makeTestImage(width: 10))
+        coalescer.cancel()
+
+        await Task.yield()
+        await Task.yield()
+
+        #expect(deliveredWidths.isEmpty)
+
+        // Frames submitted after cancel must also be dropped.
+        coalescer.submit(makeTestImage(width: 20))
+
+        await Task.yield()
+        await Task.yield()
+
+        #expect(deliveredWidths.isEmpty)
+    }
+
     private func makeTestImage(width: Int) -> CGImage {
         let context = CGContext(
             data: nil,

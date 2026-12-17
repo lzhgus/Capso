@@ -29,12 +29,16 @@ Each SPM package has independent tests:
 ```bash
 swift test --package-path Packages/SharedKit
 swift test --package-path Packages/AnnotationKit
-swift test --package-path Packages/CaptureKit
-swift test --package-path Packages/RecordingKit
 swift test --package-path Packages/CameraKit
-swift test --package-path Packages/OCRKit
-swift test --package-path Packages/ExportKit
+swift test --package-path Packages/CaptureKit
+swift test --package-path Packages/EditorKit
 swift test --package-path Packages/EffectsKit
+swift test --package-path Packages/ExportKit
+swift test --package-path Packages/HistoryKit
+swift test --package-path Packages/OCRKit
+swift test --package-path Packages/RecordingKit
+swift test --package-path Packages/ShareKit
+swift test --package-path Packages/TranslationKit
 ```
 
 Or run all tests via Xcode:
@@ -45,7 +49,7 @@ xcodebuild test -project Capso.xcodeproj -scheme Capso
 
 ### Project Structure
 
-Capso uses a modular architecture with 8 independent SPM packages. See [README.md](README.md#architecture) for the full breakdown.
+Capso uses a modular architecture with 12 independent SPM packages. See [README.md](README.md#architecture) for the full breakdown.
 
 **Key convention:** The `App/` target is a thin shell. Business logic belongs in the appropriate package under `Packages/`.
 

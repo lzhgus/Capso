@@ -370,19 +370,26 @@ public final class HistoryStore: Sendable {
         _ entryIDs: [UUID],
         fromCollection collectionID: UUID
     ) throws -> [HistoryEntry] {
-        guard !entryIDs.isEmpty else { return [] }
+        let uniqueIDs = Array(Set(entryIDs))
+        guard !uniqueIDs.isEmpty else { return [] }
         return try dbQueue.write { db in
-            _ = try HistoryCollectionItem
-                .filter(Column("collectionID") == collectionID)
-                .filter(entryIDs.contains(Column("entryID")))
-                .deleteAll(db)
+            var start = 0
+            while start < uniqueIDs.count {
+                let end = min(start + Self.sqlBatchSize, uniqueIDs.count)
+                let batch = Array(uniqueIDs[start..<end])
+                _ = try HistoryCollectionItem
+                    .filter(Column("collectionID") == collectionID)
+                    .filter(batch.contains(Column("entryID")))
+                    .deleteAll(db)
+                start = end
+            }
 
             try Self.renumberCollectionItems(collectionID: collectionID, in: db)
             _ = try HistoryCollection
                 .filter(id: collectionID)
                 .updateAll(db, Column("updatedAt").set(to: Date()))
 
-            return try Self.deleteOrphanedPDFPages(candidateEntryIDs: entryIDs, in: db)
+            return try Self.deleteOrphanedPDFPages(candidateEntryIDs: uniqueIDs, in: db)
         }
     }
 

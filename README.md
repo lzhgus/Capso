@@ -241,7 +241,8 @@ Capso/
 │   ├── Translation/         # Capture translation flow and result card
 │   ├── History/             # Screenshot history window
 │   ├── QuickAccess/         # Floating preview window
-│   └── Preferences/         # Settings window
+│   ├── Preferences/         # Settings window
+│   └── Support/             # Shared app-level helpers (shortcuts, window drag, localized errors)
 ├── Packages/
 │   ├── SharedKit/           # Settings, permissions, utilities
 │   ├── CaptureKit/          # ScreenCaptureKit wrapper

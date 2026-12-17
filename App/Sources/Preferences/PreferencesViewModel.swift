@@ -9,7 +9,7 @@ import TranslationKit
 final class PreferencesViewModel {
     private let settings: AppSettings
     private let permissionManager: PermissionManager
-    @ObservationIgnored private nonisolated(unsafe) var defaultsObserver: NSObjectProtocol?
+    @ObservationIgnored private var defaultsObserver: DefaultsObservationToken?
     @ObservationIgnored private var lastObservedRecordingFormat: RecordingFormat
     @ObservationIgnored private var lastObservedRecordingCompletion: RecordingCompletion
 
@@ -38,17 +38,7 @@ final class PreferencesViewModel {
         self.lastObservedRecordingFormat = settings.recordingFormat
         self.lastObservedRecordingCompletion = settings.recordingCompletion
         self.defaultsObserver = settings.observeDefaultsChanges { [weak self] in
-            if Thread.isMainThread {
-                MainActor.assumeIsolated { self?.syncExternalRecordingSettings() }
-            } else {
-                Task { @MainActor [weak self] in self?.syncExternalRecordingSettings() }
-            }
-        }
-    }
-
-    deinit {
-        if let defaultsObserver {
-            NotificationCenter.default.removeObserver(defaultsObserver)
+            self?.syncExternalRecordingSettings()
         }
     }
 

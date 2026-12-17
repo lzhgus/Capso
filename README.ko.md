@@ -203,7 +203,8 @@ Capso/
 │   ├── Translation/         # 캡처 번역 흐름과 결과 카드
 │   ├── History/             # 스크린샷 히스토리 창
 │   ├── QuickAccess/         # 플로팅 미리보기 창
-│   └── Preferences/         # 설정 창
+│   ├── Preferences/         # 설정 창
+│   └── Support/             # 앱 공용 헬퍼(단축키, 창 드래그, 현지화 오류)
 ├── Packages/
 │   ├── SharedKit/           # 설정, 권한, 유틸리티
 │   ├── CaptureKit/          # ScreenCaptureKit 래퍼
