@@ -84,7 +84,7 @@ final class RecordingPreviewWindow: NSPanel {
         setFrame(startFrame, display: false)
         alphaValue = 0
 
-        makeKeyAndOrderFront(nil)
+        orderFrontRegardless()
 
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.3

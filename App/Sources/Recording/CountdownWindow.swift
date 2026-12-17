@@ -38,6 +38,7 @@ final class CountdownWindow: NSPanel {
         self.ignoresMouseEvents = true
         self.collectionBehavior = [.canJoinAllSpaces, .transient]
         self.sharingType = .none
+        self.hidesOnDeactivate = false
 
         let view = CountdownContent(holder: value)
         self.contentView = NSHostingView(rootView: view)
@@ -47,7 +48,7 @@ final class CountdownWindow: NSPanel {
     /// Each tick takes ~1 second.
     func runCountdown(completion: @escaping @MainActor () -> Void) {
         countdownTask?.cancel()
-        self.makeKeyAndOrderFront(nil)
+        self.orderFrontRegardless()
 
         countdownTask = Task { @MainActor [weak self] in
             guard let self else { return }

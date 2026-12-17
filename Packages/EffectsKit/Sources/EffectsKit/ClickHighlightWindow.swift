@@ -31,6 +31,7 @@ public final class ClickHighlightWindow: NSPanel {
         self.ignoresMouseEvents = true
         self.collectionBehavior = [.canJoinAllSpaces, .transient]
         self.sharingType = .none
+        self.hidesOnDeactivate = false
 
         // Layer-backed content view for Core Animation
         let contentView = NSView(frame: NSRect(origin: .zero, size: frame.size))

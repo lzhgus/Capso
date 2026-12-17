@@ -20,6 +20,7 @@ final class TranslationOnboardingWindow: NSPanel {
         self.titlebarAppearsTransparent = true
         self.titleVisibility = .hidden
         self.isMovableByWindowBackground = true
+        self.hidesOnDeactivate = false
         self.center()
 
         let view = TranslationOnboardingView(onDismiss: { [weak self] in

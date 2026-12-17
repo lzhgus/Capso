@@ -117,6 +117,7 @@ final class CameraPiPWindow: NSPanel {
         self.hasShadow = false
         self.collectionBehavior = defaultCollectionBehavior
         self.isMovableByWindowBackground = true
+        self.hidesOnDeactivate = false
         if shouldRestorePresentation {
             self.isPresentationMode = true
             self.storedPiPFrame = CameraPiPPlacement.frame(
@@ -151,7 +152,7 @@ final class CameraPiPWindow: NSPanel {
     }
 
     func show() {
-        makeKeyAndOrderFront(nil)
+        orderFrontRegardless()
         updateHoverInteraction(animated: false)
     }
 
@@ -426,7 +427,7 @@ final class CameraPiPWindow: NSPanel {
         }
     }
 
-    override var canBecomeKey: Bool { true }
+    override var canBecomeKey: Bool { false }
 
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
         if allowsPresentationFrameOutsideVisibleArea {

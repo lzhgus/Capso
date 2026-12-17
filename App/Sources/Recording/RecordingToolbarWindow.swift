@@ -136,12 +136,13 @@ final class RecordingToolbarWindow: NSPanel {
         hasShadow = false
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         isMovableByWindowBackground = true
+        hidesOnDeactivate = false
         contentView = hosting
     }
 
     func show() {
-        NSApp.activate(ignoringOtherApps: true)
-        makeKeyAndOrderFront(nil)
+        orderFrontRegardless()
+        makeKey()
         makeFirstResponder(contentView)
     }
 
@@ -159,5 +160,5 @@ final class RecordingToolbarWindow: NSPanel {
     }
 
     override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { true }
+    override var canBecomeMain: Bool { false }
 }

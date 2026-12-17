@@ -32,6 +32,7 @@ final class ToastWindow: NSPanel {
         self.collectionBehavior = [.canJoinAllSpaces, .transient]
         self.isMovableByWindowBackground = false
         self.animationBehavior = .utilityWindow
+        self.hidesOnDeactivate = false
 
         self.contentView = hostingView
     }
@@ -43,7 +44,7 @@ final class ToastWindow: NSPanel {
         setFrame(startFrame, display: false)
         alphaValue = 0
 
-        makeKeyAndOrderFront(nil)
+        orderFrontRegardless()
 
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.35

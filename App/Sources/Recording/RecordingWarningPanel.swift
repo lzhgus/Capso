@@ -33,6 +33,7 @@ final class RecordingWarningPanel: NSPanel {
         hasShadow = false
         collectionBehavior = [.canJoinAllSpaces, .transient]
         sharingType = .none
+        hidesOnDeactivate = false
         contentView = hosting
     }
 

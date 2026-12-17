@@ -22,6 +22,7 @@ final class OCROnboardingWindow: NSPanel {
         self.titlebarAppearsTransparent = true
         self.titleVisibility = .hidden
         self.isMovableByWindowBackground = true
+        self.hidesOnDeactivate = false
         self.center()
 
         let view = OCROnboardingView(onDismiss: { [weak self] in
