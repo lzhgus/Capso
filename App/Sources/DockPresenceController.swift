@@ -10,10 +10,18 @@ import AppKit
 final class DockPresenceController {
     static let windowIdentifier = NSUserInterfaceItemIdentifier("com.capso.dockPresence")
 
-    private var observers: [NSObjectProtocol] = []
+    nonisolated(unsafe) private var defaultObservers: [NSObjectProtocol] = []
+    nonisolated(unsafe) private var workspaceObservers: [NSObjectProtocol] = []
     private var updateScheduled = false
+    private let isAppActive: @MainActor () -> Bool
+    private let activateApp: @MainActor () -> Void
 
-    init() {
+    init(
+        isAppActive: @escaping @MainActor () -> Bool = { NSApp.isActive },
+        activateApp: @escaping @MainActor () -> Void = { NSApp.activate(ignoringOtherApps: true) }
+    ) {
+        self.isAppActive = isAppActive
+        self.activateApp = activateApp
         let windowNotifications: [Notification.Name] = [
             NSWindow.didBecomeKeyNotification,
             NSWindow.willCloseNotification,
@@ -22,7 +30,7 @@ final class DockPresenceController {
             NSWindow.didDeminiaturizeNotification,
         ]
         for name in windowNotifications + [NSApplication.didUnhideNotification] {
-            observers.append(NotificationCenter.default.addObserver(
+            defaultObservers.append(NotificationCenter.default.addObserver(
                 forName: name,
                 object: nil,
                 queue: .main
@@ -32,7 +40,7 @@ final class DockPresenceController {
                 }
             })
         }
-        observers.append(NSWorkspace.shared.notificationCenter.addObserver(
+        workspaceObservers.append(NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification,
             object: nil,
             queue: .main
@@ -41,6 +49,15 @@ final class DockPresenceController {
                 self?.scheduleUpdate()
             }
         })
+    }
+
+    deinit {
+        for observer in defaultObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        for observer in workspaceObservers {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+        }
     }
 
     /// Where the tagged windows sit relative to the Space the user is on.
@@ -120,19 +137,42 @@ final class DockPresenceController {
         }
     }
 
+    /// Only re-activate on an `.accessory` -> `.regular` switch if Capso is
+    /// already actively presenting or focusing a tagged window. Background
+    /// transitions (such as leaving another app's full-screen Space or
+    /// occlusion changes) must restore the Dock tile without stealing focus
+    /// from the user's active app.
+    static func shouldActivateOnPolicyTransition(
+        from current: NSApplication.ActivationPolicy,
+        to policy: NSApplication.ActivationPolicy,
+        windows: [NSWindow],
+        appIsActive: Bool
+    ) -> Bool {
+        guard current != policy, policy == .regular else { return false }
+        if appIsActive { return true }
+        return windows.contains { $0.identifier == windowIdentifier && $0.isKeyWindow }
+    }
+
     private func applyPolicy() {
         let current = NSApp.activationPolicy()
+        let windows = NSApp.windows
         let policy = Self.policy(
-            windows: NSApp.windows,
+            windows: windows,
             appIsHidden: NSApp.isHidden,
             current: current,
-            activeSpace: Self.activeSpace(of: NSApp.windows)
+            activeSpace: Self.activeSpace(of: windows)
         )
         guard current != policy else { return }
         NSApp.setActivationPolicy(policy)
-        // Switching to `.regular` does not always bring the app forward.
-        if policy == .regular {
-            NSApp.activate(ignoringOtherApps: true)
+        // Switching to `.regular` does not always keep the app forward when
+        // Capso is already actively presenting a window.
+        if Self.shouldActivateOnPolicyTransition(
+            from: current,
+            to: policy,
+            windows: windows,
+            appIsActive: isAppActive()
+        ) {
+            activateApp()
         }
     }
 }

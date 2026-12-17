@@ -248,7 +248,6 @@ final class QuickAccessWindow: NSPanel {
             self.transitionWindow = nil
             transitionWindow.orderOut(nil)
             self.orderFrontRegardless()
-            self.makeKey()
             self.alphaValue = 1
             self.scheduleAutoDismissTimerIfNeeded()
         }
@@ -259,7 +258,6 @@ final class QuickAccessWindow: NSPanel {
         setFrame(startFrame, display: false)
         alphaValue = 0
         orderFrontRegardless()
-        makeKey()
 
         isAnimatingEntrance = true
         let animationID = closeAnimationID

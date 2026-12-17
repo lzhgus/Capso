@@ -104,6 +104,7 @@ struct QuickAccessView: View {
             }
         }
         .onAppear {
+            isFocused = false
             startAutoUploadIfNeeded()
         }
         .onDisappear { cleanupPreparedDragFile() }
@@ -529,10 +530,11 @@ struct QuickAccessView: View {
         .accessibilityLabel(Text(label(kind)))
         .accessibilityHint(Text(hintForAccessibility(kind)))
 
-        // Apply local keyboard shortcut so pressing the hinted key activates the action
-        // whenever the Quick Access panel is key. `.nonactivatingPanel` + canBecomeKey=true
-        // means shortcuts work while the panel is frontmost in our app, without stealing
-        // focus from other apps.
+        // Apply local keyboard shortcuts so pressing the hinted key activates the action
+        // once the user explicitly clicks or focuses the Quick Access panel. The panel
+        // appears via `orderFrontRegardless()` so it never steals focus on capture, while
+        // `.nonactivatingPanel` + `canBecomeKey = true` lets explicit focus enable
+        // shortcuts without activating the rest of Capso.
         if let shortcut = shortcut(for: kind) {
             button.keyboardShortcut(shortcut.key, modifiers: shortcut.modifiers)
         } else {
