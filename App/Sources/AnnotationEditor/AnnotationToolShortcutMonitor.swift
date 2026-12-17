@@ -6,21 +6,27 @@ import SharedKit
 private struct AnnotationToolShortcutMonitor: NSViewRepresentable {
     @Binding var currentTool: AnnotationTool
     let isEnabled: Bool
+    let shouldHandleWindow: ((NSWindow?) -> Bool)?
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
     }
 
     func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        context.coordinator.hostView = view
         context.coordinator.currentTool = $currentTool
         context.coordinator.isEnabled = isEnabled
+        context.coordinator.shouldHandleWindow = shouldHandleWindow
         context.coordinator.install()
-        return NSView(frame: .zero)
+        return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.hostView = nsView
         context.coordinator.currentTool = $currentTool
         context.coordinator.isEnabled = isEnabled
+        context.coordinator.shouldHandleWindow = shouldHandleWindow
     }
 
     static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
@@ -29,8 +35,10 @@ private struct AnnotationToolShortcutMonitor: NSViewRepresentable {
 
     @MainActor
     final class Coordinator {
+        weak var hostView: NSView?
         var currentTool: Binding<AnnotationTool>?
         var isEnabled = true
+        var shouldHandleWindow: ((NSWindow?) -> Bool)?
         private var monitor: Any?
 
         func install() {
@@ -48,10 +56,12 @@ private struct AnnotationToolShortcutMonitor: NSViewRepresentable {
                 NSEvent.removeMonitor(monitor)
                 self.monitor = nil
             }
+            hostView = nil
         }
 
         private func handle(_ event: NSEvent) -> NSEvent? {
             guard isEnabled,
+                  matchesOwningWindow(event.window),
                   !isTextInputActive(in: event.window),
                   allowsToolShortcutModifiers(event.modifierFlags),
                   let key = event.charactersIgnoringModifiers,
@@ -66,6 +76,15 @@ private struct AnnotationToolShortcutMonitor: NSViewRepresentable {
 
             currentTool?.wrappedValue = tool
             return nil
+        }
+
+        private func matchesOwningWindow(_ window: NSWindow?) -> Bool {
+            guard let window else { return false }
+            if let shouldHandleWindow {
+                return shouldHandleWindow(window)
+            }
+            guard let hostWindow = hostView?.window else { return false }
+            return window === hostWindow
         }
 
         private func allowsToolShortcutModifiers(_ flags: NSEvent.ModifierFlags) -> Bool {
@@ -86,12 +105,14 @@ private struct AnnotationToolShortcutMonitor: NSViewRepresentable {
 extension View {
     func annotationToolShortcuts(
         currentTool: Binding<AnnotationTool>,
-        isEnabled: Bool
+        isEnabled: Bool,
+        shouldHandleWindow: ((NSWindow?) -> Bool)? = nil
     ) -> some View {
         background(
             AnnotationToolShortcutMonitor(
                 currentTool: currentTool,
-                isEnabled: isEnabled
+                isEnabled: isEnabled,
+                shouldHandleWindow: shouldHandleWindow
             )
             .frame(width: 0, height: 0)
         )

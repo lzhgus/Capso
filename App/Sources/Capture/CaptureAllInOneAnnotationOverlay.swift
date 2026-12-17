@@ -7,16 +7,26 @@ import SwiftUI
 @MainActor
 final class CaptureAllInOneAnnotationOverlay {
     private let screen: NSScreen
-    private var canvasWindow: NSPanel?
-    private var toolbarWindow: NSPanel?
+    private(set) var canvasWindow: NSPanel?
+    private(set) var toolbarWindow: NSPanel?
     private var session: AllInOneAnnotationSession?
     private var currentSelectionRect: CGRect?
+    var additionalShortcutWindowCheck: ((NSWindow?) -> Bool)?
 
     init(screen: NSScreen) {
         self.screen = screen
     }
 
-    func show(sourceImage: CGImage, selectionRect: CGRect, avoidingFrame: CGRect?) {
+    func owns(window: NSWindow?) -> Bool {
+        guard let window else { return false }
+        return window === canvasWindow || window === toolbarWindow
+    }
+
+    private func makeSession(
+        sourceImage: CGImage,
+        selectionRect: CGRect,
+        avoidingFrame: CGRect?
+    ) -> AllInOneAnnotationSession {
         let session = AllInOneAnnotationSession(
             sourceImage: sourceImage,
             displayScale: displayScale(for: sourceImage, selectionRect: selectionRect)
@@ -24,9 +34,25 @@ final class CaptureAllInOneAnnotationOverlay {
         session.onRequestCanvasFocus = { [weak self] in
             self?.focusCanvas()
         }
+        session.onRequestFocusRestore = { [weak self] in
+            self?.restoreCanvasFocusIfNeeded()
+        }
+        session.shouldHandleShortcutWindow = { [weak self] window in
+            guard let self else { return false }
+            return self.owns(window: window) || (self.additionalShortcutWindowCheck?(window) ?? false)
+        }
         session.onRequestToolbarLayout = { [weak self] in
             self?.repositionToolbar(selectionRect: selectionRect, avoidingFrame: avoidingFrame, animated: true)
         }
+        return session
+    }
+
+    func show(sourceImage: CGImage, selectionRect: CGRect, avoidingFrame: CGRect?) {
+        let session = makeSession(
+            sourceImage: sourceImage,
+            selectionRect: selectionRect,
+            avoidingFrame: avoidingFrame
+        )
         session.availableWidth = selectionRect.width
         self.session = session
         currentSelectionRect = selectionRect
@@ -38,17 +64,11 @@ final class CaptureAllInOneAnnotationOverlay {
     func update(sourceImage: CGImage, selectionRect: CGRect, avoidingFrame: CGRect?, isLive: Bool = false) {
         let previousSelectionRect = currentSelectionRect
         if session == nil {
-            let newSession = AllInOneAnnotationSession(
+            session = makeSession(
                 sourceImage: sourceImage,
-                displayScale: displayScale(for: sourceImage, selectionRect: selectionRect)
+                selectionRect: selectionRect,
+                avoidingFrame: avoidingFrame
             )
-            newSession.onRequestCanvasFocus = { [weak self] in
-                self?.focusCanvas()
-            }
-            newSession.onRequestToolbarLayout = { [weak self] in
-                self?.repositionToolbar(selectionRect: selectionRect, avoidingFrame: avoidingFrame, animated: true)
-            }
-            session = newSession
         }
 
         guard let session else { return }
@@ -77,8 +97,10 @@ final class CaptureAllInOneAnnotationOverlay {
 
     func close() {
         toolbarWindow?.close()
+        toolbarWindow?.contentView = nil
         toolbarWindow = nil
         canvasWindow?.close()
+        canvasWindow?.contentView = nil
         canvasWindow = nil
         session = nil
         currentSelectionRect = nil
@@ -114,7 +136,8 @@ final class CaptureAllInOneAnnotationOverlay {
             contentRect: canvasFrame(for: selectionRect),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
-            defer: false
+            defer: false,
+            allowsKeyWindow: true
         )
         panel.level = .screenSaver + 1
         panel.isOpaque = false
@@ -137,7 +160,8 @@ final class CaptureAllInOneAnnotationOverlay {
             contentRect: toolbarFrame(for: selectionRect, avoidingFrame: avoidingFrame),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
-            defer: false
+            defer: false,
+            allowsKeyWindow: false
         )
         panel.level = .screenSaver + 3
         panel.isOpaque = false
@@ -170,9 +194,23 @@ final class CaptureAllInOneAnnotationOverlay {
     private func focusCanvas() {
         guard let canvasWindow else { return }
         canvasWindow.makeKey()
+        if let textEditor = canvasWindow.contentView?.firstSubview(of: AnnotationTextEditor.self) {
+            textEditor.focusTextView()
+            return
+        }
         if let canvas = canvasWindow.contentView?.firstSubview(of: AnnotationCanvasNSView.self) {
             canvasWindow.makeFirstResponder(canvas)
         }
+    }
+
+    private func restoreCanvasFocusIfNeeded() {
+        guard let canvasWindow, canvasWindow.isVisible else { return }
+        let keyWindow = NSApp.keyWindow
+        let shouldRestore = keyWindow == nil
+            || owns(window: keyWindow)
+            || keyWindow?.parent === toolbarWindow
+        guard shouldRestore else { return }
+        focusCanvas()
     }
 
     private func canvasFrame(for selectionRect: CGRect) -> CGRect {
@@ -296,7 +334,25 @@ final class CaptureAllInOneAnnotationOverlay {
 }
 
 private final class AllInOneAnnotationPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
+    private let allowsKeyWindow: Bool
+
+    init(
+        contentRect: NSRect,
+        styleMask style: NSWindow.StyleMask,
+        backing backingStoreType: NSWindow.BackingStoreType,
+        defer flag: Bool,
+        allowsKeyWindow: Bool = true
+    ) {
+        self.allowsKeyWindow = allowsKeyWindow
+        super.init(
+            contentRect: contentRect,
+            styleMask: style,
+            backing: backingStoreType,
+            defer: flag
+        )
+    }
+
+    override var canBecomeKey: Bool { allowsKeyWindow }
     override var canBecomeMain: Bool { false }
 }
 
@@ -317,6 +373,8 @@ private final class AllInOneAnnotationToolbarHostingView<Content: View>: NSHosti
         get { false }
         set { }
     }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
 @MainActor
@@ -342,6 +400,8 @@ final class AllInOneAnnotationSession: ObservableObject {
 
     let document: AnnotationDocument
     var onRequestCanvasFocus: (() -> Void)?
+    var onRequestFocusRestore: (() -> Void)?
+    var shouldHandleShortcutWindow: ((NSWindow?) -> Bool)?
     var onRequestToolbarLayout: (() -> Void)?
 
     private var savedLineWidth: Double {
@@ -604,6 +664,14 @@ private struct AllInOneAnnotationCanvasView: View {
             }
         )
         .background(Color.clear)
+        .annotationToolShortcuts(
+            currentTool: Binding(
+                get: { session.currentTool },
+                set: { session.switchTool($0) }
+            ),
+            isEnabled: !session.isEditingText,
+            shouldHandleWindow: session.shouldHandleShortcutWindow
+        )
     }
 }
 
@@ -627,16 +695,14 @@ private struct AllInOneAnnotationToolbarView: View {
                 adaptiveToolbar
             }
         }
-        .annotationToolShortcuts(
-            currentTool: Binding(
-                get: { session.currentTool },
-                set: { session.switchTool($0) }
-            ),
-            isEnabled: !session.isEditingText
-        )
         .onChange(of: isFontSizeMode) { _, isTextMode in
             if !isTextMode {
                 showsTextStylePopover = false
+            }
+        }
+        .onChange(of: showsTextStylePopover) { _, isPresented in
+            if !isPresented {
+                session.onRequestFocusRestore?()
             }
         }
     }
