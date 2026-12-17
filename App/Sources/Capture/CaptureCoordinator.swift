@@ -71,7 +71,7 @@ final class CaptureCoordinator {
     private(set) var pendingAction: PostCaptureAction = .default
     private var pendingSourceApplication: SourceApplication?
 
-    private struct SourceApplication: Sendable {
+    struct SourceApplication: Equatable, Sendable {
         let name: String?
         let bundleIdentifier: String?
     }
@@ -140,9 +140,8 @@ final class CaptureCoordinator {
         return SourceApplication(name: name, bundleIdentifier: bundleIdentifier)
     }
 
-    private func captureResultWithPendingSource(_ result: CaptureResult) -> CaptureResult {
-        defer { pendingSourceApplication = nil }
-        guard let source = pendingSourceApplication,
+    private func captureResult(_ result: CaptureResult, applying source: SourceApplication?) -> CaptureResult {
+        guard let source,
               result.appName == nil || result.appBundleIdentifier == nil else {
             return result
         }
@@ -157,6 +156,32 @@ final class CaptureCoordinator {
             timestamp: result.timestamp,
             displayID: result.displayID
         )
+    }
+
+    private func captureResultWithPendingSource(_ result: CaptureResult) -> CaptureResult {
+        defer { pendingSourceApplication = nil }
+        return captureResult(result, applying: pendingSourceApplication)
+    }
+
+    struct CaptureMetadataSnapshot: Equatable {
+        let action: PostCaptureAction
+        let sourceApplication: SourceApplication?
+        let automatedCaptureDeadline: Date?
+    }
+
+    /// Captures and resets capture-specific pending state synchronously before
+    /// an async capture suspends, so a concurrent shortcut cannot have its
+    /// `pendingAction` or `pendingSourceApplication` consumed or overwritten.
+    func takeCaptureMetadataSnapshot(sourceApplication: SourceApplication? = nil) -> CaptureMetadataSnapshot {
+        let snapshot = CaptureMetadataSnapshot(
+            action: pendingAction,
+            sourceApplication: sourceApplication ?? pendingSourceApplication ?? currentSourceApplication(),
+            automatedCaptureDeadline: automatedCaptureDeadline
+        )
+        pendingAction = .default
+        pendingSourceApplication = nil
+        automatedCaptureDeadline = nil
+        return snapshot
     }
 
     nonisolated private static func timestampedResultIfNeeded(
@@ -443,8 +468,10 @@ final class CaptureCoordinator {
         switch choice {
         case .overwrite:
             overwriteState.isOverwriting = true
+            overwriteState.editorWindow?.beginExternalSave()
             overwriteOriginalFileAsync(rendered, at: originalURL) { didOverwrite in
                 overwriteState.isOverwriting = false
+                overwriteState.editorWindow?.endExternalSave()
                 onOverwriteCompleted?(didOverwrite)
             }
             return false
@@ -557,7 +584,7 @@ final class CaptureCoordinator {
     }
 
     func captureFullscreen() {
-        rememberSourceApplication()
+        let metadataSnapshot = takeCaptureMetadataSnapshot(sourceApplication: currentSourceApplication())
         // Capture the display the user is currently looking at (the one
         // containing the mouse cursor), not unconditionally the primary.
         // For keyboard-shortcut invocations this matches where attention is;
@@ -591,7 +618,7 @@ final class CaptureCoordinator {
                     captureRect: CGDisplayBounds(displayID),
                     displayID: displayID
                 )
-                self.handleCaptureResult(result)
+                self.handleCaptureResult(result, metadataSnapshot: metadataSnapshot)
                 return
             }
 
@@ -602,7 +629,7 @@ final class CaptureCoordinator {
                         showsCursor: self.settings.screenshotShowsCursor
                     )
                 }
-                self.handleCaptureResult(result)
+                self.handleCaptureResult(result, metadataSnapshot: metadataSnapshot)
             } catch {
                 print("Fullscreen capture failed: \(error)")
             }
@@ -2017,18 +2044,33 @@ final class CaptureCoordinator {
         return context.makeImage()
     }
 
-    private func handleCaptureResult(_ capturedResult: CaptureResult) {
-        if let deadline = automatedCaptureDeadline, Date() < deadline {
+    func handleCaptureResult(
+        _ capturedResult: CaptureResult,
+        metadataSnapshot: CaptureMetadataSnapshot? = nil
+    ) {
+        let deadline: Date?
+        let result: CaptureResult
+        let action: PostCaptureAction
+
+        if let metadataSnapshot {
+            deadline = metadataSnapshot.automatedCaptureDeadline
+            result = captureResult(capturedResult, applying: metadataSnapshot.sourceApplication)
+            action = metadataSnapshot.action
+        } else {
+            deadline = automatedCaptureDeadline
+            automatedCaptureDeadline = nil
+            result = captureResultWithPendingSource(capturedResult)
+            action = pendingAction
+            pendingAction = .default
+        }
+
+        if let deadline, Date() < deadline {
             Self.postNotification(
                 title: String(localized: "Screenshot taken by another app"),
                 body: String(localized: "Another app used Capso to capture your screen.")
             )
         }
-        automatedCaptureDeadline = nil
 
-        let result = captureResultWithPendingSource(capturedResult)
-        let action = pendingAction
-        pendingAction = .default
         if action == .clipboard, capturePasteboard !== NSPasteboard.general {
             // Preserve synchronous pasteboard inspection for tests injecting a
             // private NSPasteboard into CaptureCoordinator.

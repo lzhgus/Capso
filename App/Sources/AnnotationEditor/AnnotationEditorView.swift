@@ -37,6 +37,7 @@ struct AnnotationEditorView: View {
         captureDate: Date,
         screenshotOutput: ScreenshotOutputOptions,
         screenshotFilenameTemplate: String,
+        exportController: AnnotationExportController? = nil,
         onSave: @escaping (CGImage) -> Void,
         onSaveAs: @escaping (CGImage) -> Void,
         onCopy: @escaping (CGImage) -> Void,
@@ -66,6 +67,7 @@ struct AnnotationEditorView: View {
         let savedPresetsData = UserDefaults.standard.data(forKey: "annotationStylePresets") ?? Data()
         self._cachedPresets = State(initialValue: AnnotationStylePreset.decodeList(savedPresetsData))
         self._activeCropRect = State(initialValue: document.cropRect)
+        self._exportController = State(initialValue: exportController ?? AnnotationExportController())
     }
 
     // MARK: - Persisted tool preferences (issue #75)
@@ -113,7 +115,7 @@ struct AnnotationEditorView: View {
     @State private var liquidGlassBackdropCache: LiquidGlassBackdropCache?
     @State private var liquidGlassSourceVersion = 0
     @State private var activeCropRect: CGRect?
-    @State private var exportController = AnnotationExportController()
+    @State private var exportController: AnnotationExportController
     /// Cached text line bounding boxes for smart highlighter snapping.
     @State private var textRegions: [CGRect] = []
 
@@ -393,23 +395,23 @@ struct AnnotationEditorView: View {
         VStack(spacing: 0) {
             toolbar
                 .background(Self.canvasBackground)
-                .disabled(exportController.isExporting)
+                .disabled(exportController.isInteractionLocked)
 
             if showBeautifyPanel {
                 BeautifyPanel(settings: beautifySettingsBinding)
                     .environment(\.colorScheme, .dark)
-                    .disabled(exportController.isExporting)
+                    .disabled(exportController.isInteractionLocked)
                 Divider()
             }
 
             canvasArea
-                .allowsHitTesting(!exportController.isExporting)
+                .allowsHitTesting(!exportController.isInteractionLocked)
             zoomBar
-                .disabled(exportController.isExporting)
+                .disabled(exportController.isInteractionLocked)
         }
         .annotationToolShortcuts(
             currentTool: $currentTool,
-            isEnabled: !isEditingText && !exportController.isExporting
+            isEnabled: !isEditingText && !exportController.isInteractionLocked
         )
     }
 
@@ -509,7 +511,7 @@ struct AnnotationEditorView: View {
             refreshTrigger: refreshTrigger,
             textRegions: textRegions,
             commitEditingTrigger: commitEditingTrigger,
-            isInteractionDisabled: exportController.isExporting,
+            isInteractionDisabled: exportController.isInteractionLocked,
             onDocumentChanged: handleDocumentChanged,
             onSwitchToSelect: switchToSelectTool,
             onTextEditingStarted: handleTextEditingStarted,
@@ -941,11 +943,24 @@ struct AnnotationRenderSnapshot: Sendable {
 final class AnnotationExportController {
     @ObservationIgnored weak var hostWindow: NSWindow?
     private(set) var isExporting = false
+    private(set) var isExternalSaveInProgress = false
     private(set) var isClosed = false
     @ObservationIgnored private var exportTask: Task<Void, Never>?
 
+    var isInteractionLocked: Bool {
+        isExporting || isExternalSaveInProgress
+    }
+
     func markActive() {
         isClosed = false
+    }
+
+    func beginExternalSave() {
+        isExternalSaveInProgress = true
+    }
+
+    func endExternalSave() {
+        isExternalSaveInProgress = false
     }
 
     func attachWindow(_ window: NSWindow?) {
@@ -965,6 +980,7 @@ final class AnnotationExportController {
     func cancel() {
         isClosed = true
         isExporting = false
+        isExternalSaveInProgress = false
         exportTask?.cancel()
         exportTask = nil
     }
@@ -974,9 +990,9 @@ final class AnnotationExportController {
     }
 
     /// Runs the commit-flush -> snapshot -> detached render -> main-actor callback pipeline.
-    /// Prevents reentrancy while an export is in flight, suppresses `completion` completely
-    /// (including `nil`) once cancelled or invalidated, and discards stale renders if the
-    /// optional `captureEditGuard` reports intervening edits while detached rendering was in flight.
+    /// Prevents reentrancy while an export or external save is in flight, suppresses `completion`
+    /// completely (including `nil`) once cancelled or invalidated, and discards stale renders if
+    /// the optional `captureEditGuard` reports intervening edits while detached rendering was in flight.
     func export<Snapshot: Sendable>(
         beforeCommit: () -> Void,
         makeSnapshot: @escaping () -> Snapshot,
@@ -984,7 +1000,7 @@ final class AnnotationExportController {
         render: @escaping @Sendable (Snapshot) -> CGImage?,
         completion: @escaping (CGImage?) -> Void
     ) {
-        guard !isExporting, !isClosed else { return }
+        guard !isInteractionLocked, !isClosed else { return }
         isExporting = true
         beforeCommit()
         exportTask = Task { @MainActor [weak self] in

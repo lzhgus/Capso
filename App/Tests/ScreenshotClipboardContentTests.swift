@@ -707,6 +707,84 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         )
     }
 
+    func testAsyncOpenedFileOverwriteLocksEditorInteractionUntilCompletion() throws {
+        let settings = makeSettings()
+        settings.openedImageSaveBehavior = .overwrite
+        let coordinator = CaptureCoordinator(settings: settings)
+        let image = try makeCaptureResult(width: 20, height: 16).image
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        let editorWindow = AnnotationEditorWindow(
+            image: image,
+            anchorScreen: screen,
+            screenshotOutput: settings.screenshotOutputOptions,
+            screenshotFilenameTemplate: settings.screenshotFilenameTemplate,
+            onSave: { _ in false },
+            onCopy: { _ in },
+            onPin: { _, _ in },
+            onClose: {}
+        )
+        defer { editorWindow.close() }
+
+        let overwriteState = CaptureCoordinator.OverwriteOperationState()
+        overwriteState.editorWindow = editorWindow
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("OverwriteLockTest-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let targetURL = tempDir.appendingPathComponent("sample.png")
+        try Data(ImageUtilities.pngData(from: image)!).write(to: targetURL)
+
+        let completed = expectation(description: "Async overwrite completes and unlocks editor")
+        var observedLockedDuringOverwrite = false
+        let shouldCloseImmediately = coordinator.handleOpenedFileSaveAsync(
+            image,
+            originalURL: targetURL,
+            sourceAppName: nil,
+            sourceWindowTitle: nil,
+            date: Date(),
+            overwriteState: overwriteState
+        ) { didOverwrite in
+            XCTAssertTrue(didOverwrite)
+            XCTAssertFalse(editorWindow.exportController.isInteractionLocked)
+            completed.fulfill()
+        }
+        observedLockedDuringOverwrite = editorWindow.exportController.isInteractionLocked
+
+        XCTAssertFalse(shouldCloseImmediately)
+        XCTAssertTrue(observedLockedDuringOverwrite, "Editor editing must remain locked during async overwrite")
+        wait(for: [completed], timeout: 3.0)
+        XCTAssertFalse(editorWindow.exportController.isInteractionLocked)
+    }
+
+    func testFullscreenMetadataSnapshotDoesNotConsumeNewerPendingAction() throws {
+        let settings = makeSettings()
+        settings.screenshotAutoCopy = true
+        settings.screenshotAutoSave = false
+        settings.screenshotShowPreview = false
+        settings.playShutterSound = false
+        let pasteboard = makePasteboard()
+        let coordinator = CaptureCoordinator(settings: settings, capturePasteboard: pasteboard)
+
+        // Simulate fullscreen capture taking its metadata snapshot before suspending.
+        let fullscreenSnapshot = coordinator.takeCaptureMetadataSnapshot(sourceApplication: nil)
+        XCTAssertEqual(fullscreenSnapshot.action, .default)
+
+        // While fullscreen capture is suspended, a newer area-annotate shortcut sets pendingAction.
+        coordinator.captureAreaAndAnnotate()
+        XCTAssertEqual(coordinator.pendingAction, .annotate)
+
+        // When fullscreen finishes, delivering with its snapshot must leave the newer pendingAction intact.
+        let fullscreenResult = try makeCaptureResult(width: 14, height: 10)
+        coordinator.handleCaptureResult(fullscreenResult, metadataSnapshot: fullscreenSnapshot)
+
+        XCTAssertEqual(
+            coordinator.pendingAction,
+            .annotate,
+            "Completing a snapshotted fullscreen capture must not consume a newer pendingAction"
+        )
+    }
+
     private func decodedImage(from data: Data) -> CGImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         return CGImageSourceCreateImageAtIndex(source, 0, nil)
