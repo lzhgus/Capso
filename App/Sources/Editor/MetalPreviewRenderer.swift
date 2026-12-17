@@ -30,11 +30,61 @@ final class MetalPreviewRenderer: NSObject {
     private let player: AVPlayer
     private let videoOutput: AVPlayerItemVideoOutput
 
+    // MARK: - Preview scale quantization
+
+    static let minPreviewOutputScale: CGFloat = 0.25
+    static let maxPreviewOutputScale: CGFloat = 1.0
+    static let previewOutputScaleStep: CGFloat = 0.125
+    /// Hysteresis around step boundaries avoids rebuilding `FrameCompositor`
+    /// when a user jitters a window edge across a bucket threshold.
+    static let previewOutputScaleHysteresis: CGFloat = 0.03
+
+    /// Derives a quantized preview `outputScale` in `[0.25, 1.0]` from `drawableSize`
+    /// and `sourceSize` (accounting for optional background padding).
+    /// Quantizing to `0.125` steps with hysteresis keeps rounded-corner masks and
+    /// drop-shadow caches stable during interactive window resizes.
+    static func previewOutputScale(
+        sourceSize: CGSize,
+        drawableSize: CGSize,
+        backgroundStyle: EditorKit.BackgroundStyle? = nil,
+        currentScale: CGFloat? = nil
+    ) -> CGFloat {
+        guard sourceSize.width > 0, sourceSize.height > 0,
+              drawableSize.width > 0, drawableSize.height > 0 else {
+            return currentScale ?? maxPreviewOutputScale
+        }
+
+        let padding = (backgroundStyle?.enabled == true) ? CGFloat(backgroundStyle?.padding ?? 0) : 0
+        let contentWidth = sourceSize.width + 2 * padding
+        let contentHeight = sourceSize.height + 2 * padding
+        guard contentWidth > 0, contentHeight > 0 else {
+            return maxPreviewOutputScale
+        }
+
+        let fitRatio = min(drawableSize.width / contentWidth, drawableSize.height / contentHeight)
+        let clampedRatio = min(maxPreviewOutputScale, max(minPreviewOutputScale, fitRatio))
+
+        if let currentScale,
+           currentScale >= minPreviewOutputScale,
+           currentScale <= maxPreviewOutputScale {
+            let lowerKeep = currentScale - previewOutputScaleStep - previewOutputScaleHysteresis
+            let upperKeep = currentScale + previewOutputScaleHysteresis
+            if fitRatio > lowerKeep && fitRatio <= upperKeep {
+                return currentScale
+            }
+        }
+
+        let steps = ceil((clampedRatio - 1e-4) / previewOutputScaleStep)
+        return min(maxPreviewOutputScale, max(minPreviewOutputScale, steps * previewOutputScaleStep))
+    }
+
     // MARK: - Compositing state (mutated only on MainActor)
 
     private var compositor: FrameCompositor?
     private var lastSourceSize: CGSize = .zero
     private var lastBackgroundStyle: EditorKit.BackgroundStyle?
+    private var lastOutputScale: CGFloat = 1.0
+    private var currentDrawableSize: CGSize = .zero
     private var zoomInterpolator: ZoomInterpolator?
     private var zoomSegments: [ZoomSegment] = []
     private var zoomFrameSize: CGSize = .zero
@@ -73,6 +123,9 @@ final class MetalPreviewRenderer: NSObject {
     private(set) var renderedFrameCount = 0
     private(set) var skippedDrawCount = 0
     private(set) var recompositeCount = 0
+    private(set) var compositorRebuildCount = 0
+    var currentOutputScale: CGFloat { lastOutputScale }
+    var currentCompositorOutputSize: CGSize? { compositor?.outputSize }
     var debugLastFrameTime: TimeInterval { lastFrameTime }
 
     private var hasTimeVaryingOverlays: Bool {
@@ -115,20 +168,79 @@ final class MetalPreviewRenderer: NSObject {
 
     // MARK: - Public API
 
-    /// Creates (or recreates) the `FrameCompositor` when source size or background changes.
+    /// Creates (or recreates) the `FrameCompositor` when source size, background, or
+    /// quantized drawable preview scale changes.
     @discardableResult
     func updateCompositor(sourceSize: CGSize, backgroundStyle: EditorKit.BackgroundStyle) -> Bool {
-        if compositor != nil, lastSourceSize == sourceSize, lastBackgroundStyle == backgroundStyle {
-            return false
-        }
+        let sizeOrStyleChanged = lastSourceSize != sourceSize || lastBackgroundStyle != backgroundStyle
         lastSourceSize = sourceSize
         lastBackgroundStyle = backgroundStyle
+
+        if let viewSize = idleView?.drawableSize, viewSize.width > 0, viewSize.height > 0 {
+            currentDrawableSize = viewSize
+        }
+
+        // Wait until a real drawableSize is known before rasterizing masks/shadows,
+        // avoiding a throwaway full-4K compositor during initial view construction.
+        guard currentDrawableSize.width > 0, currentDrawableSize.height > 0 else {
+            if sizeOrStyleChanged {
+                compositor = nil
+                markCompositingDirty()
+                return true
+            }
+            return false
+        }
+
+        let targetScale = Self.previewOutputScale(
+            sourceSize: sourceSize,
+            drawableSize: currentDrawableSize,
+            backgroundStyle: backgroundStyle,
+            currentScale: sizeOrStyleChanged ? nil : lastOutputScale
+        )
+        if !sizeOrStyleChanged, compositor != nil, lastOutputScale == targetScale {
+            return false
+        }
+        rebuildCompositor(sourceSize: sourceSize, backgroundStyle: backgroundStyle, outputScale: targetScale)
+        return true
+    }
+
+    private func rebuildCompositor(
+        sourceSize: CGSize,
+        backgroundStyle: EditorKit.BackgroundStyle,
+        outputScale: CGFloat
+    ) {
+        lastOutputScale = outputScale
         compositor = FrameCompositor(
             sourceSize: sourceSize,
             backgroundStyle: backgroundStyle,
-            outputScale: 1.0
+            outputScale: outputScale
         )
+        compositorRebuildCount += 1
         markCompositingDirty()
+    }
+
+    @discardableResult
+    private func syncCompositorScaleIfNeeded(for drawableSize: CGSize) -> Bool {
+        guard drawableSize.width > 0, drawableSize.height > 0 else { return false }
+        currentDrawableSize = drawableSize
+        guard let backgroundStyle = lastBackgroundStyle,
+              lastSourceSize.width > 0, lastSourceSize.height > 0 else {
+            return false
+        }
+        let targetScale = Self.previewOutputScale(
+            sourceSize: lastSourceSize,
+            drawableSize: drawableSize,
+            backgroundStyle: backgroundStyle,
+            currentScale: compositor != nil ? lastOutputScale : nil
+        )
+        guard compositor == nil || targetScale != lastOutputScale else {
+            return false
+        }
+        rebuildCompositor(
+            sourceSize: lastSourceSize,
+            backgroundStyle: backgroundStyle,
+            outputScale: targetScale
+        )
         return true
     }
 
@@ -196,6 +308,8 @@ final class MetalPreviewRenderer: NSObject {
     func syncPlaybackState(isPlaying: Bool, didSeek: Bool, settingsChanged: Bool, in view: MTKView) {
         self.isPlaying = isPlaying
         self.idleView = view
+        let scaleChanged = syncCompositorScaleIfNeeded(for: view.drawableSize)
+        let effectiveSettingsChanged = settingsChanged || scaleChanged
 
         if isPlaying {
             pendingFrameTicks = 0
@@ -204,7 +318,7 @@ final class MetalPreviewRenderer: NSObject {
             return
         }
 
-        if settingsChanged {
+        if effectiveSettingsChanged {
             needsDrawableRedraw = true
         }
 
@@ -235,7 +349,7 @@ final class MetalPreviewRenderer: NSObject {
                 needsDrawableRedraw = true
             }
 
-            if (settingsChanged || needsOverlaySeekRedraw), lastRawFrame != nil, pendingFrameTicks == 0 {
+            if (effectiveSettingsChanged || needsOverlaySeekRedraw), lastRawFrame != nil, pendingFrameTicks == 0 {
                 requestPausedDraw(in: view)
             }
             return
@@ -244,7 +358,7 @@ final class MetalPreviewRenderer: NSObject {
         if pendingFrameTicks == 0 {
             setContinuousRendering(false, in: view)
         }
-        if settingsChanged {
+        if effectiveSettingsChanged {
             view.setNeedsDisplay(view.bounds)
         }
     }
@@ -318,6 +432,8 @@ final class MetalPreviewRenderer: NSObject {
             finishPausedPollTick(in: view, receivedNewFrame: false)
             return
         }
+
+        syncCompositorScaleIfNeeded(for: drawableSize)
 
         // 1. Check for a fresh CVPixelBuffer BEFORE acquiring `view.currentDrawable` so
         //    no-op ticks never block the main thread on CAMetalLayer's drawable semaphore.
@@ -518,6 +634,7 @@ extension MetalPreviewRenderer: MTKViewDelegate {
     nonisolated func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
         // Redraw when resizing while paused in event-driven mode.
         MainActor.assumeIsolated {
+            syncCompositorScaleIfNeeded(for: size)
             needsDrawableRedraw = true
             if !hasRenderedInitialFrame {
                 armMediaDataNotification(for: view)

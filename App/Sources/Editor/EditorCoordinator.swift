@@ -13,6 +13,7 @@ final class EditorCoordinator {
     // MARK: - Project
 
     typealias TelemetryLoader = @Sendable (URL) throws -> CursorTelemetryData
+    typealias AutoZoomDetectorHandler = @Sendable (SortedCursorTelemetry, TimeInterval) -> [ZoomSegment]
 
     var project: RecordingProject {
         didSet {
@@ -65,11 +66,15 @@ final class EditorCoordinator {
     init(
         project: RecordingProject,
         outputFormat: EditorOutputFormat,
-        telemetryLoader: @escaping TelemetryLoader = { try CursorTelemetry.load(from: $0) }
+        telemetryLoader: @escaping TelemetryLoader = { try CursorTelemetry.load(from: $0) },
+        autoZoomDetector: @escaping AutoZoomDetectorHandler = {
+            AutoZoomDetector.detect(sortedTelemetry: $0, duration: $1)
+        }
     ) {
         self.project = project
         self.outputFormat = outputFormat
         self.telemetryLoader = telemetryLoader
+        self.autoZoomDetector = autoZoomDetector
         let asset = AVURLAsset(url: project.sourceVideoURL)
         self.playerItem = AVPlayerItem(asset: asset)
         self.player = AVPlayer(playerItem: playerItem)
@@ -104,7 +109,6 @@ final class EditorCoordinator {
         telemetryLoadTask?.cancel()
         cursorTimelineTask?.cancel()
         cursorOverlayProviderTask?.cancel()
-        pendingAutoZoomTask?.cancel()
         if let timeObserver {
             player.removeTimeObserver(timeObserver)
         }
@@ -357,46 +361,26 @@ final class EditorCoordinator {
         guard let snapshot = await ensureTelemetrySnapshotLoaded() else {
             return 0
         }
+        guard !Task.isCancelled else { return 0 }
 
-        let events = snapshot.events
+        let expectedLoadGeneration = telemetryLoadGeneration
         let videoDuration = duration
-        let suggested = await Task.detached(priority: .userInitiated) {
-            AutoZoomDetector.detect(
-                events: events,
-                duration: videoDuration
-            )
-        }.value
+        let detector = autoZoomDetector
+        let work = Task.detached(priority: .userInitiated) {
+            guard !Task.isCancelled else { return [ZoomSegment]() }
+            return detector(snapshot, videoDuration)
+        }
+        let suggested = await withTaskCancellationHandler {
+            await work.value
+        } onCancel: {
+            work.cancel()
+        }
 
-        return applyAutoZoomSegments(suggested)
-    }
-
-    /// Synchronous entry point used by SwiftUI button actions.
-    /// Reuses the cached pre-sorted telemetry snapshot when loaded; if background
-    /// loading is still in flight, schedules an async pass that awaits completion
-    /// without blocking `@MainActor`.
-    @discardableResult
-    func autoZoom() -> Int {
-        guard project.cursorTelemetryURL != nil else {
+        guard !Task.isCancelled, telemetryLoadGeneration == expectedLoadGeneration else {
             return 0
         }
 
-        if _telemetryLoadCompleted {
-            guard let snapshot = _telemetrySnapshot else { return 0 }
-            let suggested = AutoZoomDetector.detect(
-                events: snapshot.events,
-                duration: duration
-            )
-            return applyAutoZoomSegments(suggested)
-        }
-
-        if pendingAutoZoomTask == nil {
-            pendingAutoZoomTask = Task { @MainActor [weak self] in
-                guard let self else { return 0 }
-                defer { self.pendingAutoZoomTask = nil }
-                return await self.autoZoom()
-            }
-        }
-        return 0
+        return applyAutoZoomSegments(suggested)
     }
 
     private func applyAutoZoomSegments(_ suggested: [ZoomSegment]) -> Int {
@@ -470,6 +454,7 @@ final class EditorCoordinator {
     // MARK: - Cursor Telemetry Cache & Background Pipeline
 
     @ObservationIgnored private let telemetryLoader: TelemetryLoader
+    @ObservationIgnored private let autoZoomDetector: AutoZoomDetectorHandler
     @ObservationIgnored private var _telemetrySnapshot: SortedCursorTelemetry?
     @ObservationIgnored private var _telemetryLoadCompleted = false
     @ObservationIgnored private var telemetryLoadGeneration: UInt64 = 0
@@ -480,8 +465,6 @@ final class EditorCoordinator {
 
     @ObservationIgnored private var cursorOverlayGeneration: UInt64 = 0
     @ObservationIgnored nonisolated(unsafe) private var cursorOverlayProviderTask: Task<CursorOverlayProvider?, Never>?
-
-    @ObservationIgnored nonisolated(unsafe) private var pendingAutoZoomTask: Task<Int, Never>?
 
     /// Cursor timeline — populated asynchronously off `@MainActor` when telemetry exists.
     /// Used by zoom follow-cursor AND cursor smoothing.
@@ -548,8 +531,6 @@ final class EditorCoordinator {
         telemetryLoadTask?.cancel()
         cursorTimelineTask?.cancel()
         cursorOverlayProviderTask?.cancel()
-        pendingAutoZoomTask?.cancel()
-        pendingAutoZoomTask = nil
 
         _telemetrySnapshot = nil
         _telemetryLoadCompleted = false
@@ -789,9 +770,6 @@ final class EditorCoordinator {
             guard let task = cursorOverlayProviderTask else { break }
             _ = await task.value
             if cursorOverlayGeneration == gen { break }
-        }
-        if let autoZoomTask = pendingAutoZoomTask {
-            _ = await autoZoomTask.value
         }
     }
 

@@ -6,6 +6,9 @@ struct EditorSettingsPanel: View {
     @Bindable var coordinator: EditorCoordinator
 
     @State private var lastAutoZoomRun: AutoZoomRunResult = .idle
+    @State private var isAutoZoomRunning = false
+    @State private var autoZoomRunGeneration: UInt64 = 0
+    @State private var autoZoomTask: Task<Void, Never>?
     @State private var autoZoomRevertTask: Task<Void, Never>?
 
     private enum AutoZoomRunResult: Equatable {
@@ -503,16 +506,30 @@ struct EditorSettingsPanel: View {
     }
 
     private var autoZoomButton: some View {
-        Button {
-            let count = coordinator.autoZoom()
-            lastAutoZoomRun = count > 0 ? .ranNonEmpty : .ranEmpty
+        let canTrigger = coordinator.canAutoZoom && !isAutoZoomRunning
+        return Button {
+            guard !isAutoZoomRunning else { return }
+            autoZoomTask?.cancel()
             autoZoomRevertTask?.cancel()
-            if count == 0 {
-                autoZoomRevertTask = Task {
-                    try? await Task.sleep(for: .seconds(3))
-                    guard !Task.isCancelled else { return }
-                    if lastAutoZoomRun == .ranEmpty {
-                        lastAutoZoomRun = .idle
+            autoZoomRunGeneration &+= 1
+            let generation = autoZoomRunGeneration
+            isAutoZoomRunning = true
+            if lastAutoZoomRun == .ranEmpty {
+                lastAutoZoomRun = .idle
+            }
+
+            autoZoomTask = Task {
+                let count = await coordinator.autoZoom()
+                guard !Task.isCancelled, autoZoomRunGeneration == generation else { return }
+                isAutoZoomRunning = false
+                lastAutoZoomRun = count > 0 ? .ranNonEmpty : .ranEmpty
+                if count == 0 {
+                    autoZoomRevertTask = Task {
+                        try? await Task.sleep(for: .seconds(3))
+                        guard !Task.isCancelled, autoZoomRunGeneration == generation else { return }
+                        if lastAutoZoomRun == .ranEmpty {
+                            lastAutoZoomRun = .idle
+                        }
                     }
                 }
             }
@@ -534,8 +551,15 @@ struct EditorSettingsPanel: View {
             )
         }
         .buttonStyle(.plain)
-        .disabled(!coordinator.canAutoZoom)
-        .opacity(coordinator.canAutoZoom ? 1.0 : 0.4)
+        .disabled(!canTrigger)
+        .opacity(canTrigger ? 1.0 : 0.4)
+        .onDisappear {
+            autoZoomTask?.cancel()
+            autoZoomTask = nil
+            autoZoomRevertTask?.cancel()
+            autoZoomRevertTask = nil
+            isAutoZoomRunning = false
+        }
     }
 
     private enum ZoomFocusTag {

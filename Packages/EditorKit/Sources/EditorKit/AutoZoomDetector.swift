@@ -93,9 +93,26 @@ public enum AutoZoomDetector {
         duration: TimeInterval
     ) -> [ZoomSegment] {
         guard duration > 0 else { return [] }
+        let sortedEvents = SortedCursorTelemetry.isSortedByTimestamp(events)
+            ? events
+            : events.sorted { $0.timestamp < $1.timestamp }
+        return detect(sortedEvents: sortedEvents, duration: duration)
+    }
 
-        // Step A: build candidates (single partition pass over sorted events)
-        let sortedEvents = events.sorted { $0.timestamp < $1.timestamp }
+    public static func detect(
+        sortedTelemetry: SortedCursorTelemetry,
+        duration: TimeInterval
+    ) -> [ZoomSegment] {
+        detect(sortedEvents: sortedTelemetry.events, duration: duration)
+    }
+
+    public static func detect(
+        sortedEvents: [CursorEvent],
+        duration: TimeInterval
+    ) -> [ZoomSegment] {
+        guard duration > 0 else { return [] }
+
+        // Step A: build candidates (single partition pass over pre-sorted events)
         var clickEvents: [CursorEvent] = []
         var nonKeyEvents: [CursorEvent] = []
         var keyEvents: [CursorEvent] = []

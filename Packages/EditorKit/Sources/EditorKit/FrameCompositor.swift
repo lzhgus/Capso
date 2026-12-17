@@ -17,6 +17,11 @@ public final class FrameCompositor: Sendable {
     private static let cursorHotspotYRatio: CGFloat = 0.88
 
     private let sourceSize: CGSize
+    private let renderSize: CGSize
+    private let frameScaleX: CGFloat
+    private let frameScaleY: CGFloat
+    private let effectiveScale: CGFloat
+    private let needsDownscale: Bool
     private let backgroundStyle: BackgroundStyle
     private let scale: CGFloat
     private let frameRect: CGRect
@@ -26,6 +31,8 @@ public final class FrameCompositor: Sendable {
 
     /// Exposes the pre-rasterized shadow image for unit tests.
     var debugCachedShadow: CIImage? { cachedShadow }
+    /// Exposes the scaled video frame rect inside `outputSize` for unit tests.
+    var debugFrameRect: CGRect { frameRect }
 
     // MARK: - Static Raster Caches
 
@@ -133,27 +140,52 @@ public final class FrameCompositor: Sendable {
     /// - Parameters:
     ///   - sourceSize: The pixel dimensions of the raw video frames.
     ///   - backgroundStyle: Background canvas configuration.
-    ///   - outputScale: Display scale factor (e.g. 2.0 for Retina).  All padding /
-    ///     radius values are multiplied by this factor before rendering.
+    ///   - outputScale: Output scale factor (`<= 1.0` downscales both the video frame
+    ///     and all effects/decorations for lower-resolution preview compositing; `1.0`
+    ///     preserves full source resolution for export).
     public init(sourceSize: CGSize, backgroundStyle: BackgroundStyle, outputScale: CGFloat) {
+        let sanitizedScale: CGFloat = (outputScale.isFinite && outputScale > 0) ? outputScale : 1.0
+        let renderScale = min(sanitizedScale, 1.0)
+        let resolvedRenderSize: CGSize
+        if renderScale < 1.0, sourceSize.width > 0, sourceSize.height > 0 {
+            resolvedRenderSize = CGSize(
+                width: max(1, (sourceSize.width * renderScale).rounded()),
+                height: max(1, (sourceSize.height * renderScale).rounded())
+            )
+        } else {
+            resolvedRenderSize = sourceSize
+        }
+
+        let scaleX = sourceSize.width > 0 ? resolvedRenderSize.width / sourceSize.width : renderScale
+        let scaleY = sourceSize.height > 0 ? resolvedRenderSize.height / sourceSize.height : renderScale
+        let resolvedEffectiveScale = renderScale < 1.0 ? min(scaleX, scaleY) : sanitizedScale
+
         self.sourceSize = sourceSize
+        self.renderSize = resolvedRenderSize
+        self.frameScaleX = scaleX
+        self.frameScaleY = scaleY
+        self.effectiveScale = resolvedEffectiveScale
+        self.needsDownscale = resolvedRenderSize != sourceSize
         self.backgroundStyle = backgroundStyle
-        self.scale = outputScale
+        self.scale = sanitizedScale
+
         let computedOutputSize = Self.computeOutputSize(
-            sourceSize: sourceSize,
+            renderSize: resolvedRenderSize,
             backgroundStyle: backgroundStyle,
-            outputScale: outputScale
+            outputScale: sanitizedScale,
+            roundPadding: renderScale < 1.0
         )
         self.outputSize = computedOutputSize
 
         if backgroundStyle.enabled {
-            let padding = CGFloat(backgroundStyle.padding) * outputScale
-            let frameRect = CGRect(origin: CGPoint(x: padding, y: padding), size: sourceSize)
+            let rawPadding = CGFloat(backgroundStyle.padding) * sanitizedScale
+            let padding = renderScale < 1.0 ? rawPadding.rounded() : rawPadding
+            let frameRect = CGRect(origin: CGPoint(x: padding, y: padding), size: resolvedRenderSize)
             let canvasRect = CGRect(origin: .zero, size: computedOutputSize)
             self.frameRect = frameRect
 
-            let clampedRadius = backgroundStyle.clampedCornerRadius(for: frameRect.size)
-            let radius = CGFloat(clampedRadius) * outputScale
+            let clampedRadius = backgroundStyle.clampedCornerRadius(for: sourceSize)
+            let radius = CGFloat(clampedRadius) * resolvedEffectiveScale
             self.cachedRoundedRectMask = radius > 0
                 ? Self.makeRoundedRectMask(rect: frameRect, radius: radius)
                 : nil
@@ -162,7 +194,7 @@ public final class FrameCompositor: Sendable {
                 self.cachedShadow = Self.buildShadow(
                     frameRect: frameRect,
                     cornerRadius: radius,
-                    shadowRadius: CGFloat(backgroundStyle.shadowRadius) * outputScale,
+                    shadowRadius: CGFloat(backgroundStyle.shadowRadius) * resolvedEffectiveScale,
                     shadowOpacity: CGFloat(backgroundStyle.shadowOpacity)
                 )
             } else {
@@ -180,7 +212,7 @@ public final class FrameCompositor: Sendable {
                 self.cachedStaticCanvas = nil
             }
         } else {
-            self.frameRect = CGRect(origin: .zero, size: sourceSize)
+            self.frameRect = CGRect(origin: .zero, size: resolvedRenderSize)
             self.cachedRoundedRectMask = nil
             self.cachedShadow = nil
             self.cachedStaticCanvas = nil
@@ -243,7 +275,13 @@ public final class FrameCompositor: Sendable {
     // MARK: - Private: Zoom
 
     private func applyZoom(to image: CIImage, transform: FrameTransform) -> CIImage {
-        guard transform != .identity else { return image }
+        if transform == .identity {
+            guard needsDownscale else { return image }
+            let viewport = CGRect(origin: .zero, size: renderSize)
+            return image
+                .transformed(by: CGAffineTransform(scaleX: frameScaleX, y: frameScaleY))
+                .cropped(to: viewport)
+        }
 
         let w = sourceSize.width
         let h = sourceSize.height
@@ -254,24 +292,20 @@ public final class FrameCompositor: Sendable {
         // CIImage uses bottom-left origin, so flip Y.
         let focusX = CGFloat(transform.translateX) * w
         let focusY = (1.0 - CGFloat(transform.translateY)) * h
-        let centerX = w / 2.0
-        let centerY = h / 2.0
+        let centerX = renderSize.width / 2.0
+        let centerY = renderSize.height / 2.0
 
-        // Scale around the focus point, then translate so focus appears at viewport center.
-        // For point (px, py):
-        //   1. (px - focusX, py - focusY)
-        //   2. ((px - focusX) * s, (py - focusY) * s)
-        //   3. ((px - focusX) * s + centerX, (py - focusY) * s + centerY)
-        // → focus point (focusX, focusY) maps to (centerX, centerY) ✓
+        // Combine zoom and output-scale downsampling in one affine transform so
+        // zoomed high-res previews sample directly from full-resolution source pixels.
         let affine = CGAffineTransform.identity
             .translatedBy(x: centerX, y: centerY)
-            .scaledBy(x: s, y: s)
+            .scaledBy(x: s * frameScaleX, y: s * frameScaleY)
             .translatedBy(x: -focusX, y: -focusY)
 
         let zoomed = image.transformed(by: affine)
 
-        // Crop back to the original source viewport so the output size stays fixed.
-        let viewport = CGRect(x: 0, y: 0, width: w, height: h)
+        // Crop back to the render viewport so the output size stays fixed.
+        let viewport = CGRect(origin: .zero, size: renderSize)
         return zoomed.cropped(to: viewport)
     }
 
@@ -298,11 +332,11 @@ public final class FrameCompositor: Sendable {
 
         for effect in effects where effect.contains(time) {
             guard case .blur(let payload) = effect.payload else { continue }
-            let rawRect = payload.rect.cgRect(in: sourceSize)
+            let rawRect = payload.rect.cgRect(in: renderSize)
             let blurRect = rawRect.intersection(image.extent)
             guard blurRect.width > 0, blurRect.height > 0 else { continue }
 
-            let radius = max(0, payload.radius)
+            let radius = max(0, payload.radius * Double(effectiveScale))
             guard radius > 0 else { continue }
 
             let downsampleScale = Self.blurDownsampleScale(forRadius: radius, rectSize: blurRect.size)
@@ -402,10 +436,11 @@ public final class FrameCompositor: Sendable {
 
     // MARK: - Private: Cursor
 
-    /// Where a normalized cursor position lands in the (possibly zoomed) frame, and the zoom scale.
+    /// Where a normalized cursor position lands in the (possibly zoomed & scaled) frame,
+    /// and the combined cursor scale relative to source-pixel cursor assets.
     private func placement(of position: CGPoint, zoomTransform: FrameTransform) -> (point: CGPoint, scale: CGFloat) {
-        let w = sourceSize.width
-        let h = sourceSize.height
+        let w = renderSize.width
+        let h = renderSize.height
         // `.identity` (no zoom) carries a (0, 0) focus; without zoom the view is centred.
         let focus = zoomTransform == .identity
             ? CGPoint(x: 0.5, y: 0.5)
@@ -413,7 +448,7 @@ public final class FrameCompositor: Sendable {
         let s = CGFloat(zoomTransform.scale)
         let x = (position.x * w - focus.x * w) * s + w / 2
         let y = ((1 - position.y) * h - (1 - focus.y) * h) * s + h / 2
-        return (CGPoint(x: x, y: y), s)
+        return (CGPoint(x: x, y: y), s * effectiveScale)
     }
 
     private func applyRipple(_ ripple: CIImage, at position: CGPoint, zoomTransform: FrameTransform, over background: CIImage) -> CIImage {
@@ -768,12 +803,12 @@ public final class FrameCompositor: Sendable {
             ci = out
         }
 
-        // Clamp before blur to prevent edge fade; radius scales with downsample factor.
+        // Clamp before blur to prevent edge fade; radius scales with effective output scale & downsample factor.
         let smallExtent = ci.extent
         let clamped = ci.clampedToExtent()
         if let f = CIFilter(name: "CIGaussianBlur", parameters: [
             kCIInputImageKey: clamped,
-            kCIInputRadiusKey: 120.0 * downsampleFactor,
+            kCIInputRadiusKey: 120.0 * effectiveScale * downsampleFactor,
         ]), let out = f.outputImage {
             ci = out.cropped(to: smallExtent)
         }
@@ -815,15 +850,17 @@ public final class FrameCompositor: Sendable {
     // MARK: - Private: Output size computation
 
     private static func computeOutputSize(
-        sourceSize: CGSize,
+        renderSize: CGSize,
         backgroundStyle: BackgroundStyle,
-        outputScale: CGFloat
+        outputScale: CGFloat,
+        roundPadding: Bool
     ) -> CGSize {
-        guard backgroundStyle.enabled else { return sourceSize }
+        guard backgroundStyle.enabled else { return renderSize }
 
-        let padding = CGFloat(backgroundStyle.padding) * outputScale
-        let rawWidth  = sourceSize.width  + 2 * padding
-        let rawHeight = sourceSize.height + 2 * padding
+        let rawPadding = CGFloat(backgroundStyle.padding) * outputScale
+        let padding = roundPadding ? rawPadding.rounded() : rawPadding
+        let rawWidth  = renderSize.width  + 2 * padding
+        let rawHeight = renderSize.height + 2 * padding
 
         // Round up to even numbers (required by most video codecs).
         let w = CGFloat(Self.roundUpToEven(rawWidth))

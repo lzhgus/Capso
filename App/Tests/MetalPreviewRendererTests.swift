@@ -626,6 +626,195 @@ final class MetalPreviewRendererTests: XCTestCase {
         XCTAssertNotNil(delayedCoordinator.cursorOverlayProvider)
     }
 
+    func testEditorCoordinatorAutoZoomRunsOffMainThreadEvenWhenTelemetryAlreadyLoaded() async throws {
+        let videoURL = try EditorVideoFixture.make(frames: [(0, 40), (1, 80)], timescale: 1)
+        defer { try? FileManager.default.removeItem(at: videoURL) }
+        let telemetryURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-test-autozoom-bg-\(UUID().uuidString).json")
+
+        let detectGate = DispatchSemaphore(value: 0)
+        let detectStats = TelemetryLoaderStats()
+
+        let events: [CursorEvent] = [
+            CursorEvent(timestamp: 0.0, x: 0.2, y: 0.2, type: .move),
+            CursorEvent(timestamp: 1.0, x: 0.5, y: 0.5, type: .leftClick),
+            CursorEvent(timestamp: 1.1, x: 0.5, y: 0.5, type: .mouseUp),
+        ]
+
+        let project = RecordingProject(
+            sourceVideoURL: videoURL,
+            cursorTelemetryURL: telemetryURL,
+            showsCursor: true,
+            videoDuration: 3.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120)
+        )
+
+        let coordinator = EditorCoordinator(
+            project: project,
+            outputFormat: .mp4,
+            telemetryLoader: { _ in
+                CursorTelemetryData(recordingAreaWidth: 160, recordingAreaHeight: 120, events: events)
+            },
+            autoZoomDetector: { sortedTelemetry, duration in
+                detectStats.recordCall(wasMainThread: Thread.isMainThread)
+                detectGate.wait()
+                return AutoZoomDetector.detect(sortedTelemetry: sortedTelemetry, duration: duration)
+            }
+        )
+
+        // Wait until telemetry is completely loaded BEFORE calling autoZoom().
+        await coordinator.waitForTelemetryReady()
+
+        let autoZoomTask = Task { @MainActor in
+            await coordinator.autoZoom()
+        }
+
+        // Await detector entry while @MainActor remains responsive (proving off-main-thread execution).
+        try await waitUntil { detectStats.callCount == 1 }
+
+        // Prove @MainActor is not blocked while detection is paused on `detectGate`.
+        let mainActorResponsive = await Task { @MainActor in
+            coordinator.canAutoZoom
+        }.value
+        XCTAssertTrue(mainActorResponsive)
+
+        detectGate.signal()
+        let count = await autoZoomTask.value
+
+        XCTAssertEqual(detectStats.callCount, 1)
+        XCTAssertEqual(detectStats.mainThreadCallCount, 0, "AutoZoomDetector.detect must never run on @MainActor")
+        XCTAssertEqual(count, 1)
+        XCTAssertEqual(coordinator.project.zoomSegments.filter { $0.source == .auto }.count, 1)
+    }
+
+    func testPreviewOutputScaleQuantizesAndAppliesHysteresis() {
+        let source4K = CGSize(width: 3840, height: 2160)
+        let style = BackgroundStyle(enabled: true, colorType: .liquidGlass, padding: 40)
+
+        // 1200x800 preview of 4K (3920x2240 with padding): fitRatio ~ 0.306 -> quantizes to 0.375.
+        let smallScale = MetalPreviewRenderer.previewOutputScale(
+            sourceSize: source4K,
+            drawableSize: CGSize(width: 1200, height: 800),
+            backgroundStyle: style
+        )
+        XCTAssertEqual(smallScale, 0.375, accuracy: 1e-6)
+
+        // Tiny drawable clamps to minimum 0.25.
+        let tinyScale = MetalPreviewRenderer.previewOutputScale(
+            sourceSize: source4K,
+            drawableSize: CGSize(width: 300, height: 200),
+            backgroundStyle: style
+        )
+        XCTAssertEqual(tinyScale, 0.25, accuracy: 1e-6)
+
+        // Large drawable clamps to maximum 1.0.
+        let fullScale = MetalPreviewRenderer.previewOutputScale(
+            sourceSize: source4K,
+            drawableSize: CGSize(width: 4800, height: 3000),
+            backgroundStyle: style
+        )
+        XCTAssertEqual(fullScale, 1.0, accuracy: 1e-6)
+
+        // Hysteresis: slight jitter just across 0.375 boundary (fitRatio ~ 0.385) stays at 0.375.
+        let jitteredUp = MetalPreviewRenderer.previewOutputScale(
+            sourceSize: source4K,
+            drawableSize: CGSize(width: 1510, height: 950),
+            backgroundStyle: style,
+            currentScale: 0.375
+        )
+        XCTAssertEqual(jitteredUp, 0.375, accuracy: 1e-6)
+
+        // Meaningful enlarge well past hysteresis (fitRatio ~ 0.56) steps up to 0.625.
+        let enlarged = MetalPreviewRenderer.previewOutputScale(
+            sourceSize: source4K,
+            drawableSize: CGSize(width: 2200, height: 1400),
+            backgroundStyle: style,
+            currentScale: 0.375
+        )
+        XCTAssertEqual(enlarged, 0.625, accuracy: 1e-6)
+
+        // Meaningful shrink below 0.25 - hysteresis drops from 0.375 down to 0.25.
+        let shrunk = MetalPreviewRenderer.previewOutputScale(
+            sourceSize: source4K,
+            drawableSize: CGSize(width: 700, height: 450),
+            backgroundStyle: style,
+            currentScale: 0.375
+        )
+        XCTAssertEqual(shrunk, 0.25, accuracy: 1e-6)
+    }
+
+    func testFourKPreviewUsesQuantizedSubOneScaleAndSlightResizeDoesNotRebuildCompositor() throws {
+        let output = StubVideoOutput(pixelBufferAttributes: nil)
+        guard let renderer = MetalPreviewRenderer(player: AVPlayer(), videoOutput: output) else {
+            throw XCTSkip("Metal is unavailable")
+        }
+        let view = CountingDrawableMTKView(
+            frame: CGRect(x: 0, y: 0, width: 600, height: 400),
+            device: renderer.device
+        )
+        let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = view
+        defer { window.contentView = nil }
+        view.framebufferOnly = false
+        view.drawableSize = CGSize(width: 1200, height: 800)
+        view.isPaused = true
+        view.enableSetNeedsDisplay = true
+        view.delegate = renderer
+
+        let source4K = CGSize(width: 3840, height: 2160)
+        let liquidGlass = BackgroundStyle(
+            enabled: true,
+            colorType: .liquidGlass,
+            padding: 40,
+            cornerRadius: 24,
+            shadowEnabled: true,
+            shadowRadius: 16,
+            shadowOpacity: 0.5
+        )
+
+        // Before drawableSize is known, updateCompositor defers building a throwaway 4K compositor.
+        XCTAssertTrue(renderer.updateCompositor(sourceSize: source4K, backgroundStyle: liquidGlass))
+        XCTAssertEqual(renderer.compositorRebuildCount, 0)
+
+        // Delivering drawableSize builds the compositor once at quantized 0.375x (not 1.0x 4K).
+        renderer.mtkView(view, drawableSizeWillChange: view.drawableSize)
+        XCTAssertEqual(renderer.compositorRebuildCount, 1)
+        XCTAssertEqual(renderer.currentOutputScale, 0.375, accuracy: 1e-6)
+        let scaledOutput = try XCTUnwrap(renderer.currentCompositorOutputSize)
+        XCTAssertLessThan(scaledOutput.width, source4K.width * 0.5)
+        XCTAssertEqual(scaledOutput, CGSize(width: 1470, height: 840))
+
+        // Render an initial frame (small backing buffer is fine for verifying draw/cache flow).
+        output.enqueue(try makeTwoTonePixelBuffer(width: 64, height: 64))
+        renderer.draw(in: view)
+        XCTAssertEqual(renderer.renderedFrameCount, 1)
+        XCTAssertEqual(renderer.compositorRebuildCount, 1)
+
+        // Slight interactive resizes within the same quantized tier must NOT rebuild FrameCompositor
+        // and must reuse the paused rasterized texture after the first resize rasterize.
+        view.drawableSize = CGSize(width: 1240, height: 820)
+        renderer.mtkView(view, drawableSizeWillChange: view.drawableSize)
+        renderer.draw(in: view)
+        XCTAssertEqual(renderer.compositorRebuildCount, 1)
+        XCTAssertEqual(renderer.currentOutputScale, 0.375, accuracy: 1e-6)
+        let recompositesAfterFirstResize = renderer.recompositeCount
+
+        view.drawableSize = CGSize(width: 1180, height: 790)
+        renderer.mtkView(view, drawableSizeWillChange: view.drawableSize)
+        renderer.draw(in: view)
+        XCTAssertEqual(renderer.compositorRebuildCount, 1)
+        XCTAssertEqual(renderer.recompositeCount, recompositesAfterFirstResize)
+
+        // Large resize crossing tier boundary rebuilds FrameCompositor at higher quantized scale.
+        view.drawableSize = CGSize(width: 2400, height: 1600)
+        renderer.mtkView(view, drawableSizeWillChange: view.drawableSize)
+        renderer.draw(in: view)
+        XCTAssertEqual(renderer.compositorRebuildCount, 2)
+        XCTAssertEqual(renderer.currentOutputScale, 0.625, accuracy: 1e-6)
+        XCTAssertGreaterThan(renderer.recompositeCount, recompositesAfterFirstResize)
+    }
+
     private func makeTwoTonePixelBuffer(width: Int, height: Int) throws -> CVPixelBuffer {
         var buffer: CVPixelBuffer?
         let status = CVPixelBufferCreate(

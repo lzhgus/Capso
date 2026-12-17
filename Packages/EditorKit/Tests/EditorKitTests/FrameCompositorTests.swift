@@ -466,4 +466,217 @@ struct FrameCompositorTests {
         #expect(red(156, 20) == 0)
         #expect(red(164, 20) == 255)
     }
+
+    // MARK: - Sub-1.0 outputScale preview downsampling
+
+    @Test("Sub-1.0 outputScale downscales outputSize proportionally with and without background")
+    func subOneOutputScaleOutputSize() {
+        let source4K = CGSize(width: 3840, height: 2160)
+
+        let plainHalf = FrameCompositor(
+            sourceSize: source4K,
+            backgroundStyle: BackgroundStyle(enabled: false),
+            outputScale: 0.5
+        )
+        #expect(plainHalf.outputSize == CGSize(width: 1920, height: 1080))
+
+        let plainThreeEighths = FrameCompositor(
+            sourceSize: source4K,
+            backgroundStyle: BackgroundStyle(enabled: false),
+            outputScale: 0.375
+        )
+        #expect(plainThreeEighths.outputSize == CGSize(width: 1440, height: 810))
+
+        let style = BackgroundStyle(
+            enabled: true,
+            colorType: .liquidGlass,
+            padding: 40,
+            cornerRadius: 24,
+            shadowEnabled: true,
+            shadowRadius: 16,
+            shadowOpacity: 0.5
+        )
+        let fullGlass = FrameCompositor(sourceSize: source4K, backgroundStyle: style, outputScale: 1.0)
+        let halfGlass = FrameCompositor(sourceSize: source4K, backgroundStyle: style, outputScale: 0.5)
+        let quarterGlass = FrameCompositor(sourceSize: source4K, backgroundStyle: style, outputScale: 0.25)
+
+        #expect(fullGlass.outputSize == CGSize(width: 3920, height: 2240))
+        #expect(halfGlass.outputSize == CGSize(width: 1960, height: 1120))
+        #expect(quarterGlass.outputSize == CGSize(width: 980, height: 560))
+        #expect(halfGlass.debugFrameRect == CGRect(x: 20, y: 20, width: 1920, height: 1080))
+        #expect(quarterGlass.debugFrameRect == CGRect(x: 10, y: 10, width: 960, height: 540))
+    }
+
+    @Test("Sub-1.0 outputScale scales rounded corners, drop shadow, and padding in lockstep")
+    func subOneOutputScaleBackgroundRoundedShadowAlignment() throws {
+        let sourceSize = CGSize(width: 400, height: 240)
+        let style = BackgroundStyle(
+            enabled: true,
+            colorType: .solid,
+            solidColor: .white,
+            padding: 40,
+            cornerRadius: 60,
+            shadowEnabled: true,
+            shadowRadius: 12,
+            shadowOpacity: 0.8
+        )
+
+        let half = FrameCompositor(sourceSize: sourceSize, backgroundStyle: style, outputScale: 0.5)
+        #expect(half.outputSize == CGSize(width: 240, height: 160))
+        #expect(half.debugFrameRect == CGRect(x: 20, y: 20, width: 200, height: 120))
+
+        // Shadow extent should expand by 3 * (shadowRadius * 0.5) = 18px around frameRect.
+        let shadowExtent = try #require(half.debugCachedShadow?.extent)
+        #expect(shadowExtent == half.debugFrameRect.insetBy(dx: -18, dy: -18))
+
+        let composed = half.compose(
+            frame: makeTestImage(width: 400, height: 240, color: .red),
+            zoomTransform: .identity,
+            cursorPosition: nil,
+            cursorImage: nil
+        )
+        #expect(composed.extent == CGRect(x: 0, y: 0, width: 240, height: 160))
+
+        let w = 240, h = 160
+        let bytes = renderedBytes(composed, width: w, height: h)
+        func pixel(_ x: Int, _ yFromBottom: Int) -> (r: UInt8, g: UInt8, b: UInt8) {
+            let row = h - 1 - yFromBottom
+            let i = (row * w + x) * 4
+            return (bytes[i], bytes[i + 1], bytes[i + 2])
+        }
+
+        // Center of frame is pure red video content.
+        let center = pixel(120, 80)
+        #expect(center.r > 240 && center.g < 15 && center.b < 15)
+
+        // Outer padding corner (far from shadow) is pure white canvas.
+        let outerCorner = pixel(1, 1)
+        #expect(outerCorner.r > 245 && outerCorner.g > 245 && outerCorner.b > 245)
+
+        // Just outside the right edge of frameRect (x = 221, mid-height y = 80), shadow darkens white canvas
+        // and feathers lighter further out (x = 226) toward the outer white corner.
+        let nearShadow = pixel(221, 80)
+        let midShadow = pixel(226, 80)
+        #expect(nearShadow.r < 220 && nearShadow.g < 220 && nearShadow.b < 220, "expected darkened shadow at (221,80), got \(nearShadow)")
+        #expect(midShadow.r > nearShadow.r && midShadow.r < outerCorner.r, "expected smooth outward feathering: near=\(nearShadow.r) mid=\(midShadow.r) outer=\(outerCorner.r)")
+
+        // Rounded corner vertex of frameRect (x = 21, y = 21) is clipped away by scaled cornerRadius (30px),
+        // showing background/shadow rather than pure red video.
+        let clippedCorner = pixel(21, 21)
+        #expect(clippedCorner.g > 40 || clippedCorner.r < 200, "expected rounded corner clip at (21,21), got \(clippedCorner)")
+    }
+
+    @Test("Sub-1.0 outputScale aligns blur rect, scaled blur radius, cursor, ripple, and zoom")
+    func subOneOutputScaleEffectsAndCursorAlignment() {
+        let width = 400
+        let height = 200
+        let halfW = 200
+        let halfH = 100
+
+        // Split frame: left half black, right half white (seam at x = 200 in source -> x = 100 at 0.5x).
+        let black = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 200, height: height))
+        let white = CIImage(color: .white).cropped(to: CGRect(x: 200, y: 0, width: 200, height: height))
+        let splitFrame = white.composited(over: black).cropped(to: CGRect(x: 0, y: 0, width: width, height: height))
+
+        let blurEffect = RecordingEffectSegment(
+            startTime: 0,
+            endTime: 5,
+            payload: .blur(BlurEffectPayload(rect: NormalizedRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5), radius: 24))
+        )
+
+        let compositor = FrameCompositor(
+            sourceSize: CGSize(width: width, height: height),
+            backgroundStyle: BackgroundStyle(enabled: false),
+            outputScale: 0.5
+        )
+        #expect(compositor.outputSize == CGSize(width: halfW, height: halfH))
+
+        // 1. Blur alignment at 0.5x: seam at x = 100 softened inside y in [25, 75), sharp outside.
+        let blurred = compositor.compose(
+            frame: splitFrame,
+            zoomTransform: .identity,
+            cursorPosition: nil,
+            cursorImage: nil,
+            blurEffects: [blurEffect],
+            time: 1.0
+        )
+        #expect(blurred.extent == CGRect(x: 0, y: 0, width: halfW, height: halfH))
+        let blurBytes = renderedBytes(blurred, width: halfW, height: halfH)
+        func red(_ bytes: [UInt8], _ x: Int, _ row: Int) -> UInt8 { bytes[(row * halfW + x) * 4] }
+        #expect(red(blurBytes, 97, 50) > 25 && red(blurBytes, 97, 50) < 230)
+        #expect(red(blurBytes, 103, 50) > 25 && red(blurBytes, 103, 50) < 230)
+        #expect(red(blurBytes, 97, 10) == 0)
+        #expect(red(blurBytes, 103, 10) == 255)
+
+        // 2. Cursor + ripple alignment & proportional sizing at 0.5x.
+        let cursor = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 20, height: 20))
+        let ripple = CIImage(color: .green).cropped(to: CGRect(x: -20, y: -20, width: 40, height: 40))
+        let withCursor = compositor.compose(
+            frame: makeTestImage(width: width, height: height, color: .black),
+            zoomTransform: .identity,
+            cursorPosition: CGPoint(x: 0.25, y: 0.5),
+            cursorImage: cursor,
+            clickRipple: ripple
+        )
+        let cursorBytes = renderedBytes(withCursor, width: halfW, height: halfH)
+        var greenXs: [Int] = [], greenYs: [Int] = []
+        var whiteXs: [Int] = [], whiteYs: [Int] = []
+        for row in 0..<halfH {
+            for x in 0..<halfW {
+                let i = (row * halfW + x) * 4
+                let r = cursorBytes[i], g = cursorBytes[i + 1], b = cursorBytes[i + 2]
+                if r > 200 && g > 200 && b > 200 {
+                    whiteXs.append(x); whiteYs.append(row)
+                } else if g > 200 && r < 50 {
+                    greenXs.append(x); greenYs.append(row)
+                }
+            }
+        }
+        #expect(!greenXs.isEmpty && !whiteXs.isEmpty)
+        if !greenXs.isEmpty {
+            let rippleCenterX = Double(greenXs.min()! + greenXs.max()!) / 2.0
+            let rippleCenterY = Double(greenYs.min()! + greenYs.max()!) / 2.0
+            let rippleSpanX = greenXs.max()! - greenXs.min()! + 1
+            // Centered at (0.25 * 200, 0.5 * 100) = (50, 50), scaled from 40px -> ~20px wide.
+            #expect(abs(rippleCenterX - 50.0) < 2.0)
+            #expect(abs(rippleCenterY - 50.0) < 2.0)
+            #expect(abs(rippleSpanX - 20) <= 2, "expected ~20px scaled ripple width, got \(rippleSpanX)")
+        }
+        if !whiteXs.isEmpty {
+            let cursorSpanX = whiteXs.max()! - whiteXs.min()! + 1
+            // 20px source cursor scaled by 0.5 -> ~10px wide.
+            #expect(abs(cursorSpanX - 10) <= 2, "expected ~10px scaled cursor width, got \(cursorSpanX)")
+        }
+
+        // 3. Zoom transform at 0.5x: focusing 2x on the seam at (0.5, 0.5) keeps seam centered at x = 100,
+        //    and focusing 2x on (0.25, 0.5) shifts the x=0.5 seam to the right edge (x = 200), making frame all black.
+        let zoomedLeft = compositor.compose(
+            frame: splitFrame,
+            zoomTransform: FrameTransform(scale: 2.0, translateX: 0.25, translateY: 0.5),
+            cursorPosition: CGPoint(x: 0.25, y: 0.5),
+            cursorImage: cursor
+        )
+        #expect(zoomedLeft.extent == CGRect(x: 0, y: 0, width: halfW, height: halfH))
+        let zoomedBytes = renderedBytes(zoomedLeft, width: halfW, height: halfH)
+        // Far left and far right background (away from centered cursor) must both be black from the left half.
+        #expect(red(zoomedBytes, 10, 10) == 0)
+        #expect(red(zoomedBytes, 190, 10) == 0)
+        // Cursor at focus (0.25, 0.5) lands at viewport center (100, 50) and scales by 2.0 * 0.5 = 1.0 -> ~20px wide.
+        var zoomedWhiteXs: [Int] = []
+        for row in 0..<halfH {
+            for x in 0..<halfW {
+                let i = (row * halfW + x) * 4
+                if zoomedBytes[i] > 200 && zoomedBytes[i + 1] > 200 && zoomedBytes[i + 2] > 200 {
+                    zoomedWhiteXs.append(x)
+                }
+            }
+        }
+        #expect(!zoomedWhiteXs.isEmpty)
+        if !zoomedWhiteXs.isEmpty {
+            let span = zoomedWhiteXs.max()! - zoomedWhiteXs.min()! + 1
+            #expect(abs(span - 20) <= 2, "expected 2x zoomed 0.5x cursor width ~20px, got \(span)")
+            let center = Double(zoomedWhiteXs.min()! + zoomedWhiteXs.max()!) / 2.0
+            #expect(abs(center - 107.6) < 4.0, "expected cursor centered near viewport center, got \(center)")
+        }
+    }
 }
