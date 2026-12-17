@@ -32,6 +32,7 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         let url: URL
         let format: ScreenshotOutputFormat
         let quality: Double
+        var lastAccessedAt: Date
     }
 
     private final class InFlightOperation: @unchecked Sendable {
@@ -139,10 +140,12 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         }
 
         let outcome: LookupOutcome = try lock.withLock {
-            if let cached = cachedEntries[id],
+            if var cached = cachedEntries[id],
                cached.format == output.format,
                cached.quality == output.quality,
                fileManager.isReadableFile(atPath: cached.url.path) {
+                cached.lastAccessedAt = Date()
+                cachedEntries[id] = cached
                 return .cached(cached.url)
             }
             if let existing = inFlightOperations[key] {
@@ -195,10 +198,13 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
 
             do {
                 let writtenURL = try lock.withLock { () throws -> URL in
-                    if let cached = cachedEntries[id],
+                    let now = Date()
+                    if var cached = cachedEntries[id],
                        cached.format == output.format,
                        cached.quality == output.quality,
                        fileManager.isReadableFile(atPath: cached.url.path) {
+                        cached.lastAccessedAt = now
+                        cachedEntries[id] = cached
                         return cached.url
                     }
 
@@ -213,7 +219,8 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
                     cachedEntries[id] = CachedEntry(
                         url: fileURL,
                         format: output.format,
-                        quality: output.quality
+                        quality: output.quality,
+                        lastAccessedAt: now
                     )
                     return fileURL
                 }
@@ -242,6 +249,15 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
                   fileManager.fileExists(atPath: entry.url.path) else { return }
 
             try fileManager.removeItem(at: entry.url)
+        }
+    }
+
+    /// Relinquishes the in-memory cache pin for `id` without deleting the file
+    /// on disk so receiving apps or the clipboard can continue reading it until
+    /// normal `staleFileAge` pruning removes it.
+    public func releaseCacheEntry(for id: UUID) {
+        lock.withLock {
+            _ = cachedEntries.removeValue(forKey: id)
         }
     }
 
@@ -280,8 +296,19 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
     private func pruneStaleFilesLocked(referenceDate: Date) throws -> [URL] {
         guard fileManager.fileExists(atPath: directory.path) else { return [] }
 
-        let preservedURLs = Set(cachedEntries.values.map { $0.url.standardizedFileURL })
         let cutoff = referenceDate.addingTimeInterval(-staleFileAge)
+        let activeInFlightIDs = Set(inFlightOperations.keys.map(\.id))
+        cachedEntries = cachedEntries.filter { id, entry in
+            if activeInFlightIDs.contains(id) {
+                return true
+            }
+            guard entry.lastAccessedAt >= cutoff else {
+                return false
+            }
+            return fileManager.fileExists(atPath: entry.url.path)
+        }
+
+        let preservedURLs = Set(cachedEntries.values.map { $0.url.resolvingSymlinksInPath().standardizedFileURL })
         let fileURLs = try fileManager.contentsOfDirectory(
             at: directory,
             includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
@@ -290,7 +317,7 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
 
         var removed: [URL] = []
         for fileURL in fileURLs where Self.prunableExtensions.contains(fileURL.pathExtension.lowercased()) {
-            let standardizedURL = fileURL.standardizedFileURL
+            let standardizedURL = fileURL.resolvingSymlinksInPath().standardizedFileURL
             guard !preservedURLs.contains(standardizedURL) else { continue }
 
             let values = try fileURL.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey])

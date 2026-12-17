@@ -1818,12 +1818,15 @@ final class HistoryCoordinator {
                FileManager.default.isReadableFile(atPath: preferredFileURL.path) {
                 return preferredFileURL
             }
-            return try self.dragFileStore.fileURL(
+            let tempID = UUID()
+            let fileURL = try self.dragFileStore.fileURL(
                 for: image,
-                id: UUID(),
+                id: tempID,
                 output: self.settings.screenshotOutputOptions,
                 template: self.settings.screenshotFilenameTemplate
             )
+            self.dragFileStore.releaseCacheEntry(for: tempID)
+            return fileURL
         }
     }
 
@@ -1914,8 +1917,11 @@ final class HistoryCoordinator {
             switch prepared {
             case .image(let payload):
                 ScreenshotClipboard.writePreparedPayload(payload, to: pasteboard)
-            case .fileURL(let fileURL, _):
+            case .fileURL(let fileURL, let tempID):
                 ScreenshotClipboard.writeFilePath(fileURL, to: pasteboard)
+                if let tempID {
+                    dragFileStore.releaseCacheEntry(for: tempID)
+                }
             }
         }
 

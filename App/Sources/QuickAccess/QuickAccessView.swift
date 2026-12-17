@@ -498,8 +498,12 @@ struct QuickAccessView: View {
         dragPreparationTask?.cancel()
         dragPreparationTask = nil
 
-        // The app that received a dropped file may read it long after the card closes; stale-file pruning removes it later.
-        guard !didDropDragFile else { return }
+        // The app that received a dropped file may read it long after the card closes;
+        // relinquish the in-memory pin so stale-file pruning removes it once it ages out.
+        if didDropDragFile {
+            dragFileStore.releaseCacheEntry(for: dragFileID)
+            return
+        }
 
         let ownedURL = ownsPreparedDragFile ? preparedDragFileURL : nil
         preparedDragFileURL = nil

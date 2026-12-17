@@ -151,6 +151,48 @@ struct QuickAccessDragFileStoreTests {
         #expect(FileManager.default.fileExists(atPath: activeURL.path))
     }
 
+    @Test("expires cached entries older than staleFileAge during pruning in a long-lived store")
+    func expiresStaleCachedEntriesDuringPruning() throws {
+        let directory = temporaryDirectory()
+        defer { remove(directory) }
+        let store = QuickAccessDragFileStore(directory: directory, staleFileAge: 60)
+        let id = UUID()
+        let url = try store.fileURL(for: try makeImage(), id: id)
+
+        // Advance past staleFileAge while file modificationDate is still its creation time.
+        let futureReference = Date().addingTimeInterval(120)
+        let removed = try store.pruneStaleFiles(referenceDate: futureReference)
+
+        #expect(removed.map(\.lastPathComponent) == [url.lastPathComponent])
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+    }
+
+    @Test("releaseCacheEntry preserves fresh files on disk and allows pruning once stale")
+    func releaseCacheEntryAllowsPruningOnceStale() throws {
+        let directory = temporaryDirectory()
+        defer { remove(directory) }
+        let now = Date()
+        let store = QuickAccessDragFileStore(directory: directory, staleFileAge: 60)
+        let id = UUID()
+        let url = try store.fileURL(for: try makeImage(), id: id)
+
+        store.releaseCacheEntry(for: id)
+
+        // Fresh file remains readable for clipboard paste / drop recipients.
+        let removedWhileFresh = try store.pruneStaleFiles(referenceDate: now)
+        #expect(removedWhileFresh.isEmpty)
+        #expect(FileManager.default.isReadableFile(atPath: url.path))
+
+        // Once aged past staleFileAge, it is no longer pinned and is pruned.
+        try FileManager.default.setAttributes(
+            [.modificationDate: now.addingTimeInterval(-120)],
+            ofItemAtPath: url.path
+        )
+        let removedWhenStale = try store.pruneStaleFiles(referenceDate: now)
+        #expect(removedWhenStale.map(\.lastPathComponent) == [url.lastPathComponent])
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+    }
+
     @Test("reports encoding failure without creating a file")
     func reportsEncodingFailure() throws {
         let directory = temporaryDirectory()
