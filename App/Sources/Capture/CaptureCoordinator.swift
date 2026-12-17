@@ -32,6 +32,11 @@ final class CaptureCoordinator {
     /// - When the stack overflows, `[0]` (the oldest) slides off-screen to
     ///   the left and the rest shift down one slot
     private var quickAccessWindows: [QuickAccessWindow] = []
+    @ObservationIgnored private var quickAccessHideDepth = 0
+    @ObservationIgnored private var hiddenQuickAccessWindows: [QuickAccessWindow] = []
+    @ObservationIgnored private var deferredQuickAccessPresentations: [(window: QuickAccessWindow, sourceFrame: NSRect?)] = []
+    @ObservationIgnored private var quickAccessHideCommitTask: Task<Void, Never>?
+    @ObservationIgnored private var quickAccessHideCommitGeneration: UInt64 = 0
     @ObservationIgnored private var quickAccessDisplayTimer: Timer?
     @ObservationIgnored private var quickAccessDisplayChanges: AnyCancellable?
     /// Brings back the last Quick Access screenshot that was closed, timed out or pushed out of the stack.
@@ -1461,24 +1466,59 @@ final class CaptureCoordinator {
     }
 
     /// Quick Access previews show the preceding capture and must be absent
-    /// from any new screenshot. Hide only visible cards for the sampling
-    /// interval, then restore them immediately without blocking the main thread.
+    /// from any new screenshot. Reference-count hiding across overlapping
+    /// captures so cards remain hidden until every active sampling interval
+    /// finishes, and defer any newly created cards until then.
     func withQuickAccessHidden<T>(_ operation: @MainActor () async throws -> T) async rethrows -> T {
-        let visibleWindows = quickAccessWindows.filter(\.isVisible)
-        guard !visibleWindows.isEmpty else {
-            return try await operation()
-        }
-        hideQuickAccessWindowsImmediately(visibleWindows)
-        CATransaction.flush()
-        // Wait one display frame asynchronously so WindowServer commits the
-        // orderOut before display capture runs, without blocking the main thread.
-        try? await Task.sleep(for: .milliseconds(16))
+        quickAccessHideDepth += 1
         defer {
-            visibleWindows
-                .filter { window in quickAccessWindows.contains { $0 === window } }
-                .forEach { $0.orderFrontRegardless() }
+            quickAccessHideDepth -= 1
+            if quickAccessHideDepth == 0 {
+                quickAccessHideCommitTask = nil
+                restoreQuickAccessAfterCapture()
+            }
         }
+
+        let newlyVisibleWindows = quickAccessWindows.filter { window in
+            window.isVisible && !hiddenQuickAccessWindows.contains { $0 === window }
+        }
+        if !newlyVisibleWindows.isEmpty {
+            hiddenQuickAccessWindows.append(contentsOf: newlyVisibleWindows)
+            hideQuickAccessWindowsImmediately(newlyVisibleWindows)
+            CATransaction.flush()
+            // Wait one display frame asynchronously so WindowServer commits the
+            // orderOut before display capture runs, without blocking the main thread.
+            quickAccessHideCommitGeneration &+= 1
+            let generation = quickAccessHideCommitGeneration
+            let commitTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(16))
+                if let self, self.quickAccessHideCommitGeneration == generation {
+                    self.quickAccessHideCommitTask = nil
+                }
+            }
+            quickAccessHideCommitTask = commitTask
+            await commitTask.value
+        } else if let pendingCommitTask = quickAccessHideCommitTask {
+            // An earlier overlapping capture just ordered Quick Access out and
+            // is still waiting for WindowServer to commit that frame.
+            await pendingCommitTask.value
+        }
+
         return try await operation()
+    }
+
+    private func restoreQuickAccessAfterCapture() {
+        let windowsToRestore = hiddenQuickAccessWindows
+        hiddenQuickAccessWindows = []
+        let deferredPresentations = deferredQuickAccessPresentations
+        deferredQuickAccessPresentations = []
+
+        for window in windowsToRestore where quickAccessWindows.contains(where: { $0 === window }) {
+            window.orderFrontRegardless()
+        }
+        for presentation in deferredPresentations where quickAccessWindows.contains(where: { $0 === presentation.window }) {
+            presentation.window.show(from: presentation.sourceFrame)
+        }
     }
 
     /// `QuickAccessWindow` normally uses the utility-window transition. That
@@ -2408,6 +2448,8 @@ final class CaptureCoordinator {
         // previews will slide down one slot as part of the restack below.
         while quickAccessWindows.count >= maxQuickAccessStackSize {
             let oldest = quickAccessWindows.removeFirst()
+            hiddenQuickAccessWindows.removeAll { $0 === oldest }
+            deferredQuickAccessPresentations.removeAll { $0.window === oldest }
             oldest.onDismissedUnused?()
             oldest.slideOffLeftAndClose()
         }
@@ -2592,7 +2634,12 @@ final class CaptureCoordinator {
         quickAccessWindows.append(window)
         restackQuickAccessWindows(excluding: window)
         // A card on another display should animate in place.
-        window.show(from: pointerDisplayID == nil ? animationSourceFrame : nil)
+        let sourceFrame = pointerDisplayID == nil ? animationSourceFrame : nil
+        if quickAccessHideDepth > 0 {
+            deferredQuickAccessPresentations.append((window: window, sourceFrame: sourceFrame))
+        } else {
+            window.show(from: sourceFrame)
+        }
         if quickAccessDisplayChanges == nil {
             observeQuickAccessDisplayChanges()
         }
@@ -2610,6 +2657,8 @@ final class CaptureCoordinator {
     func closeAllQuickAccess() {
         let windows = quickAccessWindows
         quickAccessWindows = []
+        hiddenQuickAccessWindows = []
+        deferredQuickAccessPresentations = []
         stopTrackingQuickAccessDisplay()
         windows.forEach { $0.close() }
     }
@@ -2638,6 +2687,8 @@ final class CaptureCoordinator {
             return
         }
         quickAccessWindows.remove(at: idx)
+        hiddenQuickAccessWindows.removeAll { $0 === window }
+        deferredQuickAccessPresentations.removeAll { $0.window === window }
         window.close()
         if quickAccessWindows.isEmpty {
             stopTrackingQuickAccessDisplay()

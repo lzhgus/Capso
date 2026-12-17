@@ -705,6 +705,127 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         XCTAssertFalse(preview.isVisible, "A card closed during async capture must not be restored")
     }
 
+    func testOverlappingWithQuickAccessHiddenKeepsCardsHiddenUntilAllCapturesFinish() async throws {
+        let suiteName = "CaptureQuickAccessOverlapTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        let settings = AppSettings(defaults: defaults)
+        settings.quickAccessAutoClose = false
+        let coordinator = CaptureCoordinator(settings: settings)
+        let preview = coordinator.showQuickAccess(
+            for: CaptureResult(
+                image: try makeImage(),
+                mode: .area,
+                captureRect: CGRect(x: 0, y: 0, width: 8, height: 6)
+            ),
+            entryID: UUID(),
+            autoUpload: false
+        )
+        defer {
+            coordinator.closeAllQuickAccess()
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+        settleRunLoop(for: 0.5)
+        XCTAssertTrue(preview.isVisible)
+
+        var releaseFirst: CheckedContinuation<Void, Never>?
+        var releaseSecond: CheckedContinuation<Void, Never>?
+        var firstEntered: CheckedContinuation<Void, Never>?
+        var secondEntered: CheckedContinuation<Void, Never>?
+
+        let firstTask = Task { @MainActor in
+            await coordinator.withQuickAccessHidden {
+                firstEntered?.resume()
+                firstEntered = nil
+                await withCheckedContinuation { continuation in
+                    releaseFirst = continuation
+                }
+            }
+        }
+
+        await withCheckedContinuation { continuation in
+            if releaseFirst != nil {
+                continuation.resume()
+            } else {
+                firstEntered = continuation
+            }
+        }
+        XCTAssertFalse(preview.isVisible, "First capture must hide Quick Access")
+
+        let secondTask = Task { @MainActor in
+            await coordinator.withQuickAccessHidden {
+                secondEntered?.resume()
+                secondEntered = nil
+                await withCheckedContinuation { continuation in
+                    releaseSecond = continuation
+                }
+                return preview.isVisible
+            }
+        }
+
+        await withCheckedContinuation { continuation in
+            if releaseSecond != nil {
+                continuation.resume()
+            } else {
+                secondEntered = continuation
+            }
+        }
+
+        // Complete the first capture while the second capture is still sampling.
+        releaseFirst?.resume()
+        releaseFirst = nil
+        await firstTask.value
+
+        XCTAssertFalse(
+            preview.isVisible,
+            "Quick Access must stay hidden while an overlapping capture is still active"
+        )
+
+        // Now finish the second capture; Quick Access should be restored.
+        releaseSecond?.resume()
+        releaseSecond = nil
+        let wasVisibleAtEndOfSecond = await secondTask.value
+        XCTAssertFalse(wasVisibleAtEndOfSecond)
+        XCTAssertTrue(preview.isVisible, "Quick Access should return once all overlapping captures finish")
+    }
+
+    func testNewQuickAccessCardCreatedDuringCaptureStaysHiddenUntilCaptureFinishes() async throws {
+        let suiteName = "CaptureQuickAccessDeferredShowTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        let settings = AppSettings(defaults: defaults)
+        settings.quickAccessAutoClose = false
+        let coordinator = CaptureCoordinator(settings: settings)
+        defer {
+            coordinator.closeAllQuickAccess()
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+
+        let image = try makeImage()
+        let (createdWindow, wasVisibleDuringCapture): (QuickAccessWindow, Bool) = await coordinator.withQuickAccessHidden {
+            let window = coordinator.showQuickAccess(
+                for: CaptureResult(
+                    image: image,
+                    mode: .area,
+                    captureRect: CGRect(x: 0, y: 0, width: 8, height: 6)
+                ),
+                entryID: UUID(),
+                autoUpload: false
+            )
+            return (window, window.isVisible)
+        }
+
+        XCTAssertFalse(
+            wasVisibleDuringCapture,
+            "A Quick Access card created while another capture is sampling must stay hidden"
+        )
+        settleRunLoop(for: 0.5)
+        XCTAssertTrue(
+            createdWindow.isVisible,
+            "Deferred Quick Access card should appear once the active capture finishes"
+        )
+    }
+
     private func makeWindow(
         autoClose: Bool,
         interval: Int = 5,
