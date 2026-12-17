@@ -206,6 +206,16 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         )
         window.onSave?()
 
+        let deadline = Date(timeIntervalSinceNow: 2)
+        while Date() < deadline {
+            if let currentPath = pasteboard.string(forType: .string),
+               URL(fileURLWithPath: currentPath).resolvingSymlinksInPath()
+                != URL(fileURLWithPath: temporaryPath).resolvingSymlinksInPath() {
+                break
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+        }
+
         let savedPath = try XCTUnwrap(pasteboard.string(forType: .string))
         let savedFiles = try FileManager.default.contentsOfDirectory(
             at: exportDirectory,
@@ -241,6 +251,138 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         ))
 
         XCTAssertEqual(pasteboard.string(forType: .string), sourceURL.path)
+    }
+
+    func testAutoSaveAndImageClipboardReuseSingleEncodeWhenFormatsMatch() throws {
+        let cases: [(ScreenshotOutputFormat, ScreenshotClipboardFormat, NSPasteboard.PasteboardType)] = [
+            (.png, .png, .png),
+            (.jpeg, .jpeg, NSPasteboard.PasteboardType("public.jpeg")),
+        ]
+
+        for (outputFormat, clipboardFormat, expectedType) in cases {
+            let exportDirectory = FileManager.default.temporaryDirectory
+                .appendingPathComponent("SingleEncodeTests-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: exportDirectory, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: exportDirectory) }
+
+            let config = CaptureCoordinator.ScreenshotDeliveryConfiguration(
+                autoCopy: true,
+                autoSave: true,
+                clipboardContent: .image,
+                clipboardFormat: clipboardFormat,
+                outputOptions: ScreenshotOutputOptions(format: outputFormat, quality: 0.85),
+                exportDirectory: exportDirectory,
+                filenameTemplate: "SingleEncode"
+            )
+
+            var outputEncodeCount = 0
+            var clipboardEncodeCount = 0
+            let payload = CaptureCoordinator.prepareDeliveryPayload(
+                for: try makeCaptureResult(),
+                entryID: UUID(),
+                config: config,
+                encodeOutput: { image, format, quality in
+                    outputEncodeCount += 1
+                    return ImageEncoders.default.encode(image, format: format, quality: quality)
+                },
+                encodeClipboard: { _, _ in
+                    clipboardEncodeCount += 1
+                    return nil
+                }
+            )
+
+            XCTAssertEqual(outputEncodeCount, 1)
+            XCTAssertEqual(clipboardEncodeCount, 0, "Matching clipboard format must reuse the Auto-Save encoded bytes")
+            let savedURL = try XCTUnwrap(payload.savedFileURL)
+            let savedData = try Data(contentsOf: savedURL)
+            guard case let .imageData(clipboardData, pasteboardType)? = payload.clipboardPayload else {
+                XCTFail("Expected imageData clipboard payload")
+                return
+            }
+            XCTAssertEqual(pasteboardType, expectedType)
+            XCTAssertEqual(clipboardData, savedData)
+        }
+    }
+
+    func testAutoSaveAndImageClipboardEncodeSeparatelyWhenFormatsDiffer() throws {
+        let exportDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MismatchedEncodeTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: exportDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: exportDirectory) }
+
+        let config = CaptureCoordinator.ScreenshotDeliveryConfiguration(
+            autoCopy: true,
+            autoSave: true,
+            clipboardContent: .image,
+            clipboardFormat: .tiff,
+            outputOptions: ScreenshotOutputOptions(format: .png, quality: 0.85),
+            exportDirectory: exportDirectory,
+            filenameTemplate: "MismatchEncode"
+        )
+
+        var outputEncodeCount = 0
+        var clipboardEncodeCount = 0
+        let payload = CaptureCoordinator.prepareDeliveryPayload(
+            for: try makeCaptureResult(),
+            entryID: UUID(),
+            config: config,
+            encodeOutput: { image, format, quality in
+                outputEncodeCount += 1
+                return ImageEncoders.default.encode(image, format: format, quality: quality)
+            },
+            encodeClipboard: { image, _ in
+                clipboardEncodeCount += 1
+                return ImageUtilities.tiffData(from: image)
+            }
+        )
+
+        XCTAssertEqual(outputEncodeCount, 1)
+        XCTAssertEqual(clipboardEncodeCount, 1)
+        XCTAssertNotNil(payload.savedFileURL)
+        guard case let .imageData(clipboardData, pasteboardType)? = payload.clipboardPayload else {
+            XCTFail("Expected imageData clipboard payload")
+            return
+        }
+        XCTAssertEqual(pasteboardType, .tiff)
+        XCTAssertFalse(clipboardData.isEmpty)
+    }
+
+    func testScreenshotSavePanelWritesAtomicallyOffMainThreadWhenAsync() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AsyncSavePanel-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        var scheduled: (@MainActor () -> Void)?
+        var savedURL: URL?
+        let done = expectation(description: "async save completion")
+        let presentation = SavePanelPresentation(
+            schedule: { scheduled = $0 },
+            chooseURL: { panel in
+                directory.appendingPathComponent(panel.nameFieldStringValue)
+            }
+        )
+
+        ScreenshotSavePanel.save(
+            try makeCaptureResult().image,
+            output: ScreenshotOutputOptions(format: .png, quality: 0.85),
+            date: Date(timeIntervalSince1970: 1_800),
+            sourceAppName: "Notes",
+            sourceWindowTitle: "Draft",
+            template: "AsyncSave",
+            presentation: presentation,
+            writesAsynchronously: true
+        ) { url in
+            savedURL = url
+            done.fulfill()
+        }
+
+        try XCTUnwrap(scheduled)()
+        wait(for: [done], timeout: 2.0)
+
+        let url = try XCTUnwrap(savedURL)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertFalse(try Data(contentsOf: url).isEmpty)
     }
 
     private func makeSettings() -> AppSettings {

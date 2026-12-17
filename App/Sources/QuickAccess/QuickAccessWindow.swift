@@ -40,9 +40,84 @@ final class QuickAccessWindow: NSPanel {
     private let transitionImage: NSImage
     private(set) var targetScreen: NSScreen
 
+    @MainActor
+    private final class PreferredFileState {
+        var url: URL?
+        var isAutoSavePending: Bool
+
+        init(url: URL?, isAutoSavePending: Bool) {
+            self.url = url
+            self.isAutoSavePending = isAutoSavePending
+        }
+    }
+
+    private let preferredFileState: PreferredFileState
+
+    var preferredFileURL: URL? {
+        get { preferredFileState.url }
+        set { preferredFileState.url = newValue }
+    }
+
+    var isAutoSavePending: Bool {
+        get { preferredFileState.isAutoSavePending }
+        set { preferredFileState.isAutoSavePending = newValue }
+    }
+
     var canFollowPointer: Bool {
         isVisible && !isClosing && !isAnimatingEntrance && transitionWindow == nil
             && alphaValueBeforeDrag == nil && !isAutoDismissSuspended
+    }
+
+    /// Generate the aspect-fill cropped, Retina-bounded thumbnail used by Quick
+    /// Access. Safe to invoke from any background thread.
+    nonisolated static func makeThumbnail(
+        from image: CGImage,
+        displayScale: CGFloat,
+        interpolationQuality: CGInterpolationQuality = .high
+    ) -> CGImage {
+        let clampedScale = max(2, displayScale)
+        let imageWidth = CGFloat(image.width)
+        let imageHeight = CGFloat(image.height)
+        guard imageWidth > 0, imageHeight > 0 else { return image }
+
+        // Match the view's centered aspect-fill crop before downsampling, so
+        // panoramic and portrait captures do not get enlarged from a thin strip.
+        let cropWidth = min(imageWidth, imageHeight * 268 / 142)
+        let cropHeight = min(imageHeight, imageWidth * 142 / 268)
+        let cropped = image.cropping(to: CGRect(
+            x: (imageWidth - cropWidth) / 2,
+            y: (imageHeight - cropHeight) / 2,
+            width: cropWidth,
+            height: cropHeight
+        )) ?? image
+
+        let maxWidth = Int(268 * clampedScale)
+        let maxHeight = Int(142 * clampedScale)
+        if interpolationQuality == .high {
+            return ImageUtilities.scaled(cropped, maxWidth: maxWidth, maxHeight: maxHeight) ?? image
+        }
+
+        let widthRatio = Double(maxWidth) / Double(cropped.width)
+        let heightRatio = Double(maxHeight) / Double(cropped.height)
+        let scale = min(widthRatio, heightRatio, 1.0)
+        guard scale < 1 else { return cropped }
+
+        let newWidth = max(1, Int(Double(cropped.width) * scale))
+        let newHeight = max(1, Int(Double(cropped.height) * scale))
+        guard let context = CGContext(
+            data: nil,
+            width: newWidth,
+            height: newHeight,
+            bitsPerComponent: cropped.bitsPerComponent,
+            bytesPerRow: 0,
+            space: cropped.colorSpace ?? CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: cropped.bitmapInfo.rawValue
+        ) else {
+            return ImageUtilities.scaled(cropped, maxWidth: maxWidth, maxHeight: maxHeight) ?? image
+        }
+        context.interpolationQuality = interpolationQuality
+        context.draw(cropped, in: CGRect(x: 0, y: 0, width: newWidth, height: newHeight))
+        return context.makeImage() ?? cropped
     }
 
     init(
@@ -50,30 +125,29 @@ final class QuickAccessWindow: NSPanel {
         settings: AppSettings,
         screen: NSScreen?,
         shareCoordinator: ShareCoordinator?,
-        autoUpload: Bool
+        autoUpload: Bool,
+        precomputedThumbnail: CGImage? = nil,
+        preferredFileURL: URL? = nil,
+        isAutoSavePending: Bool = false,
+        dragFileStore: QuickAccessDragFileStore = .shared
     ) {
         self.settings = settings
         self.anchoredPosition = settings.quickAccessPosition
         self.targetScreen = screen ?? NSScreen.main ?? NSScreen.screens.first!
-        // Keep a Retina-sized display texture; actions still receive the original capture.
+        self.preferredFileState = PreferredFileState(
+            url: preferredFileURL,
+            isAutoSavePending: isAutoSavePending
+        )
+        // Prefer a background-generated thumbnail so init never blocks the main
+        // thread with full-resolution `.high` downsampling. When callers omit a
+        // precomputed thumbnail (e.g. direct construction in tests), fall back
+        // to lightweight low-interpolation downsampling.
         let displayScale = max(2, targetScreen.backingScaleFactor)
-        // Match the view's centered aspect-fill crop before downsampling, so
-        // panoramic and portrait captures do not get enlarged from a thin strip.
-        let imageWidth = CGFloat(result.image.width)
-        let imageHeight = CGFloat(result.image.height)
-        let cropWidth = min(imageWidth, imageHeight * 268 / 142)
-        let cropHeight = min(imageHeight, imageWidth * 142 / 268)
-        let cropped = result.image.cropping(to: CGRect(
-            x: (imageWidth - cropWidth) / 2,
-            y: (imageHeight - cropHeight) / 2,
-            width: cropWidth,
-            height: cropHeight
-        )) ?? result.image
-        let thumbnail = ImageUtilities.scaled(
-            cropped,
-            maxWidth: Int(268 * displayScale),
-            maxHeight: Int(142 * displayScale)
-        ) ?? result.image
+        let thumbnail = precomputedThumbnail ?? Self.makeThumbnail(
+            from: result.image,
+            displayScale: displayScale,
+            interpolationQuality: .low
+        )
         self.transitionImage = NSImage(cgImage: thumbnail, size: NSSize(
             width: thumbnail.width,
             height: thumbnail.height
@@ -136,7 +210,10 @@ final class QuickAccessWindow: NSPanel {
             onDragStarted: { [weak self] in self?.hideDuringExternalDrag() },
             onDragEnded:   { [weak self] dropped in self?.finishExternalDrag(dropped: dropped) },
             onHoverChanged: { [weak self] hovering in self?.hoverChanged(hovering) },
-            onClose:     { [weak self] in self?.onClose?() }
+            onClose:     { [weak self] in self?.onClose?() },
+            dragFileStore: dragFileStore,
+            preferredFileURLProvider: { [preferredFileState] in preferredFileState.url },
+            isAutoSavePendingProvider: { [preferredFileState] in preferredFileState.isAutoSavePending }
         )
 
         let hostingView = NSHostingView(rootView: view)
@@ -528,7 +605,7 @@ private final class QuickAccessTransitionWindow: NSPanel {
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = 0.48
             context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 0.75, 0.2, 1)
-            animator().setFrame(targetFrame, display: true)
+            animator().setFrame(targetFrame, display: false)
         }, completionHandler: completion)
     }
 }

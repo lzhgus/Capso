@@ -5,8 +5,8 @@ import SharedKit
 @MainActor
 enum ScreenshotSavePanel {
     /// Calls `completion` with the written file, or nil when the user cancels
-    /// or the write fails. Returns before the panel is shown; see
-    /// `SavePanelPresentation`.
+    /// or the write fails. Returns before the panel is shown; encoding and
+    /// atomic disk write run on a background thread.
     static func save(
         _ image: CGImage,
         output: ScreenshotOutputOptions,
@@ -14,7 +14,30 @@ enum ScreenshotSavePanel {
         sourceAppName: String?,
         sourceWindowTitle: String?,
         template: String,
-        presentation: SavePanelPresentation = .live,
+        completion: @escaping @MainActor (URL?) -> Void
+    ) {
+        save(
+            image,
+            output: output,
+            date: date,
+            sourceAppName: sourceAppName,
+            sourceWindowTitle: sourceWindowTitle,
+            template: template,
+            presentation: .live,
+            writesAsynchronously: true,
+            completion: completion
+        )
+    }
+
+    static func save(
+        _ image: CGImage,
+        output: ScreenshotOutputOptions,
+        date: Date,
+        sourceAppName: String?,
+        sourceWindowTitle: String?,
+        template: String,
+        presentation: SavePanelPresentation,
+        writesAsynchronously: Bool = false,
         completion: @escaping @MainActor (URL?) -> Void
     ) {
         let fileFormat = output.format.fileFormat
@@ -31,23 +54,50 @@ enum ScreenshotSavePanel {
         panel.canCreateDirectories = true
 
         presentation.present(panel) { url in
-            completion(write(image, output: output, to: url))
+            guard let url else {
+                completion(nil)
+                return
+            }
+
+            if writesAsynchronously {
+                Task { @MainActor in
+                    let result: Result<URL, Error> = await Task.detached(priority: .userInitiated) {
+                        do {
+                            return .success(try encodeAndWrite(image, output: output, to: url))
+                        } catch {
+                            return .failure(error)
+                        }
+                    }.value
+                    switch result {
+                    case .success(let writtenURL):
+                        completion(writtenURL)
+                    case .failure(let error):
+                        NSAlert(error: error).runModal()
+                        completion(nil)
+                    }
+                }
+            } else {
+                do {
+                    completion(try encodeAndWrite(image, output: output, to: url))
+                } catch {
+                    NSAlert(error: error).runModal()
+                    completion(nil)
+                }
+            }
         }
     }
 
-    private static func write(_ image: CGImage, output: ScreenshotOutputOptions, to url: URL?) -> URL? {
-        guard let url else { return nil }
-        do {
-            guard let data = ImageEncoders.default.encode(
-                image, format: output.format, quality: output.quality
-            ) else {
-                throw CocoaError(.fileWriteUnknown)
-            }
-            try data.write(to: url)
-            return url
-        } catch {
-            NSAlert(error: error).runModal()
-            return nil
+    nonisolated private static func encodeAndWrite(
+        _ image: CGImage,
+        output: ScreenshotOutputOptions,
+        to url: URL
+    ) throws -> URL {
+        guard let data = ImageEncoders.default.encode(
+            image, format: output.format, quality: output.quality
+        ) else {
+            throw CocoaError(.fileWriteUnknown)
         }
+        try data.write(to: url, options: .atomic)
+        return url
     }
 }
