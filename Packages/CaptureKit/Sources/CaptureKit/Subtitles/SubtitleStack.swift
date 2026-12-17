@@ -21,13 +21,11 @@ public struct SubtitleStack: Sendable {
     public private(set) var strips: [Strip] = [] {
         didSet { revisionID = UUID() }
     }
+    public private(set) var height: Int
 
     public init(firstFrame: CGImage) {
         self.firstFrame = firstFrame
-    }
-
-    public var height: Int {
-        strips.reduce(firstFrame.height) { $0 + $1.image.height }
+        self.height = firstFrame.height
     }
 
     public func crop(frame: CGImage, rows: Range<Int>) throws -> CGImage {
@@ -40,16 +38,21 @@ public struct SubtitleStack: Sendable {
 
     public mutating func append(frame: CGImage, rows: Range<Int>) throws {
         let crop = try crop(frame: frame, rows: rows)
+        try appendCropped(crop)
+    }
+
+    mutating func appendCropped(_ crop: CGImage) throws {
         // Match the scroll capture height cap and bound the RGBA canvas on wide displays.
-        guard height + rows.count <= min(30_000, 64_000_000 / frame.width) else {
+        guard height + crop.height <= min(30_000, 64_000_000 / firstFrame.width) else {
             throw Failure.limitReached
         }
 
         // A CGImage crop retains the whole source buffer. Store a compact copy.
-        let context = try makeContext(height: rows.count)
+        let context = try makeContext(height: crop.height)
         context.draw(crop, in: CGRect(x: 0, y: 0, width: crop.width, height: crop.height))
         guard let strip = context.makeImage() else { throw Failure.renderingFailed }
         strips.append(Strip(image: strip))
+        height += strip.height
     }
 
     public mutating func move(id: UUID, by offset: Int) {
@@ -59,15 +62,23 @@ public struct SubtitleStack: Sendable {
     }
 
     public mutating func remove(id: UUID) {
-        strips.removeAll { $0.id == id }
+        var removedHeight = 0
+        strips.removeAll { strip in
+            guard strip.id == id else { return false }
+            removedHeight += strip.image.height
+            return true
+        }
+        height -= removedHeight
     }
 
     public func render() throws -> CGImage {
         guard !strips.isEmpty else { return firstFrame }
         let total = height
         let context = try makeContext(height: total)
-        var y = total
-        for image in [firstFrame] + strips.map(\.image) {
+        var y = total - firstFrame.height
+        context.draw(firstFrame, in: CGRect(x: 0, y: y, width: firstFrame.width, height: firstFrame.height))
+        for strip in strips {
+            let image = strip.image
             y -= image.height
             context.draw(image, in: CGRect(x: 0, y: y, width: image.width, height: image.height))
         }

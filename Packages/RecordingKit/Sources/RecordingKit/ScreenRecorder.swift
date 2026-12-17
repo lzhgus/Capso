@@ -67,10 +67,12 @@ public final class ScreenRecorder {
 
     public static var recordingDirectory: URL { FileManager.default.temporaryDirectory }
     static let diskSpaceCheckInterval: TimeInterval = 10
+    static let audioIssueCheckInterval: TimeInterval = 1
 
     @ObservationIgnored
     var availableDiskBytes: (URL) -> Int64? = DiskSpace.availableBytes(at:)
     private var lastDiskSpaceCheck: TimeInterval = 0
+    private var lastAudioIssueCheck: TimeInterval = 0
     private var diskSpaceLowReported = false
 
     private var stream: SCStream?
@@ -79,7 +81,7 @@ public final class ScreenRecorder {
     private let writer = RecordingWriter()
     private var elapsedTimer: Timer?
     private var recordingStartTime: Date?
-    private var outputFileURL: URL?
+    var outputFileURL: URL?
     private var recordingConfig: RecordingConfig?
     private var recordingSourceSize: CGSize?
     private var streamInterrupted = false
@@ -134,7 +136,7 @@ public final class ScreenRecorder {
             startElapsedTimer()
             capsoLog("Recording started")
         } catch {
-            state = .idle; self.error = error; cleanup(); throw error
+            state = .idle; self.error = error; cleanup(removeOutputFile: true); throw error
         }
     }
 
@@ -164,14 +166,14 @@ public final class ScreenRecorder {
         }
 
         guard writer.hasWrittenFrames else {
-            capsoLog("No frames written"); cleanup(); state = .idle
+            capsoLog("No frames written"); cleanup(removeOutputFile: true); state = .idle
             throw RecordingError.noFramesCaptured
         }
 
         await writer.finalize()
 
         if let e = writer.error {
-            capsoLog("Writer error: \(e)"); cleanup(); state = .idle
+            capsoLog("Writer error: \(e)"); cleanup(removeOutputFile: true); state = .idle
             throw RecordingError.writerFailed(e)
         }
 
@@ -233,7 +235,8 @@ public final class ScreenRecorder {
             wr.appendSystemAudio(buf)
         }
         output.onMicAudio = { buf in
-            monitor.microphoneBuffer(peakDecibels: AudioLevel.peakDecibels(of: buf), at: Date())
+            let peak = monitor.needsMicrophonePeak ? AudioLevel.peakDecibels(of: buf) : nil
+            monitor.microphoneBuffer(peakDecibels: peak, at: Date())
             wr.appendMicAudio(buf)
         }
         let outputID = ObjectIdentifier(output)
@@ -318,8 +321,13 @@ public final class ScreenRecorder {
         guard !excludeSet.isEmpty else { return content }
 
         for attempt in 1...Self.excludedWindowLookupAttempts {
-            let matchedIDs = Set(content.windows.map(\.windowID)).intersection(excludeSet)
-            if matchedIDs == excludeSet {
+            var missingIDs = excludeSet
+            for window in content.windows {
+                if missingIDs.remove(window.windowID) != nil, missingIDs.isEmpty {
+                    break
+                }
+            }
+            if missingIDs.isEmpty {
                 if attempt > 1 {
                     capsoLog("Excluded windows became visible after \(attempt) attempts")
                 }
@@ -327,7 +335,6 @@ public final class ScreenRecorder {
             }
 
             if attempt == Self.excludedWindowLookupAttempts {
-                let missingIDs = excludeSet.subtracting(matchedIDs)
                 capsoLog("Timed out waiting for excluded windows: \(missingIDs)")
                 return content
             }
@@ -355,11 +362,15 @@ public final class ScreenRecorder {
         recordingStartTime = Date()
         let base = elapsedTime
         elapsedTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
+            MainActor.assumeIsolated {
                 guard let self, let s = self.recordingStartTime else { return }
-                self.elapsedTime = base + Date().timeIntervalSince(s)
+                let now = Date()
+                self.elapsedTime = base + now.timeIntervalSince(s)
                 self.checkDiskSpaceIfDue(elapsed: self.elapsedTime)
-                self.reportAudioIssues(at: Date())
+                if self.elapsedTime - self.lastAudioIssueCheck >= Self.audioIssueCheckInterval {
+                    self.lastAudioIssueCheck = self.elapsedTime
+                    self.reportAudioIssues(at: now)
+                }
             }
         }
     }
@@ -387,10 +398,14 @@ public final class ScreenRecorder {
         elapsedTimer?.invalidate(); elapsedTimer = nil; recordingStartTime = nil
     }
 
-    private func cleanup() {
+    private func cleanup(removeOutputFile: Bool = false) {
+        if removeOutputFile, let url = outputFileURL {
+            try? FileManager.default.removeItem(at: url)
+        }
+        outputFileURL = nil
         stream = nil; streamOutput = nil; recordingConfig = nil; recordingQueue = nil; recordingSourceSize = nil
         streamInterrupted = false
-        lastDiskSpaceCheck = 0; diskSpaceLowReported = false
+        lastDiskSpaceCheck = 0; lastAudioIssueCheck = 0; diskSpaceLowReported = false
         writer.reset(); stopElapsedTimer()
         InterruptedRecording.clear()
     }
@@ -561,25 +576,27 @@ private final class RecordingWriter: @unchecked Sendable {
     private var micAudioLogCount = 0
 
     func appendSystemAudio(_ buf: CMSampleBuffer) {
-        lock.lock(); defer { lock.unlock() }
-        guard active, sessionStarted else { return }
-        guard let w = assetWriter, w.status == .writing else { return }
-        guard let ai = sysAudioInput, ai.isReadyForMoreMediaData else { return }
-        guard let converted = createCleanAudioBuffer(buf, label: "sys") else { return }
-        if !ai.append(converted) {
-            if sysAudioLogCount < 3 { capsoLog("SysAudio append FAILED: \(String(describing: w.error))"); sysAudioLogCount += 1 }
-        } else if sysAudioLogCount == 0 { capsoLog("SysAudio append OK"); sysAudioLogCount += 1 }
+        appendAudio(buf, to: sysAudioInput, label: "sys", logCount: &sysAudioLogCount)
     }
 
     func appendMicAudio(_ buf: CMSampleBuffer) {
+        appendAudio(buf, to: micAudioInput, label: "mic", logCount: &micAudioLogCount)
+    }
+
+    private func appendAudio(
+        _ buf: CMSampleBuffer,
+        to input: AVAssetWriterInput?,
+        label: String,
+        logCount: inout Int
+    ) {
         lock.lock(); defer { lock.unlock() }
         guard active, sessionStarted else { return }
         guard let w = assetWriter, w.status == .writing else { return }
-        guard let ai = micAudioInput, ai.isReadyForMoreMediaData else { return }
-        guard let converted = createCleanAudioBuffer(buf, label: "mic") else { return }
+        guard let ai = input, ai.isReadyForMoreMediaData else { return }
+        guard let converted = createCleanAudioBuffer(buf, label: label) else { return }
         if !ai.append(converted) {
-            if micAudioLogCount < 3 { capsoLog("MicAudio append FAILED: \(String(describing: w.error))"); micAudioLogCount += 1 }
-        } else if micAudioLogCount == 0 { capsoLog("MicAudio append OK"); micAudioLogCount += 1 }
+            if logCount < 3 { capsoLog("\(label) audio append FAILED: \(String(describing: w.error))"); logCount += 1 }
+        } else if logCount == 0 { capsoLog("\(label) audio append OK"); logCount += 1 }
     }
 
     /// Creates a clean CMSampleBuffer from SCStream audio data by copying
@@ -610,10 +627,6 @@ private final class RecordingWriter: @unchecked Sendable {
                                           totalLengthOut: &dataLength,
                                           dataPointerOut: &dataPointer) == noErr,
               let srcPtr = dataPointer else { return nil }
-
-        if !audioFormatLogged {
-            capsoLog("\(label) data: \(dataLength) bytes, expected=\(numSamples * bytesPerSample * channels)")
-        }
 
         // Create a NEW block buffer with a copy of the data.
         var newBlockBuf: CMBlockBuffer?

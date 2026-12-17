@@ -38,6 +38,13 @@ public struct SubtitleSource {
     public private(set) var videoAsset: AVURLAsset?
     public private(set) var videoStart: CMTime = .zero
     let frame: @MainActor (TimeInterval) async throws -> CGImage
+    var scanVideo: (
+        @MainActor (
+            _ start: TimeInterval,
+            _ duration: TimeInterval,
+            _ body: @MainActor (TimeInterval, CGImage) async throws -> Void
+        ) async throws -> Void
+    )?
 
     public init(
         duration: TimeInterval?, frameInterval: TimeInterval,
@@ -117,6 +124,39 @@ public struct SubtitleSource {
         }
         source.videoAsset = asset
         source.videoStart = start
+        source.scanVideo = { startSeconds, totalDuration, body in
+            // Request sorted chunks so AVAssetImageGenerator decodes sequentially
+            // within each GOP instead of re-seeking from keyframes per 1/3s sample,
+            // while keeping only one decoded frame in memory at a time.
+            let chunkSize = 30
+            var sample = 0
+            var reachedEnd = false
+            while !reachedEnd {
+                try Task.checkCancellation()
+                var times: [TimeInterval] = []
+                var cmTimes: [CMTime] = []
+                times.reserveCapacity(chunkSize)
+                cmTimes.reserveCapacity(chunkSize)
+                for _ in 0..<chunkSize {
+                    let time = min(totalDuration, startSeconds + Double(sample) / 3)
+                    times.append(time)
+                    cmTimes.append(timestamp(time))
+                    if time >= totalDuration {
+                        reachedEnd = true
+                        break
+                    }
+                    sample += 1
+                }
+                var index = 0
+                for await result in generator.images(for: cmTimes) {
+                    try Task.checkCancellation()
+                    let image = try result.image
+                    let sampleTime = times[min(index, times.count - 1)]
+                    index += 1
+                    try await body(sampleTime, image)
+                }
+            }
+        }
         if try await track.load(.canProvideSampleCursors) {
             // Sample cursors use media timestamps, which may differ from the movie's
             // presentation timeline due to edits and reordered frames.

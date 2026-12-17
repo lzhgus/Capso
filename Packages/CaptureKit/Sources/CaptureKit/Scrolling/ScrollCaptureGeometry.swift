@@ -38,12 +38,9 @@ public enum ScrollCaptureGeometry {
         screenLocalSelection: CGRect,
         screenHeight: CGFloat
     ) -> CGRect {
-        let selection = screenLocalSelection.standardized
-        return CGRect(
-            x: selection.origin.x,
-            y: screenHeight - selection.origin.y - selection.height,
-            width: selection.width,
-            height: selection.height
+        CaptureDisplayGeometry.screenLocalRect(
+            fromTopLeftCaptureRect: screenLocalSelection.standardized,
+            screenHeight: screenHeight
         )
     }
 }

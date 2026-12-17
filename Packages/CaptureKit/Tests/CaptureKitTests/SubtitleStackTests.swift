@@ -24,6 +24,7 @@ struct SubtitleStackTests {
         let ids = stack.strips.map(\.id)
         stack.move(id: ids[2], by: -1)
         stack.remove(id: ids[0])
+        #expect(stack.height == 4)
         #expect(try rows(of: stack.render()) == [10, 20, 50, 40])
     }
 

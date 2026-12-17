@@ -1,4 +1,5 @@
 // Packages/ExportKit/Sources/ExportKit/GIFExporter.swift
+import Accelerate
 import Foundation
 import AVFoundation
 import CoreVideo
@@ -96,10 +97,9 @@ enum GIFExporter {
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
         ]
         let trackOutput = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: outputSettings)
-        // Always copy: we copy the data ourselves into a malloc'd buffer
-        // immediately, so this isn't strictly required, but defending in
-        // depth in case the recycled IOSurface is in use during draw.
-        trackOutput.alwaysCopiesSampleData = true
+        // Safe without extra copies: dropped frames are never read, and kept frames
+        // are copied synchronously into standalone malloc'd buffers while locked.
+        trackOutput.alwaysCopiesSampleData = false
         guard reader.canAdd(trackOutput) else {
             throw ExportError.frameExtractionFailed
         }
@@ -142,33 +142,37 @@ enum GIFExporter {
         let sRGB = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
         while reader.status == .reading {
-            guard let sampleBuffer = trackOutput.copyNextSampleBuffer() else { break }
+            let hasMore: Bool = autoreleasepool {
+                guard let sampleBuffer = trackOutput.copyNextSampleBuffer() else { return false }
 
-            let pts = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
-            guard pts.isFinite else { continue }
+                let pts = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
+                guard pts.isFinite else { return true }
 
-            if pts < nextSampleTime { continue }
+                if pts < nextSampleTime { return true }
 
-            guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { continue }
-            guard let cgImage = makeStandaloneCGImage(
-                from: pixelBuffer,
-                maxWidth: maxWidth,
-                colorSpace: sRGB
-            ) else { continue }
+                guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return true }
+                guard let cgImage = makeStandaloneCGImage(
+                    from: pixelBuffer,
+                    maxWidth: maxWidth,
+                    colorSpace: sRGB
+                ) else { return true }
 
-            // Flush the previously-held frame with its true on-screen delay.
-            if let prev = pendingImage {
-                writeFrame(prev, until: pts)
-                emittedCount += 1
+                // Flush the previously-held frame with its true on-screen delay.
+                if let prev = pendingImage {
+                    writeFrame(prev, until: pts)
+                    emittedCount += 1
+                }
+
+                pendingImage = cgImage
+                // Derive each deadline from its index. Adding 0.04 repeatedly
+                // can move the deadline just beyond a valid 25 fps timestamp.
+                nextSampleTime = Double(emittedCount + 1) / targetFps
+
+                progress?(min(0.99, pts / totalSeconds))
+                status?(ExportStatus(stage: .encoding, fractionCompleted: min(0.99, pts / totalSeconds)))
+                return true
             }
-
-            pendingImage = cgImage
-            // Derive each deadline from its index. Adding 0.04 repeatedly
-            // can move the deadline just beyond a valid 25 fps timestamp.
-            nextSampleTime = Double(emittedCount + 1) / targetFps
-
-            progress?(min(0.99, pts / totalSeconds))
-            status?(ExportStatus(stage: .encoding, fractionCompleted: min(0.99, pts / totalSeconds)))
+            if !hasMore { break }
         }
 
         if reader.status == .failed {
@@ -225,41 +229,12 @@ enum GIFExporter {
         let dstWidth = max(1, Int(round(CGFloat(srcWidth) * scaleFactor)))
         let dstHeight = max(1, Int(round(CGFloat(srcHeight) * scaleFactor)))
 
-        // Lock the pixel buffer for read so we can build a temporary
-        // source CGImage that views its memory.
+        // Lock the pixel buffer for read so vImage can read its bytes directly.
         CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
 
         guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
         let srcBytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
-
-        // Borrowed-data provider for the source image. Its release
-        // callback is a no-op because the bytes belong to the
-        // CVPixelBuffer (we don't own them).
-        guard let srcProvider = CGDataProvider(
-            dataInfo: nil,
-            data: baseAddress,
-            size: srcBytesPerRow * srcHeight,
-            releaseData: { _, _, _ in /* no-op: borrowed memory */ }
-        ) else { return nil }
-
-        // Source CGImage in BGRA8 layout — matches kCVPixelFormatType_32BGRA.
-        let srcBitmapInfo: UInt32 =
-            CGBitmapInfo.byteOrder32Little.rawValue |
-            CGImageAlphaInfo.premultipliedFirst.rawValue
-        guard let srcImage = CGImage(
-            width: srcWidth,
-            height: srcHeight,
-            bitsPerComponent: 8,
-            bitsPerPixel: 32,
-            bytesPerRow: srcBytesPerRow,
-            space: colorSpace,
-            bitmapInfo: CGBitmapInfo(rawValue: srcBitmapInfo),
-            provider: srcProvider,
-            decode: nil,
-            shouldInterpolate: false,
-            intent: .defaultIntent
-        ) else { return nil }
 
         // Allocate the destination buffer ourselves. Lifetime is then
         // bound to the CGDataProvider we build below — no shared data
@@ -268,26 +243,55 @@ enum GIFExporter {
         let dstByteCount = dstBytesPerRow * dstHeight
         guard let dstBuffer = malloc(dstByteCount) else { return nil }
 
-        // Render the source into our buffer via a transient CGContext.
-        // RGBA8 byte layout (R first byte, A last byte) — what most
-        // image consumers, including the GIF encoder, expect.
-        let dstBitmapInfo: UInt32 =
-            CGBitmapInfo.byteOrder32Big.rawValue |
-            CGImageAlphaInfo.premultipliedLast.rawValue
-        guard let dstContext = CGContext(
+        var srcVImage = vImage_Buffer(
+            data: baseAddress,
+            height: vImagePixelCount(srcHeight),
+            width: vImagePixelCount(srcWidth),
+            rowBytes: srcBytesPerRow
+        )
+        var dstVImage = vImage_Buffer(
             data: dstBuffer,
-            width: dstWidth,
-            height: dstHeight,
-            bitsPerComponent: 8,
-            bytesPerRow: dstBytesPerRow,
-            space: colorSpace,
-            bitmapInfo: dstBitmapInfo
-        ) else {
+            height: vImagePixelCount(dstHeight),
+            width: vImagePixelCount(dstWidth),
+            rowBytes: dstBytesPerRow
+        )
+
+        // Convert little-endian BGRA [B, G, R, A] -> big-endian RGBA [R, G, B, A].
+        var permuteMap: [UInt8] = [2, 1, 0, 3]
+        let vError: vImage_Error
+        if dstWidth == srcWidth && dstHeight == srcHeight {
+            vError = vImagePermuteChannels_ARGB8888(
+                &srcVImage,
+                &dstVImage,
+                &permuteMap,
+                vImage_Flags(kvImageNoFlags)
+            )
+        } else {
+            let scaleError = vImageScale_ARGB8888(
+                &srcVImage,
+                &dstVImage,
+                nil,
+                vImage_Flags(kvImageHighQualityResampling)
+            )
+            if scaleError == kvImageNoError {
+                vError = vImagePermuteChannels_ARGB8888(
+                    &dstVImage,
+                    &dstVImage,
+                    &permuteMap,
+                    vImage_Flags(kvImageNoFlags)
+                )
+            } else {
+                vError = scaleError
+            }
+        }
+        guard vError == kvImageNoError else {
             free(dstBuffer)
             return nil
         }
-        dstContext.interpolationQuality = .high
-        dstContext.draw(srcImage, in: CGRect(x: 0, y: 0, width: dstWidth, height: dstHeight))
+
+        let dstBitmapInfo: UInt32 =
+            CGBitmapInfo.byteOrder32Big.rawValue |
+            CGImageAlphaInfo.premultipliedLast.rawValue
 
         // Wrap the buffer in a data provider that frees it when the
         // CGImage is finally released. From this point on the buffer is

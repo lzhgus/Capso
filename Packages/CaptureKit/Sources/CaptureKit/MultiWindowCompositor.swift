@@ -101,7 +101,7 @@ enum MultiWindowCompositor {
     }
 
     /// Mask a captured window bitmap to a continuous rounded rect and harden
-    /// soft alpha. Exposed for unit tests.
+    /// soft alpha in a single RGBA8 pass. Exposed for unit tests.
     static func prepareLayerImage(
         _ image: CGImage,
         pointSize: CGSize,
@@ -109,69 +109,100 @@ enum MultiWindowCompositor {
         insetPoints: CGFloat = cornerMaskInsetPoints,
         softAlphaThreshold: UInt8 = softAlphaThreshold
     ) -> CGImage? {
-        let masked: CGImage
-        if cornerRadiusPoints > 0,
-           let continuous = applyContinuousCornerMask(
-               to: image,
-               pointSize: pointSize,
-               cornerRadiusPoints: cornerRadiusPoints,
-               insetPoints: insetPoints
-           ) {
-            masked = continuous
-        } else {
-            masked = image
-        }
-        return hardenSoftAlpha(masked, threshold: softAlphaThreshold) ?? masked
-    }
-
-    // MARK: - Corner mask
-
-    private static func applyContinuousCornerMask(
-        to image: CGImage,
-        pointSize: CGSize,
-        cornerRadiusPoints: CGFloat,
-        insetPoints: CGFloat
-    ) -> CGImage? {
         let pw = image.width
         let ph = image.height
-        guard pw > 0, ph > 0, pointSize.width > 0, pointSize.height > 0 else { return nil }
+        guard pw > 0, ph > 0 else { return nil }
 
-        guard let mask = continuousCornerMask(
-            pixelWidth: pw,
-            pixelHeight: ph,
-            pointSize: pointSize,
-            cornerRadiusPoints: cornerRadiusPoints,
-            insetPoints: insetPoints
-        ) else {
-            return nil
-        }
+        let bytesPerPixel = 4
+        let bytesPerRow = pw * bytesPerPixel
+        let byteCount = bytesPerRow * ph
+        // Zero-initialized RGBA8 buffer — avoids redundant context.clear and
+        // serves both masking and in-place alpha hardening before being handed
+        // directly to CGDataProvider with zero extra copies.
+        guard let rawBuffer = calloc(1, byteCount) else { return nil }
 
         let colorSpace: CGColorSpace = {
             if let cs = image.colorSpace, cs.model == .rgb { return cs }
             return CGColorSpaceCreateDeviceRGB()
         }()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
 
         guard let context = CGContext(
-            data: nil,
+            data: rawBuffer,
             width: pw,
             height: ph,
             bitsPerComponent: 8,
-            bytesPerRow: 0,
+            bytesPerRow: bytesPerRow,
             space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            bitmapInfo: bitmapInfo
         ) else {
+            free(rawBuffer)
             return nil
         }
 
         let rect = CGRect(x: 0, y: 0, width: pw, height: ph)
+        if cornerRadiusPoints > 0,
+           pointSize.width > 0,
+           pointSize.height > 0,
+           let mask = continuousCornerMask(
+               pixelWidth: pw,
+               pixelHeight: ph,
+               pointSize: pointSize,
+               cornerRadiusPoints: cornerRadiusPoints,
+               insetPoints: insetPoints
+           ) {
+            context.clip(to: rect, mask: mask)
+        }
+
         context.interpolationQuality = .high
         context.draw(image, in: rect)
-        // Multiply destination alpha by the continuous mask silhouette.
-        context.setBlendMode(.destinationIn)
-        context.draw(mask, in: rect)
-        return context.makeImage()
+
+        // Force nearly-transparent fringe pixels to fully transparent in-place
+        // so light premultiplied RGB cannot read as a white halo on dark backgrounds.
+        if softAlphaThreshold > 0 {
+            let pixels = rawBuffer.assumingMemoryBound(to: UInt8.self)
+            var i = 0
+            while i < byteCount {
+                if pixels[i + 3] < softAlphaThreshold {
+                    pixels[i] = 0
+                    pixels[i + 1] = 0
+                    pixels[i + 2] = 0
+                    pixels[i + 3] = 0
+                }
+                i += bytesPerPixel
+            }
+        }
+
+        guard let provider = CGDataProvider(
+            dataInfo: nil,
+            data: rawBuffer,
+            size: byteCount,
+            releaseData: { _, data, _ in
+                free(UnsafeMutableRawPointer(mutating: data))
+            }
+        ) else {
+            free(rawBuffer)
+            return nil
+        }
+
+        return CGImage(
+            width: pw,
+            height: ph,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: bytesPerRow,
+            space: colorSpace,
+            bitmapInfo: CGBitmapInfo(rawValue: bitmapInfo),
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: false,
+            intent: .defaultIntent
+        )
     }
 
+    // MARK: - Corner mask
+
+    /// 1-byte-per-pixel grayscale alpha mask (4x smaller than RGBA8) for `CGContext.clip(to:mask:)`.
     private static func continuousCornerMask(
         pixelWidth: Int,
         pixelHeight: Int,
@@ -179,15 +210,15 @@ enum MultiWindowCompositor {
         cornerRadiusPoints: CGFloat,
         insetPoints: CGFloat
     ) -> CGImage? {
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let colorSpace = CGColorSpaceCreateDeviceGray()
         guard let context = CGContext(
             data: nil,
             width: pixelWidth,
             height: pixelHeight,
             bitsPerComponent: 8,
-            bytesPerRow: 0,
+            bytesPerRow: pixelWidth,
             space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            bitmapInfo: CGImageAlphaInfo.none.rawValue
         ) else {
             return nil
         }
@@ -205,7 +236,8 @@ enum MultiWindowCompositor {
             min(drawableSize.width, drawableSize.height) / 2
         )
 
-        context.clear(CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight))
+        context.setFillColor(gray: 0, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight))
         context.translateBy(x: inset * scaleX, y: inset * scaleY)
         context.scaleBy(x: scaleX, y: scaleY)
 
@@ -220,62 +252,5 @@ enum MultiWindowCompositor {
         layer.render(in: context)
 
         return context.makeImage()
-    }
-
-    // MARK: - Soft alpha cleanup
-
-    /// Force nearly-transparent fringe pixels to fully transparent so light
-    /// premultiplied RGB cannot read as a white halo on dark backgrounds.
-    private static func hardenSoftAlpha(_ image: CGImage, threshold: UInt8) -> CGImage? {
-        let width = image.width
-        let height = image.height
-        guard width > 0, height > 0 else { return nil }
-
-        let bytesPerPixel = 4
-        let bytesPerRow = width * bytesPerPixel
-        var pixels = [UInt8](repeating: 0, count: bytesPerRow * height)
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-
-        let drew = pixels.withUnsafeMutableBytes { ptr -> Bool in
-            guard let context = CGContext(
-                data: ptr.baseAddress,
-                width: width,
-                height: height,
-                bitsPerComponent: 8,
-                bytesPerRow: bytesPerRow,
-                space: colorSpace,
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            ) else {
-                return false
-            }
-            context.clear(CGRect(x: 0, y: 0, width: width, height: height))
-            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-            return true
-        }
-        guard drew else { return nil }
-
-        for i in stride(from: 0, to: pixels.count, by: bytesPerPixel) {
-            let alpha = pixels[i + 3]
-            if alpha < threshold {
-                pixels[i] = 0
-                pixels[i + 1] = 0
-                pixels[i + 2] = 0
-                pixels[i + 3] = 0
-            }
-        }
-
-        guard let context = CGContext(
-            data: &pixels,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: bytesPerRow,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ),
-        let out = context.makeImage() else {
-            return nil
-        }
-        return out
     }
 }

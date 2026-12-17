@@ -2,7 +2,6 @@
 import Foundation
 import AVFoundation
 import CoreImage
-import AppKit
 import Observation
 
 public enum CameraClipShape: String, CaseIterable, Sendable {
@@ -103,10 +102,11 @@ public final class CameraManager {
         output.videoSettings = [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
         ]
-        let delegate = CameraFrameDelegate { [weak self] image in
-            Task { @MainActor in
-                self?.currentFrame = image
-            }
+        let coalescer = CameraFrameCoalescer { [weak self] image in
+            self?.currentFrame = image
+        }
+        let delegate = CameraFrameDelegate { image in
+            coalescer.submit(image)
         }
         output.setSampleBufferDelegate(delegate, queue: DispatchQueue(label: "com.capso.camera"))
         guard session.canAddOutput(output) else { return }
@@ -129,7 +129,49 @@ public final class CameraManager {
     }
 }
 
+final class CameraFrameCoalescer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pendingFrame: CGImage?
+    private var isScheduled = false
+    private let deliver: @MainActor (CGImage) -> Void
+
+    init(deliver: @escaping @MainActor (CGImage) -> Void) {
+        self.deliver = deliver
+    }
+
+    func submit(_ image: CGImage) {
+        let shouldSchedule: Bool = lock.withLock {
+            pendingFrame = image
+            if isScheduled { return false }
+            isScheduled = true
+            return true
+        }
+        guard shouldSchedule else { return }
+
+        Task { @MainActor [self] in
+            self.drain()
+        }
+    }
+
+    @MainActor
+    private func drain() {
+        while true {
+            let next: CGImage? = lock.withLock {
+                guard let frame = pendingFrame else {
+                    isScheduled = false
+                    return nil
+                }
+                pendingFrame = nil
+                return frame
+            }
+            guard let next else { return }
+            deliver(next)
+        }
+    }
+}
+
 private final class CameraFrameDelegate: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
+    private let ciContext = CIContext(options: [.cacheIntermediates: false])
     private let onFrame: (CGImage) -> Void
 
     init(onFrame: @escaping (CGImage) -> Void) {
@@ -139,8 +181,7 @@ private final class CameraFrameDelegate: NSObject, AVCaptureVideoDataOutputSampl
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let ciImage = CIImage(cvImageBuffer: imageBuffer)
-        let context = CIContext()
-        guard let cgImage = context.createCGImage(ciImage, from: ciImage.extent) else { return }
+        guard let cgImage = ciContext.createCGImage(ciImage, from: ciImage.extent) else { return }
         onFrame(cgImage)
     }
 }

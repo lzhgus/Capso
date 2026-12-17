@@ -87,21 +87,32 @@ public final class SubtitleSession {
             detector = SubtitleDetector(previous: try await recognize(previous))
         }
         let start = source.duration.map { min(max(0, playbackTime ?? position), $0) } ?? 0
-        var sample = 0
-        var time = start
-        while true {
-            try Task.checkCancellation()
-            let image = try await source.frame(time)
+        func processFrame(_ image: CGImage, at time: TimeInterval) async throws {
             try Task.checkCancellation()
             let crop = try stack.crop(frame: image, rows: rows)
             let text = try await recognize(crop)
             try Task.checkCancellation()
             if detector.accepts(text) {
-                try stack.append(frame: image, rows: rows)
+                try stack.appendCropped(crop)
             }
             lastCue = (rows, .automatic(detector))
             currentFrame = image
             position = time
+        }
+
+        if let duration = source.duration, let scanVideo = source.scanVideo {
+            try await scanVideo(start, duration) { time, image in
+                try await processFrame(image, at: time)
+            }
+            return
+        }
+
+        var sample = 0
+        var time = start
+        while true {
+            try Task.checkCancellation()
+            let image = try await source.frame(time)
+            try await processFrame(image, at: time)
             if let duration = source.duration {
                 if time >= duration { return }
                 sample += 1

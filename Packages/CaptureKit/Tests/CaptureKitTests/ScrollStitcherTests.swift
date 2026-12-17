@@ -44,6 +44,32 @@ struct ScrollStitcherTests {
         ])
     }
 
+    @Test("Growing buffer stitches beyond initial capacity and caches mergedImage until invalidated")
+    func growingBufferAndCacheInvalidation() throws {
+        let stitcher = ScrollStitcher()
+        let initial = makeFrame(rowsTopToBottom: Array(repeating: .red, count: 600))
+        stitcher.setInitialFrame(initial)
+        let cached1 = try #require(stitcher.mergedImage)
+        let cached2 = try #require(stitcher.mergedImage)
+        #expect(cached1 === cached2)
+
+        // Stitch enough frames to trigger buffer reallocation beyond initial 1200-row capacity.
+        let frameBlue = makeFrame(rowsTopToBottom: Array(repeating: .blue, count: 600))
+        for _ in 0..<4 {
+            guard case .stitched(300) = stitcher.stitch(newFrame: frameBlue, detectedOffset: 300) else {
+                Issue.record("Expected stitched(300)")
+                return
+            }
+        }
+        #expect(stitcher.totalHeight == 1800)
+        let finalImage = try #require(stitcher.mergedImage)
+        #expect(finalImage !== cached1)
+        #expect(finalImage.height == 1800)
+        // Top row stays red, bottom row is blue.
+        #expect(classify(samplePixel(finalImage, x: 16, y: 1799)) == .red)
+        #expect(classify(samplePixel(finalImage, x: 16, y: 0)) == .blue)
+    }
+
     private enum RowColor: Equatable {
         case red, orange, yellow, green, cyan, blue, purple, white
 
