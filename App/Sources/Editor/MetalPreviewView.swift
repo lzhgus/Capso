@@ -80,11 +80,10 @@ struct MetalPreviewView: NSViewRepresentable {
         view.preferredFramesPerSecond = 30
 
         // Build the AVPlayerItemVideoOutput that the renderer will poll each frame.
-        let pixelBufferAttributes: [String: Any] = [
+        let videoOutput = AVPlayerItemVideoOutput(pixelBufferAttributes: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
             kCVPixelBufferMetalCompatibilityKey as String: true,
-        ]
-        let videoOutput = AVPlayerItemVideoOutput(pixelBufferAttributes: pixelBufferAttributes)
+        ])
         playerItem.add(videoOutput)
         context.coordinator.videoOutput = videoOutput
         context.coordinator.playerItem = playerItem
@@ -161,6 +160,7 @@ struct MetalPreviewView: NSViewRepresentable {
         coordinator.mtkView?.isPaused = true
         coordinator.mtkView?.delegate = nil
         if let videoOutput = coordinator.videoOutput {
+            videoOutput.setDelegate(nil, queue: nil)
             coordinator.playerItem?.remove(videoOutput)
         }
         coordinator.videoOutput = nil

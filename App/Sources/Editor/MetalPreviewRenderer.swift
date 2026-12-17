@@ -54,6 +54,7 @@ final class MetalPreviewRenderer: NSObject {
     /// Playback / frame-delivery state so `MTKView` can pause completely when idle.
     private var isPlaying = false
     private var hasRenderedInitialFrame = false
+    private weak var idleView: MTKView?
     /// Bounded countdown of ticks to stay unpaused while waiting for initial or post-seek video frames.
     private var pendingFrameTicks = 60
 
@@ -77,6 +78,8 @@ final class MetalPreviewRenderer: NSObject {
             mtlDevice: device,
             options: [.workingColorSpace: Self.deviceRGBColorSpace]
         )
+        super.init()
+        videoOutput.setDelegate(self, queue: .main)
     }
 
     // MARK: - Public API
@@ -163,9 +166,7 @@ final class MetalPreviewRenderer: NSObject {
         }
 
         if didSeek {
-            // Wake briefly until AVPlayerItemVideoOutput produces the seeked frame.
-            pendingFrameTicks = max(pendingFrameTicks, 15)
-            setContinuousRendering(true, in: view)
+            resumeFramePolling(in: view)
             return
         }
 
@@ -182,9 +183,19 @@ final class MetalPreviewRenderer: NSObject {
         }
     }
 
+    private func resumeFramePolling(in view: MTKView) {
+        pendingFrameTicks = max(pendingFrameTicks, 15)
+        setContinuousRendering(true, in: view)
+    }
+
     private func setContinuousRendering(_ continuous: Bool, in view: MTKView) {
         let shouldPause = !continuous
         if view.isPaused != shouldPause {
+            idleView = shouldPause ? view : nil
+            if shouldPause {
+                // Arm the one-shot wakeup before stopping, even if the frame is still decoding.
+                videoOutput.requestNotificationOfMediaDataChange(withAdvanceInterval: 0)
+            }
             view.isPaused = shouldPause
         }
         if view.enableSetNeedsDisplay != shouldPause {
@@ -342,6 +353,15 @@ final class MetalPreviewRenderer: NSObject {
             } else {
                 setContinuousRendering(false, in: view)
             }
+        }
+    }
+}
+
+extension MetalPreviewRenderer: AVPlayerItemOutputPullDelegate {
+    nonisolated func outputMediaDataWillChange(_ sender: AVPlayerItemOutput) {
+        MainActor.assumeIsolated {
+            guard let view = idleView, view.delegate === self else { return }
+            resumeFramePolling(in: view)
         }
     }
 }
