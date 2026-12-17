@@ -116,7 +116,7 @@ struct EditorPreviewView: View {
             videoSize: coordinator.project.videoSize,
             cursorTimeline: coordinator.cursorTimeline,
             cursorTimelineRevision: coordinator.cursorTimelineRevision,
-            cursorCIImage: coordinator.cursorCIImage,
+            cursorCIImage: coordinator.cursorTimeline != nil ? coordinator.cursorCIImage : nil,
             cursorOverlayProvider: coordinator.cursorOverlayProvider,
             isPlaying: coordinator.isPlaying,
             seekRevision: coordinator.seekRevision,

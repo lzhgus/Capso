@@ -28,11 +28,86 @@ public final class CursorOverlayProvider: Sendable {
 
     /// - Parameter hidesIdleCursor: Fade the cursor out while the mouse is still
     ///   (including while typing) and back in just before it moves again.
-    public init(events: [CursorEvent], hidesIdleCursor: Bool = false) {
-        let sorted = events.sorted { $0.timestamp < $1.timestamp }
-        let clicks = sorted.filter { $0.type == .leftClick || $0.type == .rightClick }
-        let ups = sorted.filter { $0.type == .mouseUp }.map(\.timestamp)
+    public convenience init(events: [CursorEvent], hidesIdleCursor: Bool = false) {
+        let sorted = SortedCursorTelemetry.isSortedByTimestamp(events)
+            ? events
+            : events.sorted { $0.timestamp < $1.timestamp }
+        self.init(sortedEvents: sorted, hidesIdleCursor: hidesIdleCursor)
+    }
+
+    /// Initializes from an already timestamp-sorted telemetry snapshot without re-sorting.
+    public convenience init(sortedTelemetry: SortedCursorTelemetry, hidesIdleCursor: Bool = false) {
+        self.init(sortedEvents: sortedTelemetry.events, hidesIdleCursor: hidesIdleCursor)
+    }
+
+    /// Initializes from an already timestamp-sorted event stream in a single linear pass.
+    public init(sortedEvents: [CursorEvent], hidesIdleCursor: Bool = false) {
+        var clicks: [CursorEvent] = []
+        var ups: [TimeInterval] = []
+        var gaps: [(start: TimeInterval, end: TimeInterval)] = []
+        var lastActivityTime: TimeInterval = 0
+
+        for event in sortedEvents {
+            switch event.type {
+            case .leftClick, .rightClick:
+                clicks.append(event)
+            case .mouseUp:
+                ups.append(event.timestamp)
+            case .move, .keyDown:
+                break
+            }
+
+            if hidesIdleCursor, event.type != .keyDown, event.timestamp > 0 {
+                if event.timestamp - lastActivityTime >= Self.idleThreshold {
+                    gaps.append((start: lastActivityTime, end: event.timestamp))
+                }
+                lastActivityTime = event.timestamp
+            }
+        }
+
         self.clicks = clicks
+        self.releases = Self.matchReleases(for: clicks, ups: ups)
+
+        if hidesIdleCursor {
+            // The start of the recording counts as activity, so a cursor that never
+            // moves (or only types) fades like any other pause.
+            gaps.append((start: lastActivityTime, end: .infinity))
+            self.idleGaps = gaps
+        } else {
+            self.idleGaps = []
+        }
+    }
+
+    private init(
+        clicks: [CursorEvent],
+        releases: [TimeInterval],
+        idleGaps: [(start: TimeInterval, end: TimeInterval)]
+    ) {
+        self.clicks = clicks
+        self.releases = releases
+        self.idleGaps = idleGaps
+    }
+
+    /// Returns a provider with updated `hidesIdleCursor`, reusing previously extracted
+    /// click and release timelines (and skipping idle scanning completely when disabled).
+    public func updatingHidesIdleCursor(
+        _ hidesIdleCursor: Bool,
+        sortedEvents: [CursorEvent]
+    ) -> CursorOverlayProvider {
+        guard hidesIdleCursor else {
+            return CursorOverlayProvider(clicks: clicks, releases: releases, idleGaps: [])
+        }
+        return CursorOverlayProvider(
+            clicks: clicks,
+            releases: releases,
+            idleGaps: Self.computeIdleGaps(fromSortedEvents: sortedEvents)
+        )
+    }
+
+    private static func matchReleases(
+        for clicks: [CursorEvent],
+        ups: [TimeInterval]
+    ) -> [TimeInterval] {
         // Two-pointer sweep matches each click to its release in O(C + U_up).
         var releases: [TimeInterval] = []
         releases.reserveCapacity(clicks.count)
@@ -48,22 +123,22 @@ public final class CursorOverlayProvider: Sendable {
                 releases.append(click.timestamp + Self.assumedPressLength)
             }
         }
-        self.releases = releases
+        return releases
+    }
 
-        guard hidesIdleCursor else {
-            self.idleGaps = []
-            return
+    private static func computeIdleGaps(
+        fromSortedEvents sortedEvents: [CursorEvent]
+    ) -> [(start: TimeInterval, end: TimeInterval)] {
+        var gaps: [(start: TimeInterval, end: TimeInterval)] = []
+        var lastActivityTime: TimeInterval = 0
+        for event in sortedEvents where event.type != .keyDown && event.timestamp > 0 {
+            if event.timestamp - lastActivityTime >= Self.idleThreshold {
+                gaps.append((start: lastActivityTime, end: event.timestamp))
+            }
+            lastActivityTime = event.timestamp
         }
-        // The start of the recording counts as activity, so a cursor that never
-        // moves (or only types) fades like any other pause.
-        let activity = [0] + sorted.filter { $0.type != .keyDown && $0.timestamp > 0 }.map(\.timestamp)
-        var gaps = zip(activity, activity.dropFirst())
-            .filter { $1 - $0 >= Self.idleThreshold }
-            .map { (start: $0, end: $1) }
-        if let last = activity.last {
-            gaps.append((start: last, end: .infinity))
-        }
-        self.idleGaps = gaps
+        gaps.append((start: lastActivityTime, end: .infinity))
+        return gaps
     }
 
     public func clickScale(at time: TimeInterval) -> Double {

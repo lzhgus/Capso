@@ -366,4 +366,104 @@ struct FrameCompositorTests {
         #expect(outsideAlpha > 5 && outsideAlpha < edgeAlpha)
         #expect(farAlpha < 15)
     }
+
+    @Test("Blur downsample scale selects 1x, 2x, and 4x based on radius and ROI size")
+    func blurDownsampleScaleThresholds() {
+        #expect(FrameCompositor.blurDownsampleScale(forRadius: 3, rectSize: CGSize(width: 400, height: 300)) == 1.0)
+        #expect(FrameCompositor.blurDownsampleScale(forRadius: 4, rectSize: CGSize(width: 400, height: 300)) == 1.0)
+        #expect(FrameCompositor.blurDownsampleScale(forRadius: 8, rectSize: CGSize(width: 400, height: 300)) == 0.5)
+        #expect(FrameCompositor.blurDownsampleScale(forRadius: 15, rectSize: CGSize(width: 400, height: 300)) == 0.5)
+        #expect(FrameCompositor.blurDownsampleScale(forRadius: 16, rectSize: CGSize(width: 400, height: 300)) == 0.25)
+        #expect(FrameCompositor.blurDownsampleScale(forRadius: 48, rectSize: CGSize(width: 400, height: 300)) == 0.25)
+        // Tiny regions avoid collapsing below usable dimensions.
+        #expect(FrameCompositor.blurDownsampleScale(forRadius: 48, rectSize: CGSize(width: 6, height: 40)) == 1.0)
+        #expect(FrameCompositor.blurDownsampleScale(forRadius: 48, rectSize: CGSize(width: 12, height: 40)) == 0.5)
+    }
+
+    @Test("Downsampled high-radius blur at frame edges has exact extent and zero black border bleed", arguments: [12.0, 24.0, 48.0])
+    func downsampledBlurEdgeTouchingNoBlackBleed(radius: Double) {
+        let width = 320
+        let height = 240
+        let solidWhite = makeTestImage(width: width, height: height, color: .white)
+        // Touching top-left and bottom-right frame edges at high radius.
+        let topLeftBlur = RecordingEffectSegment(
+            startTime: 0,
+            endTime: 5,
+            payload: .blur(BlurEffectPayload(rect: NormalizedRect(x: 0.0, y: 0.0, width: 0.45, height: 0.45), radius: radius))
+        )
+        let bottomRightBlur = RecordingEffectSegment(
+            startTime: 0,
+            endTime: 5,
+            payload: .blur(BlurEffectPayload(rect: NormalizedRect(x: 0.55, y: 0.55, width: 0.45, height: 0.45), radius: radius))
+        )
+
+        let compositor = FrameCompositor(
+            sourceSize: CGSize(width: width, height: height),
+            backgroundStyle: BackgroundStyle(enabled: false),
+            outputScale: 1.0
+        )
+        let result = compositor.compose(
+            frame: solidWhite,
+            zoomTransform: .identity,
+            cursorPosition: nil,
+            cursorImage: nil,
+            blurEffects: [topLeftBlur, bottomRightBlur],
+            time: 1.0
+        )
+
+        #expect(result.extent == CGRect(x: 0, y: 0, width: width, height: height))
+
+        let bytes = renderedBytes(result, width: width, height: height)
+        // Every pixel — including exact corners and blur rect edges — must remain pure white (no dark/transparent bleed).
+        var minChannel: UInt8 = 255
+        for i in stride(from: 0, to: bytes.count, by: 4) {
+            minChannel = min(minChannel, bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3])
+        }
+        #expect(minChannel >= 253, "Detected dark/transparent border bleed at radius \(radius): min channel = \(minChannel)")
+    }
+
+    @Test("Downsampled high-radius blur softens interior contrast while keeping outside pixels crisp")
+    func downsampledBlurSoftensInteriorOnly() {
+        let width = 320
+        let height = 240
+        // Left half black, right half white: crisp vertical edge at x = 160.
+        let black = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 160, height: height))
+        let white = CIImage(color: .white).cropped(to: CGRect(x: 160, y: 0, width: 160, height: height))
+        let splitFrame = white.composited(over: black).cropped(to: CGRect(x: 0, y: 0, width: width, height: height))
+
+        // Blur only the middle band vertically (y in 0.25...0.75) crossing x = 160 with radius = 32 (4x downsample).
+        let blurEffect = RecordingEffectSegment(
+            startTime: 0,
+            endTime: 5,
+            payload: .blur(BlurEffectPayload(rect: NormalizedRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5), radius: 32))
+        )
+
+        let compositor = FrameCompositor(
+            sourceSize: CGSize(width: width, height: height),
+            backgroundStyle: BackgroundStyle(enabled: false),
+            outputScale: 1.0
+        )
+        let result = compositor.compose(
+            frame: splitFrame,
+            zoomTransform: .identity,
+            cursorPosition: nil,
+            cursorImage: nil,
+            blurEffects: [blurEffect],
+            time: 2.0
+        )
+
+        #expect(result.extent == splitFrame.extent)
+        let bytes = renderedBytes(result, width: width, height: height)
+        func red(_ x: Int, _ row: Int) -> UInt8 { bytes[(row * width + x) * 4] }
+
+        // Inside the blurred middle band (row = 120), pixels near the x = 160 seam are blended gray.
+        let blurredLeftOfSeam = red(156, 120)
+        let blurredRightOfSeam = red(164, 120)
+        #expect(blurredLeftOfSeam > 30 && blurredLeftOfSeam < 225, "expected softened gray left of seam, got \(blurredLeftOfSeam)")
+        #expect(blurredRightOfSeam > 30 && blurredRightOfSeam < 225, "expected softened gray right of seam, got \(blurredRightOfSeam)")
+
+        // Outside the blur rect (row = 20), the vertical split remains razor sharp.
+        #expect(red(156, 20) == 0)
+        #expect(red(164, 20) == 255)
+    }
 }

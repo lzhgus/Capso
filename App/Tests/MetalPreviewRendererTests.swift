@@ -1,7 +1,10 @@
 import AVFoundation
 import CoreVideo
 import EditorKit
+import EffectsKit
+import ExportKit
 import MetalKit
+import os
 import XCTest
 @testable import Capso
 
@@ -448,6 +451,181 @@ final class MetalPreviewRendererTests: XCTestCase {
         XCTAssertTrue(view.isPaused)
     }
 
+    func testEditorCoordinatorLoadsTelemetryOffMainThreadAndReusesSortedSnapshotAcrossSettingChanges() async throws {
+        let videoURL = try EditorVideoFixture.make(frames: [(0, 40), (1, 80), (2, 120)], timescale: 1)
+        defer { try? FileManager.default.removeItem(at: videoURL) }
+        let telemetryURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-test-telemetry-\(UUID().uuidString).json")
+
+        let gate = DispatchSemaphore(value: 0)
+        let stats = TelemetryLoaderStats()
+
+        // Intentionally unsorted events with an idle gap between 1.0s and 4.0s.
+        let unsortedEvents: [CursorEvent] = [
+            CursorEvent(timestamp: 4.5, x: 0.8, y: 0.7, type: .move),
+            CursorEvent(timestamp: 0.2, x: 0.2, y: 0.3, type: .move),
+            CursorEvent(timestamp: 1.0, x: 0.5, y: 0.5, type: .leftClick),
+            CursorEvent(timestamp: 0.0, x: 0.1, y: 0.1, type: .move),
+            CursorEvent(timestamp: 4.0, x: 0.7, y: 0.6, type: .move),
+        ]
+
+        let project = RecordingProject(
+            sourceVideoURL: videoURL,
+            cursorTelemetryURL: telemetryURL,
+            showsCursor: true,
+            videoDuration: 5.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120),
+            hidesIdleCursor: false
+        )
+
+        let coordinator = EditorCoordinator(
+            project: project,
+            outputFormat: .mp4,
+            telemetryLoader: { _ in
+                stats.recordCall(wasMainThread: Thread.isMainThread)
+                gate.wait()
+                return CursorTelemetryData(
+                    recordingAreaWidth: 160,
+                    recordingAreaHeight: 120,
+                    events: unsortedEvents
+                )
+            }
+        )
+
+        // Init must return immediately without blocking @MainActor.
+        XCTAssertNil(coordinator.cursorTimeline)
+        XCTAssertNil(coordinator.cursorOverlayProvider)
+        XCTAssertEqual(coordinator.cursorTimelineRevision, 0)
+
+        // Release background loader and await completion.
+        gate.signal()
+        await coordinator.waitForTelemetryReady()
+
+        XCTAssertEqual(stats.callCount, 1)
+        XCTAssertEqual(stats.mainThreadCallCount, 0, "Telemetry load must never run on the main thread")
+        XCTAssertNotNil(coordinator.cursorTimeline)
+        XCTAssertGreaterThan(coordinator.cursorTimelineRevision, 0)
+        let initialProvider = try XCTUnwrap(coordinator.cursorOverlayProvider)
+        XCTAssertEqual(initialProvider.opacity(at: 2.8), 1.0, accuracy: 1e-6)
+
+        // Toggling hidesIdleCursor rebuilds provider asynchronously reusing the sorted snapshot (no disk reload).
+        coordinator.project.hidesIdleCursor = true
+        await coordinator.waitForTelemetryReady()
+        XCTAssertEqual(stats.callCount, 1, "Toggling hidesIdleCursor must reuse cached telemetry")
+        let idleProvider = try XCTUnwrap(coordinator.cursorOverlayProvider)
+        XCTAssertFalse(idleProvider === initialProvider)
+        XCTAssertEqual(idleProvider.opacity(at: 2.8), 0.0, accuracy: 1e-6)
+
+        // Switching cursor smoothing preset rebuilds timeline asynchronously without reloading telemetry.
+        let revisionBeforePresetChange = coordinator.cursorTimelineRevision
+        coordinator.project.cursorSmoothing = .snappy
+        await coordinator.waitForTelemetryReady()
+        XCTAssertEqual(stats.callCount, 1, "Changing smoothing preset must reuse cached telemetry")
+        XCTAssertGreaterThan(coordinator.cursorTimelineRevision, revisionBeforePresetChange)
+        XCTAssertNotNil(coordinator.cursorTimeline)
+    }
+
+    func testEditorCoordinatorAutoZoomAndExportAwaitInFlightTelemetryLoad() async throws {
+        let videoURL = try EditorVideoFixture.make(
+            frames: (0..<6).map { (Int64($0), 0x44) },
+            timescale: 15,
+            width: 160,
+            height: 120
+        )
+        let exportURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-telemetry-export-\(UUID().uuidString).mp4")
+        defer {
+            try? FileManager.default.removeItem(at: videoURL)
+            try? FileManager.default.removeItem(at: exportURL)
+        }
+        let telemetryURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-test-telemetry-\(UUID().uuidString).json")
+
+        let gate = DispatchSemaphore(value: 0)
+        let stats = TelemetryLoaderStats()
+        let events: [CursorEvent] = [
+            CursorEvent(timestamp: 0.0, x: 0.2, y: 0.2, type: .move),
+            CursorEvent(timestamp: 0.2, x: 0.5, y: 0.5, type: .leftClick),
+            CursorEvent(timestamp: 0.3, x: 0.5, y: 0.5, type: .mouseUp),
+            CursorEvent(timestamp: 0.4, x: 0.6, y: 0.6, type: .move),
+        ]
+
+        let project = RecordingProject(
+            sourceVideoURL: videoURL,
+            cursorTelemetryURL: telemetryURL,
+            showsCursor: true,
+            videoDuration: 0.4,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120),
+            hidesIdleCursor: false
+        )
+
+        let coordinator = EditorCoordinator(
+            project: project,
+            outputFormat: .mp4,
+            telemetryLoader: { _ in
+                stats.recordCall(wasMainThread: Thread.isMainThread)
+                gate.wait()
+                return CursorTelemetryData(
+                    recordingAreaWidth: 160,
+                    recordingAreaHeight: 120,
+                    events: events
+                )
+            }
+        )
+
+        // Immediately invoke BOTH autoZoom() and prepareTelemetryForExport() while telemetry
+        // is still loading in the background.
+        let autoZoomTask = Task { @MainActor in
+            await coordinator.autoZoom()
+        }
+        let exportPrepTask = Task { @MainActor in
+            await coordinator.prepareTelemetryForExport()
+        }
+
+        // Neither may return prematurely before the in-flight load finishes.
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertNil(coordinator.cursorTimeline)
+        XCTAssertTrue(coordinator.project.zoomSegments.isEmpty)
+
+        // Unblock the background loader.
+        gate.signal()
+
+        let detectedCount = await autoZoomTask.value
+        let exportInputs = await exportPrepTask.value
+
+        XCTAssertEqual(stats.callCount, 1)
+        XCTAssertEqual(stats.mainThreadCallCount, 0)
+        XCTAssertGreaterThan(detectedCount, 0, "autoZoom() must await telemetry load and detect click zoom")
+        XCTAssertEqual(coordinator.project.zoomSegments.filter { $0.source == .auto }.count, detectedCount)
+        XCTAssertNotNil(exportInputs.cursorTimeline, "Export must await and receive cursor timeline")
+        XCTAssertNotNil(exportInputs.cursorOverlayProvider, "Export must await and receive cursor overlay provider")
+
+        // Verify full exportVideo() immediately after init also awaits delayed telemetry cleanly.
+        let delayedCoordinator = EditorCoordinator(
+            project: project,
+            outputFormat: .mp4,
+            telemetryLoader: { _ in
+                Thread.sleep(forTimeInterval: 0.04)
+                return CursorTelemetryData(
+                    recordingAreaWidth: 160,
+                    recordingAreaHeight: 120,
+                    events: events
+                )
+            }
+        )
+        XCTAssertNil(delayedCoordinator.cursorTimeline)
+        let exported = try await delayedCoordinator.exportVideo(
+            format: .mp4,
+            quality: .maximum,
+            destination: exportURL
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: exported.path))
+        XCTAssertNotNil(delayedCoordinator.cursorTimeline)
+        XCTAssertNotNil(delayedCoordinator.cursorOverlayProvider)
+    }
+
     private func makeTwoTonePixelBuffer(width: Int, height: Int) throws -> CVPixelBuffer {
         var buffer: CVPixelBuffer?
         let status = CVPixelBufferCreate(
@@ -547,5 +725,26 @@ private final class ObservedVideoOutput: AVPlayerItemVideoOutput, @unchecked Sen
             MainActor.assumeIsolated { lastFrameTime = actualTime }
         }
         return buffer
+    }
+}
+
+private final class TelemetryLoaderStats: Sendable {
+    private let state = OSAllocatedUnfairLock(initialState: (calls: 0, mainThreadCalls: 0))
+
+    var callCount: Int {
+        state.withLock { $0.calls }
+    }
+
+    var mainThreadCallCount: Int {
+        state.withLock { $0.mainThreadCalls }
+    }
+
+    func recordCall(wasMainThread: Bool) {
+        state.withLock {
+            $0.calls += 1
+            if wasMainThread {
+                $0.mainThreadCalls += 1
+            }
+        }
     }
 }

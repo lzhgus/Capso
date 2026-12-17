@@ -60,6 +60,56 @@ public struct SmoothedCursorTimeline: Sendable {
     }
 }
 
+// MARK: - SortedCursorTelemetry
+
+/// An immutable, timestamp-sorted snapshot of cursor telemetry events.
+///
+/// Sorting once off the main actor lets `CursorSmoother`, `CursorOverlayProvider`,
+/// and `AutoZoomDetector` share the same ordered stream without repeating `O(N log N)` sorts.
+public struct SortedCursorTelemetry: Sendable {
+    public let recordingAreaWidth: Double
+    public let recordingAreaHeight: Double
+    public let events: [CursorEvent]
+
+    public init(telemetry: CursorTelemetryData) {
+        self.recordingAreaWidth = telemetry.recordingAreaWidth
+        self.recordingAreaHeight = telemetry.recordingAreaHeight
+        if Self.isSortedByTimestamp(telemetry.events) {
+            self.events = telemetry.events
+        } else {
+            self.events = telemetry.events.sorted { $0.timestamp < $1.timestamp }
+        }
+    }
+
+    public init(
+        recordingAreaWidth: Double,
+        recordingAreaHeight: Double,
+        sortedEvents: [CursorEvent]
+    ) {
+        self.recordingAreaWidth = recordingAreaWidth
+        self.recordingAreaHeight = recordingAreaHeight
+        self.events = sortedEvents
+    }
+
+    public var telemetryData: CursorTelemetryData {
+        CursorTelemetryData(
+            recordingAreaWidth: recordingAreaWidth,
+            recordingAreaHeight: recordingAreaHeight,
+            events: events
+        )
+    }
+
+    public static func isSortedByTimestamp(_ events: [CursorEvent]) -> Bool {
+        guard events.count > 1 else { return true }
+        for index in 1..<events.count {
+            if events[index].timestamp < events[index - 1].timestamp {
+                return false
+            }
+        }
+        return true
+    }
+}
+
 // MARK: - CursorSmoother
 
 /// Applies spring-physics smoothing to raw cursor telemetry data.
@@ -75,14 +125,26 @@ public final class CursorSmoother: Sendable {
 
     private static let maxInterpolationGap: TimeInterval = 0.12
 
-    private let telemetry: CursorTelemetryData
+    private let events: [CursorEvent]
     private let config: CursorSmoothingConfig
 
     // MARK: - Init
 
     public init(telemetry: CursorTelemetryData, config: CursorSmoothingConfig) {
-        self.telemetry = telemetry
-        self.config    = config
+        self.events = SortedCursorTelemetry.isSortedByTimestamp(telemetry.events)
+            ? telemetry.events
+            : telemetry.events.sorted { $0.timestamp < $1.timestamp }
+        self.config = config
+    }
+
+    public init(sortedTelemetry: SortedCursorTelemetry, config: CursorSmoothingConfig) {
+        self.events = sortedTelemetry.events
+        self.config = config
+    }
+
+    public init(sortedEvents: [CursorEvent], config: CursorSmoothingConfig) {
+        self.events = sortedEvents
+        self.config = config
     }
 
     // MARK: - Raw position
@@ -95,7 +157,7 @@ public final class CursorSmoother: Sendable {
     /// - Long gaps are treated as stillness, so the previous position is held until
     ///   the next real event instead of inventing phantom cursor travel.
     public func rawPosition(at time: TimeInterval) -> (x: Double, y: Double) {
-        let events = telemetry.events
+        let events = self.events
 
         guard !events.isEmpty else { return (0, 0) }
         if events.count == 1 { return (events[0].x, events[0].y) }
@@ -142,7 +204,7 @@ public final class CursorSmoother: Sendable {
 
     /// Returns all click events (`.leftClick` or `.rightClick`) from the telemetry data.
     public func clickEvents() -> [CursorEvent] {
-        telemetry.events.filter { $0.type == .leftClick || $0.type == .rightClick }
+        events.filter { $0.type == .leftClick || $0.type == .rightClick }
     }
 
     // MARK: - Smoothed timeline
@@ -164,7 +226,7 @@ public final class CursorSmoother: Sendable {
         var xs = [Double](repeating: 0, count: count)
         var ys = [Double](repeating: 0, count: count)
 
-        let events = telemetry.events
+        let events = self.events
         var eventCursor = 0
 
         @inline(__always)

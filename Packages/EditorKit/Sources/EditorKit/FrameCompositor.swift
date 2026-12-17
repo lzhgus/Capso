@@ -277,6 +277,18 @@ public final class FrameCompositor: Sendable {
 
     // MARK: - Private: Blur
 
+    /// Selects a 2x–4x ROI downsample scale for large-radius Gaussian blur regions,
+    /// reducing GPU convolution cost up to 16x while keeping tiny regions and small
+    /// radii crisp.
+    static func blurDownsampleScale(forRadius radius: Double, rectSize: CGSize) -> CGFloat {
+        let minDimension = min(rectSize.width, rectSize.height)
+        guard radius > 4, minDimension >= 8 else { return 1.0 }
+        if radius >= 16, minDimension >= 16 {
+            return 0.25
+        }
+        return 0.5
+    }
+
     private func applyBlurEffects(
         _ effects: [RecordingEffectSegment],
         at time: TimeInterval,
@@ -286,16 +298,28 @@ public final class FrameCompositor: Sendable {
 
         for effect in effects where effect.contains(time) {
             guard case .blur(let payload) = effect.payload else { continue }
-            let rect = payload.rect.cgRect(in: sourceSize)
-            guard rect.width > 0, rect.height > 0 else { continue }
+            let rawRect = payload.rect.cgRect(in: sourceSize)
+            let blurRect = rawRect.intersection(image.extent)
+            guard blurRect.width > 0, blurRect.height > 0 else { continue }
 
             let radius = max(0, payload.radius)
             guard radius > 0 else { continue }
 
-            let blurred = result
-                .clampedToExtent()
-                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
-                .cropped(to: rect)
+            let downsampleScale = Self.blurDownsampleScale(forRadius: radius, rectSize: blurRect.size)
+            let blurred: CIImage
+            if downsampleScale < 1.0 {
+                blurred = downsampledROIBlur(
+                    in: result,
+                    blurRect: blurRect,
+                    radius: radius,
+                    downsampleScale: downsampleScale
+                )
+            } else {
+                blurred = result
+                    .clampedToExtent()
+                    .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
+                    .cropped(to: blurRect)
+            }
 
             result = blurred
                 .composited(over: result)
@@ -303,6 +327,77 @@ public final class FrameCompositor: Sendable {
         }
 
         return result
+    }
+
+    /// Blurs `blurRect` by extracting a clamped 3-sigma ROI, downsampling by
+    /// `downsampleScale` (2x or 4x), applying `CIGaussianBlur` with proportionally
+    /// scaled radius, and smoothly upscaling back to exact `blurRect` coordinates.
+    private func downsampledROIBlur(
+        in source: CIImage,
+        blurRect: CGRect,
+        radius: Double,
+        downsampleScale: CGFloat
+    ) -> CIImage {
+        let step = 1.0 / downsampleScale
+        let margin = ceil(CGFloat(radius) * 3.0)
+        let expanded = blurRect.insetBy(dx: -margin, dy: -margin)
+
+        // Snap the expanded ROI outward to exact multiples of `step` so the
+        // downsampled grid has exact integer origin and dimensions (zero sub-pixel drift).
+        let snappedMinX = floor(expanded.minX / step) * step
+        let snappedMinY = floor(expanded.minY / step) * step
+        let snappedMaxX = ceil(expanded.maxX / step) * step
+        let snappedMaxY = ceil(expanded.maxY / step) * step
+        let snappedROI = CGRect(
+            x: snappedMinX,
+            y: snappedMinY,
+            width: snappedMaxX - snappedMinX,
+            height: snappedMaxY - snappedMinY
+        )
+
+        // Clamp the source frame BEFORE cropping to the expanded ROI so blur rects
+        // touching the frame boundary extend edge pixels rather than sampling black/alpha.
+        let localROI = source
+            .clampedToExtent()
+            .cropped(to: snappedROI)
+            .transformed(by: CGAffineTransform(translationX: -snappedROI.minX, y: -snappedROI.minY))
+
+        let smallExtent = CGRect(
+            x: 0,
+            y: 0,
+            width: snappedROI.width * downsampleScale,
+            height: snappedROI.height * downsampleScale
+        )
+
+        // Multi-tap Lanczos downsampling preserves thin high-frequency details (such as
+        // 1px text/borders) inside the ROI before Gaussian convolution.
+        let downsampled: CIImage
+        if let lanczos = CIFilter(name: "CILanczosScaleTransform", parameters: [
+            kCIInputImageKey: localROI,
+            kCIInputScaleKey: downsampleScale,
+            kCIInputAspectRatioKey: 1.0,
+        ]), let output = lanczos.outputImage {
+            downsampled = output.cropped(to: smallExtent)
+        } else {
+            downsampled = localROI
+                .transformed(by: CGAffineTransform(scaleX: downsampleScale, y: downsampleScale))
+                .cropped(to: smallExtent)
+        }
+
+        let scaledRadius = radius * Double(downsampleScale)
+        let blurredSmall = downsampled
+            .clampedToExtent()
+            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: scaledRadius])
+            .cropped(to: smallExtent)
+
+        // Linear upscaling on a strictly low-pass Gaussian-blurred signal avoids Lanczos
+        // ringing while clamping protects the outer ROI border from transparent bleed.
+        return blurredSmall
+            .clampedToExtent()
+            .samplingLinear()
+            .transformed(by: CGAffineTransform(scaleX: step, y: step))
+            .transformed(by: CGAffineTransform(translationX: snappedROI.minX, y: snappedROI.minY))
+            .cropped(to: blurRect)
     }
 
     // MARK: - Private: Cursor

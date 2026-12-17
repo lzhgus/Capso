@@ -12,7 +12,13 @@ final class EditorCoordinator {
 
     // MARK: - Project
 
-    var project: RecordingProject
+    typealias TelemetryLoader = @Sendable (URL) throws -> CursorTelemetryData
+
+    var project: RecordingProject {
+        didSet {
+            handleProjectTelemetrySettingsChange(from: oldValue, to: project)
+        }
+    }
     let outputFormat: EditorOutputFormat
 
     // MARK: - Playback
@@ -56,9 +62,14 @@ final class EditorCoordinator {
 
     // MARK: - Init
 
-    init(project: RecordingProject, outputFormat: EditorOutputFormat) {
+    init(
+        project: RecordingProject,
+        outputFormat: EditorOutputFormat,
+        telemetryLoader: @escaping TelemetryLoader = { try CursorTelemetry.load(from: $0) }
+    ) {
         self.project = project
         self.outputFormat = outputFormat
+        self.telemetryLoader = telemetryLoader
         let asset = AVURLAsset(url: project.sourceVideoURL)
         self.playerItem = AVPlayerItem(asset: asset)
         self.player = AVPlayer(playerItem: playerItem)
@@ -86,9 +97,14 @@ final class EditorCoordinator {
         rebuildTrimCache()
         setupTimeObserver()
         setupEndObserver()
+        startInitialTelemetryPipeline()
     }
 
     deinit {
+        telemetryLoadTask?.cancel()
+        cursorTimelineTask?.cancel()
+        cursorOverlayProviderTask?.cancel()
+        pendingAutoZoomTask?.cancel()
         if let timeObserver {
             player.removeTimeObserver(timeObserver)
         }
@@ -334,18 +350,56 @@ final class EditorCoordinator {
 
     /// Replace all `.auto` zoom segments with a fresh batch from AutoZoomDetector.
     /// `.manual` segments (user-created) are preserved.
-    /// Returns the number of new `.auto` segments inserted.
+    /// Awaits any in-flight background telemetry load so auto-zoom never drops segments
+    /// when invoked right after opening the editor, and runs detection off `@MainActor`.
     @discardableResult
-    func autoZoom() -> Int {
-        guard let data = loadTelemetryData() else {
+    func autoZoom() async -> Int {
+        guard let snapshot = await ensureTelemetrySnapshotLoaded() else {
             return 0
         }
 
-        let suggested = AutoZoomDetector.detect(
-            events: data.events,
-            duration: duration
-        )
+        let events = snapshot.events
+        let videoDuration = duration
+        let suggested = await Task.detached(priority: .userInitiated) {
+            AutoZoomDetector.detect(
+                events: events,
+                duration: videoDuration
+            )
+        }.value
 
+        return applyAutoZoomSegments(suggested)
+    }
+
+    /// Synchronous entry point used by SwiftUI button actions.
+    /// Reuses the cached pre-sorted telemetry snapshot when loaded; if background
+    /// loading is still in flight, schedules an async pass that awaits completion
+    /// without blocking `@MainActor`.
+    @discardableResult
+    func autoZoom() -> Int {
+        guard project.cursorTelemetryURL != nil else {
+            return 0
+        }
+
+        if _telemetryLoadCompleted {
+            guard let snapshot = _telemetrySnapshot else { return 0 }
+            let suggested = AutoZoomDetector.detect(
+                events: snapshot.events,
+                duration: duration
+            )
+            return applyAutoZoomSegments(suggested)
+        }
+
+        if pendingAutoZoomTask == nil {
+            pendingAutoZoomTask = Task { @MainActor [weak self] in
+                guard let self else { return 0 }
+                defer { self.pendingAutoZoomTask = nil }
+                return await self.autoZoom()
+            }
+        }
+        return 0
+    }
+
+    private func applyAutoZoomSegments(_ suggested: [ZoomSegment]) -> Int {
         // Build the final segment list locally and assign once so `@Observable`
         // fires a single notification, avoiding visible intermediate-state
         // diffs in the timeline.
@@ -413,63 +467,335 @@ final class EditorCoordinator {
         project.effectSegments[index].payload = .blur(payload)
     }
 
-    // MARK: - Cursor Telemetry Cache
+    // MARK: - Cursor Telemetry Cache & Background Pipeline
 
-    @ObservationIgnored private var _telemetryData: CursorTelemetryData?
-    @ObservationIgnored private var _telemetryDataLoaded = false
+    @ObservationIgnored private let telemetryLoader: TelemetryLoader
+    @ObservationIgnored private var _telemetrySnapshot: SortedCursorTelemetry?
+    @ObservationIgnored private var _telemetryLoadCompleted = false
+    @ObservationIgnored private var telemetryLoadGeneration: UInt64 = 0
+    @ObservationIgnored nonisolated(unsafe) private var telemetryLoadTask: Task<SortedCursorTelemetry?, Never>?
 
-    private func loadTelemetryData() -> CursorTelemetryData? {
-        if !_telemetryDataLoaded {
-            _telemetryDataLoaded = true
-            if let url = project.cursorTelemetryURL {
-                _telemetryData = try? CursorTelemetry.load(from: url)
-            }
-        }
-        return _telemetryData
-    }
+    @ObservationIgnored private var cursorTimelineGeneration: UInt64 = 0
+    @ObservationIgnored nonisolated(unsafe) private var cursorTimelineTask: Task<SmoothedCursorTimeline?, Never>?
 
-    // MARK: - Cursor Timeline
+    @ObservationIgnored private var cursorOverlayGeneration: UInt64 = 0
+    @ObservationIgnored nonisolated(unsafe) private var cursorOverlayProviderTask: Task<CursorOverlayProvider?, Never>?
 
-    /// Cursor timeline — always loaded if telemetry data exists.
+    @ObservationIgnored nonisolated(unsafe) private var pendingAutoZoomTask: Task<Int, Never>?
+
+    /// Cursor timeline — populated asynchronously off `@MainActor` when telemetry exists.
     /// Used by zoom follow-cursor AND cursor smoothing.
-    @ObservationIgnored private var _cursorTimeline: SmoothedCursorTimeline?
-    @ObservationIgnored private var _cursorTimelineConfig: CursorSmoothingConfig?
-    @ObservationIgnored private var _cursorTimelineRevision: Int = 0
+    private(set) var cursorTimeline: SmoothedCursorTimeline?
+    private(set) var cursorTimelineRevision: Int = 0
 
-    var cursorTimelineRevision: Int {
-        _ = cursorTimeline
-        return _cursorTimelineRevision
-    }
+    /// Cursor overlay provider — populated and updated asynchronously off `@MainActor`
+    /// reusing the cached pre-sorted telemetry snapshot.
+    private(set) var cursorOverlayProvider: CursorOverlayProvider?
 
-    var cursorTimeline: SmoothedCursorTimeline? {
-        let effectiveConfig = project.cursorSmoothing.enabled
+    private static func effectiveSmoothingConfig(for project: RecordingProject) -> CursorSmoothingConfig {
+        project.cursorSmoothing.enabled
             ? project.cursorSmoothing
             : CursorSmoothingConfig(enabled: false)
-        if !Self.smoothingConfigsEqual(_cursorTimelineConfig, effectiveConfig) {
-            _cursorTimelineConfig = effectiveConfig
-            _cursorTimelineRevision += 1
-            if let data = loadTelemetryData() {
-                let smoother = CursorSmoother(telemetry: data, config: effectiveConfig)
-                _cursorTimeline = smoother.buildSmoothedTimeline(fps: 60, duration: project.videoDuration)
-            } else {
-                _cursorTimeline = nil
-            }
-        }
-        return _cursorTimeline
     }
 
     private static func smoothingConfigsEqual(
-        _ lhs: CursorSmoothingConfig?,
+        _ lhs: CursorSmoothingConfig,
         _ rhs: CursorSmoothingConfig
     ) -> Bool {
-        guard let lhs else { return false }
-        return lhs.enabled == rhs.enabled &&
+        lhs.enabled == rhs.enabled &&
             lhs.stiffness == rhs.stiffness &&
             lhs.damping == rhs.damping &&
             lhs.mass == rhs.mass
     }
 
-    // MARK: - Cursor Overlay
+    private func handleProjectTelemetrySettingsChange(
+        from oldProject: RecordingProject,
+        to newProject: RecordingProject
+    ) {
+        let oldSmoothing = Self.effectiveSmoothingConfig(for: oldProject)
+        let newSmoothing = Self.effectiveSmoothingConfig(for: newProject)
+        let urlChanged = oldProject.cursorTelemetryURL != newProject.cursorTelemetryURL
+        let durationChanged = oldProject.videoDuration != newProject.videoDuration
+        let smoothingChanged = !Self.smoothingConfigsEqual(oldSmoothing, newSmoothing)
+        let overlayChanged = oldProject.showsCursor != newProject.showsCursor ||
+            oldProject.hidesIdleCursor != newProject.hidesIdleCursor
+
+        guard urlChanged || durationChanged || smoothingChanged || overlayChanged else {
+            return
+        }
+
+        if urlChanged {
+            startInitialTelemetryPipeline()
+            return
+        }
+
+        if durationChanged || smoothingChanged {
+            scheduleCursorTimelineRebuild()
+        }
+        if overlayChanged {
+            if shouldRenderCursorOverlay {
+                scheduleCursorOverlayProviderRebuild()
+            } else {
+                cursorOverlayProviderTask?.cancel()
+                cursorOverlayProviderTask = nil
+                cursorOverlayGeneration &+= 1
+                cursorOverlayProvider = nil
+            }
+        }
+    }
+
+    private func startInitialTelemetryPipeline() {
+        telemetryLoadTask?.cancel()
+        cursorTimelineTask?.cancel()
+        cursorOverlayProviderTask?.cancel()
+        pendingAutoZoomTask?.cancel()
+        pendingAutoZoomTask = nil
+
+        _telemetrySnapshot = nil
+        _telemetryLoadCompleted = false
+        telemetryLoadGeneration &+= 1
+        cursorTimelineGeneration &+= 1
+        cursorOverlayGeneration &+= 1
+
+        guard let url = project.cursorTelemetryURL else {
+            telemetryLoadTask = nil
+            cursorTimelineTask = nil
+            cursorOverlayProviderTask = nil
+            if cursorTimeline != nil {
+                cursorTimeline = nil
+                cursorTimelineRevision &+= 1
+            }
+            cursorOverlayProvider = nil
+            return
+        }
+
+        // Reset derived overlay provider when switching telemetry URL so we never
+        // reuse clicks/releases from a different recording.
+        cursorOverlayProvider = nil
+
+        let loader = telemetryLoader
+        let loadGen = telemetryLoadGeneration
+        let detachedLoad = Task.detached(priority: .userInitiated) { () -> SortedCursorTelemetry? in
+            guard !Task.isCancelled else { return nil }
+            guard let raw = try? loader(url) else { return nil }
+            guard !Task.isCancelled else { return nil }
+            return SortedCursorTelemetry(telemetry: raw)
+        }
+
+        telemetryLoadTask = detachedLoad
+        Task { @MainActor [weak self] in
+            let snapshot = await detachedLoad.value
+            guard let self, self.telemetryLoadGeneration == loadGen else { return }
+            self._telemetrySnapshot = snapshot
+            self._telemetryLoadCompleted = true
+        }
+
+        scheduleCursorTimelineRebuild()
+        if shouldRenderCursorOverlay {
+            scheduleCursorOverlayProviderRebuild()
+        }
+    }
+
+    private func scheduleCursorTimelineRebuild() {
+        cursorTimelineTask?.cancel()
+        cursorTimelineGeneration &+= 1
+        let generation = cursorTimelineGeneration
+
+        guard project.cursorTelemetryURL != nil else {
+            cursorTimelineTask = nil
+            if cursorTimeline != nil {
+                cursorTimeline = nil
+                cursorTimelineRevision &+= 1
+            }
+            return
+        }
+
+        if _telemetryLoadCompleted, _telemetrySnapshot == nil {
+            cursorTimelineTask = nil
+            if cursorTimeline != nil {
+                cursorTimeline = nil
+                cursorTimelineRevision &+= 1
+            }
+            return
+        }
+
+        let cachedSnapshot = _telemetryLoadCompleted ? _telemetrySnapshot : nil
+        let loadTask = telemetryLoadTask
+        let config = Self.effectiveSmoothingConfig(for: project)
+        let videoDuration = project.videoDuration
+
+        let task = Task<SmoothedCursorTimeline?, Never> { [weak self] in
+            let work = Task.detached(priority: .userInitiated) { () -> SmoothedCursorTimeline? in
+                let snapshot: SortedCursorTelemetry?
+                if let cachedSnapshot {
+                    snapshot = cachedSnapshot
+                } else {
+                    snapshot = await loadTask?.value
+                }
+                guard !Task.isCancelled, let snapshot else { return nil }
+                let smoother = CursorSmoother(sortedTelemetry: snapshot, config: config)
+                return smoother.buildSmoothedTimeline(fps: 60, duration: videoDuration)
+            }
+            let timeline = await withTaskCancellationHandler {
+                await work.value
+            } onCancel: {
+                work.cancel()
+            }
+
+            guard let self, !Task.isCancelled, self.cursorTimelineGeneration == generation else {
+                return timeline
+            }
+            self.cursorTimeline = timeline
+            self.cursorTimelineRevision &+= 1
+            return timeline
+        }
+        cursorTimelineTask = task
+    }
+
+    private func scheduleCursorOverlayProviderRebuild() {
+        cursorOverlayProviderTask?.cancel()
+        cursorOverlayGeneration &+= 1
+        let generation = cursorOverlayGeneration
+
+        guard shouldRenderCursorOverlay else {
+            cursorOverlayProviderTask = nil
+            cursorOverlayProvider = nil
+            return
+        }
+
+        if _telemetryLoadCompleted, _telemetrySnapshot == nil {
+            cursorOverlayProviderTask = nil
+            cursorOverlayProvider = nil
+            return
+        }
+
+        let cachedSnapshot = _telemetryLoadCompleted ? _telemetrySnapshot : nil
+        let loadTask = telemetryLoadTask
+        let hidesIdle = project.hidesIdleCursor
+        let previousProvider = cursorOverlayProvider
+
+        let task = Task<CursorOverlayProvider?, Never> { [weak self] in
+            let work = Task.detached(priority: .userInitiated) { () -> CursorOverlayProvider? in
+                let snapshot: SortedCursorTelemetry?
+                if let cachedSnapshot {
+                    snapshot = cachedSnapshot
+                } else {
+                    snapshot = await loadTask?.value
+                }
+                guard !Task.isCancelled, let snapshot else { return nil }
+                if let previousProvider {
+                    return previousProvider.updatingHidesIdleCursor(
+                        hidesIdle,
+                        sortedEvents: snapshot.events
+                    )
+                }
+                return CursorOverlayProvider(
+                    sortedTelemetry: snapshot,
+                    hidesIdleCursor: hidesIdle
+                )
+            }
+            let provider = await withTaskCancellationHandler {
+                await work.value
+            } onCancel: {
+                work.cancel()
+            }
+
+            guard let self,
+                  !Task.isCancelled,
+                  self.cursorOverlayGeneration == generation,
+                  self.shouldRenderCursorOverlay else {
+                return provider
+            }
+            self.cursorOverlayProvider = provider
+            return provider
+        }
+        cursorOverlayProviderTask = task
+    }
+
+    private func ensureTelemetrySnapshotLoaded() async -> SortedCursorTelemetry? {
+        if _telemetryLoadCompleted {
+            return _telemetrySnapshot
+        }
+        guard project.cursorTelemetryURL != nil else { return nil }
+        if telemetryLoadTask == nil {
+            startInitialTelemetryPipeline()
+        }
+        let loadGen = telemetryLoadGeneration
+        let snapshot = await telemetryLoadTask?.value
+        if !_telemetryLoadCompleted, telemetryLoadGeneration == loadGen {
+            _telemetrySnapshot = snapshot
+            _telemetryLoadCompleted = true
+        }
+        return snapshot
+    }
+
+    /// Awaits any in-flight telemetry loading, cursor smoothing, and overlay provider
+    /// rebuild tasks so exports never drop cursor overlays or follow-cursor zoom.
+    func prepareTelemetryForExport() async -> (
+        cursorTimeline: SmoothedCursorTimeline?,
+        cursorOverlayProvider: CursorOverlayProvider?
+    ) {
+        let needsTimeline = !project.zoomSegments.isEmpty || shouldRenderCursorOverlay
+        let needsOverlay = shouldRenderCursorOverlay
+
+        var resolvedTimeline: SmoothedCursorTimeline?
+        if needsTimeline {
+            while true {
+                let currentGen = cursorTimelineGeneration
+                if let task = cursorTimelineTask {
+                    let value = await task.value
+                    if cursorTimelineGeneration == currentGen {
+                        resolvedTimeline = value
+                        break
+                    }
+                } else {
+                    resolvedTimeline = cursorTimeline
+                    break
+                }
+            }
+        }
+
+        var resolvedOverlay: CursorOverlayProvider?
+        if needsOverlay {
+            while true {
+                let currentGen = cursorOverlayGeneration
+                if let task = cursorOverlayProviderTask {
+                    let value = await task.value
+                    if cursorOverlayGeneration == currentGen {
+                        resolvedOverlay = value
+                        break
+                    }
+                } else {
+                    resolvedOverlay = cursorOverlayProvider
+                    break
+                }
+            }
+        }
+
+        return (resolvedTimeline, resolvedOverlay)
+    }
+
+    /// Awaits all in-flight background telemetry tasks (used by unit tests).
+    func waitForTelemetryReady() async {
+        _ = await ensureTelemetrySnapshotLoaded()
+        while true {
+            let gen = cursorTimelineGeneration
+            guard let task = cursorTimelineTask else { break }
+            _ = await task.value
+            if cursorTimelineGeneration == gen { break }
+        }
+        while true {
+            let gen = cursorOverlayGeneration
+            guard let task = cursorOverlayProviderTask else { break }
+            _ = await task.value
+            if cursorOverlayGeneration == gen { break }
+        }
+        if let autoZoomTask = pendingAutoZoomTask {
+            _ = await autoZoomTask.value
+        }
+    }
+
+    // MARK: - Cursor Overlay Image
 
     @ObservationIgnored private var _cursorCIImage: CIImage?
     @ObservationIgnored private var _cursorImageLoaded = false
@@ -481,22 +807,6 @@ final class EditorCoordinator {
             _cursorCIImage = loadSystemCursorImage()
         }
         return _cursorCIImage
-    }
-
-    @ObservationIgnored private var _cursorOverlayProvider: CursorOverlayProvider?
-    /// The `hidesIdleCursor` value the cached provider was built with.
-    @ObservationIgnored private var _cursorOverlayProviderHidesIdle: Bool?
-
-    var cursorOverlayProvider: CursorOverlayProvider? {
-        guard shouldRenderCursorOverlay else { return nil }
-        let hidesIdle = project.hidesIdleCursor
-        if _cursorOverlayProviderHidesIdle != hidesIdle {
-            _cursorOverlayProviderHidesIdle = hidesIdle
-            if let data = loadTelemetryData() {
-                _cursorOverlayProvider = CursorOverlayProvider(events: data.events, hidesIdleCursor: hidesIdle)
-            }
-        }
-        return _cursorOverlayProvider
     }
 
     private func loadSystemCursorImage() -> CIImage? {
@@ -734,17 +1044,25 @@ final class EditorCoordinator {
         quality: ExportQuality,
         destination: URL
     ) async throws -> URL {
-        let cursorTimeline = (!project.zoomSegments.isEmpty || shouldRenderCursorOverlay)
-            ? self.cursorTimeline
-            : nil
+        // Await any in-flight background telemetry load / smoothing / overlay build
+        // so exporting right after opening the editor never drops cursor or zoom overlays.
+        let telemetryInputs = await prepareTelemetryForExport()
+        let cursorTimeline = telemetryInputs.cursorTimeline
+        let overlayProvider = telemetryInputs.cursorOverlayProvider
 
-        var zoomInterpolator: ZoomInterpolator?
-        if !project.zoomSegments.isEmpty {
-            zoomInterpolator = ZoomInterpolator(
-                segments: project.zoomSegments,
-                frameSize: project.videoSize,
-                cursorTimeline: cursorTimeline
-            )
+        let zoomSegments = project.zoomSegments
+        let videoSize = project.videoSize
+        let zoomInterpolator: ZoomInterpolator?
+        if !zoomSegments.isEmpty {
+            zoomInterpolator = await Task.detached(priority: .userInitiated) {
+                ZoomInterpolator(
+                    segments: zoomSegments,
+                    frameSize: videoSize,
+                    cursorTimeline: cursorTimeline
+                )
+            }.value
+        } else {
+            zoomInterpolator = nil
         }
         let blurEffects = project.effectSegments.filter { $0.kind == .blur }
 
@@ -760,7 +1078,7 @@ final class EditorCoordinator {
             zoomInterpolator: zoomInterpolator,
             blurEffects: blurEffects,
             cursorImage: SendableCIImage(cursorCIImage),
-            cursorOverlayProvider: cursorOverlayProvider,
+            cursorOverlayProvider: overlayProvider,
             applyTrimRegions: false,
             destination: destination,
             quality: quality
