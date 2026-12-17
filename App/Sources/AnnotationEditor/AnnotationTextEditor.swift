@@ -10,14 +10,21 @@ protocol AnnotationTextEditorDelegate: AnyObject {
 @MainActor
 final class AnnotationTextEditor: NSScrollView {
     private static let liveGlyphTraceStrokeWidth: CGFloat = 2.0
+    private static let canvasChromeOutset: CGFloat = 12.0
 
     weak var editorDelegate: AnnotationTextEditorDelegate?
 
     var imageOrigin: CGPoint = .zero {
-        didSet { updateFrameFromImageGeometry() }
+        didSet {
+            guard !isBatchingGeometryUpdate, imageOrigin != oldValue else { return }
+            updateFrameFromImageGeometry()
+        }
     }
     var boxSize: CGSize = .zero {
-        didSet { updateFrameFromImageGeometry() }
+        didSet {
+            guard !isBatchingGeometryUpdate, boxSize != oldValue else { return }
+            updateFrameFromImageGeometry()
+        }
     }
 
     var zoomScale: CGFloat = 1.0 {
@@ -61,10 +68,28 @@ final class AnnotationTextEditor: NSScrollView {
     var text: String { textView.string }
     var viewBoxFrame: CGRect { frame }
 
+    static func canvasChromeDirtyRect(for viewFrame: CGRect) -> CGRect {
+        guard !viewFrame.isEmpty else { return .null }
+        return viewFrame.insetBy(dx: -canvasChromeOutset, dy: -canvasChromeOutset).integral
+    }
+
+    var currentCanvasChromeDirtyRect: CGRect {
+        let current = Self.canvasChromeDirtyRect(for: frame)
+        if lastInvalidatedCanvasRect.isNull {
+            return current
+        }
+        if current.isNull {
+            return lastInvalidatedCanvasRect
+        }
+        return lastInvalidatedCanvasRect.union(current)
+    }
+
     private let textView: InlineTextView
     private let textInset: CGFloat = 4
     private var manuallySizedWidth = false
     private var hasBegunEditing = false
+    private var isBatchingGeometryUpdate = false
+    private var lastInvalidatedCanvasRect: CGRect = .null
 
     override var isFlipped: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -82,8 +107,15 @@ final class AnnotationTextEditor: NSScrollView {
             self.editorDelegate?.textEditor(self, didCommitText: self.textView.string)
         }
         textView.sizeChangeHandler = { [weak self] in
-            self?.resizeToFit()
-            self?.invalidateCanvasTrace()
+            guard let self else { return }
+            let frameBefore = self.frame
+            self.resizeToFit()
+            // `resizeToFit` already invalidates the canvas when `frame` changes.
+            // If the frame stayed the same, only repaint behind the editor when
+            // live glyph trace strokes are drawn on the canvas.
+            if self.frame == frameBefore, self.glyphStrokeColor != nil {
+                self.invalidateCanvasTrace()
+            }
         }
     }
 
@@ -153,10 +185,12 @@ final class AnnotationTextEditor: NSScrollView {
 
     func resizeBox(to rect: CGRect) {
         manuallySizedWidth = true
+        let previousChrome = Self.canvasChromeDirtyRect(for: frame)
+        isBatchingGeometryUpdate = true
         imageOrigin = rect.origin
         boxSize = rect.size
-        layoutTextView()
-        invalidateCanvasTrace()
+        isBatchingGeometryUpdate = false
+        updateFrameFromImageGeometry(previousChromeOverride: previousChrome)
     }
 
     private var attributes: [NSAttributedString.Key: Any] {
@@ -250,17 +284,21 @@ final class AnnotationTextEditor: NSScrollView {
         return ceil(rect.height / scale) + (textInset * 2) / scale
     }
 
-    private func updateFrameFromImageGeometry() {
+    private func updateFrameFromImageGeometry(previousChromeOverride: CGRect? = nil) {
         guard boxSize.width > 0, boxSize.height > 0 else { return }
         let scale = max(zoomScale, 0.1)
-        frame = CGRect(
+        let newFrame = CGRect(
             x: imageOrigin.x * scale,
             y: imageOrigin.y * scale,
             width: boxSize.width * scale,
             height: boxSize.height * scale
         )
-        layoutTextView()
-        invalidateCanvasTrace()
+        let previousChrome = previousChromeOverride ?? Self.canvasChromeDirtyRect(for: frame)
+        if frame != newFrame {
+            frame = newFrame
+            layoutTextView()
+            invalidateCanvasTrace(previousChromeOverride: previousChrome)
+        }
     }
 
     private func layoutTextView() {
@@ -271,8 +309,24 @@ final class AnnotationTextEditor: NSScrollView {
         )
     }
 
-    private func invalidateCanvasTrace() {
-        superview?.needsDisplay = true
+    func invalidateCanvasTrace(previousChromeOverride: CGRect? = nil) {
+        let currentChrome = Self.canvasChromeDirtyRect(for: frame)
+        let previousChrome = previousChromeOverride ?? lastInvalidatedCanvasRect
+        let dirtyRect: CGRect
+        if previousChrome.isNull {
+            dirtyRect = currentChrome
+        } else if currentChrome.isNull {
+            dirtyRect = previousChrome
+        } else {
+            dirtyRect = previousChrome.union(currentChrome)
+        }
+        lastInvalidatedCanvasRect = currentChrome
+        guard !dirtyRect.isNull, !dirtyRect.isEmpty else { return }
+        if let canvas = superview as? AnnotationCanvasNSView {
+            canvas.invalidateLiveTextEditorRect(dirtyRect)
+        } else {
+            superview?.setNeedsDisplay(dirtyRect)
+        }
     }
 }
 

@@ -384,7 +384,229 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
         XCTAssertEqual(window.document.objects.compactMap { ($0 as? TextObject)?.text }, ["Inline 1", "Inline 2"])
     }
 
+    func testSourceImageLayerBindsContentsFrameOriginZoomAndOrientation() throws {
+        let topRedBottomBlue = try makeTwoToneImage(width: 200, height: 100)
+        let frame = NSRect(x: 0, y: 0, width: 200, height: 100)
+        let document = AnnotationDocument(imageSize: frame.size)
+        document.addObject(RectangleObject(
+            rect: CGRect(x: 10, y: 10, width: 30, height: 20),
+            style: StrokeStyle(color: .green, filled: true)
+        ))
+        document.clearSelection()
+        let view = AnnotationCanvasNSView(frame: frame)
+        view.document = document
+        view.sourceImage = topRedBottomBlue
+
+        let hostWindow = NSWindow(
+            contentRect: frame,
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        hostWindow.contentView = view
+        hostWindow.displayIfNeeded()
+
+        let imageLayer = view.sourceImageBackingLayer
+        XCTAssertFalse(imageLayer.isHidden)
+        XCTAssertTrue((imageLayer.contents as AnyObject?) === (topRedBottomBlue as AnyObject))
+        XCTAssertEqual(imageLayer.frame, CGRect(x: 0, y: 0, width: 200, height: 100))
+        XCTAssertTrue(view.transparencyBackdropLayer.isHidden)
+
+        // Verify upright rendering orientation AND pixel alignment between the
+        // GPU sourceImageLayer and the annotationOverlayView in the same render:
+        // green annotation at top-left (10..40, 10..30) sits inside the red top half,
+        // while bottom half (y=80) stays blue.
+        let rendered = try renderLayerPixels(try XCTUnwrap(view.layer), size: CGSize(width: 200, height: 100))
+        let greenAnnotationPixel = pixelRGBA(in: rendered, width: 200, x: 25, y: 20)
+        let topPixel = pixelRGBA(in: rendered, width: 200, x: 100, y: 20)
+        let bottomPixel = pixelRGBA(in: rendered, width: 200, x: 100, y: 80)
+        XCTAssertGreaterThan(greenAnnotationPixel.g, 150, "Top-left green annotation must align with top half")
+        XCTAssertLessThan(greenAnnotationPixel.r, 100)
+        XCTAssertGreaterThan(topPixel.r, 200, "Top half of sourceImageLayer must stay red (upright)")
+        XCTAssertLessThan(topPixel.b, 50)
+        XCTAssertGreaterThan(bottomPixel.b, 200, "Bottom half of sourceImageLayer must stay blue (upright)")
+        XCTAssertLessThan(bottomPixel.r, 50)
+
+        // Zoom + expanded negative canvasOrigin keeps sourceImageLayer pixel-aligned
+        // and reveals the transparency checkerboard behind the grown area.
+        view.setFrameSize(NSSize(width: 480, height: 240))
+        view.zoomScale = 2.0
+        view.canvasOrigin = CGPoint(x: -20, y: -10)
+        view.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(imageLayer.frame, CGRect(x: 40, y: 20, width: 400, height: 200))
+        XCTAssertFalse(view.transparencyBackdropLayer.isHidden)
+
+        // Switching to a different-resolution image updates contents and geometry.
+        let croppedImage = try makeImage(width: 120, height: 80)
+        view.canvasOrigin = .zero
+        view.zoomScale = 1.0
+        view.setFrameSize(NSSize(width: 120, height: 80))
+        view.sourceImage = croppedImage
+        view.layoutSubtreeIfNeeded()
+
+        XCTAssertTrue((imageLayer.contents as AnyObject?) === (croppedImage as AnyObject))
+        XCTAssertEqual(imageLayer.frame, CGRect(x: 0, y: 0, width: 120, height: 80))
+
+        // Clearing sourceImage hides the layer and releases contents.
+        view.sourceImage = nil
+        XCTAssertTrue(imageLayer.isHidden)
+        XCTAssertNil(imageLayer.contents)
+    }
+
+    func testDirtyRectInvalidationIsLocalForDragAndFallsBackWithSpotlight() throws {
+        let (view, document) = makeCanvas(tool: .select)
+        view.sourceImage = try makeImage(width: 800, height: 600)
+
+        let movedRect = RectangleObject(
+            rect: CGRect(x: 60, y: 60, width: 80, height: 60),
+            style: StrokeStyle(lineWidth: 4, filled: true)
+        )
+        let farEllipse = EllipseObject(
+            rect: CGRect(x: 620, y: 460, width: 80, height: 60),
+            style: StrokeStyle(lineWidth: 4, filled: true)
+        )
+        document.addObject(movedRect)
+        document.addObject(farEllipse)
+        document.selectObject(id: movedRect.id)
+        view.resetInvalidationTracking()
+
+        // Drag movedRect by (+20, +15) in flipped coordinates (window y = 600 - imageY).
+        view.mouseDown(with: mouseEvent(.leftMouseDown, at: NSPoint(x: 100, y: 510)))
+        view.resetInvalidationTracking()
+        view.mouseDragged(with: mouseEvent(.leftMouseDragged, at: NSPoint(x: 120, y: 495)))
+
+        XCTAssertEqual(view.fullCanvasInvalidationCount, 0)
+        XCTAssertGreaterThan(view.partialInvalidationCount, 0)
+        let dirtyRect = try XCTUnwrap(view.lastInvalidatedOverlayRect)
+        XCTAssertTrue(dirtyRect.contains(CGRect(x: 60, y: 60, width: 80, height: 60)))
+        XCTAssertTrue(dirtyRect.contains(movedRect.rect))
+        XCTAssertLessThan(dirtyRect.width * dirtyRect.height, view.bounds.width * view.bounds.height * 0.25)
+        XCTAssertFalse(dirtyRect.intersects(farEllipse.rect))
+
+        // Drawing within dirtyRect culls out farEllipse while drawing movedRect.
+        let bitmapRep = try XCTUnwrap(view.annotationDrawingView.bitmapImageRepForCachingDisplay(in: dirtyRect))
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmapRep)
+        view.drawAnnotations(in: dirtyRect)
+        NSGraphicsContext.restoreGraphicsState()
+        XCTAssertTrue(view.lastDrawnObjectIDs.contains(movedRect.id))
+        XCTAssertFalse(view.lastDrawnObjectIDs.contains(farEllipse.id))
+
+        view.mouseUp(with: mouseEvent(.leftMouseUp, at: NSPoint(x: 120, y: 495)))
+
+        // Adding a SpotlightObject triggers safe full-canvas fallback.
+        document.addObject(SpotlightObject(rect: CGRect(x: 240, y: 180, width: 160, height: 120)))
+        XCTAssertTrue(view.hasSpotlightOverlay)
+        XCTAssertEqual(
+            view.dirtyRectForImageMutation(previous: movedRect.rect, current: movedRect.rect.offsetBy(dx: 10, dy: 10)),
+            view.bounds
+        )
+
+        document.selectObject(id: movedRect.id)
+        view.mouseDown(with: mouseEvent(.leftMouseDown, at: NSPoint(x: 120, y: 495)))
+        view.resetInvalidationTracking()
+        view.mouseDragged(with: mouseEvent(.leftMouseDragged, at: NSPoint(x: 135, y: 485)))
+        XCTAssertGreaterThan(view.fullCanvasInvalidationCount, 0)
+        XCTAssertEqual(view.lastInvalidatedOverlayRect, view.bounds)
+    }
+
+    func testInlineTextTypingInvalidatesLocallyInsteadOfFullCanvas() throws {
+        let (view, _) = makeCanvas(tool: .text)
+        view.sourceImage = try makeImage(width: 800, height: 600)
+
+        click(view, at: NSPoint(x: 100, y: 480))
+        XCTAssertTrue(view.isEditingText)
+        let textView = try XCTUnwrap(view.firstSubview(of: NSTextView.self))
+        view.resetInvalidationTracking()
+
+        textView.insertText("Hello local dirty rect", replacementRange: NSRange(location: 0, length: 0))
+
+        XCTAssertEqual(view.fullCanvasInvalidationCount, 0)
+        if let dirtyRect = view.lastInvalidatedOverlayRect {
+            XCTAssertLessThan(dirtyRect.width * dirtyRect.height, view.bounds.width * view.bounds.height * 0.5)
+        }
+    }
+
+    func testMouseMovedDeduplicatesRepeatedCursorUpdates() throws {
+        let (view, document) = makeCanvas(tool: .rectangle)
+        let rect = RectangleObject(
+            rect: CGRect(x: 100, y: 100, width: 120, height: 80),
+            style: StrokeStyle(filled: true)
+        )
+        document.addObject(rect)
+        document.clearSelection()
+        view.resetCursorTracking()
+
+        // Multiple moves inside canvas in drawing tool should set crosshair only once.
+        view.mouseMoved(with: mouseEvent(.mouseMoved, at: NSPoint(x: 20, y: 580)))
+        view.mouseMoved(with: mouseEvent(.mouseMoved, at: NSPoint(x: 30, y: 570)))
+        view.mouseMoved(with: mouseEvent(.mouseMoved, at: NSPoint(x: 40, y: 560)))
+        XCTAssertEqual(view.cursorSetCount, 1)
+
+        // Moving outside bounds switches to arrow once; repeated moves outside stay deduplicated.
+        view.mouseMoved(with: mouseEvent(.mouseMoved, at: NSPoint(x: -10, y: 700)))
+        view.mouseMoved(with: mouseEvent(.mouseMoved, at: NSPoint(x: -20, y: 710)))
+        XCTAssertEqual(view.cursorSetCount, 2)
+
+        // Switching to select mode over an object switches to openHand once.
+        view.currentTool = .select
+        // rect is at image (100..220, 100..180) -> flipped window y = 600 - imageY = 420..500.
+        view.mouseMoved(with: mouseEvent(.mouseMoved, at: NSPoint(x: 140, y: 460)))
+        view.mouseMoved(with: mouseEvent(.mouseMoved, at: NSPoint(x: 150, y: 455)))
+        view.mouseMoved(with: mouseEvent(.mouseMoved, at: NSPoint(x: 160, y: 450)))
+        XCTAssertEqual(view.cursorSetCount, 3)
+
+        // Moving off the object switches to arrow once.
+        view.mouseMoved(with: mouseEvent(.mouseMoved, at: NSPoint(x: 20, y: 580)))
+        view.mouseMoved(with: mouseEvent(.mouseMoved, at: NSPoint(x: 25, y: 575)))
+        XCTAssertEqual(view.cursorSetCount, 4)
+    }
+
     // MARK: - Helpers
+
+    private func makeTwoToneImage(width: Int, height: Int) throws -> CGImage {
+        let ctx = try XCTUnwrap(CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        // CGContext origin is bottom-left: y in [height/2, height) is TOP half, [0, height/2) is BOTTOM half.
+        ctx.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: height / 2, width: width, height: height - height / 2))
+        ctx.setFillColor(CGColor(red: 0, green: 0, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height / 2))
+        return try XCTUnwrap(ctx.makeImage())
+    }
+
+    private func renderLayerPixels(_ layer: CALayer, size: CGSize) throws -> [UInt8] {
+        let width = Int(size.width)
+        let height = Int(size.height)
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let ctx = try XCTUnwrap(CGContext(
+            data: &pixels,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        // Flip context to match top-down view coordinate space (row 0 = top of view).
+        ctx.translateBy(x: 0, y: size.height)
+        ctx.scaleBy(x: 1, y: -1)
+        layer.render(in: ctx)
+        return pixels
+    }
+
+    private func pixelRGBA(in pixels: [UInt8], width: Int, x: Int, y: Int) -> (r: UInt8, g: UInt8, b: UInt8, a: UInt8) {
+        let offset = (y * width + x) * 4
+        return (pixels[offset], pixels[offset + 1], pixels[offset + 2], pixels[offset + 3])
+    }
 
     private func pumpRunLoop(_ duration: TimeInterval = 0.05) {
         RunLoop.main.run(until: Date(timeIntervalSinceNow: duration))
