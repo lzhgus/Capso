@@ -36,6 +36,75 @@ final class HistoryCoordinator {
         let managedURLs: [URL]
     }
 
+    private enum PreparedHistoryClipboardPayload: Sendable {
+        case image(PreparedClipboardPayload)
+        case fileURL(URL, temporaryDragFileID: UUID?)
+    }
+
+    @MainActor
+    private final class InFlightThumbnailLoad {
+        let entryID: UUID
+        let workerTask: Task<CGImage?, Never>
+        private var activeWaiterIDs: Set<UUID> = []
+        private var cancelledWaiterIDs: Set<UUID> = []
+        private var continuations: [UUID: CheckedContinuation<NSImage?, Never>] = [:]
+        private(set) var isFinished = false
+        private(set) var result: NSImage?
+
+        init(entryID: UUID, workerTask: Task<CGImage?, Never>) {
+            self.entryID = entryID
+            self.workerTask = workerTask
+        }
+
+        func registerWaiter(_ waiterID: UUID) {
+            activeWaiterIDs.insert(waiterID)
+        }
+
+        func attachContinuation(
+            _ continuation: CheckedContinuation<NSImage?, Never>,
+            for waiterID: UUID
+        ) {
+            if cancelledWaiterIDs.contains(waiterID) {
+                continuation.resume(returning: nil)
+                return
+            }
+            if isFinished {
+                continuation.resume(returning: result)
+                return
+            }
+            continuations[waiterID] = continuation
+        }
+
+        /// Removes a cancelled waiter and wakes its continuation immediately.
+        /// Returns `true` when the last active waiter cancelled and the underlying
+        /// detached decode task should be cancelled.
+        func cancelWaiter(_ waiterID: UUID) -> Bool {
+            cancelledWaiterIDs.insert(waiterID)
+            activeWaiterIDs.remove(waiterID)
+            if let continuation = continuations.removeValue(forKey: waiterID) {
+                continuation.resume(returning: nil)
+            }
+            guard !isFinished, activeWaiterIDs.isEmpty else {
+                return false
+            }
+            isFinished = true
+            result = nil
+            return true
+        }
+
+        func finish(with image: NSImage?) {
+            guard !isFinished else { return }
+            isFinished = true
+            result = image
+            let pending = continuations
+            continuations.removeAll()
+            activeWaiterIDs.removeAll()
+            for continuation in pending.values {
+                continuation.resume(returning: image)
+            }
+        }
+    }
+
     private enum HistorySaveError: Error {
         case pngEncodingFailed
         case imageEncodingFailed
@@ -64,6 +133,13 @@ final class HistoryCoordinator {
         cache.totalCostLimit = 64 * 1024 * 1024
         return cache
     }()
+    @ObservationIgnored private var inFlightThumbnailLoads: [String: InFlightThumbnailLoad] = [:]
+    /// Test seam. Production decodes thumbnails via ImageIO off the main actor;
+    /// tests can override this to observe deduplication and cancellation.
+    @ObservationIgnored
+    var thumbnailDecoder: @Sendable (URL) async -> CGImage? = { url in
+        HistoryCoordinator.decodeThumbnailImage(at: url)
+    }
     var currentFilter: HistoryFilter = .all
     /// Cloud sharing coordinator — set by AppDelegate after creation.
     /// Non-nil only when cloud sharing is configured.
@@ -79,11 +155,8 @@ final class HistoryCoordinator {
     private var annotationWindow: AnnotationEditorWindow?
     private var pinnedControllers: [PinnedScreenshotController] = []
     private let dragFileStore: QuickAccessDragFileStore
-    private let usesCustomDragFileStore: Bool
     private var dragFileURLs: [UUID: URL] = [:]
     @ObservationIgnored private var dragFileOutputOptions: [UUID: ScreenshotOutputOptions] = [:]
-    private var dragPreparationTasks: [UUID: Task<Void, Never>] = [:]
-    @ObservationIgnored private var dragPreparationTokens: [UUID: UUID] = [:]
     @ObservationIgnored private var copyTask: Task<Void, Never>?
     @ObservationIgnored private var activeCopyToken: UUID?
     @ObservationIgnored private var editLoadTask: Task<Void, Never>?
@@ -101,9 +174,14 @@ final class HistoryCoordinator {
     ) {
         self.settings = settings
         self.store = store ?? (try? HistoryStore())
-        self.usesCustomDragFileStore = dragFileStore != nil
-        self.dragFileStore = dragFileStore ?? QuickAccessDragFileStore()
+        self.dragFileStore = dragFileStore ?? .shared
     }
+
+    #if DEBUG
+    var dragFileStoreForTesting: QuickAccessDragFileStore {
+        dragFileStore
+    }
+    #endif
 
     var activeCollection: HistoryCollectionSummary? {
         guard let activeCollectionID else { return nil }
@@ -1266,6 +1344,7 @@ final class HistoryCoordinator {
 
         loadTask?.cancel()
         loadGeneration &+= 1
+        cancelInFlightThumbnailLoads(for: ids)
         let dragCleanup = detachDragFileCacheState(for: ids)
         let dragFileStore = self.dragFileStore
         let targetIDs = Array(ids)
@@ -1304,6 +1383,7 @@ final class HistoryCoordinator {
         loadGeneration &+= 1
         let dragCleanup = detachAllDragFileCacheState()
         let dragFileStore = self.dragFileStore
+        cancelAllInFlightThumbnailLoads()
         thumbnailCache.removeAllObjects()
 
         return Task { @MainActor [weak self] in
@@ -1353,8 +1433,12 @@ final class HistoryCoordinator {
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
+    private func thumbnailCacheKeyString(for entry: HistoryEntry) -> String {
+        "\(entry.id.uuidString):\(entry.fileSize):\(entry.imageWidth)x\(entry.imageHeight)"
+    }
+
     private func thumbnailCacheKey(for entry: HistoryEntry) -> NSString {
-        "\(entry.id.uuidString):\(entry.fileSize):\(entry.imageWidth)x\(entry.imageHeight)" as NSString
+        thumbnailCacheKeyString(for: entry) as NSString
     }
 
     func cachedThumbnail(for entry: HistoryEntry) -> NSImage? {
@@ -1362,31 +1446,115 @@ final class HistoryCoordinator {
     }
 
     func loadThumbnail(for entry: HistoryEntry) async -> NSImage? {
-        let key = thumbnailCacheKey(for: entry)
-        if let cached = thumbnailCache.object(forKey: key) {
+        let keyString = thumbnailCacheKeyString(for: entry)
+        let cacheKey = keyString as NSString
+        if let cached = thumbnailCache.object(forKey: cacheKey) {
             return cached
         }
+        guard !Task.isCancelled else { return nil }
         guard let url = entryThumbnailURL(for: entry) else { return nil }
+
+        let load = inFlightThumbnailLoad(forKey: keyString, entryID: entry.id, url: url)
+        let waiterID = UUID()
+        load.registerWaiter(waiterID)
+
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled {
+                    self.cancelThumbnailWaiter(waiterID, forKey: keyString, load: load)
+                    continuation.resume(returning: nil)
+                    return
+                }
+                load.attachContinuation(continuation, for: waiterID)
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                if let self {
+                    self.cancelThumbnailWaiter(waiterID, forKey: keyString, load: load)
+                } else if load.cancelWaiter(waiterID) {
+                    load.workerTask.cancel()
+                }
+            }
+        }
+    }
+
+    private func inFlightThumbnailLoad(forKey key: String, entryID: UUID, url: URL) -> InFlightThumbnailLoad {
+        if let existing = inFlightThumbnailLoads[key] {
+            return existing
+        }
+        let decoder = thumbnailDecoder
         let workerTask = Task.detached(priority: .utility) { () -> CGImage? in
             guard !Task.isCancelled else { return nil }
-            let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
-            guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions) else { return nil }
-            let decodeOptions: [CFString: Any] = [
-                kCGImageSourceShouldCache: true,
-                kCGImageSourceShouldCacheImmediately: true,
-            ]
-            return CGImageSourceCreateImageAtIndex(source, 0, decodeOptions as CFDictionary)
+            return await decoder(url)
         }
-        let cgImage = await withTaskCancellationHandler {
-            await workerTask.value
-        } onCancel: {
-            workerTask.cancel()
+        let load = InFlightThumbnailLoad(entryID: entryID, workerTask: workerTask)
+        inFlightThumbnailLoads[key] = load
+        Task { @MainActor [weak self] in
+            let cgImage = await workerTask.value
+            if let self {
+                self.finishThumbnailLoad(forKey: key, load: load, cgImage: cgImage)
+            } else {
+                load.finish(with: nil)
+            }
         }
-        guard !Task.isCancelled, let cgImage else { return nil }
+        return load
+    }
+
+    private func finishThumbnailLoad(forKey key: String, load: InFlightThumbnailLoad, cgImage: CGImage?) {
+        guard !load.isFinished else { return }
+        let isCurrent = inFlightThumbnailLoads[key] === load
+        if isCurrent {
+            inFlightThumbnailLoads.removeValue(forKey: key)
+        }
+        guard isCurrent, !load.workerTask.isCancelled, let cgImage else {
+            load.finish(with: nil)
+            return
+        }
         let nsImage = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
         let cost = cgImage.bytesPerRow * cgImage.height
-        thumbnailCache.setObject(nsImage, forKey: key, cost: cost)
-        return nsImage
+        thumbnailCache.setObject(nsImage, forKey: key as NSString, cost: cost)
+        load.finish(with: nsImage)
+    }
+
+    private func cancelThumbnailWaiter(_ waiterID: UUID, forKey key: String, load: InFlightThumbnailLoad) {
+        if load.cancelWaiter(waiterID) {
+            if inFlightThumbnailLoads[key] === load {
+                inFlightThumbnailLoads.removeValue(forKey: key)
+            }
+            load.workerTask.cancel()
+        }
+    }
+
+    private func cancelInFlightThumbnailLoads(for entryIDs: Set<UUID>) {
+        let matchingKeys = inFlightThumbnailLoads.compactMap { key, load in
+            entryIDs.contains(load.entryID) ? key : nil
+        }
+        for key in matchingKeys {
+            if let load = inFlightThumbnailLoads.removeValue(forKey: key) {
+                load.workerTask.cancel()
+                load.finish(with: nil)
+            }
+        }
+    }
+
+    private func cancelAllInFlightThumbnailLoads() {
+        let loads = Array(inFlightThumbnailLoads.values)
+        inFlightThumbnailLoads.removeAll()
+        for load in loads {
+            load.workerTask.cancel()
+            load.finish(with: nil)
+        }
+    }
+
+    private nonisolated static func decodeThumbnailImage(at url: URL) -> CGImage? {
+        guard !Task.isCancelled else { return nil }
+        let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions) else { return nil }
+        let decodeOptions: [CFString: Any] = [
+            kCGImageSourceShouldCache: true,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        return CGImageSourceCreateImageAtIndex(source, 0, decodeOptions as CFDictionary)
     }
 
     func loadFullImage(for entry: HistoryEntry) -> CGImage? {
@@ -1394,105 +1562,9 @@ final class HistoryCoordinator {
         return ImageFileReader.image(at: url)
     }
 
-    func dragPreparationTask(for id: UUID) -> Task<Void, Never>? {
-        dragPreparationTasks[id]
-    }
-
     private func canUseDirectSourceForDrag(sourceURL: URL, output: ScreenshotOutputOptions) -> Bool {
-        guard !usesCustomDragFileStore else { return false }
         guard let sourceFormat = FileFormat(pathExtension: sourceURL.pathExtension) else { return false }
         return sourceFormat == output.format.fileFormat
-    }
-
-    func prepareDragFile(for entry: HistoryEntry) {
-        guard isScreenshot(entry),
-              let fullURL = fullImageURL(for: entry) else { return }
-
-        let output = settings.screenshotOutputOptions
-        if canUseDirectSourceForDrag(sourceURL: fullURL, output: output) {
-            return
-        }
-
-        if let cachedURL = dragFileURLs[entry.id] {
-            if dragFileOutputOptions[entry.id] == output,
-               FileManager.default.isReadableFile(atPath: cachedURL.path) {
-                return
-            }
-            clearDragFileCache(for: entry.id)
-        }
-
-        guard dragFileURLs[entry.id] == nil,
-              dragPreparationTasks[entry.id] == nil else { return }
-
-        // Enforce single-concurrency background preparation so rapid hovers/calls never cause a decode storm.
-        for (otherID, task) in dragPreparationTasks where otherID != entry.id {
-            task.cancel()
-            dragPreparationTasks[otherID] = nil
-            dragPreparationTokens[otherID] = nil
-        }
-
-        let id = entry.id
-        let token = UUID()
-        let date = entry.createdAt
-        let sourceAppName = entry.sourceAppName
-        let sourceWindowTitle = entry.sourceWindowTitle
-        let template = settings.screenshotFilenameTemplate
-        let store = self.dragFileStore
-
-        dragPreparationTokens[id] = token
-        dragPreparationTasks[id] = Task { [weak self] in
-            let workerTask = Task.detached(priority: .utility) { () -> URL? in
-                guard !Task.isCancelled,
-                      let image = ImageFileReader.image(at: fullURL),
-                      !Task.isCancelled else { return nil }
-                return try? store.fileURL(
-                    for: image,
-                    id: id,
-                    output: output,
-                    date: date,
-                    sourceAppName: sourceAppName,
-                    sourceWindowTitle: sourceWindowTitle,
-                    template: template
-                )
-            }
-
-            let preparedURL = await withTaskCancellationHandler {
-                await workerTask.value
-            } onCancel: {
-                workerTask.cancel()
-            }
-            let wasCancelled = Task.isCancelled
-
-            await MainActor.run {
-                guard let self else {
-                    if preparedURL != nil {
-                        try? store.removeFile(for: id)
-                    }
-                    return
-                }
-
-                if self.dragPreparationTokens[id] == token {
-                    self.dragPreparationTokens[id] = nil
-                    self.dragPreparationTasks[id] = nil
-                }
-
-                guard let preparedURL else { return }
-                if let liveURL = self.dragFileURLs[id] {
-                    if preparedURL.standardizedFileURL != liveURL.standardizedFileURL {
-                        try? FileManager.default.removeItem(at: preparedURL)
-                    }
-                    return
-                }
-                if wasCancelled {
-                    if self.dragPreparationTasks[id] == nil {
-                        try? self.dragFileStore.removeFile(for: id)
-                    }
-                    return
-                }
-                self.dragFileURLs[id] = preparedURL
-                self.dragFileOutputOptions[id] = output
-            }
-        }
     }
 
     func dragFileURL(for entry: HistoryEntry) -> URL? {
@@ -1512,10 +1584,6 @@ final class HistoryCoordinator {
             clearDragFileCache(for: entry.id)
         }
 
-        dragPreparationTasks[entry.id]?.cancel()
-        dragPreparationTasks[entry.id] = nil
-        dragPreparationTokens[entry.id] = nil
-
         guard let image = ImageFileReader.image(at: fullURL) else { return nil }
 
         do {
@@ -1526,8 +1594,7 @@ final class HistoryCoordinator {
                 date: entry.createdAt,
                 sourceAppName: entry.sourceAppName,
                 sourceWindowTitle: entry.sourceWindowTitle,
-                template: settings.screenshotFilenameTemplate,
-                joinInFlight: false
+                template: settings.screenshotFilenameTemplate
             )
             dragFileURLs[entry.id] = fileURL
             dragFileOutputOptions[entry.id] = output
@@ -1610,7 +1677,7 @@ final class HistoryCoordinator {
                 return true
             },
             onCopy: { [weak self] rendered in
-                self?.copyScreenshotToClipboard(rendered)
+                self?.copyScreenshotToClipboardAsync(rendered)
                 self?.annotationWindow = nil
             },
             onPin: { [weak self] rendered, frame in
@@ -1686,9 +1753,6 @@ final class HistoryCoordinator {
         var managedURLs: [URL] = []
         let managedRoot = dragFileStore.directory.standardizedFileURL.path
         for id in ids {
-            dragPreparationTasks[id]?.cancel()
-            dragPreparationTasks[id] = nil
-            dragPreparationTokens[id] = nil
             dragFileOutputOptions[id] = nil
             if let fileURL = dragFileURLs.removeValue(forKey: id),
                fileURL.standardizedFileURL.path.hasPrefix(managedRoot + "/") {
@@ -1700,11 +1764,6 @@ final class HistoryCoordinator {
     }
 
     private func detachAllDragFileCacheState() -> DetachedDragCleanup {
-        for task in dragPreparationTasks.values {
-            task.cancel()
-        }
-        dragPreparationTasks.removeAll()
-        dragPreparationTokens.removeAll()
         dragFileOutputOptions.removeAll()
         let managedRoot = dragFileStore.directory.standardizedFileURL.path
         var ids: [UUID] = []
@@ -1725,9 +1784,6 @@ final class HistoryCoordinator {
     }
 
     private func clearDragFileCache(for id: UUID) {
-        dragPreparationTasks[id]?.cancel()
-        dragPreparationTasks[id] = nil
-        dragPreparationTokens[id] = nil
         dragFileOutputOptions[id] = nil
         if let fileURL = dragFileURLs.removeValue(forKey: id) {
             removeManagedDragFileIfSafe(fileURL)
@@ -1748,6 +1804,10 @@ final class HistoryCoordinator {
         preferredFileURL: URL? = nil,
         pasteboard: NSPasteboard = .general
     ) -> Bool {
+        copyTask?.cancel()
+        copyTask = nil
+        activeCopyToken = nil
+
         return ScreenshotClipboard.copy(
             image,
             content: settings.screenshotClipboardContent,
@@ -1767,6 +1827,102 @@ final class HistoryCoordinator {
         }
     }
 
+    @discardableResult
+    func copyScreenshotToClipboardAsync(
+        _ image: CGImage,
+        preferredFileURL: URL? = nil,
+        pasteboard: NSPasteboard = .general
+    ) -> Task<Void, Never> {
+        copyTask?.cancel()
+        copyTask = nil
+
+        let token = UUID()
+        activeCopyToken = token
+        let clipboardContent = settings.screenshotClipboardContent
+        let imageFormat = settings.screenshotClipboardFormat
+        let outputOptions = settings.screenshotOutputOptions
+        let filenameTemplate = settings.screenshotFilenameTemplate
+        let dragFileStore = self.dragFileStore
+        let initialChangeCount = pasteboard.changeCount
+
+        let task = Task { @MainActor [weak self] in
+            let workerTask = Task.detached(priority: .userInitiated) { () -> PreparedHistoryClipboardPayload? in
+                guard !Task.isCancelled else { return nil }
+                switch clipboardContent {
+                case .image:
+                    guard let payload = ScreenshotClipboard.prepareImagePayload(
+                        from: image,
+                        format: imageFormat
+                    ) else {
+                        return nil
+                    }
+                    return .image(payload)
+
+                case .filePath:
+                    if let preferredFileURL,
+                       preferredFileURL.isFileURL,
+                       FileManager.default.isReadableFile(atPath: preferredFileURL.path) {
+                        return .fileURL(preferredFileURL, temporaryDragFileID: nil)
+                    }
+                    let tempID = UUID()
+                    guard let fileURL = try? dragFileStore.fileURL(
+                        for: image,
+                        id: tempID,
+                        output: outputOptions,
+                        template: filenameTemplate
+                    ) else {
+                        return nil
+                    }
+                    if Task.isCancelled {
+                        try? dragFileStore.removeFile(for: tempID)
+                        return nil
+                    }
+                    return .fileURL(fileURL, temporaryDragFileID: tempID)
+                }
+            }
+
+            let prepared = await withTaskCancellationHandler {
+                await workerTask.value
+            } onCancel: {
+                workerTask.cancel()
+            }
+
+            guard let self else {
+                if case .fileURL(_, let tempID?) = prepared {
+                    Task.detached(priority: .utility) {
+                        try? dragFileStore.removeFile(for: tempID)
+                    }
+                }
+                return
+            }
+
+            let isCurrent = !Task.isCancelled && self.activeCopyToken == token
+            if isCurrent {
+                self.activeCopyToken = nil
+                self.copyTask = nil
+            }
+
+            guard isCurrent, pasteboard.changeCount == initialChangeCount, let prepared else {
+                if case .fileURL(_, let tempID?) = prepared {
+                    Task.detached(priority: .utility) {
+                        try? dragFileStore.removeFile(for: tempID)
+                    }
+                }
+                return
+            }
+
+            switch prepared {
+            case .image(let payload):
+                ScreenshotClipboard.writePreparedPayload(payload, to: pasteboard)
+            case .fileURL(let fileURL, _):
+                ScreenshotClipboard.writeFilePath(fileURL, to: pasteboard)
+            }
+        }
+
+        copyTask = task
+        return task
+    }
+
     private func pinImage(
         _ image: CGImage,
         anchor: CGRect?,
@@ -1778,7 +1934,7 @@ final class HistoryCoordinator {
             image: image,
             anchorRect: anchor,
             onCopy: { [weak self] in
-                self?.copyScreenshotToClipboard(image)
+                self?.copyScreenshotToClipboardAsync(image)
             },
             onSave: { [weak self] in
                 self?.saveImageToExportLocation(
@@ -1868,18 +2024,17 @@ final class HistoryCoordinator {
             let imageFormat = settings.screenshotClipboardFormat
 
             if clipboardContent == .filePath {
-                guard FileManager.default.isReadableFile(atPath: sourceURL.path) else { return nil }
-                pasteboard.clearContents()
-                pasteboard.setString(sourceURL.path, forType: .string)
+                ScreenshotClipboard.writeFilePath(sourceURL, to: pasteboard)
                 return nil
             }
 
             let token = UUID()
+            let initialChangeCount = pasteboard.changeCount
             activeCopyToken = token
             let task = Task { @MainActor [weak self] in
-                let workerTask = Task.detached(priority: .userInitiated) { () -> (Data, NSPasteboard.PasteboardType)? in
+                let workerTask = Task.detached(priority: .userInitiated) { () -> PreparedClipboardPayload? in
                     guard !Task.isCancelled else { return nil }
-                    return Self.prepareClipboardImagePayload(from: sourceURL, format: imageFormat)
+                    return ScreenshotClipboard.prepareImagePayload(fromFileURL: sourceURL, format: imageFormat)
                 }
                 let payload = await withTaskCancellationHandler {
                     await workerTask.value
@@ -1891,69 +2046,11 @@ final class HistoryCoordinator {
                 self.activeCopyToken = nil
                 self.copyTask = nil
 
-                guard let (data, pasteboardType) = payload else { return }
-                let item = NSPasteboardItem()
-                guard item.setData(data, forType: pasteboardType) else { return }
-                pasteboard.clearContents()
-                pasteboard.writeObjects([item])
+                guard pasteboard.changeCount == initialChangeCount, let payload else { return }
+                ScreenshotClipboard.writePreparedPayload(payload, to: pasteboard)
             }
             copyTask = task
             return task
-        }
-    }
-
-    nonisolated static func prepareClipboardImagePayload(
-        from sourceURL: URL,
-        format: ScreenshotClipboardFormat
-    ) -> (Data, NSPasteboard.PasteboardType)? {
-        let pasteboardType = clipboardPasteboardType(for: format)
-        let targetUTType = clipboardUTType(for: format)
-
-        if let extType = UTType(filenameExtension: sourceURL.pathExtension.lowercased()),
-           extType.conforms(to: targetUTType),
-           let rawData = try? Data(contentsOf: sourceURL),
-           let metadata = ImageFileReader.containerMetadata(for: rawData),
-           metadata.orientation == .up,
-           metadata.type.conforms(to: targetUTType) {
-            return (rawData, pasteboardType)
-        }
-
-        guard let image = ImageFileReader.image(at: sourceURL) else { return nil }
-        let encodedData: Data? = switch format {
-        case .png:
-            ImageUtilities.pngData(from: image)
-        case .jpeg:
-            ImageUtilities.jpegData(from: image)
-        case .tiff:
-            ImageUtilities.tiffData(from: image)
-        }
-        guard let encodedData else { return nil }
-        return (encodedData, pasteboardType)
-    }
-
-    private nonisolated static func clipboardPasteboardType(
-        for format: ScreenshotClipboardFormat
-    ) -> NSPasteboard.PasteboardType {
-        switch format {
-        case .png:
-            return .png
-        case .jpeg:
-            return NSPasteboard.PasteboardType("public.jpeg")
-        case .tiff:
-            return .tiff
-        }
-    }
-
-    private nonisolated static func clipboardUTType(
-        for format: ScreenshotClipboardFormat
-    ) -> UTType {
-        switch format {
-        case .png:
-            return .png
-        case .jpeg:
-            return .jpeg
-        case .tiff:
-            return .tiff
         }
     }
 

@@ -610,8 +610,8 @@ func batchDeleteEntriesAndChunking() throws {
     #expect(try store.totalFileSize() == 128)
 }
 
-@Test("HistoryCleanup async enforce and clearAll prune database rows and disk directories")
-func asyncCleanupEnforceAndClearAll() async throws {
+@Test("HistoryCleanup enforce and clearAll prune database rows and disk directories")
+func cleanupEnforceAndClearAll() throws {
     let tmpDir = FileManager.default.temporaryDirectory
         .appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
@@ -645,13 +645,18 @@ func asyncCleanupEnforceAndClearAll() async throws {
     try FileManager.default.createDirectory(at: expiredDir, withIntermediateDirectories: true)
     try FileManager.default.createDirectory(at: freshDir, withIntermediateDirectories: true)
 
-    let removedCount = try await HistoryCleanup.enforceAsync(store: store, retention: .oneWeek)
+    let unlimitedRemoved = try HistoryCleanup.enforce(store: store, retention: .unlimited)
+    #expect(unlimitedRemoved == 0)
+    #expect(FileManager.default.fileExists(atPath: expiredDir.path))
+    #expect(FileManager.default.fileExists(atPath: freshDir.path))
+
+    let removedCount = try HistoryCleanup.enforce(store: store, retention: .oneWeek)
     #expect(removedCount == 1)
     #expect(!FileManager.default.fileExists(atPath: expiredDir.path))
     #expect(FileManager.default.fileExists(atPath: freshDir.path))
     #expect(try store.fetchAll(filter: .all).map(\.id) == [freshEntry.id])
 
-    try await HistoryCleanup.clearAllAsync(store: store)
+    try HistoryCleanup.clearAll(store: store)
     #expect(!FileManager.default.fileExists(atPath: freshDir.path))
     #expect(try store.fetchAllIncludingCollectionPages().isEmpty)
 }

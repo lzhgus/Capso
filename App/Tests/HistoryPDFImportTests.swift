@@ -217,10 +217,19 @@ final class HistoryPDFImportTests: XCTestCase {
         XCTAssertEqual(batchBNames, Array(repeating: "BatchB", count: 10))
     }
 
-    func testConcurrentPrepareDragFileAndDragFileURLDoesNotDeleteLiveDragFile() async throws {
+    func testConcurrentTranscodedDragFileURLReusesLiveDragFileWithoutDeletingIt() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
+
+        let suite = "HistoryPDFImportTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let settings = AppSettings(defaults: defaults)
+        // Explicit format mismatch (disk PNG vs JPEG output) exercises QuickAccessDragFileStore.
+        settings.screenshotOutputFormat = .jpeg
 
         let store = try HistoryStore(directory: dir.appendingPathComponent("store", isDirectory: true))
         let entry = try insertScreenshotEntry(name: "Shot", into: store)
@@ -230,13 +239,28 @@ final class HistoryPDFImportTests: XCTestCase {
             encoder: { gate.encode($0) }
         )
         let coordinator = HistoryCoordinator(
-            settings: AppSettings(),
+            settings: settings,
             store: store,
             dragFileStore: dragFileStore
         )
 
-        coordinator.prepareDragFile(for: entry)
-        let prepTask = try XCTUnwrap(coordinator.dragPreparationTask(for: entry.id))
+        let sourceImage = try XCTUnwrap(coordinator.loadFullImage(for: entry))
+        let output = settings.screenshotOutputOptions
+        let template = settings.screenshotFilenameTemplate
+
+        // Start a concurrent transcode for the same entry & output options, then invoke
+        // coordinator.dragFileURL(for:) on MainActor while the encode is in flight.
+        let backgroundTask = Task {
+            try await dragFileStore.prepareFileURL(
+                for: sourceImage,
+                id: entry.id,
+                output: output,
+                date: entry.createdAt,
+                sourceAppName: entry.sourceAppName,
+                sourceWindowTitle: entry.sourceWindowTitle,
+                template: template
+            )
+        }
         defer { gate.allowFirstEncodeToFinish() }
 
         let enteredFirstEncode = await Task.detached {
@@ -244,14 +268,16 @@ final class HistoryPDFImportTests: XCTestCase {
         }.value
         XCTAssertTrue(enteredFirstEncode)
 
-        // Synchronously request the drag file while background preparation is mid-flight.
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.03) {
+            gate.allowFirstEncodeToFinish()
+        }
+
         let liveURL = try XCTUnwrap(coordinator.dragFileURL(for: entry))
-        XCTAssertTrue(FileManager.default.isReadableFile(atPath: liveURL.path))
+        let backgroundURL = try await backgroundTask.value
 
-        // Let the cancelled background preparation finish and return the shared cached URL.
-        gate.allowFirstEncodeToFinish()
-        await prepTask.value
-
+        XCTAssertEqual(liveURL.standardizedFileURL, backgroundURL.standardizedFileURL)
+        XCTAssertEqual(liveURL.pathExtension.lowercased(), "jpeg")
+        XCTAssertEqual(gate.callCount, 1)
         XCTAssertTrue(FileManager.default.isReadableFile(atPath: liveURL.path))
         XCTAssertEqual(coordinator.dragFileURL(for: entry), liveURL)
     }
@@ -303,20 +329,24 @@ final class HistoryPDFImportTests: XCTestCase {
 
 private final class DragEncoderGate: @unchecked Sendable {
     private let lock = NSLock()
-    private var callCount = 0
+    private var encodeCount = 0
     private let enteredFirstEncode = DispatchSemaphore(value: 0)
     private let releaseFirstEncode = DispatchSemaphore(value: 0)
 
+    var callCount: Int {
+        lock.withLock { encodeCount }
+    }
+
     func encode(_ image: CGImage) -> Data? {
         let isFirstCall = lock.withLock { () -> Bool in
-            callCount += 1
-            return callCount == 1
+            encodeCount += 1
+            return encodeCount == 1
         }
         if isFirstCall {
             enteredFirstEncode.signal()
             _ = releaseFirstEncode.wait(timeout: .now() + 5)
         }
-        return ImageEncoders.default.encode(image, format: .png, quality: 0.85)
+        return ImageEncoders.default.encode(image, format: .jpeg, quality: 0.85)
     }
 
     func waitUntilFirstEncodeStarts() -> Bool {

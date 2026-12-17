@@ -48,19 +48,6 @@ public enum HistoryCleanup: Sendable {
         return expired.count
     }
 
-    /// Asynchronously deletes entries older than the retention period on a detached background task.
-    @discardableResult
-    public static func enforceAsync(
-        store: HistoryStore,
-        retention: HistoryRetention,
-        priority: TaskPriority = .utility
-    ) async throws -> Int {
-        guard retention.days != nil else { return 0 }
-        return try await Task.detached(priority: priority) {
-            try Self.enforce(store: store, retention: retention)
-        }.value
-    }
-
     /// Delete all history entries, collections, and their files.
     public static func clearAll(store: HistoryStore) throws {
         let directories = try store.deleteAllRecords()
@@ -68,15 +55,5 @@ public enum HistoryCleanup: Sendable {
         for entryDir in directories {
             try? fm.removeItem(at: entryDir)
         }
-    }
-
-    /// Asynchronously deletes all history entries, collections, and their files on a detached background task.
-    public static func clearAllAsync(
-        store: HistoryStore,
-        priority: TaskPriority = .userInitiated
-    ) async throws {
-        try await Task.detached(priority: priority) {
-            try Self.clearAll(store: store)
-        }.value
     }
 }

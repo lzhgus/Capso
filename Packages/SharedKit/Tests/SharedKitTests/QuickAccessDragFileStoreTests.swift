@@ -226,35 +226,6 @@ struct QuickAccessDragFileStoreTests {
         #expect(FileManager.default.isReadableFile(atPath: joinedURL.path))
     }
 
-    @Test("bypasses an in-flight encode when joinInFlight is false")
-    func bypassesInFlightEncodeWhenJoinInFlightIsFalse() async throws {
-        let directory = temporaryDirectory()
-        defer { remove(directory) }
-        let gate = EncodeGate()
-        let store = QuickAccessDragFileStore(directory: directory, encoder: { gate.encode($0) })
-        let image = try makeImage()
-        let id = UUID()
-
-        let backgroundTask = Task {
-            try await store.prepareFileURL(for: image, id: id)
-        }
-        defer { gate.releaseFirst() }
-
-        let started = await Task.detached {
-            gate.waitForFirstStart()
-        }.value
-        #expect(started)
-
-        let immediateURL = try store.fileURL(for: image, id: id, joinInFlight: false)
-        #expect(FileManager.default.isReadableFile(atPath: immediateURL.path))
-
-        gate.releaseFirst()
-        let backgroundURL = try await backgroundTask.value
-
-        #expect(backgroundURL == immediateURL)
-        #expect(gate.callCount == 2)
-    }
-
     @Test("deduplicates concurrent in-flight prepares into a single encode")
     func deduplicatesConcurrentInFlightEncodes() async throws {
         let directory = temporaryDirectory()

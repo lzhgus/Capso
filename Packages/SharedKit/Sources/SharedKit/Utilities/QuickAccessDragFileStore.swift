@@ -123,8 +123,7 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         sourceWindowTitle: String? = nil,
         template: String? = nil,
         preferredFileURL: URL? = nil,
-        preEncodedData: Data? = nil,
-        joinInFlight: Bool = true
+        preEncodedData: Data? = nil
     ) throws -> URL {
         if let preferredFileURL,
            Self.fileURLMatchesOutput(preferredFileURL, output: output, fileManager: fileManager) {
@@ -136,7 +135,7 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         enum LookupOutcome {
             case cached(URL)
             case join(InFlightOperation)
-            case produce(InFlightOperation?)
+            case produce(InFlightOperation)
         }
 
         let outcome: LookupOutcome = try lock.withLock {
@@ -146,13 +145,10 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
                fileManager.isReadableFile(atPath: cached.url.path) {
                 return .cached(cached.url)
             }
-            if joinInFlight, let existing = inFlightOperations[key] {
+            if let existing = inFlightOperations[key] {
                 return .join(existing)
             }
             try prepareStorageLocked()
-            guard joinInFlight else {
-                return .produce(nil)
-            }
             let operation = InFlightOperation()
             operation.completionLock.lock()
             inFlightOperations[key] = operation
@@ -173,15 +169,13 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         case .produce(let operation):
             var producedResult: Result<URL, QuickAccessDragFileStoreError> = .failure(.storageUnavailable)
             defer {
-                if let operation {
-                    lock.withLock {
-                        if inFlightOperations[key] === operation {
-                            _ = inFlightOperations.removeValue(forKey: key)
-                        }
+                lock.withLock {
+                    if inFlightOperations[key] === operation {
+                        _ = inFlightOperations.removeValue(forKey: key)
                     }
-                    operation.result = producedResult
-                    operation.completionLock.unlock()
                 }
+                operation.result = producedResult
+                operation.completionLock.unlock()
             }
 
             guard let data = preEncodedData ?? encodedData(from: image, output: output) else {

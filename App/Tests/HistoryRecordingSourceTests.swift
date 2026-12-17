@@ -1,5 +1,6 @@
 import AppKit
 import HistoryKit
+import os
 import SharedKit
 import XCTest
 @testable import Capso
@@ -43,15 +44,30 @@ final class HistoryRecordingSourceTests: XCTestCase {
         settings.screenshotOutputFormat = .png
         let store = try HistoryStore(directory: dir.appendingPathComponent("store", isDirectory: true))
         let (entry, sourceURL) = try insertPNGScreenshot(in: store, width: 24, height: 16)
-        let coordinator = HistoryCoordinator(settings: settings, store: store)
 
-        // Same-format entries require no background preparation task.
-        coordinator.prepareDragFile(for: entry)
-        XCTAssertNil(coordinator.dragPreparationTask(for: entry.id))
+        // Default initializer shares QuickAccessDragFileStore.shared.
+        let defaultCoordinator = HistoryCoordinator(settings: settings, store: store)
+        XCTAssertTrue(defaultCoordinator.dragFileStoreForTesting === QuickAccessDragFileStore.shared)
+
+        // Injecting a custom QuickAccessDragFileStore must NOT disable direct-source drag.
+        let encodeCount = OSAllocatedUnfairLock(initialState: 0)
+        let customDragStore = QuickAccessDragFileStore(
+            directory: dir.appendingPathComponent("custom-drag", isDirectory: true),
+            encoder: { image in
+                encodeCount.withLock { $0 += 1 }
+                return ImageUtilities.pngData(from: image)
+            }
+        )
+        let coordinator = HistoryCoordinator(
+            settings: settings,
+            store: store,
+            dragFileStore: customDragStore
+        )
 
         let dragURL = try XCTUnwrap(coordinator.dragFileURL(for: entry))
         XCTAssertEqual(dragURL.standardizedFileURL, sourceURL.standardizedFileURL)
         XCTAssertTrue(FileManager.default.isReadableFile(atPath: sourceURL.path))
+        XCTAssertEqual(encodeCount.withLock { $0 }, 0)
     }
 
     @MainActor
@@ -104,6 +120,194 @@ final class HistoryRecordingSourceTests: XCTestCase {
         let copiedData = try XCTUnwrap(pasteboard.data(forType: jpegType))
         let metadata = try XCTUnwrap(ImageFileReader.containerMetadata(for: copiedData))
         XCTAssertTrue(metadata.type.conforms(to: .jpeg))
+    }
+
+    @MainActor
+    func testCopyScreenshotToClipboardAsyncCopiesEncodedImageOffMain() async throws {
+        let settings = makeSettings()
+        settings.screenshotClipboardContent = .image
+        settings.screenshotClipboardFormat = .jpeg
+        let coordinator = HistoryCoordinator(settings: settings)
+        let pasteboard = makePasteboard()
+        let image = try makeTestCGImage(width: 28, height: 18)
+
+        let task = coordinator.copyScreenshotToClipboardAsync(image, pasteboard: pasteboard)
+        await task.value
+
+        let jpegType = ScreenshotClipboard.pasteboardType(for: .jpeg)
+        let copiedData = try XCTUnwrap(pasteboard.data(forType: jpegType))
+        let metadata = try XCTUnwrap(ImageFileReader.containerMetadata(for: copiedData))
+        XCTAssertTrue(metadata.type.conforms(to: .jpeg))
+    }
+
+    @MainActor
+    func testCopyScreenshotToClipboardAsyncWritesFilePathOffMain() async throws {
+        let settings = makeSettings()
+        settings.screenshotClipboardContent = .filePath
+        settings.screenshotOutputFormat = .png
+        let dragDir = dir.appendingPathComponent("async-copy-drag", isDirectory: true)
+        let dragStore = QuickAccessDragFileStore(directory: dragDir)
+        let coordinator = HistoryCoordinator(settings: settings, dragFileStore: dragStore)
+        let pasteboard = makePasteboard()
+        let image = try makeTestCGImage(width: 22, height: 14)
+
+        let task = coordinator.copyScreenshotToClipboardAsync(image, pasteboard: pasteboard)
+        await task.value
+
+        let copiedPath = try XCTUnwrap(pasteboard.string(forType: .string))
+        let copiedURL = URL(fileURLWithPath: copiedPath).standardizedFileURL
+        XCTAssertTrue(copiedURL.path.hasPrefix(dragDir.standardizedFileURL.path + "/"))
+        XCTAssertEqual(copiedURL.pathExtension.lowercased(), "png")
+        XCTAssertTrue(FileManager.default.isReadableFile(atPath: copiedURL.path))
+
+        // When a readable preferredFileURL is supplied, copyScreenshotToClipboardAsync reuses it directly.
+        let preferredURL = try writeTestPNG(width: 10, height: 10, to: dir.appendingPathComponent("preferred.png"))
+        let preferredTask = coordinator.copyScreenshotToClipboardAsync(
+            image,
+            preferredFileURL: preferredURL,
+            pasteboard: pasteboard
+        )
+        await preferredTask.value
+        XCTAssertEqual(pasteboard.string(forType: .string), preferredURL.path)
+    }
+
+    @MainActor
+    func testCopyScreenshotToClipboardAsyncDropsStaleWritesWhenSupersededOrPasteboardChanges() async throws {
+        let settings = makeSettings()
+        settings.screenshotClipboardContent = .filePath
+        settings.screenshotOutputFormat = .png
+        let gate = SyncEncodeGate()
+        let dragDir = dir.appendingPathComponent("stale-copy-drag", isDirectory: true)
+        let dragStore = QuickAccessDragFileStore(
+            directory: dragDir,
+            encoder: { image in
+                gate.encode(image)
+            }
+        )
+        let coordinator = HistoryCoordinator(settings: settings, dragFileStore: dragStore)
+        let pasteboard = makePasteboard()
+        let image = try makeTestCGImage(width: 20, height: 20)
+
+        // 1. Superseding copy invalidates the earlier in-flight copy token.
+        let staleTask = coordinator.copyScreenshotToClipboardAsync(image, pasteboard: pasteboard)
+        defer { gate.releaseAll() }
+
+        let startedFirst = await Task.detached {
+            gate.waitUntilNextEncodeStarts()
+        }.value
+        XCTAssertTrue(startedFirst)
+
+        let preferredURL = try writeTestPNG(width: 12, height: 12, to: dir.appendingPathComponent("winner.png"))
+        let winningTask = coordinator.copyScreenshotToClipboardAsync(
+            image,
+            preferredFileURL: preferredURL,
+            pasteboard: pasteboard
+        )
+        await winningTask.value
+        XCTAssertEqual(pasteboard.string(forType: .string), preferredURL.path)
+
+        gate.releaseNext()
+        await staleTask.value
+        XCTAssertEqual(pasteboard.string(forType: .string), preferredURL.path)
+
+        // 2. External pasteboard mutation while encoding drops the stale write.
+        let externalRaceTask = coordinator.copyScreenshotToClipboardAsync(image, pasteboard: pasteboard)
+        let startedSecond = await Task.detached {
+            gate.waitUntilNextEncodeStarts()
+        }.value
+        XCTAssertTrue(startedSecond)
+
+        pasteboard.clearContents()
+        pasteboard.setString("external-clipboard-owner", forType: .string)
+
+        gate.releaseNext()
+        await externalRaceTask.value
+        XCTAssertEqual(pasteboard.string(forType: .string), "external-clipboard-owner")
+    }
+
+    @MainActor
+    func testLoadThumbnailDeduplicatesConcurrentRequestsAndSurvivesPartialCancellation() async throws {
+        let settings = makeSettings()
+        let store = try HistoryStore(directory: dir.appendingPathComponent("store", isDirectory: true))
+        let (entry, _) = try insertPNGScreenshot(in: store, width: 32, height: 24)
+        let expectedCGImage = try makeTestCGImage(width: 32, height: 24)
+        let coordinator = HistoryCoordinator(settings: settings, store: store)
+
+        let gate = ThumbnailDecodeGate(result: expectedCGImage)
+        coordinator.thumbnailDecoder = { url in
+            await gate.decode(url: url)
+        }
+
+        let waiter0 = Task { await coordinator.loadThumbnail(for: entry) }
+        let waiter1 = Task { await coordinator.loadThumbnail(for: entry) }
+        let waiter2 = Task { await coordinator.loadThumbnail(for: entry) }
+        let waiter3 = Task { await coordinator.loadThumbnail(for: entry) }
+
+        await gate.waitUntilStarted()
+        // Allow all four waiters to register on MainActor before cancelling one.
+        await Task.yield()
+        await Task.yield()
+
+        XCTAssertEqual(gate.decodeCount, 1)
+
+        // Cancelling one waiter must return nil for that waiter without cancelling the shared decode.
+        waiter0.cancel()
+        let cancelledResult = await waiter0.value
+        XCTAssertNil(cancelledResult)
+        XCTAssertFalse(gate.wasUnderlyingTaskCancelled)
+
+        gate.finishDecode()
+
+        let results = [await waiter1.value, await waiter2.value, await waiter3.value]
+        XCTAssertEqual(gate.decodeCount, 1)
+        for image in results {
+            let nsImage = try XCTUnwrap(image)
+            XCTAssertEqual(Int(nsImage.size.width), 32)
+            XCTAssertEqual(Int(nsImage.size.height), 24)
+        }
+        XCTAssertNotNil(coordinator.cachedThumbnail(for: entry))
+    }
+
+    @MainActor
+    func testLoadThumbnailCancelsUnderlyingDecodeOnlyWhenAllWaitersCancel() async throws {
+        let settings = makeSettings()
+        let store = try HistoryStore(directory: dir.appendingPathComponent("store", isDirectory: true))
+        let (entry, _) = try insertPNGScreenshot(in: store, width: 32, height: 24)
+        let expectedCGImage = try makeTestCGImage(width: 32, height: 24)
+        let coordinator = HistoryCoordinator(settings: settings, store: store)
+
+        let gate = ThumbnailDecodeGate(result: expectedCGImage)
+        coordinator.thumbnailDecoder = { url in
+            await gate.decode(url: url)
+        }
+
+        let waiter1 = Task { await coordinator.loadThumbnail(for: entry) }
+        let waiter2 = Task { await coordinator.loadThumbnail(for: entry) }
+
+        await gate.waitUntilStarted()
+        await Task.yield()
+        await Task.yield()
+        XCTAssertEqual(gate.decodeCount, 1)
+
+        waiter1.cancel()
+        let firstResult = await waiter1.value
+        XCTAssertNil(firstResult)
+        XCTAssertFalse(gate.wasUnderlyingTaskCancelled)
+
+        waiter2.cancel()
+        await gate.waitUntilUnderlyingTaskCancelled()
+        let secondResult = await waiter2.value
+        XCTAssertNil(secondResult)
+        XCTAssertTrue(gate.wasUnderlyingTaskCancelled)
+        XCTAssertNil(coordinator.cachedThumbnail(for: entry))
+
+        // A subsequent request after full cancellation starts a fresh decode and caches it.
+        coordinator.thumbnailDecoder = { _ in expectedCGImage }
+        let recoveredImage = await coordinator.loadThumbnail(for: entry)
+        let recovered = try XCTUnwrap(recoveredImage)
+        XCTAssertEqual(Int(recovered.size.width), 32)
+        XCTAssertEqual(Int(recovered.size.height), 24)
+        XCTAssertNotNil(coordinator.cachedThumbnail(for: entry))
     }
 
     @MainActor
@@ -298,5 +502,144 @@ final class HistoryRecordingSourceTests: XCTestCase {
         )
         try store.insert(entry)
         return (entry, sourceURL)
+    }
+}
+
+private final class SyncEncodeGate: @unchecked Sendable {
+    private let entered = DispatchSemaphore(value: 0)
+    private let release = DispatchSemaphore(value: 0)
+
+    func encode(_ image: CGImage) -> Data? {
+        entered.signal()
+        _ = release.wait(timeout: .now() + 5)
+        return ImageUtilities.pngData(from: image)
+    }
+
+    func waitUntilNextEncodeStarts() -> Bool {
+        entered.wait(timeout: .now() + 5) == .success
+    }
+
+    func releaseNext() {
+        release.signal()
+    }
+
+    func releaseAll() {
+        for _ in 0..<4 {
+            release.signal()
+        }
+    }
+}
+
+private final class ThumbnailDecodeGate: @unchecked Sendable {
+    private struct State {
+        var decodeCount = 0
+        var started = false
+        var startContinuations: [CheckedContinuation<Void, Never>] = []
+        var finished = false
+        var decodeContinuation: CheckedContinuation<CGImage?, Never>?
+        var underlyingCancelled = false
+        var cancelContinuations: [CheckedContinuation<Void, Never>] = []
+    }
+
+    private let result: CGImage
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    init(result: CGImage) {
+        self.result = result
+    }
+
+    var decodeCount: Int {
+        state.withLock { $0.decodeCount }
+    }
+
+    var wasUnderlyingTaskCancelled: Bool {
+        state.withLock { $0.underlyingCancelled }
+    }
+
+    func decode(url _: URL) async -> CGImage? {
+        let startContinuations: [CheckedContinuation<Void, Never>] = state.withLock { state in
+            state.decodeCount += 1
+            state.started = true
+            let pending = state.startContinuations
+            state.startContinuations.removeAll()
+            return pending
+        }
+        for continuation in startContinuations {
+            continuation.resume()
+        }
+
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let immediateResult: (Bool, CGImage?) = state.withLock { state in
+                    if state.underlyingCancelled {
+                        return (true, nil)
+                    }
+                    if state.finished {
+                        return (true, result)
+                    }
+                    state.decodeContinuation = continuation
+                    return (false, nil)
+                }
+                if immediateResult.0 {
+                    continuation.resume(returning: immediateResult.1)
+                }
+            }
+        } onCancel: {
+            let (decodeContinuation, cancelContinuations): (
+                CheckedContinuation<CGImage?, Never>?,
+                [CheckedContinuation<Void, Never>]
+            ) = state.withLock { state in
+                state.underlyingCancelled = true
+                let decodeCont = state.decodeContinuation
+                state.decodeContinuation = nil
+                let cancelConts = state.cancelContinuations
+                state.cancelContinuations.removeAll()
+                return (decodeCont, cancelConts)
+            }
+            decodeContinuation?.resume(returning: nil)
+            for continuation in cancelContinuations {
+                continuation.resume()
+            }
+        }
+    }
+
+    func waitUntilStarted() async {
+        await withCheckedContinuation { continuation in
+            let alreadyStarted = state.withLock { state -> Bool in
+                if state.started {
+                    return true
+                }
+                state.startContinuations.append(continuation)
+                return false
+            }
+            if alreadyStarted {
+                continuation.resume()
+            }
+        }
+    }
+
+    func finishDecode() {
+        let continuation: CheckedContinuation<CGImage?, Never>? = state.withLock { state in
+            state.finished = true
+            let cont = state.decodeContinuation
+            state.decodeContinuation = nil
+            return cont
+        }
+        continuation?.resume(returning: result)
+    }
+
+    func waitUntilUnderlyingTaskCancelled() async {
+        await withCheckedContinuation { continuation in
+            let alreadyCancelled = state.withLock { state -> Bool in
+                if state.underlyingCancelled {
+                    return true
+                }
+                state.cancelContinuations.append(continuation)
+                return false
+            }
+            if alreadyCancelled {
+                continuation.resume()
+            }
+        }
     }
 }
