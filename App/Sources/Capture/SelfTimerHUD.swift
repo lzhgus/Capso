@@ -14,15 +14,25 @@ final class SelfTimerHUD {
     private var panel: SelfTimerPanel?
     private var borderPanel: NSPanel?
     private let viewModel = SelfTimerViewModel()
-    nonisolated(unsafe) private var keyMonitor: Any?
+    nonisolated(unsafe) private var localKeyMonitor: Any?
+    nonisolated(unsafe) private var globalKeyMonitor: Any?
     nonisolated(unsafe) private var countdownTask: Task<Void, Never>?
+    private var isDismissing: Bool = false
     private var positionPersist: ((CGPoint) -> Void)?
     private var onCancel: (() -> Void)?
     private var playTickSound: Bool = false
 
+    var isShowing: Bool { panel != nil }
+    var hasLocalKeyMonitor: Bool { localKeyMonitor != nil }
+    var hasGlobalKeyMonitor: Bool { globalKeyMonitor != nil }
+    var panelCanBecomeKey: Bool? { panel?.canBecomeKey }
+
     deinit {
         countdownTask?.cancel()
-        if let mon = keyMonitor {
+        if let mon = localKeyMonitor {
+            NSEvent.removeMonitor(mon)
+        }
+        if let mon = globalKeyMonitor {
             NSEvent.removeMonitor(mon)
         }
     }
@@ -91,7 +101,7 @@ final class SelfTimerHUD {
         panel.contentView = host
         self.panel = panel
 
-        installKeyMonitor()
+        installKeyMonitors()
 
         panel.alphaValue = 0
         panel.orderFrontRegardless()
@@ -168,6 +178,8 @@ final class SelfTimerHUD {
 
     /// User-driven cancel (Esc / click). Animates out then calls onCancel.
     private func cancelByUser() {
+        guard panel != nil, !isDismissing else { return }
+        isDismissing = true
         countdownTask?.cancel()
         countdownTask = nil
         let cb = onCancel
@@ -178,10 +190,8 @@ final class SelfTimerHUD {
     /// Pull both panels down with no animation. Used when the timer fires —
     /// the screenshot must not see either panel, so this is synchronous.
     private func dismissImmediate() {
-        if let mon = keyMonitor {
-            NSEvent.removeMonitor(mon)
-            keyMonitor = nil
-        }
+        isDismissing = false
+        removeKeyMonitors()
         panel?.orderOut(nil)
         panel = nil
         borderPanel?.orderOut(nil)
@@ -194,10 +204,11 @@ final class SelfTimerHUD {
     /// nicely with main-actor-isolated state. The pattern matches
     /// `CaptureCoordinator.dismissOverlay`.
     private func animatedDismiss(then completion: (() -> Void)? = nil) {
-        guard let panel else { completion?(); return }
-        if let mon = keyMonitor {
-            NSEvent.removeMonitor(mon)
-            keyMonitor = nil
+        removeKeyMonitors()
+        guard let panel else {
+            isDismissing = false
+            completion?()
+            return
         }
         let border = borderPanel
         NSAnimationContext.runAnimationGroup { ctx in
@@ -209,8 +220,13 @@ final class SelfTimerHUD {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak self] in
             panel.orderOut(nil)
             border?.orderOut(nil)
-            self?.panel = nil
-            self?.borderPanel = nil
+            if let self, self.panel === panel {
+                self.panel = nil
+                self.isDismissing = false
+            }
+            if let self, self.borderPanel === border {
+                self.borderPanel = nil
+            }
             completion?()
         }
     }
@@ -219,10 +235,8 @@ final class SelfTimerHUD {
     func dismiss() {
         countdownTask?.cancel()
         countdownTask = nil
-        if let mon = keyMonitor {
-            NSEvent.removeMonitor(mon)
-            keyMonitor = nil
-        }
+        isDismissing = false
+        removeKeyMonitors()
         panel?.orderOut(nil)
         panel = nil
         borderPanel?.orderOut(nil)
@@ -231,14 +245,39 @@ final class SelfTimerHUD {
         positionPersist = nil
     }
 
-    private func installKeyMonitor() {
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            if event.keyCode == 53 { // Esc
-                self?.cancelByUser()
-                return nil
-            }
-            return event
+    private func installKeyMonitors() {
+        removeKeyMonitors()
+        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            return self.handleLocalKeyEvent(event)
         }
+        globalKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            DispatchQueue.main.async {
+                self?.handleGlobalKeyEvent(event)
+            }
+        }
+    }
+
+    private func removeKeyMonitors() {
+        if let mon = localKeyMonitor {
+            NSEvent.removeMonitor(mon)
+            localKeyMonitor = nil
+        }
+        if let mon = globalKeyMonitor {
+            NSEvent.removeMonitor(mon)
+            globalKeyMonitor = nil
+        }
+    }
+
+    func handleLocalKeyEvent(_ event: NSEvent) -> NSEvent? {
+        guard panel != nil, !isDismissing, event.keyCode == 53 else { return event }
+        cancelByUser()
+        return nil
+    }
+
+    func handleGlobalKeyEvent(_ event: NSEvent) {
+        guard panel != nil, !isDismissing, event.keyCode == 53 else { return }
+        cancelByUser()
     }
 
     /// Default placement: top-center of `screen`, 80pt below the menu bar /
@@ -267,10 +306,10 @@ final class SelfTimerHUD {
     }
 }
 
-// MARK: - Panel (allows borderless windows to become key for Esc handling)
+// MARK: - Panel (non-key so clicking/dragging never steals focus; Esc uses local+global monitors)
 
 private final class SelfTimerPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
+    override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 }
 

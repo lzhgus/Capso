@@ -43,6 +43,7 @@ final class CaptureOverlayWindow: NSPanel {
     var onSpaceToggle: (() -> Void)?
     var onShortcutAction: ((CaptureOverlayShortcutAction) -> Void)?
 
+    let displayID: CGDirectDisplayID
     private let settings: AppSettings
     private let handlesGlobalKeyEvents: Bool
     private let allowsMultiWindowSelection: Bool
@@ -58,8 +59,10 @@ final class CaptureOverlayWindow: NSPanel {
         handlesGlobalKeyEvents: Bool,
         presetsDisabled: Bool = false,
         allowsMultiWindowSelection: Bool = true,
-        smartSelection: SmartSelection? = nil
+        smartSelection: SmartSelection? = nil,
+        displayID: CGDirectDisplayID? = nil
     ) {
+        self.displayID = displayID ?? screen.displayID
         self.settings = settings
         self.handlesGlobalKeyEvents = handlesGlobalKeyEvents
         self.allowsMultiWindowSelection = allowsMultiWindowSelection
@@ -121,26 +124,58 @@ final class CaptureOverlayWindow: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
-    func activate(mode: CaptureOverlayMode = .area) {
+    func activate(mode: CaptureOverlayMode = .area, makeKey shouldMakeKey: Bool = true) {
         overlayView.setMode(mode)
         overlayView.resetSelection()
 
         // Show the window. Non-activating panel won't activate our app.
         orderFrontRegardless()
 
-        // Make this window key so it receives keyboard events (ESC).
-        // On a .nonactivatingPanel, makeKey() does NOT activate the app.
-        makeKey()
-        makeFirstResponder(overlayView)
+        if shouldMakeKey {
+            // Make this window key so it receives keyboard events (ESC).
+            // On a .nonactivatingPanel, makeKey() does NOT activate the app.
+            focusForKeyEvents()
+        }
 
-        // Prime the reticle/cursor only after the window is visible and key.
-        // Doing this earlier can leave the first frame using a stale or zero
-        // cursor position until the user moves the mouse.
+        // Prime the reticle/cursor only after the window is visible (and key,
+        // when focused here). Doing this earlier can leave the first frame
+        // using a stale or zero cursor position until the user moves the mouse.
         overlayView.prepareForPresentation()
 
         // Also install global ESC monitor as fallback
         // (in case the window doesn't receive key events)
         installKeyMonitor()
+    }
+
+    func focusForKeyEvents() {
+        makeKey()
+        makeFirstResponder(overlayView)
+    }
+
+    static func overlayToFocus(
+        in overlays: [CaptureOverlayWindow],
+        preferredDisplayID: CGDirectDisplayID?
+    ) -> CaptureOverlayWindow? {
+        if let preferredDisplayID,
+           let match = overlays.first(where: { $0.displayID == preferredDisplayID }) {
+            return match
+        }
+        return overlays.first
+    }
+
+    /// Focus the overlay on the display currently under the pointer so key
+    /// events land on the active screen instead of whichever display was
+    /// activated last in a multi-screen loop.
+    @discardableResult
+    static func focusOverlayUnderPointer(
+        _ overlays: [CaptureOverlayWindow],
+        preferredDisplayID: CGDirectDisplayID? = CaptureOverlayWindow.screenUnderPointer?.displayID
+    ) -> CaptureOverlayWindow? {
+        guard let target = overlayToFocus(in: overlays, preferredDisplayID: preferredDisplayID) else {
+            return nil
+        }
+        target.focusForKeyEvents()
+        return target
     }
 
     /// Present first. Window enumeration can take a few hundred milliseconds on a cold launch.

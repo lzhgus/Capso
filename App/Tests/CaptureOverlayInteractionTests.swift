@@ -607,6 +607,156 @@ final class CaptureOverlayInteractionTests: XCTestCase {
         XCTAssertFalse(view.wantsMouseEvents(at: body))
     }
 
+    // MARK: - Multi-display key focus & SelfTimerHUD Esc handling
+
+    func testMultiDisplayOverlayFocusTargetsPointerDisplayInsteadOfLastDisplay() throws {
+        let (settings, defaultsSuiteName) = makeSettings()
+        defer { UserDefaults.standard.removePersistentDomain(forName: defaultsSuiteName) }
+
+        let screen = try XCTUnwrap(NSScreen.main)
+        let firstDisplayID: CGDirectDisplayID = 101
+        let secondDisplayID: CGDirectDisplayID = 202
+        let first = CaptureOverlayWindow(
+            screen: screen,
+            settings: settings,
+            handlesGlobalKeyEvents: true,
+            displayID: firstDisplayID
+        )
+        let second = CaptureOverlayWindow(
+            screen: screen,
+            settings: settings,
+            handlesGlobalKeyEvents: false,
+            displayID: secondDisplayID
+        )
+        defer {
+            first.deactivate()
+            second.deactivate()
+        }
+
+        first.activate(mode: .area, makeKey: true)
+        let firstWasKey = first.isKeyWindow
+        second.activate(mode: .area, makeKey: false)
+        XCTAssertFalse(second.isKeyWindow)
+        XCTAssertEqual(first.isKeyWindow, firstWasKey)
+
+        // Focus can move to the second display and then back to the first display.
+        let focusedSecond = CaptureOverlayWindow.focusOverlayUnderPointer(
+            [first, second],
+            preferredDisplayID: secondDisplayID
+        )
+        XCTAssertTrue(focusedSecond === second)
+        XCTAssertFalse(first.isKeyWindow)
+        if NSApp.keyWindow != nil {
+            XCTAssertTrue(second.isKeyWindow)
+        }
+
+        let focusedFirst = CaptureOverlayWindow.focusOverlayUnderPointer(
+            [first, second],
+            preferredDisplayID: firstDisplayID
+        )
+        XCTAssertTrue(focusedFirst === first)
+        XCTAssertTrue(first.firstResponder === first.contentView)
+        XCTAssertFalse(second.isKeyWindow)
+        if NSApp.keyWindow != nil {
+            XCTAssertTrue(first.isKeyWindow)
+        }
+
+        // Unknown display falls back to the first overlay rather than the last.
+        let fallback = CaptureOverlayWindow.overlayToFocus(
+            in: [first, second],
+            preferredDisplayID: 999
+        )
+        XCTAssertTrue(fallback === first)
+    }
+
+    func testSelfTimerHUDCancelsOnGlobalEscapeWithoutBecomingKey() async throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let hud = SelfTimerHUD()
+        defer { hud.dismiss() }
+
+        var cancelCount = 0
+        hud.show(
+            on: screen,
+            selectionRect: CGRect(x: 100, y: 100, width: 200, height: 150),
+            duration: 5,
+            playTickSound: false,
+            savedPosition: nil,
+            persistPosition: { _ in },
+            onComplete: {},
+            onCancel: { cancelCount += 1 }
+        )
+
+        XCTAssertTrue(hud.isShowing)
+        XCTAssertEqual(hud.panelCanBecomeKey, false)
+        XCTAssertTrue(hud.hasLocalKeyMonitor)
+        XCTAssertTrue(hud.hasGlobalKeyMonitor)
+
+        // Non-Escape key does not cancel.
+        let letterEvent = try makeKeyEvent(keyCode: 0, characters: "a", modifierFlags: [])
+        hud.handleGlobalKeyEvent(letterEvent)
+        XCTAssertTrue(hud.isShowing)
+        XCTAssertEqual(cancelCount, 0)
+
+        // Global Escape cancels immediately, strips both monitors, and is idempotent.
+        let escape = try makeEscapeEvent(windowNumber: 0)
+        hud.handleGlobalKeyEvent(escape)
+        XCTAssertFalse(hud.hasLocalKeyMonitor)
+        XCTAssertFalse(hud.hasGlobalKeyMonitor)
+        hud.handleGlobalKeyEvent(escape)
+
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(cancelCount, 1)
+        XCTAssertFalse(hud.isShowing)
+    }
+
+    func testSelfTimerHUDLocalEscapeConsumesEventAndDismissCleansMonitors() async throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let hud = SelfTimerHUD()
+        defer { hud.dismiss() }
+
+        var cancelCount = 0
+        hud.show(
+            on: screen,
+            selectionRect: CGRect(x: 100, y: 100, width: 200, height: 150),
+            duration: 5,
+            playTickSound: false,
+            savedPosition: nil,
+            persistPosition: { _ in },
+            onComplete: {},
+            onCancel: { cancelCount += 1 }
+        )
+
+        let letterEvent = try makeKeyEvent(keyCode: 0, characters: "a", modifierFlags: [])
+        XCTAssertTrue(hud.handleLocalKeyEvent(letterEvent) === letterEvent)
+        XCTAssertEqual(cancelCount, 0)
+
+        let escape = try makeEscapeEvent(windowNumber: 0)
+        XCTAssertNil(hud.handleLocalKeyEvent(escape))
+        XCTAssertFalse(hud.hasLocalKeyMonitor)
+        XCTAssertFalse(hud.hasGlobalKeyMonitor)
+
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(cancelCount, 1)
+
+        // External dismiss tears down monitors without firing onCancel.
+        hud.show(
+            on: screen,
+            selectionRect: CGRect(x: 100, y: 100, width: 200, height: 150),
+            duration: 5,
+            playTickSound: false,
+            savedPosition: nil,
+            persistPosition: { _ in },
+            onComplete: {},
+            onCancel: { cancelCount += 1 }
+        )
+        XCTAssertTrue(hud.hasLocalKeyMonitor)
+        hud.dismiss()
+        XCTAssertFalse(hud.isShowing)
+        XCTAssertFalse(hud.hasLocalKeyMonitor)
+        XCTAssertFalse(hud.hasGlobalKeyMonitor)
+        XCTAssertEqual(cancelCount, 1)
+    }
+
     /// Hosts the all-in-one selection overlay and records every live preview it
     /// publishes, which is how the window observes selection changes.
     private func makeAllInOneOverlayView(

@@ -98,8 +98,6 @@ final class RecordingSelectionModeWindow: NSPanel {
 
     func show() {
         orderFrontRegardless()
-        makeKey()
-        makeFirstResponder(contentView)
     }
 
     func setSelectedMode(_ mode: RecordingSelectionMode) {
