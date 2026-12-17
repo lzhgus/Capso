@@ -407,35 +407,60 @@ final class CaptureCoordinator {
         }
     }
 
+    @MainActor
+    final class OverwriteOperationState {
+        var isOverwriting = false
+        weak var editorWindow: AnnotationEditorWindow?
+    }
+
     /// Asynchronous opened-file save used by interactive editor actions so
     /// image encoding and atomic writes never block the main thread.
-    /// Returns `false` only when the user cancels the save-choice prompt.
-    private func handleOpenedFileSaveAsync(
+    ///
+    /// Returns `true` only when the editor can close immediately (`.copy` /
+    /// `.saveAsCopy`). For `.overwrite`, returns `false` so the editor stays
+    /// open while the background write runs, and invokes `onOverwriteCompleted`
+    /// on `@MainActor` with `true` only if the overwrite succeeded (leaving the
+    /// editor open for Save As on failure).
+    @discardableResult
+    func handleOpenedFileSaveAsync(
         _ rendered: CGImage,
         originalURL: URL,
         sourceAppName: String?,
         sourceWindowTitle: String?,
-        date: Date
+        date: Date,
+        overwriteState: OverwriteOperationState = OverwriteOperationState(),
+        onOverwriteCompleted: (@MainActor (Bool) -> Void)? = nil
     ) -> Bool {
+        guard !overwriteState.isOverwriting else { return false }
+
+        let choice: OpenedImageSaveChoice
         switch settings.openedImageSaveBehavior {
         case .overwrite:
-            overwriteOriginalFileAsync(rendered, at: originalURL)
-            return true
+            choice = .overwrite
         case .copy:
-            saveRenderedImageAsync(rendered, sourceAppName: sourceAppName, sourceWindowTitle: sourceWindowTitle, date: date)
-            return true
+            choice = .saveAsCopy
         case .ask:
-            let choice = saveChoicePrompt?(originalURL) ?? promptSaveChoice(for: originalURL)
-            switch choice {
-            case .overwrite:
-                overwriteOriginalFileAsync(rendered, at: originalURL)
-                return true
-            case .saveAsCopy:
-                saveRenderedImageAsync(rendered, sourceAppName: sourceAppName, sourceWindowTitle: sourceWindowTitle, date: date)
-                return true
-            case .cancel:
-                return false
+            choice = saveChoicePrompt?(originalURL) ?? promptSaveChoice(for: originalURL)
+        }
+
+        switch choice {
+        case .overwrite:
+            overwriteState.isOverwriting = true
+            overwriteOriginalFileAsync(rendered, at: originalURL) { didOverwrite in
+                overwriteState.isOverwriting = false
+                onOverwriteCompleted?(didOverwrite)
             }
+            return false
+        case .saveAsCopy:
+            saveRenderedImageAsync(
+                rendered,
+                sourceAppName: sourceAppName,
+                sourceWindowTitle: sourceWindowTitle,
+                date: date
+            )
+            return true
+        case .cancel:
+            return false
         }
     }
 
@@ -2642,7 +2667,8 @@ final class CaptureCoordinator {
 
         inlineAnnotationWindow?.close()
         inlineAnnotationWindow = nil
-        annotationWindow = AnnotationEditorWindow(
+        let overwriteState = OverwriteOperationState()
+        let editorWindow = AnnotationEditorWindow(
             image: result.image,
             anchorScreen: screen,
             sourceAppName: result.appName,
@@ -2653,17 +2679,26 @@ final class CaptureCoordinator {
             onSave: { [weak self] (rendered: CGImage) -> Bool in
                 guard let self else { return false }
                 if let openedFileURL {
-                    let didSave = self.handleOpenedFileSaveAsync(
+                    let shouldCloseImmediately = self.handleOpenedFileSaveAsync(
                         rendered,
                         originalURL: openedFileURL,
                         sourceAppName: result.appName,
                         sourceWindowTitle: result.windowName,
-                        date: result.timestamp
-                    )
-                    if didSave {
+                        date: result.timestamp,
+                        overwriteState: overwriteState
+                    ) { [weak self] didOverwrite in
+                        guard didOverwrite, let editorWindow = overwriteState.editorWindow else { return }
+                        if self?.annotationWindow === editorWindow {
+                            self?.annotationWindow = nil
+                        }
+                        if editorWindow.isVisible {
+                            editorWindow.close()
+                        }
+                    }
+                    if shouldCloseImmediately {
                         self.annotationWindow = nil
                     }
-                    return didSave
+                    return shouldCloseImmediately
                 } else {
                     self.saveRenderedImageAsync(
                         rendered,
@@ -2693,7 +2728,9 @@ final class CaptureCoordinator {
                 self?.annotationWindow = nil
             }
         )
-        annotationWindow?.show()
+        overwriteState.editorWindow = editorWindow
+        annotationWindow = editorWindow
+        editorWindow.show()
     }
 
     private func openInlineAnnotationEditor(_ result: CaptureResult, anchorScreen: NSScreen? = nil) {

@@ -681,6 +681,30 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         XCTAssertEqual(encodeCount.withLock { $0 }, 1, "Concurrent requests for the same capture must coalesce into a single encode")
     }
 
+    func testDragSourcePreviewCacheHitsSameImageAndInvalidatesOnReplacementOrResize() throws {
+        let firstImage = NSImage(cgImage: try makeImage(width: 64, height: 32), size: NSSize(width: 64, height: 32))
+        let secondImage = NSImage(cgImage: try makeImage(width: 64, height: 32), size: NSSize(width: 64, height: 32))
+        let dragView = DragSourceNSView(
+            thumbnail: firstImage,
+            dragImageSize: CGSize(width: 268, height: 142),
+            fileURLProvider: { nil },
+            dragImageProvider: { nil },
+            onDragStarted: {},
+            onDragEnded: { _ in }
+        )
+
+        let renderedFirst = dragView.dragImage(previewImage: firstImage)
+        let cachedFirst = dragView.dragImage(previewImage: firstImage)
+        XCTAssertTrue(renderedFirst === cachedFirst, "Repeated drag with the same preview image and scale should hit cache")
+
+        let renderedSecond = dragView.dragImage(previewImage: secondImage)
+        XCTAssertFalse(renderedSecond === renderedFirst, "Different NSImage instance must invalidate drag preview cache")
+
+        dragView.dragImageSize = CGSize(width: 200, height: 100)
+        let resizedSecond = dragView.dragImage(previewImage: secondImage)
+        XCTAssertFalse(resizedSecond === renderedSecond, "Changing dragImageSize must invalidate drag preview cache")
+    }
+
     func testAsyncCaptureDoesNotRestoreQuickAccessCardClosedDuringCapture() async throws {
         let suiteName = "CaptureQuickAccessVisibilityTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))

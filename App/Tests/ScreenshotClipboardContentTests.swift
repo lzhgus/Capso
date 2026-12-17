@@ -385,6 +385,80 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         XCTAssertFalse(try Data(contentsOf: url).isEmpty)
     }
 
+    func testAsyncOpenedFileOverwriteDefersCloseUntilSuccessAndGuardsReentry() throws {
+        let settings = makeSettings()
+        settings.openedImageSaveBehavior = .overwrite
+        let coordinator = CaptureCoordinator(settings: settings)
+        let rendered = try makeCaptureResult().image
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AsyncOverwrite-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        // 1. Failure path: returns false immediately so editor stays open, then reports failure and clears re-entry guard.
+        let missingURL = tempDir.appendingPathComponent("missing-subdir").appendingPathComponent("shot.png")
+        let state = CaptureCoordinator.OverwriteOperationState()
+        let failDone = expectation(description: "overwrite failure")
+        var failResult: Bool?
+        let shouldCloseOnFail = coordinator.handleOpenedFileSaveAsync(
+            rendered,
+            originalURL: missingURL,
+            sourceAppName: nil,
+            sourceWindowTitle: nil,
+            date: Date(),
+            overwriteState: state
+        ) { didOverwrite in
+            failResult = didOverwrite
+            failDone.fulfill()
+        }
+        XCTAssertFalse(shouldCloseOnFail, "Async overwrite must not close editor before write succeeds")
+        XCTAssertTrue(state.isOverwriting)
+
+        // Re-entrant trigger while in flight is ignored without starting a second write.
+        var reentrantCompletionCount = 0
+        let shouldCloseReentrant = coordinator.handleOpenedFileSaveAsync(
+            rendered,
+            originalURL: missingURL,
+            sourceAppName: nil,
+            sourceWindowTitle: nil,
+            date: Date(),
+            overwriteState: state
+        ) { _ in
+            reentrantCompletionCount += 1
+        }
+        XCTAssertFalse(shouldCloseReentrant)
+
+        wait(for: [failDone], timeout: 2.0)
+        XCTAssertEqual(failResult, false)
+        XCTAssertFalse(state.isOverwriting)
+        XCTAssertEqual(reentrantCompletionCount, 0)
+
+        // 2. Success path: returns false immediately, overwrites file on disk, and reports true on @MainActor.
+        let targetURL = tempDir.appendingPathComponent("original.png")
+        try Data([0x00]).write(to: targetURL)
+        let successDone = expectation(description: "overwrite success")
+        var successResult: Bool?
+        let shouldCloseOnSuccess = coordinator.handleOpenedFileSaveAsync(
+            rendered,
+            originalURL: targetURL,
+            sourceAppName: nil,
+            sourceWindowTitle: nil,
+            date: Date(),
+            overwriteState: state
+        ) { didOverwrite in
+            successResult = didOverwrite
+            successDone.fulfill()
+        }
+        XCTAssertFalse(shouldCloseOnSuccess)
+        wait(for: [successDone], timeout: 2.0)
+        XCTAssertEqual(successResult, true)
+        XCTAssertFalse(state.isOverwriting)
+        let overwritten = try XCTUnwrap(ImageFileReader.image(at: targetURL))
+        XCTAssertEqual(overwritten.width, 8)
+        XCTAssertEqual(overwritten.height, 6)
+    }
+
     private func makeSettings() -> AppSettings {
         let suite = "ScreenshotClipboardContentTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!

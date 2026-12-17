@@ -58,9 +58,24 @@ final class DragSourceNSView: NSView, NSDraggingSource {
     var onDragStarted: () -> Void
     var onDragEnded: (Bool) -> Void
 
+    private final class WeakImageBox {
+        weak var image: NSImage?
+
+        init(_ image: NSImage) {
+            self.image = image
+        }
+    }
+
+    private struct CachedDragPreview {
+        let source: WeakImageBox
+        let size: CGSize
+        let scale: CGFloat
+        let image: NSImage
+    }
+
     private var mouseDownEvent: NSEvent?
     private var isDragging = false
-    private var cachedDragPreview: (sourceID: ObjectIdentifier, size: CGSize, image: NSImage)?
+    private var cachedDragPreview: CachedDragPreview?
 
     init(
         thumbnail: NSImage,
@@ -143,22 +158,28 @@ final class DragSourceNSView: NSView, NSDraggingSource {
         return NSRect(origin: origin, size: size)
     }
 
-    private func dragImage(previewImage: NSImage) -> NSImage {
-        let sourceID = ObjectIdentifier(previewImage)
+    func dragImage(previewImage: NSImage) -> NSImage {
+        let scale = max(1, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2)
         if let cached = cachedDragPreview,
-           cached.sourceID == sourceID,
-           cached.size == dragImageSize {
+           let cachedSource = cached.source.image,
+           cachedSource === previewImage,
+           cached.size == dragImageSize,
+           cached.scale == scale {
             return cached.image
         }
 
         let size = NSSize(width: dragImageSize.width, height: dragImageSize.height)
-        let rendered = renderDragImage(previewImage: previewImage, size: size)
-        cachedDragPreview = (sourceID: sourceID, size: dragImageSize, image: rendered)
+        let rendered = renderDragImage(previewImage: previewImage, size: size, scale: scale)
+        cachedDragPreview = CachedDragPreview(
+            source: WeakImageBox(previewImage),
+            size: dragImageSize,
+            scale: scale,
+            image: rendered
+        )
         return rendered
     }
 
-    private func renderDragImage(previewImage: NSImage, size: NSSize) -> NSImage {
-        let scale = max(1, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2)
+    private func renderDragImage(previewImage: NSImage, size: NSSize, scale: CGFloat) -> NSImage {
         let pixelWidth = max(1, Int((size.width * scale).rounded()))
         let pixelHeight = max(1, Int((size.height * scale).rounded()))
 
