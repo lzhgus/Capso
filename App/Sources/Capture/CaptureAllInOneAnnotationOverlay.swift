@@ -415,6 +415,10 @@ final class AllInOneAnnotationSession: ObservableObject {
     var isTextStylePopoverPresented = false
     private let exportController = AnnotationExportController()
 
+    var isExporting: Bool {
+        exportController.isExporting
+    }
+
     let document: AnnotationDocument
     var onRequestCanvasFocus: (() -> Void)?
     var onRequestFocusRestore: (() -> Void)?
@@ -564,6 +568,24 @@ final class AllInOneAnnotationSession: ObservableObject {
         exportController.invalidate()
     }
 
+    private struct AllInOneExportEditRevision: Equatable {
+        let sourceImageID: ObjectIdentifier
+        let objectIDs: [ObjectID]
+        let canUndo: Bool
+        let canRedo: Bool
+        let refreshTrigger: Int
+    }
+
+    private func currentExportEditRevision() -> AllInOneExportEditRevision {
+        AllInOneExportEditRevision(
+            sourceImageID: ObjectIdentifier(sourceImage),
+            objectIDs: document.objects.map(\.id),
+            canUndo: document.canUndo,
+            canRedo: document.canRedo,
+            refreshTrigger: refreshTrigger
+        )
+    }
+
     func renderImage(afterCommit completion: @escaping (CGImage?) -> Void) {
         exportController.export(
             beforeCommit: { self.commitEditingTrigger += 1 },
@@ -572,6 +594,10 @@ final class AllInOneAnnotationSession: ObservableObject {
                     sourceImage: self.sourceImage,
                     objects: self.document.objects.map { $0.copy() }
                 )
+            },
+            captureEditGuard: { [weak self] in
+                let snapshotRevision = self?.currentExportEditRevision()
+                return { self?.currentExportEditRevision() == snapshotRevision }
             },
             render: { snapshot in
                 AnnotationRenderer.render(sourceImage: snapshot.sourceImage, objects: snapshot.objects)
@@ -670,6 +696,7 @@ private struct AllInOneAnnotationCanvasView: View {
             refreshTrigger: session.refreshTrigger,
             textRegions: session.textRegions,
             commitEditingTrigger: session.commitEditingTrigger,
+            isInteractionDisabled: session.isExporting,
             onDocumentChanged: { session.markChanged() },
             onSwitchToSelect: {
                 session.document.clearSelection()
@@ -690,12 +717,13 @@ private struct AllInOneAnnotationCanvasView: View {
             }
         )
         .background(Color.clear)
+        .allowsHitTesting(!session.isExporting)
         .annotationToolShortcuts(
             currentTool: Binding(
                 get: { session.currentTool },
                 set: { session.switchTool($0) }
             ),
-            isEnabled: !session.isEditingText,
+            isEnabled: !session.isEditingText && !session.isExporting,
             shouldHandleWindow: session.shouldHandleShortcutWindow
         )
     }
@@ -721,6 +749,7 @@ private struct AllInOneAnnotationToolbarView: View {
                 adaptiveToolbar
             }
         }
+        .disabled(session.isExporting)
         .onChange(of: isFontSizeMode) { _, isTextMode in
             if !isTextMode {
                 showsTextStylePopover = false

@@ -22,6 +22,7 @@ struct AnnotationCanvasView: NSViewRepresentable {
     let refreshTrigger: Int
     var textRegions: [CGRect] = []
     var commitEditingTrigger: Int = 0
+    var isInteractionDisabled: Bool = false
     var onDocumentChanged: (() -> Void)?
     var onSwitchToSelect: (() -> Void)?
     /// Called when the inline text editor appears. Passes the effective
@@ -63,6 +64,7 @@ struct AnnotationCanvasView: NSViewRepresentable {
         view.zoomScale = zoomScale
         view.canvasOrigin = canvasOrigin
         view.textRegions = textRegions
+        view.isInteractionDisabled = isInteractionDisabled
         view.onDocumentChanged = { onDocumentChanged?() }
         view.onObjectCreated = {
             if !Self.stickyTools.contains(currentTool) {
@@ -114,6 +116,7 @@ struct AnnotationCanvasView: NSViewRepresentable {
         nsView.zoomScale = zoomScale
         nsView.canvasOrigin = canvasOrigin
         nsView.textRegions = textRegions
+        nsView.isInteractionDisabled = isInteractionDisabled
         nsView.onDocumentChanged = { onDocumentChanged?() }
         nsView.onObjectCreated = {
             if !Self.stickyTools.contains(currentTool) {

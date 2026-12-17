@@ -271,7 +271,9 @@ private struct InlineAnnotationEditorView: View {
         ZStack(alignment: .topLeading) {
             dimmingOverlay
             canvas
+                .allowsHitTesting(!exportController.isExporting)
             toolbar
+                .disabled(exportController.isExporting)
             resetZoomShortcut
             escapeKeyHandler
         }
@@ -288,7 +290,10 @@ private struct InlineAnnotationEditorView: View {
         .onChange(of: textOutlineEnabled) { _, _ in updateSelectedStyle() }
         .onChange(of: textStrokeEnabled) { _, _ in updateSelectedStyle() }
         .onChange(of: redactionMode) { _, _ in updateSelectedStyle() }
-        .annotationToolShortcuts(currentTool: $currentTool, isEnabled: !isEditingText)
+        .annotationToolShortcuts(
+            currentTool: $currentTool,
+            isEnabled: !isEditingText && !exportController.isExporting
+        )
     }
 
     private var dimmingOverlay: some View {
@@ -311,6 +316,7 @@ private struct InlineAnnotationEditorView: View {
             refreshTrigger: refreshTrigger,
             textRegions: textRegions,
             commitEditingTrigger: commitEditingTrigger,
+            isInteractionDisabled: exportController.isExporting,
             onSwitchToSelect: switchToSelectTool,
             onTextEditingStarted: handleTextEditingStarted,
             onTextEditingEnded: handleTextEditingEnded,
@@ -605,6 +611,24 @@ private struct InlineAnnotationEditorView: View {
         }
     }
 
+    private struct InlineExportEditRevision: Equatable {
+        let sourceImageID: ObjectIdentifier
+        let objectIDs: [ObjectID]
+        let canUndo: Bool
+        let canRedo: Bool
+        let refreshTrigger: Int
+    }
+
+    private func currentExportEditRevision() -> InlineExportEditRevision {
+        InlineExportEditRevision(
+            sourceImageID: ObjectIdentifier(sourceImage),
+            objectIDs: document.objects.map(\.id),
+            canUndo: document.canUndo,
+            canRedo: document.canRedo,
+            refreshTrigger: refreshTrigger
+        )
+    }
+
     private func performExportAction(_ completion: @escaping (CGImage) -> Void) {
         exportController.export(
             beforeCommit: { commitEditingTrigger += 1 },
@@ -613,6 +637,10 @@ private struct InlineAnnotationEditorView: View {
                     sourceImage: sourceImage,
                     objects: document.objects.map { $0.copy() }
                 )
+            },
+            captureEditGuard: {
+                let snapshotRevision = currentExportEditRevision()
+                return { currentExportEditRevision() == snapshotRevision }
             },
             render: { snapshot in
                 AnnotationRenderer.render(sourceImage: snapshot.sourceImage, objects: snapshot.objects)

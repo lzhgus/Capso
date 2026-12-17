@@ -143,6 +143,17 @@ struct AnnotationEditorView: View {
         let outputSize: CGSize?
     }
 
+    private struct ExportEditRevision: Equatable {
+        let sourceImageID: ObjectIdentifier
+        let objectIDs: [ObjectID]
+        let canUndo: Bool
+        let canRedo: Bool
+        let cropRect: CGRect?
+        let refreshTrigger: Int
+        let beautifySettings: BeautifySettings
+        let outputSize: CGSize?
+    }
+
     /// The image, grown to hold annotations drawn past its edges. A crop turns growing off.
     private var canvasRect: CGRect {
         let imageSize = CGSize(width: sourceImage.width, height: sourceImage.height)
@@ -382,17 +393,24 @@ struct AnnotationEditorView: View {
         VStack(spacing: 0) {
             toolbar
                 .background(Self.canvasBackground)
+                .disabled(exportController.isExporting)
 
             if showBeautifyPanel {
                 BeautifyPanel(settings: beautifySettingsBinding)
                     .environment(\.colorScheme, .dark)
+                    .disabled(exportController.isExporting)
                 Divider()
             }
 
             canvasArea
+                .allowsHitTesting(!exportController.isExporting)
             zoomBar
+                .disabled(exportController.isExporting)
         }
-        .annotationToolShortcuts(currentTool: $currentTool, isEnabled: !isEditingText)
+        .annotationToolShortcuts(
+            currentTool: $currentTool,
+            isEnabled: !isEditingText && !exportController.isExporting
+        )
     }
 
     private var toolbar: some View {
@@ -491,6 +509,7 @@ struct AnnotationEditorView: View {
             refreshTrigger: refreshTrigger,
             textRegions: textRegions,
             commitEditingTrigger: commitEditingTrigger,
+            isInteractionDisabled: exportController.isExporting,
             onDocumentChanged: handleDocumentChanged,
             onSwitchToSelect: switchToSelectTool,
             onTextEditingStarted: handleTextEditingStarted,
@@ -861,6 +880,19 @@ struct AnnotationEditorView: View {
         }
     }
 
+    private func currentExportEditRevision() -> ExportEditRevision {
+        ExportEditRevision(
+            sourceImageID: ObjectIdentifier(sourceImage),
+            objectIDs: document.objects.map(\.id),
+            canUndo: document.canUndo,
+            canRedo: document.canRedo,
+            cropRect: document.cropRect,
+            refreshTrigger: refreshTrigger,
+            beautifySettings: beautifySettings,
+            outputSize: outputSize
+        )
+    }
+
     private func performExportAction(_ completion: @escaping (CGImage) -> Void) {
         exportController.export(
             beforeCommit: {
@@ -868,6 +900,10 @@ struct AnnotationEditorView: View {
                 commitEditingTrigger += 1
             },
             makeSnapshot: { makeRenderSnapshot() },
+            captureEditGuard: {
+                let snapshotRevision = currentExportEditRevision()
+                return { currentExportEditRevision() == snapshotRevision }
+            },
             render: { snapshot in Self.renderOutputImage(from: snapshot) },
             onRendered: completion
         )
@@ -901,11 +937,12 @@ struct AnnotationRenderSnapshot: Sendable {
 }
 
 @MainActor
+@Observable
 final class AnnotationExportController {
-    weak var hostWindow: NSWindow?
+    @ObservationIgnored weak var hostWindow: NSWindow?
     private(set) var isExporting = false
     private(set) var isClosed = false
-    private var exportTask: Task<Void, Never>?
+    @ObservationIgnored private var exportTask: Task<Void, Never>?
 
     func markActive() {
         isClosed = false
@@ -937,11 +974,13 @@ final class AnnotationExportController {
     }
 
     /// Runs the commit-flush -> snapshot -> detached render -> main-actor callback pipeline.
-    /// Prevents reentrancy while an export is in flight and suppresses `completion` completely
-    /// (including `nil`) once cancelled or invalidated.
+    /// Prevents reentrancy while an export is in flight, suppresses `completion` completely
+    /// (including `nil`) once cancelled or invalidated, and discards stale renders if the
+    /// optional `captureEditGuard` reports intervening edits while detached rendering was in flight.
     func export<Snapshot: Sendable>(
         beforeCommit: () -> Void,
         makeSnapshot: @escaping () -> Snapshot,
+        captureEditGuard: (() -> () -> Bool)? = nil,
         render: @escaping @Sendable (Snapshot) -> CGImage?,
         completion: @escaping (CGImage?) -> Void
     ) {
@@ -956,6 +995,7 @@ final class AnnotationExportController {
             }
             guard let self, !Task.isCancelled, !self.isClosed else { return }
             let snapshot = makeSnapshot()
+            let isUnchangedSinceSnapshot = captureEditGuard?()
             let renderWork = Task.detached(priority: .userInitiated) {
                 render(snapshot)
             }
@@ -967,6 +1007,9 @@ final class AnnotationExportController {
             guard !Task.isCancelled, !self.isClosed else { return }
             self.isExporting = false
             self.exportTask = nil
+            if let isUnchangedSinceSnapshot, !isUnchangedSinceSnapshot() {
+                return
+            }
             completion(rendered)
         }
     }
@@ -976,12 +1019,14 @@ final class AnnotationExportController {
     func export<Snapshot: Sendable>(
         beforeCommit: () -> Void,
         makeSnapshot: @escaping () -> Snapshot,
+        captureEditGuard: (() -> () -> Bool)? = nil,
         render: @escaping @Sendable (Snapshot) -> CGImage?,
         onRendered: @escaping (CGImage) -> Void
     ) {
         export(
             beforeCommit: beforeCommit,
             makeSnapshot: makeSnapshot,
+            captureEditGuard: captureEditGuard,
             render: render,
             completion: { rendered in
                 guard let rendered else { return }

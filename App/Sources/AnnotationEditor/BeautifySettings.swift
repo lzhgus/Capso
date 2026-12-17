@@ -24,7 +24,7 @@ enum BeautifyBackgroundStyle: String, CaseIterable, Identifiable, Hashable, Send
     }
 }
 
-struct BeautifySettings: Sendable {
+struct BeautifySettings: Equatable, Sendable {
     var isEnabled = false
     var backgroundStyle: BeautifyBackgroundStyle = .solid
     var backgroundColor: Color = .white

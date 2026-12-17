@@ -517,6 +517,141 @@ final class AnnotationCanvasClipboardShortcutTests: XCTestCase {
         wait(for: [cancelledCallback], timeout: 0.2)
     }
 
+    func testExportControllerDiscardsStaleRenderWhenEditsOccurDuringExportAndAllowsRetry() throws {
+        let controller = AnnotationExportController()
+        let image = try makeImage()
+        let enteredRender = DispatchSemaphore(value: 0)
+        let releaseRender = DispatchSemaphore(value: 0)
+        var revision = 1
+
+        let staleCallback = expectation(description: "Stale render must not complete after intervening edit")
+        staleCallback.isInverted = true
+
+        controller.export(
+            beforeCommit: {},
+            makeSnapshot: { image },
+            captureEditGuard: {
+                let snapshotRevision = revision
+                return { revision == snapshotRevision }
+            },
+            render: { snapshot in
+                enteredRender.signal()
+                _ = releaseRender.wait(timeout: .now() + 2)
+                return snapshot
+            },
+            onRendered: { _ in
+                staleCallback.fulfill()
+            }
+        )
+
+        let waitDone = expectation(description: "Detached render started")
+        DispatchQueue.global(qos: .userInitiated).async {
+            if enteredRender.wait(timeout: .now() + 2) == .success {
+                waitDone.fulfill()
+            }
+        }
+        wait(for: [waitDone], timeout: 3.0)
+
+        // Simulate an edit arriving while rendering was suspended.
+        revision += 1
+        releaseRender.signal()
+
+        wait(for: [staleCallback], timeout: 0.3)
+        XCTAssertFalse(controller.isExporting)
+
+        // A subsequent export with no intervening edit succeeds normally.
+        let retryDone = expectation(description: "Retry export completes after revision stabilizes")
+        controller.export(
+            beforeCommit: {},
+            makeSnapshot: { image },
+            captureEditGuard: {
+                let snapshotRevision = revision
+                return { revision == snapshotRevision }
+            },
+            render: { $0 },
+            onRendered: { _ in retryDone.fulfill() }
+        )
+        wait(for: [retryDone], timeout: 2.0)
+        XCTAssertFalse(controller.isExporting)
+    }
+
+    func testAnnotationCanvasIgnoresMouseAndKeyMutationsWhileInteractionDisabled() throws {
+        let image = try makeImage()
+        let document = AnnotationDocument(imageSize: CGSize(width: image.width, height: image.height))
+        let existing = RectangleObject(
+            rect: CGRect(x: 20, y: 20, width: 80, height: 60),
+            style: AnnotationKit.StrokeStyle(color: .red, lineWidth: 3)
+        )
+        document.addObject(existing)
+        document.selectObject(id: existing.id)
+
+        let canvas = AnnotationCanvasNSView(frame: CGRect(x: 0, y: 0, width: 400, height: 300))
+        canvas.document = document
+        canvas.sourceImage = image
+        canvas.currentTool = .rectangle
+        canvas.isInteractionDisabled = true
+
+        // Delete key should be ignored while interaction is disabled.
+        let deleteEvent = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "\u{7F}",
+            charactersIgnoringModifiers: "\u{7F}",
+            isARepeat: false,
+            keyCode: 51
+        ))
+        canvas.keyDown(with: deleteEvent)
+        XCTAssertEqual(document.objects.count, 1)
+
+        // Mouse drag creation should be ignored while interaction is disabled.
+        let downEvent = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: CGPoint(x: 150, y: 150),
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1
+        ))
+        let dragEvent = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDragged,
+            location: CGPoint(x: 240, y: 220),
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1
+        ))
+        let upEvent = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseUp,
+            location: CGPoint(x: 240, y: 220),
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1
+        ))
+        canvas.mouseDown(with: downEvent)
+        canvas.mouseDragged(with: dragEvent)
+        canvas.mouseUp(with: upEvent)
+        XCTAssertEqual(document.objects.count, 1)
+
+        // Once re-enabled, delete key removes the selected object as expected.
+        canvas.isInteractionDisabled = false
+        canvas.keyDown(with: deleteEvent)
+        XCTAssertEqual(document.objects.count, 0)
+    }
+
     private func makeImage() throws -> CGImage {
         let context = try XCTUnwrap(CGContext(
             data: nil,

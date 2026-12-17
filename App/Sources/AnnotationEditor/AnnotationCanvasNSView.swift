@@ -238,6 +238,7 @@ final class AnnotationCanvasNSView: NSView {
         }
     }
     var onDocumentChanged: (() -> Void)?
+    var isInteractionDisabled: Bool = false
     var onObjectCreated: (() -> Void)?
     /// Fired when an inline text edit begins. Passes the effective fontSize
     /// and text effect states, so SwiftUI can sync toolbar state.
@@ -1460,6 +1461,7 @@ final class AnnotationCanvasNSView: NSView {
     // MARK: - Mouse Handling
 
     override func mouseDown(with event: NSEvent) {
+        guard !isInteractionDisabled else { return }
         // If we're currently editing a text object, any click *outside* the
         // editor commits the edit; clicks inside are forwarded to the editor.
         if let editor = textEditor {
@@ -1636,6 +1638,7 @@ final class AnnotationCanvasNSView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
+        guard !isInteractionDisabled else { return }
         let point = toImagePoint(convert(event.locationInWindow, from: nil))
         let previousPreviewRect = lastPreviewDirtyImageRect
         dragCurrent = point
@@ -1838,6 +1841,10 @@ final class AnnotationCanvasNSView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        guard !isInteractionDisabled else {
+            isDragging = false
+            return
+        }
         activeCounterPreviewNumber = nil
         lastAppliedCursor = nil
         if isResizingTextEditor {
@@ -2018,6 +2025,7 @@ final class AnnotationCanvasNSView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
+        guard !isInteractionDisabled else { return }
         if handleCenterLockKeyEvent(event) {
             return
         }
