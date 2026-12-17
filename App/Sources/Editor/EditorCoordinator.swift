@@ -40,8 +40,13 @@ final class EditorCoordinator {
 
     // MARK: - Private
 
-    nonisolated(unsafe) private var timeObserver: Any?
+    @ObservationIgnored nonisolated(unsafe) private var timeObserver: Any?
+    @ObservationIgnored nonisolated(unsafe) private var endObserverToken: NSObjectProtocol?
     let playerItem: AVPlayerItem
+
+    @ObservationIgnored private var sortedTrimRegions: [TrimRegion] = []
+    private(set) var effectiveStartTime: TimeInterval = 0
+    private(set) var effectiveEndTime: TimeInterval = 0
 
     // MARK: - Init
 
@@ -52,7 +57,9 @@ final class EditorCoordinator {
         self.playerItem = AVPlayerItem(asset: asset)
         self.player = AVPlayer(playerItem: playerItem)
         self.duration = project.videoDuration
+        self.effectiveEndTime = project.videoDuration
 
+        rebuildTrimCache()
         setupTimeObserver()
         setupEndObserver()
     }
@@ -61,7 +68,9 @@ final class EditorCoordinator {
         if let timeObserver {
             player.removeTimeObserver(timeObserver)
         }
-        NotificationCenter.default.removeObserver(self)
+        if let endObserverToken {
+            NotificationCenter.default.removeObserver(endObserverToken)
+        }
     }
 
     // MARK: - Playback Controls
@@ -113,18 +122,26 @@ final class EditorCoordinator {
 
     // MARK: - Trim
 
-    var effectiveStartTime: TimeInterval {
-        project.trimRegions
-            .filter { $0.startTime < 0.01 }
-            .map(\.endTime)
-            .max() ?? 0
-    }
+    private func rebuildTrimCache() {
+        let sorted = project.trimRegions.sorted { $0.startTime < $1.startTime }
+        sortedTrimRegions = sorted
 
-    var effectiveEndTime: TimeInterval {
-        project.trimRegions
-            .filter { $0.endTime >= duration - 0.01 }
-            .map(\.startTime)
-            .min() ?? duration
+        var start: TimeInterval = 0
+        var end: TimeInterval = duration
+        for region in sorted {
+            if region.startTime < 0.01 && region.endTime > start {
+                start = region.endTime
+            }
+            if region.endTime >= duration - 0.01 && region.startTime < end {
+                end = region.startTime
+            }
+        }
+        if effectiveStartTime != start {
+            effectiveStartTime = start
+        }
+        if effectiveEndTime != end {
+            effectiveEndTime = end
+        }
     }
 
     func setHeadTrim(to time: TimeInterval) {
@@ -134,6 +151,7 @@ final class EditorCoordinator {
                 TrimRegion(startTime: 0, endTime: min(time, duration))
             )
         }
+        rebuildTrimCache()
         if currentTime < time {
             seek(to: time)
         }
@@ -146,21 +164,15 @@ final class EditorCoordinator {
                 TrimRegion(startTime: max(0, time), endTime: duration)
             )
         }
+        rebuildTrimCache()
         if currentTime > time {
             seek(to: time)
         }
     }
 
-    func addTrimRegion(start: TimeInterval, end: TimeInterval) {
-        guard end > start else { return }
-        project.trimRegions.append(TrimRegion(startTime: start, endTime: end))
-        if currentTime >= start && currentTime < end {
-            seek(to: end)
-        }
-    }
-
     func removeTrimRegion(id: UUID) {
         project.trimRegions.removeAll { $0.id == id }
+        rebuildTrimCache()
         if selectedCutRegionID == id { selectedCutRegionID = nil }
     }
 
@@ -169,6 +181,7 @@ final class EditorCoordinator {
         guard dur > 0.2 else { return }
         let region = TrimRegion(startTime: time, endTime: time + dur)
         project.trimRegions.append(region)
+        rebuildTrimCache()
         selectedCutRegionID = region.id
         selectedEffectSegmentID = nil
         if currentTime >= region.startTime && currentTime < region.endTime {
@@ -184,9 +197,7 @@ final class EditorCoordinator {
     }
 
     var timelineCuts: [TrimRegion] {
-        project.trimRegions
-            .filter { $0.startTime > 0.01 && $0.endTime < duration - 0.01 }
-            .sorted { $0.startTime < $1.startTime }
+        sortedTrimRegions.filter { $0.startTime > 0.01 && $0.endTime < duration - 0.01 }
     }
 
     func moveCutRegion(id: UUID, to newStart: TimeInterval) {
@@ -195,6 +206,7 @@ final class EditorCoordinator {
         let clamped = max(0, min(duration - dur, newStart))
         project.trimRegions[index].startTime = clamped
         project.trimRegions[index].endTime = clamped + dur
+        rebuildTrimCache()
         if currentTime >= clamped && currentTime < clamped + dur {
             seek(to: clamped + dur)
         }
@@ -208,12 +220,13 @@ final class EditorCoordinator {
         if let newEnd {
             project.trimRegions[index].endTime = min(duration, max(project.trimRegions[index].startTime + 0.2, newEnd))
         }
+        rebuildTrimCache()
     }
 
     func skipTrimRegions(from time: TimeInterval) -> TimeInterval {
         var result = time
-        let sorted = project.trimRegions.sorted { $0.startTime < $1.startTime }
-        for trim in sorted {
+        for trim in sortedTrimRegions {
+            if trim.startTime > result { break }
             if result >= trim.startTime && result < trim.endTime {
                 result = trim.endTime
             }
@@ -228,10 +241,6 @@ final class EditorCoordinator {
     var selectedEffectSegment: RecordingEffectSegment? {
         guard let id = selectedEffectSegmentID else { return nil }
         return project.effectSegments.first { $0.id == id }
-    }
-
-    var selectedZoomSegment: ZoomSegment? {
-        selectedEffectSegment?.zoomSegment
     }
 
     func addZoomSegment(at time: TimeInterval) {
@@ -278,8 +287,7 @@ final class EditorCoordinator {
     /// Returns the number of new `.auto` segments inserted.
     @discardableResult
     func autoZoom() -> Int {
-        guard let url = project.cursorTelemetryURL,
-              let data = try? CursorTelemetry.load(from: url) else {
+        guard let data = loadTelemetryData() else {
             return 0
         }
 
@@ -304,17 +312,9 @@ final class EditorCoordinator {
         return suggested.count
     }
 
-    func removeZoomSegment(id: UUID) {
-        removeEffectSegment(id: id)
-    }
-
     func removeEffectSegment(id: UUID) {
         project.effectSegments.removeAll { $0.id == id }
         if selectedEffectSegmentID == id { selectedEffectSegmentID = nil }
-    }
-
-    func moveZoomSegment(id: UUID, to newStart: TimeInterval) {
-        moveEffectSegment(id: id, to: newStart)
     }
 
     func moveEffectSegment(id: UUID, to newStart: TimeInterval) {
@@ -323,10 +323,6 @@ final class EditorCoordinator {
         let clamped = max(0, min(duration - dur, newStart))
         project.effectSegments[index].startTime = clamped
         project.effectSegments[index].endTime = clamped + dur
-    }
-
-    func resizeZoomSegment(id: UUID, newStart: TimeInterval? = nil, newEnd: TimeInterval? = nil) {
-        resizeEffectSegment(id: id, newStart: newStart, newEnd: newEnd)
     }
 
     func resizeEffectSegment(id: UUID, newStart: TimeInterval? = nil, newEnd: TimeInterval? = nil) {
@@ -367,33 +363,66 @@ final class EditorCoordinator {
         project.effectSegments[index].payload = .blur(payload)
     }
 
+    // MARK: - Cursor Telemetry Cache
+
+    @ObservationIgnored private var _telemetryData: CursorTelemetryData?
+    @ObservationIgnored private var _telemetryDataLoaded = false
+
+    private func loadTelemetryData() -> CursorTelemetryData? {
+        if !_telemetryDataLoaded {
+            _telemetryDataLoaded = true
+            if let url = project.cursorTelemetryURL {
+                _telemetryData = try? CursorTelemetry.load(from: url)
+            }
+        }
+        return _telemetryData
+    }
+
     // MARK: - Cursor Timeline
 
     /// Cursor timeline — always loaded if telemetry data exists.
     /// Used by zoom follow-cursor AND cursor smoothing.
-    private var _cursorTimeline: SmoothedCursorTimeline?
-    private var _cursorTimelineBuilt = false
+    @ObservationIgnored private var _cursorTimeline: SmoothedCursorTimeline?
+    @ObservationIgnored private var _cursorTimelineConfig: CursorSmoothingConfig?
+    @ObservationIgnored private var _cursorTimelineRevision: Int = 0
+
+    var cursorTimelineRevision: Int {
+        _ = cursorTimeline
+        return _cursorTimelineRevision
+    }
 
     var cursorTimeline: SmoothedCursorTimeline? {
-        if !_cursorTimelineBuilt {
-            _cursorTimelineBuilt = true
-            if let url = project.cursorTelemetryURL,
-               let data = try? CursorTelemetry.load(from: url) {
-                // Use smoothing config if enabled, otherwise raw positions
-                let config = project.cursorSmoothing.enabled
-                    ? project.cursorSmoothing
-                    : CursorSmoothingConfig(enabled: false)
-                let smoother = CursorSmoother(telemetry: data, config: config)
+        let effectiveConfig = project.cursorSmoothing.enabled
+            ? project.cursorSmoothing
+            : CursorSmoothingConfig(enabled: false)
+        if !Self.smoothingConfigsEqual(_cursorTimelineConfig, effectiveConfig) {
+            _cursorTimelineConfig = effectiveConfig
+            _cursorTimelineRevision += 1
+            if let data = loadTelemetryData() {
+                let smoother = CursorSmoother(telemetry: data, config: effectiveConfig)
                 _cursorTimeline = smoother.buildSmoothedTimeline(fps: 60, duration: project.videoDuration)
+            } else {
+                _cursorTimeline = nil
             }
         }
         return _cursorTimeline
     }
 
+    private static func smoothingConfigsEqual(
+        _ lhs: CursorSmoothingConfig?,
+        _ rhs: CursorSmoothingConfig
+    ) -> Bool {
+        guard let lhs else { return false }
+        return lhs.enabled == rhs.enabled &&
+            lhs.stiffness == rhs.stiffness &&
+            lhs.damping == rhs.damping &&
+            lhs.mass == rhs.mass
+    }
+
     // MARK: - Cursor Overlay
 
-    private var _cursorCIImage: CIImage?
-    private var _cursorImageLoaded = false
+    @ObservationIgnored private var _cursorCIImage: CIImage?
+    @ObservationIgnored private var _cursorImageLoaded = false
 
     var cursorCIImage: CIImage? {
         guard shouldRenderCursorOverlay else { return nil }
@@ -404,17 +433,16 @@ final class EditorCoordinator {
         return _cursorCIImage
     }
 
-    private var _cursorOverlayProvider: CursorOverlayProvider?
+    @ObservationIgnored private var _cursorOverlayProvider: CursorOverlayProvider?
     /// The `hidesIdleCursor` value the cached provider was built with.
-    private var _cursorOverlayProviderHidesIdle: Bool?
+    @ObservationIgnored private var _cursorOverlayProviderHidesIdle: Bool?
 
     var cursorOverlayProvider: CursorOverlayProvider? {
         guard shouldRenderCursorOverlay else { return nil }
         let hidesIdle = project.hidesIdleCursor
         if _cursorOverlayProviderHidesIdle != hidesIdle {
             _cursorOverlayProviderHidesIdle = hidesIdle
-            if let url = project.cursorTelemetryURL,
-               let data = try? CursorTelemetry.load(from: url) {
+            if let data = loadTelemetryData() {
                 _cursorOverlayProvider = CursorOverlayProvider(events: data.events, hidesIdleCursor: hidesIdle)
             }
         }
@@ -736,7 +764,7 @@ final class EditorCoordinator {
     }
 
     private func setupEndObserver() {
-        NotificationCenter.default.addObserver(
+        endObserverToken = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime,
             object: playerItem,
             queue: .main

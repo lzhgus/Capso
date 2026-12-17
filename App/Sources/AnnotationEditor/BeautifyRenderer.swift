@@ -83,44 +83,13 @@ enum BeautifyRenderer {
     /// exactly `targetSize`. The resulting image extends the screenshot's own
     /// colours into the padding area around the final output.
     private static func liquidGlassBackdrop(from image: CGImage, targetSize: CGSize) -> CGImage? {
-        let srcW = CGFloat(image.width)
-        let srcH = CGFloat(image.height)
-        guard srcW > 0, srcH > 0, targetSize.width > 0, targetSize.height > 0 else { return nil }
-
-        // Aspect-fill scale, with a slight overshoot so the blur never reveals
-        // hard edges inside the canvas.
-        let coverScale = max(targetSize.width / srcW, targetSize.height / srcH)
-        let scale = coverScale * 1.15
-
-        var ci = CIImage(cgImage: image)
-        ci = ci.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-
-        // Centre the scaled image on the target canvas.
-        let tx = (targetSize.width - ci.extent.width) / 2 - ci.extent.minX
-        let ty = (targetSize.height - ci.extent.height) / 2 - ci.extent.minY
-        ci = ci.transformed(by: CGAffineTransform(translationX: tx, y: ty))
-
-        // Boost saturation for a richer, glass-like colour bloom.
-        if let f = CIFilter(name: "CIColorControls", parameters: [
-            kCIInputImageKey: ci,
-            kCIInputSaturationKey: 1.9,
-            kCIInputBrightnessKey: 0.0,
-            kCIInputContrastKey: 0.95,
-        ]), let out = f.outputImage {
-            ci = out
-        }
-
-        // Clamp before blurring so edges don't fade to transparent/black.
-        let clamped = ci.clampedToExtent()
-        if let f = CIFilter(name: "CIGaussianBlur", parameters: [
-            kCIInputImageKey: clamped,
-            kCIInputRadiusKey: 120.0,
-        ]), let out = f.outputImage {
-            ci = out
-        }
-
-        let context = CIContext(options: nil)
-        let target = CGRect(origin: .zero, size: targetSize)
-        return context.createCGImage(ci, from: target)
+        FrostedBackdropRenderer.render(
+            from: image,
+            targetSize: targetSize,
+            overshoot: 1.15,
+            saturation: 1.9,
+            contrast: 0.95,
+            blurRadius: 120.0
+        )
     }
 }

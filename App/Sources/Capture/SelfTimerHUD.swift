@@ -14,10 +14,18 @@ final class SelfTimerHUD {
     private var panel: SelfTimerPanel?
     private var borderPanel: NSPanel?
     private let viewModel = SelfTimerViewModel()
-    private var keyMonitor: Any?
+    nonisolated(unsafe) private var keyMonitor: Any?
+    nonisolated(unsafe) private var countdownTask: Task<Void, Never>?
     private var positionPersist: ((CGPoint) -> Void)?
     private var onCancel: (() -> Void)?
     private var playTickSound: Bool = false
+
+    deinit {
+        countdownTask?.cancel()
+        if let mon = keyMonitor {
+            NSEvent.removeMonitor(mon)
+        }
+    }
 
     /// Reusable system "Tink" sound for per-second countdown ticks. Loaded
     /// once and stopped/restarted on each tick so consecutive ticks don't
@@ -95,7 +103,7 @@ final class SelfTimerHUD {
 
         // Drive the visible digit on a 1Hz tick. The progress ring is driven
         // by TimelineView in SwiftUI for sub-second smoothness.
-        Task { [weak self] in
+        countdownTask = Task { [weak self] in
             guard let self else { return }
             for tick in 1...duration {
                 try? await Task.sleep(for: .seconds(1))
@@ -111,10 +119,13 @@ final class SelfTimerHUD {
                     Self.tickSound?.play()
                 }
             }
+            if Task.isCancelled || self.panel == nil { return }
             // Tear down both panels synchronously, give the window server
             // two frames to ensure they're fully off-screen, then fire.
             self.dismissImmediate()
             try? await Task.sleep(for: .milliseconds(33))
+            guard !Task.isCancelled else { return }
+            self.countdownTask = nil
             onComplete()
         }
     }
@@ -157,7 +168,10 @@ final class SelfTimerHUD {
 
     /// User-driven cancel (Esc / click). Animates out then calls onCancel.
     private func cancelByUser() {
+        countdownTask?.cancel()
+        countdownTask = nil
         let cb = onCancel
+        onCancel = nil
         animatedDismiss { cb?() }
     }
 
@@ -203,6 +217,8 @@ final class SelfTimerHUD {
 
     /// External cancel (e.g., another capture flow starts). No callback fires.
     func dismiss() {
+        countdownTask?.cancel()
+        countdownTask = nil
         if let mon = keyMonitor {
             NSEvent.removeMonitor(mon)
             keyMonitor = nil

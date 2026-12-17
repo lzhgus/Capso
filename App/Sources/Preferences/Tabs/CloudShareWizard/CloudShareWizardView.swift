@@ -12,7 +12,6 @@ struct CloudShareWizardView: View {
     let onComplete: () -> Void
 
     @State private var model = CloudShareWizardModel()
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(spacing: 0) {
@@ -87,12 +86,12 @@ struct CloudShareWizardView: View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 0) {
                 switch model.step {
-                case .welcome:    WelcomeStep(model: model)
+                case .welcome:    WelcomeStep()
                 case .provider:   ProviderStep(model: model)
                 case .getKeys:    GetKeysStep(model: model)
                 case .credentials: CredentialsStep(model: model)
                 case .urlPrefix:  URLPrefixStep(model: model)
-                case .done:       DoneStep(model: model, onComplete: onComplete)
+                case .done:       DoneStep(onComplete: onComplete)
                 }
             }
             .padding(24)
@@ -477,8 +476,6 @@ final class CloudShareWizardModel {
 // MARK: - Step 1: Welcome
 
 private struct WelcomeStep: View {
-    @Bindable var model: CloudShareWizardModel
-
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
             HStack(alignment: .center, spacing: 14) {
@@ -1011,16 +1008,17 @@ private struct URLPrefixStep: View {
             )
 
         case .failure(let err):
+            let feedback = err.localizedWizardFeedback
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 18))
                         .foregroundStyle(Color(red: 0.95, green: 0.55, blue: 0.20))
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(humanize(err).headline)
+                        Text(feedback.headline)
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.95))
-                        Text(humanize(err).detail)
+                        Text(feedback.detail)
                             .font(.system(size: 11))
                             .foregroundStyle(.white.opacity(0.65))
                             .fixedSize(horizontal: false, vertical: true)
@@ -1049,38 +1047,11 @@ private struct URLPrefixStep: View {
             )
         }
     }
-
-    private func humanize(_ err: ShareError) -> (headline: String, detail: String) {
-        switch err {
-        case .notConfigured:
-            return (String(localized: "Configuration is incomplete."),
-                    String(localized: "One or more required values are missing. Go back and double-check the previous step."))
-        case .invalidCredentials:
-            return (String(localized: "Those credentials were rejected."),
-                    String(localized: "The storage provider returned an authentication error. Verify the access key, secret, and bucket permissions."))
-        case .invalidURLPrefix(let reason):
-            return (String(localized: "That URL prefix doesn't look right."),
-                    reason)
-        case .network(let underlying):
-            return (String(localized: "Network error reaching storage."),
-                    underlying)
-        case .quotaExceeded:
-            return (String(localized: "Storage quota exceeded."),
-                    String(localized: "Your storage account is at its limit. Free up space or upgrade your provider plan."))
-        case .publicAccessUnreachable:
-            return (String(localized: "The upload worked, but the file isn't publicly reachable."),
-                    String(localized: "The bucket URL is not publicly readable. Enable public access or use a public custom domain, then re-test."))
-        case .unknown(let s):
-            return (String(localized: "Something went wrong."),
-                    s)
-        }
-    }
 }
 
 // MARK: - Step 6: Done
 
 private struct DoneStep: View {
-    @Bindable var model: CloudShareWizardModel
     let onComplete: () -> Void
 
     var body: some View {

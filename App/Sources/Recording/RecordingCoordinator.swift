@@ -56,10 +56,10 @@ final class RecordingCoordinator {
     private var keyPressMonitor: KeyPressMonitor?
     private var keyPressOverlayWindow: KeyPressOverlayWindow?
     private var countdownWindow: CountdownWindow?
-    private var escGlobalMonitor: Any?
-    private var escLocalMonitor: Any?
-    private var escEventTap: CFMachPort?
-    private var escEventTapRunLoopSource: CFRunLoopSource?
+    @ObservationIgnored nonisolated(unsafe) private var escGlobalMonitor: Any?
+    @ObservationIgnored nonisolated(unsafe) private var escLocalMonitor: Any?
+    @ObservationIgnored nonisolated(unsafe) private var escEventTap: CFMachPort?
+    @ObservationIgnored nonisolated(unsafe) private var escEventTapRunLoopSource: CFRunLoopSource?
     private var automaticUploadSourceTasks: [URL: Task<URL?, Never>] = [:]
     private var historySourceCopyTasks: [URL: Task<Void, Never>] = [:]
     private struct AutomaticClipboardCopyResult {
@@ -91,6 +91,17 @@ final class RecordingCoordinator {
         }
         recorder.onAudioIssue = { [weak self] issue in
             self?.showAudioWarning(for: issue)
+        }
+    }
+
+    deinit {
+        if let m = escGlobalMonitor { NSEvent.removeMonitor(m) }
+        if let m = escLocalMonitor { NSEvent.removeMonitor(m) }
+        if let source = escEventTapRunLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+        }
+        if let tap = escEventTap {
+            CGEvent.tapEnable(tap: tap, enable: false)
         }
     }
 
@@ -1168,6 +1179,11 @@ final class RecordingCoordinator {
             _ = await historyCopyTask.value
         }
         try? FileManager.default.removeItem(at: tempURL)
+        // Evict clipboard copy tracking once no upload task still depends on it.
+        if automaticUploadSourceTasks[tempURL] == nil {
+            automaticClipboardCopyTasks[tempURL] = nil
+            automaticClipboardCopyState[tempURL] = nil
+        }
     }
 
     // MARK: - UI Helpers
@@ -1485,7 +1501,13 @@ final class RecordingCoordinator {
         automaticUploadSourceTasks[url] = sourceTask
 
         Task { [weak self] in
-            defer { self?.automaticUploadSourceTasks[url] = nil }
+            defer {
+                self?.automaticUploadSourceTasks[url] = nil
+                if !FileManager.default.fileExists(atPath: url.path) {
+                    self?.automaticClipboardCopyTasks[url] = nil
+                    self?.automaticClipboardCopyState[url] = nil
+                }
+            }
             guard let self else { return }
             guard let stagedURL = await sourceTask.value else {
                 CaptureCoordinator.postNotification(
@@ -1514,7 +1536,7 @@ final class RecordingCoordinator {
             } catch let error as ShareError {
                 CaptureCoordinator.postNotification(
                     title: String(localized: "Cloud share failed"),
-                    body: CaptureCoordinator.humanizeShareError(error)
+                    body: error.localizedSummary
                 )
             } catch {
                 CaptureCoordinator.postNotification(

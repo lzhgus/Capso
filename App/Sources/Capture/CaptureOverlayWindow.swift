@@ -143,13 +143,6 @@ final class CaptureOverlayWindow: NSPanel {
         installKeyMonitor()
     }
 
-    func setFrozenBackground(_ image: CGImage) {
-        overlayView.frozenBackground = image
-        // Pre-render the frozen image into the view's backing store
-        overlayView.needsDisplay = true
-        overlayView.displayIfNeeded()
-    }
-
     /// Present first. Window enumeration can take a few hundred milliseconds on a cold launch.
     static func attachWindowSnapCandidates(
         to overlays: [CaptureOverlayWindow],

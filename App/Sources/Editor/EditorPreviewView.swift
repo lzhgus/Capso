@@ -58,7 +58,10 @@ struct EditorPreviewView: View {
                 let displayScale: CGFloat = sourceWidth > 0
                     ? proxy.size.width / sourceWidth
                     : 1.0
-                metalPreview(cornerRadius: 4 * displayScale)
+                ZStack {
+                    metalPreview(cornerRadius: 4 * displayScale)
+                    BlurRegionOverlay(coordinator: coordinator)
+                }
             }
             .aspectRatio(videoAspectRatio, contentMode: .fit)
         }
@@ -87,23 +90,25 @@ struct EditorPreviewView: View {
     /// Metal-backed NSViewRepresentable can leave one or more edges
     /// un-clipped (users reported the top corners rounded but the right
     /// side rendered as a straight vertical line).
-    private func metalPreview(cornerRadius: CGFloat) -> some View {
-        ZStack {
-            MetalPreviewView(
-                player: coordinator.player,
-                playerItem: coordinator.playerItem,
-                backgroundStyle: EditorKit.BackgroundStyle(enabled: false),
-                zoomSegments: coordinator.project.zoomSegments,
-                effectSegments: coordinator.project.effectSegments,
-                videoSize: coordinator.project.videoSize,
-                cursorTimeline: coordinator.cursorTimeline,
-                cursorCIImage: coordinator.cursorCIImage,
-                cursorOverlayProvider: coordinator.cursorOverlayProvider,
-                cornerRadius: cornerRadius
-            )
-
-            BlurRegionOverlay(coordinator: coordinator)
-        }
+    private func metalPreview(
+        backgroundStyle: EditorKit.BackgroundStyle = EditorKit.BackgroundStyle(enabled: false),
+        cornerRadius: CGFloat
+    ) -> some View {
+        MetalPreviewView(
+            player: coordinator.player,
+            playerItem: coordinator.playerItem,
+            backgroundStyle: backgroundStyle,
+            zoomSegments: coordinator.project.zoomSegments,
+            effectSegments: coordinator.project.effectSegments,
+            videoSize: coordinator.project.videoSize,
+            cursorTimeline: coordinator.cursorTimeline,
+            cursorTimelineRevision: coordinator.cursorTimelineRevision,
+            cursorCIImage: coordinator.cursorCIImage,
+            cursorOverlayProvider: coordinator.cursorOverlayProvider,
+            isPlaying: coordinator.isPlaying,
+            currentTime: coordinator.currentTime,
+            cornerRadius: cornerRadius
+        )
     }
 
     /// Renders the framed preview at a given preview→source scale.
@@ -113,6 +118,7 @@ struct EditorPreviewView: View {
     /// the preview visually consistent with the exported video, which is
     /// drawn in source space by `FrameCompositor`.
     private func previewWithBackground(displayScale: CGFloat) -> some View {
+        let isLiquidGlass = bg.colorType == .liquidGlass
         let scaledCorner = frameCornerRadius * displayScale
         let scaledPadding = bg.padding * displayScale
         let scaledShadowRadius = bg.shadowRadius * displayScale
@@ -120,16 +126,28 @@ struct EditorPreviewView: View {
         return ZStack {
             // Flat background rectangle — no corner clipping. Matches
             // Annotate's BeautifyBackground structure exactly.
-            backgroundFill
+            // For `.liquidGlass`, `FrameCompositor` composites the blurred
+            // backdrop, shadow, and rounded video frame in a single Metal pass
+            // so we avoid spawning a second `MetalPreviewView` and
+            // `AVPlayerItemVideoOutput`.
+            if !isLiquidGlass {
+                backgroundFill
+            }
 
-            metalPreview(cornerRadius: scaledCorner)
-                .shadow(
-                    color: bg.shadowEnabled
-                        ? .black.opacity(bg.shadowOpacity)
-                        : .clear,
-                    radius: bg.shadowEnabled ? scaledShadowRadius : 0,
-                    y: bg.shadowEnabled ? scaledShadowRadius * 0.3 : 0
-                )
+            metalPreview(
+                backgroundStyle: isLiquidGlass ? bg : EditorKit.BackgroundStyle(enabled: false),
+                cornerRadius: isLiquidGlass ? 0 : scaledCorner
+            )
+            .shadow(
+                color: (!isLiquidGlass && bg.shadowEnabled)
+                    ? .black.opacity(bg.shadowOpacity)
+                    : .clear,
+                radius: (!isLiquidGlass && bg.shadowEnabled) ? scaledShadowRadius : 0,
+                y: (!isLiquidGlass && bg.shadowEnabled) ? scaledShadowRadius * 0.3 : 0
+            )
+            .padding(isLiquidGlass ? 0 : scaledPadding)
+
+            BlurRegionOverlay(coordinator: coordinator)
                 .padding(scaledPadding)
         }
     }
@@ -149,23 +167,7 @@ struct EditorPreviewView: View {
                 endPoint: gradientEndPoint
             )
         case .liquidGlass:
-            // Second player view blurred as backdrop — same as before, proven to work
-            MetalPreviewView(
-                player: coordinator.player,
-                playerItem: coordinator.playerItem,
-                backgroundStyle: EditorKit.BackgroundStyle(enabled: false),
-                zoomSegments: [],
-                effectSegments: [],
-                videoSize: coordinator.project.videoSize,
-                cursorTimeline: nil,
-                cursorCIImage: nil,
-                cursorOverlayProvider: nil
-            )
-            .scaleEffect(1.15)
-            .blur(radius: 40)
-            .saturation(1.8)
-            .contrast(0.95)
-            .allowsHitTesting(false)
+            EmptyView()
         }
     }
 

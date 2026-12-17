@@ -43,7 +43,9 @@ final class CameraPiPWindow: NSPanel {
 
     private var resizeStartFrame: NSRect?
     private var resizeStartMouse: NSPoint?
+    private var pendingResizeShorterDimension: CGFloat?
     private var isResizing = false
+    private var hostingView: CameraPiPTrackingHostingView<CameraPiPView>?
     private let recordingFrame: CGRect?
     private var isPresentationMode = false
     private var isPresentationTransitioning = false
@@ -232,11 +234,10 @@ final class CameraPiPWindow: NSPanel {
     }
 
     override func mouseDown(with event: NSEvent) {
-        // Resizing swaps the content view, which can swallow the matching
-        // mouseUp; start every gesture from a clean state.
         isResizing = false
         resizeStartFrame = nil
         resizeStartMouse = nil
+        pendingResizeShorterDimension = nil
         dragStartEvent = nil
         isWindowDragging = false
 
@@ -284,8 +285,17 @@ final class CameraPiPWindow: NSPanel {
         let delta = max(dx, dy)
         let newShorter = max(80, min(400, oldShorter + delta))
 
-        settings.cameraCustomSizePt = Double(newShorter)
-        applySettings()
+        pendingResizeShorterDimension = newShorter
+        let newSize: CGSize = aspect >= 1
+            ? CGSize(width: newShorter * aspect, height: newShorter)
+            : CGSize(width: newShorter, height: newShorter / aspect)
+
+        var newFrame = self.frame
+        // Keep top-left fixed while resizing synchronously without animation or view teardown.
+        newFrame.origin.y += newFrame.size.height - newSize.height
+        newFrame.size = newSize
+        self.setFrame(newFrame, display: true, animate: false)
+        installContentView(shorterOverride: newShorter)
     }
 
     /// `isMovableByWindowBackground` doesn't move the window when the press lands on
@@ -315,6 +325,10 @@ final class CameraPiPWindow: NSPanel {
             resizeStartFrame = nil
             resizeStartMouse = nil
             mouseDownPoint = nil
+            if let finalShorter = pendingResizeShorterDimension {
+                pendingResizeShorterDimension = nil
+                settings.cameraCustomSizePt = Double(finalShorter)
+            }
             return
         }
 
@@ -480,9 +494,11 @@ final class CameraPiPWindow: NSPanel {
         allowsPresentationFrameOutsideVisibleArea = false
     }
 
-    private func installContentView() {
+    private func installContentView(shorterOverride: CGFloat? = nil) {
         let shorter: CGFloat
-        if settings.cameraCustomSizePt > 0 {
+        if let shorterOverride {
+            shorter = shorterOverride
+        } else if settings.cameraCustomSizePt > 0 {
             shorter = CGFloat(settings.cameraCustomSizePt)
         } else {
             shorter = settings.cameraSize.shorterDimension
@@ -496,11 +512,16 @@ final class CameraPiPWindow: NSPanel {
             usePresentationChrome: isPresentationMode,
             forcedSize: isPresentationMode ? self.frame.size : nil
         )
-        let hostingView = CameraPiPTrackingHostingView(rootView: view)
-        hostingView.onPointerInsideChange = { [weak self] inside in
-            self?.handlePointerInsideChange(inside)
+        if let existing = hostingView {
+            existing.rootView = view
+        } else {
+            let newHostingView = CameraPiPTrackingHostingView(rootView: view)
+            newHostingView.onPointerInsideChange = { [weak self] inside in
+                self?.handlePointerInsideChange(inside)
+            }
+            self.hostingView = newHostingView
+            self.contentView = newHostingView
         }
-        self.contentView = hostingView
     }
 
     private func handlePointerInsideChange(_ inside: Bool) {
@@ -557,8 +578,14 @@ final class CameraPiPWindow: NSPanel {
         guard globalMouseMonitor == nil, localMouseMonitor == nil else { return }
 
         let handler: (NSEvent) -> Void = { [weak self] _ in
-            Task { @MainActor in
-                self?.syncPointerInsideFromScreenLocation()
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self?.syncPointerInsideFromScreenLocation()
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    self?.syncPointerInsideFromScreenLocation()
+                }
             }
         }
 

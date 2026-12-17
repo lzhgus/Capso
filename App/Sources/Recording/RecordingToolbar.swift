@@ -70,6 +70,8 @@ struct RecordingToolbarView: View {
 
     @State private var cameraMenuRevision = 0
     @State private var cameraToggleTask: Task<Void, Never>?
+    @State private var availableMics: [AVCaptureDevice] = []
+    @State private var availableCameras: [AVCaptureDevice] = []
 
     var body: some View {
         VStack(spacing: 11) {
@@ -188,7 +190,19 @@ struct RecordingToolbarView: View {
                 updateCamera(enabled: true, deviceID: deviceID)
             }
         }
+        .onAppear { refreshAvailableDevices() }
+        .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasConnectedNotification)) { _ in
+            refreshAvailableDevices()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification)) { _ in
+            refreshAvailableDevices()
+        }
         .onDisappear { cameraToggleTask?.cancel() }
+    }
+
+    private func refreshAvailableDevices() {
+        availableMics = micDevices()
+        availableCameras = cameraDevices()
     }
 
     private func updateCamera(enabled: Bool, deviceID: String?) {
@@ -220,7 +234,7 @@ struct RecordingToolbarView: View {
 
             Divider()
 
-            ForEach(micDevices(), id: \.uniqueID) { device in
+            ForEach(availableMics, id: \.uniqueID) { device in
                 Button {
                     state.micEnabled = true
                     state.selectedMicID = device.uniqueID
@@ -331,7 +345,7 @@ struct RecordingToolbarView: View {
             }
         }
 
-        ForEach(cameraDevices(), id: \.uniqueID) { device in
+        ForEach(availableCameras, id: \.uniqueID) { device in
             Button {
                 state.cameraEnabled = true
                 state.selectedCameraID = device.uniqueID

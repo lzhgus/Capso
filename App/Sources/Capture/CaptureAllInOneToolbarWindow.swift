@@ -443,49 +443,34 @@ final class CaptureAllInOneToolbarWindow {
         )
     }
 
-    private func performCopyAction() {
+    private func performRenderedAction(
+        rendered: ((CGImage, CGRect) -> Void)?,
+        fallback: ((CGRect) -> Void)?
+    ) {
         if let annotationOverlay {
-            annotationOverlay.renderImage(afterCommit: { [weak self] rendered in
+            annotationOverlay.renderImage(afterCommit: { [weak self] image in
                 guard let self else { return }
-                if let rendered {
-                    self.onCopyRendered?(rendered, self.screenLocalSelectionRect)
+                if let image {
+                    rendered?(image, self.screenLocalSelectionRect)
                 } else {
-                    self.onCopy?(self.screenLocalSelectionRect)
+                    fallback?(self.screenLocalSelectionRect)
                 }
             })
         } else {
-            onCopy?(screenLocalSelectionRect)
+            fallback?(screenLocalSelectionRect)
         }
+    }
+
+    private func performCopyAction() {
+        performRenderedAction(rendered: onCopyRendered, fallback: onCopy)
     }
 
     private func performSaveAction() {
-        if let annotationOverlay {
-            annotationOverlay.renderImage(afterCommit: { [weak self] rendered in
-                guard let self else { return }
-                if let rendered {
-                    self.onSaveRendered?(rendered, self.screenLocalSelectionRect)
-                } else {
-                    self.onSave?(self.screenLocalSelectionRect)
-                }
-            })
-        } else {
-            onSave?(screenLocalSelectionRect)
-        }
+        performRenderedAction(rendered: onSaveRendered, fallback: onSave)
     }
 
     private func performPinAction() {
-        if let annotationOverlay {
-            annotationOverlay.renderImage(afterCommit: { [weak self] rendered in
-                guard let self else { return }
-                if let rendered {
-                    self.onPinRendered?(rendered, self.screenLocalSelectionRect)
-                } else {
-                    self.onPin?(self.screenLocalSelectionRect)
-                }
-            })
-        } else {
-            onPin?(screenLocalSelectionRect)
-        }
+        performRenderedAction(rendered: onPinRendered, fallback: onPin)
     }
 
     private func installKeyboardMonitor() {
@@ -596,7 +581,15 @@ final class CaptureAllInOneToolbarWindow {
 
         let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDown, .leftMouseDragged, .leftMouseUp]
         globalSelectionMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] _ in
-            Task { @MainActor in self?.updateSelectionMouseHandling() }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self?.updateSelectionMouseHandling()
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    self?.updateSelectionMouseHandling()
+                }
+            }
         }
         localSelectionMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
             self?.updateSelectionMouseHandling()
@@ -628,7 +621,10 @@ final class CaptureAllInOneToolbarWindow {
             x: mouseLocation.x - screen.frame.minX,
             y: mouseLocation.y - screen.frame.minY
         )
-        selectionOverlayWindow.ignoresMouseEvents = !selectionOverlayView.wantsMouseEvents(at: screenLocalPoint)
+        let shouldIgnore = !selectionOverlayView.wantsMouseEvents(at: screenLocalPoint)
+        if selectionOverlayWindow.ignoresMouseEvents != shouldIgnore {
+            selectionOverlayWindow.ignoresMouseEvents = shouldIgnore
+        }
     }
 }
 
@@ -1142,8 +1138,10 @@ final class AllInOneSelectionOverlayView: NSView {
     private var selectionRect: CGRect {
         didSet {
             needsDisplay = true
-            window?.invalidateCursorRects(for: self)
-            updateAccessibilityValue(postNotification: true)
+            if case .none = dragOperation {
+                window?.invalidateCursorRects(for: self)
+                updateAccessibilityValue(postNotification: true)
+            }
         }
     }
     private let minSelectionSize: CGSize
@@ -1172,7 +1170,7 @@ final class AllInOneSelectionOverlayView: NSView {
     /// Whether Shift is currently held, locking the drag to a 1:1 square.
     private var squareLock = false
     /// Whether the configurable extra key (default C) is held.
-    private var centerLockKeyHeld = false
+    private var centerLockTracker = CenterLockKeyTracker()
     /// Extra key that, with Shift, grows a create-drag from the click center.
     var squareCenterLockShortcut = SquareCenterLockShortcut.default
     /// Last pointer location during a drag, so a live Shift toggle can recompute.
@@ -1322,7 +1320,10 @@ final class AllInOneSelectionOverlayView: NSView {
         // previous drag's endpoint.
         lastDragPoint = point
         squareLock = event.modifierFlags.contains(.shift)
-        centerLockKeyHeld = isCenterLockKeyPressed(alongside: event)
+        centerLockTracker.syncOnMouseDown(
+            modifiers: event.modifierFlags,
+            shortcut: squareCenterLockShortcut
+        )
 
         if let fixedSize = activePreset.fixedPixelSize {
             if hitTarget(at: point) != nil {
@@ -1385,30 +1386,16 @@ final class AllInOneSelectionOverlayView: NSView {
     /// propagate (so ⌘⇧C can still copy).
     @discardableResult
     func handleCenterLockKeyEvent(_ event: NSEvent) -> Bool {
-        guard event.keyCode == squareCenterLockShortcut.keyCode, !event.isARepeat else {
-            return false
-        }
-
-        if event.type == .keyUp {
-            centerLockKeyHeld = false
-            if case .create = dragOperation {
-                updateSelectionForDrag(to: lastDragPoint)
-            }
-            return event.modifierFlags.contains(.shift) || isCreateDrag
-        }
-
-        if !event.modifierFlags.intersection([.command, .option, .control]).isEmpty {
-            return false
-        }
-
-        let shouldConsume = event.modifierFlags.contains(.shift) || isCreateDrag
-        guard shouldConsume else { return false }
-
-        centerLockKeyHeld = true
-        if case .create = dragOperation {
+        let result = centerLockTracker.handle(
+            event,
+            shortcut: squareCenterLockShortcut,
+            requireShiftOrDrag: true,
+            isActiveDrag: isCreateDrag
+        )
+        if result.shouldUpdateGeometry, case .create = dragOperation {
             updateSelectionForDrag(to: lastDragPoint)
         }
-        return true
+        return result.consumed
     }
 
     private var isCreateDrag: Bool {
@@ -1416,13 +1403,8 @@ final class AllInOneSelectionOverlayView: NSView {
         return false
     }
 
-    private func isCenterLockKeyPressed(alongside event: NSEvent) -> Bool {
-        event.modifierFlags.intersection([.command, .option, .control]).isEmpty
-            && squareCenterLockShortcut.isHardwareKeyPressed
-    }
-
     private var isCenterLocked: Bool {
-        squareLock && centerLockKeyHeld
+        squareLock && centerLockTracker.isHeld
     }
 
     /// Applies the active drag operation for a pointer location, honoring the
@@ -1487,6 +1469,8 @@ final class AllInOneSelectionOverlayView: NSView {
     override func mouseUp(with event: NSEvent) {
         guard case .none = dragOperation else {
             dragOperation = .none
+            window?.invalidateCursorRects(for: self)
+            updateAccessibilityValue(postNotification: true)
             onSelectionChanged?(selectionRect)
             updateCursor(for: convert(event.locationInWindow, from: nil))
             return

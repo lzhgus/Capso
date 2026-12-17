@@ -328,23 +328,29 @@ extension AnnotationTool {
 }
 
 /// Segmented pickers on macOS only draw `Image` / `Text` labels, so glyphs are
-/// rendered into template images (tinted for light and dark mode by the system).
-private func templateGlyph(width: CGFloat, height: CGFloat, draw: @escaping (CGContext, CGSize) -> Void) -> Image {
+/// rendered into template images (tinted for light and dark mode by the system)
+/// and cached statically so SwiftUI body re-evaluations don't redraw them.
+private func makeTemplateGlyphImage(width: CGFloat, height: CGFloat, draw: @escaping (CGContext, CGSize) -> Void) -> NSImage {
     let size = NSSize(width: width, height: height)
     let image = NSImage(size: size, flipped: true) { _ in
         if let ctx = NSGraphicsContext.current?.cgContext { draw(ctx, size) }
         return true
     }
     image.isTemplate = true
-    return Image(nsImage: image)
+    return image
 }
 
 /// A small sample arrow drawn with the real renderer, so the picker matches the canvas.
 struct ArrowHeadGlyph: View {
     let style: ArrowHeadStyle
 
-    var body: some View {
-        templateGlyph(width: 24, height: 14) { ctx, size in
+    @MainActor private static var imageCache: [ArrowHeadStyle: NSImage] = [:]
+
+    private static func image(for style: ArrowHeadStyle) -> NSImage {
+        if let cached = imageCache[style] {
+            return cached
+        }
+        let rendered = makeTemplateGlyphImage(width: 24, height: 14) { ctx, size in
             let arrow = ArrowObject(
                 start: CGPoint(x: 3, y: size.height / 2),
                 end: CGPoint(x: size.width - 3, y: size.height / 2),
@@ -353,14 +359,25 @@ struct ArrowHeadGlyph: View {
             arrow.headLength = 6
             arrow.render(in: ctx)
         }
+        imageCache[style] = rendered
+        return rendered
+    }
+
+    var body: some View {
+        Image(nsImage: Self.image(for: style))
     }
 }
 
 struct StrokePatternGlyph: View {
     let pattern: StrokePattern
 
-    var body: some View {
-        templateGlyph(width: 22, height: 14) { ctx, size in
+    @MainActor private static var imageCache: [StrokePattern: NSImage] = [:]
+
+    private static func image(for pattern: StrokePattern) -> NSImage {
+        if let cached = imageCache[pattern] {
+            return cached
+        }
+        let rendered = makeTemplateGlyphImage(width: 22, height: 14) { ctx, size in
             ctx.setStrokeColor(NSColor.black.cgColor)
             ctx.setLineCap(.round)
             switch pattern {
@@ -377,5 +394,11 @@ struct StrokePatternGlyph: View {
             ctx.addLine(to: CGPoint(x: size.width - 3, y: size.height / 2))
             ctx.strokePath()
         }
+        imageCache[pattern] = rendered
+        return rendered
+    }
+
+    var body: some View {
+        Image(nsImage: Self.image(for: pattern))
     }
 }

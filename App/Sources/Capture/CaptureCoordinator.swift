@@ -921,20 +921,7 @@ final class CaptureCoordinator {
             )
         }
         toolbar.onOCR = { [weak self] rect in
-            guard let self else { return }
-            if self.handleFrozenAllInOneAction(
-                rect: rect,
-                screen: screen,
-                frozenImage: frozenImage,
-                action: .ocr
-            ) {
-                return
-            }
-            self.dismissAllInOneToolbar()
-            self.dismissFreezeWindows()
-            self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
-            self.pendingAction = .ocr
-            self.performAreaCapture(rect: rect, screen: screen)
+            self?.performAllInOneAreaAction(rect: rect, screen: screen, frozenImage: frozenImage, action: .ocr)
         }
         toolbar.onOCRRendered = { [weak self] image, _ in
             guard let self else { return }
@@ -952,36 +939,10 @@ final class CaptureCoordinator {
             }
         }
         toolbar.onAnnotate = { [weak self] rect in
-            guard let self else { return }
-            if self.handleFrozenAllInOneAction(
-                rect: rect,
-                screen: screen,
-                frozenImage: frozenImage,
-                action: .inlineAnnotate
-            ) {
-                return
-            }
-            self.dismissAllInOneToolbar()
-            self.dismissFreezeWindows()
-            self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
-            self.pendingAction = .inlineAnnotate
-            self.performAreaCapture(rect: rect, screen: screen)
+            self?.performAllInOneAreaAction(rect: rect, screen: screen, frozenImage: frozenImage, action: .inlineAnnotate)
         }
         toolbar.onCopy = { [weak self] rect in
-            guard let self else { return }
-            if self.handleFrozenAllInOneAction(
-                rect: rect,
-                screen: screen,
-                frozenImage: frozenImage,
-                action: .clipboard
-            ) {
-                return
-            }
-            self.dismissAllInOneToolbar()
-            self.dismissFreezeWindows()
-            self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
-            self.pendingAction = .clipboard
-            self.performAreaCapture(rect: rect, screen: screen)
+            self?.performAllInOneAreaAction(rect: rect, screen: screen, frozenImage: frozenImage, action: .clipboard)
         }
         toolbar.onCopyRendered = { [weak self] image, rect in
             guard let self else { return }
@@ -999,20 +960,7 @@ final class CaptureCoordinator {
             )
         }
         toolbar.onSave = { [weak self] rect in
-            guard let self else { return }
-            if self.handleFrozenAllInOneAction(
-                rect: rect,
-                screen: screen,
-                frozenImage: frozenImage,
-                action: .save
-            ) {
-                return
-            }
-            self.dismissAllInOneToolbar()
-            self.dismissFreezeWindows()
-            self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
-            self.pendingAction = .save
-            self.performAreaCapture(rect: rect, screen: screen)
+            self?.performAllInOneAreaAction(rect: rect, screen: screen, frozenImage: frozenImage, action: .save)
         }
         toolbar.onSaveRendered = { [weak self] image, rect in
             guard let self else { return }
@@ -1030,20 +978,7 @@ final class CaptureCoordinator {
             )
         }
         toolbar.onPin = { [weak self] rect in
-            guard let self else { return }
-            if self.handleFrozenAllInOneAction(
-                rect: rect,
-                screen: screen,
-                frozenImage: frozenImage,
-                action: .pin
-            ) {
-                return
-            }
-            self.dismissAllInOneToolbar()
-            self.dismissFreezeWindows()
-            self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
-            self.pendingAction = .pin
-            self.performAreaCapture(rect: rect, screen: screen)
+            self?.performAllInOneAreaAction(rect: rect, screen: screen, frozenImage: frozenImage, action: .pin)
         }
         toolbar.onPinRendered = { [weak self] image, rect in
             guard let self else { return }
@@ -1064,6 +999,27 @@ final class CaptureCoordinator {
 
         allInOneToolbarWindow = toolbar
         toolbar.show()
+    }
+
+    private func performAllInOneAreaAction(
+        rect: CGRect,
+        screen: NSScreen,
+        frozenImage: CGImage?,
+        action: PostCaptureAction
+    ) {
+        if handleFrozenAllInOneAction(
+            rect: rect,
+            screen: screen,
+            frozenImage: frozenImage,
+            action: action
+        ) {
+            return
+        }
+        dismissAllInOneToolbar()
+        dismissFreezeWindows()
+        settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
+        pendingAction = action
+        performAreaCapture(rect: rect, screen: screen)
     }
 
 #if DEBUG
@@ -1437,40 +1393,14 @@ final class CaptureCoordinator {
     /// Blur and slightly saturate a desktop background image for the frosted
     /// glass effect behind window captures.
     private static func frostedGlassBackdrop(from image: CGImage, targetSize: CGSize) -> CGImage? {
-        let srcW = CGFloat(image.width)
-        let srcH = CGFloat(image.height)
-        guard srcW > 0, srcH > 0 else { return nil }
-
-        var ci = CIImage(cgImage: image)
-
-        // Aspect-fill to target size with slight overshoot to avoid blur edges.
-        let coverScale = max(targetSize.width / srcW, targetSize.height / srcH) * 1.05
-        ci = ci.transformed(by: CGAffineTransform(scaleX: coverScale, y: coverScale))
-        let tx = (targetSize.width - ci.extent.width) / 2 - ci.extent.minX
-        let ty = (targetSize.height - ci.extent.height) / 2 - ci.extent.minY
-        ci = ci.transformed(by: CGAffineTransform(translationX: tx, y: ty))
-
-        // Boost saturation slightly for richer colours.
-        if let f = CIFilter(name: "CIColorControls", parameters: [
-            kCIInputImageKey: ci,
-            kCIInputSaturationKey: 1.4,
-            kCIInputBrightnessKey: 0.0,
-            kCIInputContrastKey: 0.98,
-        ]), let out = f.outputImage {
-            ci = out
-        }
-
-        // Heavy Gaussian blur for frosted glass look.
-        let clamped = ci.clampedToExtent()
-        if let f = CIFilter(name: "CIGaussianBlur", parameters: [
-            kCIInputImageKey: clamped,
-            kCIInputRadiusKey: 80.0,
-        ]), let out = f.outputImage {
-            ci = out
-        }
-
-        let ciCtx = CIContext(options: nil)
-        return ciCtx.createCGImage(ci, from: CGRect(origin: .zero, size: targetSize))
+        FrostedBackdropRenderer.render(
+            from: image,
+            targetSize: targetSize,
+            overshoot: 1.05,
+            saturation: 1.4,
+            contrast: 0.98,
+            blurRadius: 80.0
+        )
     }
 
     private func dismissOverlay(notifyingCaptureEnd: Bool = true) {
@@ -2690,10 +2620,10 @@ final class CaptureCoordinator {
                 body: String(localized: "Link copied to clipboard.")
             )
         } catch let err as ShareError {
-            logDiagnostic("Cloud Share upload failed shareError=\(Self.humanizeShareError(err))")
+            logDiagnostic("Cloud Share upload failed shareError=\(err.localizedSummary)")
             Self.postNotification(
                 title: String(localized: "Cloud share failed"),
-                body: Self.humanizeShareError(err)
+                body: err.localizedSummary
             )
         } catch {
             logDiagnostic("Cloud Share upload failed error=\(error.localizedDescription)")
@@ -2707,25 +2637,6 @@ final class CaptureCoordinator {
     private func logDiagnostic(_ message: String) {
         guard settings.diagnosticLoggingEnabled else { return }
         DiagnosticLogger.append(message, category: "Capture")
-    }
-
-    static func humanizeShareError(_ err: ShareError) -> String {
-        switch err {
-        case .invalidCredentials:
-            return String(localized: "Cloud credentials are invalid.")
-        case .network(let underlying):
-            return String(localized: "Network error: \(underlying)")
-        case .quotaExceeded:
-            return String(localized: "Cloud quota exceeded.")
-        case .publicAccessUnreachable:
-            return String(localized: "Upload OK but public URL unreachable.")
-        case .invalidURLPrefix(let reason):
-            return String(localized: "Invalid URL prefix: \(reason)")
-        case .notConfigured:
-            return String(localized: "Cloud Share is not configured.")
-        case .unknown(let detail):
-            return detail
-        }
     }
 
     /// Post a macOS user notification. Requests authorization on the first call.

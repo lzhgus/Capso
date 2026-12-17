@@ -16,8 +16,8 @@ final class PinnedScreenshotController {
 
     private var isLocked = false
     private var hoverTimer: Timer?
+    private var lastFadeTarget: CGFloat?
     private var isClosing = false
-    private var currentScale: CGFloat = 1.0
 
     init(
         image: CGImage,
@@ -85,10 +85,6 @@ final class PinnedScreenshotController {
         }
     }
 
-    func updateZoomHUD(scalePercent: Int) {
-        chromeWindow.chromeView.showZoom(scalePercent)
-    }
-
     @objc private func closeOverlay() {
         closeAll()
     }
@@ -117,17 +113,21 @@ final class PinnedScreenshotController {
 
         hoverTimer?.invalidate()
         hoverTimer = nil
+        lastFadeTarget = isLocked ? 0.72 : nil
         guard isLocked else { return }
         // A locked pin lets clicks through, so it gets no hover events; poll the pointer instead.
-        hoverTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.fadeWhileHovered() }
         }
+        timer.tolerance = 0.05
+        hoverTimer = timer
     }
 
     /// A locked pin fades almost away while the pointer is over it, to show what's underneath.
     private func fadeWhileHovered() {
         let target: CGFloat = contentWindow.frame.contains(NSEvent.mouseLocation) ? 0.08 : 0.72
-        guard contentWindow.alphaValue != target else { return }
+        guard lastFadeTarget != target else { return }
+        lastFadeTarget = target
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.15
             contentWindow.animator().alphaValue = target

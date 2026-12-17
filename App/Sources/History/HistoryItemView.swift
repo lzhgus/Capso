@@ -35,9 +35,11 @@ struct HistoryItemView: View {
     }
 
     private var timeString: String {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .abbreviated
-        return formatter.localizedString(for: entry.createdAt, relativeTo: Date())
+        HistoryFormatters.relativeString(for: entry.createdAt)
+    }
+
+    private var thumbnailLoadKey: String {
+        "\(entry.id.uuidString):\(entry.fileSize):\(entry.imageWidth)x\(entry.imageHeight)"
     }
 
     private var dimensionString: String {
@@ -180,10 +182,13 @@ struct HistoryItemView: View {
         .scaleEffect(isHovered ? 1.02 : 1.0)
         .animation(.easeInOut(duration: 0.15), value: isHovered)
         .onHover { isHovered = $0 }
-        .onAppear { loadThumbnail() }
-        .onChange(of: entry.fileSize) { _, _ in loadThumbnail() }
-        .onChange(of: entry.imageWidth) { _, _ in loadThumbnail() }
-        .onChange(of: entry.imageHeight) { _, _ in loadThumbnail() }
+        .task(id: thumbnailLoadKey) {
+            if let cached = coordinator.cachedThumbnail(for: entry) {
+                thumbnailImage = cached
+                return
+            }
+            thumbnailImage = await coordinator.loadThumbnail(for: entry)
+        }
         .contextMenu { contextMenu }
         .sheet(isPresented: $showDeleteConfirm) {
             DeleteConfirmSheet(
@@ -281,7 +286,7 @@ struct HistoryItemView: View {
         do {
             _ = try await coordinator.uploadEntry(entry)
         } catch let err as ShareError {
-            cloudFailureMessage = shareErrorMessage(err)
+            cloudFailureMessage = err.localizedSummary
             showCloudFailureToast = true
             Task {
                 try? await Task.sleep(for: .seconds(4))
@@ -296,18 +301,6 @@ struct HistoryItemView: View {
             }
         }
         isUploading = false
-    }
-
-    private func shareErrorMessage(_ err: ShareError) -> String {
-        switch err {
-        case .invalidCredentials: return String(localized: "Cloud credentials are invalid.")
-        case .network(let u): return String(localized: "Network error: \(u)")
-        case .quotaExceeded: return String(localized: "Cloud quota exceeded.")
-        case .publicAccessUnreachable: return String(localized: "Upload OK but public URL unreachable.")
-        case .invalidURLPrefix(let r): return String(localized: "Invalid URL prefix: \(r)")
-        case .notConfigured: return String(localized: "Cloud sharing is not configured.")
-        case .unknown(let d): return String(localized: "Upload failed: \(d)")
-        }
     }
 
     // MARK: - Cloud Failure Toast
@@ -421,11 +414,6 @@ struct HistoryItemView: View {
                 showDeleteConfirm = true
             }
         }
-    }
-
-    private func loadThumbnail() {
-        guard let url = coordinator.thumbnailURL(for: entry) else { return }
-        thumbnailImage = NSImage(contentsOf: url)
     }
 }
 
