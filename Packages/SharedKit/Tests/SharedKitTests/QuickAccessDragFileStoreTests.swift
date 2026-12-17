@@ -190,6 +190,101 @@ struct QuickAccessDragFileStoreTests {
         #expect(!FileManager.default.fileExists(atPath: url.path))
     }
 
+    @Test("joins an in-flight encode by default without duplicate encoding")
+    func joinsInFlightEncodeByDefault() async throws {
+        let directory = temporaryDirectory()
+        defer { remove(directory) }
+        let gate = EncodeGate()
+        let store = QuickAccessDragFileStore(directory: directory, encoder: { gate.encode($0) })
+        let image = try makeImage()
+        let id = UUID()
+
+        let backgroundTask = Task {
+            try await store.prepareFileURL(for: image, id: id)
+        }
+        defer { gate.releaseFirst() }
+
+        let started = await Task.detached {
+            gate.waitForFirstStart()
+        }.value
+        #expect(started)
+
+        let joinTask = Task.detached(priority: .userInitiated) {
+            try store.fileURL(for: image, id: id)
+        }
+
+        // Release after a brief pause so joinTask coalesces onto the in-flight operation.
+        try await Task.sleep(for: .milliseconds(30))
+        gate.releaseFirst()
+
+        let backgroundURL = try await backgroundTask.value
+        let joinedURL = try await joinTask.value
+
+        #expect(backgroundURL == joinedURL)
+        #expect(gate.callCount == 1)
+        #expect(FileManager.default.isReadableFile(atPath: joinedURL.path))
+    }
+
+    @Test("bypasses an in-flight encode when joinInFlight is false")
+    func bypassesInFlightEncodeWhenJoinInFlightIsFalse() async throws {
+        let directory = temporaryDirectory()
+        defer { remove(directory) }
+        let gate = EncodeGate()
+        let store = QuickAccessDragFileStore(directory: directory, encoder: { gate.encode($0) })
+        let image = try makeImage()
+        let id = UUID()
+
+        let backgroundTask = Task {
+            try await store.prepareFileURL(for: image, id: id)
+        }
+        defer { gate.releaseFirst() }
+
+        let started = await Task.detached {
+            gate.waitForFirstStart()
+        }.value
+        #expect(started)
+
+        let immediateURL = try store.fileURL(for: image, id: id, joinInFlight: false)
+        #expect(FileManager.default.isReadableFile(atPath: immediateURL.path))
+
+        gate.releaseFirst()
+        let backgroundURL = try await backgroundTask.value
+
+        #expect(backgroundURL == immediateURL)
+        #expect(gate.callCount == 2)
+    }
+
+    private final class EncodeGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        private let enteredFirst = DispatchSemaphore(value: 0)
+        private let allowFirst = DispatchSemaphore(value: 0)
+
+        var callCount: Int {
+            lock.withLock { count }
+        }
+
+        func encode(_ image: CGImage) -> Data? {
+            let isFirst = lock.withLock { () -> Bool in
+                count += 1
+                return count == 1
+            }
+            if isFirst {
+                enteredFirst.signal()
+                _ = allowFirst.wait(timeout: .now() + 5)
+            }
+            return ImageEncoders.default.encode(image, format: .png, quality: 0.85)
+        }
+
+        func waitForFirstStart() -> Bool {
+            enteredFirst.wait(timeout: .now() + 5) == .success
+        }
+
+        func releaseFirst() {
+            allowFirst.signal()
+        }
+    }
+
     private func temporaryDirectory() -> URL {
         FileManager.default.temporaryDirectory
             .appendingPathComponent("QuickAccessDragFileStoreTests", isDirectory: true)

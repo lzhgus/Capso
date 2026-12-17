@@ -35,7 +35,7 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
     }
 
     private final class InFlightOperation: @unchecked Sendable {
-        let group = DispatchGroup()
+        let completionLock = NSLock()
         var result: Result<URL, QuickAccessDragFileStoreError>?
     }
 
@@ -93,7 +93,7 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         template: String? = nil,
         preferredFileURL: URL? = nil,
         preEncodedData: Data? = nil,
-        priority: TaskPriority = .utility
+        priority: TaskPriority = .userInitiated
     ) async throws -> URL {
         if let preferredFileURL,
            Self.fileURLMatchesOutput(preferredFileURL, output: output, fileManager: fileManager) {
@@ -123,7 +123,8 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         sourceWindowTitle: String? = nil,
         template: String? = nil,
         preferredFileURL: URL? = nil,
-        preEncodedData: Data? = nil
+        preEncodedData: Data? = nil,
+        joinInFlight: Bool = true
     ) throws -> URL {
         if let preferredFileURL,
            Self.fileURLMatchesOutput(preferredFileURL, output: output, fileManager: fileManager) {
@@ -135,7 +136,7 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         enum LookupOutcome {
             case cached(URL)
             case join(InFlightOperation)
-            case produce(InFlightOperation)
+            case produce(InFlightOperation?)
         }
 
         let outcome: LookupOutcome = try lock.withLock {
@@ -145,12 +146,15 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
                fileManager.isReadableFile(atPath: cached.url.path) {
                 return .cached(cached.url)
             }
-            if let existing = inFlightOperations[key] {
+            if joinInFlight, let existing = inFlightOperations[key] {
                 return .join(existing)
             }
             try prepareStorageLocked()
+            guard joinInFlight else {
+                return .produce(nil)
+            }
             let operation = InFlightOperation()
-            operation.group.enter()
+            operation.completionLock.lock()
             inFlightOperations[key] = operation
             return .produce(operation)
         }
@@ -159,19 +163,25 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         case .cached(let cachedURL):
             return cachedURL
         case .join(let operation):
-            operation.group.wait()
-            guard let result = operation.result else {
+            let result = operation.completionLock.withLock {
+                operation.result
+            }
+            guard let result else {
                 throw QuickAccessDragFileStoreError.storageUnavailable
             }
             return try result.get()
         case .produce(let operation):
             var producedResult: Result<URL, QuickAccessDragFileStoreError> = .failure(.storageUnavailable)
             defer {
-                lock.withLock {
-                    _ = inFlightOperations.removeValue(forKey: key)
+                if let operation {
+                    lock.withLock {
+                        if inFlightOperations[key] === operation {
+                            _ = inFlightOperations.removeValue(forKey: key)
+                        }
+                    }
+                    operation.result = producedResult
+                    operation.completionLock.unlock()
                 }
-                operation.result = producedResult
-                operation.group.leave()
             }
 
             guard let data = preEncodedData ?? encodedData(from: image, output: output) else {

@@ -681,6 +681,50 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         XCTAssertEqual(encodeCount.withLock { $0 }, 1, "Concurrent requests for the same capture must coalesce into a single encode")
     }
 
+    func testMainThreadDragFileURLJoinsInFlightPrepareWithoutDuplicateEncodeOrPriorityInversion() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("QuickAccessMainJoin-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let encodeCount = OSAllocatedUnfairLock(initialState: 0)
+        let enteredEncode = DispatchSemaphore(value: 0)
+        let releaseEncode = DispatchSemaphore(value: 0)
+        let waitForStart: @Sendable () -> Bool = {
+            enteredEncode.wait(timeout: .now() + 2) == .success
+        }
+        let store = QuickAccessDragFileStore(directory: tempDir) { image in
+            encodeCount.withLock { $0 += 1 }
+            enteredEncode.signal()
+            _ = releaseEncode.wait(timeout: .now() + 2)
+            return ImageUtilities.pngData(from: image)
+        }
+        let image = try makeImage(width: 32, height: 32)
+        let id = UUID()
+
+        let prepareTask = Task {
+            try await store.prepareFileURL(for: image, id: id)
+        }
+        defer { releaseEncode.signal() }
+
+        let started = await Task.detached {
+            waitForStart()
+        }.value
+        XCTAssertTrue(started)
+
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.03) {
+            releaseEncode.signal()
+        }
+
+        // Main-thread synchronous join on an in-flight prepareFileURL must coalesce without TPC QoS warnings.
+        let mainThreadURL = try store.fileURL(for: image, id: id)
+        let preparedURL = try await prepareTask.value
+
+        XCTAssertEqual(mainThreadURL.standardizedFileURL, preparedURL.standardizedFileURL)
+        XCTAssertEqual(encodeCount.withLock { $0 }, 1)
+        XCTAssertTrue(FileManager.default.isReadableFile(atPath: mainThreadURL.path))
+    }
+
     func testDragSourcePreviewCacheHitsSameImageAndInvalidatesOnReplacementOrResize() throws {
         let firstImage = NSImage(cgImage: try makeImage(width: 64, height: 32), size: NSSize(width: 64, height: 32))
         let secondImage = NSImage(cgImage: try makeImage(width: 64, height: 32), size: NSSize(width: 64, height: 32))

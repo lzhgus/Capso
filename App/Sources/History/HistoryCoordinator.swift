@@ -1343,7 +1343,8 @@ final class HistoryCoordinator {
                 date: entry.createdAt,
                 sourceAppName: entry.sourceAppName,
                 sourceWindowTitle: entry.sourceWindowTitle,
-                template: settings.screenshotFilenameTemplate
+                template: settings.screenshotFilenameTemplate,
+                joinInFlight: false
             )
             dragFileURLs[entry.id] = fileURL
             dragFileOutputOptions[entry.id] = output

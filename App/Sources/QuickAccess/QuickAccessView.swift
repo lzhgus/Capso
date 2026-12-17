@@ -441,8 +441,7 @@ struct QuickAccessView: View {
                     sourceAppName: sourceAppName,
                     sourceWindowTitle: sourceWindowTitle,
                     template: template,
-                    preferredFileURL: preferredURL,
-                    priority: .utility
+                    preferredFileURL: preferredURL
                 )
                 result = .success(url)
             } catch let error as QuickAccessDragFileStoreError {
