@@ -463,7 +463,7 @@ public enum RecordingVideoGeometry {
 /// - .mov container
 /// - AAC 48kHz 256kbps with quality + strategy keys
 /// - startSession deferred to first frame PTS
-private final class RecordingWriter: @unchecked Sendable {
+final class RecordingWriter: @unchecked Sendable {
     private let lock = NSLock()
     private var assetWriter: AVAssetWriter?
     private var videoInput: AVAssetWriterInput?
@@ -576,11 +576,15 @@ private final class RecordingWriter: @unchecked Sendable {
     private var micAudioLogCount = 0
 
     func appendSystemAudio(_ buf: CMSampleBuffer) {
-        appendAudio(buf, to: sysAudioInput, label: "sys", logCount: &sysAudioLogCount)
+        lock.withLock {
+            appendAudio(buf, to: sysAudioInput, label: "sys", logCount: &sysAudioLogCount)
+        }
     }
 
     func appendMicAudio(_ buf: CMSampleBuffer) {
-        appendAudio(buf, to: micAudioInput, label: "mic", logCount: &micAudioLogCount)
+        lock.withLock {
+            appendAudio(buf, to: micAudioInput, label: "mic", logCount: &micAudioLogCount)
+        }
     }
 
     private func appendAudio(
@@ -589,34 +593,30 @@ private final class RecordingWriter: @unchecked Sendable {
         label: String,
         logCount: inout Int
     ) {
-        lock.lock(); defer { lock.unlock() }
         guard active, sessionStarted else { return }
         guard let w = assetWriter, w.status == .writing else { return }
         guard let ai = input, ai.isReadyForMoreMediaData else { return }
-        guard let converted = createCleanAudioBuffer(buf, label: label) else { return }
-        if !ai.append(converted) {
-            if logCount < 3 { capsoLog("\(label) audio append FAILED: \(String(describing: w.error))"); logCount += 1 }
-        } else if logCount == 0 { capsoLog("\(label) audio append OK"); logCount += 1 }
+        let formatLabel = logCount == 0 ? label : nil
+        guard let converted = Self.createCleanAudioBuffer(buf, logFormatAs: formatLabel) else { return }
+        if ai.append(converted) {
+            guard logCount == 0 else { return }
+            capsoLog("\(label) audio append OK")
+        } else {
+            guard logCount < 3 else { return }
+            capsoLog("\(label) audio append FAILED: \(String(describing: w.error))")
+        }
+        logCount += 1
     }
 
     /// Creates a clean CMSampleBuffer from SCStream audio data by copying
     /// the plane data sequentially into a new CMBlockBuffer, preserving the
     /// non-interleaved layout. We deep-copy the sample data so AVAssetWriter
     /// doesn't hold on to buffers owned by the SCStream lifecycle.
-    private var audioFormatLogged = false
-    private func createCleanAudioBuffer(_ buf: CMSampleBuffer, label: String) -> CMSampleBuffer? {
+    private static func createCleanAudioBuffer(_ buf: CMSampleBuffer, logFormatAs label: String?) -> CMSampleBuffer? {
         guard let formatDesc = CMSampleBufferGetFormatDescription(buf),
               let srcASBD = CMAudioFormatDescriptionGetStreamBasicDescription(formatDesc) else { return nil }
 
         let numSamples = CMSampleBufferGetNumSamples(buf)
-        let channels = Int(srcASBD.pointee.mChannelsPerFrame)
-        let bytesPerSample = Int(srcASBD.pointee.mBitsPerChannel / 8)
-
-        if !audioFormatLogged || (label == "mic" && micAudioLogCount == 0) {
-            let a = srcASBD.pointee
-            capsoLog("\(label) audio: rate=\(a.mSampleRate) ch=\(channels) flags=\(a.mFormatFlags) samples=\(numSamples) bps=\(bytesPerSample)")
-            audioFormatLogged = true
-        }
 
         // Get the raw audio data via CMSampleBufferGetDataBuffer (flat data, no ABL needed)
         guard let dataBuffer = CMSampleBufferGetDataBuffer(buf) else { return nil }
@@ -664,6 +664,13 @@ private final class RecordingWriter: @unchecked Sendable {
             sampleBufferOut: &newSampleBuf
         ) == noErr else { return nil }
 
+        if let label {
+            let a = srcASBD.pointee
+            capsoLog(
+                "\(label) audio: rate=\(a.mSampleRate) ch=\(a.mChannelsPerFrame) flags=\(a.mFormatFlags) " +
+                "samples=\(numSamples) bps=\(a.mBitsPerChannel / 8)"
+            )
+        }
         return newSampleBuf
     }
 
@@ -683,7 +690,7 @@ private final class RecordingWriter: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         assetWriter = nil; videoInput = nil; sysAudioInput = nil; micAudioInput = nil
         sessionStarted = false; active = false; _written = false
-        sysAudioLogCount = 0; micAudioLogCount = 0; audioFormatLogged = false
+        sysAudioLogCount = 0; micAudioLogCount = 0
     }
 }
 
