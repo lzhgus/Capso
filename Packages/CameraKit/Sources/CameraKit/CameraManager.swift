@@ -3,6 +3,7 @@ import Foundation
 import AVFoundation
 import CoreImage
 import Observation
+import os
 
 public enum CameraClipShape: String, CaseIterable, Sendable {
     case circle
@@ -39,23 +40,92 @@ public struct CameraDevice: Identifiable, Sendable {
     }
 }
 
+/// Desired lifecycle state for the camera capture session, paired with a
+/// monotonically increasing generation so stale work on `sessionQueue`
+/// never overrides a newer start/stop/switch intent.
+enum CameraDesiredState: Equatable, Sendable {
+    case stopped
+    case running(deviceID: String, captureFrames: Bool)
+}
+
+/// Internal hardware abstraction so `CameraManager` lifecycle ordering and
+/// race protection can be verified deterministically in unit tests without
+/// physical camera hardware.
+protocol CameraSessionControlling: AnyObject, Sendable {
+    var captureSession: AVCaptureSession { get }
+    var isRunningOnSessionQueue: Bool { get }
+    func configure(
+        deviceID: String,
+        captureFrames: Bool,
+        frameHandler: (@Sendable (CGImage) -> Void)?
+    ) -> Bool
+    func startRunning()
+    func stopRunningAndTeardown()
+}
+
 @MainActor
 @Observable
 public final class CameraManager {
+    /// Logical capture state requested by callers (`true` as soon as `start()`
+    /// schedules a valid device, `false` on `stop()` or startup failure).
     public private(set) var isRunning = false
+
+    /// Hardware session state updated once `AVCaptureSession.startRunning()`
+    /// completes on the background session queue.
+    public private(set) var isSessionRunning = false
+
     public private(set) var availableDevices: [CameraDevice] = []
+
+    /// Populated only when ``capturesFrames`` is explicitly enabled.
+    /// Zero-copy PiP preview uses ``captureSession`` with `AVCaptureVideoPreviewLayer`
+    /// and leaves this `nil` to avoid 30fps `CIContext` pixel copies.
     public private(set) var currentFrame: CGImage?
+
+    /// Opt-in flag for delivering `CGImage` snapshots to ``currentFrame``.
+    /// Defaults to `false` so hardware preview layers incur zero CPU/GPU readback.
+    public var capturesFrames = false
 
     public var selectedDeviceID: String?
     public var shape: CameraClipShape = .circle
     public var position: CameraPosition = .bottomRight
 
-    private var captureSession: AVCaptureSession?
-    private var videoOutput: AVCaptureVideoDataOutput?
-    private var frameDelegate: CameraFrameDelegate?
+    /// Read-only `AVCaptureSession` for zero-copy hardware preview via
+    /// `AVCaptureVideoPreviewLayer(session:)`. All mutating configuration and
+    /// `startRunning()`/`stopRunning()` calls run on a dedicated serial queue.
+    @ObservationIgnored
+    public var captureSession: AVCaptureSession {
+        coordinator.captureSession
+    }
+
+    @ObservationIgnored
+    private let coordinator: CameraSessionCoordinator
+
+    @ObservationIgnored
+    private var activeGeneration: UInt64 = 0
+
+    @ObservationIgnored
     private var frameCoalescer: CameraFrameCoalescer?
 
-    public init() {}
+    public convenience init() {
+        self.init(backend: AVCaptureSessionController())
+    }
+
+    init(
+        backend: any CameraSessionControlling,
+        sessionQueue: DispatchQueue = DispatchQueue(
+            label: "com.capso.camera.session",
+            qos: .userInitiated
+        )
+    ) {
+        self.coordinator = CameraSessionCoordinator(
+            backend: backend,
+            sessionQueue: sessionQueue
+        )
+    }
+
+    deinit {
+        coordinator.shutdown()
+    }
 
     public func refreshDevices() {
         let discoverySession = AVCaptureDevice.DiscoverySession(
@@ -87,50 +157,344 @@ public final class CameraManager {
         try start()
     }
 
+    /// Schedules capture session configuration and startup on the dedicated
+    /// serial background queue without blocking the main thread.
     public func start() throws {
-        guard !isRunning else { return }
-        guard let deviceID = selectedDeviceID,
-              let device = AVCaptureDevice(uniqueID: deviceID) else { return }
+        guard let deviceID = selectedDeviceID else { return }
+        let shouldCaptureFrames = capturesFrames
+        let desired = CameraDesiredState.running(
+            deviceID: deviceID,
+            captureFrames: shouldCaptureFrames
+        )
 
-        let session = AVCaptureSession()
-        session.sessionPreset = .medium
+        guard let generation = coordinator.commitIntent(desired) else { return }
 
-        let input = try AVCaptureDeviceInput(device: device)
-        guard session.canAddInput(input) else { return }
-        session.addInput(input)
-
-        let output = AVCaptureVideoDataOutput()
-        output.videoSettings = [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
-        ]
-        let coalescer = CameraFrameCoalescer { [weak self] image in
-            guard let self, self.isRunning else { return }
-            self.currentFrame = image
+        var coalescerForRun: CameraFrameCoalescer?
+        var frameHandler: (@Sendable (CGImage) -> Void)?
+        if shouldCaptureFrames {
+            let coalescer = CameraFrameCoalescer { [weak self] image in
+                guard let self, self.isRunning, self.activeGeneration == generation else { return }
+                self.currentFrame = image
+            }
+            coalescerForRun = coalescer
+            frameHandler = { image in
+                coalescer.submit(image)
+            }
         }
-        let delegate = CameraFrameDelegate { image in
-            coalescer.submit(image)
-        }
-        output.setSampleBufferDelegate(delegate, queue: DispatchQueue(label: "com.capso.camera"))
-        guard session.canAddOutput(output) else { return }
-        session.addOutput(output)
 
-        captureSession = session
-        videoOutput = output
-        frameDelegate = delegate
-        frameCoalescer = coalescer
-        session.startRunning()
+        frameCoalescer?.cancel()
+        frameCoalescer = coalescerForRun
+        if !shouldCaptureFrames {
+            currentFrame = nil
+        }
+
+        activeGeneration = generation
         isRunning = true
+        isSessionRunning = false
+
+        coordinator.enqueueReconcile(
+            generation: generation,
+            desired: desired,
+            frameHandler: frameHandler
+        ) { [weak self] completedGeneration, sessionRunning in
+            Task { @MainActor [weak self] in
+                guard let self, self.activeGeneration == completedGeneration else { return }
+                self.isSessionRunning = sessionRunning
+                if !sessionRunning {
+                    self.isRunning = false
+                    self.frameCoalescer?.cancel()
+                    self.frameCoalescer = nil
+                    self.currentFrame = nil
+                }
+            }
+        }
     }
 
+    /// Immediately marks capture stopped and schedules hardware teardown on the
+    /// dedicated serial background queue without blocking the main thread.
     public func stop() {
         isRunning = false
+        isSessionRunning = false
         frameCoalescer?.cancel()
         frameCoalescer = nil
-        captureSession?.stopRunning()
-        captureSession = nil
+        currentFrame = nil
+
+        guard let generation = coordinator.commitIntent(.stopped) else { return }
+        activeGeneration = generation
+        coordinator.enqueueReconcile(
+            generation: generation,
+            desired: .stopped,
+            frameHandler: nil,
+            onCompleted: nil
+        )
+    }
+
+    /// Waits for all queued background session operations to finish. Used in tests.
+    func waitForPendingOperations() async {
+        await coordinator.waitUntilIdle()
+        await Task.yield()
+    }
+}
+
+private final class CameraSessionCoordinator: @unchecked Sendable {
+    private struct IntentState: Sendable {
+        var generation: UInt64 = 0
+        var desired: CameraDesiredState = .stopped
+    }
+
+    private let backend: any CameraSessionControlling
+    private let sessionQueue: DispatchQueue
+    private let intentLock = OSAllocatedUnfairLock(initialState: IntentState())
+
+    // Accessed exclusively on `sessionQueue`.
+    private var activeDeviceID: String?
+    private var activeCaptureFrames = false
+
+    var captureSession: AVCaptureSession {
+        backend.captureSession
+    }
+
+    init(backend: any CameraSessionControlling, sessionQueue: DispatchQueue) {
+        self.backend = backend
+        self.sessionQueue = sessionQueue
+    }
+
+    /// Records `desired` if it differs from the latest intent and returns its
+    /// monotonically increasing generation, or `nil` when unchanged.
+    func commitIntent(_ desired: CameraDesiredState) -> UInt64? {
+        intentLock.withLock { state in
+            if state.desired == desired {
+                return nil
+            }
+            state.generation &+= 1
+            state.desired = desired
+            return state.generation
+        }
+    }
+
+    func enqueueReconcile(
+        generation: UInt64,
+        desired: CameraDesiredState,
+        frameHandler: (@Sendable (CGImage) -> Void)?,
+        onCompleted: (@Sendable (_ generation: UInt64, _ isSessionRunning: Bool) -> Void)?
+    ) {
+        sessionQueue.async { [self] in
+            self.reconcile(
+                generation: generation,
+                expectedDesired: desired,
+                frameHandler: frameHandler,
+                onCompleted: onCompleted
+            )
+        }
+    }
+
+    func shutdown() {
+        let generation: UInt64 = intentLock.withLock { state in
+            state.generation &+= 1
+            state.desired = .stopped
+            return state.generation
+        }
+        sessionQueue.async { [self] in
+            self.reconcile(
+                generation: generation,
+                expectedDesired: .stopped,
+                frameHandler: nil,
+                onCompleted: nil
+            )
+        }
+    }
+
+    func waitUntilIdle() async {
+        await withCheckedContinuation { continuation in
+            sessionQueue.async {
+                continuation.resume()
+            }
+        }
+    }
+
+    private func isCurrent(_ generation: UInt64) -> Bool {
+        intentLock.withLock { $0.generation == generation }
+    }
+
+    private func resetDesiredToStoppedIfCurrent(_ generation: UInt64) {
+        intentLock.withLock { state in
+            if state.generation == generation {
+                state.desired = .stopped
+            }
+        }
+    }
+
+    private func reconcile(
+        generation: UInt64,
+        expectedDesired: CameraDesiredState,
+        frameHandler: (@Sendable (CGImage) -> Void)?,
+        onCompleted: (@Sendable (_ generation: UInt64, _ isSessionRunning: Bool) -> Void)?
+    ) {
+        // Coalesce superseded intents without touching hardware.
+        guard isCurrent(generation) else { return }
+
+        switch expectedDesired {
+        case .stopped:
+            backend.stopRunningAndTeardown()
+            activeDeviceID = nil
+            activeCaptureFrames = false
+            guard isCurrent(generation) else { return }
+            onCompleted?(generation, false)
+
+        case let .running(deviceID, captureFrames):
+            let needsConfigure =
+                activeDeviceID != deviceID
+                || activeCaptureFrames != captureFrames
+                || !backend.isRunningOnSessionQueue
+
+            if needsConfigure {
+                let configured = backend.configure(
+                    deviceID: deviceID,
+                    captureFrames: captureFrames,
+                    frameHandler: frameHandler
+                )
+                guard configured else {
+                    activeDeviceID = nil
+                    activeCaptureFrames = false
+                    resetDesiredToStoppedIfCurrent(generation)
+                    guard isCurrent(generation) else { return }
+                    onCompleted?(generation, false)
+                    return
+                }
+
+                // A newer stop/switch may have arrived while opening the device input.
+                guard isCurrent(generation) else {
+                    if intentLock.withLock({ $0.desired }) == .stopped {
+                        backend.stopRunningAndTeardown()
+                        activeDeviceID = nil
+                        activeCaptureFrames = false
+                    }
+                    return
+                }
+
+                backend.startRunning()
+            }
+
+            // A newer stop/switch may have arrived while `startRunning()` blocked.
+            guard isCurrent(generation) else {
+                if intentLock.withLock({ $0.desired }) == .stopped {
+                    backend.stopRunningAndTeardown()
+                    activeDeviceID = nil
+                    activeCaptureFrames = false
+                }
+                return
+            }
+
+            let runningNow = backend.isRunningOnSessionQueue
+            if runningNow {
+                activeDeviceID = deviceID
+                activeCaptureFrames = captureFrames
+            } else {
+                activeDeviceID = nil
+                activeCaptureFrames = false
+                resetDesiredToStoppedIfCurrent(generation)
+            }
+            onCompleted?(generation, runningNow)
+        }
+    }
+}
+
+private final class AVCaptureSessionController: CameraSessionControlling, @unchecked Sendable {
+    let captureSession = AVCaptureSession()
+    private let videoOutputQueue = DispatchQueue(
+        label: "com.capso.camera.videoOutput",
+        qos: .userInteractive
+    )
+    private var videoOutput: AVCaptureVideoDataOutput?
+    private var frameDelegate: CameraFrameDelegate?
+
+    var isRunningOnSessionQueue: Bool {
+        captureSession.isRunning
+    }
+
+    func configure(
+        deviceID: String,
+        captureFrames: Bool,
+        frameHandler: (@Sendable (CGImage) -> Void)?
+    ) -> Bool {
+        guard let device = AVCaptureDevice(uniqueID: deviceID) else {
+            stopRunningAndTeardown()
+            return false
+        }
+
+        let input: AVCaptureDeviceInput
+        do {
+            input = try AVCaptureDeviceInput(device: device)
+        } catch {
+            stopRunningAndTeardown()
+            return false
+        }
+
+        var didAddInput = false
+        captureSession.beginConfiguration()
+        if captureSession.canSetSessionPreset(.medium) {
+            captureSession.sessionPreset = .medium
+        }
+
+        for existingInput in captureSession.inputs {
+            captureSession.removeInput(existingInput)
+        }
+        for existingOutput in captureSession.outputs {
+            captureSession.removeOutput(existingOutput)
+        }
+        videoOutput?.setSampleBufferDelegate(nil, queue: nil)
         videoOutput = nil
         frameDelegate = nil
-        currentFrame = nil
+
+        if captureSession.canAddInput(input) {
+            captureSession.addInput(input)
+            didAddInput = true
+
+            if captureFrames, let frameHandler {
+                let output = AVCaptureVideoDataOutput()
+                output.alwaysDiscardsLateVideoFrames = true
+                output.videoSettings = [
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+                ]
+                let delegate = CameraFrameDelegate(onFrame: frameHandler)
+                output.setSampleBufferDelegate(delegate, queue: videoOutputQueue)
+                if captureSession.canAddOutput(output) {
+                    captureSession.addOutput(output)
+                    videoOutput = output
+                    frameDelegate = delegate
+                }
+            }
+        }
+        captureSession.commitConfiguration()
+
+        if !didAddInput {
+            stopRunningAndTeardown()
+        }
+        return didAddInput
+    }
+
+    func startRunning() {
+        if !captureSession.isRunning {
+            captureSession.startRunning()
+        }
+    }
+
+    func stopRunningAndTeardown() {
+        if captureSession.isRunning {
+            captureSession.stopRunning()
+        }
+        videoOutput?.setSampleBufferDelegate(nil, queue: nil)
+        videoOutput = nil
+        frameDelegate = nil
+        guard !captureSession.inputs.isEmpty || !captureSession.outputs.isEmpty else { return }
+        captureSession.beginConfiguration()
+        for existingInput in captureSession.inputs {
+            captureSession.removeInput(existingInput)
+        }
+        for existingOutput in captureSession.outputs {
+            captureSession.removeOutput(existingOutput)
+        }
+        captureSession.commitConfiguration()
     }
 }
 
@@ -192,9 +556,9 @@ final class CameraFrameCoalescer: @unchecked Sendable {
 
 private final class CameraFrameDelegate: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
     private let ciContext = CIContext(options: [.cacheIntermediates: false])
-    private let onFrame: (CGImage) -> Void
+    private let onFrame: @Sendable (CGImage) -> Void
 
-    init(onFrame: @escaping (CGImage) -> Void) {
+    init(onFrame: @escaping @Sendable (CGImage) -> Void) {
         self.onFrame = onFrame
     }
 

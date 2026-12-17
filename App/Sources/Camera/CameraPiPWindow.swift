@@ -1,40 +1,8 @@
 // App/Sources/Camera/CameraPiPWindow.swift
 import AppKit
-import SwiftUI
+import QuartzCore
 import CameraKit
 import SharedKit
-
-/// Hosts the SwiftUI PiP content and reports pointer enter/exit for fade-on-hover.
-@MainActor
-private final class CameraPiPTrackingHostingView<Content: View>: NSHostingView<Content> {
-    var onPointerInsideChange: ((Bool) -> Void)?
-
-    /// `CameraPiPWindow` is non-key (`canBecomeKey == false`); accepting first
-    /// mouse ensures clicks and drags reach `CameraPiPWindow.mouseDown` without
-    /// requiring an active or key window.
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        trackingAreas.forEach(removeTrackingArea)
-        let options: NSTrackingArea.Options = [
-            .mouseEnteredAndExited,
-            .activeAlways,
-            .inVisibleRect
-        ]
-        addTrackingArea(NSTrackingArea(rect: .zero, options: options, owner: self, userInfo: nil))
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        onPointerInsideChange?(true)
-        super.mouseEntered(with: event)
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        onPointerInsideChange?(false)
-        super.mouseExited(with: event)
-    }
-}
 
 @MainActor
 final class CameraPiPWindow: NSPanel {
@@ -46,7 +14,7 @@ final class CameraPiPWindow: NSPanel {
     private var resizeStartMouse: NSPoint?
     private var pendingResizeShorterDimension: CGFloat?
     private var isResizing = false
-    private var hostingView: CameraPiPTrackingHostingView<CameraPiPView>?
+    private var pipView: CameraPiPView?
     private let recordingFrame: CGRect?
     private var isPresentationMode = false
     private var isPresentationTransitioning = false
@@ -157,6 +125,12 @@ final class CameraPiPWindow: NSPanel {
         updateHoverInteraction(animated: false)
     }
 
+    override func close() {
+        stopClickThroughMouseMonitors()
+        pipView?.detachSession()
+        super.close()
+    }
+
     func togglePresentationMode() {
         guard !isPresentationTransitioning else { return }
 
@@ -178,11 +152,13 @@ final class CameraPiPWindow: NSPanel {
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.28
             context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            self.animator().setFrame(targetFrame, display: true)
+            self.animator().setFrame(targetFrame, display: false)
         } completionHandler: {
-            self.installContentView()
-            self.isPresentationTransitioning = false
-            self.updateHoverInteraction(animated: false)
+            MainActor.assumeIsolated {
+                self.updateContentAppearance()
+                self.isPresentationTransitioning = false
+                self.updateHoverInteraction(animated: false)
+            }
         }
     }
 
@@ -191,7 +167,7 @@ final class CameraPiPWindow: NSPanel {
         guard isPresentationMode else { return }
         guard let storedPiPFrame else {
             isPresentationMode = false
-            installContentView()
+            updateContentAppearance()
             restoreDefaultWindowMode()
             updateHoverInteraction(animated: true)
             return
@@ -205,13 +181,15 @@ final class CameraPiPWindow: NSPanel {
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.28
             context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            self.animator().setFrame(storedPiPFrame, display: true)
+            self.animator().setFrame(storedPiPFrame, display: false)
         } completionHandler: {
-            self.installContentView()
-            self.storedPiPFrame = nil
-            self.isPresentationTransitioning = false
-            self.restoreDefaultWindowMode()
-            self.updateHoverInteraction(animated: false)
+            MainActor.assumeIsolated {
+                self.updateContentAppearance()
+                self.storedPiPFrame = nil
+                self.isPresentationTransitioning = false
+                self.restoreDefaultWindowMode()
+                self.updateHoverInteraction(animated: false)
+            }
         }
     }
 
@@ -293,16 +271,19 @@ final class CameraPiPWindow: NSPanel {
             : CGSize(width: newShorter, height: newShorter / aspect)
 
         var newFrame = self.frame
-        // Keep top-left fixed while resizing synchronously without animation or view teardown.
+        // Keep top-left fixed while resizing without view teardown or synchronous redraw.
         newFrame.origin.y += newFrame.size.height - newSize.height
         newFrame.size = newSize
-        self.setFrame(newFrame, display: true, animate: false)
-        installContentView(shorterOverride: newShorter)
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        self.setFrame(newFrame, display: false, animate: false)
+        self.pipView?.updateGeometry(for: newSize)
+        CATransaction.commit()
     }
 
-    /// `isMovableByWindowBackground` doesn't move the window when the press lands on
-    /// the SwiftUI hosting view, so hand the drag to the window server once the
-    /// pointer has moved far enough that it can't be a click.
+    /// Hand window dragging to the window server once the pointer has moved
+    /// past `clickThreshold` so clicks still toggle presentation mode cleanly.
     private func beginWindowDragIfNeeded() {
         guard !isPresentationMode, !isWindowDragging,
               let dragStartEvent, let mouseDownPoint else { return }
@@ -438,7 +419,7 @@ final class CameraPiPWindow: NSPanel {
         return super.constrainFrameRect(frameRect, to: screen)
     }
 
-    /// Re-read settings and update the window's size + content view.
+    /// Re-read settings and update the window's size + content appearance.
     func applySettings() {
         // Presentation mode fills the recording area — don't shrink to the PiP preset size.
         if !isPresentationMode {
@@ -447,9 +428,9 @@ final class CameraPiPWindow: NSPanel {
             // Keep top-left fixed when resizing
             newFrame.origin.y += newFrame.size.height - newSize.height
             newFrame.size = newSize
-            self.setFrame(newFrame, display: true, animate: true)
+            self.setFrame(newFrame, display: false, animate: true)
         }
-        installContentView()
+        updateContentAppearance()
         updateHoverInteraction(animated: true)
     }
 
@@ -496,34 +477,31 @@ final class CameraPiPWindow: NSPanel {
         allowsPresentationFrameOutsideVisibleArea = false
     }
 
-    private func installContentView(shorterOverride: CGFloat? = nil) {
-        let shorter: CGFloat
-        if let shorterOverride {
-            shorter = shorterOverride
-        } else if settings.cameraCustomSizePt > 0 {
-            shorter = CGFloat(settings.cameraCustomSizePt)
-        } else {
-            shorter = settings.cameraSize.shorterDimension
-        }
-
+    private func installContentView() {
         let view = CameraPiPView(
             cameraManager: cameraManager,
-            shorterDimension: shorter,
             shape: isPresentationMode ? .square : settings.cameraShape,
             mirror: settings.cameraMirror,
             usePresentationChrome: isPresentationMode,
-            forcedSize: isPresentationMode ? self.frame.size : nil
+            frame: NSRect(origin: .zero, size: frame.size)
         )
-        if let existing = hostingView {
-            existing.rootView = view
-        } else {
-            let newHostingView = CameraPiPTrackingHostingView(rootView: view)
-            newHostingView.onPointerInsideChange = { [weak self] inside in
-                self?.handlePointerInsideChange(inside)
-            }
-            self.hostingView = newHostingView
-            self.contentView = newHostingView
+        view.onPointerInsideChange = { [weak self] inside in
+            self?.handlePointerInsideChange(inside)
         }
+        self.pipView = view
+        self.contentView = view
+    }
+
+    private func updateContentAppearance() {
+        guard let pipView else {
+            installContentView()
+            return
+        }
+        pipView.configure(
+            shape: isPresentationMode ? .square : settings.cameraShape,
+            mirror: settings.cameraMirror,
+            usePresentationChrome: isPresentationMode
+        )
     }
 
     private func handlePointerInsideChange(_ inside: Bool) {
