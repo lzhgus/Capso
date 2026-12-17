@@ -203,6 +203,57 @@ struct FreehandObjectTests {
         #expect(stroke.hitTest(point: CGPoint(x: 240, y: 240), threshold: 5))
     }
 
+    @Test("addPoint appends into reserved points storage without triggering CoW reallocation")
+    func incrementalAppendAvoidsCopyOnWriteBufferCopy() throws {
+        let stroke = FreehandObject(style: StrokeStyle(lineWidth: 5))
+        stroke.points.reserveCapacity(128)
+        #expect(stroke.addPoint(CGPoint(x: 0, y: 0), minimumDistance: 0))
+
+        let initialCapacity = stroke.points.capacity
+        #expect(initialCapacity >= 128)
+        let initialBaseAddress = try #require(
+            stroke.points.withUnsafeBufferPointer { $0.baseAddress }
+        )
+
+        for i in 1..<100 {
+            let dirtyRect = stroke.addPointReturningDirtyRect(
+                CGPoint(x: CGFloat(i) * 4, y: sin(CGFloat(i) * 0.2) * 30),
+                minimumDistance: 0
+            )
+            #expect(dirtyRect != nil)
+            let currentBaseAddress = stroke.points.withUnsafeBufferPointer { $0.baseAddress }
+            #expect(
+                currentBaseAddress == initialBaseAddress,
+                "Expected in-place append without CoW reallocation at point index \(i)"
+            )
+        }
+
+        let referencePath = BezierSmoothing.smoothPath(from: stroke.points)
+        #expect(stroke.smoothPath == referencePath)
+    }
+
+    @Test("addPoint after pre-populated points rebuilds incremental state and stays accurate")
+    func appendAfterPrePopulatedPoints() throws {
+        let initialPoints = [
+            CGPoint(x: 10, y: 20),
+            CGPoint(x: 40, y: 60),
+            CGPoint(x: 80, y: 30),
+        ]
+        let stroke = FreehandObject(points: initialPoints, style: StrokeStyle(lineWidth: 6))
+        let dirty1 = try #require(stroke.addPointReturningDirtyRect(CGPoint(x: 120, y: 70), minimumDistance: 0))
+        let dirty2 = try #require(stroke.addPointReturningDirtyRect(CGPoint(x: 160, y: 40), minimumDistance: 0))
+
+        #expect(!dirty1.isNull)
+        #expect(!dirty2.isNull)
+        let expectedPath = BezierSmoothing.smoothPath(from: stroke.points)
+        #expect(stroke.smoothPath == expectedPath)
+        assertRectEqual(
+            stroke.bounds,
+            expectedPath.boundingBoxOfPath.insetBy(dx: -6, dy: -6),
+            accuracy: 0.001
+        )
+    }
+
     @Test("copy stays isolated across mutations on original or copy")
     func copyIsolation() throws {
         let original = FreehandObject(

@@ -126,24 +126,22 @@ public final class FreehandObject: AnnotationObject, @unchecked Sendable {
             }
         }
 
-        let pointsBeforeAppend = points
+        let countBeforeAppend = points.count
         isPerformingInternalPointMutation = true
         points.append(point)
         isPerformingInternalPointMutation = false
-        let updatedPoints = points
         let padding = max(style.lineWidth, 1)
 
         let changedPathBounds: CGRect = cacheLock.withLock {
-            let state: IncrementalPathState
-            if let existing = _incrementalState, existing.pointCount == pointsBeforeAppend.count {
-                state = existing
+            let dirtyPathRect: CGRect
+            if let existing = _incrementalState, existing.pointCount == countBeforeAppend {
+                dirtyPathRect = Self.appendLatestPoint(in: points, to: existing)
             } else {
-                let rebuilt = Self.buildIncrementalState(from: pointsBeforeAppend)
+                let rebuilt = Self.buildIncrementalState(from: points)
                 _incrementalState = rebuilt
-                state = rebuilt
+                dirtyPathRect = rebuilt.totalPathBounds
             }
 
-            let dirtyPathRect = Self.appendLatestPoint(in: updatedPoints, to: state)
             _cachedFullPath = nil
             _cachedFullPathBounds = nil
             _cachedFullPathPointCount = 0
