@@ -15,9 +15,12 @@ public final class QuickAccessDragFileStore {
     public let directory: URL
     public let staleFileAge: TimeInterval
 
+    private static let autoPruneInterval: TimeInterval = 300
+
     private let fileManager: FileManager
     private let encoder: Encoder?
     private var cachedFileURLs: [UUID: URL] = [:]
+    private var lastAutoPruneDate: Date?
 
     public init(
         directory: URL? = nil,
@@ -42,11 +45,11 @@ public final class QuickAccessDragFileStore {
         sourceWindowTitle: String? = nil,
         template: String? = nil
     ) throws -> URL {
-        try prepareStorage()
-
         if let cachedURL = cachedFileURLs[id], fileManager.isReadableFile(atPath: cachedURL.path) {
             return cachedURL
         }
+
+        try prepareStorage()
 
         guard let data = encodedData(from: image, output: output) else {
             throw QuickAccessDragFileStoreError.encodingFailed
@@ -144,7 +147,11 @@ public final class QuickAccessDragFileStore {
     private func prepareStorage() throws {
         do {
             try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-            _ = try pruneStaleFiles()
+            let now = Date()
+            if lastAutoPruneDate.map({ now.timeIntervalSince($0) >= Self.autoPruneInterval }) ?? true {
+                _ = try pruneStaleFiles(referenceDate: now)
+                lastAutoPruneDate = now
+            }
         } catch {
             throw QuickAccessDragFileStoreError.storageUnavailable
         }

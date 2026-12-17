@@ -157,9 +157,13 @@ private extension ShareProvider {
 }
 
 extension String {
-    func sharePercentEncoded() -> String {
+    private static let sharePercentAllowed: CharacterSet = {
         var allowed = CharacterSet.alphanumerics
         allowed.insert(charactersIn: "-._~")
-        return addingPercentEncoding(withAllowedCharacters: allowed) ?? self
+        return allowed
+    }()
+
+    func sharePercentEncoded() -> String {
+        addingPercentEncoding(withAllowedCharacters: Self.sharePercentAllowed) ?? self
     }
 }

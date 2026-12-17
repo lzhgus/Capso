@@ -39,16 +39,40 @@ public final class SpotlightObject: AnnotationObject, @unchecked Sendable {
     public static func renderDim(for objects: [any AnnotationObject], extra: CGRect? = nil, canvas: CGRect, in ctx: CGContext) {
         let holes = objects.compactMap { ($0 as? SpotlightObject)?.rect } + (extra.map { [$0] } ?? [])
         guard !holes.isEmpty else { return }
+
         ctx.saveGState()
-        ctx.beginTransparencyLayer(auxiliaryInfo: nil)
         ctx.setFillColor(CGColor(gray: 0, alpha: dimOpacity))
-        ctx.fill(canvas)
-        ctx.setBlendMode(.clear)
-        for hole in holes {
-            ctx.addPath(CGPath(roundedRect: hole, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil))
-            ctx.fillPath()
+        if hasOverlappingHoles(holes) {
+            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+            ctx.fill(canvas)
+            ctx.setBlendMode(.clear)
+            for hole in holes {
+                let r = min(cornerRadius, hole.width / 2, hole.height / 2)
+                ctx.addPath(CGPath(roundedRect: hole, cornerWidth: r, cornerHeight: r, transform: nil))
+                ctx.fillPath()
+            }
+            ctx.endTransparencyLayer()
+        } else {
+            ctx.clip(to: canvas)
+            let path = CGMutablePath()
+            path.addRect(canvas)
+            for hole in holes {
+                let r = min(cornerRadius, hole.width / 2, hole.height / 2)
+                path.addRoundedRect(in: hole, cornerWidth: r, cornerHeight: r)
+            }
+            ctx.addPath(path)
+            ctx.fillPath(using: .evenOdd)
         }
-        ctx.endTransparencyLayer()
         ctx.restoreGState()
+    }
+
+    private static func hasOverlappingHoles(_ holes: [CGRect]) -> Bool {
+        guard holes.count > 1 else { return false }
+        for i in 0..<holes.count {
+            for j in (i + 1)..<holes.count where holes[i].intersects(holes[j]) {
+                return true
+            }
+        }
+        return false
     }
 }

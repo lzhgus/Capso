@@ -23,8 +23,6 @@ public struct ZoomInterpolator: Sendable {
     private let segments: [ZoomSegment]
     /// Camera paths for follow-cursor segments, aligned with `segments`.
     private let followPaths: [CursorFollowPath?]
-    private let frameWidth: Double
-    private let frameHeight: Double
 
     // MARK: - Init
 
@@ -37,8 +35,6 @@ public struct ZoomInterpolator: Sendable {
             guard case .followCursor = segment.focusMode, let cursorTimeline else { return nil }
             return CursorFollowPath(timeline: cursorTimeline, from: segment.startTime, to: segment.endTime)
         }
-        self.frameWidth = frameSize.width
-        self.frameHeight = frameSize.height
     }
 
     // MARK: - Public API
@@ -58,9 +54,7 @@ public struct ZoomInterpolator: Sendable {
         at time: TimeInterval,
         cursorPosition: (x: Double, y: Double)?
     ) -> FrameTransform {
-        guard let index = segments.indices.last(where: {
-            segments[$0].startTime <= time && time < effectiveEnd(ofSegmentAt: $0)
-        }) else {
+        guard let index = activeSegmentIndex(at: time) else {
             return .identity
         }
         let segment = segments[index]
@@ -74,12 +68,27 @@ public struct ZoomInterpolator: Sendable {
             let from = followsPrevious
                 ? fullTransform(ofSegmentAt: index - 1, time: time, cursorPosition: cursorPosition)
                 : Self.unzoomed
-            return blend(from: from, to: target, progress: easeInOutCubic((time - segment.startTime) / ramp))
+            return blend(from: from, to: target, progress: EditorEasing.easeInOutCubic((time - segment.startTime) / ramp))
         }
         if ramp > 0, !hasNext, time > segment.endTime - ramp {
-            return blend(from: target, to: Self.unzoomed, progress: easeInOutCubic((time - (segment.endTime - ramp)) / ramp))
+            return blend(from: target, to: Self.unzoomed, progress: EditorEasing.easeInOutCubic((time - (segment.endTime - ramp)) / ramp))
         }
         return target
+    }
+
+    private func activeSegmentIndex(at time: TimeInterval) -> Int? {
+        guard !segments.isEmpty, segments[0].startTime <= time else { return nil }
+        var lo = 0
+        var hi = segments.count - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if segments[mid].startTime <= time {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        return time < effectiveEnd(ofSegmentAt: lo) ? lo : nil
     }
 
     // MARK: - Internal Helpers
@@ -87,24 +96,32 @@ public struct ZoomInterpolator: Sendable {
     /// Where segments overlap, the later-starting one wins: earlier segments are
     /// cut into the parts before and after it. The result is sorted and disjoint.
     static func resolvingOverlaps(_ segments: [ZoomSegment]) -> [ZoomSegment] {
+        let sorted = segments.sorted { $0.startTime < $1.startTime }
         var resolved: [ZoomSegment] = []
-        for segment in segments.sorted(by: { $0.startTime < $1.startTime }) {
-            resolved = resolved.flatMap { earlier -> [ZoomSegment] in
-                guard earlier.startTime < segment.endTime, segment.startTime < earlier.endTime else { return [earlier] }
-                var pieces: [ZoomSegment] = []
+        resolved.reserveCapacity(sorted.count)
+        var nextResolved: [ZoomSegment] = []
+        nextResolved.reserveCapacity(sorted.count)
+
+        for segment in sorted {
+            nextResolved.removeAll(keepingCapacity: true)
+            for earlier in resolved {
+                if earlier.endTime <= segment.startTime || segment.endTime <= earlier.startTime {
+                    nextResolved.append(earlier)
+                    continue
+                }
                 if earlier.startTime < segment.startTime {
                     var before = earlier
                     before.endTime = segment.startTime
-                    pieces.append(before)
+                    nextResolved.append(before)
                 }
                 if segment.endTime < earlier.endTime {
                     var after = earlier
                     after.startTime = segment.endTime
-                    pieces.append(after)
+                    nextResolved.append(after)
                 }
-                return pieces
             }
-            resolved.append(segment)
+            nextResolved.append(segment)
+            swap(&resolved, &nextResolved)
         }
         return resolved.sorted { $0.startTime < $1.startTime }
     }
@@ -180,9 +197,11 @@ public struct ZoomInterpolator: Sendable {
             return viewportHalf + t * (1.0 - 2.0 * viewportHalf)
         }
     }
+}
 
+enum EditorEasing {
     /// Slow start and slow finish.
-    private func easeInOutCubic(_ t: Double) -> Double {
+    static func easeInOutCubic(_ t: Double) -> Double {
         let t = min(max(t, 0), 1)
         return t < 0.5 ? 4 * t * t * t : 1 - pow(-2 * t + 2, 3) / 2
     }

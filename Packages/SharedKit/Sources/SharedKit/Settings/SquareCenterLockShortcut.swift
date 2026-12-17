@@ -134,20 +134,39 @@ public struct SquareCenterLockShortcut: Equatable, Sendable {
     }
 
     private static let layoutLock = NSLock()
+    private nonisolated(unsafe) static var cachedLayoutData: Data?
+    private nonisolated(unsafe) static var layoutObserverInstalled = false
 
-    /// Layout-aware glyph for `keyCode` with no modifiers, so Shift+; records as
-    /// ";" rather than ":".
-    private static func unshiftedCharacter(for keyCode: UInt16) -> String? {
-        layoutLock.lock()
-        defer { layoutLock.unlock() }
-
-        guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue() else {
-            return nil
+    private static func currentKeyboardLayoutDataLocked() -> Data? {
+        if !layoutObserverInstalled {
+            layoutObserverInstalled = true
+            DistributedNotificationCenter.default().addObserver(
+                forName: Notification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),
+                object: nil,
+                queue: nil
+            ) { _ in
+                layoutLock.withLock { cachedLayoutData = nil }
+            }
         }
-        guard let cfDataPtr = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else {
+        if let cachedLayoutData {
+            return cachedLayoutData
+        }
+        guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let cfDataPtr = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else {
             return nil
         }
         let data = Unmanaged<CFData>.fromOpaque(cfDataPtr).takeUnretainedValue() as Data
+        cachedLayoutData = data
+        return data
+    }
+
+    /// Layout-aware glyph for `keyCode` with no modifiers, so Shift+; records as
+    /// ";" rather than ":". Shared with `EffectsKit` to avoid duplicating TIS calls.
+    public static func unshiftedCharacter(for keyCode: UInt16) -> String? {
+        layoutLock.lock()
+        defer { layoutLock.unlock() }
+
+        guard let data = currentKeyboardLayoutDataLocked() else { return nil }
         return data.withUnsafeBytes { raw -> String? in
             guard let base = raw.bindMemory(to: UCKeyboardLayout.self).baseAddress else {
                 return nil

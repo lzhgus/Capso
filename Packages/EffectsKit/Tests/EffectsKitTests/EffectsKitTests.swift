@@ -1,8 +1,9 @@
-import XCTest
+import Testing
 
-final class EffectsKitTests: XCTestCase {
-    func testPlaceholder() {
-        // Placeholder — add real tests here
-        XCTAssertTrue(true)
+@Suite("EffectsKit")
+struct EffectsKitTests {
+    @Test("placeholder")
+    func placeholder() {
+        #expect(true)
     }
 }

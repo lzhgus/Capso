@@ -34,6 +34,7 @@ public final class FreehandObject: AnnotationObject, @unchecked Sendable {
     }
 
     public func hitTest(point: CGPoint, threshold: CGFloat) -> Bool {
+        guard bounds.insetBy(dx: -threshold, dy: -threshold).contains(point) else { return false }
         let strokedPath = smoothPath.copy(
             strokingWithWidth: style.lineWidth + threshold * 2,
             lineCap: .round, lineJoin: .round, miterLimit: 0

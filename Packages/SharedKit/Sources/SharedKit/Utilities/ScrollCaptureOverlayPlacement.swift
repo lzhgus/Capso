@@ -34,14 +34,14 @@ public enum ScrollCaptureOverlayPlacement {
         } else if aboveY + height <= visible.maxY - margin {
             y = aboveY
         } else {
-            y = clampedOrigin(
+            y = OverlayPlacementMath.clampedOrigin(
                 value: selection.minY + margin,
                 lowerBound: visible.minY + margin,
                 upperBound: visible.maxY - height - margin
             )
         }
 
-        let x = clampedOrigin(
+        let x = OverlayPlacementMath.clampedOrigin(
             value: selection.midX - width / 2,
             lowerBound: visible.minX + margin,
             upperBound: visible.maxX - width - margin
@@ -83,21 +83,12 @@ public enum ScrollCaptureOverlayPlacement {
         }
         guard let x else { return nil }
 
-        let y = clampedOrigin(
+        let y = OverlayPlacementMath.clampedOrigin(
             value: selection.midY - height / 2,
             lowerBound: visible.minY + margin,
             upperBound: visible.maxY - height - margin
         )
 
         return CGRect(x: x, y: y, width: width, height: height)
-    }
-
-    private static func clampedOrigin(
-        value: CGFloat,
-        lowerBound: CGFloat,
-        upperBound: CGFloat
-    ) -> CGFloat {
-        guard lowerBound <= upperBound else { return lowerBound }
-        return max(lowerBound, min(value, upperBound))
     }
 }

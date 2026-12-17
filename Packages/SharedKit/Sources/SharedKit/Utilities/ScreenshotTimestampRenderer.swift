@@ -41,21 +41,32 @@ public enum ScreenshotTimestampFormat: String, CaseIterable, Sendable {
         }
     }
 
+    private static let formatterLock = NSLock()
+    private nonisolated(unsafe) static var cachedFormatters: [ScreenshotTimestampFormat: DateFormatter] = [:]
+
     public func string(from date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = .current
-        formatter.timeZone = .current
-        switch self {
-        case .dateTime:
-            formatter.dateFormat = "yyyy-MM-dd HH:mm"
-        case .date:
-            formatter.dateFormat = "yyyy-MM-dd"
-        case .time:
-            formatter.dateFormat = "HH:mm:ss"
-        case .iso8601:
-            formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ssZZZZZ"
+        Self.formatterLock.withLock {
+            let formatter: DateFormatter
+            if let existing = Self.cachedFormatters[self] {
+                formatter = existing
+            } else {
+                formatter = DateFormatter()
+                switch self {
+                case .dateTime:
+                    formatter.dateFormat = "yyyy-MM-dd HH:mm"
+                case .date:
+                    formatter.dateFormat = "yyyy-MM-dd"
+                case .time:
+                    formatter.dateFormat = "HH:mm:ss"
+                case .iso8601:
+                    formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ssZZZZZ"
+                }
+                Self.cachedFormatters[self] = formatter
+            }
+            formatter.locale = .current
+            formatter.timeZone = .current
+            return formatter.string(from: date)
         }
-        return formatter.string(from: date)
     }
 }
 

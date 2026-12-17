@@ -79,10 +79,19 @@ public enum TextRecognizer {
         }
     }
 
-    private static func fastLanguages() -> [String] {
+    private static let urlPattern: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"https?://[^\s]+"#,
+        options: .caseInsensitive
+    )
+
+    private static let cachedFastLanguages: [String] = {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .fast
         return (try? request.supportedRecognitionLanguages()) ?? []
+    }()
+
+    private static func fastLanguages() -> [String] {
+        cachedFastLanguages
     }
 
     private static func recognizeWithVision(
@@ -107,12 +116,8 @@ public enum TextRecognizer {
                     return
                 }
 
-                let urlPattern = try? NSRegularExpression(
-                    pattern: #"https?://[^\s]+"#,
-                    options: .caseInsensitive
-                )
-
                 var regions: [TextRegion] = []
+                regions.reserveCapacity(observations.count)
                 for observation in observations {
                     guard let candidate = observation.topCandidates(1).first else { continue }
 
@@ -127,7 +132,7 @@ public enum TextRecognizer {
 
                     let text = candidate.string
                     var isURL = false
-                    if detectURLs, let urlPattern {
+                    if detectURLs, let urlPattern = Self.urlPattern {
                         let range = NSRange(text.startIndex..., in: text)
                         isURL = urlPattern.firstMatch(in: text, range: range) != nil
                     }
@@ -140,13 +145,9 @@ public enum TextRecognizer {
                     ))
                 }
 
-                // Sort top-to-bottom, then left-to-right
-                regions.sort { a, b in
-                    if abs(a.boundingBox.minY - b.boundingBox.minY) < 10 {
-                        return a.boundingBox.minX < b.boundingBox.minX
-                    }
-                    return a.boundingBox.minY < b.boundingBox.minY
-                }
+                // Sort top-to-bottom with strict weak ordering, then cluster rows
+                // within a 10px Y tolerance and sort each row left-to-right.
+                regions = sortTopToBottomLeftToRight(regions, rowTolerance: 10)
 
                 oneShot.resume(returning: regions)
             }
@@ -169,6 +170,37 @@ public enum TextRecognizer {
                 }
             }
         }
+    }
+
+    static func sortTopToBottomLeftToRight(
+        _ regions: [TextRegion],
+        rowTolerance: CGFloat
+    ) -> [TextRegion] {
+        guard regions.count > 1 else { return regions }
+        let byY = regions.sorted {
+            if $0.boundingBox.minY != $1.boundingBox.minY {
+                return $0.boundingBox.minY < $1.boundingBox.minY
+            }
+            return $0.boundingBox.minX < $1.boundingBox.minX
+        }
+
+        var ordered: [TextRegion] = []
+        ordered.reserveCapacity(byY.count)
+        var rowStart = 0
+        while rowStart < byY.count {
+            let anchorY = byY[rowStart].boundingBox.minY
+            var rowEnd = rowStart + 1
+            while rowEnd < byY.count && (byY[rowEnd].boundingBox.minY - anchorY) < rowTolerance {
+                rowEnd += 1
+            }
+            if rowEnd - rowStart > 1 {
+                ordered.append(contentsOf: byY[rowStart..<rowEnd].sorted { $0.boundingBox.minX < $1.boundingBox.minX })
+            } else {
+                ordered.append(byY[rowStart])
+            }
+            rowStart = rowEnd
+        }
+        return ordered
     }
 
     /// Prewarm Vision's text-recognition models so the first real OCR request

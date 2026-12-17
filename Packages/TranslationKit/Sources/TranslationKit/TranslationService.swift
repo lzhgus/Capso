@@ -1,7 +1,6 @@
 // Packages/TranslationKit/Sources/TranslationKit/TranslationService.swift
 import Foundation
 import OCRKit
-import NaturalLanguage
 
 /// High-level translation façade used by the app.
 /// Input: already-OCR'd `TextRegion`s + a target BCP-47 code.
@@ -30,7 +29,7 @@ public actor TranslationService {
         // when attached to our hidden driver window. Fall back to the user's
         // current locale if detection is inconclusive.
         let combined = meaningful.map(\.text).joined(separator: "\n")
-        let detectedFrom = Self.detectLanguage(combined)
+        let detectedFrom = LanguageDetection.detect(combined)
 
         let sessionResult = try await session.translate(
             meaningful.map(\.text),
@@ -56,16 +55,5 @@ public actor TranslationService {
                 detectedSource: Locale.Language(identifier: sessionResult.detectedSource)
             )
         }
-    }
-
-    /// Detect the dominant language of a piece of text using Apple's
-    /// NaturalLanguage framework. Returns a BCP-47 code (e.g. "en", "zh-Hans").
-    /// Returns `nil` if detection is inconclusive — caller decides the fallback.
-    private static func detectLanguage(_ text: String) -> String? {
-        let recognizer = NLLanguageRecognizer()
-        recognizer.processString(text)
-        guard let lang = recognizer.dominantLanguage else { return nil }
-        // NLLanguage raw values are BCP-47 already (e.g. "en", "zh-Hans", "ja")
-        return lang.rawValue
     }
 }

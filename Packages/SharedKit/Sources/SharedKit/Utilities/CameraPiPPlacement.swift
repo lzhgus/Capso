@@ -124,20 +124,22 @@ public enum CameraPiPPlacement {
         margin: CGFloat = visibleMargin
     ) -> CGRect {
         var clampedFrame = frame
-        clampedFrame.origin.x = clampedOrigin(
+        clampedFrame.origin.x = OverlayPlacementMath.clampedOrigin(
             value: frame.origin.x,
             lowerBound: visibleFrame.minX + margin,
             upperBound: visibleFrame.maxX - frame.width - margin
         )
-        clampedFrame.origin.y = clampedOrigin(
+        clampedFrame.origin.y = OverlayPlacementMath.clampedOrigin(
             value: frame.origin.y,
             lowerBound: visibleFrame.minY + margin,
             upperBound: visibleFrame.maxY - frame.height - margin
         )
         return clampedFrame
     }
+}
 
-    private static func clampedOrigin(
+enum OverlayPlacementMath {
+    static func clampedOrigin(
         value: CGFloat,
         lowerBound: CGFloat,
         upperBound: CGFloat

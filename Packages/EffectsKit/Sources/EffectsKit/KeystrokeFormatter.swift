@@ -1,6 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
-import CoreServices
+import SharedKit
 
 // Keystroke label mapping is adapted from KeyCastr
 // (https://github.com/keycastr/keycastr), which is licensed under the
@@ -136,38 +136,7 @@ public enum KeystrokeFormatter {
     }
 
     private static func translateKeyCode(_ keyCode: UInt16) -> String {
-        guard let source = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue() else {
-            return ""
-        }
-        guard let cfDataPtr = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else {
-            return ""
-        }
-        let data = Unmanaged<CFData>.fromOpaque(cfDataPtr).takeUnretainedValue() as Data
-        return data.withUnsafeBytes { raw -> String in
-            guard let base = raw.bindMemory(to: UCKeyboardLayout.self).baseAddress else { return "" }
-            var deadKeyState: UInt32 = 0
-            var chars = [UniChar](repeating: 0, count: 4)
-            var actualLength = 0
-            let status = chars.withUnsafeMutableBufferPointer { buffer -> OSStatus in
-                var length = 0
-                let result = UCKeyTranslate(
-                    base,
-                    keyCode,
-                    UInt16(kUCKeyActionDisplay),
-                    0,
-                    UInt32(LMGetKbdType()),
-                    OptionBits(kUCKeyTranslateNoDeadKeysBit),
-                    &deadKeyState,
-                    buffer.count,
-                    &length,
-                    buffer.baseAddress
-                )
-                actualLength = length
-                return result
-            }
-            guard status == noErr, actualLength > 0 else { return "" }
-            return String(utf16CodeUnits: chars, count: actualLength)
-        }
+        SquareCenterLockShortcut.unshiftedCharacter(for: keyCode) ?? ""
     }
 
     private static func isModifierKeyCode(_ keyCode: Int) -> Bool {

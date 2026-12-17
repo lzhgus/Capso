@@ -17,6 +17,23 @@ public enum ClipboardPinContentReader {
     private static let maxImagePixelCount = 40_000_000
     private static let maxImageDimension = 32_768
 
+    private static let scriptStyleRegex = try! NSRegularExpression(
+        pattern: #"<(script|style)\b[^>]*>.*?</\1\s*>"#,
+        options: [.caseInsensitive, .dotMatchesLineSeparators]
+    )
+    private static let blockBreakRegex = try! NSRegularExpression(
+        pattern: #"<\s*(br\s*/?|/\s*(p|div|li|h[1-6]|tr))\s*>"#,
+        options: [.caseInsensitive, .dotMatchesLineSeparators]
+    )
+    private static let htmlTagRegex = try! NSRegularExpression(
+        pattern: #"<[^>]+>"#,
+        options: [.caseInsensitive, .dotMatchesLineSeparators]
+    )
+    private static let namedHTMLEntities: [String: String] = [
+        "amp": "&", "lt": "<", "gt": ">", "quot": "\"",
+        "apos": "'", "#39": "'", "nbsp": " ",
+    ]
+
     private enum ImageReadResult {
         case image(CGImage)
         case tooLarge
@@ -32,11 +49,18 @@ public enum ClipboardPinContentReader {
     }
 
     static func attributedText(from pasteboard: NSPasteboard) -> NSAttributedString? {
-        for (pasteboardType, documentType) in [
-            (NSPasteboard.PasteboardType.rtfd, NSAttributedString.DocumentType.rtfd),
-            (.rtf, .rtf),
+        attributedText(
+            rtfdData: pasteboard.data(forType: .rtfd),
+            rtfData: pasteboard.data(forType: .rtf)
+        )
+    }
+
+    private static func attributedText(rtfdData: Data?, rtfData: Data?) -> NSAttributedString? {
+        for (data, documentType) in [
+            (rtfdData, NSAttributedString.DocumentType.rtfd),
+            (rtfData, NSAttributedString.DocumentType.rtf),
         ] {
-            guard let data = pasteboard.data(forType: pasteboardType) else { continue }
+            guard let data else { continue }
             if let attributed = try? NSAttributedString(
                 data: data,
                 options: [.documentType: documentType],
@@ -50,17 +74,13 @@ public enum ClipboardPinContentReader {
 
     static func htmlText(from pasteboard: NSPasteboard) -> String? {
         guard let html = pasteboard.string(forType: .html) else { return nil }
-        var text = replacingMatches(
-            in: html,
-            pattern: #"<(script|style)\b[^>]*>.*?</\1\s*>"#,
-            with: ""
-        )
-        text = replacingMatches(
-            in: text,
-            pattern: #"<\s*(br\s*/?|/\s*(p|div|li|h[1-6]|tr))\s*>"#,
-            with: "\n"
-        )
-        text = replacingMatches(in: text, pattern: #"<[^>]+>"#, with: "")
+        return htmlText(fromHTML: html)
+    }
+
+    private static func htmlText(fromHTML html: String) -> String? {
+        var text = replacingMatches(in: html, using: scriptStyleRegex, with: "")
+        text = replacingMatches(in: text, using: blockBreakRegex, with: "\n")
+        text = replacingMatches(in: text, using: htmlTagRegex, with: "")
         text = decodeHTMLEntities(in: text)
 
         let lines = text.components(separatedBy: .newlines)
@@ -71,7 +91,10 @@ public enum ClipboardPinContentReader {
     }
 
     static func fileListText(from pasteboard: NSPasteboard) -> String? {
-        let urls = fileURLs(from: pasteboard)
+        fileListText(for: fileURLs(from: pasteboard))
+    }
+
+    private static func fileListText(for urls: [URL]) -> String? {
         guard !urls.isEmpty else { return nil }
 
         let displayed = urls.prefix(100).map { url in
@@ -96,15 +119,9 @@ public enum ClipboardPinContentReader {
 
     private static func replacingMatches(
         in string: String,
-        pattern: String,
+        using expression: NSRegularExpression,
         with replacement: String
     ) -> String {
-        guard let expression = try? NSRegularExpression(
-            pattern: pattern,
-            options: [.caseInsensitive, .dotMatchesLineSeparators]
-        ) else {
-            return string
-        }
         let range = NSRange(string.startIndex..., in: string)
         return expression.stringByReplacingMatches(
             in: string,
@@ -114,11 +131,8 @@ public enum ClipboardPinContentReader {
     }
 
     private static func decodeHTMLEntities(in string: String) -> String {
-        let namedEntities = [
-            "amp": "&", "lt": "<", "gt": ">", "quot": "\"",
-            "apos": "'", "#39": "'", "nbsp": " ",
-        ]
         var result = ""
+        result.reserveCapacity(string.count)
         var index = string.startIndex
         while index < string.endIndex {
             guard string[index] == "&" else {
@@ -146,7 +160,7 @@ public enum ClipboardPinContentReader {
 
             let entity = String(string[entityStart..<semicolon])
             let decoded: String?
-            if let named = namedEntities[entity.lowercased()] {
+            if let named = namedHTMLEntities[entity.lowercased()] {
                 decoded = named
             } else if entity.lowercased().hasPrefix("#x"),
                       let value = UInt32(entity.dropFirst(2), radix: 16),
@@ -175,7 +189,15 @@ public enum ClipboardPinContentReader {
         from pasteboard: NSPasteboard = .general,
         visibleFrame: CGRect? = nil
     ) -> ClipboardPinContentResult {
-        if isOversized(pasteboard) {
+        let rtfdData = pasteboard.data(forType: .rtfd)
+        let rtfData = pasteboard.data(forType: .rtf)
+        let htmlData = pasteboard.data(forType: .html)
+        let plainString = pasteboard.string(forType: .string)
+
+        if (rtfdData?.count ?? 0) > maxRichDataSize
+            || (rtfData?.count ?? 0) > maxRichDataSize
+            || (htmlData?.count ?? 0) > maxRichDataSize
+            || (plainString?.utf16.count ?? 0) > maxTextLength {
             return .tooLarge
         }
 
@@ -188,12 +210,12 @@ public enum ClipboardPinContentReader {
             }
         }
         if !urls.isEmpty,
-           let text = fileListText(from: pasteboard),
+           let text = fileListText(for: urls),
            let image = renderCard(plainAttributedString(text), visibleFrame: visibleFrame) {
             return .image(image)
         }
 
-        if let attributed = attributedText(from: pasteboard) {
+        if let attributed = attributedText(rtfdData: rtfdData, rtfData: rtfData) {
             let content = attributed.string.trimmingCharacters(in: .whitespacesAndNewlines)
             if !content.isEmpty {
                 guard attributed.length <= maxTextLength else { return .tooLarge }
@@ -209,15 +231,15 @@ public enum ClipboardPinContentReader {
         case .unsupported: break
         }
 
-        if let text = htmlText(from: pasteboard) {
+        if let html = htmlData.flatMap({ String(data: $0, encoding: .utf8) }) ?? pasteboard.string(forType: .html),
+           let text = htmlText(fromHTML: html) {
             guard text.utf16.count <= maxTextLength else { return .tooLarge }
             if let image = renderCard(plainAttributedString(text), visibleFrame: visibleFrame) {
                 return .image(image)
             }
         }
 
-        guard let text = pasteboard.string(forType: .string)?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
+        guard let text = plainString?.trimmingCharacters(in: .whitespacesAndNewlines),
               !text.isEmpty else {
             return .unsupported
         }
@@ -298,15 +320,6 @@ public enum ClipboardPinContentReader {
             return .unsupported
         }
         return .image(image)
-    }
-
-    private static func isOversized(_ pasteboard: NSPasteboard) -> Bool {
-        for type in [NSPasteboard.PasteboardType.rtfd, .rtf, .html] {
-            if let data = pasteboard.data(forType: type), data.count > maxRichDataSize {
-                return true
-            }
-        }
-        return pasteboard.string(forType: .string)?.utf16.count ?? 0 > maxTextLength
     }
 
     private static func plainAttributedString(_ text: String) -> NSAttributedString {

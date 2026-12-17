@@ -94,11 +94,26 @@ public enum AutoZoomDetector {
     ) -> [ZoomSegment] {
         guard duration > 0 else { return [] }
 
-        // Step A: build candidates
+        // Step A: build candidates (single partition pass over sorted events)
         let sortedEvents = events.sorted { $0.timestamp < $1.timestamp }
-        let clickCandidates = buildClickCandidates(from: sortedEvents)
-        let dwellCandidates = buildDwellCandidates(from: sortedEvents.filter { $0.type != .keyDown })
-        let typingCandidates = buildTypingCandidates(from: sortedEvents)
+        var clickEvents: [CursorEvent] = []
+        var nonKeyEvents: [CursorEvent] = []
+        var keyEvents: [CursorEvent] = []
+        nonKeyEvents.reserveCapacity(sortedEvents.count)
+        for event in sortedEvents {
+            switch event.type {
+            case .keyDown:
+                keyEvents.append(event)
+            case .leftClick, .rightClick:
+                clickEvents.append(event)
+                nonKeyEvents.append(event)
+            case .move, .mouseUp:
+                nonKeyEvents.append(event)
+            }
+        }
+        let clickCandidates = buildClickCandidates(fromClicks: clickEvents)
+        let dwellCandidates = buildDwellCandidates(from: nonKeyEvents)
+        let typingCandidates = buildTypingCandidates(fromKeys: keyEvents)
         let (typing, remainingClicks) = attachFocusingClicks(typing: typingCandidates, clicks: clickCandidates)
         let all = remainingClicks + dwellCandidates + typing
 
@@ -116,8 +131,7 @@ public enum AutoZoomDetector {
 
     // MARK: - Step A: candidates
 
-    private static func buildClickCandidates(from events: [CursorEvent]) -> [Candidate] {
-        let clicks = events.filter { $0.type == .leftClick || $0.type == .rightClick }
+    private static func buildClickCandidates(fromClicks clicks: [CursorEvent]) -> [Candidate] {
         var bursts: [[CursorEvent]] = []
         for click in clicks {
             if let last = bursts.last?.last, click.timestamp - last.timestamp < duplicateClickWindow {
@@ -160,18 +174,33 @@ public enum AutoZoomDetector {
         typing: [Candidate],
         clicks: [Candidate]
     ) -> (typing: [Candidate], clicks: [Candidate]) {
-        var remaining = clicks
+        guard !typing.isEmpty, !clicks.isEmpty else { return (typing, clicks) }
+        func lastClickTime(_ candidate: Candidate) -> TimeInterval {
+            if case .clickBurst(_, let last, _) = candidate.kind { return last }
+            return candidate.centerTime
+        }
+
+        var consumed = [Bool](repeating: false, count: clicks.count)
+        var upper = 0
         let attached = typing.map { run -> Candidate in
             guard case .typing(let first, let last, _) = run.kind else { return run }
-            let lastClickTime: (Candidate) -> TimeInterval = { candidate in
-                if case .clickBurst(_, let last, _) = candidate.kind { return last }
-                return candidate.centerTime
+            while upper < clicks.count && lastClickTime(clicks[upper]) <= first {
+                upper += 1
             }
-            guard let index = remaining.lastIndex(where: {
-                let t = lastClickTime($0)
-                return t <= first && first - t <= focusingClickWindow
-            }) else { return run }
-            let click = remaining.remove(at: index)
+            var matchIndex: Int?
+            var idx = upper - 1
+            while idx >= 0 {
+                let t = lastClickTime(clicks[idx])
+                if first - t > focusingClickWindow { break }
+                if !consumed[idx] {
+                    matchIndex = idx
+                    break
+                }
+                idx -= 1
+            }
+            guard let index = matchIndex else { return run }
+            consumed[index] = true
+            let click = clicks[index]
             let clickStart: TimeInterval
             if case .clickBurst(let burstFirst, _, _) = click.kind { clickStart = burstFirst } else { clickStart = click.centerTime }
             return Candidate(
@@ -181,11 +210,16 @@ public enum AutoZoomDetector {
                 strength: max(run.strength, click.strength)
             )
         }
+
+        var remaining: [Candidate] = []
+        remaining.reserveCapacity(clicks.count)
+        for i in clicks.indices where !consumed[i] {
+            remaining.append(clicks[i])
+        }
         return (attached, remaining)
     }
 
-    private static func buildTypingCandidates(from events: [CursorEvent]) -> [Candidate] {
-        let keys = events.filter { $0.type == .keyDown }
+    private static func buildTypingCandidates(fromKeys keys: [CursorEvent]) -> [Candidate] {
         var runs: [[CursorEvent]] = []
         for key in keys {
             if let last = runs.last?.last, key.timestamp - last.timestamp <= typingGap {
@@ -305,24 +339,55 @@ public enum AutoZoomDetector {
             return lhs.centerTime < rhs.centerTime
         }
 
-        // Bursts and typing runs can be long, so also keep their segments apart.
-        func span(_ c: Candidate) -> (start: TimeInterval, end: TimeInterval) {
-            guard let segment = makeSegment(from: c, videoDuration: videoDuration) else { return (c.centerTime, c.centerTime) }
-            return (segment.startTime, segment.endTime)
-        }
-        var accepted: [Candidate] = []
+        // Precompute each candidate's segment span once (avoids O(M*A) repeated makeSegment/UUID allocs).
+        var accepted: [(candidate: Candidate, start: TimeInterval, end: TimeInterval)] = []
         for candidate in sorted {
-            let candidateSpan = span(candidate)
+            let candidateSpan = segmentSpan(for: candidate, videoDuration: videoDuration)
             let conflicts = accepted.contains { other in
-                let otherSpan = span(other)
-                return abs(candidate.centerTime - other.centerTime) < minSpacing
-                    || (candidateSpan.start < otherSpan.end + mergeGap && otherSpan.start < candidateSpan.end + mergeGap)
+                abs(candidate.centerTime - other.candidate.centerTime) < minSpacing
+                    || (candidateSpan.start < other.end + mergeGap && other.start < candidateSpan.end + mergeGap)
             }
             if !conflicts {
-                accepted.append(candidate)
+                accepted.append((candidate, candidateSpan.start, candidateSpan.end))
             }
         }
-        return accepted
+        return accepted.map(\.candidate)
+    }
+
+    private static func segmentSpan(
+        for candidate: Candidate,
+        videoDuration: TimeInterval
+    ) -> (start: TimeInterval, end: TimeInterval) {
+        let (rawStart, rawEnd): (TimeInterval, TimeInterval)
+        switch candidate.kind {
+        case .click:
+            rawStart = candidate.centerTime - clickPreRoll
+            rawEnd = candidate.centerTime + clickPostRoll
+        case .clickBurst(let first, let last, _):
+            rawStart = first - clickPreRoll
+            rawEnd = min(last + clickPostRoll, rawStart + maxSegmentDuration)
+        case .typing(let first, let last, let preRoll):
+            rawStart = first - preRoll
+            rawEnd = min(last + typingPostRoll, rawStart + maxSegmentDuration)
+        case .dwell(let dwellDuration):
+            let desired = max(defaultDuration, dwellDuration + 2 * dwellBuffer)
+            let half = desired / 2.0
+            rawStart = candidate.centerTime - half
+            rawEnd = candidate.centerTime + half
+        }
+
+        let segDuration = rawEnd - rawStart
+        var start = rawStart
+        var end = rawEnd
+        if start < 0 {
+            start = 0
+            end = min(videoDuration, segDuration)
+        } else if end > videoDuration {
+            end = videoDuration
+            start = max(0, end - segDuration)
+        }
+        guard end > start else { return (candidate.centerTime, candidate.centerTime) }
+        return (start, end)
     }
 
     // MARK: - Step C: segment construction

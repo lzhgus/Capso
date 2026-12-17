@@ -369,14 +369,18 @@ enum S3CompatibleHTTP {
         return (ShareSigning.hex(Data(hasher.finalize())), size)
     }
 
-    private static func timestamps(_ date: Date) -> (amz: String, stamp: String) {
+    private static let timestampLock = NSLock()
+    private static let amzDateFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(identifier: "GMT")
         formatter.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
-        let amz = formatter.string(from: date)
-        formatter.dateFormat = "yyyyMMdd"
-        let stamp = formatter.string(from: date)
+        return formatter
+    }()
+
+    private static func timestamps(_ date: Date) -> (amz: String, stamp: String) {
+        let amz = timestampLock.withLock { amzDateFormatter.string(from: date) }
+        let stamp = String(amz.prefix(8))
         return (amz, stamp)
     }
 

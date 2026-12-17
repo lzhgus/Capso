@@ -24,14 +24,18 @@ public struct CursorFollowPath: Sendable {
     let waypoints: [Waypoint]
 
     public init(timeline: SmoothedCursorTimeline, from start: TimeInterval, to end: TimeInterval) {
-        var samples: [Waypoint] = []
+        guard start <= end else {
+            self.waypoints = []
+            return
+        }
+        var builder = WaypointBuilder()
         var t = start
         while t <= end {
             let p = timeline.position(at: t)
-            samples.append(Waypoint(time: t, x: p.x, y: p.y))
+            builder.consume(Waypoint(time: t, x: p.x, y: p.y))
             t += Self.sampleInterval
         }
-        self.waypoints = Self.waypoints(from: samples)
+        self.waypoints = builder.finish()
     }
 
     init(waypoints: [Waypoint]) {
@@ -41,71 +45,98 @@ public struct CursorFollowPath: Sendable {
     /// Camera focus at `time`.
     public func position(at time: TimeInterval) -> (x: Double, y: Double) {
         guard let first = waypoints.first else { return (0.5, 0.5) }
-        var current = first
-        for next in waypoints.dropFirst() {
-            // A pan never starts before the previous one arrives, so close waypoints get shorter pans.
-            let panStart = max(next.time - Self.panDuration, current.time)
-            if time < panStart { break }
-            if time < next.time {
-                let p = Self.easeInOutCubic((time - panStart) / (next.time - panStart))
-                return (current.x + (next.x - current.x) * p, current.y + (next.y - current.y) * p)
-            }
-            current = next
+        guard waypoints.count > 1 else { return (first.x, first.y) }
+
+        if time < first.time {
+            return (first.x, first.y)
         }
-        return (current.x, current.y)
+
+        // Binary search for the last waypoint with `waypoint.time <= time`.
+        var lo = 0
+        var hi = waypoints.count - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if waypoints[mid].time <= time {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+
+        let current = waypoints[lo]
+        guard lo + 1 < waypoints.count else {
+            return (current.x, current.y)
+        }
+        let next = waypoints[lo + 1]
+        // A pan never starts before the previous one arrives, so close waypoints get shorter pans.
+        let panStart = max(next.time - Self.panDuration, current.time)
+        if time < panStart {
+            return (current.x, current.y)
+        }
+        let p = EditorEasing.easeInOutCubic((time - panStart) / (next.time - panStart))
+        return (current.x + (next.x - current.x) * p, current.y + (next.y - current.y) * p)
     }
 
     static func waypoints(from samples: [Waypoint]) -> [Waypoint] {
-        guard let first = samples.first else { return [] }
-        var waypoints: [Waypoint] = []
-        var anchor = first
-        var anchorSum = (x: first.x, y: first.y, count: 1.0)
-        var candidate: Waypoint?
-        var candidateSum = (x: 0.0, y: 0.0, count: 0.0)
-
-        func commitAnchor() {
-            waypoints.append(Waypoint(time: anchor.time, x: anchorSum.x / anchorSum.count, y: anchorSum.y / anchorSum.count))
+        var builder = WaypointBuilder()
+        for sample in samples {
+            builder.consume(sample)
         }
+        return builder.finish()
+    }
 
-        for sample in samples.dropFirst() {
+    private struct WaypointBuilder {
+        private var waypoints: [Waypoint] = []
+        private var anchor: Waypoint?
+        private var anchorSum = (x: 0.0, y: 0.0, count: 0.0)
+        private var candidate: Waypoint?
+        private var candidateSum = (x: 0.0, y: 0.0, count: 0.0)
+
+        mutating func consume(_ sample: Waypoint) {
+            guard let currentAnchor = anchor else {
+                anchor = sample
+                anchorSum = (sample.x, sample.y, 1.0)
+                return
+            }
+
             if candidate == nil {
-                if distance(sample, anchor) <= holdRadius {
+                if distance(sample, currentAnchor) <= holdRadius {
                     anchorSum = (anchorSum.x + sample.x, anchorSum.y + sample.y, anchorSum.count + 1)
-                    continue
+                    return
                 }
                 candidate = sample
                 candidateSum = (sample.x, sample.y, 1)
-                continue
+                return
             }
 
-            guard let start = candidate else { continue }
+            guard let start = candidate else { return }
             if distance(sample, start) > settleRadius {
                 candidate = sample
                 candidateSum = (sample.x, sample.y, 1)
-                continue
+                return
             }
             candidateSum = (candidateSum.x + sample.x, candidateSum.y + sample.y, candidateSum.count + 1)
-            guard sample.time - start.time >= settleDuration else { continue }
+            guard sample.time - start.time >= settleDuration else { return }
 
             let settled = Waypoint(time: start.time, x: candidateSum.x / candidateSum.count, y: candidateSum.y / candidateSum.count)
-            let current = Waypoint(time: anchor.time, x: anchorSum.x / anchorSum.count, y: anchorSum.y / anchorSum.count)
+            let current = Waypoint(time: currentAnchor.time, x: anchorSum.x / anchorSum.count, y: anchorSum.y / anchorSum.count)
             if distance(settled, current) >= settleRadius {
-                commitAnchor()
+                waypoints.append(current)
                 anchor = settled
                 anchorSum = candidateSum
             }
             candidate = nil
         }
-        commitAnchor()
-        return waypoints
+
+        mutating func finish() -> [Waypoint] {
+            if let currentAnchor = anchor {
+                waypoints.append(Waypoint(time: currentAnchor.time, x: anchorSum.x / anchorSum.count, y: anchorSum.y / anchorSum.count))
+            }
+            return waypoints
+        }
     }
 
     private static func distance(_ a: Waypoint, _ b: Waypoint) -> Double {
         hypot(a.x - b.x, a.y - b.y)
-    }
-
-    private static func easeInOutCubic(_ t: Double) -> Double {
-        let t = min(max(t, 0), 1)
-        return t < 0.5 ? 4 * t * t * t : 1 - pow(-2 * t + 2, 3) / 2
     }
 }

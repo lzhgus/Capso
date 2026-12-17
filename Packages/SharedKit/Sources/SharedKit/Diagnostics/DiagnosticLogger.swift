@@ -20,6 +20,11 @@ public enum DiagnosticLogger {
     public static let maxLogBytes = 1_000_000
 
     private static let queue = DispatchQueue(label: "com.awesomemacapps.capso.diagnostic-logger")
+    private nonisolated(unsafe) static let isoFormatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
 
     public static var logDirectory: URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
@@ -100,11 +105,11 @@ public enum DiagnosticLogger {
             }
         }
 
-        return matches.sorted { lhs, rhs in
-            modificationDate(lhs) > modificationDate(rhs)
-        }
-        .prefix(limit)
-        .map { $0 }
+        return matches
+            .map { (url: $0, date: modificationDate($0)) }
+            .sorted { $0.date > $1.date }
+            .prefix(limit)
+            .map(\.url)
     }
 
     private static func write(_ line: String, to fileURL: URL) {
@@ -130,9 +135,7 @@ public enum DiagnosticLogger {
     }
 
     private static func timestamp() -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.string(from: Date())
+        isoFormatter.string(from: Date())
     }
 
     private static func rotateIfNeeded(fileURL: URL) {

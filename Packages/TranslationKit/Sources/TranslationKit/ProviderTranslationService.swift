@@ -170,10 +170,10 @@ public enum ProviderTranslationService {
                         return
                     }
 
-                    let detectedSource = detectedLanguage(in: text)
+                    let detectedSource = LanguageDetection.detect(text)
                     let clock = ContinuousClock()
                     var lastPublishedAt: ContinuousClock.Instant?
-                    var lastPublishedText = ""
+                    var lastPublishedUTF8Count = 0
                     var accumulator = TranslationStreamAccumulator(maximumUTF8Bytes: 4 * 1024 * 1024)
                     for try await delta in translateStreaming(
                         text: text,
@@ -192,11 +192,13 @@ public enum ProviderTranslationService {
                             detectedSource: detectedSource
                         ))
                         lastPublishedAt = now
-                        lastPublishedText = accumulated
+                        lastPublishedUTF8Count = accumulated.utf8.count
                     }
 
                     let finalText = accumulator.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !finalText.isEmpty, finalText != lastPublishedText {
+                    let rawCount = accumulator.text.utf8.count
+                    if !finalText.isEmpty,
+                       rawCount != lastPublishedUTF8Count || finalText.utf8.count != rawCount {
                         continuation.yield(ProviderTranslationResult(
                             text: finalText,
                             detectedSource: detectedSource
@@ -285,14 +287,17 @@ public enum ProviderTranslationService {
                     }
 
                     var lineDecoder = SSELineDecoder(maximumLineBytes: 64 * 1024)
-                    var accumulator = TranslationStreamAccumulator(maximumUTF8Bytes: 4 * 1024 * 1024)
+                    var streamedUTF8Bytes = 0
                     streamLoop: for try await byte in bytes {
                         try Task.checkCancellation()
                         guard let line = try lineDecoder.append(byte) else { continue }
                         switch try parseStreamLine(line) {
                         case .delta(let delta):
                             guard !delta.isEmpty else { continue }
-                            _ = try accumulator.append(delta)
+                            streamedUTF8Bytes += delta.utf8.count
+                            guard streamedUTF8Bytes <= maximumResponseBytes else {
+                                throw ProviderTranslationError.responseTooLarge
+                            }
                             continuation.yield(delta)
                         case .done:
                             break streamLoop
@@ -571,8 +576,10 @@ public enum ProviderTranslationService {
         default: return target
         }
     }
+}
 
-    private static func detectedLanguage(in text: String) -> String? {
+enum LanguageDetection {
+    static func detect(_ text: String) -> String? {
         let recognizer = NLLanguageRecognizer()
         recognizer.processString(text)
         return recognizer.dominantLanguage?.rawValue

@@ -30,6 +30,14 @@ public struct SpringSimulator: Sendable {
     public let damping: Double     // c
     public let mass: Double        // m
 
+    private enum Regime: Sendable {
+        case criticallyDamped(omega0: Double)
+        case underdamped(zetaOmega0: Double, omega0Sq: Double, omegaD: Double)
+        case overdamped(s1: Double, s2: Double, invS1MinusS2: Double)
+    }
+
+    private let regime: Regime
+
     public private(set) var currentPosition: Double
     public private(set) var currentVelocity: Double
 
@@ -39,6 +47,23 @@ public struct SpringSimulator: Sendable {
         self.stiffness = stiffness
         self.damping   = damping
         self.mass      = mass
+        let omega0 = (stiffness / mass).squareRoot()
+        let zeta   = damping / (2.0 * (stiffness * mass).squareRoot())
+        if abs(zeta - 1.0) < 1e-6 {
+            self.regime = .criticallyDamped(omega0: omega0)
+        } else if zeta < 1.0 {
+            let omegaD = omega0 * (1.0 - zeta * zeta).squareRoot()
+            self.regime = .underdamped(
+                zetaOmega0: zeta * omega0,
+                omega0Sq: omega0 * omega0,
+                omegaD: omegaD
+            )
+        } else {
+            let sqrtTerm = (zeta * zeta - 1.0).squareRoot()
+            let s1 = -omega0 * (zeta + sqrtTerm)
+            let s2 = -omega0 * (zeta - sqrtTerm)
+            self.regime = .overdamped(s1: s1, s2: s2, invS1MinusS2: 1.0 / (s1 - s2))
+        }
         self.currentPosition = 0.0
         self.currentVelocity = 0.0
     }
@@ -68,40 +93,29 @@ public struct SpringSimulator: Sendable {
             return StepResult(position: target, velocity: 0.0)
         }
 
-        let omega0 = (stiffness / mass).squareRoot()                    // natural frequency
-        let zeta   = damping / (2.0 * (stiffness * mass).squareRoot())  // damping ratio
-
         let newPosition: Double
         let newVelocity: Double
 
-        if abs(zeta - 1.0) < 1e-6 {
-            // ─── Critically damped ─────────────────────────────────────────
+        switch regime {
+        case .criticallyDamped(let omega0):
             let e = exp(-omega0 * dt)
             let a = displacement
             let b = velocity + omega0 * displacement
             newPosition = target + e * (a + b * dt)
-            // x(t)  = target + (a + b*t) * e^(-ω₀*t)
-            // x'(t) = e^(-ω₀*t) * (b - ω₀*(a + b*t))
             newVelocity = e * (b - omega0 * (a + b * dt))
 
-        } else if zeta < 1.0 {
-            // ─── Underdamped (oscillatory) ─────────────────────────────────
-            let omegaD = omega0 * (1.0 - zeta * zeta).squareRoot()     // damped natural frequency
-            let e  = exp(-zeta * omega0 * dt)
+        case .underdamped(let zetaOmega0, let omega0Sq, let omegaD):
+            let e  = exp(-zetaOmega0 * dt)
             let a  = displacement
-            let b  = (velocity + zeta * omega0 * displacement) / omegaD
+            let b  = (velocity + zetaOmega0 * displacement) / omegaD
             let cosT = cos(omegaD * dt)
             let sinT = sin(omegaD * dt)
             newPosition = target + e * (a * cosT + b * sinT)
             newVelocity = e * (velocity * cosT
-                               - (velocity * zeta * omega0 + displacement * omega0 * omega0) / omegaD * sinT)
+                               - (velocity * zetaOmega0 + displacement * omega0Sq) / omegaD * sinT)
 
-        } else {
-            // ─── Overdamped ────────────────────────────────────────────────
-            let sqrtTerm = (zeta * zeta - 1.0).squareRoot()
-            let s1 = -omega0 * (zeta + sqrtTerm)
-            let s2 = -omega0 * (zeta - sqrtTerm)
-            let a  = (velocity - s2 * displacement) / (s1 - s2)
+        case .overdamped(let s1, let s2, let invS1MinusS2):
+            let a  = (velocity - s2 * displacement) * invS1MinusS2
             let b  = displacement - a
             let e1 = exp(s1 * dt)
             let e2 = exp(s2 * dt)

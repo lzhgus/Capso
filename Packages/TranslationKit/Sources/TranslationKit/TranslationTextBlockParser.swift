@@ -17,6 +17,9 @@ public struct NumberedTranslationItem: Equatable, Sendable {
 }
 
 public enum TranslationTextBlockParser {
+    private static let bulletPattern = try! NSRegularExpression(pattern: "^[•\\-\\*]\\s*", options: [])
+    private static let numberPattern = try! NSRegularExpression(pattern: "^(\\d+)[\\.、)]\\s*", options: [])
+
     public static func parse(_ text: String) -> [TranslationTextBlock] {
         let lines = text.components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespaces) }
@@ -47,9 +50,6 @@ public enum TranslationTextBlockParser {
             flushParagraph()
         }
 
-        let bulletPattern = try! NSRegularExpression(pattern: "^[•\\-\\*]\\s*", options: [])
-        let numberPattern = try! NSRegularExpression(pattern: "^(\\d+)[\\.、)]\\s*", options: [])
-
         for line in lines {
             guard !line.isEmpty else {
                 flushAll()
@@ -57,13 +57,13 @@ public enum TranslationTextBlockParser {
             }
 
             let range = NSRange(line.startIndex..., in: line)
-            if let match = bulletPattern.firstMatch(in: line, range: range) {
+            if let match = Self.bulletPattern.firstMatch(in: line, range: range) {
                 flushNumbers()
                 flushParagraph()
                 bullets.append((line as NSString).substring(from: match.range.upperBound))
                 continue
             }
-            if let match = numberPattern.firstMatch(in: line, range: range) {
+            if let match = Self.numberPattern.firstMatch(in: line, range: range) {
                 flushBullets()
                 flushParagraph()
                 let numberText = (line as NSString).substring(with: match.range(at: 1))
