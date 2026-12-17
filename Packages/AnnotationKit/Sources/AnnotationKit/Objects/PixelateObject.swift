@@ -4,6 +4,83 @@ import CoreImage
 
 public final class PixelateObject: AnnotationObject, @unchecked Sendable {
     private static let sharedCIContext = CIContext(options: [.cacheIntermediates: false])
+    private static let preblurredCache = PreblurredCache()
+
+    private final class PreblurredCache: @unchecked Sendable {
+        static let maxEntries = 6
+
+        struct Entry {
+            let sourceIdentifier: ObjectIdentifier
+            // Retain the matched source CGImage while in the bounded LRU so its address
+            // cannot be reused by a different CGImage (eliminates ABA cache collisions).
+            let sourceImage: CGImage
+            let sourceWidth: Int
+            let sourceHeight: Int
+            let blockSize: CGFloat
+            let blurredImage: CGImage
+        }
+
+        private let lock = NSLock()
+        private var entries: [Entry] = []
+
+        func cachedImage(for sourceImage: CGImage, blockSize: CGFloat) -> CGImage? {
+            lock.withLock {
+                guard let index = entries.firstIndex(where: {
+                    $0.sourceImage === sourceImage
+                        && $0.sourceWidth == sourceImage.width
+                        && $0.sourceHeight == sourceImage.height
+                        && $0.blockSize == blockSize
+                }) else {
+                    return nil
+                }
+                let entry = entries.remove(at: index)
+                entries.append(entry)
+                return entry.blurredImage
+            }
+        }
+
+        func store(_ blurredImage: CGImage, for sourceImage: CGImage, blockSize: CGFloat) {
+            lock.withLock {
+                entries.removeAll {
+                    $0.sourceImage === sourceImage
+                        && $0.sourceWidth == sourceImage.width
+                        && $0.sourceHeight == sourceImage.height
+                        && $0.blockSize == blockSize
+                }
+                entries.append(Entry(
+                    sourceIdentifier: ObjectIdentifier(sourceImage),
+                    sourceImage: sourceImage,
+                    sourceWidth: sourceImage.width,
+                    sourceHeight: sourceImage.height,
+                    blockSize: blockSize,
+                    blurredImage: blurredImage
+                ))
+                if entries.count > Self.maxEntries {
+                    entries.removeFirst(entries.count - Self.maxEntries)
+                }
+            }
+        }
+
+        func clear(for sourceImage: CGImage?) {
+            lock.withLock {
+                if let sourceImage {
+                    entries.removeAll { $0.sourceImage === sourceImage }
+                } else {
+                    entries.removeAll()
+                }
+            }
+        }
+
+        func clear(sourceIdentifier: ObjectIdentifier) {
+            lock.withLock {
+                entries.removeAll { $0.sourceIdentifier == sourceIdentifier }
+            }
+        }
+
+        var count: Int {
+            lock.withLock { entries.count }
+        }
+    }
 
     private struct CacheEntry {
         // Retain the matched source CGImage so its address cannot be reused by a
@@ -24,6 +101,7 @@ public final class PixelateObject: AnnotationObject, @unchecked Sendable {
     public var mode: RedactionMode
     private let cacheLock = NSLock()
     private var cachedRedacted: CacheEntry?
+    private var _blurFilterInvocationCount = 0
 
     public init(rect: CGRect, blockSize: CGFloat = 12, mode: RedactionMode = .pixelate) {
         self.rect = rect
@@ -75,6 +153,30 @@ public final class PixelateObject: AnnotationObject, @unchecked Sendable {
         cacheLock.withLock { cachedRedacted?.cropRect }
     }
 
+    internal var blurFilterInvocationCount: Int {
+        cacheLock.withLock { _blurFilterInvocationCount }
+    }
+
+    internal func resetBlurFilterInvocationCount() {
+        cacheLock.withLock { _blurFilterInvocationCount = 0 }
+    }
+
+    public static func clearInteractiveBlurCache(for sourceImage: CGImage? = nil) {
+        preblurredCache.clear(for: sourceImage)
+    }
+
+    public static func clearInteractiveBlurCache(sourceIdentifier: ObjectIdentifier) {
+        preblurredCache.clear(sourceIdentifier: sourceIdentifier)
+    }
+
+    internal static var interactiveBlurCacheCount: Int {
+        preblurredCache.count
+    }
+
+    internal static var maxInteractiveBlurCacheEntries: Int {
+        PreblurredCache.maxEntries
+    }
+
     internal static func normalizedCropRect(_ rect: CGRect, imageBounds: CGRect) -> CGRect {
         let clipped = rect.standardized.intersection(imageBounds)
         guard !clipped.isEmpty, imageBounds.width >= 1, imageBounds.height >= 1 else {
@@ -90,7 +192,15 @@ public final class PixelateObject: AnnotationObject, @unchecked Sendable {
     /// Apply the selected redaction filter on the source image region.
     /// `rect` is in image coordinates (top-left origin, matching source image pixel dimensions).
     /// The CGContext is assumed to be in a flipped coordinate system (isFlipped NSView).
-    public func renderWithSource(in ctx: CGContext, sourceImage: CGImage) {
+    /// When `isInteractive` is `true` and `mode == .blur`, reuses a cached low-resolution
+    /// pre-blurred full-source backdrop via O(1) clipped drawing so dragging/resizing incurs
+    /// zero per-frame `CIGaussianBlur` calls; non-interactive/export renders always use the
+    /// exact cropped blur image.
+    public func renderWithSource(
+        in ctx: CGContext,
+        sourceImage: CGImage,
+        isInteractive: Bool = false
+    ) {
         guard rect.width > 0, rect.height > 0 else { return }
 
         if mode == .solid {
@@ -110,6 +220,23 @@ public final class PixelateObject: AnnotationObject, @unchecked Sendable {
         let cropRect = Self.normalizedCropRect(rect, imageBounds: imageBounds)
         guard !cropRect.isEmpty else { return }
 
+        if mode == .blur && isInteractive {
+            let preblurred: CGImage?
+            if let cachedFull = Self.preblurredCache.cachedImage(for: sourceImage, blockSize: blockSize) {
+                preblurred = cachedFull
+            } else if let generated = Self.makeBlurredImage(from: sourceImage, blockSize: blockSize) {
+                cacheLock.withLock { _blurFilterInvocationCount += 1 }
+                Self.preblurredCache.store(generated, for: sourceImage, blockSize: blockSize)
+                preblurred = generated
+            } else {
+                preblurred = nil
+            }
+            if let preblurred {
+                drawClippedFullImage(preblurred, imageBounds: imageBounds, clippedTo: cropRect, context: ctx)
+                return
+            }
+        }
+
         let redacted: CGImage?
         if let cached = cacheLock.withLock({ cachedRedacted }),
            cached.sourceImage === sourceImage,
@@ -126,7 +253,12 @@ public final class PixelateObject: AnnotationObject, @unchecked Sendable {
                 mode: mode,
                 image: generated
             )
-            cacheLock.withLock { cachedRedacted = entry }
+            cacheLock.withLock {
+                if mode == .blur {
+                    _blurFilterInvocationCount += 1
+                }
+                cachedRedacted = entry
+            }
             redacted = generated
         } else {
             redacted = nil
@@ -160,6 +292,21 @@ public final class PixelateObject: AnnotationObject, @unchecked Sendable {
         ctx.translateBy(x: rect.minX, y: rect.maxY)
         ctx.scaleBy(x: 1, y: -1)
         ctx.draw(image, in: CGRect(origin: .zero, size: rect.size))
+        ctx.restoreGState()
+    }
+
+    private func drawClippedFullImage(
+        _ fullImage: CGImage,
+        imageBounds: CGRect,
+        clippedTo cropRect: CGRect,
+        context ctx: CGContext
+    ) {
+        ctx.saveGState()
+        ctx.clip(to: cropRect)
+        ctx.interpolationQuality = .high
+        ctx.translateBy(x: imageBounds.minX, y: imageBounds.maxY)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.draw(fullImage, in: CGRect(origin: .zero, size: imageBounds.size))
         ctx.restoreGState()
     }
 

@@ -2,7 +2,7 @@ import AppKit
 import SharedKit
 import XCTest
 @testable import Capso
-import AnnotationKit
+@testable import AnnotationKit
 
 @MainActor
 final class AnnotationCanvasInteractionTests: XCTestCase {
@@ -563,7 +563,180 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
         XCTAssertEqual(view.cursorSetCount, 4)
     }
 
+    func testDynamicInteractionLayerIsolatesCreationPreviewFreehandAndTextFromStaticLayerWithSpotlight() throws {
+        let frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        let document = AnnotationDocument(imageSize: frame.size)
+        let view = AnnotationCanvasNSView(frame: frame)
+        view.document = document
+        view.sourceImage = try makeTwoToneImage(width: 800, height: 600)
+
+        document.addObject(RectangleObject(
+            rect: CGRect(x: 80, y: 80, width: 160, height: 120),
+            style: StrokeStyle(color: .red, lineWidth: 4, filled: true)
+        ))
+        document.addObject(EllipseObject(
+            rect: CGRect(x: 360, y: 240, width: 180, height: 120),
+            style: StrokeStyle(color: .blue, lineWidth: 4, filled: true)
+        ))
+        document.addObject(SpotlightObject(rect: CGRect(x: 200, y: 140, width: 220, height: 180)))
+        document.clearSelection()
+
+        let hostWindow = NSWindow(
+            contentRect: frame,
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        hostWindow.isReleasedWhenClosed = false
+        hostWindow.contentView = view
+        hostWindow.orderBack(nil)
+        defer { hostWindow.orderOut(nil) }
+        flushLayerDisplay(view)
+
+        // Verify subview z-order: backdrop < static overlay < dynamic interaction layer.
+        let backdropIdx = try XCTUnwrap(view.subviews.firstIndex(where: { $0 === view.backdropLayerView }))
+        let staticIdx = try XCTUnwrap(view.subviews.firstIndex(where: { $0 === view.annotationDrawingView }))
+        let dynamicIdx = try XCTUnwrap(view.subviews.firstIndex(where: { $0 === view.dynamicOverlayView }))
+        XCTAssertLessThan(backdropIdx, staticIdx)
+        XCTAssertLessThan(staticIdx, dynamicIdx)
+
+        // 1. Creation preview drag across static objects + SpotlightObject must NOT draw static layer.
+        view.currentTool = .rectangle
+        view.resetInvalidationTracking()
+        view.mouseDown(with: mouseEvent(.leftMouseDown, at: NSPoint(x: 100, y: 500)))
+        flushLayerDisplay(view)
+        for step in 1...4 {
+            view.mouseDragged(with: mouseEvent(
+                .leftMouseDragged,
+                at: NSPoint(x: 100 + CGFloat(step * 40), y: 500 - CGFloat(step * 30))
+            ))
+            flushLayerDisplay(view)
+        }
+        XCTAssertEqual(view.staticLayerDrawCount, 0, "Creation preview must not redraw static annotation layer")
+        XCTAssertEqual(view.fullCanvasInvalidationCount, 0)
+        XCTAssertEqual(view.partialInvalidationCount, 0)
+        XCTAssertGreaterThan(view.dynamicInvalidationCount, 0)
+        XCTAssertGreaterThan(view.dynamicLayerDrawCount, 0)
+
+        // Releasing commits the new rectangle to the static layer.
+        view.mouseUp(with: mouseEvent(.leftMouseUp, at: NSPoint(x: 260, y: 380)))
+        flushLayerDisplay(view)
+        XCTAssertGreaterThan(view.staticLayerDrawCount, 0)
+
+        // 2. Live freehand drawing across static objects + SpotlightObject must NOT draw static layer.
+        view.currentTool = .freehand
+        view.resetInvalidationTracking()
+        view.mouseDown(with: mouseEvent(.leftMouseDown, at: NSPoint(x: 120, y: 420)))
+        flushLayerDisplay(view)
+        for step in 1...5 {
+            view.mouseDragged(with: mouseEvent(
+                .leftMouseDragged,
+                at: NSPoint(x: 120 + CGFloat(step * 25), y: 420 - CGFloat(step * 18))
+            ))
+            flushLayerDisplay(view)
+        }
+        XCTAssertEqual(view.staticLayerDrawCount, 0, "Live freehand drawing must not redraw static annotation layer")
+        XCTAssertEqual(view.fullCanvasInvalidationCount, 0)
+        XCTAssertEqual(view.partialInvalidationCount, 0)
+        XCTAssertGreaterThan(view.dynamicInvalidationCount, 0)
+        XCTAssertGreaterThan(view.dynamicLayerDrawCount, 0)
+
+        view.mouseUp(with: mouseEvent(.leftMouseUp, at: NSPoint(x: 245, y: 330)))
+        flushLayerDisplay(view)
+        XCTAssertGreaterThan(view.staticLayerDrawCount, 0)
+
+        // 3. Inline text editor sits above dynamicOverlayView and typing only refreshes dynamic layer.
+        view.currentTool = .text
+        click(view, at: NSPoint(x: 140, y: 460))
+        XCTAssertTrue(view.isEditingText)
+        let editor = try XCTUnwrap(view.firstSubview(of: AnnotationTextEditor.self))
+        let editorIdx = try XCTUnwrap(view.subviews.firstIndex(where: { $0 === editor }))
+        XCTAssertGreaterThan(editorIdx, dynamicIdx, "AnnotationTextEditor must stay above dynamicInteractionView")
+
+        flushLayerDisplay(view)
+        view.resetInvalidationTracking()
+        let textView = try XCTUnwrap(view.firstSubview(of: NSTextView.self))
+        textView.insertText("Dynamic text layer", replacementRange: NSRange(location: 0, length: 0))
+        flushLayerDisplay(view)
+        XCTAssertEqual(view.staticLayerDrawCount, 0)
+        XCTAssertEqual(view.fullCanvasInvalidationCount, 0)
+        XCTAssertGreaterThan(view.dynamicLayerDrawCount, 0)
+        view.commitTextEditingIfNeeded()
+
+        // 4. Zoom and negative canvasOrigin keep dynamicOverlayView aligned with bounds.
+        view.setFrameSize(NSSize(width: 1700, height: 1280))
+        view.zoomScale = 2.0
+        view.canvasOrigin = CGPoint(x: -25, y: -20)
+        view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(view.dynamicOverlayView.frame, view.bounds)
+        XCTAssertEqual(view.dynamicOverlayView.bounds.origin, view.bounds.origin)
+        XCTAssertEqual(view.annotationDrawingView.frame, view.bounds)
+        XCTAssertEqual(view.annotationDrawingView.bounds.origin, view.bounds.origin)
+    }
+
+    func testDraggingBlurRedactionUsesInteractivePreblurredCacheAndSettlesOnRelease() throws {
+        let frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        let source = try makeTwoToneImage(width: 400, height: 300)
+        defer { PixelateObject.clearInteractiveBlurCache(for: source) }
+
+        let document = AnnotationDocument(imageSize: frame.size)
+        let blur = PixelateObject(
+            rect: CGRect(x: 60, y: 100, width: 100, height: 80),
+            blockSize: 12,
+            mode: .blur
+        )
+        document.addObject(blur)
+        document.selectObject(id: blur.id)
+
+        let view = AnnotationCanvasNSView(frame: frame)
+        view.document = document
+        view.sourceImage = source
+        view.currentTool = .select
+
+        let hostWindow = NSWindow(
+            contentRect: frame,
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        hostWindow.isReleasedWhenClosed = false
+        hostWindow.contentView = view
+        hostWindow.orderBack(nil)
+        defer { hostWindow.orderOut(nil) }
+        flushLayerDisplay(view)
+
+        let initialCount = blur.blurFilterInvocationCount
+        XCTAssertGreaterThanOrEqual(initialCount, 1)
+
+        // Start drag inside blur rect (image center (110, 140) -> flipped window y = 300 - 140 = 160).
+        view.mouseDown(with: mouseEvent(.leftMouseDown, at: NSPoint(x: 110, y: 160)))
+        for step in 1...6 {
+            view.mouseDragged(with: mouseEvent(
+                .leftMouseDragged,
+                at: NSPoint(x: 110 + CGFloat(step * 10), y: 160 - CGFloat(step * 5))
+            ))
+            flushLayerDisplay(view)
+        }
+
+        // Only 1 pre-blur build during the entire drag across 6 distinct integer positions.
+        XCTAssertEqual(blur.blurFilterInvocationCount, initialCount + 1)
+
+        // Release settles exact cropped blur once for the final rect.
+        view.mouseUp(with: mouseEvent(.leftMouseUp, at: NSPoint(x: 170, y: 130)))
+        flushLayerDisplay(view)
+        XCTAssertEqual(blur.blurFilterInvocationCount, initialCount + 2)
+        XCTAssertEqual(blur.cachedCropRect, CGRect(x: 120, y: 130, width: 100, height: 80))
+    }
+
     // MARK: - Helpers
+
+    private func flushLayerDisplay(_ view: AnnotationCanvasNSView) {
+        view.window?.displayIfNeeded()
+        view.layoutSubtreeIfNeeded()
+        view.annotationDrawingView.layer?.displayIfNeeded()
+        view.dynamicOverlayView.layer?.displayIfNeeded()
+        CATransaction.flush()
+    }
 
     private func makeTwoToneImage(width: Int, height: Int) throws -> CGImage {
         let ctx = try XCTUnwrap(CGContext(

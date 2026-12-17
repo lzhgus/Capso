@@ -8,7 +8,7 @@ import OCRKit
 final class InlineAnnotationEditorWindow: NSPanel, NSWindowDelegate {
     let document: AnnotationDocument
     private let onCloseCallback: () -> Void
-    private let exportController = InlineAnnotationExportController()
+    private let exportController = AnnotationExportController()
     private var isClosed = false
     /// Injectable so tests never present a real modal alert.
     var confirmDiscard: () -> Bool = { false }
@@ -147,7 +147,7 @@ private struct InlineAnnotationEditorView: View {
     let document: AnnotationDocument
     let screenSize: CGSize
     let screenLocalRect: CGRect
-    let exportController: InlineAnnotationExportController
+    let exportController: AnnotationExportController
     let onSave: (CGImage) -> Void
     let onCopy: (CGImage) -> Void
     let onPin: (CGImage) -> Void
@@ -606,13 +606,18 @@ private struct InlineAnnotationEditorView: View {
     }
 
     private func performExportAction(_ completion: @escaping (CGImage) -> Void) {
-        exportController.startExport(
+        exportController.export(
             beforeCommit: { commitEditingTrigger += 1 },
-            makeSnapshot: { (sourceImage, document.objects.map { $0.copy() }) },
-            render: { image, objects in
-                AnnotationRenderer.render(sourceImage: image, objects: objects)
+            makeSnapshot: {
+                AnnotationRenderSnapshot(
+                    sourceImage: sourceImage,
+                    objects: document.objects.map { $0.copy() }
+                )
             },
-            completion: completion
+            render: { snapshot in
+                AnnotationRenderer.render(sourceImage: snapshot.sourceImage, objects: snapshot.objects)
+            },
+            onRendered: completion
         )
     }
 
@@ -626,54 +631,6 @@ private struct InlineAnnotationEditorView: View {
 
     private func pin() {
         performExportAction(onPin)
-    }
-}
-
-@MainActor
-private final class InlineAnnotationExportController {
-    private var isExporting = false
-    private var isClosed = false
-    private var exportTask: Task<Void, Never>?
-
-    func cancel() {
-        isClosed = true
-        isExporting = false
-        exportTask?.cancel()
-        exportTask = nil
-    }
-
-    func startExport(
-        beforeCommit: () -> Void,
-        makeSnapshot: @escaping () -> (CGImage, [any AnnotationObject]),
-        render: @escaping @Sendable (CGImage, [any AnnotationObject]) -> CGImage?,
-        completion: @escaping (CGImage) -> Void
-    ) {
-        guard !isExporting, !isClosed else { return }
-        isExporting = true
-        beforeCommit()
-        exportTask = Task { @MainActor [weak self] in
-            await withCheckedContinuation { continuation in
-                DispatchQueue.main.async {
-                    continuation.resume()
-                }
-            }
-            guard let self, !Task.isCancelled, !self.isClosed else { return }
-            let (image, objects) = makeSnapshot()
-            let renderWork = Task.detached(priority: .userInitiated) {
-                render(image, objects)
-            }
-            let rendered = await withTaskCancellationHandler {
-                await renderWork.value
-            } onCancel: {
-                renderWork.cancel()
-            }
-            guard !Task.isCancelled, !self.isClosed else { return }
-            self.isExporting = false
-            self.exportTask = nil
-            if let rendered {
-                completion(rendered)
-            }
-        }
     }
 }
 

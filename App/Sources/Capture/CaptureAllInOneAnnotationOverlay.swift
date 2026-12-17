@@ -413,9 +413,7 @@ final class AllInOneAnnotationSession: ObservableObject {
     @Published var showsOverflow = false
     @Published var showsTextStylePopover = false
     var isTextStylePopoverPresented = false
-    private var isRendering = false
-    private var isInvalidated = false
-    private var renderTask: Task<Void, Never>?
+    private let exportController = AnnotationExportController()
 
     let document: AnnotationDocument
     var onRequestCanvasFocus: (() -> Void)?
@@ -563,38 +561,23 @@ final class AllInOneAnnotationSession: ObservableObject {
     }
 
     func invalidate() {
-        isInvalidated = true
-        isRendering = false
-        renderTask?.cancel()
-        renderTask = nil
+        exportController.invalidate()
     }
 
     func renderImage(afterCommit completion: @escaping (CGImage?) -> Void) {
-        guard !isRendering, !isInvalidated else { return }
-        isRendering = true
-        commitEditingTrigger += 1
-        renderTask = Task { @MainActor [weak self] in
-            await withCheckedContinuation { continuation in
-                DispatchQueue.main.async {
-                    continuation.resume()
-                }
-            }
-            guard let self, !Task.isCancelled, !self.isInvalidated else { return }
-            let image = self.sourceImage
-            let objects = self.document.objects.map { $0.copy() }
-            let renderWork = Task.detached(priority: .userInitiated) {
-                AnnotationRenderer.render(sourceImage: image, objects: objects)
-            }
-            let rendered = await withTaskCancellationHandler {
-                await renderWork.value
-            } onCancel: {
-                renderWork.cancel()
-            }
-            guard !Task.isCancelled, !self.isInvalidated else { return }
-            self.isRendering = false
-            self.renderTask = nil
-            completion(rendered)
-        }
+        exportController.export(
+            beforeCommit: { self.commitEditingTrigger += 1 },
+            makeSnapshot: {
+                AnnotationRenderSnapshot(
+                    sourceImage: self.sourceImage,
+                    objects: self.document.objects.map { $0.copy() }
+                )
+            },
+            render: { snapshot in
+                AnnotationRenderer.render(sourceImage: snapshot.sourceImage, objects: snapshot.objects)
+            },
+            completion: completion
+        )
     }
 
     func markChanged() {

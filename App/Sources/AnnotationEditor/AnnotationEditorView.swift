@@ -107,7 +107,7 @@ struct AnnotationEditorView: View {
     @State private var isCropMode = false
     @State private var outputSize: CGSize?
     @State private var commitEditingTrigger = 0
-    @State private var dragFileStore = QuickAccessDragFileStore()
+    private let dragFileStore = QuickAccessDragFileStore.shared
     @State private var dragFileID = UUID()
     @State private var dragRenderCache: DragRenderCache?
     @State private var liquidGlassBackdropCache: LiquidGlassBackdropCache?
@@ -862,14 +862,14 @@ struct AnnotationEditorView: View {
     }
 
     private func performExportAction(_ completion: @escaping (CGImage) -> Void) {
-        exportController.startExport(
+        exportController.export(
             beforeCommit: {
                 flushPendingBeautifyChanges()
                 commitEditingTrigger += 1
             },
             makeSnapshot: { makeRenderSnapshot() },
             render: { snapshot in Self.renderOutputImage(from: snapshot) },
-            completion: completion
+            onRendered: completion
         )
     }
 
@@ -895,21 +895,26 @@ struct AnnotationEditorView: View {
     }
 }
 
+struct AnnotationRenderSnapshot: Sendable {
+    let sourceImage: CGImage
+    let objects: [any AnnotationObject]
+}
+
 @MainActor
-private final class AnnotationExportController {
+final class AnnotationExportController {
     weak var hostWindow: NSWindow?
-    private var isExporting = false
-    private var isInactive = false
+    private(set) var isExporting = false
+    private(set) var isClosed = false
     private var exportTask: Task<Void, Never>?
 
     func markActive() {
-        isInactive = false
+        isClosed = false
     }
 
     func attachWindow(_ window: NSWindow?) {
         guard let window else { return }
         hostWindow = window
-        isInactive = false
+        isClosed = false
     }
 
     func handleWindowWillClose(_ closingWindow: NSWindow?) -> Bool {
@@ -921,19 +926,26 @@ private final class AnnotationExportController {
     }
 
     func cancel() {
-        isInactive = true
+        isClosed = true
         isExporting = false
         exportTask?.cancel()
         exportTask = nil
     }
 
-    func startExport<Snapshot: Sendable>(
+    func invalidate() {
+        cancel()
+    }
+
+    /// Runs the commit-flush -> snapshot -> detached render -> main-actor callback pipeline.
+    /// Prevents reentrancy while an export is in flight and suppresses `completion` completely
+    /// (including `nil`) once cancelled or invalidated.
+    func export<Snapshot: Sendable>(
         beforeCommit: () -> Void,
         makeSnapshot: @escaping () -> Snapshot,
         render: @escaping @Sendable (Snapshot) -> CGImage?,
-        completion: @escaping (CGImage) -> Void
+        completion: @escaping (CGImage?) -> Void
     ) {
-        guard !isExporting, !isInactive else { return }
+        guard !isExporting, !isClosed else { return }
         isExporting = true
         beforeCommit()
         exportTask = Task { @MainActor [weak self] in
@@ -942,7 +954,7 @@ private final class AnnotationExportController {
                     continuation.resume()
                 }
             }
-            guard let self, !Task.isCancelled, !self.isInactive else { return }
+            guard let self, !Task.isCancelled, !self.isClosed else { return }
             let snapshot = makeSnapshot()
             let renderWork = Task.detached(priority: .userInitiated) {
                 render(snapshot)
@@ -952,13 +964,30 @@ private final class AnnotationExportController {
             } onCancel: {
                 renderWork.cancel()
             }
-            guard !Task.isCancelled, !self.isInactive else { return }
+            guard !Task.isCancelled, !self.isClosed else { return }
             self.isExporting = false
             self.exportTask = nil
-            if let rendered {
-                completion(rendered)
-            }
+            completion(rendered)
         }
+    }
+
+    /// Non-optional convenience overload for Save/Copy/Pin actions.
+    /// Never falls back to an unannotated image if rendering returns `nil`.
+    func export<Snapshot: Sendable>(
+        beforeCommit: () -> Void,
+        makeSnapshot: @escaping () -> Snapshot,
+        render: @escaping @Sendable (Snapshot) -> CGImage?,
+        onRendered: @escaping (CGImage) -> Void
+    ) {
+        export(
+            beforeCommit: beforeCommit,
+            makeSnapshot: makeSnapshot,
+            render: render,
+            completion: { rendered in
+                guard let rendered else { return }
+                onRendered(rendered)
+            }
+        )
     }
 }
 

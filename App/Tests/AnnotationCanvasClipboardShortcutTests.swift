@@ -447,6 +447,76 @@ final class AnnotationCanvasClipboardShortcutTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
     }
 
+    func testSharedAnnotationExportControllerPreventsReentrancyCancelsAndDropsNilOnRendered() throws {
+        let image = try makeImage()
+
+        // 1. Single-flight reentrancy guard + normal completion.
+        let controller = AnnotationExportController()
+        let firstDone = expectation(description: "Shared controller completes once")
+        var completions = 0
+        controller.export(
+            beforeCommit: {},
+            makeSnapshot: { image },
+            render: { $0 },
+            onRendered: { rendered in
+                XCTAssertTrue(rendered === image)
+                completions += 1
+                firstDone.fulfill()
+            }
+        )
+        XCTAssertTrue(controller.isExporting)
+        controller.export(
+            beforeCommit: {},
+            makeSnapshot: { image },
+            render: { $0 },
+            onRendered: { _ in
+                completions += 1
+            }
+        )
+        wait(for: [firstDone], timeout: 1)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(completions, 1)
+        XCTAssertFalse(controller.isExporting)
+
+        // 2. Non-optional `onRendered` drops nil results without unannotated fallback.
+        let shouldNotDeliverNil = expectation(description: "onRendered must not fire when render returns nil")
+        shouldNotDeliverNil.isInverted = true
+        controller.export(
+            beforeCommit: {},
+            makeSnapshot: { image },
+            render: { _ in nil },
+            onRendered: { _ in shouldNotDeliverNil.fulfill() }
+        )
+        wait(for: [shouldNotDeliverNil], timeout: 0.2)
+        XCTAssertFalse(controller.isExporting)
+
+        // 3. Optional `completion` delivers nil when active, but suppresses all callbacks after invalidate().
+        let nilDelivered = expectation(description: "Optional completion receives nil when active")
+        controller.export(
+            beforeCommit: {},
+            makeSnapshot: { image },
+            render: { _ in nil },
+            completion: { rendered in
+                XCTAssertNil(rendered)
+                nilDelivered.fulfill()
+            }
+        )
+        wait(for: [nilDelivered], timeout: 1)
+
+        let cancelledCallback = expectation(description: "Invalidated controller suppresses completion")
+        cancelledCallback.isInverted = true
+        controller.export(
+            beforeCommit: {},
+            makeSnapshot: { image },
+            render: { $0 },
+            completion: { _ in cancelledCallback.fulfill() }
+        )
+        controller.invalidate()
+        XCTAssertTrue(controller.isClosed)
+        XCTAssertFalse(controller.isExporting)
+        wait(for: [cancelledCallback], timeout: 0.2)
+    }
+
     private func makeImage() throws -> CGImage {
         let context = try XCTUnwrap(CGContext(
             data: nil,

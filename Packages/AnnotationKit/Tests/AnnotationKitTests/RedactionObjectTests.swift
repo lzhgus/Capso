@@ -207,6 +207,122 @@ struct RedactionObjectTests {
             #expect(resizedBlockCached !== movedCached)
         }
     }
+
+    @Test("Interactive blur drag and resize runs CIGaussianBlur once and renders without black edges")
+    func interactiveBlurReusesPreblurredBackdropWithoutBlackEdges() throws {
+        let source = try makeSplitImage(width: 240, height: 160)
+        defer { PixelateObject.clearInteractiveBlurCache(for: source) }
+
+        let redaction = PixelateObject(
+            rect: CGRect(x: 80, y: 20, width: 80, height: 60),
+            blockSize: 12,
+            mode: .blur
+        )
+
+        // First interactive frame populates the pre-blurred full backdrop (1 blur execution).
+        let first = try #require(renderFlippedCanvas(
+            source: source,
+            objects: [redaction],
+            zoomScale: 1,
+            isInteractive: true
+        ))
+        #expect(redaction.blurFilterInvocationCount == 1)
+        #expect(redaction.cachedRedactedImage == nil)
+
+        // Continuous moves and resizes across many frames must incur 0 additional blur executions.
+        let frames: [CGRect] = [
+            CGRect(x: 81, y: 20, width: 80, height: 60),
+            CGRect(x: 85, y: 24, width: 84, height: 64),
+            CGRect(x: 92, y: 30, width: 96, height: 72),
+            CGRect(x: 60, y: 40, width: 120, height: 80),
+            CGRect(x: 0, y: 0, width: 140, height: 100),
+            CGRect(x: 70, y: 30, width: 100, height: 90),
+        ]
+        var lastRendered = first
+        for rect in frames {
+            redaction.rect = rect
+            lastRendered = try #require(renderFlippedCanvas(
+                source: source,
+                objects: [redaction],
+                zoomScale: 1,
+                isInteractive: true
+            ))
+        }
+        #expect(redaction.blurFilterInvocationCount == 1)
+
+        // Output inside the blur box blends across the vertical white/black seam,
+        // while exterior pixels remain untouched.
+        let seam = sampleRGBA(lastRendered, x: 120, y: 75)
+        #expect(seam.a == 255)
+        #expect(seam.r > 20 && seam.r < 235)
+        #expect(sampleRGBA(lastRendered, x: 5, y: 5) == sampleRGBA(source, x: 5, y: 5))
+
+        // Another blur object on the same source & blockSize reuses the shared pre-blurred backdrop.
+        let second = PixelateObject(
+            rect: CGRect(x: 40, y: 40, width: 100, height: 60),
+            blockSize: 12,
+            mode: .blur
+        )
+        _ = try #require(renderFlippedCanvas(
+            source: source,
+            objects: [second],
+            zoomScale: 1,
+            isInteractive: true
+        ))
+        #expect(second.blurFilterInvocationCount == 0)
+
+        // Verify no black fringe on bright edge pixels (including canvas border).
+        let brightSource = try makeTestImage(width: 160, height: 120, color: CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        defer { PixelateObject.clearInteractiveBlurCache(for: brightSource) }
+        let edgeBlur = PixelateObject(
+            rect: CGRect(x: 0, y: 0, width: 80, height: 60),
+            blockSize: 12,
+            mode: .blur
+        )
+        let brightRendered = try #require(renderFlippedCanvas(
+            source: brightSource,
+            objects: [edgeBlur],
+            zoomScale: 1,
+            isInteractive: true
+        ))
+        for point in [(0, 0), (79, 0), (0, 59), (79, 59), (40, 30)] {
+            let px = sampleRGBA(brightRendered, x: point.0, y: point.1)
+            #expect(px.a == 255)
+            #expect(px.r >= 245 && px.g >= 245 && px.b >= 245)
+        }
+
+        // Settling / exporting (non-interactive) builds the exact cropped blur cache.
+        _ = try #require(AnnotationRenderer.render(sourceImage: source, objects: [redaction]))
+        #expect(redaction.blurFilterInvocationCount == 2)
+        #expect(redaction.cachedCropRect == CGRect(x: 70, y: 30, width: 100, height: 90))
+    }
+
+    @Test("Interactive blur pre-rendered backdrop cache stays bounded by LRU capacity")
+    func interactiveBlurCacheIsBounded() throws {
+        let cap = PixelateObject.maxInteractiveBlurCacheEntries
+        var sources: [CGImage] = []
+        defer {
+            for src in sources {
+                PixelateObject.clearInteractiveBlurCache(for: src)
+            }
+        }
+
+        for i in 0..<(cap + 3) {
+            let src = try makeTestImage(
+                width: 96,
+                height: 96,
+                color: CGColor(gray: CGFloat(i + 1) / CGFloat(cap + 4), alpha: 1)
+            )
+            sources.append(src)
+            let obj = PixelateObject(
+                rect: CGRect(x: 10, y: 10, width: 40, height: 40),
+                blockSize: 8,
+                mode: .blur
+            )
+            _ = try #require(renderFlippedCanvas(source: src, objects: [obj], zoomScale: 1, isInteractive: true))
+            #expect(PixelateObject.interactiveBlurCacheCount <= cap)
+        }
+    }
 }
 
 private struct RGBA: Equatable {
@@ -270,7 +386,8 @@ private func makeBitmapContext(width: Int, height: Int) -> CGContext? {
 private func renderFlippedCanvas(
     source: CGImage,
     objects: [any AnnotationObject],
-    zoomScale: CGFloat
+    zoomScale: CGFloat,
+    isInteractive: Bool = false
 ) -> CGImage? {
     let width = Int(CGFloat(source.width) * zoomScale)
     let height = Int(CGFloat(source.height) * zoomScale)
@@ -292,7 +409,7 @@ private func renderFlippedCanvas(
 
     for object in objects {
         if let pixelate = object as? PixelateObject {
-            pixelate.renderWithSource(in: context, sourceImage: source)
+            pixelate.renderWithSource(in: context, sourceImage: source, isInteractive: isInteractive)
         } else {
             object.render(in: context)
         }

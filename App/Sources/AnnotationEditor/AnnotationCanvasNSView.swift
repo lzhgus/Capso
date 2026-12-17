@@ -120,6 +120,18 @@ private final class AnnotationOverlayNSView: NSView {
 }
 
 @MainActor
+private final class AnnotationDynamicInteractionNSView: NSView {
+    weak var owner: AnnotationCanvasNSView?
+    override var isFlipped: Bool { true }
+    override var isOpaque: Bool { false }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        owner?.drawDynamicInteraction(in: dirtyRect)
+    }
+}
+
+@MainActor
 final class AnnotationCanvasNSView: NSView {
     private static let disabledLayerActions: [String: CAAction] = [
         "bounds": NSNull(),
@@ -139,23 +151,35 @@ final class AnnotationCanvasNSView: NSView {
     private let transparencyCheckerLayer = CALayer()
     private let sourceImageLayer = CALayer()
     private let annotationOverlayView = AnnotationOverlayNSView(frame: .zero)
+    private let dynamicInteractionView = AnnotationDynamicInteractionNSView(frame: .zero)
+    private nonisolated(unsafe) var trackedSourceImageID: ObjectIdentifier?
 
     internal var sourceImageBackingLayer: CALayer { sourceImageLayer }
     internal var transparencyBackdropLayer: CALayer { transparencyCheckerLayer }
     internal var annotationDrawingView: NSView { annotationOverlayView }
+    internal var dynamicOverlayView: NSView { dynamicInteractionView }
     internal var backdropLayerView: NSView { sourceImageBackdropView }
 
-    /// Test hooks for observing partial vs full invalidation and cursor deduplication.
+    /// Test hooks for observing partial vs full invalidation, static vs dynamic layer draws,
+    /// and cursor deduplication.
     internal private(set) var lastInvalidatedOverlayRect: CGRect?
+    internal private(set) var lastInvalidatedDynamicRect: CGRect?
     internal private(set) var fullCanvasInvalidationCount = 0
     internal private(set) var partialInvalidationCount = 0
+    internal private(set) var dynamicInvalidationCount = 0
+    internal private(set) var staticLayerDrawCount = 0
+    internal private(set) var dynamicLayerDrawCount = 0
     internal private(set) var cursorSetCount = 0
     internal private(set) var lastDrawnObjectIDs: [ObjectID] = []
 
     internal func resetInvalidationTracking() {
         lastInvalidatedOverlayRect = nil
+        lastInvalidatedDynamicRect = nil
         fullCanvasInvalidationCount = 0
         partialInvalidationCount = 0
+        dynamicInvalidationCount = 0
+        staticLayerDrawCount = 0
+        dynamicLayerDrawCount = 0
         lastDrawnObjectIDs = []
     }
 
@@ -168,10 +192,20 @@ final class AnnotationCanvasNSView: NSView {
     var sourceImage: CGImage? {
         didSet {
             let changed = oldValue !== sourceImage
+            if changed, let oldValue {
+                PixelateObject.clearInteractiveBlurCache(for: oldValue)
+            }
+            trackedSourceImageID = sourceImage.map(ObjectIdentifier.init)
             syncBackingLayers()
             if changed {
                 invalidateFullCanvas()
             }
+        }
+    }
+
+    deinit {
+        if let trackedSourceImageID {
+            PixelateObject.clearInteractiveBlurCache(sourceIdentifier: trackedSourceImageID)
         }
     }
     var currentTool: AnnotationTool = .select
@@ -328,8 +362,15 @@ final class AnnotationCanvasNSView: NSView {
         annotationOverlayView.layer?.actions = Self.disabledLayerActions
         annotationOverlayView.layer?.backgroundColor = nil
 
+        dynamicInteractionView.owner = self
+        dynamicInteractionView.wantsLayer = true
+        dynamicInteractionView.layerContentsRedrawPolicy = .duringViewResize
+        dynamicInteractionView.layer?.actions = Self.disabledLayerActions
+        dynamicInteractionView.layer?.backgroundColor = nil
+
         addSubview(sourceImageBackdropView)
         addSubview(annotationOverlayView)
+        addSubview(dynamicInteractionView)
         syncBackingLayers()
     }
 
@@ -347,19 +388,27 @@ final class AnnotationCanvasNSView: NSView {
     }
 
     override var needsDisplay: Bool {
-        get { super.needsDisplay || annotationOverlayView.needsDisplay }
+        get {
+            super.needsDisplay
+                || annotationOverlayView.needsDisplay
+                || dynamicInteractionView.needsDisplay
+        }
         set {
             super.needsDisplay = newValue
             annotationOverlayView.needsDisplay = newValue
+            dynamicInteractionView.needsDisplay = newValue
             if newValue {
                 fullCanvasInvalidationCount += 1
                 lastInvalidatedOverlayRect = bounds
+                dynamicInvalidationCount += 1
+                lastInvalidatedDynamicRect = bounds
             }
         }
     }
 
     override func setNeedsDisplay(_ invalidRect: NSRect) {
         invalidateCanvasRect(invalidRect)
+        invalidateDynamicRect(invalidRect)
     }
 
     override func updateLayer() {
@@ -454,9 +503,10 @@ final class AnnotationCanvasNSView: NSView {
         invalidateFullCanvas()
     }
 
-    /// Keeps the GPU-backed `sourceImageLayer`, checkerboard layer, and
-    /// transparent annotation overlay view pixel-aligned with `bounds`,
-    /// `zoomScale`, `canvasOrigin`, and backing scale without implicit animations.
+    /// Keeps the GPU-backed `sourceImageLayer`, checkerboard layer, static
+    /// annotation overlay view, and dynamic interaction overlay view
+    /// pixel-aligned with `bounds`, `zoomScale`, `canvasOrigin`, and backing
+    /// scale without implicit animations.
     private func syncBackingLayers() {
         let currentBounds = bounds
         if sourceImageBackdropView.frame != currentBounds {
@@ -467,6 +517,12 @@ final class AnnotationCanvasNSView: NSView {
         }
         if annotationOverlayView.bounds.origin != currentBounds.origin {
             annotationOverlayView.setBoundsOrigin(currentBounds.origin)
+        }
+        if dynamicInteractionView.frame != currentBounds {
+            dynamicInteractionView.frame = currentBounds
+        }
+        if dynamicInteractionView.bounds.origin != currentBounds.origin {
+            dynamicInteractionView.setBoundsOrigin(currentBounds.origin)
         }
 
         attachBackdropSublayersIfNeeded()
@@ -479,6 +535,12 @@ final class AnnotationCanvasNSView: NSView {
         defer { CATransaction.commit() }
 
         sourceImageBackdropView.layer?.backgroundColor = CGColor(gray: 0.12, alpha: 1)
+        if let overlayLayer = annotationOverlayView.layer, overlayLayer.contentsScale != backingScale {
+            overlayLayer.contentsScale = backingScale
+        }
+        if let dynamicLayer = dynamicInteractionView.layer, dynamicLayer.contentsScale != backingScale {
+            dynamicLayer.contentsScale = backingScale
+        }
 
         let checkerFrame = CGRect(origin: .zero, size: currentBounds.size)
         if transparencyCheckerLayer.frame != checkerFrame {
@@ -710,18 +772,13 @@ final class AnnotationCanvasNSView: NSView {
         return document?.objects.contains(where: { $0 is SpotlightObject }) ?? false
     }
 
-    /// Computes the view-space dirty rect for a mutation transitioning from
-    /// `previousImageRect` to `currentImageRect`, safely falling back to full
-    /// `bounds` whenever a `SpotlightObject` overlay is active.
-    internal func dirtyRectForImageMutation(
+    /// Converts an image-space mutation (`previous ∪ current`) into a clipped
+    /// view-space dirty rect without Spotlight full-canvas fallback.
+    private func viewDirtyRect(
         previous previousImageRect: CGRect?,
         current currentImageRect: CGRect?,
         extraViewPadding: CGFloat = 0
     ) -> CGRect {
-        if hasSpotlightOverlay {
-            return bounds
-        }
-
         var combined = CGRect.null
         if let prev = previousImageRect, !prev.isNull, !prev.isEmpty {
             combined = combined.union(prev)
@@ -742,7 +799,32 @@ final class AnnotationCanvasNSView: NSView {
         return viewRect.insetBy(dx: -pad, dy: -pad).integral.intersection(bounds)
     }
 
+    /// Computes the view-space dirty rect for a static-layer mutation transitioning
+    /// from `previousImageRect` to `currentImageRect`, safely falling back to full
+    /// `bounds` whenever a `SpotlightObject` overlay is active.
+    internal func dirtyRectForImageMutation(
+        previous previousImageRect: CGRect?,
+        current currentImageRect: CGRect?,
+        extraViewPadding: CGFloat = 0
+    ) -> CGRect {
+        if hasSpotlightOverlay {
+            return bounds
+        }
+        return viewDirtyRect(
+            previous: previousImageRect,
+            current: currentImageRect,
+            extraViewPadding: extraViewPadding
+        )
+    }
+
     internal func invalidateFullCanvas() {
+        invalidateStaticFullCanvas()
+        dynamicInvalidationCount += 1
+        lastInvalidatedDynamicRect = bounds
+        dynamicInteractionView.needsDisplay = true
+    }
+
+    internal func invalidateStaticFullCanvas() {
         fullCanvasInvalidationCount += 1
         lastInvalidatedOverlayRect = bounds
         annotationOverlayView.needsDisplay = true
@@ -756,12 +838,19 @@ final class AnnotationCanvasNSView: NSView {
         annotationOverlayView.setNeedsDisplay(clipped)
     }
 
+    internal func invalidateDynamicRect(_ viewRect: CGRect) {
+        let clipped = viewRect.integral.intersection(bounds)
+        guard !clipped.isNull, !clipped.isEmpty else { return }
+        dynamicInvalidationCount += 1
+        lastInvalidatedDynamicRect = clipped
+        dynamicInteractionView.setNeedsDisplay(clipped)
+    }
+
     internal func invalidateLiveTextEditorRect(_ viewRect: CGRect) {
-        if hasSpotlightOverlay {
-            invalidateFullCanvas()
-        } else {
-            invalidateCanvasRect(viewRect)
-        }
+        // Live text chrome & glyph trace live on `dynamicInteractionView` above
+        // the static layer (and above any Spotlight dim), so typing/resizing
+        // never needs to repaint static committed annotations.
+        invalidateDynamicRect(viewRect)
     }
 
     private func invalidateForLiveTextEffectChange() {
@@ -769,22 +858,36 @@ final class AnnotationCanvasNSView: NSView {
         editor.invalidateCanvasTrace()
     }
 
-    private func invalidateImageMutation(
+    private func invalidateStaticImageMutation(
         previous previousImageRect: CGRect?,
         current currentImageRect: CGRect?,
         extraViewPadding: CGFloat = 0
     ) {
         if hasSpotlightOverlay {
-            invalidateFullCanvas()
+            invalidateStaticFullCanvas()
             return
         }
-        let dirtyRect = dirtyRectForImageMutation(
+        let dirtyRect = viewDirtyRect(
             previous: previousImageRect,
             current: currentImageRect,
             extraViewPadding: extraViewPadding
         )
         guard !dirtyRect.isNull, !dirtyRect.isEmpty else { return }
         invalidateCanvasRect(dirtyRect)
+    }
+
+    private func invalidateDynamicImageMutation(
+        previous previousImageRect: CGRect?,
+        current currentImageRect: CGRect?,
+        extraViewPadding: CGFloat = 0
+    ) {
+        let dirtyRect = viewDirtyRect(
+            previous: previousImageRect,
+            current: currentImageRect,
+            extraViewPadding: extraViewPadding
+        )
+        guard !dirtyRect.isNull, !dirtyRect.isEmpty else { return }
+        invalidateDynamicRect(dirtyRect)
     }
 
     /// Conservative image-coordinate bounding rect covering every pixel
@@ -872,10 +975,12 @@ final class AnnotationCanvasNSView: NSView {
         return rect.insetBy(dx: -pad, dy: -pad)
     }
 
-    /// Renders only annotations, drag previews, selection chrome, and live text
-    /// chrome inside `dirtyRect`. The high-resolution `sourceImage` is composited
-    /// independently on GPU by `sourceImageLayer`.
+    /// Renders only committed static annotations (plus Spotlight dimming) inside
+    /// `dirtyRect`. High-resolution `sourceImage` is composited on GPU by
+    /// `sourceImageLayer`; live previews, freehand strokes, selection handles, and
+    /// inline text chrome render independently on `dynamicInteractionView`.
     internal func drawAnnotations(in dirtyRect: NSRect) {
+        staticLayerDrawCount += 1
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         let scale = effectiveZoomScale
 
@@ -918,12 +1023,39 @@ final class AnnotationCanvasNSView: NSView {
                 }
                 drawnIDs.append(object.id)
                 if let pixelate = object as? PixelateObject, let src = sourceImage {
-                    pixelate.renderWithSource(in: ctx, sourceImage: src)
+                    let isInteractive = isDragging && dragObjectID == pixelate.id
+                    pixelate.renderWithSource(in: ctx, sourceImage: src, isInteractive: isInteractive)
                 } else {
                     object.render(in: ctx)
                 }
             }
+        }
 
+        lastDrawnObjectIDs = drawnIDs
+
+        ctx.restoreGState()
+    }
+
+    /// Renders transient interaction elements on the dedicated transparent
+    /// `dynamicInteractionView` above committed static annotations:
+    /// active freehand / smart-highlighter stroke, selection frame & handles,
+    /// creation drag previews, and live inline text chrome.
+    internal func drawDynamicInteraction(in dirtyRect: NSRect) {
+        dynamicLayerDrawCount += 1
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let scale = effectiveZoomScale
+
+        ctx.saveGState()
+        ctx.scaleBy(x: scale, y: scale)
+
+        let dirtyImageRect = CGRect(
+            x: dirtyRect.origin.x / scale,
+            y: dirtyRect.origin.y / scale,
+            width: dirtyRect.size.width / scale,
+            height: dirtyRect.size.height / scale
+        ).insetBy(dx: -2 / scale, dy: -2 / scale)
+
+        if let doc = document {
             if let freehand = activeFreehand,
                renderBounds(for: freehand).intersects(dirtyImageRect) {
                 freehand.render(in: ctx)
@@ -952,8 +1084,6 @@ final class AnnotationCanvasNSView: NSView {
                 }
             }
         }
-
-        lastDrawnObjectIDs = drawnIDs
 
         ctx.restoreGState()
 
@@ -1404,7 +1534,7 @@ final class AnnotationCanvasNSView: NSView {
             dragObjectID = selected.id
             doc.beginDrag()
             applyCursorIfNeeded(cursorForHandle(handle))
-            invalidateImageMutation(
+            invalidateDynamicImageMutation(
                 previous: interactiveBounds(for: selected, isSelected: true),
                 current: nil
             )
@@ -1413,6 +1543,7 @@ final class AnnotationCanvasNSView: NSView {
 
         if let selected = doc.selectedObject as? CounterObject,
            let action = counterSelectionAction(at: point, counter: selected) {
+            let oldStaticRect = renderBounds(for: selected)
             let oldRect = interactiveBounds(for: selected, isSelected: true)
             isDragging = false
             dragStart = nil
@@ -1420,19 +1551,22 @@ final class AnnotationCanvasNSView: NSView {
             switch action {
             case .delete:
                 doc.removeSelected()
-                invalidateImageMutation(previous: oldRect, current: nil)
+                invalidateStaticImageMutation(previous: oldStaticRect, current: nil)
+                invalidateDynamicImageMutation(previous: oldRect, current: nil)
             case .incrementCounter:
                 doc.beginDrag()
                 selected.number += 1
-                invalidateImageMutation(previous: oldRect, current: interactiveBounds(for: selected, isSelected: true))
+                invalidateStaticImageMutation(previous: oldStaticRect, current: renderBounds(for: selected))
+                invalidateDynamicImageMutation(previous: oldRect, current: interactiveBounds(for: selected, isSelected: true))
             case .decrementCounter:
                 guard selected.number > 1 else {
-                    invalidateImageMutation(previous: oldRect, current: oldRect)
+                    invalidateDynamicImageMutation(previous: oldRect, current: oldRect)
                     return
                 }
                 doc.beginDrag()
                 selected.number -= 1
-                invalidateImageMutation(previous: oldRect, current: interactiveBounds(for: selected, isSelected: true))
+                invalidateStaticImageMutation(previous: oldStaticRect, current: renderBounds(for: selected))
+                invalidateDynamicImageMutation(previous: oldRect, current: interactiveBounds(for: selected, isSelected: true))
             }
             onDocumentChanged?()
             return
@@ -1455,14 +1589,14 @@ final class AnnotationCanvasNSView: NSView {
                 dragObjectID = obj.id
                 doc.beginDrag()
                 applyCursorIfNeeded(.closedHand)
-                invalidateImageMutation(
+                invalidateDynamicImageMutation(
                     previous: previousSelectedRect,
                     current: interactiveBounds(for: obj, isSelected: true)
                 )
             } else {
                 doc.clearSelection()
                 dragObjectID = nil
-                invalidateImageMutation(previous: previousSelectedRect, current: nil)
+                invalidateDynamicImageMutation(previous: previousSelectedRect, current: nil)
             }
         } else if currentTool == .freehand || currentTool == .highlighter {
             // Smart highlighter: if starting on a text line, snap to it.
@@ -1485,18 +1619,18 @@ final class AnnotationCanvasNSView: NSView {
             }
             let freehand = FreehandObject(points: [startPoint], style: currentStyle)
             activeFreehand = freehand
-            invalidateImageMutation(previous: nil, current: renderBounds(for: freehand))
+            invalidateDynamicImageMutation(previous: nil, current: renderBounds(for: freehand))
         } else if currentTool == .counter {
             activeCounterPreviewNumber = nextCounterNumber()
             let previewRect = previewDirtyImageBounds(from: point, to: point)
             lastPreviewDirtyImageRect = previewRect
-            invalidateImageMutation(previous: nil, current: previewRect)
+            invalidateDynamicImageMutation(previous: nil, current: previewRect)
         } else {
             activeCounterPreviewNumber = nil
             if currentTool != .text {
                 let previewRect = previewDirtyImageBounds(from: point, to: point)
                 lastPreviewDirtyImageRect = previewRect
-                invalidateImageMutation(previous: nil, current: previewRect)
+                invalidateDynamicImageMutation(previous: nil, current: previewRect)
             }
         }
     }
@@ -1526,25 +1660,31 @@ final class AnnotationCanvasNSView: NSView {
         if let handle = activeResizeHandle, let objID = dragObjectID,
            let origBounds = resizeOriginalBounds, let start = dragStart {
             let targetObj = document?.objects.first(where: { $0.id == objID })
-            let oldRect = targetObj.map { interactiveBounds(for: $0, isSelected: true) }
+            let oldStaticRect = targetObj.map { renderBounds(for: $0) }
+            let oldInteractiveRect = targetObj.map { interactiveBounds(for: $0, isSelected: true) }
             // Resize handles remain active even while a drawing tool is selected.
             resizeObject(id: objID, handle: handle, originalBounds: origBounds,
                          dragStart: start, dragCurrent: point)
-            let newRect = targetObj.map { interactiveBounds(for: $0, isSelected: true) }
-            invalidateImageMutation(previous: oldRect, current: newRect)
+            let newStaticRect = targetObj.map { renderBounds(for: $0) }
+            let newInteractiveRect = targetObj.map { interactiveBounds(for: $0, isSelected: true) }
+            invalidateStaticImageMutation(previous: oldStaticRect, current: newStaticRect)
+            invalidateDynamicImageMutation(previous: oldInteractiveRect, current: newInteractiveRect)
             return
         }
 
         if currentTool == .select {
             if let objID = dragObjectID, let start = dragStart {
                 let targetObj = document?.objects.first(where: { $0.id == objID })
-                let oldRect = targetObj.map { interactiveBounds(for: $0, isSelected: true) }
+                let oldStaticRect = targetObj.map { renderBounds(for: $0) }
+                let oldInteractiveRect = targetObj.map { interactiveBounds(for: $0, isSelected: true) }
                 // Move
                 let delta = CGSize(width: point.x - start.x, height: point.y - start.y)
                 document?.moveObject(id: objID, by: delta)
                 dragStart = point
-                let newRect = targetObj.map { interactiveBounds(for: $0, isSelected: true) }
-                invalidateImageMutation(previous: oldRect, current: newRect)
+                let newStaticRect = targetObj.map { renderBounds(for: $0) }
+                let newInteractiveRect = targetObj.map { interactiveBounds(for: $0, isSelected: true) }
+                invalidateStaticImageMutation(previous: oldStaticRect, current: newStaticRect)
+                invalidateDynamicImageMutation(previous: oldInteractiveRect, current: newInteractiveRect)
             }
             return
         }
@@ -1562,7 +1702,7 @@ final class AnnotationCanvasNSView: NSView {
                 targetPoint,
                 minimumDistance: minDistance
             ) {
-                invalidateImageMutation(previous: nil, current: dirtyImageRect)
+                invalidateDynamicImageMutation(previous: nil, current: dirtyImageRect)
             }
             return
         }
@@ -1570,7 +1710,7 @@ final class AnnotationCanvasNSView: NSView {
         if let drag = previewDrag, currentTool != .text {
             let newPreviewRect = previewDirtyImageBounds(from: drag.start, to: drag.end)
             lastPreviewDirtyImageRect = newPreviewRect
-            invalidateImageMutation(previous: previousPreviewRect, current: newPreviewRect)
+            invalidateDynamicImageMutation(previous: previousPreviewRect, current: newPreviewRect)
         }
     }
 
@@ -1727,7 +1867,9 @@ final class AnnotationCanvasNSView: NSView {
         let end = drag.end
 
         if activeResizeHandle != nil {
-            let resizedRect = doc.selectedObject.map { interactiveBounds(for: $0, isSelected: true) }
+            let resizedObject = doc.selectedObject
+            let resizedStaticRect = resizedObject.map { renderBounds(for: $0) }
+            let resizedRect = resizedObject.map { interactiveBounds(for: $0, isSelected: true) }
             dragObjectID = nil
             activeResizeHandle = nil
             resizeOriginalBounds = nil
@@ -1738,12 +1880,16 @@ final class AnnotationCanvasNSView: NSView {
             isDragging = false
             dragStart = nil
             dragCurrent = nil
-            invalidateImageMutation(previous: previousSelectedRect, current: resizedRect)
+            invalidateStaticImageMutation(previous: resizedStaticRect, current: resizedStaticRect)
+            invalidateDynamicImageMutation(previous: previousSelectedRect, current: resizedRect)
             onDocumentChanged?()
             return
         }
 
         let scale = effectiveZoomScale
+        let objectCountBefore = doc.objects.count
+        let finishedFreehandRect = activeFreehand.map { renderBounds(for: $0) }
+        let draggedObject = dragObjectID.flatMap { id in doc.objects.first(where: { $0.id == id }) }
 
         if currentTool == .select {
             dragObjectID = nil
@@ -1824,15 +1970,26 @@ final class AnnotationCanvasNSView: NSView {
         dragStart = nil
         dragCurrent = nil
         let newSelectedRect = doc.selectedObject.map { interactiveBounds(for: $0, isSelected: true) }
-        var combinedPrev = CGRect.null
+        var combinedPrevDynamic = CGRect.null
         if let prevPreview = previousPreviewRect, !prevPreview.isNull {
-            combinedPrev = combinedPrev.union(prevPreview)
+            combinedPrevDynamic = combinedPrevDynamic.union(prevPreview)
+        }
+        if let freehandRect = finishedFreehandRect, !freehandRect.isNull {
+            combinedPrevDynamic = combinedPrevDynamic.union(freehandRect)
         }
         if let prevSel = previousSelectedRect, !prevSel.isNull {
-            combinedPrev = combinedPrev.union(prevSel)
+            combinedPrevDynamic = combinedPrevDynamic.union(prevSel)
         }
-        invalidateImageMutation(
-            previous: combinedPrev.isNull ? nil : combinedPrev,
+
+        if doc.objects.count > objectCountBefore, let added = doc.objects.last {
+            invalidateStaticImageMutation(previous: nil, current: renderBounds(for: added))
+        } else if currentTool == .select, let draggedObject, draggedObject is PixelateObject {
+            // Re-render settled blur object with exact cropped blur after interactive drag ends.
+            let settledRect = renderBounds(for: draggedObject)
+            invalidateStaticImageMutation(previous: settledRect, current: settledRect)
+        }
+        invalidateDynamicImageMutation(
+            previous: combinedPrevDynamic.isNull ? nil : combinedPrevDynamic,
             current: newSelectedRect
         )
         onDocumentChanged?()
@@ -1854,7 +2011,7 @@ final class AnnotationCanvasNSView: NSView {
             if isDragging, AnnotationDragConstraint.kind(for: currentTool) != .none {
                 let nextPreviewRect = previewDrag.map { previewDirtyImageBounds(from: $0.start, to: $0.end) }
                 lastPreviewDirtyImageRect = nextPreviewRect
-                invalidateImageMutation(previous: previousPreviewRect, current: nextPreviewRect)
+                invalidateDynamicImageMutation(previous: previousPreviewRect, current: nextPreviewRect)
             }
         }
         super.flagsChanged(with: event)
@@ -1892,7 +2049,7 @@ final class AnnotationCanvasNSView: NSView {
         if result.shouldUpdateGeometry, isDragging, AnnotationDragConstraint.kind(for: currentTool) != .none {
             let nextPreviewRect = previewDrag.map { previewDirtyImageBounds(from: $0.start, to: $0.end) }
             lastPreviewDirtyImageRect = nextPreviewRect
-            invalidateImageMutation(previous: previousPreviewRect, current: nextPreviewRect)
+            invalidateDynamicImageMutation(previous: previousPreviewRect, current: nextPreviewRect)
         }
         return result.consumed
     }
@@ -1987,8 +2144,11 @@ final class AnnotationCanvasNSView: NSView {
 
         repositionEditor()
         editor.focusTextView()
+        if let existing {
+            invalidateStaticImageMutation(previous: renderBounds(for: existing), current: nil)
+        }
         if let previousSelectedRect {
-            invalidateImageMutation(previous: previousSelectedRect, current: nil)
+            invalidateDynamicImageMutation(previous: previousSelectedRect, current: nil)
         }
         editor.invalidateCanvasTrace()
 
@@ -2027,7 +2187,9 @@ final class AnnotationCanvasNSView: NSView {
         let editorGlyphStrokeColor = editor.glyphStrokeColor.map(AnnotationColor.init(nsColor:))
 
         let editorChromeRect = editor.currentCanvasChromeDirtyRect
+        let existingStaticRect = editingOriginalObject.map { renderBounds(for: $0) }
         let existingRect = editingOriginalObject.map { interactiveBounds(for: $0, isSelected: true) }
+        let didChangeStatic = editingOriginalObject != nil || !finalText.isEmpty
 
         if let existing = editingOriginalObject {
             if finalText.isEmpty {
@@ -2070,18 +2232,19 @@ final class AnnotationCanvasNSView: NSView {
         textEditor = nil
         editingOriginalObject = nil
 
+        let updatedStaticRect = doc.selectedObject.map { renderBounds(for: $0) }
         let updatedSelectedRect = doc.selectedObject.map { interactiveBounds(for: $0, isSelected: true) }
-        if hasSpotlightOverlay {
-            invalidateFullCanvas()
-        } else {
-            var dirtyViewRect = editorChromeRect
-            let objDirtyViewRect = dirtyRectForImageMutation(previous: existingRect, current: updatedSelectedRect)
-            if !objDirtyViewRect.isNull && !objDirtyViewRect.isEmpty {
-                dirtyViewRect = dirtyViewRect.isNull ? objDirtyViewRect : dirtyViewRect.union(objDirtyViewRect)
-            }
-            if !dirtyViewRect.isNull && !dirtyViewRect.isEmpty {
-                invalidateCanvasRect(dirtyViewRect)
-            }
+        if didChangeStatic {
+            invalidateStaticImageMutation(previous: existingStaticRect, current: updatedStaticRect)
+        }
+
+        var dynamicDirtyRect = editorChromeRect
+        let selectionDirtyRect = viewDirtyRect(previous: existingRect, current: updatedSelectedRect)
+        if !selectionDirtyRect.isNull && !selectionDirtyRect.isEmpty {
+            dynamicDirtyRect = dynamicDirtyRect.isNull ? selectionDirtyRect : dynamicDirtyRect.union(selectionDirtyRect)
+        }
+        if !dynamicDirtyRect.isNull && !dynamicDirtyRect.isEmpty {
+            invalidateDynamicRect(dynamicDirtyRect)
         }
         window?.makeFirstResponder(self)
         onDocumentChanged?()
