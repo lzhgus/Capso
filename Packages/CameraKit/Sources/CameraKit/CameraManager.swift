@@ -249,6 +249,7 @@ private final class CameraSessionCoordinator: @unchecked Sendable {
     // Accessed exclusively on `sessionQueue`.
     private var activeDeviceID: String?
     private var activeCaptureFrames = false
+    private var activeFrameGeneration: UInt64?
 
     var captureSession: AVCaptureSession {
         backend.captureSession
@@ -338,6 +339,7 @@ private final class CameraSessionCoordinator: @unchecked Sendable {
             backend.stopRunningAndTeardown()
             activeDeviceID = nil
             activeCaptureFrames = false
+            activeFrameGeneration = nil
             guard isCurrent(generation) else { return }
             onCompleted?(generation, false)
 
@@ -345,6 +347,7 @@ private final class CameraSessionCoordinator: @unchecked Sendable {
             let needsConfigure =
                 activeDeviceID != deviceID
                 || activeCaptureFrames != captureFrames
+                || (captureFrames && activeFrameGeneration != generation)
                 || !backend.isRunningOnSessionQueue
 
             if needsConfigure {
@@ -356,11 +359,18 @@ private final class CameraSessionCoordinator: @unchecked Sendable {
                 guard configured else {
                     activeDeviceID = nil
                     activeCaptureFrames = false
+                    activeFrameGeneration = nil
                     resetDesiredToStoppedIfCurrent(generation)
                     guard isCurrent(generation) else { return }
                     onCompleted?(generation, false)
                     return
                 }
+
+                // Immediately record the hardware configuration that was just committed
+                // so any newer intent sees the true active device/handler even if we bail out below.
+                activeDeviceID = deviceID
+                activeCaptureFrames = captureFrames
+                activeFrameGeneration = captureFrames ? generation : nil
 
                 // A newer stop/switch may have arrived while opening the device input.
                 guard isCurrent(generation) else {
@@ -368,6 +378,7 @@ private final class CameraSessionCoordinator: @unchecked Sendable {
                         backend.stopRunningAndTeardown()
                         activeDeviceID = nil
                         activeCaptureFrames = false
+                        activeFrameGeneration = nil
                     }
                     return
                 }
@@ -381,17 +392,17 @@ private final class CameraSessionCoordinator: @unchecked Sendable {
                     backend.stopRunningAndTeardown()
                     activeDeviceID = nil
                     activeCaptureFrames = false
+                    activeFrameGeneration = nil
                 }
                 return
             }
 
             let runningNow = backend.isRunningOnSessionQueue
-            if runningNow {
-                activeDeviceID = deviceID
-                activeCaptureFrames = captureFrames
-            } else {
+            if !runningNow {
+                backend.stopRunningAndTeardown()
                 activeDeviceID = nil
                 activeCaptureFrames = false
+                activeFrameGeneration = nil
                 resetDesiredToStoppedIfCurrent(generation)
             }
             onCompleted?(generation, runningNow)

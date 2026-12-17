@@ -278,7 +278,7 @@ final class CameraPiPWindow: NSPanel {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         self.setFrame(newFrame, display: false, animate: false)
-        self.pipView?.updateGeometry(for: newSize)
+        self.pipView?.updateGeometry(for: self.pipView?.bounds.size ?? self.frame.size)
         CATransaction.commit()
     }
 

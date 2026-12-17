@@ -305,6 +305,118 @@ struct CameraManagerTests {
         #expect(manager.currentFrame == nil)
     }
 
+    @Test("switching A -> B (in-flight) -> A reconfigures hardware back to A")
+    @MainActor
+    func switchAtoBInFlightThenBackToAReconfiguresHardwareToA() async throws {
+        let enteredConfigureB = DispatchSemaphore(value: 0)
+        let releaseConfigureB = DispatchSemaphore(value: 0)
+        let backend = MockSessionController()
+        let manager = CameraManager(backend: backend)
+
+        manager.selectedDeviceID = "cam-A"
+        try manager.start()
+        await manager.waitForPendingOperations()
+        await drainMainActor()
+        #expect(manager.isSessionRunning == true)
+
+        // Block while configuring cam-B; switch back to cam-A before cam-B returns.
+        backend.onConfigureHook = {
+            enteredConfigureB.signal()
+            releaseConfigureB.wait()
+        }
+        manager.selectedDeviceID = "cam-B"
+        try manager.start()
+        await waitForSemaphore(enteredConfigureB)
+
+        backend.onConfigureHook = nil
+        manager.selectedDeviceID = "cam-A"
+        try manager.start()
+        releaseConfigureB.signal()
+
+        await manager.waitForPendingOperations()
+        await drainMainActor()
+
+        #expect(manager.isRunning == true)
+        #expect(manager.isSessionRunning == true)
+        #expect(backend.activeConfiguredDeviceID == "cam-A")
+        #expect(backend.snapshotEvents() == [
+            .configure(deviceID: "cam-A", captureFrames: false, hasFrameHandler: false, onMainThread: false),
+            .startRunning(onMainThread: false),
+            .configure(deviceID: "cam-B", captureFrames: false, hasFrameHandler: false, onMainThread: false),
+            .configure(deviceID: "cam-A", captureFrames: false, hasFrameHandler: false, onMainThread: false),
+            .startRunning(onMainThread: false),
+        ])
+    }
+
+    @Test("capturesFrames rapid stop and restart on same device rebinds frame handler")
+    @MainActor
+    func capturesFramesRapidStopStartRebindsHandler() async throws {
+        let queue = DispatchQueue(label: "test.camera.session.rebind")
+        let gateEntered = DispatchSemaphore(value: 0)
+        let gateRelease = DispatchSemaphore(value: 0)
+        let backend = MockSessionController()
+        let manager = CameraManager(backend: backend, sessionQueue: queue)
+        manager.capturesFrames = true
+        manager.selectedDeviceID = "cam-1"
+
+        try manager.start()
+        await manager.waitForPendingOperations()
+        await drainMainActor()
+
+        backend.emitFrame(makeTestImage(width: 11))
+        await drainMainActor()
+        #expect(manager.currentFrame?.width == 11)
+
+        // Hold sessionQueue so stop() + start() coalesce before stop executes.
+        queue.async {
+            gateEntered.signal()
+            gateRelease.wait()
+        }
+        await waitForSemaphore(gateEntered)
+
+        manager.stop()
+        try manager.start()
+
+        gateRelease.signal()
+        await manager.waitForPendingOperations()
+        await drainMainActor()
+
+        #expect(manager.isRunning == true)
+        #expect(manager.isSessionRunning == true)
+
+        // Newly bound frameHandler must deliver frames to currentFrame.
+        backend.emitFrame(makeTestImage(width: 77))
+        await drainMainActor()
+        #expect(manager.currentFrame?.width == 77)
+    }
+
+    @Test("startRunning failure tears down configured session and allows retry")
+    @MainActor
+    func startRunningFailureTearsDownAndAllowsRetry() async throws {
+        let backend = MockSessionController()
+        backend.startRunningSucceeds = false
+        let manager = CameraManager(backend: backend)
+        manager.selectedDeviceID = "cam-1"
+
+        try manager.start()
+        await manager.waitForPendingOperations()
+        await drainMainActor()
+
+        #expect(manager.isRunning == false)
+        #expect(manager.isSessionRunning == false)
+        #expect(backend.activeConfiguredDeviceID == nil)
+        #expect(backend.snapshotEvents().last == .stopRunningAndTeardown(onMainThread: false))
+
+        backend.startRunningSucceeds = true
+        try manager.start()
+        await manager.waitForPendingOperations()
+        await drainMainActor()
+
+        #expect(manager.isRunning == true)
+        #expect(manager.isSessionRunning == true)
+        #expect(backend.activeConfiguredDeviceID == "cam-1")
+    }
+
     // MARK: - Helpers
 
     private func drainMainActor() async {
@@ -346,7 +458,9 @@ private final class MockSessionController: CameraSessionControlling, @unchecked 
     private struct State: Sendable {
         var events: [Event] = []
         var isRunning = false
+        var activeConfiguredDeviceID: String?
         var configureResult = true
+        var startRunningSucceeds = true
         var frameHandler: (@Sendable (CGImage) -> Void)?
         var onConfigureHook: (@Sendable () -> Void)?
         var onStartRunningHook: (@Sendable () -> Void)?
@@ -358,6 +472,15 @@ private final class MockSessionController: CameraSessionControlling, @unchecked 
     var configureResult: Bool {
         get { state.withLock { $0.configureResult } }
         set { state.withLock { $0.configureResult = newValue } }
+    }
+
+    var startRunningSucceeds: Bool {
+        get { state.withLock { $0.startRunningSucceeds } }
+        set { state.withLock { $0.startRunningSucceeds = newValue } }
+    }
+
+    var activeConfiguredDeviceID: String? {
+        state.withLock { $0.activeConfiguredDeviceID }
     }
 
     var onConfigureHook: (@Sendable () -> Void)? {
@@ -405,9 +528,12 @@ private final class MockSessionController: CameraSessionControlling, @unchecked 
         }
         hook?()
         let ok = state.withLock { $0.configureResult }
-        if !ok {
+        if ok {
+            state.withLock { $0.activeConfiguredDeviceID = deviceID }
+        } else {
             state.withLock {
                 $0.isRunning = false
+                $0.activeConfiguredDeviceID = nil
                 $0.frameHandler = nil
             }
         }
@@ -421,13 +547,16 @@ private final class MockSessionController: CameraSessionControlling, @unchecked 
             return s.onStartRunningHook
         }
         hook?()
-        state.withLock { $0.isRunning = true }
+        state.withLock { s in
+            s.isRunning = s.startRunningSucceeds
+        }
     }
 
     func stopRunningAndTeardown() {
         let onMain = Thread.isMainThread
         state.withLock { s in
             s.isRunning = false
+            s.activeConfiguredDeviceID = nil
             s.frameHandler = nil
             s.events.append(.stopRunningAndTeardown(onMainThread: onMain))
         }
