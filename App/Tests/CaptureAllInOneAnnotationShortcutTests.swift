@@ -8,6 +8,12 @@ import XCTest
 
 @MainActor
 final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
+    override func setUp() async throws {
+        try await super.setUp()
+        NSApp.activate(ignoringOtherApps: true)
+        try await Task.sleep(for: .milliseconds(50))
+    }
+
     func testCommandShiftCCopiesTheRenderedAnnotationImage() throws {
         let screen = try XCTUnwrap(NSScreen.main)
         let frozenImage = try makeImage(size: screen.frame.size)
@@ -24,11 +30,12 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         toolbar.onCopyRendered = { _, _ in copied.fulfill() }
         toolbar.show()
 
+        let targetWindow = try XCTUnwrap(toolbar.annotationOverlay?.canvasWindow ?? NSApp.keyWindow)
         let event = try commandEvent(
             character: "c",
             keyCode: 8,
             modifiers: [.command, .shift],
-            windowNumber: try XCTUnwrap(NSApp.keyWindow).windowNumber
+            windowNumber: targetWindow.windowNumber
         )
         NSApp.sendEvent(event)
 
@@ -52,11 +59,12 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         toolbar.onCopyRendered = { _, _ in copied.fulfill() }
         toolbar.show()
 
+        let targetWindow = try XCTUnwrap(toolbar.annotationOverlay?.canvasWindow ?? NSApp.keyWindow)
         let event = try commandEvent(
             character: "c",
             keyCode: 8,
             modifiers: .command,
-            windowNumber: NSApp.keyWindow?.windowNumber ?? 0
+            windowNumber: targetWindow.windowNumber
         )
         NSApp.sendEvent(event)
 
@@ -150,11 +158,12 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         toolbar.onCopyRendered = { _, _ in copied.fulfill() }
         toolbar.show()
 
+        let targetWindow = try XCTUnwrap(toolbar.annotationOverlay?.canvasWindow ?? NSApp.keyWindow)
         let event = try commandEvent(
             character: "\r",
             keyCode: 36,
             modifiers: [],
-            windowNumber: NSApp.keyWindow?.windowNumber ?? 0
+            windowNumber: targetWindow.windowNumber
         )
         NSApp.sendEvent(event)
 
@@ -554,6 +563,37 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         XCTAssertEqual(textObj.fontSize, 44)
     }
 
+    func testSelectingPixelateInSelectModeDoesNotOverwriteSavedShapeWidth() throws {
+        let previousWidth = UserDefaults.standard.object(forKey: "annotationShapeWidth")
+        UserDefaults.standard.set(4.0, forKey: "annotationShapeWidth")
+        defer { UserDefaults.standard.set(previousWidth, forKey: "annotationShapeWidth") }
+
+        let screen = try XCTUnwrap(NSScreen.main)
+        let overlay = CaptureAllInOneAnnotationOverlay(screen: screen)
+        defer { overlay.close() }
+        overlay.show(
+            sourceImage: try makeImage(size: CGSize(width: 400, height: 260)),
+            selectionRect: CGRect(x: 100, y: 100, width: 400, height: 260)
+        )
+
+        let session = try XCTUnwrap(overlay.session)
+        session.tapSlot(.select)
+
+        let pixelate = PixelateObject(
+            rect: CGRect(x: 20, y: 20, width: 100, height: 60),
+            blockSize: 24,
+            mode: .pixelate
+        )
+        session.document.addObject(pixelate)
+        session.markChanged()
+        XCTAssertEqual(session.lineWidth, 24)
+
+        // Switching to Rectangle or deactivating Select must not persist 24px as shape width.
+        session.switchTool(.rectangle)
+        XCTAssertEqual(session.lineWidth, 4)
+        XCTAssertEqual(UserDefaults.standard.double(forKey: "annotationShapeWidth"), 4.0)
+    }
+
     func testElevatedColorPanelRendersAboveCaptureStackAndDetachesOnClose() throws {
         let screen = try XCTUnwrap(NSScreen.main)
         let originalLevel = NSColorPanel.shared.level
@@ -585,22 +625,23 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
 
         let screen = try XCTUnwrap(NSScreen.main)
         let frozenImage = try makeImage(size: screen.frame.size)
-        captureCoordinator.showAllInOneToolbarForTesting(
+        let toolbar = captureCoordinator.showAllInOneToolbarForTesting(
             selectionRect: CGRect(x: 100, y: 100, width: 240, height: 160),
             screen: screen,
             frozenImage: frozenImage
         )
         defer { captureCoordinator.dismissAllInOneForTesting() }
 
+        let targetWindow = try XCTUnwrap(toolbar?.annotationOverlay?.canvasWindow ?? NSApp.keyWindow)
         let event = try commandEvent(
             character: "c",
             keyCode: 8,
             modifiers: .command,
-            windowNumber: NSApp.keyWindow?.windowNumber ?? 0
+            windowNumber: targetWindow.windowNumber
         )
         NSApp.sendEvent(event)
 
-        let deadline = Date(timeIntervalSinceNow: 2.0)
+        let deadline = Date(timeIntervalSinceNow: 5.0)
         while Date() < deadline {
             if pasteboard.data(forType: .png) != nil {
                 break

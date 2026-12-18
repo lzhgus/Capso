@@ -796,7 +796,7 @@ final class AllInOneAnnotationSession: ObservableObject {
     }
 
     func deactivateTool() {
-        if let activeTool, activeTool != .text {
+        if let activeTool, activeTool != .text, activeTool != .select {
             persistWidth(lineWidth, for: activeTool)
         }
         if isEditingText {
@@ -815,7 +815,7 @@ final class AllInOneAnnotationSession: ObservableObject {
     func switchTool(_ newTool: AnnotationTool) {
         document.clearSelection()
         selectedObjectID = nil
-        if let previous = activeTool, previous != .text {
+        if let previous = activeTool, previous != .text, previous != .select {
             persistWidth(lineWidth, for: previous)
         }
         let slot = AllInOneToolSlot.slot(containing: newTool)
@@ -980,6 +980,8 @@ final class AllInOneAnnotationSession: ObservableObject {
 
     func persistWidth(_ width: CGFloat, for tool: AnnotationTool) {
         switch tool {
+        case .select:
+            return
         case .pixelate:
             UserDefaults.standard.set(Double(width), forKey: DefaultsKey.blockSize)
         case .counter:
