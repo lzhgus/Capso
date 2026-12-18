@@ -351,6 +351,128 @@ final class CaptureOverlayHandoffTests: XCTestCase {
         XCTAssertTrue(coordinator.hasPins)
     }
 
+    func testDefaultActionWithQuickAccessDismissesOutgoingImmediatelyWithoutDeferring() async throws {
+        let (settings, suiteName) = makeSettings()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+        settings.playShutterSound = false
+        settings.screenshotShowPreview = true
+        settings.screenshotAutoSave = false
+        settings.quickAccessAutoClose = false
+
+        XCTAssertFalse(
+            CaptureCoordinator.shouldDeferDismissalUntilDestinationPresented(
+                for: .default,
+                showPreview: true
+            )
+        )
+
+        let coordinator = CaptureCoordinator(settings: settings)
+        defer { coordinator.closeAllQuickAccess() }
+        let screen = try XCTUnwrap(NSScreen.main)
+        let result = CaptureResult(
+            image: try makeTestImage(width: 120, height: 80),
+            mode: .area,
+            captureRect: CGRect(x: 40, y: 40, width: 120, height: 80),
+            displayID: screen.displayID
+        )
+
+        var dismissedCount = 0
+        let task = coordinator.deliverCaptureResultAsync(
+            result,
+            action: .default,
+            onDestinationPresented: {
+                dismissedCount += 1
+            }
+        )
+
+        // Default Area capture with Quick Access must dismiss the dimmed selection
+        // overlay immediately instead of keeping it up during thumbnail generation.
+        XCTAssertEqual(dismissedCount, 1)
+        await task.value
+        XCTAssertEqual(dismissedCount, 1)
+    }
+
+    func testCaptureOverlayKeepsSelectionCutoutFrozenWithoutCrosshairDuringDeferredHandoff() throws {
+        let (settings, suiteName) = makeSettings()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+
+        let screen = try XCTUnwrap(NSScreen.main)
+        let window = CaptureOverlayWindow(
+            screen: screen,
+            settings: settings,
+            handlesGlobalKeyEvents: false
+        )
+        defer { window.deactivate() }
+        window.activate(mode: .area, makeKey: false)
+
+        let view = try XCTUnwrap(window.contentView as? CaptureOverlayView)
+        var capturedRect: CGRect?
+        window.onAreaSelected = { rect, _ in
+            capturedRect = rect
+            // Simulate deferred handoff (e.g. .inlineAnnotate with Timestamp):
+            // outgoing window is locked but NOT yet dismissed.
+            window.lockForHandoff()
+        }
+
+        view.mouseDown(with: try makeMouseEvent(.leftMouseDown, at: NSPoint(x: 120, y: 120), windowNumber: window.windowNumber))
+        view.mouseDragged(with: try makeMouseEvent(.leftMouseDragged, at: NSPoint(x: 320, y: 260), windowNumber: window.windowNumber))
+        view.mouseUp(with: try makeMouseEvent(.leftMouseUp, at: NSPoint(x: 320, y: 260), windowNumber: window.windowNumber))
+
+        XCTAssertNotNil(capturedRect)
+        XCTAssertTrue(window.ignoresMouseEvents, "Outgoing overlay must ignore clicks while handoff is in flight")
+        XCTAssertFalse(view.selectionFrameLayer.isHidden, "Selection border must stay frozen instead of flashing dark idle")
+        XCTAssertTrue(view.reticleLayer.isHidden, "Crosshair reticle must stay hidden during deferred handoff")
+        let backdropPath = try XCTUnwrap(view.backdropLayer.path)
+        XCTAssertFalse(
+            backdropPath.contains(CGPoint(x: 220, y: 190), using: .evenOdd),
+            "Selection cutout must stay punched out while awaiting destination presentation"
+        )
+    }
+
+    func testAllInOneInFlightTransformLocksInteractionAndIgnoresDuplicatePinDispatch() async throws {
+        let (settings, suiteName) = makeSettings()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+        settings.playShutterSound = false
+        settings.screenshotTimestampEnabled = true
+
+        let coordinator = CaptureCoordinator(settings: settings)
+        defer {
+            coordinator.dismissAllInOneForTesting()
+            for window in NSApp.windows where window is PinnedScreenshotWindow {
+                window.close()
+            }
+        }
+        let screen = try XCTUnwrap(NSScreen.main)
+        let frozenImage = try makeTestImage(width: Int(screen.frame.width), height: Int(screen.frame.height))
+        let selection = CGRect(x: 100, y: 100, width: 200, height: 150)
+
+        let toolbar = try XCTUnwrap(
+            coordinator.showAllInOneToolbarForTesting(
+                selectionRect: selection,
+                screen: screen,
+                frozenImage: frozenImage
+            )
+        )
+
+        // Dispatch Pin twice back-to-back while Timestamp transform is running asynchronously.
+        toolbar.onPin?(selection)
+        XCTAssertTrue(
+            toolbar.annotationOverlay?.toolbarWindow?.ignoresMouseEvents ?? false,
+            "All-in-One toolbar must disable pointer interaction while async handoff is in flight"
+        )
+        toolbar.onPin?(selection)
+
+        // Wait for async Timestamp transform + pin presentation to settle.
+        let deadline = Date().addingTimeInterval(2.0)
+        while !coordinator.hasPins && Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        try await Task.sleep(nanoseconds: 100_000_000)
+
+        let pinWindows = NSApp.windows.filter { $0 is PinnedScreenshotWindow && $0.isVisible }
+        XCTAssertEqual(pinWindows.count, 1, "Duplicate click during in-flight transform must not spawn a second pin")
+    }
+
     // MARK: - Helpers
 
     private func assertPixelAligned(

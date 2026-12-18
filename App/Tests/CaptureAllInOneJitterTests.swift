@@ -31,6 +31,77 @@ final class CaptureAllInOneJitterTests: XCTestCase {
         XCTAssertEqual(canvasWindow.frame, expectedFrame)
     }
 
+    func testCanvasWindowUpdatesOnSingleRetinaPixelHalfPointMove() throws {
+        // SPEC-2: Default frame equality tolerance must NOT swallow 0.5pt (2x Retina)
+        // or 0.333pt (3x Retina) moves/resizes.
+        let base = CGRect(x: 100.0, y: 120.0, width: 200.0, height: 150.0)
+        XCTAssertFalse(
+            CaptureAllInOneAnnotationOverlay.framesApproximatelyEqual(
+                base,
+                CGRect(x: 100.5, y: 120.0, width: 200.0, height: 150.0)
+            )
+        )
+        XCTAssertFalse(
+            CaptureAllInOneAnnotationOverlay.framesApproximatelyEqual(
+                base,
+                CGRect(x: 100.333, y: 120.0, width: 200.0, height: 150.0)
+            )
+        )
+        XCTAssertTrue(
+            CaptureAllInOneAnnotationOverlay.framesApproximatelyEqual(
+                base,
+                CGRect(x: 100.005, y: 120.0, width: 200.0, height: 150.0)
+            )
+        )
+
+        let screen = try XCTUnwrap(NSScreen.main)
+        let overlay = CaptureAllInOneAnnotationOverlay(screen: screen)
+        defer { overlay.close() }
+
+        overlay.show(
+            sourceImage: try makeImage(width: 400, height: 300),
+            selectionRect: base
+        )
+
+        let canvasWindow = try XCTUnwrap(overlay.canvasWindow)
+        let initialFrame = canvasWindow.frame
+
+        // Resizing by 0.5pt must invoke setFrame (not be swallowed by the old 0.5 tolerance).
+        let halfPointResize = CGRect(x: 100.0, y: 120.0, width: 200.5, height: 150.5)
+        overlay.update(
+            sourceImage: try makeImage(width: 401, height: 301),
+            selectionRect: halfPointResize,
+            isLiveDrag: true
+        )
+        XCTAssertNotEqual(canvasWindow.frame, initialFrame)
+
+        // All-in-One toolbar aligns fractional selections to whole points on 1x/2x/3x
+        // screens so canvasWindow.frame matches selectionRect 1:1 without AppKit rounding.
+        let halfPointShift = CGRect(x: 100.5, y: 120.5, width: 200.0, height: 150.0)
+        let frozenImage = try makeImage(width: Int(screen.frame.width * 2), height: Int(screen.frame.height * 2))
+        let toolbar = CaptureAllInOneToolbarWindow(
+            selectionRect: halfPointShift,
+            screen: screen,
+            presets: [.freeform],
+            activePreset: .freeform,
+            frozenImage: frozenImage
+        )
+        defer { toolbar.close() }
+        toolbar.show()
+
+        let alignedCanvasWindow = try XCTUnwrap(toolbar.annotationOverlay?.canvasWindow)
+        let alignedSelection = try XCTUnwrap(toolbar.selectionOverlayView?.currentSelectionRect)
+        XCTAssertEqual(
+            alignedCanvasWindow.frame,
+            CGRect(
+                x: screen.frame.minX + alignedSelection.minX,
+                y: screen.frame.minY + alignedSelection.minY,
+                width: alignedSelection.width,
+                height: alignedSelection.height
+            )
+        )
+    }
+
     // MARK: - A3: Retina 2x objectOffset preserves screen-space position
 
     func testRetina2xMovePreservesAnnotationScreenPosition() throws {
@@ -123,6 +194,28 @@ final class CaptureAllInOneJitterTests: XCTestCase {
         )
         let fillAlpha = try XCTUnwrap(view.dimBackdropLayer.fillColor?.alpha)
         XCTAssertEqual(fillAlpha, 0.38, accuracy: 0.001)
+    }
+
+    func testAllInOneSelectionOverlayBorderMatchesCaptureOverlayStyle() throws {
+        let view = AllInOneSelectionOverlayView(
+            frame: CGRect(x: 0, y: 0, width: 800, height: 600),
+            selectionRect: CGRect(x: 100, y: 100, width: 200, height: 150),
+            minSelectionSize: CGSize(width: 24, height: 24),
+            activePreset: .freeform
+        )
+        XCTAssertEqual(view.selectionOuterBorderLayer.borderWidth, 1.5, accuracy: 0.01)
+        XCTAssertEqual(view.selectionOuterBorderLayer.borderColor?.alpha ?? 0, 0.90, accuracy: 0.01)
+        XCTAssertEqual(view.selectionOuterBorderLayer.shadowOpacity, 0.5, accuracy: 0.01)
+        XCTAssertEqual(view.selectionOuterBorderLayer.shadowRadius, 5.0, accuracy: 0.01)
+
+        let shadowPath = try XCTUnwrap(view.selectionOuterBorderLayer.shadowPath)
+        let shadowBounds = view.selectionOuterBorderLayer.bounds
+        XCTAssertFalse(
+            shadowPath.contains(CGPoint(x: shadowBounds.midX, y: shadowBounds.midY), using: .winding),
+            "Hollow shadowPath must keep selection interior unshadowed"
+        )
+        XCTAssertEqual(view.selectionInnerBorderLayer.borderWidth, 1.0, accuracy: 0.01)
+        XCTAssertEqual(view.selectionInnerBorderLayer.borderColor?.alpha ?? 0, 0.30, accuracy: 0.01)
     }
 
     // MARK: - B1 + B2: Zero first-show jump & zero vertical hop / stranded height on subbar toggle

@@ -58,6 +58,8 @@ final class CaptureCoordinator {
     private var scrollCaptureOverlay: ScrollCaptureOverlay?
     private(set) var subtitleWindow: SubtitleCaptureWindow?
     private var isOpeningSubtitles = false
+    private var isAllInOneActionInFlight = false
+    private var isInAtomicWindowSwap = false
     private var selfTimerHUD: SelfTimerHUD?
     private(set) var toastWindow: ToastWindow?
 
@@ -1026,19 +1028,22 @@ final class CaptureCoordinator {
                 guard let self else { return }
                 if let areaSelected {
                     self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
-                    areaSelected(rect, screen, nil)
-                    CATransaction.flush()
-                    self.dismissOverlay()
+                    self.withAtomicWindowSwap {
+                        areaSelected(rect, screen, nil)
+                        self.dismissOverlay(flush: false)
+                    }
                 } else if isAllInOne {
                     self.finishSmartSelection(rect: rect, screen: screen, frozenImage: nil, modifiers: NSEvent.modifierFlags)
                 } else if isScrollingCapture {
-                    self.startScrollingCapture(rect: rect, screen: screen)
-                    CATransaction.flush()
-                    self.dismissOverlay()
+                    self.withAtomicWindowSwap {
+                        self.startScrollingCapture(rect: rect, screen: screen)
+                        self.dismissOverlay(flush: false)
+                    }
                 } else if let seconds = selfTimerSeconds {
-                    self.runSelfTimerThenCapture(rect: rect, screen: screen, seconds: seconds)
-                    CATransaction.flush()
-                    self.dismissOverlay()
+                    self.withAtomicWindowSwap {
+                        self.runSelfTimerThenCapture(rect: rect, screen: screen, seconds: seconds)
+                        self.dismissOverlay(flush: false)
+                    }
                 } else {
                     self.dismissOverlay()
                     self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
@@ -1210,26 +1215,25 @@ final class CaptureCoordinator {
             return
         }
 
-        // Order All-in-One windows and secondary display dimmers front and
-        // flush BEFORE dismissing the selection overlays to eliminate the
-        // 1-frame un-dimmed flash and keep secondary displays dimmed.
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        showAllInOneToolbar(selectionRect: rect, screen: screen, frozenImage: frozenImage)
-        showSecondaryDimOverlays(excluding: screen)
-        CATransaction.commit()
-        CATransaction.flush()
-
-        dismissSelectionOverlays()
-        CATransaction.flush()
+        // Swap All-in-One windows + secondary display dimmers in and outgoing
+        // selection overlays out inside ONE disabled-actions CATransaction
+        // before a single flush so neither a bright gap nor a 0.38+0.38
+        // double-dimmed dark flash can composite.
+        withAtomicWindowSwap {
+            showAllInOneToolbar(selectionRect: rect, screen: screen, frozenImage: frozenImage, flush: false)
+            showSecondaryDimOverlays(excluding: screen)
+            dismissSelectionOverlays()
+        }
     }
 
     private func showAllInOneToolbar(
         selectionRect: CGRect,
         screen: NSScreen,
-        frozenImage: CGImage? = nil
+        frozenImage: CGImage? = nil,
+        flush: Bool = true
     ) {
         dismissAllInOneToolbar()
+        isAllInOneActionInFlight = false
 
         let visiblePresets = settings.capturePresetsEnabled ? settings.visiblePresets : [.freeform]
         let activePreset = settings.capturePresetsEnabled ? settings.capturePreset : .freeform
@@ -1245,17 +1249,20 @@ final class CaptureCoordinator {
             self.settings.capturePreset = preset
         }
         toolbar.onArea = { [weak self] _ in
-            guard let self else { return }
-            self.dismissAllInOneToolbar()
-            self.dismissFreezeWindows()
+            guard let self, !self.isAllInOneActionInFlight else { return }
+            self.dismissAllInOneSession()
             self.captureAllInOne()
         }
         toolbar.canShareToCloud = shareCoordinator != nil
         toolbar.onImageAction = { [weak self] action, image, rect in
-            guard let self, action != .share || self.shareCoordinator != nil else { return }
+            guard let self,
+                  !self.isAllInOneActionInFlight,
+                  action != .share || self.shareCoordinator != nil else { return }
             self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
             self.pendingAction = action == .share ? .share : .translate
             if let image {
+                self.isAllInOneActionInFlight = true
+                self.allInOneToolbarWindow?.setInteractionEnabled(false)
                 let dismissOutgoing = self.makeOutgoingAllInOneDismissHandler()
                 let topDown = CGRect(x: rect.minX, y: screen.frame.height - rect.maxY, width: rect.width, height: rect.height)
                 self.handleCaptureResult(
@@ -1265,61 +1272,58 @@ final class CaptureCoordinator {
                     onDestinationPresented: dismissOutgoing
                 )
             } else {
-                self.dismissAllInOneToolbar()
-                self.dismissFreezeWindows()
-                CATransaction.flush()
+                self.dismissAllInOneSession()
                 self.performAreaCapture(rect: rect, screen: screen)
             }
         }
         toolbar.onWindow = { [weak self] in
-            guard let self else { return }
-            self.dismissAllInOneToolbar()
-            self.dismissFreezeWindows()
+            guard let self, !self.isAllInOneActionInFlight else { return }
+            self.dismissAllInOneSession()
             self.captureWindow()
         }
         toolbar.onScrolling = { [weak self] rect in
-            guard let self else { return }
-            self.dismissAllInOneToolbar()
-            self.dismissFreezeWindows()
+            guard let self, !self.isAllInOneActionInFlight else { return }
             self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
-            self.startScrollingCapture(rect: rect, screen: screen)
+            self.withAtomicWindowSwap {
+                self.startScrollingCapture(rect: rect, screen: screen)
+                self.dismissAllInOneSession(flush: false)
+            }
         }
         if subtitleWindow == nil, !isOpeningSubtitles {
             toolbar.onSubtitles = { [weak self] rect in
-                guard let self else { return }
-                self.dismissAllInOneToolbar()
-                self.dismissFreezeWindows()
+                guard let self, !self.isAllInOneActionInFlight else { return }
+                self.dismissAllInOneSession()
                 self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
                 self.startSubtitleCapture(rect: rect, screen: screen, frozenImage: frozenImage)
             }
         }
         toolbar.onTimer = { [weak self] rect in
-            guard let self else { return }
-            self.dismissAllInOneToolbar()
-            self.dismissFreezeWindows()
+            guard let self, !self.isAllInOneActionInFlight else { return }
             self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
-            self.runSelfTimerThenCapture(
-                rect: rect,
-                screen: screen,
-                seconds: self.settings.selfTimerDurationSeconds
-            )
+            self.withAtomicWindowSwap {
+                self.runSelfTimerThenCapture(
+                    rect: rect,
+                    screen: screen,
+                    seconds: self.settings.selfTimerDurationSeconds
+                )
+                self.dismissAllInOneSession(flush: false)
+            }
         }
         toolbar.onOCR = { [weak self] rect in
             self?.performAllInOneAreaAction(rect: rect, screen: screen, frozenImage: frozenImage, action: .ocr)
         }
         toolbar.onOCRRendered = { [weak self] image, _ in
-            guard let self else { return }
-            self.ocrCoordinator?.startVisualOCR(image: image, anchorScreen: screen)
-            CATransaction.flush()
-            self.dismissAllInOneToolbar()
-            self.dismissFreezeWindows()
+            guard let self, !self.isAllInOneActionInFlight else { return }
+            self.withAtomicWindowSwap {
+                self.ocrCoordinator?.startVisualOCR(image: image, anchorScreen: screen)
+                self.dismissAllInOneSession(flush: false)
+            }
         }
         if recordingCoordinator?.canStartRecordingFlow == true {
             toolbar.onRecording = { [weak self] rect in
-                guard let self, let recordingCoordinator, recordingCoordinator.canStartRecordingFlow else { return }
-                dismissAllInOneToolbar()
-                dismissFreezeWindows()
-                settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
+                guard let self, !self.isAllInOneActionInFlight, let recordingCoordinator, recordingCoordinator.canStartRecordingFlow else { return }
+                self.dismissAllInOneSession()
+                self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
                 recordingCoordinator.startRecordingFlow(withSelectedArea: rect, screen: screen)
             }
         }
@@ -1330,9 +1334,8 @@ final class CaptureCoordinator {
             self?.performAllInOneAreaAction(rect: rect, screen: screen, frozenImage: frozenImage, action: .clipboard)
         }
         toolbar.onCopyRendered = { [weak self] image, rect in
-            guard let self else { return }
-            self.dismissAllInOneToolbar()
-            self.dismissFreezeWindows()
+            guard let self, !self.isAllInOneActionInFlight else { return }
+            self.dismissAllInOneSession()
             self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
             self.pendingSourceApplication = nil
             self.copyRenderedImageAsync(image)
@@ -1341,9 +1344,8 @@ final class CaptureCoordinator {
             self?.performAllInOneAreaAction(rect: rect, screen: screen, frozenImage: frozenImage, action: .save)
         }
         toolbar.onSaveRendered = { [weak self] image, rect in
-            guard let self else { return }
-            self.dismissAllInOneToolbar()
-            self.dismissFreezeWindows()
+            guard let self, !self.isAllInOneActionInFlight else { return }
+            self.dismissAllInOneSession()
             self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
             let sourceApp = self.pendingSourceApplication
             self.pendingSourceApplication = nil
@@ -1353,26 +1355,25 @@ final class CaptureCoordinator {
             self?.performAllInOneAreaAction(rect: rect, screen: screen, frozenImage: frozenImage, action: .pin)
         }
         toolbar.onPinRendered = { [weak self] image, rect in
-            guard let self else { return }
+            guard let self, !self.isAllInOneActionInFlight else { return }
             let sourceAppName = self.pendingSourceApplication?.name
             self.pendingSourceApplication = nil
-            self.pinRenderedImage(
-                image,
-                anchor: self.globalRect(fromScreenLocalRect: rect, screen: screen),
-                sourceAppName: sourceAppName
-            )
-            CATransaction.flush()
-            self.dismissAllInOneToolbar()
-            self.dismissFreezeWindows()
+            self.withAtomicWindowSwap {
+                self.pinRenderedImage(
+                    image,
+                    anchor: self.globalRect(fromScreenLocalRect: rect, screen: screen),
+                    sourceAppName: sourceAppName
+                )
+                self.dismissAllInOneSession(flush: false)
+            }
         }
         toolbar.onCancel = { [weak self] in
             self?.pendingSourceApplication = nil
-            self?.dismissAllInOneToolbar()
-            self?.dismissFreezeWindows()
+            self?.dismissAllInOneSession()
         }
 
         allInOneToolbarWindow = toolbar
-        toolbar.show()
+        toolbar.show(flush: flush)
     }
 
     private func performAllInOneAreaAction(
@@ -1389,8 +1390,7 @@ final class CaptureCoordinator {
         ) {
             return
         }
-        dismissAllInOneToolbar()
-        dismissFreezeWindows()
+        dismissAllInOneSession()
         settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
         pendingAction = action
         performAreaCapture(rect: rect, screen: screen)
@@ -1408,8 +1408,7 @@ final class CaptureCoordinator {
     }
 
     func dismissAllInOneForTesting() {
-        dismissAllInOneToolbar()
-        dismissFreezeWindows()
+        dismissAllInOneSession()
     }
 #endif
 
@@ -1491,6 +1490,7 @@ final class CaptureCoordinator {
         }
 
         let generation = selectionGeneration
+        var didCommitSelection = false
         let dismissOutgoing: @MainActor () -> Void = { [weak self] in
             guard let self, self.selectionGeneration == generation else { return }
             self.dismissOverlay()
@@ -1509,12 +1509,15 @@ final class CaptureCoordinator {
                 handlesGlobalKeyEvents: overlayWindows.isEmpty
             )
             overlay.onAreaSelected = { [weak self] rect, screen in
-                guard let self else { return }
+                guard let self, !didCommitSelection else { return }
+                didCommitSelection = true
+                self.lockSelectionOverlaysForHandoff()
                 self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
                 if let areaSelected {
-                    areaSelected(rect, screen, frozenImage)
-                    CATransaction.flush()
-                    dismissOutgoing()
+                    self.withAtomicWindowSwap {
+                        areaSelected(rect, screen, frozenImage)
+                        dismissOutgoing()
+                    }
                 } else if let result = self.frozenAreaResult(rect: rect, screen: screen, frozenImage: frozenImage) {
                     self.handleCaptureResult(result, onDestinationPresented: dismissOutgoing)
                 } else {
@@ -1522,7 +1525,9 @@ final class CaptureCoordinator {
                 }
             }
             overlay.onWindowSelected = { [weak self] window in
-                guard let self else { return }
+                guard let self, !didCommitSelection else { return }
+                didCommitSelection = true
+                self.lockSelectionOverlaysForHandoff()
                 if Self.shouldUseFrozenWindowCapture(windowLayer: window.windowLayer),
                    let result = self.frozenWindowResult(
                        window: window,
@@ -1923,7 +1928,26 @@ final class CaptureCoordinator {
         )
     }
 
-    private func dismissOverlay(notifyingCaptureEnd: Bool = true) {
+    private func withAtomicWindowSwap(_ body: () -> Void) {
+        let wasInSwap = isInAtomicWindowSwap
+        isInAtomicWindowSwap = true
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        body()
+        CATransaction.commit()
+        isInAtomicWindowSwap = wasInSwap
+        if !wasInSwap {
+            CATransaction.flush()
+        }
+    }
+
+    private func lockSelectionOverlaysForHandoff() {
+        for window in overlayWindows {
+            window.lockForHandoff()
+        }
+    }
+
+    private func dismissOverlay(notifyingCaptureEnd: Bool = true, flush: Bool = true) {
         selectionGeneration &+= 1
         pendingSelectionWorkItem?.cancel()
         pendingSelectionWorkItem = nil
@@ -1938,7 +1962,7 @@ final class CaptureCoordinator {
         dismissSecondaryDimWindows()
         dismissFreezeWindows()
         CATransaction.commit()
-        if needsOverlayDismissCommitWait {
+        if flush && !isInAtomicWindowSwap && needsOverlayDismissCommitWait {
             CATransaction.flush()
         }
         if notifyingCaptureEnd {
@@ -1969,6 +1993,7 @@ final class CaptureCoordinator {
     }
 
     private func dismissAllInOneToolbar() {
+        isAllInOneActionInFlight = false
         let hadToolbar = allInOneToolbarWindow != nil
         allInOneToolbarWindow?.close()
         allInOneToolbarWindow = nil
@@ -1978,43 +2003,69 @@ final class CaptureCoordinator {
         }
     }
 
+    private func dismissOutgoingAllInOne(
+        toolbar outgoingToolbar: CaptureAllInOneToolbarWindow?,
+        secondaryDimWindows outgoingSecondaryDimWindows: [NSWindow],
+        freezeWindows outgoingFreezeWindows: [NSWindow],
+        flush: Bool = true
+    ) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if let outgoingToolbar {
+            if allInOneToolbarWindow === outgoingToolbar {
+                allInOneToolbarWindow = nil
+                isAllInOneActionInFlight = false
+            }
+            outgoingToolbar.close()
+            needsOverlayDismissCommitWait = true
+        } else if allInOneToolbarWindow == nil {
+            isAllInOneActionInFlight = false
+        }
+        if !outgoingSecondaryDimWindows.isEmpty {
+            let hadVisible = outgoingSecondaryDimWindows.contains(where: \.isVisible)
+            outgoingSecondaryDimWindows.forEach { $0.orderOut(nil) }
+            secondaryDimWindows.removeAll { win in
+                outgoingSecondaryDimWindows.contains { $0 === win }
+            }
+            if hadVisible {
+                needsOverlayDismissCommitWait = true
+            }
+        }
+        if !outgoingFreezeWindows.isEmpty {
+            let hadVisible = outgoingFreezeWindows.contains(where: \.isVisible)
+            outgoingFreezeWindows.forEach { $0.orderOut(nil) }
+            freezeWindows.removeAll { win in
+                outgoingFreezeWindows.contains { $0 === win }
+            }
+            if hadVisible {
+                needsOverlayDismissCommitWait = true
+            }
+        }
+        CATransaction.commit()
+        if flush && !isInAtomicWindowSwap {
+            CATransaction.flush()
+        }
+    }
+
+    private func dismissAllInOneSession(flush: Bool = true) {
+        dismissOutgoingAllInOne(
+            toolbar: allInOneToolbarWindow,
+            secondaryDimWindows: secondaryDimWindows,
+            freezeWindows: freezeWindows,
+            flush: flush
+        )
+    }
+
     private func makeOutgoingAllInOneDismissHandler() -> @MainActor () -> Void {
         let outgoingToolbar = allInOneToolbarWindow
         let outgoingFreezeWindows = freezeWindows
         let outgoingSecondaryDimWindows = secondaryDimWindows
         return { [weak self] in
-            guard let self else { return }
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            if let outgoingToolbar {
-                if self.allInOneToolbarWindow === outgoingToolbar {
-                    self.allInOneToolbarWindow = nil
-                }
-                outgoingToolbar.close()
-                self.needsOverlayDismissCommitWait = true
-            }
-            if !outgoingSecondaryDimWindows.isEmpty {
-                let hadVisible = outgoingSecondaryDimWindows.contains(where: \.isVisible)
-                outgoingSecondaryDimWindows.forEach { $0.orderOut(nil) }
-                self.secondaryDimWindows.removeAll { win in
-                    outgoingSecondaryDimWindows.contains { $0 === win }
-                }
-                if hadVisible {
-                    self.needsOverlayDismissCommitWait = true
-                }
-            }
-            if !outgoingFreezeWindows.isEmpty {
-                let hadVisible = outgoingFreezeWindows.contains(where: \.isVisible)
-                outgoingFreezeWindows.forEach { $0.orderOut(nil) }
-                self.freezeWindows.removeAll { win in
-                    outgoingFreezeWindows.contains { $0 === win }
-                }
-                if hadVisible {
-                    self.needsOverlayDismissCommitWait = true
-                }
-            }
-            CATransaction.commit()
-            CATransaction.flush()
+            self?.dismissOutgoingAllInOne(
+                toolbar: outgoingToolbar,
+                secondaryDimWindows: outgoingSecondaryDimWindows,
+                freezeWindows: outgoingFreezeWindows
+            )
         }
     }
 
@@ -2192,11 +2243,16 @@ final class CaptureCoordinator {
         frozenImage: CGImage?,
         action: PostCaptureAction
     ) -> Bool {
+        if isAllInOneActionInFlight {
+            return true
+        }
         guard let frozenImage,
               let result = frozenAreaResult(rect: rect, screen: screen, frozenImage: frozenImage) else {
             return false
         }
 
+        isAllInOneActionInFlight = true
+        allInOneToolbarWindow?.setInteractionEnabled(false)
         let dismissOutgoing = makeOutgoingAllInOneDismissHandler()
         settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
         pendingAction = action
@@ -2362,16 +2418,15 @@ final class CaptureCoordinator {
         return context.makeImage()
     }
 
-    private static func shouldDeferDismissalUntilDestinationPresented(
+    static func shouldDeferDismissalUntilDestinationPresented(
         for action: PostCaptureAction,
         showPreview: Bool
     ) -> Bool {
+        _ = showPreview
         switch action {
         case .annotate, .inlineAnnotate, .pin, .ocr, .translate:
             return true
-        case .default:
-            return showPreview
-        case .clipboard, .save, .share:
+        case .default, .clipboard, .save, .share:
             return false
         }
     }
@@ -2449,9 +2504,10 @@ final class CaptureCoordinator {
                 onDestinationPresented?()
                 return Task {}
             case .inlineAnnotate:
-                openInlineAnnotationEditor(result, anchorScreen: screenFor(result: result))
-                CATransaction.flush()
-                onDestinationPresented?()
+                withAtomicWindowSwap {
+                    openInlineAnnotationEditor(result, anchorScreen: screenFor(result: result), flush: false)
+                    onDestinationPresented?()
+                }
                 return Task {}
             case .translate:
                 translationCoordinator?.translate(image: result.image, anchorScreen: screenFor(result: result))
@@ -2520,9 +2576,10 @@ final class CaptureCoordinator {
                 CATransaction.flush()
                 dismissOutgoingOnce()
             case .inlineAnnotate:
-                self.openInlineAnnotationEditor(outputResult, anchorScreen: self.screenFor(result: result))
-                CATransaction.flush()
-                dismissOutgoingOnce()
+                self.withAtomicWindowSwap {
+                    self.openInlineAnnotationEditor(outputResult, anchorScreen: self.screenFor(result: result), flush: false)
+                    dismissOutgoingOnce()
+                }
             case .translate:
                 self.translationCoordinator?.translate(image: result.image, anchorScreen: self.screenFor(result: result))
                 CATransaction.flush()
@@ -2652,8 +2709,9 @@ final class CaptureCoordinator {
         captureID: UUID = UUID(),
         onDestinationPresented: (@MainActor () -> Void)? = nil
     ) -> Bool {
+        var didDismissOutgoing = false
         defer {
-            if onDestinationPresented != nil {
+            if !didDismissOutgoing, onDestinationPresented != nil {
                 CATransaction.flush()
                 onDestinationPresented?()
             }
@@ -2673,7 +2731,11 @@ final class CaptureCoordinator {
             // Open the editor on the same screen the capture came from.
             openAnnotationEditor(outputResult, anchorScreen: screenFor(result: result))
         case .inlineAnnotate:
-            openInlineAnnotationEditor(outputResult, anchorScreen: screenFor(result: result))
+            withAtomicWindowSwap {
+                openInlineAnnotationEditor(outputResult, anchorScreen: screenFor(result: result), flush: false)
+                didDismissOutgoing = true
+                onDestinationPresented?()
+            }
         case .translate:
             translationCoordinator?.translate(image: result.image, anchorScreen: screenFor(result: result))
         case .ocr:
@@ -3174,17 +3236,25 @@ final class CaptureCoordinator {
         editorWindow.show()
     }
 
-    private func openInlineAnnotationEditor(_ result: CaptureResult, anchorScreen: NSScreen? = nil) {
+    private func openInlineAnnotationEditor(
+        _ result: CaptureResult,
+        anchorScreen: NSScreen? = nil,
+        flush: Bool = true
+    ) {
         let screen = anchorScreen ?? screenFor(result: result)
         guard result.mode == .area,
               let screen,
-              openInlineAnnotationEditor(result, screen: screen) else {
+              openInlineAnnotationEditor(result, screen: screen, flush: flush) else {
             openAnnotationEditor(result, anchorScreen: screen)
             return
         }
     }
 
-    private func openInlineAnnotationEditor(_ result: CaptureResult, screen: NSScreen) -> Bool {
+    private func openInlineAnnotationEditor(
+        _ result: CaptureResult,
+        screen: NSScreen,
+        flush: Bool = true
+    ) -> Bool {
         let screenLocalRect = CaptureDisplayGeometry.screenLocalRect(
             fromTopLeftCaptureRect: result.captureRect,
             screenHeight: screen.frame.height
@@ -3232,7 +3302,7 @@ final class CaptureCoordinator {
                 self?.inlineAnnotationWindow = nil
             }
         )
-        inlineAnnotationWindow?.show()
+        inlineAnnotationWindow?.show(flush: flush)
         return true
     }
 

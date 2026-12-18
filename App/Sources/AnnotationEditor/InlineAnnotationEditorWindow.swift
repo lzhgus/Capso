@@ -101,14 +101,16 @@ final class InlineAnnotationEditorWindow: NSPanel, NSWindowDelegate {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
-    func show() {
+    func show(flush: Bool = true) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         contentView?.layoutSubtreeIfNeeded()
         displayIfNeeded()
         orderFrontRegardless()
         CATransaction.commit()
-        CATransaction.flush()
+        if flush {
+            CATransaction.flush()
+        }
         makeKey()
     }
 
@@ -372,7 +374,6 @@ private struct InlineAnnotationEditorView: View {
     /// Top-left of the (possibly enlarged) canvas in the ZStack's coordinate
     /// space. Panned during focal zoom so the pinch point stays fixed.
     @State private var contentOrigin: CGPoint
-    @State private var didInitOrigin = true
 
     init(
         sourceImage: CGImage,
@@ -433,12 +434,6 @@ private struct InlineAnnotationEditorView: View {
     /// (`canvasRect`) size at `userZoom == 1` and grows when zoomed in.
     private var canvasSize: CGSize {
         CGSize(width: imageSize.width * effectiveScale, height: imageSize.height * effectiveScale)
-    }
-
-    /// Content top-left, falling back to the viewport origin until the first
-    /// layout initializes it, so the canvas doesn't flash offset on appear.
-    private var resolvedContentOrigin: CGPoint {
-        didInitOrigin ? contentOrigin : canvasRect.origin
     }
 
     private var currentStyle: AnnotationKit.StrokeStyle {
@@ -550,8 +545,8 @@ private struct InlineAnnotationEditorView: View {
         // never covers the toolbar or spills across the screen.
         .frame(width: canvasSize.width, height: canvasSize.height, alignment: .topLeading)
         .offset(
-            x: resolvedContentOrigin.x - canvasRect.minX,
-            y: resolvedContentOrigin.y - canvasRect.minY
+            x: contentOrigin.x - canvasRect.minX,
+            y: contentOrigin.y - canvasRect.minY
         )
         .frame(width: canvasRect.width, height: canvasRect.height, alignment: .topLeading)
         .clipShape(RoundedRectangle(cornerRadius: 6))
@@ -603,10 +598,6 @@ private struct InlineAnnotationEditorView: View {
     }
 
     private func handleAppear() {
-        if !didInitOrigin {
-            contentOrigin = canvasRect.origin
-            didInitOrigin = true
-        }
         let targetWidth = savedWidth(for: currentTool)
         if lineWidth != targetWidth {
             lineWidth = targetWidth
@@ -679,7 +670,7 @@ private struct InlineAnnotationEditorView: View {
         let oldScale = effectiveScale
         let newScale = displayScale * newUserZoom
 
-        let origin = resolvedContentOrigin
+        let origin = contentOrigin
         let focal = CGPoint(x: origin.x + locInView.x, y: origin.y + locInView.y)
         let zoomed = CanvasZoom.focalOffset(
             oldScale: oldScale,
@@ -691,19 +682,16 @@ private struct InlineAnnotationEditorView: View {
         let newSize = CGSize(width: imageSize.width * newScale, height: imageSize.height * newScale)
         userZoom = newUserZoom
         contentOrigin = clampedOrigin(zoomed, contentSize: newSize)
-        didInitOrigin = true
     }
 
     /// Move the canvas by a scroll delta. No-ops at fit, where the canvas exactly
     /// covers its viewport and there is nothing to reveal.
     private func panContent(dx: CGFloat, dy: CGFloat) {
         guard userZoom > 1 else { return }
-        let origin = resolvedContentOrigin
         contentOrigin = clampedOrigin(
-            CGPoint(x: origin.x + dx, y: origin.y + dy),
+            CGPoint(x: contentOrigin.x + dx, y: contentOrigin.y + dy),
             contentSize: canvasSize
         )
-        didInitOrigin = true
     }
 
     /// Clamp a content origin so the canvas keeps covering the viewport. Converts
@@ -721,7 +709,6 @@ private struct InlineAnnotationEditorView: View {
     private func resetZoom() {
         userZoom = 1
         contentOrigin = canvasRect.origin
-        didInitOrigin = true
     }
 
     private func switchToSelectTool() {

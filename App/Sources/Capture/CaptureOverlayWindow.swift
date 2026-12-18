@@ -130,6 +130,7 @@ final class CaptureOverlayWindow: NSPanel {
         makeKey shouldMakeKey: Bool = true,
         flush: Bool = true
     ) {
+        ignoresMouseEvents = false
         overlayView.setMode(mode)
         overlayView.resetSelection()
 
@@ -212,6 +213,14 @@ final class CaptureOverlayWindow: NSPanel {
 
     func setPointerOverPanel(_ isOver: Bool) {
         overlayView.setPointerOverPanel(isOver)
+    }
+
+    /// Freeze interaction on outgoing overlays while an async destination
+    /// handoff runs so duplicate clicks or shortcuts cannot fire a second capture.
+    func lockForHandoff() {
+        ignoresMouseEvents = true
+        removeKeyMonitor()
+        overlayView.restoreCursorIfNeeded()
     }
 
     func deactivate() {

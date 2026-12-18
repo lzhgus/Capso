@@ -247,11 +247,61 @@ final class AnnotationEditorJitterTests: XCTestCase {
         XCTAssertEqual(scrollView.contentView.bounds.origin.y, 80, accuracy: 0.5)
     }
 
-    func testCropAreaViewDoesNotOverwriteCropRectWhileDragging() {
-        let nsView = CropAreaNSView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
-        nsView.imageSize = CGSize(width: 400, height: 300)
-        nsView.zoomScale = 1.0
-        nsView.cropRect = CGRect(x: 50, y: 50, width: 200, height: 150)
+    func testZoomableScrollViewPreservesImagePositionWhenShrinkingFromRightBottomLimit() {
+        let scrollView = FocalZoomScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        // 500x400 image at 2.0x (1000x800) with overflowing top-left annotation (-40, -25) -> 1080x850.
+        let docView = NSView(frame: NSRect(x: 0, y: 0, width: 1080, height: 850))
+        scrollView.documentView = docView
+        scrollView.currentScale = 2.0
+        scrollView.lastCanvasOrigin = CGPoint(x: -40, y: -25)
+
+        // Scroll all the way to the right/bottom limit (680, 550):
+        // viewport top-left shows image pixel (680/2 - 40, 550/2 - 25) = (300, 250).
+        scrollView.contentView.setBoundsOrigin(NSPoint(x: 680, y: 550))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+
+        // Delete the overflowing annotation: canvasOrigin returns to (0, 0), doc shrinks to 1000x800.
+        // Reading previousOrigin BEFORE setFrameSize ensures we land at (600, 500) -> image pixel (300, 250),
+        // rather than letting setFrameSize clamp to (600, 500) and then subtracting (80, 50) a second time to (520, 450).
+        scrollView.syncDocumentSize(
+            CGSize(width: 1000, height: 800),
+            canvasOrigin: .zero
+        )
+
+        XCTAssertEqual(scrollView.contentView.bounds.origin.x, 600, accuracy: 0.5)
+        XCTAssertEqual(scrollView.contentView.bounds.origin.y, 500, accuracy: 0.5)
+    }
+
+    func testZoomableScrollViewPreservesImagePositionWhenGrowingOutOfCenteredState() {
+        let scrollView = FocalZoomScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        scrollView.contentView = CenteringClipView()
+        // Image fits inside viewport: 360x260 at 1.0x -> centered clip origin is (-20, -20).
+        let docView = NSView(frame: NSRect(x: 0, y: 0, width: 360, height: 260))
+        scrollView.documentView = docView
+        scrollView.currentScale = 1.0
+        scrollView.lastCanvasOrigin = .zero
+        scrollView.layoutSubtreeIfNeeded()
+        scrollView.recenterIfContentFits()
+        XCTAssertEqual(scrollView.contentView.bounds.origin.x, -20, accuracy: 0.5)
+        XCTAssertEqual(scrollView.contentView.bounds.origin.y, -20, accuracy: 0.5)
+
+        // Annotation expands 60px top/left and 40px bottom/right -> 460x360 (> viewport), canvasOrigin (-60, -60).
+        // Image (0, 0) was at viewport (+20, +20); at doc (+60, +60), clip origin must be (+40, +40) so
+        // image (0, 0) stays at viewport (60 - 40, 60 - 40) = (+20, +20) instead of jumping to (0, 0).
+        scrollView.syncDocumentSize(
+            CGSize(width: 460, height: 360),
+            canvasOrigin: CGPoint(x: -60, y: -60)
+        )
+
+        XCTAssertEqual(scrollView.contentView.bounds.origin.x, 40, accuracy: 0.5)
+        XCTAssertEqual(scrollView.contentView.bounds.origin.y, 40, accuracy: 0.5)
+    }
+
+    func testCropAreaViewUpdateNSViewIgnoresStaleBindingWhileDraggingAndWhileDispatchPending() throws {
+        let initialRect = CGRect(x: 50, y: 50, width: 200, height: 150)
+        let model = CropAreaTestHostModel(cropRect: initialRect)
+        let hostingView = NSHostingView(rootView: CropAreaTestHostView(model: model))
+        hostingView.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
 
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
@@ -259,12 +309,15 @@ final class AnnotationEditorJitterTests: XCTestCase {
             backing: .buffered,
             defer: false
         )
-        window.contentView = nsView
+        window.contentView = hostingView
+        hostingView.layoutSubtreeIfNeeded()
 
+        let nsView = try XCTUnwrap(hostingView.firstSubview(of: CropAreaNSView.self))
+        XCTAssertEqual(nsView.cropRect, initialRect)
         XCTAssertFalse(nsView.isDragging)
 
-        // Simulate mouseDown on bottom-right handle (250, 200 in flipped coords -> y = 100 in window coords).
-        let downEvent = NSEvent.mouseEvent(
+        // 1. Start dragging the bottom-right handle (250, 200 in flipped coords -> y = 100 in window coords).
+        let downEvent = try XCTUnwrap(NSEvent.mouseEvent(
             with: .leftMouseDown,
             location: NSPoint(x: 250, y: 100),
             modifierFlags: [],
@@ -274,12 +327,11 @@ final class AnnotationEditorJitterTests: XCTestCase {
             eventNumber: 1,
             clickCount: 1,
             pressure: 1
-        )!
+        ))
         nsView.mouseDown(with: downEvent)
         XCTAssertTrue(nsView.isDragging)
 
-        // Simulate drag to (290, 230 in flipped coords -> y = 70 in window coords).
-        let dragEvent = NSEvent.mouseEvent(
+        let dragEvent = try XCTUnwrap(NSEvent.mouseEvent(
             with: .leftMouseDragged,
             location: NSPoint(x: 290, y: 70),
             modifierFlags: [],
@@ -289,13 +341,24 @@ final class AnnotationEditorJitterTests: XCTestCase {
             eventNumber: 2,
             clickCount: 1,
             pressure: 1
-        )!
+        ))
         nsView.mouseDragged(with: dragEvent)
         let draggedRect = nsView.cropRect
-        XCTAssertNotEqual(draggedRect, CGRect(x: 50, y: 50, width: 200, height: 150))
+        XCTAssertNotEqual(draggedRect, initialRect)
+        // Binding is still stale N-1 (`initialRect`) because onCropRectChanged dispatches async.
+        XCTAssertEqual(model.cropRect, initialRect)
 
-        // Verify mouseUp ends dragging state cleanly.
-        let upEvent = NSEvent.mouseEvent(
+        // Force SwiftUI to run CropAreaView.updateNSView while dragging with stale binding.
+        model.zoomScale = 1.01
+        hostingView.layoutSubtreeIfNeeded()
+        XCTAssertEqual(
+            nsView.cropRect,
+            draggedRect,
+            "updateNSView must not snap cropRect back to stale N-1 binding while isDragging is true"
+        )
+
+        // 2. End drag: isDragging becomes false, but pendingDispatchedCount is still > 0 until main queue drains.
+        let upEvent = try XCTUnwrap(NSEvent.mouseEvent(
             with: .leftMouseUp,
             location: NSPoint(x: 290, y: 70),
             modifierFlags: [],
@@ -305,9 +368,56 @@ final class AnnotationEditorJitterTests: XCTestCase {
             eventNumber: 3,
             clickCount: 1,
             pressure: 0
-        )!
+        ))
         nsView.mouseUp(with: upEvent)
         XCTAssertFalse(nsView.isDragging)
-        XCTAssertEqual(nsView.cropRect, draggedRect)
+        XCTAssertEqual(model.cropRect, initialRect)
+
+        // Force SwiftUI updateNSView again BEFORE draining DispatchQueue.main.async.
+        model.zoomScale = 1.02
+        hostingView.layoutSubtreeIfNeeded()
+        XCTAssertEqual(
+            nsView.cropRect,
+            draggedRect,
+            "updateNSView must not snap cropRect backwards while async binding updates are still pending"
+        )
+
+        // 3. Drain main queue: binding catches up to draggedRect, and subsequent external updates apply cleanly.
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        XCTAssertEqual(model.cropRect, draggedRect)
+
+        let externalRect = CGRect(x: 20, y: 20, width: 300, height: 220)
+        model.cropRect = externalRect
+        hostingView.layoutSubtreeIfNeeded()
+        XCTAssertEqual(
+            nsView.cropRect,
+            externalRect,
+            "External binding updates (e.g. undo/preset) must apply once drag and pending dispatches finish"
+        )
+    }
+}
+
+@MainActor
+private final class CropAreaTestHostModel: ObservableObject {
+    @Published var cropRect: CGRect
+    @Published var zoomScale: CGFloat = 1.0
+
+    init(cropRect: CGRect) {
+        self.cropRect = cropRect
+    }
+}
+
+private struct CropAreaTestHostView: View {
+    @ObservedObject var model: CropAreaTestHostModel
+
+    var body: some View {
+        CropAreaView(
+            cropRect: $model.cropRect,
+            imageSize: CGSize(width: 400, height: 300),
+            zoomScale: model.zoomScale,
+            aspectRatio: nil,
+            snapEnabled: false
+        )
+        .frame(width: 400, height: 300)
     }
 }

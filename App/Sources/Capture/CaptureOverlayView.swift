@@ -81,6 +81,10 @@ final class CaptureOverlayView: NSView {
     private var snapPressPoint: NSPoint = .zero
     private var snapDragExceeded = false
     private static let snapDragThreshold: CGFloat = 3
+    /// Keeps the committed selection cutout & border frozen while an async
+    /// handoff (e.g. Timestamp/Beautify transform before inline annotation or
+    /// pin) defers overlay dismissal, preventing a dark+crosshair idle flash.
+    private(set) var committedSelectionRect: CGRect?
 
     private var cursorHidden = false
 
@@ -339,6 +343,7 @@ final class CaptureOverlayView: NSView {
         centerLockTracker.reset()
         snapPressWindow = nil
         snapDragExceeded = false
+        committedSelectionRect = nil
         syncLayers()
     }
 
@@ -448,6 +453,7 @@ final class CaptureOverlayView: NSView {
 
     func setMode(_ mode: CaptureOverlayMode) {
         self.mode = mode
+        committedSelectionRect = nil
         switch mode {
         case .windowSelection(let windows):
             self.availableWindows = windows
@@ -725,6 +731,19 @@ final class CaptureOverlayView: NSView {
     }
 
     private func syncAreaModeLayers(scale: CGFloat) {
+        if let committed = committedSelectionRect {
+            updateBackdrop(alpha: areaBackdropAlpha, cutout: .rect(committed))
+            updateSelectionBox(for: committed)
+            updateWindowHighlights(rects: [], scale: scale)
+            hideWindowLabel()
+            hideCoordinateLabel()
+            hidePresetBadge()
+            hideBottomHintBadge()
+            hideReticle()
+            updateDimensionLabel(for: committed, scale: scale)
+            return
+        }
+
         if isDragging && !isPendingWindowSnap {
             let rect = self.selectionRect
             updateBackdrop(alpha: areaBackdropAlpha, cutout: .rect(rect))
@@ -1652,6 +1671,7 @@ final class CaptureOverlayView: NSView {
     override func mouseDown(with event: NSEvent) {
         switch mode {
         case .area:
+            committedSelectionRect = nil
             let loc = convert(event.locationInWindow, from: nil)
             // Seed the pointer and Shift state before any early return so a
             // Shift press that lands before the first mouseDragged recomputes
@@ -1680,7 +1700,11 @@ final class CaptureOverlayView: NSView {
             if let fixedSize = activePreset.fixedPixelSize {
                 let fixedRect = fixedSizeSelectionRect(fixedSize, centeredAt: loc, scale: currentBackingScale)
                 restoreCursorIfNeeded()
-                onSelectionComplete?(fixedRect)
+                if let onSelectionComplete {
+                    committedSelectionRect = fixedRect
+                    syncLayers()
+                    onSelectionComplete(fixedRect)
+                }
                 return
             }
 
@@ -1815,8 +1839,10 @@ final class CaptureOverlayView: NSView {
                 restoreCursorIfNeeded()
                 if smartSelection == .recording {
                     onWindowSelected?(window.id)
-                } else {
-                    onSelectionComplete?(snapped)
+                } else if let onSelectionComplete {
+                    committedSelectionRect = snapped
+                    syncLayers()
+                    onSelectionComplete(snapped)
                 }
                 syncLayers()
                 return
@@ -1824,12 +1850,20 @@ final class CaptureOverlayView: NSView {
         }
         if rect.width > 5 && rect.height > 5 {
             restoreCursorIfNeeded()
-            onSelectionComplete?(rect)
+            if let onSelectionComplete {
+                committedSelectionRect = rect
+                syncLayers()
+                onSelectionComplete(rect)
+            }
         }
         syncLayers()
     }
 
     override func mouseMoved(with event: NSEvent) {
+        if committedSelectionRect != nil, window?.ignoresMouseEvents == true {
+            return
+        }
+        committedSelectionRect = nil
         // The panel's transparent margin still passes moves through to us.
         currentMouseLocation = isPointerOverPanel ? nil : convert(event.locationInWindow, from: nil)
 

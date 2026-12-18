@@ -233,7 +233,7 @@ final class CaptureAllInOneAnnotationOverlay {
 
         let newCanvasFrame = canvasFrame(for: selectionRect)
         if let canvasWindow {
-            if !Self.framesApproximatelyEqual(canvasWindow.frame, newCanvasFrame) {
+            if !Self.framesApproximatelyEqual(canvasWindow.frame, newCanvasFrame, tolerance: 0.01) {
                 canvasWindow.setFrame(newCanvasFrame, display: false)
             }
             let canvasView = cachedCanvasNSView ?? canvasWindow.contentView?.firstSubview(of: AnnotationCanvasNSView.self)
@@ -245,7 +245,6 @@ final class CaptureAllInOneAnnotationOverlay {
         if shouldRepositionToolbar {
             repositionToolbar(
                 selectionRect: selectionRect,
-                animated: false,
                 isLiveDrag: isLiveDrag,
                 lockEdge: false
             )
@@ -257,6 +256,11 @@ final class CaptureAllInOneAnnotationOverlay {
     func updateActions(_ actions: CaptureAllInOneToolbarActions) {
         currentActions = actions
         session?.actions = actions
+    }
+
+    func setInteractionEnabled(_ enabled: Bool) {
+        canvasWindow?.ignoresMouseEvents = !enabled
+        toolbarWindow?.ignoresMouseEvents = !enabled
     }
 
     func close() {
@@ -392,7 +396,6 @@ final class CaptureAllInOneAnnotationOverlay {
         if let rect = toolbarSelectionRect {
             repositionToolbar(
                 selectionRect: rect,
-                animated: false,
                 isLiveDrag: false,
                 lockEdge: true
             )
@@ -411,7 +414,6 @@ final class CaptureAllInOneAnnotationOverlay {
             guard let rect = self.toolbarSelectionRect else { return }
             self.repositionToolbar(
                 selectionRect: rect,
-                animated: false,
                 isLiveDrag: false,
                 lockEdge: lockEdge
             )
@@ -420,11 +422,9 @@ final class CaptureAllInOneAnnotationOverlay {
 
     func repositionToolbar(
         selectionRect: CGRect,
-        animated: Bool,
         isLiveDrag: Bool = false,
         lockEdge: Bool = false
     ) {
-        _ = animated // Blocking AppKit setFrame animation desyncs canvas & toolbar (B5).
         toolbarSelectionRect = selectionRect
         guard let toolbarWindow else { return }
 
@@ -452,7 +452,7 @@ final class CaptureAllInOneAnnotationOverlay {
             }
         }
 
-        if !Self.framesApproximatelyEqual(toolbarWindow.frame, placement.panelFrame) {
+        if !Self.framesApproximatelyEqual(toolbarWindow.frame, placement.panelFrame, tolerance: 0.25) {
             toolbarWindow.setFrame(placement.panelFrame, display: false)
             toolbarWindow.contentView?.frame = CGRect(origin: .zero, size: placement.panelFrame.size)
             toolbarWindow.contentView?.layoutSubtreeIfNeeded()
@@ -557,7 +557,7 @@ final class CaptureAllInOneAnnotationOverlay {
         return CGSize(width: width, height: deterministicHeight)
     }
 
-    private static func framesApproximatelyEqual(_ lhs: CGRect, _ rhs: CGRect, tolerance: CGFloat = 0.5) -> Bool {
+    internal static func framesApproximatelyEqual(_ lhs: CGRect, _ rhs: CGRect, tolerance: CGFloat = 0.01) -> Bool {
         abs(lhs.origin.x - rhs.origin.x) <= tolerance
             && abs(lhs.origin.y - rhs.origin.y) <= tolerance
             && abs(lhs.size.width - rhs.size.width) <= tolerance

@@ -117,7 +117,7 @@ private final class FlippedContainerView: NSView {
 /// Clip view that centers the document view whenever it is smaller than the
 /// viewport, instead of pinning it to the top-left. Plain `NSScrollView` refuses
 /// negative scroll origins, so centering a small document has to happen here.
-private final class CenteringClipView: NSClipView {
+final class CenteringClipView: NSClipView {
     override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
         var rect = super.constrainBoundsRect(proposedBounds)
         guard let documentView else { return rect }
@@ -293,24 +293,30 @@ final class FocalZoomScrollView: NSScrollView {
         let originChanged = abs(originDelta.x) > 0.0001 || abs(originDelta.y) > 0.0001
         guard sizeChanged || originChanged else { return }
 
+        let clipView = contentView
+        // Capture the pre-resize origin before `setFrameSize` triggers
+        // `NSClipView.constrainBoundsRect`, which would otherwise clamp away
+        // the right/bottom limit or centered negative origin before we apply
+        // the canvasOrigin compensation.
+        let previousOrigin = clipView.bounds.origin
+
         if sizeChanged {
             documentView.setFrameSize(size)
         }
 
         if originChanged {
-            let clipView = contentView
             let viewport = clipView.bounds.size
             var newOrigin = clipView.bounds.origin
             if size.width > viewport.width {
                 newOrigin.x = pannedAxis(
-                    newOrigin.x - originDelta.x * currentScale,
+                    previousOrigin.x - originDelta.x * currentScale,
                     doc: size.width,
                     viewport: viewport.width
                 )
             }
             if size.height > viewport.height {
                 newOrigin.y = pannedAxis(
-                    newOrigin.y - originDelta.y * currentScale,
+                    previousOrigin.y - originDelta.y * currentScale,
                     doc: size.height,
                     viewport: viewport.height
                 )
