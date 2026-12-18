@@ -426,6 +426,86 @@ final class SmartCaptureTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: cursorURL.path))
     }
 
+    func testOpeningSecondRecordingEditorPreservesFirstUnsavedRecording() async throws {
+        let suite = "SmartCaptureTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        let firstSource = try EditorVideoFixture.make(timescale: 24)
+        let secondSource = try EditorVideoFixture.make(timescale: 24)
+        let firstCursor = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(suite)-1.cursor.json")
+        let secondCursor = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(suite)-2.cursor.json")
+        try Data("{}".utf8).write(to: firstCursor)
+        try Data("{}".utf8).write(to: secondCursor)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: firstSource)
+            try? FileManager.default.removeItem(at: secondSource)
+            try? FileManager.default.removeItem(at: firstCursor)
+            try? FileManager.default.removeItem(at: secondCursor)
+        }
+
+        let coordinator = RecordingCoordinator(settings: AppSettings(defaults: defaults))
+        coordinator.openEditor(
+            tempURL: firstSource,
+            cursorTelemetryURL: firstCursor,
+            showsCursor: true,
+            recordingAreaSize: CGSize(width: 160, height: 120),
+            outputFormat: .mp4
+        )
+        let firstDeadline = Date(timeIntervalSinceNow: 3)
+        while coordinator.openEditorCountForTesting < 1 && Date() < firstDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let firstWindow = try XCTUnwrap(coordinator.editorWindow)
+
+        coordinator.openEditor(
+            tempURL: secondSource,
+            cursorTelemetryURL: secondCursor,
+            showsCursor: true,
+            recordingAreaSize: CGSize(width: 160, height: 120),
+            outputFormat: .mp4
+        )
+        let secondDeadline = Date(timeIntervalSinceNow: 3)
+        while coordinator.openEditorCountForTesting < 2 && Date() < secondDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let secondWindow = try XCTUnwrap(coordinator.editorWindow)
+
+        XCTAssertEqual(coordinator.openEditorCountForTesting, 2)
+        XCTAssertTrue(firstWindow !== secondWindow)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: firstSource.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: firstCursor.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: secondSource.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: secondCursor.path))
+
+        firstWindow.close()
+        let firstCloseDeadline = Date(timeIntervalSinceNow: 3)
+        while (FileManager.default.fileExists(atPath: firstSource.path)
+            || FileManager.default.fileExists(atPath: firstCursor.path))
+            && Date() < firstCloseDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(coordinator.openEditorCountForTesting, 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: firstSource.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: firstCursor.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: secondSource.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: secondCursor.path))
+
+        secondWindow.close()
+        let secondCloseDeadline = Date(timeIntervalSinceNow: 3)
+        while (FileManager.default.fileExists(atPath: secondSource.path)
+            || FileManager.default.fileExists(atPath: secondCursor.path))
+            && Date() < secondCloseDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(coordinator.openEditorCountForTesting, 0)
+        XCTAssertNil(coordinator.editorWindow)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: secondSource.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: secondCursor.path))
+    }
+
     func testClosingRecordingPreviewWaitsForAutomaticClipboardCopyBeforeDeletingSource() async throws {
         let suite = "SmartCaptureTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

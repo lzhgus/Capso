@@ -45,10 +45,17 @@ final class RecordingCoordinator {
     private var controlsWindow: RecordingControlsWindow?
     private var audioWarningPanel: RecordingWarningPanel?
     private var borderWindow: RecordingBorderWindow?
+    private struct EditorSession {
+        let window: RecordingEditorWindow
+        let coordinator: EditorCoordinator
+    }
+
     private var cameraPiPWindow: CameraPiPWindow?
     private(set) var recordingPreviewWindow: RecordingPreviewWindow?
-    private(set) var editorWindow: RecordingEditorWindow?
-    private(set) var editorCoordinator: EditorCoordinator?
+    private var editorSessions: [EditorSession] = []
+    var editorWindow: RecordingEditorWindow? { editorSessions.last?.window }
+    var editorCoordinator: EditorCoordinator? { editorSessions.last?.coordinator }
+    var openEditorCountForTesting: Int { editorSessions.count }
     private var clickMonitor: ClickMonitor?
     private var cursorTelemetry: CursorTelemetry?
     private var clickHighlightWindow: ClickHighlightWindow?
@@ -960,23 +967,15 @@ final class RecordingCoordinator {
                 recordingAreaSize: recordingAreaSize == .zero ? naturalSize : recordingAreaSize
             )
 
-            if let previousCoordinator = self.editorCoordinator, !previousCoordinator.isExporting {
-                previousCoordinator.closeEditor()
-            }
-
             let coordinator = EditorCoordinator(project: project, outputFormat: outputFormat)
             let window = RecordingEditorWindow(coordinator: coordinator)
+            let sessionID = ObjectIdentifier(window)
             var didCleanUp = false
-            coordinator.onClose = { [weak self, weak window, weak coordinator] in
+            coordinator.onClose = { [weak self, weak window] in
                 guard !didCleanUp else { return }
                 didCleanUp = true
                 if let self {
-                    if let coordinator, self.editorCoordinator === coordinator {
-                        self.editorCoordinator = nil
-                    }
-                    if let window, self.editorWindow === window {
-                        self.editorWindow = nil
-                    }
+                    self.editorSessions.removeAll { ObjectIdentifier($0.window) == sessionID }
                     Task { [weak self] in
                         await self?.waitForBackgroundSourceCopiesThenDeleteSource(tempURL)
                     }
@@ -990,8 +989,7 @@ final class RecordingCoordinator {
                     window.close()
                 }
             }
-            self.editorCoordinator = coordinator
-            self.editorWindow = window
+            self.editorSessions.append(EditorSession(window: window, coordinator: coordinator))
             window.showCentered()
         }
     }
