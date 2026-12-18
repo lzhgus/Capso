@@ -43,6 +43,7 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
     private var isClosing = false
     private var anchoredPosition: QuickAccessPosition
     private let settings: AppSettings
+    let cardSize: QuickAccessCardSize
     private let transitionImage: NSImage
     private(set) var targetScreen: NSScreen
 
@@ -54,11 +55,15 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
     init(
         result: CaptureResult,
         settings: AppSettings,
+        stackCardSize: QuickAccessCardSize? = nil,
         screen: NSScreen?,
         shareCoordinator: ShareCoordinator?,
         autoUpload: Bool
     ) {
         self.settings = settings
+        let cardSize = stackCardSize ?? settings.quickAccessCardSize
+        self.cardSize = cardSize
+        let thumbnailSize = cardSize.thumbnailSize
         self.anchoredPosition = settings.quickAccessPosition
         self.targetScreen = screen ?? NSScreen.main ?? NSScreen.screens.first!
         // Keep a Retina-sized display texture; actions still receive the original capture.
@@ -67,8 +72,8 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
         // panoramic and portrait captures do not get enlarged from a thin strip.
         let imageWidth = CGFloat(result.image.width)
         let imageHeight = CGFloat(result.image.height)
-        let cropWidth = min(imageWidth, imageHeight * 268 / 142)
-        let cropHeight = min(imageHeight, imageWidth * 142 / 268)
+        let cropWidth = min(imageWidth, imageHeight * thumbnailSize.width / thumbnailSize.height)
+        let cropHeight = min(imageHeight, imageWidth * thumbnailSize.height / thumbnailSize.width)
         let cropped = result.image.cropping(to: CGRect(
             x: (imageWidth - cropWidth) / 2,
             y: (imageHeight - cropHeight) / 2,
@@ -77,22 +82,19 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
         )) ?? result.image
         let thumbnail = ImageUtilities.scaled(
             cropped,
-            maxWidth: Int(268 * displayScale),
-            maxHeight: Int(142 * displayScale)
+            maxWidth: Int(thumbnailSize.width * displayScale),
+            maxHeight: Int(thumbnailSize.height * displayScale)
         ) ?? result.image
         self.transitionImage = NSImage(cgImage: thumbnail, size: NSSize(
             width: thumbnail.width,
             height: thumbnail.height
         ))
 
-        let windowWidth: CGFloat = 288
-        let windowHeight: CGFloat = 200
-
         let contentRect = QuickAccessStackGeometry.frame(
             position: settings.quickAccessPosition,
             screenFrame: targetScreen.frame,
             visibleFrame: targetScreen.visibleFrame,
-            windowSize: CGSize(width: windowWidth, height: windowHeight),
+            windowSize: cardSize.panelSize,
             stackIndex: 0,
             stackCount: 1
         )
@@ -119,6 +121,7 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
         let targetDisplay = Self.targetLanguageDisplay(settings: settings)
 
         let view = QuickAccessView(
+            cardSize: cardSize,
             thumbnail: nsImage,
             captureImage: result.image,
             pixelScale: result.pixelScale,

@@ -412,6 +412,24 @@ struct AppSettingsTests {
         #expect(second.screenshotTimestampFontSize == 22)
     }
 
+    @Test("Quick Access card size persists and falls back to Default")
+    func quickAccessCardSizePersists() {
+        let suite = "test.quickAccessCardSize.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        #expect(settings.quickAccessCardSize == .default)
+
+        settings.quickAccessCardSize = .small
+        let restored = AppSettings(defaults: defaults)
+        #expect(restored.quickAccessCardSize == .small)
+        restored.quickAccessCardSize = .default
+        #expect(settings.quickAccessCardSize == .default)
+
+        defaults.set("unknown", forKey: "quickAccessCardSize")
+        #expect(settings.quickAccessCardSize == .default)
+    }
+
     @Test("Default Quick Access position is bottomLeft")
     func defaultQuickAccessPosition() {
         let settings = AppSettings()

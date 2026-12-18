@@ -1918,6 +1918,7 @@ final class CaptureCoordinator {
         let window = QuickAccessWindow(
             result: result,
             settings: settings,
+            stackCardSize: quickAccessWindows.first?.cardSize,
             screen: previewScreen,
             shareCoordinator: shareCoordinator,
             autoUpload: autoUpload

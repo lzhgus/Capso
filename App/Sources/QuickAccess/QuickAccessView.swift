@@ -5,7 +5,22 @@ import CaptureKit
 import SharedKit
 import ShareKit
 
+extension QuickAccessCardSize {
+    var thumbnailSize: CGSize {
+        switch self {
+        case .small: CGSize(width: 160, height: 85)
+        case .default: CGSize(width: 268, height: 142)
+        }
+    }
+
+    var panelSize: CGSize {
+        let captionHeight: CGFloat = self == .small ? 0 : 34 + 8
+        return CGSize(width: thumbnailSize.width + 20, height: thumbnailSize.height + 16 + captionHeight)
+    }
+}
+
 struct QuickAccessView: View {
+    let cardSize: QuickAccessCardSize
     let thumbnail: NSImage
     let captureImage: CGImage           // used for cloud upload (temp-file write)
     let pixelScale: CGFloat             // pixels per point, written to files as DPI
@@ -62,7 +77,6 @@ struct QuickAccessView: View {
 
     private var isRevealed: Bool { isHovering || isFocused }
     private static let panelCornerRadius: CGFloat = 14
-    private static let thumbnailSize = CGSize(width: 268, height: 142)
 
     private var reduceMotion: Bool {
         NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -72,17 +86,16 @@ struct QuickAccessView: View {
         VStack(spacing: 8) {
             thumbnailFrame
 
-            // Caption at rest / chrome on hover share the same slot so the
-            // panel does not resize while the user's pointer moves across it.
-            ZStack {
-                captionRow
-                    .opacity(isRevealed ? 0 : 1)
-                chromeStrip
-                    .opacity(isRevealed ? 1 : 0)
+            if cardSize == .default {
+                ZStack {
+                    captionRow.opacity(isRevealed ? 0 : 1)
+                    toolbar.opacity(isRevealed ? 1 : 0)
+                }
+                .frame(height: 34)
             }
-            .frame(height: 34)
         }
         .padding(8)
+        .frame(width: cardSize.panelSize.width, height: cardSize.panelSize.height)
         .background(hiddenEscapeButton)
         .background(
             .ultraThinMaterial,
@@ -111,12 +124,12 @@ struct QuickAccessView: View {
         .focused($isFocused)
         .overlay(alignment: .bottom) {
             if case .failed(let err) = visualState {
-                FailureToast(error: err) {
+                FailureToast(error: err, compact: cardSize == .small) {
                     Task { await performUpload() }  // retry
                 } onDismiss: {
                     visualState = .idle
                 }
-                .padding(.bottom, 8)
+                .padding(.bottom, cardSize == .small ? 3 : 8)
             }
         }
     }
@@ -132,7 +145,7 @@ struct QuickAccessView: View {
             Image(nsImage: thumbnail)
                 .resizable()
                 .aspectRatio(contentMode: .fill)
-                .frame(width: Self.thumbnailSize.width, height: Self.thumbnailSize.height)
+                .frame(width: cardSize.thumbnailSize.width, height: cardSize.thumbnailSize.height)
                 .background(Color.black.opacity(0.12))
                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .overlay(
@@ -145,6 +158,17 @@ struct QuickAccessView: View {
                 .accessibilityLabel(Text("Screenshot preview"))
                 .accessibilityHint(Text("Double-click to enlarge preview"))
 
+            if cardSize == .small {
+                compactToolbar
+                    .opacity(isRevealed ? 1 : 0)
+                    .allowsHitTesting(isRevealed)
+                    .frame(
+                        width: cardSize.thumbnailSize.width,
+                        height: cardSize.thumbnailSize.height,
+                        alignment: .topLeading
+                    )
+            }
+
             if isRevealed {
                 Button(action: onClose) {
                     Image(systemName: "xmark")
@@ -155,7 +179,7 @@ struct QuickAccessView: View {
                         .overlay(Circle().stroke(Color.primary.opacity(0.10), lineWidth: 0.5))
                 }
                 .buttonStyle(.plain)
-                .padding(7)
+                .padding(cardSize == .small ? 3 : 7)
                 .transition(.opacity)
                 .help("Close")
             }
@@ -195,8 +219,21 @@ struct QuickAccessView: View {
 
     // MARK: - Chrome (revealed on hover/focus)
 
-    private var chromeStrip: some View {
-        toolbar
+    private var compactToolbar: some View {
+        let actions = visibleActions
+        return VStack(spacing: 2) {
+            HStack(spacing: 2) {
+                ForEach(actions.prefix(4), id: \.self) { visibleTool($0) }
+            }
+            HStack(spacing: 2) {
+                ForEach(actions.dropFirst(4), id: \.self) { visibleTool($0) }
+                overflowMenu
+            }
+        }
+        .padding(3)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text("Quick Access actions"))
     }
 
     private var toolbar: some View {
@@ -323,7 +360,7 @@ struct QuickAccessView: View {
             dragToolFace
             QuickAccessDragSourceView(
                 thumbnail: thumbnail,
-                dragImageSize: Self.thumbnailSize,
+                dragImageSize: cardSize.thumbnailSize,
                 fileURLProvider: dragFileURL,
                 dragImageProvider: { ImageUtilities.nsImage(from: captureImage) },
                 onDragStarted: onDragStarted,
@@ -636,15 +673,21 @@ struct QuickAccessView: View {
 
 private struct FailureToast: View {
     let error: ShareError
+    let compact: Bool
     let onRetry: () -> Void
     let onDismiss: () -> Void
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
+            let warning = Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(.red)
-            Text(message)
-                .font(.system(size: 12))
+            if compact {
+                warning.accessibilityLabel(Text(message)).help(Text(message))
+            } else {
+                warning
+                Text(message)
+                    .font(.system(size: 12))
+            }
             Button(String(localized: "Retry"), action: onRetry)
                 .controlSize(.small)
             Button {
@@ -655,7 +698,7 @@ private struct FailureToast: View {
             .buttonStyle(.plain)
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.vertical, compact ? 2 : 6)
         .background(.regularMaterial, in: Capsule())
     }
 

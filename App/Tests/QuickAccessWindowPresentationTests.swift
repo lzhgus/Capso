@@ -14,10 +14,66 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         let view = try XCTUnwrap(window.contentView as? NSHostingView<QuickAccessView>).rootView
         let thumbnail = try XCTUnwrap(view.thumbnail.cgImage(forProposedRect: nil, context: nil, hints: nil))
         let scale = max(2, window.targetScreen.backingScaleFactor)
+        XCTAssertEqual(window.frame.size, CGSize(width: 288, height: 200))
+        XCTAssertEqual(view.cardSize.thumbnailSize, CGSize(width: 268, height: 142))
         XCTAssertLessThanOrEqual(thumbnail.width, Int(268 * scale))
         XCTAssertLessThanOrEqual(thumbnail.height, Int(142 * scale))
         XCTAssertEqual(view.captureImage.width, 4096)
         XCTAssertEqual(view.captureImage.height, 2048)
+    }
+
+    func testSmallStackKeepsItsSizeUntilEmptyAtEveryPosition() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let result = CaptureResult(
+            image: try makeImage(width: 2048, height: 1024),
+            mode: .area,
+            captureRect: CGRect(x: 0, y: 0, width: 1024, height: 512),
+            displayID: screen.displayID
+        )
+        for position in QuickAccessPosition.allCases {
+            let suite = "QuickAccessWindowPresentationTests.\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            let settings = AppSettings(defaults: defaults)
+            settings.quickAccessAutoClose = false
+            settings.quickAccessPosition = position
+            settings.quickAccessCardSize = .small
+            let coordinator = CaptureCoordinator(settings: settings)
+            defer {
+                coordinator.closeAllQuickAccess()
+                defaults.removePersistentDomain(forName: suite)
+            }
+
+            let first = coordinator.showQuickAccess(for: result, entryID: UUID(), autoUpload: false)
+            settings.quickAccessCardSize = .default
+            let second = coordinator.showQuickAccess(for: result, entryID: UUID(), autoUpload: false)
+            settleRunLoop(for: 0.6)
+
+            let size = CGSize(width: 180, height: 101)
+            for (index, window) in [first, second].enumerated() {
+                let expected = QuickAccessStackGeometry.frame(
+                    position: position,
+                    screenFrame: screen.frame,
+                    visibleFrame: screen.visibleFrame,
+                    windowSize: size,
+                    stackIndex: index,
+                    stackCount: 2
+                )
+                XCTAssertEqual(window.frame.size, size)
+                XCTAssertEqual(window.frame.minX, expected.minX, accuracy: 1)
+                XCTAssertEqual(window.frame.minY, expected.minY, accuracy: 1)
+            }
+            XCTAssertEqual(second.frame.minY - first.frame.maxY, 12, accuracy: 1)
+            let view = try XCTUnwrap(second.contentView as? NSHostingView<QuickAccessView>).rootView
+            XCTAssertEqual(view.cardSize.thumbnailSize, CGSize(width: 160, height: 85))
+            let scale = max(2, screen.backingScaleFactor)
+            XCTAssertEqual(view.thumbnail.size.width, 160 * scale, accuracy: 1)
+            XCTAssertEqual(view.thumbnail.size.height, 85 * scale, accuracy: 1)
+            XCTAssertEqual(view.captureImage.width, result.image.width)
+
+            coordinator.closeAllQuickAccess()
+            let fresh = coordinator.showQuickAccess(for: result, entryID: UUID(), autoUpload: false)
+            XCTAssertEqual(fresh.frame.size, CGSize(width: 288, height: 200))
+        }
     }
 
     func testPanoramicAndPortraitThumbnailsCropBeforeDownsampling() throws {
