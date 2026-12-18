@@ -15,7 +15,7 @@ enum DualAudioFixture {
     }
 
     static func make(audioTrackCount: Int = 2,
-                     durationSeconds: Double = 0.5) throws -> URL {
+                     durationSeconds: Double = 0.5) async throws -> URL {
         precondition((1...2).contains(audioTrackCount))
 
         let url = FileManager.default.temporaryDirectory
@@ -66,30 +66,170 @@ enum DualAudioFixture {
 
         let frameDuration = CMTime(value: 1, timescale: fps)
         let frameCount = max(1, Int(Double(fps) * durationSeconds))
+        let audioFormat = try makeSilenceAudioFormat()
+        let totalAudioFrames = Int(48_000.0 * durationSeconds)
 
-        for i in 0..<frameCount {
-            while !videoInput.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.001) }
-            let pb = try makeBlackPixelBuffer(width: width, height: height)
-            let pts = CMTimeMultiply(frameDuration, multiplier: Int32(i))
-            if !pbAdaptor.append(pb, withPresentationTime: pts) {
-                throw FixtureError.writerFinishFailed(writer.error)
-            }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            let state = WriterState(
+                writer: writer,
+                videoInput: videoInput,
+                pbAdaptor: pbAdaptor,
+                width: width,
+                height: height,
+                frameDuration: frameDuration,
+                frameCount: frameCount,
+                audioInputs: audioInputs,
+                audioFormat: audioFormat,
+                totalAudioFrames: totalAudioFrames,
+                continuation: continuation
+            )
+            state.start()
         }
-        videoInput.markAsFinished()
 
-        for input in audioInputs {
-            try writeSilence(into: input, seconds: durationSeconds)
-            input.markAsFinished()
-        }
-
-        let done = DispatchGroup()
-        done.enter()
-        writer.finishWriting { done.leave() }
-        done.wait()
+        await writer.finishWriting()
         guard writer.status == .completed else {
             throw FixtureError.writerFinishFailed(writer.error)
         }
         return url
+    }
+
+    /// Drives video + all audio tracks via `requestMediaDataWhenReady(on:)` on
+    /// a single serial queue so AVAssetWriter can interleave tracks without
+    /// deadlocking or blocking Swift's cooperative thread pool.
+    private final class WriterState: @unchecked Sendable {
+        let queue = DispatchQueue(label: "com.capso.exportkit.dualaudiofixture")
+        let writer: AVAssetWriter
+        let videoInput: AVAssetWriterInput
+        let pbAdaptor: AVAssetWriterInputPixelBufferAdaptor
+        let width: Int
+        let height: Int
+        let frameDuration: CMTime
+        let frameCount: Int
+        let audioInputs: [AVAssetWriterInput]
+        let audioFormat: CMAudioFormatDescription
+        let totalAudioFrames: Int
+        let continuation: CheckedContinuation<Void, Error>
+
+        var videoIndex = 0
+        var videoDone = false
+        var audioWritten: [Int]
+        var audioDone: [Bool]
+        var completed = false
+
+        init(
+            writer: AVAssetWriter,
+            videoInput: AVAssetWriterInput,
+            pbAdaptor: AVAssetWriterInputPixelBufferAdaptor,
+            width: Int,
+            height: Int,
+            frameDuration: CMTime,
+            frameCount: Int,
+            audioInputs: [AVAssetWriterInput],
+            audioFormat: CMAudioFormatDescription,
+            totalAudioFrames: Int,
+            continuation: CheckedContinuation<Void, Error>
+        ) {
+            self.writer = writer
+            self.videoInput = videoInput
+            self.pbAdaptor = pbAdaptor
+            self.width = width
+            self.height = height
+            self.frameDuration = frameDuration
+            self.frameCount = frameCount
+            self.audioInputs = audioInputs
+            self.audioFormat = audioFormat
+            self.totalAudioFrames = totalAudioFrames
+            self.continuation = continuation
+            self.audioWritten = Array(repeating: 0, count: audioInputs.count)
+            self.audioDone = Array(repeating: false, count: audioInputs.count)
+        }
+
+        func start() {
+            videoInput.requestMediaDataWhenReady(on: queue) { [self] in
+                guard !completed, !videoDone else { return }
+                while videoInput.isReadyForMoreMediaData {
+                    guard writer.status == .writing else {
+                        fail(FixtureError.writerFinishFailed(writer.error))
+                        return
+                    }
+                    if videoIndex >= frameCount {
+                        videoInput.markAsFinished()
+                        videoDone = true
+                        checkFinished()
+                        return
+                    }
+                    do {
+                        let pb = try DualAudioFixture.makeBlackPixelBuffer(width: width, height: height)
+                        let pts = CMTimeMultiply(frameDuration, multiplier: Int32(videoIndex))
+                        if !pbAdaptor.append(pb, withPresentationTime: pts) {
+                            fail(FixtureError.writerFinishFailed(writer.error))
+                            return
+                        }
+                        videoIndex += 1
+                    } catch {
+                        fail(error)
+                        return
+                    }
+                }
+            }
+
+            for trackIndex in audioInputs.indices {
+                audioInputs[trackIndex].requestMediaDataWhenReady(on: queue) { [self] in
+                    guard !completed, !audioDone[trackIndex] else { return }
+                    let input = audioInputs[trackIndex]
+                    let chunkFrames = 1024
+                    while input.isReadyForMoreMediaData {
+                        guard writer.status == .writing else {
+                            fail(FixtureError.writerFinishFailed(writer.error))
+                            return
+                        }
+                        let written = audioWritten[trackIndex]
+                        if written >= totalAudioFrames {
+                            input.markAsFinished()
+                            audioDone[trackIndex] = true
+                            checkFinished()
+                            return
+                        }
+                        let frames = min(chunkFrames, totalAudioFrames - written)
+                        do {
+                            let sample = try DualAudioFixture.makeSilenceSampleBuffer(
+                                format: audioFormat,
+                                startFrame: written,
+                                frameCount: frames
+                            )
+                            if !input.append(sample) {
+                                fail(FixtureError.sampleBufferCreateFailed)
+                                return
+                            }
+                            audioWritten[trackIndex] = written + frames
+                        } catch {
+                            fail(error)
+                            return
+                        }
+                    }
+                }
+            }
+        }
+
+        private func fail(_ error: Error) {
+            guard !completed else { return }
+            completed = true
+            if !videoDone {
+                videoInput.markAsFinished()
+                videoDone = true
+            }
+            for i in audioInputs.indices where !audioDone[i] {
+                audioInputs[i].markAsFinished()
+                audioDone[i] = true
+            }
+            continuation.resume(throwing: error)
+        }
+
+        private func checkFinished() {
+            guard !completed, videoDone, audioDone.allSatisfy({ $0 }) else { return }
+            completed = true
+            continuation.resume()
+        }
     }
 
     // MARK: - Helpers
@@ -112,7 +252,7 @@ enum DualAudioFixture {
         return pb
     }
 
-    private static func writeSilence(into input: AVAssetWriterInput, seconds: Double) throws {
+    private static func makeSilenceAudioFormat() throws -> CMAudioFormatDescription {
         let sampleRate: Float64 = 48_000
         let channels: UInt32 = 2
         let bytesPerFrame: UInt32 = 4 * channels  // Float32 interleaved
@@ -138,56 +278,54 @@ enum DualAudioFixture {
         guard formatStatus == noErr, let format else {
             throw FixtureError.audioFormatCreateFailed
         }
+        return format
+    }
 
-        let totalFrames = Int(sampleRate * seconds)
-        let chunkFrames = 1024
-        var written = 0
-        while written < totalFrames {
-            let frames = min(chunkFrames, totalFrames - written)
-            let dataSize = frames * Int(bytesPerFrame)
+    private static func makeSilenceSampleBuffer(
+        format: CMAudioFormatDescription,
+        startFrame: Int,
+        frameCount: Int
+    ) throws -> CMSampleBuffer {
+        let sampleRate: Float64 = 48_000
+        let bytesPerFrame = 8  // 2ch Float32 interleaved
+        let dataSize = frameCount * bytesPerFrame
 
-            var block: CMBlockBuffer?
-            let blockStatus = CMBlockBufferCreateWithMemoryBlock(
-                allocator: kCFAllocatorDefault,
-                memoryBlock: nil, blockLength: dataSize,
-                blockAllocator: nil, customBlockSource: nil,
-                offsetToData: 0, dataLength: dataSize,
-                flags: kCMBlockBufferAssureMemoryNowFlag,
-                blockBufferOut: &block
-            )
-            guard blockStatus == kCMBlockBufferNoErr, let block else {
-                throw FixtureError.blockBufferCreateFailed
-            }
-            CMBlockBufferFillDataBytes(with: 0, blockBuffer: block,
-                                       offsetIntoDestination: 0, dataLength: dataSize)
-
-            var timing = CMSampleTimingInfo(
-                duration: CMTime(value: 1, timescale: CMTimeScale(sampleRate)),
-                presentationTimeStamp: CMTime(value: CMTimeValue(written),
-                                              timescale: CMTimeScale(sampleRate)),
-                decodeTimeStamp: .invalid
-            )
-            var sampleSize = Int(bytesPerFrame)
-            var sample: CMSampleBuffer?
-            let sbStatus = CMSampleBufferCreate(
-                allocator: kCFAllocatorDefault,
-                dataBuffer: block, dataReady: true,
-                makeDataReadyCallback: nil, refcon: nil,
-                formatDescription: format,
-                sampleCount: CMItemCount(frames),
-                sampleTimingEntryCount: 1, sampleTimingArray: &timing,
-                sampleSizeEntryCount: 1, sampleSizeArray: &sampleSize,
-                sampleBufferOut: &sample
-            )
-            guard sbStatus == noErr, let sample else {
-                throw FixtureError.sampleBufferCreateFailed
-            }
-
-            while !input.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.001) }
-            if !input.append(sample) {
-                throw FixtureError.sampleBufferCreateFailed
-            }
-            written += frames
+        var block: CMBlockBuffer?
+        let blockStatus = CMBlockBufferCreateWithMemoryBlock(
+            allocator: kCFAllocatorDefault,
+            memoryBlock: nil, blockLength: dataSize,
+            blockAllocator: nil, customBlockSource: nil,
+            offsetToData: 0, dataLength: dataSize,
+            flags: kCMBlockBufferAssureMemoryNowFlag,
+            blockBufferOut: &block
+        )
+        guard blockStatus == kCMBlockBufferNoErr, let block else {
+            throw FixtureError.blockBufferCreateFailed
         }
+        CMBlockBufferFillDataBytes(with: 0, blockBuffer: block,
+                                   offsetIntoDestination: 0, dataLength: dataSize)
+
+        var timing = CMSampleTimingInfo(
+            duration: CMTime(value: 1, timescale: CMTimeScale(sampleRate)),
+            presentationTimeStamp: CMTime(value: CMTimeValue(startFrame),
+                                          timescale: CMTimeScale(sampleRate)),
+            decodeTimeStamp: .invalid
+        )
+        var sampleSize = bytesPerFrame
+        var sample: CMSampleBuffer?
+        let sbStatus = CMSampleBufferCreate(
+            allocator: kCFAllocatorDefault,
+            dataBuffer: block, dataReady: true,
+            makeDataReadyCallback: nil, refcon: nil,
+            formatDescription: format,
+            sampleCount: CMItemCount(frameCount),
+            sampleTimingEntryCount: 1, sampleTimingArray: &timing,
+            sampleSizeEntryCount: 1, sampleSizeArray: &sampleSize,
+            sampleBufferOut: &sample
+        )
+        guard sbStatus == noErr, let sample else {
+            throw FixtureError.sampleBufferCreateFailed
+        }
+        return sample
     }
 }

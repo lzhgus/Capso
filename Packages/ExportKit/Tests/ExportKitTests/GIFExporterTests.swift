@@ -7,13 +7,13 @@ import SharedKit
 import Testing
 @testable import ExportKit
 
-@Suite("GIFExporter")
+@Suite("GIFExporter", .serialized)
 struct GIFExporterTests {
-    @Test("Exports unscaled GIF preserving RGB channel order and frame count")
+    @Test("Exports unscaled GIF preserving RGB channel order and frame count", .timeLimit(.minutes(1)))
     func exportsUnscaledGIFWithAccurateColors() async throws {
         // Pure red (R=255, G=0, B=0) in BGRA pixel buffer — verifies BGRA -> RGBA
         // permutation does not swap red and blue channels.
-        let source = try makeSolidColorVideo(
+        let source = try await makeSolidColorVideo(
             width: 160,
             height: 120,
             durationSeconds: 0.4,
@@ -45,10 +45,10 @@ struct GIFExporterTests {
         #expect(pixel.b < 40)
     }
 
-    @Test("Downscales video wider than quality maxWidth and preserves blue channel")
+    @Test("Downscales video wider than quality maxWidth and preserves blue channel", .timeLimit(.minutes(1)))
     func exportsDownscaledGIFWithAccurateColors() async throws {
         // 960x480 with .web (maxWidth = 720) -> downscales to 720x360 via vImageScale_ARGB8888.
-        let source = try makeSolidColorVideo(
+        let source = try await makeSolidColorVideo(
             width: 960,
             height: 480,
             durationSeconds: 0.3,
@@ -94,7 +94,7 @@ struct GIFExporterTests {
         durationSeconds: Double,
         fps: Int32,
         bgra: (b: UInt8, g: UInt8, r: UInt8, a: UInt8)
-    ) throws -> URL {
+    ) async throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("gif-fixture-\(UUID().uuidString).mov")
         try? FileManager.default.removeItem(at: url)
@@ -122,27 +122,103 @@ struct GIFExporterTests {
 
         let frameDuration = CMTime(value: 1, timescale: fps)
         let frameCount = max(2, Int(Double(fps) * durationSeconds))
-        for i in 0..<frameCount {
-            while !videoInput.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.001) }
-            let pb = try makeSolidPixelBuffer(width: width, height: height, bgra: bgra)
-            let pts = CMTimeMultiply(frameDuration, multiplier: Int32(i))
-            if !adaptor.append(pb, withPresentationTime: pts) {
-                throw DualAudioFixture.FixtureError.writerFinishFailed(writer.error)
+
+        final class VideoWriteState: @unchecked Sendable {
+            let queue = DispatchQueue(label: "com.capso.exportkit.giffixture")
+            let writer: AVAssetWriter
+            let input: AVAssetWriterInput
+            let adaptor: AVAssetWriterInputPixelBufferAdaptor
+            let width: Int
+            let height: Int
+            let bgra: (b: UInt8, g: UInt8, r: UInt8, a: UInt8)
+            let frameDuration: CMTime
+            let frameCount: Int
+            let continuation: CheckedContinuation<Void, Error>
+            var index = 0
+            var done = false
+
+            init(
+                writer: AVAssetWriter,
+                input: AVAssetWriterInput,
+                adaptor: AVAssetWriterInputPixelBufferAdaptor,
+                width: Int,
+                height: Int,
+                bgra: (b: UInt8, g: UInt8, r: UInt8, a: UInt8),
+                frameDuration: CMTime,
+                frameCount: Int,
+                continuation: CheckedContinuation<Void, Error>
+            ) {
+                self.writer = writer
+                self.input = input
+                self.adaptor = adaptor
+                self.width = width
+                self.height = height
+                self.bgra = bgra
+                self.frameDuration = frameDuration
+                self.frameCount = frameCount
+                self.continuation = continuation
+            }
+
+            func start() {
+                input.requestMediaDataWhenReady(on: queue) { [self] in
+                    guard !done else { return }
+                    while input.isReadyForMoreMediaData {
+                        guard writer.status == .writing else {
+                            done = true
+                            input.markAsFinished()
+                            continuation.resume(throwing: DualAudioFixture.FixtureError.writerFinishFailed(writer.error))
+                            return
+                        }
+                        if index >= frameCount {
+                            done = true
+                            input.markAsFinished()
+                            continuation.resume()
+                            return
+                        }
+                        do {
+                            let pb = try GIFExporterTests.makeSolidPixelBuffer(width: width, height: height, bgra: bgra)
+                            let pts = CMTimeMultiply(frameDuration, multiplier: Int32(index))
+                            if !adaptor.append(pb, withPresentationTime: pts) {
+                                done = true
+                                input.markAsFinished()
+                                continuation.resume(throwing: DualAudioFixture.FixtureError.writerFinishFailed(writer.error))
+                                return
+                            }
+                            index += 1
+                        } catch {
+                            done = true
+                            input.markAsFinished()
+                            continuation.resume(throwing: error)
+                            return
+                        }
+                    }
+                }
             }
         }
-        videoInput.markAsFinished()
 
-        let done = DispatchGroup()
-        done.enter()
-        writer.finishWriting { done.leave() }
-        done.wait()
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            let state = VideoWriteState(
+                writer: writer,
+                input: videoInput,
+                adaptor: adaptor,
+                width: width,
+                height: height,
+                bgra: bgra,
+                frameDuration: frameDuration,
+                frameCount: frameCount,
+                continuation: continuation
+            )
+            state.start()
+        }
+
+        await writer.finishWriting()
         guard writer.status == .completed else {
             throw DualAudioFixture.FixtureError.writerFinishFailed(writer.error)
         }
         return url
     }
 
-    private func makeSolidPixelBuffer(
+    private static func makeSolidPixelBuffer(
         width: Int,
         height: Int,
         bgra: (b: UInt8, g: UInt8, r: UInt8, a: UInt8)
