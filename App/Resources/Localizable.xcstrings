@@ -10099,6 +10099,22 @@
         }
       }
     },
+    "Click or scroll to adjust size" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Click or scroll to adjust size"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "点击或滚轮调整大小"
+          }
+        }
+      }
+    },
     "Click outside" : {
       "localizations" : {
         "de" : {
@@ -16312,6 +16328,22 @@
         }
       }
     },
+    "Custom Color / Eyedropper / HEX" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Custom Color / Eyedropper / HEX"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自定义颜色 / 滴管 / HEX"
+          }
+        }
+      }
+    },
     "Cut" : {
       "localizations" : {
         "de" : {
@@ -16448,6 +16480,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "每天"
+          }
+        }
+      }
+    },
+    "Decrease Font Size" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Decrease Font Size"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "减小字号"
           }
         }
       }
@@ -21135,6 +21183,22 @@
         }
       }
     },
+    "Filled" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Filled"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "实心"
+          }
+        }
+      }
+    },
     "Final share link will look like" : {
       "localizations" : {
         "de" : {
@@ -24493,6 +24557,22 @@
         }
       }
     },
+    "Hollow" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hollow"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "空心"
+          }
+        }
+      }
+    },
     "How to use Text Recognition" : {
       "localizations" : {
         "de" : {
@@ -24979,6 +25059,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在截圖中包含滑鼠指標"
+          }
+        }
+      }
+    },
+    "Increase Font Size" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Increase Font Size"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "增大字号"
           }
         }
       }

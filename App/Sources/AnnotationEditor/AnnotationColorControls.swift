@@ -102,19 +102,49 @@ struct AnnotationColorControls: View {
 }
 
 @MainActor
-private final class AnnotationColorPanelController: NSObject, ObservableObject {
+final class AnnotationColorPanelController: NSObject, ObservableObject {
+    private static weak var activeOwner: AnnotationColorPanelController?
     private var onChange: ((NSColor) -> Void)?
+    private var savedWindowLevel: NSWindow.Level?
 
-    func show(initialColor: NSColor, onChange: @escaping (NSColor) -> Void) {
+    func show(
+        initialColor: NSColor,
+        windowLevel: NSWindow.Level? = nil,
+        onChange: @escaping (NSColor) -> Void
+    ) {
         self.onChange = onChange
 
         let panel = NSColorPanel.shared
+        if let windowLevel {
+            if savedWindowLevel == nil {
+                savedWindowLevel = panel.level
+            }
+            panel.level = windowLevel
+        }
         panel.showsAlpha = false
         panel.color = initialColor
+        Self.activeOwner = self
         panel.setTarget(self)
         panel.setAction(#selector(colorChanged(_:)))
         panel.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func detach(orderOutIfElevated: Bool = false) {
+        onChange = nil
+        let panel = NSColorPanel.shared
+        if Self.activeOwner === self {
+            Self.activeOwner = nil
+            panel.setTarget(nil)
+            panel.setAction(nil)
+        }
+        if let savedWindowLevel {
+            panel.level = savedWindowLevel
+            self.savedWindowLevel = nil
+            if orderOutIfElevated {
+                panel.orderOut(nil)
+            }
+        }
     }
 
     @objc private func colorChanged(_ sender: NSColorPanel) {

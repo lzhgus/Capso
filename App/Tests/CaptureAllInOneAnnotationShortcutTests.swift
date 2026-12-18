@@ -69,8 +69,7 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         defer { overlay.close() }
         overlay.show(
             sourceImage: try makeImage(size: CGSize(width: 240, height: 160)),
-            selectionRect: CGRect(x: 100, y: 100, width: 240, height: 160),
-            avoidingFrame: nil
+            selectionRect: CGRect(x: 100, y: 100, width: 240, height: 160)
         )
 
         let document = try XCTUnwrap(overlay.annotationDocument)
@@ -98,8 +97,7 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         defer { overlay.close() }
         overlay.show(
             sourceImage: try makeImage(size: CGSize(width: 240, height: 160)),
-            selectionRect: CGRect(x: 100, y: 100, width: 240, height: 160),
-            avoidingFrame: nil
+            selectionRect: CGRect(x: 100, y: 100, width: 240, height: 160)
         )
 
         let event = try commandEvent(
@@ -169,8 +167,7 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         defer { overlay.close() }
         overlay.show(
             sourceImage: try makeImage(size: CGSize(width: 240, height: 160)),
-            selectionRect: CGRect(x: 100, y: 100, width: 240, height: 160),
-            avoidingFrame: nil
+            selectionRect: CGRect(x: 100, y: 100, width: 240, height: 160)
         )
 
         let document = try XCTUnwrap(overlay.annotationDocument)
@@ -419,6 +416,96 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         session2.tapSlot(.shape)
         XCTAssertEqual(session2.activeTool, .ellipse)
         XCTAssertTrue(session2.showsSubbar)
+    }
+
+    func testSelectModeShowsStyleSubbarForSelectedAnnotationsAndTextEditing() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let overlay = CaptureAllInOneAnnotationOverlay(screen: screen)
+        defer { overlay.close() }
+        overlay.show(
+            sourceImage: try makeImage(size: CGSize(width: 400, height: 260)),
+            selectionRect: CGRect(x: 100, y: 100, width: 400, height: 260)
+        )
+
+        let session = try XCTUnwrap(overlay.session)
+        let document = session.document
+
+        // Switch to Select with nothing selected → subbar remains collapsed.
+        session.tapSlot(.select)
+        XCTAssertEqual(session.activeTool, .select)
+        XCTAssertFalse(session.showsSubbar)
+
+        // Selecting an existing rectangle reveals rectangle style controls anchored to .select.
+        let rectObj = RectangleObject(
+            rect: CGRect(x: 20, y: 20, width: 100, height: 60),
+            style: AnnotationKit.StrokeStyle(color: .blue, lineWidth: 6, filled: false)
+        )
+        document.addObject(rectObj)
+        session.markChanged()
+
+        XCTAssertTrue(session.showsSubbar)
+        XCTAssertEqual(session.subbarTool, .rectangle)
+        XCTAssertEqual(session.subbarAnchorSlot, .select)
+        XCTAssertTrue(session.isStylingSelectedObject)
+        XCTAssertEqual(session.currentColor, .blue)
+        XCTAssertEqual(session.lineWidth, 6)
+
+        // Updating style mutates the selected object live (including scroll-wheel size steps).
+        session.setColor(.green)
+        session.handleSizeScroll(deltaY: 1)
+        session.toggleFilled()
+        XCTAssertEqual(rectObj.style.color, .green)
+        XCTAssertEqual(rectObj.style.lineWidth, 7)
+        XCTAssertTrue(rectObj.style.filled)
+
+        // Selecting a TextObject enables font-size controls and updates TextObject.fontSize live.
+        let textObj = TextObject(
+            text: "Hello",
+            origin: CGPoint(x: 40, y: 40),
+            fontSize: 28,
+            style: AnnotationKit.StrokeStyle(color: .red)
+        )
+        document.addObject(textObj)
+        session.markChanged()
+
+        XCTAssertTrue(session.showsSubbar)
+        XCTAssertEqual(session.subbarTool, .text)
+        XCTAssertTrue(session.isFontSizeMode)
+        XCTAssertEqual(session.textFontSize, 28)
+
+        session.handleSizeScroll(deltaY: 1)
+        XCTAssertEqual(textObj.fontSize, 29)
+
+        // Clearing selection collapses subbar back to single-row .select.
+        document.clearSelection()
+        session.markChanged()
+        XCTAssertFalse(session.showsSubbar)
+
+        // Starting text edit in .select (e.g. double-click) shows text subbar anchored to .text.
+        session.handleTextEditingStarted(fontSize: 32, hasFill: false, hasOutline: false, hasStroke: true)
+        XCTAssertTrue(session.showsSubbar)
+        XCTAssertEqual(session.subbarTool, .text)
+        XCTAssertEqual(session.subbarAnchorSlot, .text)
+
+        session.handleTextEditingEnded()
+        XCTAssertFalse(session.showsSubbar)
+    }
+
+    func testElevatedColorPanelRendersAboveCaptureStackAndDetachesOnClose() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let originalLevel = NSColorPanel.shared.level
+        let overlay = CaptureAllInOneAnnotationOverlay(screen: screen)
+        overlay.show(
+            sourceImage: try makeImage(size: CGSize(width: 320, height: 220)),
+            selectionRect: CGRect(x: 100, y: 100, width: 320, height: 220)
+        )
+
+        let session = try XCTUnwrap(overlay.session)
+        session.showElevatedColorPanel()
+        XCTAssertGreaterThan(NSColorPanel.shared.level.rawValue, NSWindow.Level.screenSaver.rawValue + 3)
+
+        overlay.close()
+        XCTAssertEqual(NSColorPanel.shared.level, originalLevel)
     }
 
     func testAllInOneCommandCCopiesRenderedCaptureToClipboard() async throws {

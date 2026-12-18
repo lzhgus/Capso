@@ -28,7 +28,7 @@ struct CaptureAllInOneToolbarActions {
     let onCancel: () -> Void
 }
 
-// MARK: - A3 Grouped Tool Slots
+// MARK: - Grouped Tool Slots
 
 enum AllInOneToolSlot: String, CaseIterable, Identifiable, Hashable {
     case select
@@ -61,7 +61,7 @@ enum AllInOneToolSlot: String, CaseIterable, Identifiable, Hashable {
         members[0]
     }
 
-    var showsSubbar: Bool {
+    var showsSubbarWhenActive: Bool {
         self != .select
     }
 
@@ -94,6 +94,7 @@ final class CaptureAllInOneAnnotationOverlay {
     private(set) var session: AllInOneAnnotationSession?
     private var currentSelectionRect: CGRect?
     private var currentActions: CaptureAllInOneToolbarActions?
+    private var layoutScheduled = false
     var additionalShortcutWindowCheck: ((NSWindow) -> Bool)?
     var onActiveToolChanged: ((AnnotationTool?) -> Void)?
 
@@ -135,8 +136,7 @@ final class CaptureAllInOneAnnotationOverlay {
             return self.owns(window: window) || (self.additionalShortcutWindowCheck?(window) ?? false)
         }
         session.onRequestToolbarLayout = { [weak self] in
-            guard let self, let rect = self.currentSelectionRect else { return }
-            self.repositionToolbar(selectionRect: rect, avoidingFrame: nil, animated: false)
+            self?.scheduleToolbarLayout()
         }
         session.onActiveToolChanged = { [weak self] tool in
             self?.onActiveToolChanged?(tool)
@@ -147,7 +147,6 @@ final class CaptureAllInOneAnnotationOverlay {
     func show(
         sourceImage: CGImage,
         selectionRect: CGRect,
-        avoidingFrame: CGRect?,
         actions: CaptureAllInOneToolbarActions? = nil
     ) {
         currentActions = actions
@@ -156,7 +155,6 @@ final class CaptureAllInOneAnnotationOverlay {
             selectionRect: selectionRect,
             actions: actions
         )
-        session.availableWidth = selectionRect.width
         self.session = session
         currentSelectionRect = selectionRect
 
@@ -167,8 +165,6 @@ final class CaptureAllInOneAnnotationOverlay {
     func update(
         sourceImage: CGImage,
         selectionRect: CGRect,
-        avoidingFrame: CGRect?,
-        isLive: Bool = false,
         actions: CaptureAllInOneToolbarActions? = nil
     ) {
         if let actions {
@@ -197,10 +193,9 @@ final class CaptureAllInOneAnnotationOverlay {
             displayScale: displayScale(for: sourceImage, selectionRect: selectionRect),
             objectOffset: objectOffset
         )
-        session.availableWidth = selectionRect.width
         currentSelectionRect = selectionRect
         canvasWindow?.setFrame(canvasFrame(for: selectionRect), display: true)
-        repositionToolbar(selectionRect: selectionRect, avoidingFrame: avoidingFrame, animated: false)
+        repositionToolbar(selectionRect: selectionRect, animated: false)
     }
 
     func updateActions(_ actions: CaptureAllInOneToolbarActions) {
@@ -209,6 +204,8 @@ final class CaptureAllInOneAnnotationOverlay {
     }
 
     func close() {
+        layoutScheduled = false
+        session?.detachColorPanel(orderOutIfElevated: true)
         session?.invalidate()
         toolbarWindow?.close()
         // Clear hosted SwiftUI views immediately so view-owned monitors
@@ -272,11 +269,17 @@ final class CaptureAllInOneAnnotationOverlay {
     }
 
     private func showToolbar(session: AllInOneAnnotationSession, selectionRect: CGRect) {
-        let placement = toolbarPlacement(for: selectionRect)
-        session.subbarPointsUp = placement.subbarPointsUp
+        let hostingView = AllInOneAnnotationToolbarHostingView(
+            rootView: AllInOneUnifiedToolbarView(session: session)
+        )
+        hostingView.wantsLayer = true
+        hostingView.layer?.backgroundColor = NSColor.clear.cgColor
+
+        let initialPlacement = toolbarPlacement(for: selectionRect, hostingView: hostingView)
+        session.subbarPointsUp = initialPlacement.subbarPointsUp
 
         let panel = AllInOneAnnotationPanel(
-            contentRect: placement.panelFrame,
+            contentRect: initialPlacement.panelFrame,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false,
@@ -289,27 +292,37 @@ final class CaptureAllInOneAnnotationOverlay {
         panel.hidesOnDeactivate = false
         panel.acceptsMouseMovedEvents = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-
-        let hostingView = AllInOneAnnotationToolbarHostingView(
-            rootView: AllInOneUnifiedToolbarView(session: session)
-        )
-        hostingView.wantsLayer = true
-        hostingView.layer?.backgroundColor = NSColor.clear.cgColor
         panel.contentView = hostingView
+
         toolbarWindow = panel
         panel.orderFrontRegardless()
+        scheduleToolbarLayout()
     }
 
-    func repositionToolbar(selectionRect: CGRect, avoidingFrame: CGRect?, animated: Bool) {
+    private func scheduleToolbarLayout() {
+        guard !layoutScheduled else { return }
+        layoutScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.layoutScheduled = false
+            guard let rect = self.currentSelectionRect else { return }
+            self.repositionToolbar(selectionRect: rect, animated: false)
+        }
+    }
+
+    func repositionToolbar(selectionRect: CGRect, animated: Bool) {
         currentSelectionRect = selectionRect
-        let placement = toolbarPlacement(for: selectionRect)
+        let placement = toolbarPlacement(for: selectionRect, hostingView: toolbarWindow?.contentView)
         if session?.subbarPointsUp != placement.subbarPointsUp {
             session?.subbarPointsUp = placement.subbarPointsUp
         }
-        if animated {
-            toolbarWindow?.setFrame(placement.panelFrame, display: true, animate: true)
-        } else {
-            toolbarWindow?.setFrame(placement.panelFrame, display: true)
+        guard let toolbarWindow else { return }
+        if toolbarWindow.frame != placement.panelFrame {
+            if animated {
+                toolbarWindow.setFrame(placement.panelFrame, display: true, animate: true)
+            } else {
+                toolbarWindow.setFrame(placement.panelFrame, display: true)
+            }
         }
     }
 
@@ -357,7 +370,10 @@ final class CaptureAllInOneAnnotationOverlay {
         )
     }
 
-    private func toolbarPlacement(for selectionRect: CGRect) -> CaptureUnifiedToolbarPlacement {
+    private func toolbarPlacement(
+        for selectionRect: CGRect,
+        hostingView: NSView?
+    ) -> CaptureUnifiedToolbarPlacement {
         let globalRect = CGRect(
             x: screen.frame.minX + selectionRect.minX,
             y: screen.frame.minY + selectionRect.minY,
@@ -365,19 +381,30 @@ final class CaptureAllInOneAnnotationOverlay {
             height: selectionRect.height
         )
         let showsSubbar = session?.showsSubbar ?? false
-        let mainWidth = session?.measuredMainBarWidth ?? (currentActions != nil ? 610 : 320)
-        let subbarWidth = showsSubbar ? (session?.measuredSubbarWidth ?? 540) : 0
-        let contentWidth = max(mainWidth, subbarWidth)
-        let contentHeight: CGFloat = showsSubbar ? (44 + 8 + 46) : 44
+        let contentSize = intrinsicContentSize(hostingView: hostingView, showsSubbar: showsSubbar)
 
         return CaptureChromeLayout.unifiedToolbarPlacement(
             selectionRect: globalRect,
             visibleFrame: screen.visibleFrame,
-            contentSize: CGSize(width: contentWidth, height: contentHeight),
+            contentSize: contentSize,
             shadowPadding: Self.shadowPadding,
             selectionGap: 10,
             margin: 12
         )
+    }
+
+    private func intrinsicContentSize(hostingView: NSView?, showsSubbar: Bool) -> CGSize {
+        if let hostingView {
+            let fitting = hostingView.fittingSize
+            let innerWidth = fitting.width - Self.shadowPadding.width * 2
+            let innerHeight = fitting.height - Self.shadowPadding.height * 2
+            if innerWidth > 40, innerHeight > 20 {
+                return CGSize(width: ceil(innerWidth), height: ceil(innerHeight))
+            }
+        }
+        let fallbackWidth: CGFloat = currentActions != nil ? 620 : 340
+        let fallbackHeight: CGFloat = showsSubbar ? 94 : 44
+        return CGSize(width: fallbackWidth, height: fallbackHeight)
     }
 
     private func displayScale(for image: CGImage, selectionRect: CGRect) -> CGFloat {
@@ -447,10 +474,27 @@ private final class AllInOneAnnotationToolbarHostingView<Content: View>: NSHosti
 
 @MainActor
 final class AllInOneAnnotationSession: ObservableObject {
+    private enum DefaultsKey {
+        static let lastTool = "annotationLastTool"
+        static let lastColor = "annotationLastColor"
+        static let shapeWidth = "annotationShapeWidth"
+        static let blockSize = "annotationBlockSize"
+        static let counterSize = "annotationCounterSize"
+        static let highlighterWidth = "annotationHighlighterWidth"
+        static let textFontSize = "annotationTextFontSize"
+        static let filled = "annotationFilled"
+        static let strokePattern = "annotationStrokePattern"
+        static let arrowHead = "annotationArrowHead"
+        static let redactionMode = "annotationRedactionMode"
+        static let textFill = "annotationTextFillEnabled"
+        static let textOutline = "annotationTextOutlineEnabled"
+        static let textStroke = "annotationTextStrokeEnabled"
+    }
+
     @Published var sourceImage: CGImage
     @Published var displayScale: CGFloat
-    /// `nil` means idle single-row state (user can drag selection directly).
-    /// Non-nil activates that annotation tool (and opens the anchored S2+S4 subbar unless `.select`).
+    /// `nil` means idle single-row state (dragging inside selection moves it directly).
+    /// Non-nil activates that annotation tool.
     @Published var activeTool: AnnotationTool?
     @Published var slotSelections: [AllInOneToolSlot: AnnotationTool]
     @Published var currentColor: AnnotationColor
@@ -467,23 +511,20 @@ final class AllInOneAnnotationSession: ObservableObject {
     @Published var refreshTrigger = 0
     @Published var commitEditingTrigger = 0
     @Published var textRegions: [CGRect] = []
-    @Published var availableWidth: CGFloat = 0
     @Published var subbarPointsUp = true
-    @Published var showsTextStylePopover = false
     @Published var showsColorPopover = false
     @Published var showsSizePopover = false
     @Published var actions: CaptureAllInOneToolbarActions?
-    @Published var measuredMainBarWidth: CGFloat = 610
-    @Published var measuredSubbarWidth: CGFloat = 520
+    @Published private(set) var selectedObjectID: ObjectID?
 
-    var isTextStylePopoverPresented = false
     var isColorPopoverPresented = false
     var isSizePopoverPresented = false
 
     var isToolbarPopoverPresented: Bool {
-        isTextStylePopoverPresented || isColorPopoverPresented || isSizePopoverPresented
+        isColorPopoverPresented || isSizePopoverPresented
     }
 
+    let colorPanelController = AnnotationColorPanelController()
     private let exportController = AnnotationExportController()
 
     var isExporting: Bool {
@@ -498,8 +539,8 @@ final class AllInOneAnnotationSession: ObservableObject {
     var onActiveToolChanged: ((AnnotationTool?) -> Void)?
 
     private var savedLineWidth: Double {
-        get { UserDefaults.standard.object(forKey: "annotationShapeWidth") as? Double ?? 4 }
-        set { UserDefaults.standard.set(newValue, forKey: "annotationShapeWidth") }
+        get { UserDefaults.standard.object(forKey: DefaultsKey.shapeWidth) as? Double ?? 4 }
+        set { UserDefaults.standard.set(newValue, forKey: DefaultsKey.shapeWidth) }
     }
 
     /// Tool forwarded to `AnnotationCanvasView`. When idle (`activeTool == nil`),
@@ -513,9 +554,45 @@ final class AllInOneAnnotationSession: ObservableObject {
         return AllInOneToolSlot.slot(containing: activeTool)
     }
 
+    /// True when `.select` is active and styling an existing selected annotation (not switching tools).
+    var isStylingSelectedObject: Bool {
+        activeTool == .select && !isEditingText && document.selectedObject != nil
+    }
+
+    /// The effective tool whose style controls are displayed in the anchored subbar.
+    /// Keeps style controls accessible when selecting an existing annotation or editing text in `.select` mode.
+    var subbarTool: AnnotationTool? {
+        if isEditingText {
+            return .text
+        }
+        if activeTool == .select, let selected = document.selectedObject {
+            return Self.tool(for: selected)
+        }
+        guard let activeTool, activeTool != .select else { return nil }
+        return activeTool
+    }
+
+    /// Main-bar slot the caret should point at.
+    var subbarAnchorSlot: AllInOneToolSlot {
+        if isEditingText {
+            return .text
+        }
+        if isStylingSelectedObject {
+            return .select
+        }
+        return activeSlot ?? .shape
+    }
+
     var showsSubbar: Bool {
-        guard let slot = activeSlot else { return false }
-        return slot.showsSubbar
+        subbarTool != nil
+    }
+
+    var isFontSizeMode: Bool {
+        subbarTool == .text || isEditingText
+    }
+
+    var sliderValue: CGFloat {
+        isFontSizeMode ? textFontSize : lineWidth
     }
 
     init(
@@ -530,9 +607,9 @@ final class AllInOneAnnotationSession: ObservableObject {
         self.activeTool = nil
         self.slotSelections = Self.storedSlotSelections()
         self.currentColor = Self.storedColor()
-        self.filled = UserDefaults.standard.bool(forKey: "annotationFilled")
-        self.textFillEnabled = UserDefaults.standard.bool(forKey: "annotationTextFillEnabled")
-        self.textOutlineEnabled = UserDefaults.standard.bool(forKey: "annotationTextOutlineEnabled")
+        self.filled = UserDefaults.standard.bool(forKey: DefaultsKey.filled)
+        self.textFillEnabled = UserDefaults.standard.bool(forKey: DefaultsKey.textFill)
+        self.textOutlineEnabled = UserDefaults.standard.bool(forKey: DefaultsKey.textOutline)
         self.textStrokeEnabled = Self.storedTextStrokeEnabled()
         self.lineWidth = Self.storedWidth(for: .rectangle)
         self.textFontSize = Self.storedTextFontSize()
@@ -553,40 +630,44 @@ final class AllInOneAnnotationSession: ObservableObject {
     }
 
     var currentStyle: AnnotationKit.StrokeStyle {
-        AnnotationKit.StrokeStyle(
+        let styleTool = subbarTool ?? currentTool
+        return AnnotationKit.StrokeStyle(
             color: currentColor,
             lineWidth: lineWidth,
-            opacity: currentTool == .highlighter ? 0.35 : 1.0,
+            opacity: styleTool == .highlighter ? 0.35 : 1.0,
             filled: filled,
             pattern: strokePattern,
             arrowHead: arrowHead
         )
     }
 
-    var isFontSizeMode: Bool {
-        activeTool == .text || isEditingText
-    }
-
-    var sliderValue: CGFloat {
-        isFontSizeMode ? textFontSize : lineWidth
-    }
-
     func setSliderValue(_ value: CGFloat) {
+        let targetTool = subbarTool ?? currentTool
         if isFontSizeMode {
             let clamped = min(120, max(12, value))
             textFontSize = clamped
             persistWidth(clamped, for: .text)
+            updateSelectedStyle()
         } else {
-            let range = AnnotationToolbarChrome.sizeRange(for: currentTool, isFontSizeMode: false)
+            let range = AnnotationToolbarChrome.sizeRange(for: targetTool, isFontSizeMode: false)
             let clamped = min(range.upperBound, max(range.lowerBound, value))
             lineWidth = clamped
-            persistWidth(clamped, for: currentTool)
+            persistWidth(clamped, for: targetTool)
             updateSelectedStyle()
         }
     }
 
     func stepSize(by delta: CGFloat) {
         setSliderValue(sliderValue + delta)
+    }
+
+    /// Handles mouse-wheel deltas over the numeric size chip.
+    func handleSizeScroll(deltaY: CGFloat) {
+        guard abs(deltaY) > 0.01 else { return }
+        let targetTool = subbarTool ?? currentTool
+        let step = AnnotationToolbarChrome.sizeStep(for: targetTool, isFontSizeMode: isFontSizeMode)
+        let direction: CGFloat = deltaY > 0 ? 1 : -1
+        stepSize(by: direction * step)
     }
 
     func thicknessPresets(for tool: AnnotationTool) -> [CGFloat] {
@@ -612,6 +693,70 @@ final class AllInOneAnnotationSession: ObservableObject {
         return bestIndex
     }
 
+    // MARK: Style Mutators
+
+    func setColor(_ color: AnnotationColor) {
+        currentColor = color
+        UserDefaults.standard.set(color.rawValue, forKey: DefaultsKey.lastColor)
+        updateSelectedStyle()
+    }
+
+    func toggleFilled() {
+        filled.toggle()
+        UserDefaults.standard.set(filled, forKey: DefaultsKey.filled)
+        updateSelectedStyle()
+    }
+
+    func setStrokePattern(_ pattern: StrokePattern) {
+        strokePattern = pattern
+        UserDefaults.standard.set(pattern.rawValue, forKey: DefaultsKey.strokePattern)
+        updateSelectedStyle()
+    }
+
+    func setArrowHead(_ style: ArrowHeadStyle) {
+        arrowHead = style
+        UserDefaults.standard.set(style.rawValue, forKey: DefaultsKey.arrowHead)
+        updateSelectedStyle()
+    }
+
+    func setRedactionMode(_ mode: RedactionMode) {
+        redactionMode = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: DefaultsKey.redactionMode)
+        updateSelectedStyle()
+        onRequestToolbarLayout?()
+    }
+
+    func toggleTextFill() {
+        textFillEnabled.toggle()
+        UserDefaults.standard.set(textFillEnabled, forKey: DefaultsKey.textFill)
+        updateSelectedStyle()
+    }
+
+    func toggleTextOutline() {
+        textOutlineEnabled.toggle()
+        UserDefaults.standard.set(textOutlineEnabled, forKey: DefaultsKey.textOutline)
+        updateSelectedStyle()
+    }
+
+    func toggleTextStroke() {
+        textStrokeEnabled.toggle()
+        UserDefaults.standard.set(textStrokeEnabled, forKey: DefaultsKey.textStroke)
+        updateSelectedStyle()
+    }
+
+    func showElevatedColorPanel() {
+        colorPanelController.show(
+            initialColor: currentColor.nsColor,
+            windowLevel: .screenSaver + 4
+        ) { [weak self] nsColor in
+            self?.setColor(AnnotationColor(nsColor: nsColor))
+        }
+    }
+
+    func detachColorPanel(orderOutIfElevated: Bool = false) {
+        colorPanelController.detach(orderOutIfElevated: orderOutIfElevated)
+    }
+
     var textFillColor: AnnotationColor? {
         textFillEnabled ? .black : nil
     }
@@ -629,7 +774,7 @@ final class AllInOneAnnotationSession: ObservableObject {
     }
 
     /// Tapping an inactive slot activates its remembered tool.
-    /// Re-tapping the currently active slot deactivates and collapses the subbar (Q2).
+    /// Re-tapping the currently active slot deactivates and collapses the subbar.
     func tapSlot(_ slot: AllInOneToolSlot) {
         if activeSlot == slot {
             deactivateTool()
@@ -652,9 +797,10 @@ final class AllInOneAnnotationSession: ObservableObject {
             commitEditingTrigger += 1
         }
         document.clearSelection()
+        selectedObjectID = nil
         showsColorPopover = false
         showsSizePopover = false
-        showsTextStylePopover = false
+        detachColorPanel(orderOutIfElevated: true)
         activeTool = nil
         onActiveToolChanged?(nil)
         onRequestToolbarLayout?()
@@ -662,6 +808,7 @@ final class AllInOneAnnotationSession: ObservableObject {
 
     func switchTool(_ newTool: AnnotationTool) {
         document.clearSelection()
+        selectedObjectID = nil
         if let previous = activeTool, previous != .text {
             persistWidth(lineWidth, for: previous)
         }
@@ -672,10 +819,27 @@ final class AllInOneAnnotationSession: ObservableObject {
         }
         activeTool = newTool
         lineWidth = Self.storedWidth(for: newTool)
-        UserDefaults.standard.set(newTool.rawValue, forKey: "annotationLastTool")
+        UserDefaults.standard.set(newTool.rawValue, forKey: DefaultsKey.lastTool)
         onActiveToolChanged?(newTool)
         onRequestToolbarLayout?()
         onRequestCanvasFocus?()
+    }
+
+    func handleTextEditingStarted(fontSize: CGFloat, hasFill: Bool, hasOutline: Bool, hasStroke: Bool) {
+        isEditingText = true
+        textFillEnabled = hasFill
+        textOutlineEnabled = hasOutline
+        textStrokeEnabled = hasStroke
+        if textFontSize != fontSize {
+            textFontSize = fontSize
+        }
+        onRequestToolbarLayout?()
+    }
+
+    func handleTextEditingEnded() {
+        isEditingText = false
+        persistWidth(textFontSize, for: .text)
+        onRequestToolbarLayout?()
     }
 
     func replaceSourceImage(_ image: CGImage, displayScale: CGFloat, objectOffset: CGSize = .zero) {
@@ -702,6 +866,7 @@ final class AllInOneAnnotationSession: ObservableObject {
                     filled: filled
                 )
             } else if let text = obj as? TextObject {
+                text.fontSize = textFontSize
                 text.fillColor = textFillColor
                 text.outlineColor = textOutlineColor
                 text.glyphStrokeColor = textGlyphStrokeColor
@@ -713,18 +878,55 @@ final class AllInOneAnnotationSession: ObservableObject {
         }
     }
 
-    func updateMeasuredWidths(mainBar: CGFloat? = nil, subbar: CGFloat? = nil) {
-        var changed = false
-        if let mainBar, abs(mainBar - measuredMainBarWidth) > 1 {
-            measuredMainBarWidth = mainBar
-            changed = true
-        }
-        if let subbar, abs(subbar - measuredSubbarWidth) > 1 {
-            measuredSubbarWidth = subbar
-            changed = true
-        }
-        if changed {
+    func markChanged() {
+        let previousSelected = selectedObjectID
+        let currentSelected = document.selectedObjectID
+        selectedObjectID = currentSelected
+
+        if currentSelected != previousSelected {
+            if activeTool == .select, let obj = document.selectedObject {
+                syncControls(from: obj)
+            }
             onRequestToolbarLayout?()
+        }
+        refreshTrigger += 1
+    }
+
+    private func syncControls(from object: any AnnotationObject) {
+        currentColor = object.style.color
+        filled = object.style.filled
+        strokePattern = object.style.pattern
+        arrowHead = object.style.arrowHead
+
+        if let pixelate = object as? PixelateObject {
+            redactionMode = pixelate.mode
+            lineWidth = pixelate.blockSize
+        } else if let counter = object as? CounterObject {
+            lineWidth = counter.radius
+        } else if let text = object as? TextObject {
+            textFontSize = text.fontSize
+            textFillEnabled = text.fillColor != nil
+            textOutlineEnabled = text.outlineColor != nil
+            textStrokeEnabled = text.glyphStrokeColor != nil
+        } else {
+            lineWidth = object.style.lineWidth
+        }
+    }
+
+    static func tool(for object: any AnnotationObject) -> AnnotationTool {
+        switch object {
+        case is RectangleObject: .rectangle
+        case is EllipseObject: .ellipse
+        case is ArrowObject: .arrow
+        case is LineObject: .line
+        case is TextObject: .text
+        case is PixelateObject: .pixelate
+        case is CounterObject: .counter
+        case is SpotlightObject: .spotlight
+        case let freehand as FreehandObject:
+            freehand.style.opacity < 0.9 ? .highlighter : .freehand
+        default:
+            .rectangle
         }
     }
 
@@ -770,20 +972,16 @@ final class AllInOneAnnotationSession: ObservableObject {
         )
     }
 
-    func markChanged() {
-        refreshTrigger += 1
-    }
-
     func persistWidth(_ width: CGFloat, for tool: AnnotationTool) {
         switch tool {
         case .pixelate:
-            UserDefaults.standard.set(Double(width), forKey: "annotationBlockSize")
+            UserDefaults.standard.set(Double(width), forKey: DefaultsKey.blockSize)
         case .counter:
-            UserDefaults.standard.set(Double(width), forKey: "annotationCounterSize")
+            UserDefaults.standard.set(Double(width), forKey: DefaultsKey.counterSize)
         case .highlighter:
-            UserDefaults.standard.set(Double(width), forKey: "annotationHighlighterWidth")
+            UserDefaults.standard.set(Double(width), forKey: DefaultsKey.highlighterWidth)
         case .text:
-            UserDefaults.standard.set(Double(width), forKey: "annotationTextFontSize")
+            UserDefaults.standard.set(Double(width), forKey: DefaultsKey.textFontSize)
         default:
             savedLineWidth = Double(width)
         }
@@ -805,7 +1003,7 @@ final class AllInOneAnnotationSession: ObservableObject {
     }
 
     private static func storedColor() -> AnnotationColor {
-        if let raw = UserDefaults.standard.string(forKey: "annotationLastColor"),
+        if let raw = UserDefaults.standard.string(forKey: DefaultsKey.lastColor),
            let color = AnnotationColor(rawValue: raw) {
             return color
         }
@@ -813,7 +1011,7 @@ final class AllInOneAnnotationSession: ObservableObject {
     }
 
     private static func storedStrokePattern() -> StrokePattern {
-        if let raw = UserDefaults.standard.string(forKey: "annotationStrokePattern"),
+        if let raw = UserDefaults.standard.string(forKey: DefaultsKey.strokePattern),
            let pattern = StrokePattern(rawValue: raw) {
             return pattern
         }
@@ -821,7 +1019,7 @@ final class AllInOneAnnotationSession: ObservableObject {
     }
 
     private static func storedArrowHead() -> ArrowHeadStyle {
-        if let raw = UserDefaults.standard.string(forKey: "annotationArrowHead"),
+        if let raw = UserDefaults.standard.string(forKey: DefaultsKey.arrowHead),
            let style = ArrowHeadStyle(rawValue: raw) {
             return style
         }
@@ -829,30 +1027,30 @@ final class AllInOneAnnotationSession: ObservableObject {
     }
 
     private static func storedRedactionMode() -> RedactionMode {
-        let value = UserDefaults.standard.integer(forKey: "annotationRedactionMode")
+        let value = UserDefaults.standard.integer(forKey: DefaultsKey.redactionMode)
         return RedactionMode(rawValue: value) ?? .pixelate
     }
 
     private static func storedTextStrokeEnabled() -> Bool {
-        UserDefaults.standard.object(forKey: "annotationTextStrokeEnabled") as? Bool ?? true
+        UserDefaults.standard.object(forKey: DefaultsKey.textStroke) as? Bool ?? true
     }
 
     private static func storedTextFontSize() -> CGFloat {
-        CGFloat(UserDefaults.standard.object(forKey: "annotationTextFontSize") as? Double ?? 36)
+        CGFloat(UserDefaults.standard.object(forKey: DefaultsKey.textFontSize) as? Double ?? 36)
     }
 
     private static func storedWidth(for tool: AnnotationTool) -> CGFloat {
         switch tool {
         case .pixelate:
-            return CGFloat(UserDefaults.standard.object(forKey: "annotationBlockSize") as? Double ?? 14)
+            return CGFloat(UserDefaults.standard.object(forKey: DefaultsKey.blockSize) as? Double ?? 14)
         case .counter:
-            return CGFloat(UserDefaults.standard.object(forKey: "annotationCounterSize") as? Double ?? 22)
+            return CGFloat(UserDefaults.standard.object(forKey: DefaultsKey.counterSize) as? Double ?? 22)
         case .highlighter:
-            return CGFloat(UserDefaults.standard.object(forKey: "annotationHighlighterWidth") as? Double ?? 24)
+            return CGFloat(UserDefaults.standard.object(forKey: DefaultsKey.highlighterWidth) as? Double ?? 24)
         case .text:
             return storedTextFontSize()
         default:
-            return CGFloat(UserDefaults.standard.object(forKey: "annotationShapeWidth") as? Double ?? 4)
+            return CGFloat(UserDefaults.standard.object(forKey: DefaultsKey.shapeWidth) as? Double ?? 4)
         }
     }
 }
@@ -884,17 +1082,15 @@ private struct AllInOneAnnotationCanvasView: View {
                 session.switchTool(.select)
             },
             onTextEditingStarted: { fontSize, hasFill, hasOutline, hasStroke in
-                session.isEditingText = true
-                session.textFillEnabled = hasFill
-                session.textOutlineEnabled = hasOutline
-                session.textStrokeEnabled = hasStroke
-                if session.textFontSize != fontSize {
-                    session.textFontSize = fontSize
-                }
+                session.handleTextEditingStarted(
+                    fontSize: fontSize,
+                    hasFill: hasFill,
+                    hasOutline: hasOutline,
+                    hasStroke: hasStroke
+                )
             },
             onTextEditingEnded: {
-                session.isEditingText = false
-                session.persistWidth(session.textFontSize, for: .text)
+                session.handleTextEditingEnded()
             }
         )
         .background(Color.clear)
@@ -943,7 +1139,6 @@ private struct CaretBubbleShape: Shape {
 
         var path = Path()
 
-        // Start top-left corner after radius
         path.move(to: CGPoint(x: rect.minX + r, y: topY))
 
         if pointsUp {
@@ -952,7 +1147,6 @@ private struct CaretBubbleShape: Shape {
             path.addLine(to: CGPoint(x: tipX + halfCaret, y: topY))
         }
 
-        // Top-right corner
         path.addLine(to: CGPoint(x: rect.maxX - r, y: topY))
         path.addArc(
             center: CGPoint(x: rect.maxX - r, y: topY + r),
@@ -962,7 +1156,6 @@ private struct CaretBubbleShape: Shape {
             clockwise: false
         )
 
-        // Right edge & bottom-right corner
         path.addLine(to: CGPoint(x: rect.maxX, y: bottomY - r))
         path.addArc(
             center: CGPoint(x: rect.maxX - r, y: bottomY - r),
@@ -978,7 +1171,6 @@ private struct CaretBubbleShape: Shape {
             path.addLine(to: CGPoint(x: tipX - halfCaret, y: bottomY))
         }
 
-        // Bottom-left corner
         path.addLine(to: CGPoint(x: rect.minX + r, y: bottomY))
         path.addArc(
             center: CGPoint(x: rect.minX + r, y: bottomY - r),
@@ -988,7 +1180,6 @@ private struct CaretBubbleShape: Shape {
             clockwise: false
         )
 
-        // Left edge & top-left corner
         path.addLine(to: CGPoint(x: rect.minX, y: topY + r))
         path.addArc(
             center: CGPoint(x: rect.minX + r, y: topY + r),
@@ -1014,19 +1205,69 @@ private struct GroupedCornerTriangle: Shape {
     }
 }
 
-// MARK: - Unified A3 Main Bar + S2 Caret / S4 Rich Subbar View
+// MARK: - Hover Scroll Monitor for Size Chip
+
+@MainActor
+private final class SizeChipScrollMonitor: ObservableObject {
+    nonisolated(unsafe) private var monitor: Any?
+    var isHovering = false
+    var onScroll: ((CGFloat) -> Void)?
+
+    deinit {
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+        }
+    }
+
+    func setHovering(_ hovering: Bool, onScroll: @escaping (CGFloat) -> Void) {
+        self.onScroll = onScroll
+        isHovering = hovering
+        if hovering {
+            installIfNeeded()
+        } else {
+            uninstall()
+        }
+    }
+
+    private func installIfNeeded() {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            guard let self, self.isHovering else { return event }
+            let delta = event.scrollingDeltaY
+            if abs(delta) > 0.01 {
+                self.onScroll?(delta)
+                return nil
+            }
+            return event
+        }
+    }
+
+    func uninstall() {
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
+        }
+    }
+}
+
+// MARK: - Unified Main Bar + Anchored Caret Subbar View
 
 private struct AllInOneUnifiedToolbarView: View {
+    private enum UtilityButtonID: Hashable {
+        case pin, save, close, copy
+    }
+
     @ObservedObject var session: AllInOneAnnotationSession
 
     @State private var slotCenters: [AllInOneToolSlot: CGFloat] = [:]
-    @State private var hoveredUtility: String?
+    @State private var mainBarWidth: CGFloat = 600
+    @State private var subbarWidth: CGFloat = 460
+    @State private var hoveredUtility: UtilityButtonID?
     @State private var showsColorPopover = false
     @State private var showsSizePopover = false
-    @State private var showsTextStylePopover = false
     @State private var hexDraft = ""
     @State private var colorSampler: NSColorSampler?
-    @StateObject private var colorPanelController = UnifiedColorPanelController()
+    @StateObject private var sizeScrollMonitor = SizeChipScrollMonitor()
 
     private let mainBarSpaceName = "allInOneMainBar"
 
@@ -1051,70 +1292,73 @@ private struct AllInOneUnifiedToolbarView: View {
         .environment(\.colorScheme, .dark)
         .focusEffectDisabled()
         .disabled(session.isExporting)
-        .animation(.spring(response: 0.18, dampingFraction: 0.88), value: session.activeTool)
+        .animation(.spring(response: 0.18, dampingFraction: 0.88), value: session.subbarTool)
         .animation(.spring(response: 0.18, dampingFraction: 0.88), value: session.subbarPointsUp)
         .onHover { hovering in
             if hovering {
                 NSCursor.arrow.set()
             }
         }
+        .onDisappear {
+            sizeScrollMonitor.uninstall()
+        }
         .onChange(of: session.activeTool) { _, tool in
             if tool == nil {
                 showsColorPopover = false
                 showsSizePopover = false
-                showsTextStylePopover = false
             }
         }
-        .onChange(of: session.showsTextStylePopover) { _, requested in
-            if showsTextStylePopover != requested {
-                showsTextStylePopover = requested
-            }
-        }
-        .onChange(of: showsTextStylePopover) { _, isPresented in
-            session.isTextStylePopoverPresented = isPresented
-            if session.showsTextStylePopover != isPresented {
-                DispatchQueue.main.async { [weak session] in
-                    guard let session, session.isTextStylePopoverPresented == isPresented else { return }
-                    session.showsTextStylePopover = isPresented
-                }
-            }
-            if !isPresented {
-                session.onRequestFocusRestore?()
+        .onChange(of: session.showsColorPopover) { _, requested in
+            if showsColorPopover != requested {
+                showsColorPopover = requested
             }
         }
         .onChange(of: showsColorPopover) { _, isPresented in
             session.isColorPopoverPresented = isPresented
-            session.showsColorPopover = isPresented
+            if session.showsColorPopover != isPresented {
+                DispatchQueue.main.async { [weak session] in
+                    guard let session, session.isColorPopoverPresented == isPresented else { return }
+                    session.showsColorPopover = isPresented
+                }
+            }
             if isPresented {
                 hexDraft = session.currentColor.hexRGB
             } else {
                 session.onRequestFocusRestore?()
             }
         }
+        .onChange(of: session.showsSizePopover) { _, requested in
+            if showsSizePopover != requested {
+                showsSizePopover = requested
+            }
+        }
         .onChange(of: showsSizePopover) { _, isPresented in
             session.isSizePopoverPresented = isPresented
-            session.showsSizePopover = isPresented
+            if session.showsSizePopover != isPresented {
+                DispatchQueue.main.async { [weak session] in
+                    guard let session, session.isSizePopoverPresented == isPresented else { return }
+                    session.showsSizePopover = isPresented
+                }
+            }
             if !isPresented {
                 session.onRequestFocusRestore?()
             }
         }
     }
 
-    // MARK: Main Single-Row Bar (A3)
+    // MARK: Main Single-Row Bar
 
     private var mainBarView: some View {
         HStack(spacing: 2) {
-            // 1. 7 Grouped Tool Slots
             ForEach(AllInOneToolSlot.allCases) { slot in
                 slotButton(slot)
             }
 
             barDivider
 
-            // 2. Undo / Redo
             compactIconButton(
                 systemName: "arrow.uturn.backward",
-                help: "Undo (⌘Z)",
+                help: "Undo",
                 isEnabled: session.document.canUndo,
                 action: {
                     session.document.undo()
@@ -1123,7 +1367,7 @@ private struct AllInOneUnifiedToolbarView: View {
             )
             compactIconButton(
                 systemName: "arrow.uturn.forward",
-                help: "Redo (⇧⌘Z)",
+                help: "Redo",
                 isEnabled: session.document.canRedo,
                 action: {
                     session.document.redo()
@@ -1134,7 +1378,6 @@ private struct AllInOneUnifiedToolbarView: View {
             if let actions = session.actions {
                 barDivider
 
-                // 3. Smart Capture Actions
                 longCaptureMenu(actions)
 
                 compactIconButton(
@@ -1147,26 +1390,25 @@ private struct AllInOneUnifiedToolbarView: View {
 
                 barDivider
 
-                // 4. Output Actions + macOS System Blue Primary CTA
                 utilityIconButton(
-                    id: "pin",
+                    id: .pin,
                     systemName: "pin",
                     shortcut: "⌘P",
-                    help: String(localized: "Pin selected area (⌘P)"),
+                    help: String(localized: "Pin selected area (\("⌘P"))"),
                     action: actions.onPin
                 )
                 utilityIconButton(
-                    id: "save",
+                    id: .save,
                     systemName: "square.and.arrow.down",
                     shortcut: "⌘S",
-                    help: String(localized: "Save selected area (⌘S)"),
+                    help: String(localized: "Save selected area (\("⌘S"))"),
                     action: actions.onSave
                 )
                 utilityIconButton(
-                    id: "close",
+                    id: .close,
                     systemName: "xmark",
                     shortcut: "Esc",
-                    help: String(localized: "Cancel (Esc)"),
+                    help: String(localized: "Cancel (\("Esc"))"),
                     action: actions.onCancel
                 )
 
@@ -1177,16 +1419,16 @@ private struct AllInOneUnifiedToolbarView: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
         .frame(height: 44)
+        .fixedSize(horizontal: true, vertical: false)
         .background(
             RoundedRectangle(cornerRadius: 13, style: .continuous)
                 .fill(.thinMaterial)
+                .shadow(color: .black.opacity(0.32), radius: 10, y: 4)
         )
-        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 13, style: .continuous)
                 .stroke(Color.white.opacity(0.16), lineWidth: 0.5)
         )
-        .shadow(color: .black.opacity(0.32), radius: 10, y: 4)
         .coordinateSpace(name: mainBarSpaceName)
         .onPreferenceChange(ToolSlotCenterPreferenceKey.self) { centers in
             slotCenters = centers
@@ -1194,7 +1436,10 @@ private struct AllInOneUnifiedToolbarView: View {
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.width
         } action: { newWidth in
-            session.updateMeasuredWidths(mainBar: newWidth)
+            if abs(newWidth - mainBarWidth) > 0.5 {
+                mainBarWidth = newWidth
+                session.onRequestToolbarLayout?()
+            }
         }
     }
 
@@ -1278,6 +1523,7 @@ private struct AllInOneUnifiedToolbarView: View {
                 actions.onImageAction(.share)
             }
             .disabled(!actions.canShareToCloud)
+            .help(actions.canShareToCloud ? "Share to Cloud" : "Cloud Share is not configured.")
             Button("Self-Timer", systemImage: "timer", action: actions.onTimer)
             Button("Record Selection", systemImage: "video", action: actions.onRecording)
                 .disabled(!actions.canRecordSelection)
@@ -1295,9 +1541,9 @@ private struct AllInOneUnifiedToolbarView: View {
                             actions.onPresetSelected(preset)
                         } label: {
                             if preset == actions.activePreset {
-                                Label(localizedPresetDisplayName(preset), systemImage: "checkmark")
+                                Label(preset.localizedDisplayName, systemImage: "checkmark")
                             } else {
-                                Text(localizedPresetDisplayName(preset))
+                                Text(preset.localizedDisplayName)
                             }
                         }
                     }
@@ -1338,7 +1584,7 @@ private struct AllInOneUnifiedToolbarView: View {
     }
 
     private func utilityIconButton(
-        id: String,
+        id: UtilityButtonID,
         systemName: String,
         shortcut: String,
         help: String,
@@ -1364,12 +1610,18 @@ private struct AllInOneUnifiedToolbarView: View {
         }
         .buttonStyle(.plain)
         .focusEffectDisabled()
-        .onHover { hoveredUtility = $0 ? id : nil }
+        .onHover { entering in
+            if entering {
+                hoveredUtility = id
+            } else if hoveredUtility == id {
+                hoveredUtility = nil
+            }
+        }
         .help(help)
     }
 
     private func primaryCopyButton(action: @escaping () -> Void) -> some View {
-        let isHovered = hoveredUtility == "copy"
+        let isHovered = hoveredUtility == .copy
         return Button(action: action) {
             HStack(spacing: 4) {
                 Image(systemName: "checkmark")
@@ -1395,8 +1647,14 @@ private struct AllInOneUnifiedToolbarView: View {
         }
         .buttonStyle(.plain)
         .focusEffectDisabled()
-        .onHover { hoveredUtility = $0 ? "copy" : nil }
-        .help(String(localized: "Copy selected area (⌘C · ⏎ · ⌘⇧C)"))
+        .onHover { entering in
+            if entering {
+                hoveredUtility = .copy
+            } else if hoveredUtility == .copy {
+                hoveredUtility = nil
+            }
+        }
+        .help(String(localized: "Copy selected area (\("⌘C · ⏎ · ⌘⇧C"))"))
     }
 
     private func shortcutPill(_ text: String) -> some View {
@@ -1410,17 +1668,17 @@ private struct AllInOneUnifiedToolbarView: View {
             .allowsHitTesting(false)
     }
 
-    // MARK: S2 Caret Bubble + S4 Rich Controls Subbar
+    // MARK: Anchored Caret Subbar
 
     private func resolvedSubbarLayout() -> CaptureSubbarHorizontalLayout {
-        let slot = session.activeSlot ?? .shape
-        let fallbackAnchor = CGFloat(AllInOneToolSlot.allCases.firstIndex(of: slot) ?? 1) * 32 + 23
-        let anchorX = slotCenters[slot] ?? fallbackAnchor
-        let containerWidth = max(session.measuredMainBarWidth, session.measuredSubbarWidth)
+        let anchorSlot = session.subbarAnchorSlot
+        let fallbackAnchor = CGFloat(AllInOneToolSlot.allCases.firstIndex(of: anchorSlot) ?? 1) * 32 + 23
+        let anchorX = slotCenters[anchorSlot] ?? fallbackAnchor
+        let containerWidth = max(mainBarWidth, subbarWidth)
         return CaptureChromeLayout.subbarHorizontalLayout(
             containerWidth: containerWidth,
-            mainBarWidth: session.measuredMainBarWidth,
-            subbarWidth: session.measuredSubbarWidth,
+            mainBarWidth: mainBarWidth,
+            subbarWidth: subbarWidth,
             anchorXInMainBar: anchorX,
             caretInset: 18
         )
@@ -1436,22 +1694,22 @@ private struct AllInOneUnifiedToolbarView: View {
         )
 
         return HStack(spacing: 8) {
-            // 1. Sub-tool segmented switcher (with text labels, S4 style)
-            if let slot = session.activeSlot, slot.isGrouped {
+            // Show sibling switcher when actively drawing with a grouped slot (not when restyling a selected object).
+            if !session.isStylingSelectedObject,
+               !session.isEditingText,
+               let slot = session.activeSlot,
+               slot.isGrouped {
                 subtoolSwitcher(for: slot)
                 barDivider
             }
 
-            // 2. Size / Redaction controls (S4 style: dots + numeric chip or text stepper or pixelate mode)
             subbarSizeOrRedactionControls
 
-            // 3. 8 Color Swatches + Rainbow Popover (hidden only for pixelate/blur)
             if showsColorControls {
                 barDivider
                 subbarColorControls
             }
 
-            // 4. Contextual tool extras (Fill / Stroke pattern & Arrow head / Text effects)
             if hasContextualExtras {
                 barDivider
                 subbarContextualExtras
@@ -1460,6 +1718,7 @@ private struct AllInOneUnifiedToolbarView: View {
         .padding(.horizontal, 10)
         .padding(.top, session.subbarPointsUp ? 12 : 6)
         .padding(.bottom, session.subbarPointsUp ? 6 : 12)
+        .fixedSize(horizontal: true, vertical: false)
         .background(shape.fill(.thinMaterial))
         .overlay(shape.stroke(Color.white.opacity(0.16), lineWidth: 0.5))
         .shadow(color: .black.opacity(0.32), radius: 10, y: 4)
@@ -1467,7 +1726,10 @@ private struct AllInOneUnifiedToolbarView: View {
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.width
         } action: { newWidth in
-            session.updateMeasuredWidths(subbar: newWidth)
+            if abs(newWidth - subbarWidth) > 0.5 {
+                subbarWidth = newWidth
+                session.onRequestToolbarLayout?()
+            }
         }
     }
 
@@ -1508,8 +1770,8 @@ private struct AllInOneUnifiedToolbarView: View {
 
     @ViewBuilder
     private var subbarSizeOrRedactionControls: some View {
+        let tool = session.subbarTool ?? session.currentTool
         if session.isFontSizeMode {
-            // Text font size stepper: A- / 36pt / A+
             HStack(spacing: 4) {
                 stepChipButton("A-", help: "Decrease Font Size") {
                     session.stepSize(by: -4)
@@ -1519,15 +1781,11 @@ private struct AllInOneUnifiedToolbarView: View {
                     session.stepSize(by: 4)
                 }
             }
-        } else if session.activeTool == .pixelate {
+        } else if tool == .pixelate {
             HStack(spacing: 6) {
                 AnnotationToolbarRedactionModeControl(selection: Binding(
                     get: { session.redactionMode },
-                    set: {
-                        session.redactionMode = $0
-                        UserDefaults.standard.set($0.rawValue, forKey: "annotationRedactionMode")
-                        session.updateSelectedStyle()
-                    }
+                    set: { session.setRedactionMode($0) }
                 ))
 
                 if session.redactionMode != .solid {
@@ -1537,7 +1795,7 @@ private struct AllInOneUnifiedToolbarView: View {
             }
         } else {
             HStack(spacing: 5) {
-                threeDotSizeControl(for: session.currentTool)
+                threeDotSizeControl(for: tool)
                 sizeValueChip(label: "\(Int(session.lineWidth))pt")
             }
         }
@@ -1569,7 +1827,7 @@ private struct AllInOneUnifiedToolbarView: View {
                 }
                 .buttonStyle(.plain)
                 .focusEffectDisabled()
-                .help("\(Int(value))")
+                .help(AnnotationToolbarChrome.sizeHelp(for: tool, isFontSizeMode: false, value: value))
             }
         }
     }
@@ -1593,7 +1851,8 @@ private struct AllInOneUnifiedToolbarView: View {
     }
 
     private func sizeValueChip(label: String) -> some View {
-        Button {
+        let targetTool = session.subbarTool ?? session.currentTool
+        return Button {
             showsSizePopover.toggle()
         } label: {
             Text(label)
@@ -1606,7 +1865,12 @@ private struct AllInOneUnifiedToolbarView: View {
         }
         .buttonStyle(.plain)
         .focusEffectDisabled()
-        .help("Click to adjust size")
+        .onHover { hovering in
+            sizeScrollMonitor.setHovering(hovering) { [weak session] deltaY in
+                session?.handleSizeScroll(deltaY: deltaY)
+            }
+        }
+        .help("Click or scroll to adjust size")
         .popover(isPresented: $showsSizePopover, arrowEdge: session.subbarPointsUp ? .bottom : .top) {
             HStack(spacing: 8) {
                 Slider(
@@ -1614,8 +1878,8 @@ private struct AllInOneUnifiedToolbarView: View {
                         get: { session.sliderValue },
                         set: { session.setSliderValue($0) }
                     ),
-                    in: AnnotationToolbarChrome.sizeRange(for: session.currentTool, isFontSizeMode: session.isFontSizeMode),
-                    step: AnnotationToolbarChrome.sizeStep(for: session.currentTool, isFontSizeMode: session.isFontSizeMode)
+                    in: AnnotationToolbarChrome.sizeRange(for: targetTool, isFontSizeMode: session.isFontSizeMode),
+                    step: AnnotationToolbarChrome.sizeStep(for: targetTool, isFontSizeMode: session.isFontSizeMode)
                 )
                 .frame(width: 120)
 
@@ -1625,12 +1889,13 @@ private struct AllInOneUnifiedToolbarView: View {
                     .frame(minWidth: 36, alignment: .trailing)
             }
             .padding(10)
+            .focusEffectDisabled()
             .environment(\.colorScheme, .dark)
         }
     }
 
     private var showsColorControls: Bool {
-        if session.activeTool == .pixelate && session.redactionMode != .solid {
+        if session.subbarTool == .pixelate && session.redactionMode != .solid {
             return false
         }
         return true
@@ -1658,7 +1923,6 @@ private struct AllInOneUnifiedToolbarView: View {
                 .help(Text(color.displayName))
             }
 
-            // Rainbow wheel button → opens advanced color popover (System Panel + Eyedropper + HEX)
             Button {
                 showsColorPopover.toggle()
             } label: {
@@ -1684,9 +1948,7 @@ private struct AllInOneUnifiedToolbarView: View {
     private var advancedColorPopover: some View {
         HStack(spacing: 8) {
             Button {
-                colorPanelController.show(initialColor: session.currentColor.nsColor) { nsColor in
-                    applyColor(AnnotationColor(nsColor: nsColor))
-                }
+                session.showElevatedColorPanel()
             } label: {
                 Image(systemName: "paintpalette.fill")
                     .font(.system(size: 13, weight: .semibold))
@@ -1695,6 +1957,7 @@ private struct AllInOneUnifiedToolbarView: View {
                     .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
             .buttonStyle(.plain)
+            .focusEffectDisabled()
             .help("Custom Color")
 
             Button {
@@ -1714,6 +1977,7 @@ private struct AllInOneUnifiedToolbarView: View {
                     .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
             .buttonStyle(.plain)
+            .focusEffectDisabled()
             .help("Pick Color From Screen")
 
             TextField("#FF3B30", text: $hexDraft)
@@ -1745,6 +2009,7 @@ private struct AllInOneUnifiedToolbarView: View {
                     .background(Color.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
             .buttonStyle(.plain)
+            .focusEffectDisabled()
             .help("Copy HEX Color")
         }
         .padding(10)
@@ -1752,15 +2017,13 @@ private struct AllInOneUnifiedToolbarView: View {
     }
 
     private func applyColor(_ color: AnnotationColor) {
-        session.currentColor = color
-        UserDefaults.standard.set(color.rawValue, forKey: "annotationLastColor")
+        session.setColor(color)
         hexDraft = color.hexRGB
-        session.updateSelectedStyle()
     }
 
     private var hasContextualExtras: Bool {
         if session.isFontSizeMode { return true }
-        switch session.activeTool {
+        switch session.subbarTool {
         case .rectangle, .ellipse, .arrow, .line:
             return true
         default:
@@ -1770,71 +2033,43 @@ private struct AllInOneUnifiedToolbarView: View {
 
     @ViewBuilder
     private var subbarContextualExtras: some View {
+        let tool = session.subbarTool
         if session.isFontSizeMode {
-            // S4 inline text effects segmented pills (Fill / Box / Trace)
             HStack(spacing: 2) {
                 textEffectPill(
                     title: String(localized: "Fill"),
                     isOn: session.textFillEnabled,
-                    help: "Text Fill"
-                ) {
-                    session.textFillEnabled.toggle()
-                    UserDefaults.standard.set(session.textFillEnabled, forKey: "annotationTextFillEnabled")
-                    session.updateSelectedStyle()
-                }
+                    help: "Text Fill",
+                    action: { session.toggleTextFill() }
+                )
                 textEffectPill(
                     title: String(localized: "Box"),
                     isOn: session.textOutlineEnabled,
-                    help: "Text Box Outline"
-                ) {
-                    session.textOutlineEnabled.toggle()
-                    UserDefaults.standard.set(session.textOutlineEnabled, forKey: "annotationTextOutlineEnabled")
-                    session.updateSelectedStyle()
-                }
+                    help: "Text Box Outline",
+                    action: { session.toggleTextOutline() }
+                )
                 textEffectPill(
                     title: String(localized: "Trace"),
                     isOn: session.textStrokeEnabled,
-                    help: "Text Trace"
-                ) {
-                    session.textStrokeEnabled.toggle()
-                    UserDefaults.standard.set(session.textStrokeEnabled, forKey: "annotationTextStrokeEnabled")
-                    session.updateSelectedStyle()
-                }
+                    help: "Text Trace",
+                    action: { session.toggleTextStroke() }
+                )
             }
             .padding(2)
             .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .popover(isPresented: $showsTextStylePopover, arrowEdge: session.subbarPointsUp ? .bottom : .top) {
-                // Preserved for programmatic popover focus tests & narrow accessibility fallback
-                HStack(spacing: 6) {
-                    textEffectPill(title: String(localized: "Fill"), isOn: session.textFillEnabled, help: "Text Fill") {
-                        session.textFillEnabled.toggle()
-                        UserDefaults.standard.set(session.textFillEnabled, forKey: "annotationTextFillEnabled")
-                        session.updateSelectedStyle()
-                    }
-                    textEffectPill(title: String(localized: "Box"), isOn: session.textOutlineEnabled, help: "Text Box Outline") {
-                        session.textOutlineEnabled.toggle()
-                        UserDefaults.standard.set(session.textOutlineEnabled, forKey: "annotationTextOutlineEnabled")
-                        session.updateSelectedStyle()
-                    }
-                    textEffectPill(title: String(localized: "Trace"), isOn: session.textStrokeEnabled, help: "Text Trace") {
-                        session.textStrokeEnabled.toggle()
-                        UserDefaults.standard.set(session.textStrokeEnabled, forKey: "annotationTextStrokeEnabled")
-                        session.updateSelectedStyle()
-                    }
-                }
-                .padding(10)
-                .environment(\.colorScheme, .dark)
+        } else if tool == .rectangle || tool == .ellipse {
+            let iconName: String = if tool == .ellipse {
+                session.filled ? "circle.fill" : "circle"
+            } else {
+                session.filled ? "square.fill" : "square"
             }
-        } else if session.activeTool == .rectangle || session.activeTool == .ellipse {
             Button {
-                session.filled.toggle()
-                UserDefaults.standard.set(session.filled, forKey: "annotationFilled")
-                session.updateSelectedStyle()
+                session.toggleFilled()
             } label: {
                 HStack(spacing: 4) {
-                    Image(systemName: session.filled ? "square.fill" : "square")
+                    Image(systemName: iconName)
                         .font(.system(size: 12, weight: .semibold))
-                    Text(session.filled ? String(localized: "Fill") : String(localized: "Box"))
+                    Text(session.filled ? String(localized: "Filled") : String(localized: "Hollow"))
                         .font(.system(size: 11, weight: .semibold))
                 }
                 .foregroundStyle(.white)
@@ -1852,24 +2087,18 @@ private struct AllInOneUnifiedToolbarView: View {
             .buttonStyle(.plain)
             .focusEffectDisabled()
             .help("Fill Shape")
-        } else if session.activeTool == .arrow || session.activeTool == .line {
+        } else if tool == .arrow || tool == .line {
             HStack(spacing: 6) {
                 AnnotationToolbarStrokePatternControl(selection: Binding(
                     get: { session.strokePattern },
-                    set: {
-                        session.strokePattern = $0
-                        UserDefaults.standard.set($0.rawValue, forKey: "annotationStrokePattern")
-                        session.updateSelectedStyle()
-                    }
+                    set: { session.setStrokePattern($0) }
                 ))
 
-                if session.activeTool == .arrow {
+                if tool == .arrow {
                     Menu {
                         ForEach(ArrowHeadStyle.allCases, id: \.self) { style in
                             Button {
-                                session.arrowHead = style
-                                UserDefaults.standard.set(style.rawValue, forKey: "annotationArrowHead")
-                                session.updateSelectedStyle()
+                                session.setArrowHead(style)
                             } label: {
                                 HStack {
                                     Text(style.rawValue.capitalized)
@@ -1926,45 +2155,5 @@ private struct AllInOneUnifiedToolbarView: View {
             .fill(Color.white.opacity(0.15))
             .frame(width: 1, height: 20)
             .padding(.horizontal, 3)
-    }
-
-    private func localizedPresetDisplayName(_ preset: CapturePreset) -> String {
-        switch preset {
-        case .freeform:
-            return String(localized: "Free")
-        case .aspectRatio(let width, let height, let name):
-            let ratio = "\(width):\(height)"
-            if let name {
-                return "\(ratio) (\(name == "Square" ? String(localized: "Square") : name))"
-            }
-            return ratio
-        case .fixedSize(let width, let height, let name):
-            let size = "\(width) x \(height)"
-            if let name {
-                return "\(size) (\(name == "Square" ? String(localized: "Square") : name))"
-            }
-            return size
-        }
-    }
-}
-
-@MainActor
-private final class UnifiedColorPanelController: NSObject, ObservableObject {
-    private var onChange: ((NSColor) -> Void)?
-
-    func show(initialColor: NSColor, onChange: @escaping (NSColor) -> Void) {
-        self.onChange = onChange
-
-        let panel = NSColorPanel.shared
-        panel.showsAlpha = false
-        panel.color = initialColor
-        panel.setTarget(self)
-        panel.setAction(#selector(colorChanged(_:)))
-        panel.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-    }
-
-    @objc private func colorChanged(_ sender: NSColorPanel) {
-        onChange?(sender.color)
     }
 }

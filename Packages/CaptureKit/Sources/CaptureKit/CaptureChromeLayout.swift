@@ -1,11 +1,5 @@
 import CoreGraphics
 
-public enum CaptureChromeDensity: Sendable {
-    case mini
-    case compact
-    case regular
-}
-
 public enum CaptureToolbarEdge: Sendable, Equatable {
     case below
     case above
@@ -38,32 +32,6 @@ public struct CaptureSubbarHorizontalLayout: Sendable, Equatable {
 }
 
 public enum CaptureChromeLayout {
-    public static func annotationDensity(for availableWidth: CGFloat) -> CaptureChromeDensity {
-        if availableWidth < 480 {
-            return .mini
-        }
-        if availableWidth < 1_000 {
-            return .compact
-        }
-        return .regular
-    }
-
-    public static func annotationToolbarHeight(
-        density: CaptureChromeDensity,
-        showsOverflow: Bool
-    ) -> CGFloat {
-        switch density {
-        case .mini, .compact:
-            return showsOverflow ? 102 : 58
-        case .regular:
-            return 58
-        }
-    }
-
-    public static func showsInlineTextEffects(for density: CaptureChromeDensity) -> Bool {
-        density == .regular
-    }
-
     /// Computes the AppKit screen frame and vertical orientation for the unified
     /// single-rail toolbar + optional anchored subbar panel.
     public static func unifiedToolbarPlacement(

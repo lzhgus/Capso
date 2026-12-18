@@ -146,10 +146,6 @@ final class CaptureAllInOneToolbarWindow {
         overlayView.onSelectionChanged = { [weak self] selectionRect in
             self?.updateSelection(selectionRect, phase: .final)
         }
-        overlayView.onDoubleClickSelection = { [weak self] in
-            guard let self, self.frozenImage != nil else { return }
-            self.performCopyAction()
-        }
         overlayView.onCancel = { [weak self] in
             self?.onCancel?()
         }
@@ -170,7 +166,7 @@ final class CaptureAllInOneToolbarWindow {
             defer: false
         )
         panel.onEscape = { [weak self] in self?.onCancel?() }
-        panel.level = frozenImage == nil ? .screenSaver + 1 : .screenSaver + 3
+        panel.level = .screenSaver + 1
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
@@ -181,7 +177,6 @@ final class CaptureAllInOneToolbarWindow {
 
         let hostingView = AllInOneToolbarHostingView(rootView: CaptureAllInOneToolbarView(
             state: toolbarState,
-            isSideRail: frozenImage != nil,
             onArea: { [weak self] in
                 guard let self else { return }
                 self.onArea?(self.screenLocalSelectionRect)
@@ -197,21 +192,7 @@ final class CaptureAllInOneToolbarWindow {
                 guard let self else { return }
                 self.onTimer?(self.screenLocalSelectionRect)
             },
-            onOCR: { [weak self] in
-                guard let self else { return }
-                if let annotationOverlay = self.annotationOverlay {
-                    annotationOverlay.renderImage(afterCommit: { [weak self] rendered in
-                        guard let self else { return }
-                        if let rendered {
-                            self.onOCRRendered?(rendered, self.screenLocalSelectionRect)
-                        } else {
-                            self.onOCR?(self.screenLocalSelectionRect)
-                        }
-                    })
-                } else {
-                    self.onOCR?(self.screenLocalSelectionRect)
-                }
-            },
+            onOCR: { [weak self] in self?.performOCRAction() },
             onRecording: { [weak self] in
                 guard let self else { return }
                 self.onRecording?(self.screenLocalSelectionRect)
@@ -240,10 +221,6 @@ final class CaptureAllInOneToolbarWindow {
     }
 
     private func toolbarFrame(for selectionRect: CGRect) -> CGRect {
-        if frozenImage != nil {
-            return sideRailFrame(for: selectionRect)
-        }
-
         let margin: CGFloat = 12
         let gap: CGFloat = 12
         let toolbarWidth = min(660, screen.visibleFrame.width - margin * 2)
@@ -267,31 +244,6 @@ final class CaptureAllInOneToolbarWindow {
         return CGRect(x: x, y: y, width: toolbarWidth, height: toolbarHeight)
     }
 
-    private func sideRailFrame(for selectionRect: CGRect) -> CGRect {
-        let margin: CGFloat = 12
-        let gap: CGFloat = 10
-        let toolbarWidth: CGFloat = 84
-        let toolbarHeight = min(toolbarState.preferredRailHeight, screen.visibleFrame.height - margin * 2)
-
-        let preferredRightX = selectionRect.maxX + gap
-        let preferredLeftX = selectionRect.minX - toolbarWidth - gap
-        let x: CGFloat
-        if preferredRightX + toolbarWidth <= screen.visibleFrame.maxX - margin {
-            x = preferredRightX
-        } else if preferredLeftX >= screen.visibleFrame.minX + margin {
-            x = preferredLeftX
-        } else {
-            x = screen.visibleFrame.maxX - toolbarWidth - margin
-        }
-
-        let y = min(
-            max(selectionRect.midY - toolbarHeight / 2, screen.visibleFrame.minY + margin),
-            screen.visibleFrame.maxY - toolbarHeight - margin
-        )
-
-        return CGRect(x: x, y: y, width: toolbarWidth, height: toolbarHeight)
-    }
-
     private enum SelectionUpdatePhase {
         case live
         case final
@@ -307,7 +259,7 @@ final class CaptureAllInOneToolbarWindow {
         let isLive = phase == .live
         layoutChrome(animated: !isLive)
         if shouldRefreshAnnotationOverlay(isLive: isLive) {
-            updateAnnotationOverlayIfPossible(isLive: isLive)
+            updateAnnotationOverlayIfPossible()
         }
         updateSelectionMouseHandling()
     }
@@ -356,20 +308,21 @@ final class CaptureAllInOneToolbarWindow {
         updateToolbarState()
         annotationOverlay?.updateActions(makeUnifiedToolbarActions())
         layoutChrome(animated: true)
-        updateAnnotationOverlayIfPossible(isLive: false)
+        updateAnnotationOverlayIfPossible()
         onPresetChanged?(preset)
     }
 
     private func layoutChrome(animated: Bool) {
-        let frame = toolbarFrame(for: globalSelectionRect)
-        if animated {
-            toolbarWindow?.setFrame(frame, display: true, animate: true)
-        } else {
-            toolbarWindow?.setFrame(frame, display: true)
+        if let toolbarWindow {
+            let frame = toolbarFrame(for: globalSelectionRect)
+            if animated {
+                toolbarWindow.setFrame(frame, display: true, animate: true)
+            } else {
+                toolbarWindow.setFrame(frame, display: true)
+            }
         }
         annotationOverlay?.repositionToolbar(
             selectionRect: screenLocalSelectionRect,
-            avoidingFrame: toolbarWindow?.frame,
             animated: animated
         )
     }
@@ -389,21 +342,7 @@ final class CaptureAllInOneToolbarWindow {
             canShareToCloud: canShareToCloud,
             canRecordSelection: onRecording != nil,
             onLongCapture: { [weak self] mode in self?.startLongCapture(mode) },
-            onOCR: { [weak self] in
-                guard let self else { return }
-                if let annotationOverlay = self.annotationOverlay {
-                    annotationOverlay.renderImage(afterCommit: { [weak self] rendered in
-                        guard let self else { return }
-                        if let rendered {
-                            self.onOCRRendered?(rendered, self.screenLocalSelectionRect)
-                        } else {
-                            self.onOCR?(self.screenLocalSelectionRect)
-                        }
-                    })
-                } else {
-                    self.onOCR?(self.screenLocalSelectionRect)
-                }
-            },
+            onOCR: { [weak self] in self?.performOCRAction() },
             onImageAction: { [weak self] action in self?.performImageAction(action) },
             onTimer: { [weak self] in
                 guard let self else { return }
@@ -450,14 +389,13 @@ final class CaptureAllInOneToolbarWindow {
         overlay.show(
             sourceImage: sourceImage,
             selectionRect: screenLocalSelectionRect,
-            avoidingFrame: toolbarWindow?.frame,
             actions: makeUnifiedToolbarActions()
         )
         selectionOverlayView?.passesThroughSelectionBody = overlay.isAnnotationActive
         updateSelectionMouseHandling()
     }
 
-    private func updateAnnotationOverlayIfPossible(isLive: Bool) {
+    private func updateAnnotationOverlayIfPossible() {
         guard let sourceImage = croppedFrozenImage(for: screenLocalSelectionRect) else { return }
         if annotationOverlay == nil {
             let overlay = makeAnnotationOverlay()
@@ -465,7 +403,6 @@ final class CaptureAllInOneToolbarWindow {
             overlay.show(
                 sourceImage: sourceImage,
                 selectionRect: screenLocalSelectionRect,
-                avoidingFrame: toolbarWindow?.frame,
                 actions: makeUnifiedToolbarActions()
             )
             selectionOverlayView?.passesThroughSelectionBody = overlay.isAnnotationActive
@@ -473,10 +410,7 @@ final class CaptureAllInOneToolbarWindow {
         } else {
             annotationOverlay?.update(
                 sourceImage: sourceImage,
-                selectionRect: screenLocalSelectionRect,
-                avoidingFrame: toolbarWindow?.frame,
-                isLive: isLive,
-                actions: makeUnifiedToolbarActions()
+                selectionRect: screenLocalSelectionRect
             )
         }
     }
@@ -547,6 +481,10 @@ final class CaptureAllInOneToolbarWindow {
         } else {
             fallback?(screenLocalSelectionRect)
         }
+    }
+
+    private func performOCRAction() {
+        performRenderedAction(rendered: onOCRRendered, fallback: onOCR)
     }
 
     private func performCopyAction() {
@@ -759,26 +697,35 @@ private final class CaptureAllInOneToolbarState {
     var height: Int
     let presets: [CapturePreset]
     var activePreset: CapturePreset
-    private static let railVerticalPadding: CGFloat = 20
-    private static let railButtonCount: CGFloat = 7
-    private static let railButtonHeight: CGFloat = 38
-    private static let railDividerHeight: CGFloat = 5
-    private static let railGapCount: CGFloat = 7
-    private static let railGapSpacing: CGFloat = 7
-
-    var preferredRailHeight: CGFloat {
-        // Long capture, OCR, More, four utility buttons and one divider.
-        Self.railVerticalPadding
-            + Self.railButtonCount * Self.railButtonHeight
-            + Self.railDividerHeight
-            + Self.railGapCount * Self.railGapSpacing
-    }
 
     init(selectionRect: CGRect, presets: [CapturePreset], activePreset: CapturePreset) {
         self.width = max(1, Int(selectionRect.width.rounded()))
         self.height = max(1, Int(selectionRect.height.rounded()))
         self.presets = presets
         self.activePreset = activePreset
+    }
+}
+
+extension CapturePreset {
+    var localizedDisplayName: String {
+        switch self {
+        case .freeform:
+            return String(localized: "Free")
+        case .aspectRatio(let width, let height, let name):
+            let ratio = "\(width):\(height)"
+            if let name {
+                let localized = name == "Square" ? String(localized: "Square") : name
+                return "\(ratio) (\(localized))"
+            }
+            return ratio
+        case .fixedSize(let width, let height, let name):
+            let size = "\(width) x \(height)"
+            if let name {
+                let localized = name == "Square" ? String(localized: "Square") : name
+                return "\(size) (\(localized))"
+            }
+            return size
+        }
     }
 }
 
@@ -790,7 +737,6 @@ private struct CaptureAllInOneToolbarView: View {
     }
 
     let state: CaptureAllInOneToolbarState
-    let isSideRail: Bool
     let onArea: () -> Void
     let onFullscreen: () -> Void
     let onWindow: () -> Void
@@ -813,11 +759,7 @@ private struct CaptureAllInOneToolbarView: View {
     @State private var hoveredUtility: UtilityAction?
 
     var body: some View {
-        if isSideRail {
-            sideRail
-        } else {
-            horizontalBar
-        }
+        horizontalBar
     }
 
     private var horizontalBar: some View {
@@ -856,34 +798,6 @@ private struct CaptureAllInOneToolbarView: View {
         }
     }
 
-    private var sideRail: some View {
-        VStack(spacing: 7) {
-            selectionActions
-            railDivider
-            railIconButton("doc.on.doc", kind: .copy, help: "Copy Image and Close", label: String(localized: "Copy"), action: onCopy)
-            railIconButton("square.and.arrow.down", kind: .save, help: "Save selected area", label: String(localized: "Save"), action: onSave)
-            railIconButton("pin", kind: .pin, help: "Pin selected area", label: String(localized: "Pin"), action: onPin)
-            railIconButton("xmark", kind: .cancel, help: "Cancel", label: String(localized: "Close"), action: onCancel)
-
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(toolbarBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(Color.white.opacity(0.16), lineWidth: 0.5)
-        )
-        .environment(\.colorScheme, .dark)
-        .focusEffectDisabled()
-        .onHover { hovering in
-            if hovering {
-                NSCursor.arrow.set()
-            }
-        }
-    }
-
     private var toolbarBackground: some View {
         RoundedRectangle(cornerRadius: 16, style: .continuous)
             .fill(.thinMaterial)
@@ -895,13 +809,6 @@ private struct CaptureAllInOneToolbarView: View {
             .frame(width: 1, height: 44)
     }
 
-    private var railDivider: some View {
-        Rectangle()
-            .fill(Color.white.opacity(0.13))
-            .frame(width: 42, height: 1)
-            .padding(.vertical, 2)
-    }
-
     private var presetMenu: some View {
         Menu {
             ForEach(state.presets) { preset in
@@ -910,12 +817,12 @@ private struct CaptureAllInOneToolbarView: View {
                 } label: {
                     if preset == state.activePreset {
                         Label {
-                            Text(localizedPresetDisplayName(preset))
+                            Text(preset.localizedDisplayName)
                         } icon: {
                             Image(systemName: "checkmark")
                         }
                     } else {
-                        Text(localizedPresetDisplayName(preset))
+                        Text(preset.localizedDisplayName)
                     }
                 }
             }
@@ -949,34 +856,6 @@ private struct CaptureAllInOneToolbarView: View {
             return "\(width):\(height)"
         case .fixedSize(let width, let height, let name):
             return name ?? "\(width)x\(height)"
-        }
-    }
-
-    private func localizedPresetDisplayName(_ preset: CapturePreset) -> String {
-        switch preset {
-        case .freeform:
-            return String(localized: "Free")
-        case .aspectRatio(let width, let height, let name):
-            let ratio = "\(width):\(height)"
-            if let name {
-                return "\(ratio) (\(localizedPresetName(name)))"
-            }
-            return ratio
-        case .fixedSize(let width, let height, let name):
-            let size = "\(width) x \(height)"
-            if let name {
-                return "\(size) (\(localizedPresetName(name)))"
-            }
-            return size
-        }
-    }
-
-    private func localizedPresetName(_ name: String) -> String {
-        switch name {
-        case "Square":
-            return String(localized: "Square")
-        default:
-            return name
         }
     }
 
@@ -1031,19 +910,6 @@ private struct CaptureAllInOneToolbarView: View {
             Button("Select Full Screen", systemImage: "display", action: onFullscreen)
             Button("Capture Window", systemImage: "macwindow", action: onWindow)
             Button("Change Area", systemImage: "viewfinder", action: onArea)
-            if isSideRail, state.presets.count > 1 {
-                Menu("Capture preset") {
-                    ForEach(state.presets) { preset in
-                        Button { onPresetSelected(preset) } label: {
-                            if preset == state.activePreset {
-                                Label(localizedPresetDisplayName(preset), systemImage: "checkmark")
-                            } else {
-                                Text(localizedPresetDisplayName(preset))
-                            }
-                        }
-                    }
-                }
-            }
         } label: {
             actionLabel(.more, icon: "ellipsis", title: "More")
         }
@@ -1066,7 +932,7 @@ private struct CaptureAllInOneToolbarView: View {
                 .minimumScaleFactor(0.7)
         }
         .foregroundStyle(.white)
-        .frame(width: isSideRail ? 68 : 72, height: isSideRail ? 38 : 50)
+        .frame(width: 72, height: 50)
         .background(hoveredMode == kind ? Color.white.opacity(0.16) : .clear,
                     in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .contentShape(Rectangle())
@@ -1095,47 +961,6 @@ private struct CaptureAllInOneToolbarView: View {
                             .transition(.opacity)
                     }
                 }
-        }
-        .buttonStyle(.plain)
-        .onHover { hoveredUtility = $0 ? kind : nil }
-        .help(utilityHelp(for: kind, fallback: help))
-    }
-
-    private func railIconButton(
-        _ systemName: String,
-        kind: UtilityAction,
-        help: LocalizedStringKey,
-        label: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            VStack(spacing: hoveredUtility == kind ? 1 : 0) {
-                Image(systemName: systemName)
-                    .font(.system(size: 15, weight: .semibold))
-                    .frame(height: hoveredUtility == kind ? 17 : 38)
-
-                if hoveredUtility == kind {
-                    Text(label)
-                        .font(.system(size: 8.5, weight: .semibold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.68)
-                        .transition(.opacity)
-                }
-            }
-            .foregroundStyle(.white)
-            .frame(width: 60, height: 38)
-            .background(utilityBackground(kind), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .stroke(Color.white.opacity(0.08), lineWidth: 0.5)
-            )
-            .overlay(alignment: .topTrailing) {
-                if hoveredUtility == kind, let shortcut = utilityShortcut(for: kind) {
-                    UtilityShortcutBadge(text: shortcut)
-                        .offset(x: 5, y: -5)
-                        .transition(.opacity)
-                }
-            }
         }
         .buttonStyle(.plain)
         .onHover { hoveredUtility = $0 ? kind : nil }
@@ -1216,7 +1041,6 @@ private struct UtilityShortcutBadge: View {
 final class AllInOneSelectionOverlayView: NSView {
     var onSelectionPreviewChanged: ((CGRect) -> Void)?
     var onSelectionChanged: ((CGRect) -> Void)?
-    var onDoubleClickSelection: (() -> Void)?
     var onCancel: (() -> Void)?
     var passesThroughSelectionBody = false {
         didSet { window?.invalidateCursorRects(for: self) }
@@ -1443,11 +1267,6 @@ final class AllInOneSelectionOverlayView: NSView {
             dragOperation = .resize(handle: handle, startRect: selectionRect)
             cursor(for: .resize(handle), at: point).set()
         case .move:
-            if !passesThroughSelectionBody, event.clickCount == 2 {
-                dragOperation = .none
-                onDoubleClickSelection?()
-                return
-            }
             dragOperation = .move(startRect: selectionRect, startPoint: point)
             NSCursor.closedHand.set()
         case nil:
