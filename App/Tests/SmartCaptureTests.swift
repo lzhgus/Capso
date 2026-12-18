@@ -375,23 +375,140 @@ final class SmartCaptureTests: XCTestCase {
         XCTAssertEqual(contents.count, existing.count + 1)
     }
 
-    func testDirectSaveDeletesSourceAfterExportCompletes() async throws {
+    func testClosingRecordingEditorWithoutExportDeletesSourceAndCursorTelemetry() async throws {
         let suite = "SmartCaptureTests.\(UUID().uuidString)"
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        let source = try EditorVideoFixture.make(timescale: 24)
+        let cursorURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(suite).cursor.json")
+        try Data("{}".utf8).write(to: cursorURL)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: source)
+            try? FileManager.default.removeItem(at: cursorURL)
+        }
+
+        let settings = AppSettings(defaults: defaults)
+        let coordinator = RecordingCoordinator(settings: settings)
+        coordinator.openEditor(
+            tempURL: source,
+            cursorTelemetryURL: cursorURL,
+            showsCursor: true,
+            recordingAreaSize: CGSize(width: 160, height: 120),
+            outputFormat: .mp4
+        )
+
+        let openDeadline = Date(timeIntervalSinceNow: 3)
+        while coordinator.editorWindow == nil && Date() < openDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let window = try XCTUnwrap(coordinator.editorWindow)
+        let editorCoordinator = try XCTUnwrap(coordinator.editorCoordinator)
+
+        editorCoordinator.isExporting = true
+        XCTAssertFalse(window.windowShouldClose(window))
+        editorCoordinator.isExporting = false
+        XCTAssertTrue(window.windowShouldClose(window))
+
+        window.close()
+
+        let cleanupDeadline = Date(timeIntervalSinceNow: 3)
+        while (FileManager.default.fileExists(atPath: source.path)
+            || FileManager.default.fileExists(atPath: cursorURL.path))
+            && Date() < cleanupDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        XCTAssertNil(coordinator.editorWindow)
+        XCTAssertNil(coordinator.editorCoordinator)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cursorURL.path))
+    }
+
+    func testClosingRecordingPreviewWaitsForAutomaticClipboardCopyBeforeDeletingSource() async throws {
+        let suite = "SmartCaptureTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
         let source = try EditorVideoFixture.make(timescale: 24)
         defer {
-            UserDefaults.standard.removePersistentDomain(forName: suite)
-            try? FileManager.default.removeItem(at: directory)
+            defaults.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: source)
         }
-        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
-        settings.setExportLocation(directory)
+
+        let settings = AppSettings(defaults: defaults)
+        settings.quickAccessAutoClose = false
+        settings.recordingAutoCopy = false
         let coordinator = RecordingCoordinator(settings: settings)
 
         let result = RecordingResult(fileURL: source, duration: 0.25, format: .video, size: CGSize(width: 160, height: 120))
-        let saved = await coordinator.finishRecording(result, cursorTelemetryURL: nil, completion: .save)
-        XCTAssertNotNil(saved)
+        _ = await coordinator.finishRecording(result, cursorTelemetryURL: nil, completion: .preview)
+        let previewWindow = try XCTUnwrap(coordinator.recordingPreviewWindow)
+
+        var releaseCopy: CheckedContinuation<Bool, Never>?
+        let copyTask = Task<Bool, Never> {
+            await withCheckedContinuation { continuation in
+                releaseCopy = continuation
+            }
+        }
+        let continuationDeadline = Date(timeIntervalSinceNow: 2)
+        while releaseCopy == nil && Date() < continuationDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        coordinator.setAutomaticClipboardCopyTaskForTesting(copyTask, for: source)
+
+        previewWindow.onClose?()
+        try await Task.sleep(for: .milliseconds(150))
+
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: source.path),
+            "Preview close must wait for in-flight automatic clipboard copy before deleting source"
+        )
+
+        releaseCopy?.resume(returning: true)
+        let deleteDeadline = Date(timeIntervalSinceNow: 3)
+        while FileManager.default.fileExists(atPath: source.path) && Date() < deleteDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
+    }
+
+    func testReplacingOpenRecordingPreviewCleansUpPreviousTempFile() async throws {
+        let suite = "SmartCaptureTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        let firstSource = try EditorVideoFixture.make(timescale: 24)
+        let secondSource = try EditorVideoFixture.make(timescale: 24)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: firstSource)
+            try? FileManager.default.removeItem(at: secondSource)
+        }
+
+        let settings = AppSettings(defaults: defaults)
+        settings.quickAccessAutoClose = false
+        let coordinator = RecordingCoordinator(settings: settings)
+
+        let first = RecordingResult(fileURL: firstSource, duration: 0.25, format: .video, size: CGSize(width: 160, height: 120))
+        _ = await coordinator.finishRecording(first, cursorTelemetryURL: nil, completion: .preview)
+        XCTAssertNotNil(coordinator.recordingPreviewWindow)
+
+        let second = RecordingResult(fileURL: secondSource, duration: 0.25, format: .video, size: CGSize(width: 160, height: 120))
+        _ = await coordinator.finishRecording(second, cursorTelemetryURL: nil, completion: .preview)
+
+        let replaceDeadline = Date(timeIntervalSinceNow: 3)
+        while FileManager.default.fileExists(atPath: firstSource.path) && Date() < replaceDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: firstSource.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: secondSource.path))
+
+        coordinator.recordingPreviewWindow?.onClose?()
+        let secondDeadline = Date(timeIntervalSinceNow: 3)
+        while FileManager.default.fileExists(atPath: secondSource.path) && Date() < secondDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: secondSource.path))
     }
 
     func testToolbarRecordingChangesNotifyPreferencesViewModel() throws {

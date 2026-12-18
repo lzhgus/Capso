@@ -15,7 +15,6 @@ final class SubtitleCaptureWindow: NSObject, NSWindowDelegate {
 
     let session: SubtitleSession
     let player: AVPlayer?
-    var hasDefaultDestination: () -> Bool = { true }
     var onOutput: ((CGImage, Output) throws -> Void)?
     var onClose: (() -> Void)?
     var mode: Mode = .manual {
@@ -224,10 +223,6 @@ final class SubtitleCaptureWindow: NSObject, NSWindowDelegate {
 
     func finish(_ output: Output) {
         guard activity == .idle else { return }
-        if case .done = output, !hasDefaultDestination() {
-            savePNG()
-            return
-        }
         stopPlayer()
         perform(.exporting) { [weak self] in
             guard let self else { return }

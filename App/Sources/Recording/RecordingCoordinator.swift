@@ -46,9 +46,9 @@ final class RecordingCoordinator {
     private var audioWarningPanel: RecordingWarningPanel?
     private var borderWindow: RecordingBorderWindow?
     private var cameraPiPWindow: CameraPiPWindow?
-    private var recordingPreviewWindow: RecordingPreviewWindow?
-    private var editorWindow: RecordingEditorWindow?
-    private var editorCoordinator: EditorCoordinator?
+    private(set) var recordingPreviewWindow: RecordingPreviewWindow?
+    private(set) var editorWindow: RecordingEditorWindow?
+    private(set) var editorCoordinator: EditorCoordinator?
     private var clickMonitor: ClickMonitor?
     private var cursorTelemetry: CursorTelemetry?
     private var clickHighlightWindow: ClickHighlightWindow?
@@ -670,14 +670,7 @@ final class RecordingCoordinator {
         Task {
             do {
                 let result = try await recorder.stopRecording()
-                let cursorTelemetryURL: URL?
-                if completion == .edit {
-                    cursorTelemetryURL = stopCursorTelemetry()
-                } else {
-                    cursorTelemetry?.stop()
-                    cursorTelemetry = nil
-                    cursorTelemetryURL = nil
-                }
+                let cursorTelemetryURL = completion == .edit ? stopCursorTelemetry() : nil
                 hideRecordingUI()
                 let saved = await finishRecording(result, cursorTelemetryURL: cursorTelemetryURL, completion: completion)
                 if completion == .save {
@@ -939,7 +932,7 @@ final class RecordingCoordinator {
         if previewAvailable {
             alert.informativeText = String(localized: "Copying the \(kind) to the clipboard failed. The recording is still available in the preview — close this dialog and try Copy again, or use Save.")
         } else {
-            alert.informativeText = String(localized: "Copying the \(kind) to the clipboard failed. Try exporting it again from the editor.")
+            alert.informativeText = String(localized: "Copying the \(kind) to the clipboard failed. Try saving or exporting it again.")
         }
         alert.addButton(withTitle: String(localized: "OK"))
         alert.runModal()
@@ -967,19 +960,36 @@ final class RecordingCoordinator {
                 recordingAreaSize: recordingAreaSize == .zero ? naturalSize : recordingAreaSize
             )
 
+            if let previousCoordinator = self.editorCoordinator, !previousCoordinator.isExporting {
+                previousCoordinator.closeEditor()
+            }
+
             let coordinator = EditorCoordinator(project: project, outputFormat: outputFormat)
-            coordinator.onClose = { [weak self] in
-                self?.editorWindow?.close()
-                self?.editorWindow = nil
-                self?.editorCoordinator = nil
+            let window = RecordingEditorWindow(coordinator: coordinator)
+            var didCleanUp = false
+            coordinator.onClose = { [weak self, weak window, weak coordinator] in
+                guard !didCleanUp else { return }
+                didCleanUp = true
+                if let self {
+                    if let coordinator, self.editorCoordinator === coordinator {
+                        self.editorCoordinator = nil
+                    }
+                    if let window, self.editorWindow === window {
+                        self.editorWindow = nil
+                    }
+                    Task { [weak self] in
+                        await self?.waitForBackgroundSourceCopiesThenDeleteSource(tempURL)
+                    }
+                } else {
+                    try? FileManager.default.removeItem(at: tempURL)
+                }
                 if let cursorTelemetryURL {
                     try? FileManager.default.removeItem(at: cursorTelemetryURL)
                 }
-                Task { [weak self] in
-                    await self?.waitForBackgroundSourceCopiesThenDeleteSource(tempURL)
+                if let window, window.isVisible {
+                    window.close()
                 }
             }
-            let window = RecordingEditorWindow(coordinator: coordinator)
             self.editorCoordinator = coordinator
             self.editorWindow = window
             window.showCentered()
@@ -988,8 +998,14 @@ final class RecordingCoordinator {
 
     private func showRecordingPreview(thumbnail: NSImage?, duration: String, fileSize: String,
                                       tempURL: URL, format: RecordingKit.RecordingFormat) {
-        recordingPreviewWindow?.close()
-        recordingPreviewWindow = nil
+        if let existingPreview = recordingPreviewWindow {
+            if existingPreview.state.isSaving {
+                existingPreview.close()
+                recordingPreviewWindow = nil
+            } else {
+                existingPreview.onClose?()
+            }
+        }
 
         let state = RecordingPreviewState()
         let window = RecordingPreviewWindow(
@@ -1016,13 +1032,19 @@ final class RecordingCoordinator {
                 }
 
                 if copied {
-                    self.recordingPreviewWindow?.close()
-                    self.recordingPreviewWindow = nil
+                    if let window, self.recordingPreviewWindow === window {
+                        self.recordingPreviewWindow = nil
+                    }
+                    window?.close()
                 } else {
                     state.isSaving = false
                     state.saveProgress = 0
                     state.progressLabel = String(localized: "Saving…")
-                    self.showRecordingCopyFailureAlert(format: format, previewAvailable: true)
+                    let previewStillVisible = window != nil && self.recordingPreviewWindow === window
+                    if !previewStillVisible {
+                        await self.waitForBackgroundSourceCopiesThenDeleteSource(tempURL)
+                    }
+                    self.showRecordingCopyFailureAlert(format: format, previewAvailable: previewStillVisible)
                 }
             }
         }
@@ -1048,24 +1070,35 @@ final class RecordingCoordinator {
                 }
 
                 if result != nil {
-                    self.recordingPreviewWindow?.close()
-                    self.recordingPreviewWindow = nil
+                    if let window, self.recordingPreviewWindow === window {
+                        self.recordingPreviewWindow = nil
+                    }
+                    window?.close()
                 } else {
                     // Reset state so the buttons return and the user can
                     // retry without restarting the recording.
                     state.isSaving = false
                     state.saveProgress = 0
-                    self.showRecordingSaveFailureAlert(format: format)
+                    let previewStillVisible = window != nil && self.recordingPreviewWindow === window
+                    if previewStillVisible {
+                        self.showRecordingSaveFailureAlert(format: format)
+                    } else {
+                        await self.waitForBackgroundSourceCopiesThenDeleteSource(tempURL)
+                    }
                 }
             }
         }
 
-        window.onClose = { [weak self] in
+        var didClose = false
+        window.onClose = { [weak self, weak window] in
             // Closing mid-export would orphan the temp file with no UI to
             // recover from. Block until the save finishes.
-            guard !state.isSaving else { return }
-            self?.recordingPreviewWindow?.close()
-            self?.recordingPreviewWindow = nil
+            guard !didClose, !state.isSaving else { return }
+            didClose = true
+            if let window, self?.recordingPreviewWindow === window {
+                self?.recordingPreviewWindow = nil
+            }
+            window?.close()
             Task { [weak self] in
                 await self?.waitForBackgroundSourceCopiesThenDeleteSource(tempURL)
             }
@@ -1180,11 +1213,24 @@ final class RecordingCoordinator {
         if let sourceTask = automaticUploadSourceTasks[tempURL] {
             _ = await sourceTask.value
         }
+        if let copyTask = automaticClipboardCopyTasks[tempURL] {
+            _ = await copyTask.value
+        }
         try? FileManager.default.removeItem(at: tempURL)
         // Evict clipboard copy tracking once no upload task still depends on it.
         if automaticUploadSourceTasks[tempURL] == nil {
             automaticClipboardCopyTasks[tempURL] = nil
             automaticClipboardCopyState[tempURL] = nil
+        }
+    }
+
+    func setAutomaticClipboardCopyTaskForTesting(
+        _ task: Task<Bool, Never>,
+        for url: URL
+    ) {
+        automaticClipboardCopyTasks[url] = Task {
+            let copied = await task.value
+            return AutomaticClipboardCopyResult(copied: copied, fileURL: nil)
         }
     }
 
@@ -1526,19 +1572,14 @@ final class RecordingCoordinator {
             .appendingPathExtension(fileExtension)
         defer { try? FileManager.default.removeItem(at: temporaryURL) }
 
-        try await Task.detached(priority: .userInitiated) {
-            if FileManager.default.fileExists(atPath: temporaryURL.path) {
-                try FileManager.default.removeItem(at: temporaryURL)
-            }
-            _ = try await VideoExporter.export(
-                source: url,
-                options: ExportOptions(
-                    format: exportFormat,
-                    quality: .maximum,
-                    destination: temporaryURL
-                )
+        _ = try await VideoExporter.export(
+            source: url,
+            options: ExportOptions(
+                format: exportFormat,
+                quality: .maximum,
+                destination: temporaryURL
             )
-        }.value
+        )
 
         return try await shareCoordinator.upload(file: temporaryURL, contentType: contentType)
     }

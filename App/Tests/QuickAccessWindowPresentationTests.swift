@@ -144,14 +144,14 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         )
         let animationSourceFrame = source.frame.insetBy(dx: source.frame.width / 4, dy: source.frame.height / 4)
         let stationary = coordinator.showQuickAccess(
-            for: result, entryID: UUID(), autoUpload: false, animationSourceFrame: animationSourceFrame
+            for: result, captureID: UUID(), autoUpload: false, animationSourceFrame: animationSourceFrame
         )
         XCTAssertEqual(stationary.targetScreen.displayID, source.displayID)
         coordinator.closeAllQuickAccess()
 
         settings.quickAccessFollowsPointer = true
         let following = coordinator.showQuickAccess(
-            for: result, entryID: UUID(), autoUpload: false, animationSourceFrame: animationSourceFrame
+            for: result, captureID: UUID(), autoUpload: false, animationSourceFrame: animationSourceFrame
         )
         XCTAssertEqual(following.targetScreen.displayID, destination.displayID)
         XCTAssertTrue(following.isVisible)
@@ -160,7 +160,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
 
         pointer.x = try XCTUnwrap(screens.map(\.frame.minX).min()) - 1
         let fallback = coordinator.showQuickAccess(
-            for: result, entryID: UUID(), autoUpload: false, animationSourceFrame: animationSourceFrame
+            for: result, captureID: UUID(), autoUpload: false, animationSourceFrame: animationSourceFrame
         )
         XCTAssertEqual(fallback.targetScreen.displayID, source.displayID)
     }
@@ -189,8 +189,8 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             captureRect: CGRect(x: 100, y: 100, width: 640, height: 480),
             displayID: source.displayID
         )
-        let first = coordinator.showQuickAccess(for: result, entryID: UUID(), autoUpload: false)
-        let second = coordinator.showQuickAccess(for: result, entryID: UUID(), autoUpload: false)
+        let first = coordinator.showQuickAccess(for: result, captureID: UUID(), autoUpload: false)
+        let second = coordinator.showQuickAccess(for: result, captureID: UUID(), autoUpload: false)
         pointer = NSPoint(x: destination.frame.midX, y: destination.frame.midY)
         settleRunLoop(for: 0.7)
         XCTAssertEqual(first.targetScreen.displayID, source.displayID)
@@ -318,7 +318,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         for _ in 0..<6 {
             windows.append(coordinator.showQuickAccess(
                 for: result,
-                entryID: UUID(),
+                captureID: UUID(),
                 autoUpload: false,
                 animationSourceFrame: result.captureRect
             ))
@@ -349,7 +349,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             captureRect: CGRect(x: 100, y: 100, width: 640, height: 480)
         )
         let window = coordinator.showQuickAccess(
-            for: result, entryID: UUID(), autoUpload: false,
+            for: result, captureID: UUID(), autoUpload: false,
             animationSourceFrame: result.captureRect
         )
 
@@ -375,7 +375,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             captureRect: CGRect(x: 100, y: 100, width: 640, height: 480)
         )
         let window = coordinator.showQuickAccess(
-            for: result, entryID: UUID(), autoUpload: false,
+            for: result, captureID: UUID(), autoUpload: false,
             animationSourceFrame: result.captureRect
         )
 
@@ -525,7 +525,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
                 mode: .area,
                 captureRect: CGRect(x: 0, y: 0, width: 8, height: 6)
             ),
-            entryID: UUID(),
+            captureID: UUID(),
             autoUpload: false
         )
         defer {
@@ -685,7 +685,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
                 mode: .area,
                 captureRect: CGRect(x: 0, y: 0, width: 8, height: 6)
             ),
-            entryID: UUID(),
+            captureID: UUID(),
             autoUpload: false
         )
         defer {
@@ -717,7 +717,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
                 mode: .area,
                 captureRect: CGRect(x: 0, y: 0, width: 8, height: 6)
             ),
-            entryID: UUID(),
+            captureID: UUID(),
             autoUpload: false
         )
         defer {
@@ -808,7 +808,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
                     mode: .area,
                     captureRect: CGRect(x: 0, y: 0, width: 8, height: 6)
                 ),
-                entryID: UUID(),
+                captureID: UUID(),
                 autoUpload: false
             )
             return (window, window.isVisible)
@@ -885,7 +885,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         weak var closedWindow: QuickAccessWindow?
 
         let fileURL = try autoreleasepool {
-            let window = coordinator.showQuickAccess(for: result, entryID: UUID(), autoUpload: false)
+            let window = coordinator.showQuickAccess(for: result, captureID: UUID(), autoUpload: false)
             closedWindow = window
             settleRunLoop(for: 0.8)
             let dragSource = try XCTUnwrap(dragSourceView(in: window))

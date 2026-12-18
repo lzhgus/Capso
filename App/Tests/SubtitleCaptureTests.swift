@@ -34,7 +34,7 @@ final class SubtitleCaptureTests: XCTestCase {
         settings.screenshotAutoSave = true
         settings.playShutterSound = false
         settings.setExportLocation(movie) // A regular file cannot be a destination directory.
-        let coordinator = CaptureCoordinator(settings: settings)
+        let coordinator = CaptureCoordinator(settings: settings, capturePasteboard: NSPasteboard.withUniqueName())
         let editor = try await openMovie(movie, on: coordinator)
         editor.capture()
         await editor.operation?.value
@@ -77,24 +77,6 @@ final class SubtitleCaptureTests: XCTestCase {
             selectionRect: rect, screen: screen, frozenImage: nil
         ))
         XCTAssertNotNil(ready.onSubtitles)
-    }
-
-    func testDoneOffersPNGWhenNoDefaultActionWouldKeepTheImage() async throws {
-        let image = makeFrame(1)
-        let session = try await SubtitleSession(source: .init(duration: nil, frameInterval: 0) { _ in image })
-        try await session.append()
-        let window = SubtitleCaptureWindow(session: session)
-        window.hasDefaultDestination = { false }
-        var offeredSave = false
-        window.savePanelPresentation = SavePanelPresentation(
-            schedule: { $0() }, chooseURL: { _ in offeredSave = true; return nil }
-        )
-        window.onOutput = { _, _ in XCTFail("Cancelling save should keep editing") }
-        window.finish(.done)
-        await window.operation?.value
-        XCTAssertTrue(offeredSave)
-        XCTAssertTrue(window.canCapture)
-        XCTAssertEqual(session.stack.height, 120)
     }
 
     func testSavePanelReservesTheCompositionAndReleasesItAfterCancel() async throws {

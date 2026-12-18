@@ -14357,72 +14357,72 @@
         }
       }
     },
-    "Copying the %@ to the clipboard failed. Try exporting it again from the editor." : {
+    "Copying the %@ to the clipboard failed. Try saving or exporting it again." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Kopieren von %@ in die Zwischenablage fehlgeschlagen. Versuche, es erneut aus dem Editor zu exportieren."
+            "value" : "Kopieren von %@ in die Zwischenablage fehlgeschlagen. Versuche, es erneut zu sichern oder zu exportieren."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "No se ha podido copiar %@ al portapapeles. Prueba a volver a exportarlo desde el editor."
+            "value" : "No se ha podido copiar %@ al portapapeles. Prueba a guardarlo o exportarlo de nuevo."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "La copie de %@ dans le presse-papiers a échoué. Essayez de l'exporter à nouveau depuis l'éditeur."
+            "value" : "La copie de %@ dans le presse-papiers a échoué. Essayez de l'enregistrer ou de l'exporter à nouveau."
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Impossibile copiare %@ negli appunti. Prova a esportarlo di nuovo dall'editor."
+            "value" : "Impossibile copiare %@ negli appunti. Prova a salvarlo o esportarlo di nuovo."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ をクリップボードにコピーできませんでした。エディタからもう一度書き出してみてください。"
+            "value" : "%@ をクリップボードにコピーできませんでした。もう一度保存するか書き出してみてください。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@을(를) 클립보드에 복사하지 못했습니다. 편집기에서 다시 내보내 보세요."
+            "value" : "%@을(를) 클립보드에 복사하지 못했습니다. 다시 저장하거나 내보내 보세요."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Não foi possível copiar o %@ para a área de transferência. Tente exportar novamente pelo editor."
+            "value" : "Não foi possível copiar o %@ para a área de transferência. Tente salvar ou exportar novamente."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Не удалось скопировать %@ в буфер обмена. Попробуйте экспортировать снова из редактора."
+            "value" : "Не удалось скопировать %@ в буфер обмена. Попробуйте сохранить или экспортировать снова."
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@ panoya kopyalanamadı. Düzenleyiciden yeniden dışa aktarmayı deneyin."
+            "value" : "%@ panoya kopyalanamadı. Yeniden kaydetmeyi veya dışa aktarmayı deneyin."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "无法将%@复制到剪贴板。请尝试从编辑器重新导出。"
+            "value" : "无法将%@复制到剪贴板。请尝试重新保存或导出。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "無法將%@拷貝到剪貼簿。請試著從編輯器重新輸出。"
+            "value" : "無法將%@拷貝到剪貼簿。請試著重新儲存或輸出。"
           }
         }
       }
