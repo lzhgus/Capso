@@ -2,6 +2,14 @@ import SwiftUI
 import AnnotationKit
 
 enum AnnotationToolbarChrome {
+    /// Fixed width accommodating the widest tool control row (`.arrow`: 92pt
+    /// slider + 7pt + 98pt stroke pattern + 7pt + 146pt arrow head = 350pt),
+    /// preventing horizontal shifts of `editGroup`/`undoGroup` on tool switch
+    /// and ensuring `AnnotationEditorWindow`'s initial `fittingSize` is
+    /// independent of the last-persisted tool.
+    static let strokeGroupWidth: CGFloat = 350
+    static let sliderWidth: CGFloat = 92
+
     static func buttonBackground(
         isActive: Bool = false,
         isPrimary: Bool = false,
@@ -135,19 +143,22 @@ private struct AnnotationToolbarHoverLabel<Icon: View>: View {
     @ViewBuilder let icon: () -> Icon
 
     var body: some View {
-        VStack(spacing: isHovered ? 1 : 0) {
+        ZStack(alignment: .bottom) {
             icon()
-                .frame(height: isHovered ? 17 : 38)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.bottom, 5)
 
-            if isHovered {
-                Text(label)
-                    .font(.system(size: 8.5, weight: .semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.68)
-                    .transition(.opacity)
-            }
+            Text(label)
+                .font(.system(size: 8.5, weight: .semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.68)
+                .frame(height: 11)
+                .padding(.bottom, 2)
+                .opacity(isHovered ? 1 : 0)
+                .allowsHitTesting(false)
         }
         .foregroundStyle(.white)
+        .animation(.easeOut(duration: 0.12), value: isHovered)
     }
 }
 

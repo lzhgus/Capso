@@ -1,6 +1,8 @@
 // App/Sources/AnnotationEditor/Crop/CropEditorView.swift
+import AppKit
 import SwiftUI
 import AnnotationKit
+import SharedKit
 
 struct CropEditorView: View {
     let sourceImage: CGImage
@@ -27,7 +29,8 @@ struct CropEditorView: View {
     /// Persist the most recently chosen ratio preset across editor sessions.
     @AppStorage("annotationLastCropPreset") private var preset: CropPreset = .freeform
     @AppStorage("annotationCropSnapEnabled") private var snapEnabled: Bool = true
-    @State private var zoomScale: CGFloat = 1.0
+    @State private var zoomScale: CGFloat
+    @State private var viewportSize: CGSize = .zero
     /// Non-nil when a user-defined ratio is the active constraint; its
     /// aspect overrides `preset.ratio(imageSize:)`. Cleared when the user
     /// selects a built-in preset from the menu. Not persisted.
@@ -53,6 +56,7 @@ struct CropEditorView: View {
         sourceImage: CGImage,
         initialCropRect: CGRect?,
         initialOutputSize: CGSize?,
+        initialZoomScale: CGFloat? = nil,
         canTransformImage: Bool,
         onCancel: @escaping () -> Void,
         onCommit: @escaping (_ image: CGImage?, _ cropRect: CGRect?, _ outputSize: CGSize?) -> Void
@@ -71,6 +75,35 @@ struct CropEditorView: View {
         self._resizeOutputEnabled = State(initialValue: initialOutputSize != nil)
         self._outputWidthDraft = State(initialValue: "\(Int(outputSize.width.rounded()))")
         self._outputHeightDraft = State(initialValue: "\(Int(outputSize.height.rounded()))")
+        self._zoomScale = State(initialValue: initialZoomScale ?? Self.defaultInitialZoomScale(imageSize: size))
+    }
+
+    private static func defaultInitialZoomScale(imageSize: CGSize) -> CGFloat {
+        let screen = NSScreen.main ?? NSScreen.screens.first
+        let backingScale = screen?.backingScaleFactor ?? 2
+        let visibleSize = screen?.visibleFrame.size ?? CGSize(width: 1440, height: 900)
+        let chromeHeight: CGFloat = 110
+        let contentSize = AnnotationEditorWindowGeometry.contentSize(
+            imagePixelSize: imageSize,
+            backingScaleFactor: backingScale,
+            visibleSize: visibleSize,
+            chromeHeight: chromeHeight
+        )
+        return Self.fitScale(
+            imageSize: imageSize,
+            available: CGSize(
+                width: max(contentSize.width, 1),
+                height: max(contentSize.height - chromeHeight, 1)
+            )
+        )
+    }
+
+    static func fitScale(imageSize: CGSize, available: CGSize) -> CGFloat {
+        AnnotationEditorWindowGeometry.fitZoomScale(
+            contentPixelSize: imageSize,
+            availableViewportSize: available,
+            viewportPadding: 20
+        )
     }
 
     private var imageSize: CGSize {
@@ -135,10 +168,19 @@ struct CropEditorView: View {
                         width: imageSize.width * zoomScale,
                         height: imageSize.height * zoomScale
                     )
+                    .frame(
+                        minWidth: geo.size.width,
+                        minHeight: geo.size.height,
+                        alignment: .center
+                    )
                 }
                 .background(Color(white: 0.12))
-                .onAppear { fitToWindow(available: geo.size) }
+                .onAppear {
+                    viewportSize = geo.size
+                    fitToWindow(available: geo.size)
+                }
                 .onChange(of: geo.size) { _, newSize in
+                    viewportSize = newSize
                     fitToWindow(available: newSize)
                 }
                 .onChange(of: preset) { oldPreset, newPreset in
@@ -370,6 +412,9 @@ struct CropEditorView: View {
         // would need to also roll back the displayImage, not just the rect.
         undoStack.removeAll()
         redoStack.removeAll()
+        if viewportSize.width > 0, viewportSize.height > 0 {
+            fitToWindow(available: viewportSize)
+        }
     }
 
     private func flipHorizontal() {
@@ -383,13 +428,9 @@ struct CropEditorView: View {
     }
 
     private func fitToWindow(available: CGSize) {
-        guard imageSize.width > 0, imageSize.height > 0 else { return }
-        let toolbarH: CGFloat = 80
-        let availW = available.width - 24
-        let availH = available.height - toolbarH
-        let scaleX = availW / imageSize.width
-        let scaleY = availH / imageSize.height
-        zoomScale = min(scaleX, scaleY, 1.0)
+        guard imageSize.width > 0, imageSize.height > 0,
+              available.width > 0, available.height > 0 else { return }
+        zoomScale = Self.fitScale(imageSize: imageSize, available: available)
     }
 
     /// Re-fit the current crop rect to enforce a new aspect ratio, keeping

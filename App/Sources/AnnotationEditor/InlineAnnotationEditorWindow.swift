@@ -6,6 +6,8 @@ import OCRKit
 
 @MainActor
 final class InlineAnnotationEditorWindow: NSPanel, NSWindowDelegate {
+    static let backdropDimmingAlpha: Double = 0.38
+
     let document: AnnotationDocument
     private let onCloseCallback: () -> Void
     private let exportController = AnnotationExportController()
@@ -38,6 +40,7 @@ final class InlineAnnotationEditorWindow: NSPanel, NSWindowDelegate {
         self.isOpaque = false
         self.backgroundColor = .clear
         self.hasShadow = false
+        self.animationBehavior = .none
         self.isReleasedWhenClosed = false
         self.hidesOnDeactivate = false
         self.acceptsMouseMovedEvents = true
@@ -57,11 +60,17 @@ final class InlineAnnotationEditorWindow: NSPanel, NSWindowDelegate {
             width: screenLocalRect.width,
             height: screenLocalRect.height
         )
+        let visibleRectTopLeft = InlineAnnotationToolbarLayout.visibleRectTopLeft(
+            screenFrame: screen.frame,
+            visibleFrame: screen.visibleFrame
+        )
 
         let view = InlineAnnotationEditorView(
             sourceImage: image,
             document: document,
             screenSize: screen.frame.size,
+            visibleRectTopLeft: visibleRectTopLeft,
+            backingScaleFactor: screen.backingScaleFactor,
             screenLocalRect: screenLocalRect,
             exportController: exportController,
             onSave: { [weak self] rendered in
@@ -84,14 +93,22 @@ final class InlineAnnotationEditorWindow: NSPanel, NSWindowDelegate {
             }
         )
 
-        self.contentView = NSHostingView(rootView: view)
+        let hostingView = NSHostingView(rootView: view)
+        self.contentView = hostingView
+        hostingView.layoutSubtreeIfNeeded()
     }
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
     func show() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        contentView?.layoutSubtreeIfNeeded()
+        displayIfNeeded()
         orderFrontRegardless()
+        CATransaction.commit()
+        CATransaction.flush()
         makeKey()
     }
 
@@ -142,10 +159,186 @@ final class InlineAnnotationEditorWindow: NSPanel, NSWindowDelegate {
     }
 }
 
+enum InlineAnnotationToolbarLayout {
+    enum PlacementEdge: Equatable {
+        case below
+        case above
+    }
+
+    struct Placement: Equatable {
+        let rect: CGRect
+        let edge: PlacementEdge
+        let primaryRowRect: CGRect
+    }
+
+    static let compactHeight: CGFloat = 58
+    static let expandedHeight: CGFloat = 102
+    static let textEffectsRowHeight: CGFloat = expandedHeight - compactHeight
+    static let margin: CGFloat = 16
+    static let gap: CGFloat = 12
+    static let minWidth: CGFloat = 360
+    static let maxWidth: CGFloat = 1200
+
+    /// Converts AppKit's bottom-left `visibleFrame` into screen-local top-left
+    /// SwiftUI coordinates relative to `screenFrame`.
+    static func visibleRectTopLeft(screenFrame: CGRect, visibleFrame: CGRect) -> CGRect {
+        CGRect(
+            x: visibleFrame.minX - screenFrame.minX,
+            y: screenFrame.maxY - visibleFrame.maxY,
+            width: visibleFrame.width,
+            height: visibleFrame.height
+        )
+    }
+
+    /// Places the inline toolbar within `visibleRectTopLeft` while keeping the
+    /// primary button row stationary when toggling text mode (`58pt <-> 102pt`).
+    /// Edge selection always uses the expanded height budget so entering text
+    /// mode near the bottom edge never teleports the toolbar across the canvas.
+    static func placement(
+        canvasRect: CGRect,
+        visibleRectTopLeft: CGRect,
+        isExpanded: Bool
+    ) -> Placement {
+        let maxAvailableWidth = max(0, visibleRectTopLeft.width - margin * 2)
+        let toolbarWidth: CGFloat
+        if maxAvailableWidth >= minWidth {
+            toolbarWidth = min(maxAvailableWidth, maxWidth)
+        } else {
+            toolbarWidth = max(maxAvailableWidth, min(visibleRectTopLeft.width, minWidth))
+        }
+
+        let minX = visibleRectTopLeft.minX + margin
+        let maxX = max(minX, visibleRectTopLeft.maxX - toolbarWidth - margin)
+        let x = min(max(canvasRect.midX - toolbarWidth / 2, minX), maxX)
+
+        let safeMinY = visibleRectTopLeft.minY + margin
+        let safeMaxY = visibleRectTopLeft.maxY - margin
+        let belowTop = canvasRect.maxY + gap
+        let aboveBottom = canvasRect.minY - gap
+
+        let fitsBelowExpanded = belowTop + expandedHeight <= safeMaxY
+        let fitsAboveExpanded = aboveBottom - expandedHeight >= safeMinY
+
+        let edge: PlacementEdge
+        if fitsBelowExpanded {
+            edge = .below
+        } else if fitsAboveExpanded {
+            edge = .above
+        } else {
+            let belowRoom = safeMaxY - canvasRect.maxY
+            let aboveRoom = canvasRect.minY - safeMinY
+            edge = belowRoom >= aboveRoom ? .below : .above
+        }
+
+        let height = isExpanded ? expandedHeight : compactHeight
+        switch edge {
+        case .below:
+            let maxAnchoredTop = max(safeMinY, safeMaxY - expandedHeight)
+            let top = min(max(belowTop, safeMinY), maxAnchoredTop)
+            return Placement(
+                rect: CGRect(x: x, y: top, width: toolbarWidth, height: height),
+                edge: .below,
+                primaryRowRect: CGRect(x: x, y: top, width: toolbarWidth, height: compactHeight)
+            )
+        case .above:
+            let minAnchoredBottom = min(safeMaxY, safeMinY + expandedHeight)
+            let bottom = max(min(aboveBottom, safeMaxY), minAnchoredBottom)
+            let top = bottom - height
+            return Placement(
+                rect: CGRect(x: x, y: top, width: toolbarWidth, height: height),
+                edge: .above,
+                primaryRowRect: CGRect(x: x, y: bottom - compactHeight, width: toolbarWidth, height: compactHeight)
+            )
+        }
+    }
+}
+
+enum InlineAnnotationCanvasGeometry {
+    static func displayScale(
+        imageSize: CGSize,
+        screenLocalRect: CGRect,
+        backingScaleFactor: CGFloat
+    ) -> CGFloat {
+        let scale = max(backingScaleFactor, 1)
+        let expectedWidth = screenLocalRect.width * scale
+        let expectedHeight = screenLocalRect.height * scale
+        if imageSize.width > 0,
+           imageSize.height > 0,
+           abs(imageSize.width - expectedWidth) <= 2,
+           abs(imageSize.height - expectedHeight) <= 2 {
+            return 1 / scale
+        }
+        return CaptureDisplayGeometry.displayScale(
+            imageSize: imageSize,
+            screenRect: screenLocalRect
+        ) ?? 1
+    }
+
+    static func canvasRect(
+        imageSize: CGSize,
+        screenSize: CGSize,
+        screenLocalRect: CGRect,
+        backingScaleFactor: CGFloat
+    ) -> CGRect {
+        let scale = max(backingScaleFactor, 1)
+        let resolvedScale = displayScale(
+            imageSize: imageSize,
+            screenLocalRect: screenLocalRect,
+            backingScaleFactor: scale
+        )
+        let width = imageSize.width * resolvedScale
+        let height = imageSize.height * resolvedScale
+        let screenTopY = screenSize.height - screenLocalRect.maxY
+        let rawX = screenLocalRect.midX - width / 2
+        let rawY = screenTopY + (screenLocalRect.height - height) / 2
+        let alignedX = (rawX * scale).rounded() / scale
+        let alignedY = (rawY * scale).rounded() / scale
+        return CGRect(x: alignedX, y: alignedY, width: width, height: height)
+    }
+}
+
+enum InlineAnnotationStyleDefaults {
+    static func persistedTool(defaults: UserDefaults = .standard) -> AnnotationTool {
+        if let raw = defaults.string(forKey: "annotationLastTool"),
+           let tool = AnnotationTool(rawValue: raw) {
+            return tool
+        }
+        return .arrow
+    }
+
+    static func persistedLineWidth(
+        for tool: AnnotationTool,
+        defaults: UserDefaults = .standard
+    ) -> CGFloat {
+        func stored(_ key: String, default fallback: Double) -> CGFloat {
+            defaults.object(forKey: key) != nil
+                ? CGFloat(defaults.double(forKey: key))
+                : CGFloat(fallback)
+        }
+        switch tool {
+        case .pixelate: return stored("annotationBlockSize", default: 12)
+        case .counter: return stored("annotationCounterSize", default: 20)
+        case .highlighter: return stored("annotationHighlighterWidth", default: 20)
+        case .text: return stored("annotationTextFontSize", default: 48)
+        default: return stored("annotationShapeWidth", default: 3)
+        }
+    }
+
+    static func persistedStrokePattern(defaults: UserDefaults = .standard) -> StrokePattern {
+        if let raw = defaults.string(forKey: "annotationStrokePattern"),
+           let pattern = StrokePattern(rawValue: raw) {
+            return pattern
+        }
+        return .solid
+    }
+}
+
 private struct InlineAnnotationEditorView: View {
     let sourceImage: CGImage
     let document: AnnotationDocument
     let screenSize: CGSize
+    let visibleRectTopLeft: CGRect
+    let backingScaleFactor: CGFloat
     let screenLocalRect: CGRect
     let exportController: AnnotationExportController
     let onSave: (CGImage) -> Void
@@ -167,8 +360,8 @@ private struct InlineAnnotationEditorView: View {
     @AppStorage("annotationTextOutlineEnabled") private var textOutlineEnabled: Bool = false
     @AppStorage("annotationTextStrokeEnabled") private var textStrokeEnabled: Bool = true
 
-    @State private var lineWidth: CGFloat = 3
-    @State private var strokePattern: StrokePattern = .solid
+    @State private var lineWidth: CGFloat
+    @State private var strokePattern: StrokePattern
     @State private var isEditingText = false
     @State private var refreshTrigger = 0
     @State private var commitEditingTrigger = 0
@@ -178,18 +371,58 @@ private struct InlineAnnotationEditorView: View {
     @State private var userZoom: CGFloat = 1.0
     /// Top-left of the (possibly enlarged) canvas in the ZStack's coordinate
     /// space. Panned during focal zoom so the pinch point stays fixed.
-    @State private var contentOrigin: CGPoint = .zero
-    @State private var didInitOrigin = false
+    @State private var contentOrigin: CGPoint
+    @State private var didInitOrigin = true
+
+    init(
+        sourceImage: CGImage,
+        document: AnnotationDocument,
+        screenSize: CGSize,
+        visibleRectTopLeft: CGRect,
+        backingScaleFactor: CGFloat,
+        screenLocalRect: CGRect,
+        exportController: AnnotationExportController,
+        onSave: @escaping (CGImage) -> Void,
+        onCopy: @escaping (CGImage) -> Void,
+        onPin: @escaping (CGImage) -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        self.sourceImage = sourceImage
+        self.document = document
+        self.screenSize = screenSize
+        self.visibleRectTopLeft = visibleRectTopLeft
+        self.backingScaleFactor = backingScaleFactor
+        self.screenLocalRect = screenLocalRect
+        self.exportController = exportController
+        self.onSave = onSave
+        self.onCopy = onCopy
+        self.onPin = onPin
+        self.onCancel = onCancel
+
+        let initialTool = InlineAnnotationStyleDefaults.persistedTool()
+        let initialLineWidth = InlineAnnotationStyleDefaults.persistedLineWidth(for: initialTool)
+        let initialStrokePattern = InlineAnnotationStyleDefaults.persistedStrokePattern()
+        let initialCanvasRect = InlineAnnotationCanvasGeometry.canvasRect(
+            imageSize: CGSize(width: sourceImage.width, height: sourceImage.height),
+            screenSize: screenSize,
+            screenLocalRect: screenLocalRect,
+            backingScaleFactor: backingScaleFactor
+        )
+        self._lineWidth = State(initialValue: initialLineWidth)
+        self._strokePattern = State(initialValue: initialStrokePattern)
+        self._contentOrigin = State(initialValue: initialCanvasRect.origin)
+    }
 
     private var imageSize: CGSize {
         CGSize(width: sourceImage.width, height: sourceImage.height)
     }
 
     private var displayScale: CGFloat {
-        CaptureDisplayGeometry.displayScale(
+        InlineAnnotationCanvasGeometry.displayScale(
             imageSize: imageSize,
-            screenRect: screenLocalRect
-        ) ?? 1
+            screenLocalRect: screenLocalRect,
+            backingScaleFactor: backingScaleFactor
+        )
     }
 
     /// The scale actually handed to the canvas: base fit scale times the user's
@@ -236,35 +469,24 @@ private struct InlineAnnotationEditorView: View {
     }
 
     private var canvasRect: CGRect {
-        let width = imageSize.width * displayScale
-        let height = imageSize.height * displayScale
-        let screenTopY = screenSize.height - screenLocalRect.maxY
-        return CGRect(
-            x: screenLocalRect.midX - width / 2,
-            y: screenTopY + (screenLocalRect.height - height) / 2,
-            width: width,
-            height: height
+        InlineAnnotationCanvasGeometry.canvasRect(
+            imageSize: imageSize,
+            screenSize: screenSize,
+            screenLocalRect: screenLocalRect,
+            backingScaleFactor: backingScaleFactor
+        )
+    }
+
+    private var toolbarPlacement: InlineAnnotationToolbarLayout.Placement {
+        InlineAnnotationToolbarLayout.placement(
+            canvasRect: canvasRect,
+            visibleRectTopLeft: visibleRectTopLeft,
+            isExpanded: currentTool == .text || isEditingText
         )
     }
 
     private var toolbarRect: CGRect {
-        let margin: CGFloat = 16
-        let gap: CGFloat = 12
-        let toolbarWidth = max(360, min(screenSize.width - margin * 2, 880))
-        let toolbarHeight: CGFloat = (currentTool == .text || isEditingText) ? 102 : 58
-        let targetX = canvasRect.midX - toolbarWidth / 2
-        let maxX = max(margin, screenSize.width - toolbarWidth - margin)
-        let x = min(max(targetX, margin), maxX)
-
-        let belowY = canvasRect.maxY + gap
-        let y: CGFloat
-        if belowY + toolbarHeight <= screenSize.height - margin {
-            y = belowY
-        } else {
-            y = max(margin, canvasRect.minY - toolbarHeight - gap)
-        }
-
-        return CGRect(x: x, y: y, width: toolbarWidth, height: toolbarHeight)
+        toolbarPlacement.rect
     }
 
     var body: some View {
@@ -298,7 +520,7 @@ private struct InlineAnnotationEditorView: View {
 
     private var dimmingOverlay: some View {
         DimmingCutout(cutout: canvasRect.insetBy(dx: -1, dy: -1))
-            .fill(Color.black.opacity(0.34), style: FillStyle(eoFill: true))
+            .fill(Color.black.opacity(InlineAnnotationEditorWindow.backdropDimmingAlpha), style: FillStyle(eoFill: true))
     }
 
     private var canvas: some View {
@@ -354,7 +576,8 @@ private struct InlineAnnotationEditorView: View {
     }
 
     private var toolbar: some View {
-        InlineAnnotationToolbar(
+        let placement = toolbarPlacement
+        return InlineAnnotationToolbar(
             currentTool: $currentTool,
             currentColor: $currentColor,
             lineWidth: $lineWidth,
@@ -365,6 +588,7 @@ private struct InlineAnnotationEditorView: View {
             textStrokeEnabled: $textStrokeEnabled,
             redactionMode: $redactionMode,
             isEditingText: isEditingText,
+            textEffectsExpandUpward: placement.edge == .above,
             canUndo: document.canUndo,
             canRedo: document.canRedo,
             onUndo: undo,
@@ -374,8 +598,8 @@ private struct InlineAnnotationEditorView: View {
             onPin: pin,
             onSave: save
         )
-        .frame(width: toolbarRect.width, height: toolbarRect.height)
-        .position(x: toolbarRect.midX, y: toolbarRect.midY)
+        .frame(width: placement.rect.width, height: placement.rect.height)
+        .position(x: placement.rect.midX, y: placement.rect.midY)
     }
 
     private func handleAppear() {
@@ -383,8 +607,13 @@ private struct InlineAnnotationEditorView: View {
             contentOrigin = canvasRect.origin
             didInitOrigin = true
         }
-        lineWidth = savedWidth(for: currentTool)
-        strokePattern = savedStrokePattern
+        let targetWidth = savedWidth(for: currentTool)
+        if lineWidth != targetWidth {
+            lineWidth = targetWidth
+        }
+        if strokePattern != savedStrokePattern {
+            strokePattern = savedStrokePattern
+        }
         Task {
             if let regions = try? await OCRProcessFallback.recognize(
                 image: sourceImage,
@@ -685,6 +914,7 @@ private struct InlineAnnotationToolbar: View {
     @Binding var redactionMode: RedactionMode
 
     let isEditingText: Bool
+    let textEffectsExpandUpward: Bool
     let canUndo: Bool
     let canRedo: Bool
     let onUndo: () -> Void
@@ -694,53 +924,25 @@ private struct InlineAnnotationToolbar: View {
     let onPin: () -> Void
     let onSave: () -> Void
 
+    private static let primaryControlsWidth: CGFloat = 257
+
     private var isFontSizeMode: Bool {
         currentTool == .text || isEditingText
     }
 
     var body: some View {
-        VStack(spacing: 6) {
-            HStack(spacing: 10) {
-                HStack(spacing: 4) {
-                    toolButton(.select)
-                    toolButton(.arrow)
-                    toolButton(.line)
-                    toolButton(.rectangle)
-                    toolButton(.ellipse)
-                    toolButton(.text)
-                    toolButton(.freehand)
-                    toolButton(.pixelate)
-                    toolButton(.counter)
-                    toolButton(.highlighter)
-                }
-
-                divider
-
-                AnnotationColorControls(
-                    currentColor: $currentColor,
-                    swatchSize: 17,
-                    selectedRingColor: .white
-                )
-
-                divider
-
-                primaryControls
-
-                divider
-
-                undoRedoControls
-
-                Spacer(minLength: 4)
-
-                actionControls
+        VStack(spacing: 0) {
+            if textEffectsExpandUpward && isFontSizeMode {
+                textEffectsBand
             }
 
-            if isFontSizeMode {
-                textEffectsGroup
+            mainRow
+                .frame(height: InlineAnnotationToolbarLayout.compactHeight)
+
+            if !textEffectsExpandUpward && isFontSizeMode {
+                textEffectsBand
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
         .background(.regularMaterial)
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .overlay(
@@ -751,12 +953,77 @@ private struct InlineAnnotationToolbar: View {
         .environment(\.colorScheme, .dark)
     }
 
+    private var mainRow: some View {
+        HStack(spacing: 10) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    HStack(spacing: 4) {
+                        toolButton(.select)
+                        toolButton(.arrow)
+                        toolButton(.line)
+                        toolButton(.rectangle)
+                        toolButton(.ellipse)
+                        toolButton(.text)
+                        toolButton(.freehand)
+                        toolButton(.pixelate)
+                        toolButton(.counter)
+                        toolButton(.highlighter)
+                    }
+
+                    divider
+
+                    AnnotationColorControls(
+                        currentColor: $currentColor,
+                        swatchSize: 17,
+                        selectedRingColor: .white
+                    )
+
+                    divider
+
+                    primaryControls
+
+                    divider
+
+                    undoRedoControls
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            actionControls
+        }
+        .padding(.horizontal, 14)
+    }
+
+    private var textEffectsBand: some View {
+        VStack(spacing: 0) {
+            if !textEffectsExpandUpward {
+                Rectangle()
+                    .fill(Color.white.opacity(0.10))
+                    .frame(height: 0.5)
+            }
+            textEffectsGroup
+                .padding(.horizontal, 14)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if textEffectsExpandUpward {
+                Rectangle()
+                    .fill(Color.white.opacity(0.10))
+                    .frame(height: 0.5)
+            }
+        }
+        .frame(height: InlineAnnotationToolbarLayout.textEffectsRowHeight)
+    }
+
     private var primaryControls: some View {
         HStack(spacing: 7) {
             if !(currentTool == .pixelate && redactionMode == .solid) {
                 Slider(value: $lineWidth, in: sliderRange, step: sliderStep)
                     .frame(width: 82)
                     .help(sliderHelp)
+            } else {
+                Color.clear
+                    .frame(width: 82, height: 28)
+                    .accessibilityHidden(true)
             }
 
             if currentTool == .pixelate {
@@ -798,6 +1065,7 @@ private struct InlineAnnotationToolbar: View {
                 )
             }
         }
+        .frame(width: Self.primaryControlsWidth, alignment: .leading)
     }
 
     private var undoRedoControls: some View {

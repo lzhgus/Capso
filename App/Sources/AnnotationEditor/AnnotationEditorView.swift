@@ -38,6 +38,7 @@ struct AnnotationEditorView: View {
         screenshotOutput: ScreenshotOutputOptions,
         screenshotFilenameTemplate: String,
         exportController: AnnotationExportController? = nil,
+        initialZoomScale: CGFloat? = nil,
         onSave: @escaping (CGImage) -> Void,
         onSaveAs: @escaping (CGImage) -> Void,
         onCopy: @escaping (CGImage) -> Void,
@@ -68,6 +69,50 @@ struct AnnotationEditorView: View {
         self._cachedPresets = State(initialValue: AnnotationStylePreset.decodeList(savedPresetsData))
         self._activeCropRect = State(initialValue: document.cropRect)
         self._exportController = State(initialValue: exportController ?? AnnotationExportController())
+
+        let initialTool = InlineAnnotationStyleDefaults.persistedTool()
+        self._lineWidth = State(initialValue: InlineAnnotationStyleDefaults.persistedLineWidth(for: initialTool))
+        self._strokePattern = State(initialValue: InlineAnnotationStyleDefaults.persistedStrokePattern())
+
+        let initialBeautify = BeautifySettings.saved()
+        self._beautifySettings = State(initialValue: initialBeautify)
+        let seededZoom = initialZoomScale ?? Self.defaultInitialZoomScale(
+            imageSize: CGSize(width: sourceImage.width, height: sourceImage.height),
+            cropRect: document.cropRect,
+            beautifySettings: initialBeautify
+        )
+        self._zoomScale = State(initialValue: seededZoom)
+    }
+
+    private static func defaultInitialZoomScale(
+        imageSize: CGSize,
+        cropRect: CGRect?,
+        beautifySettings: BeautifySettings
+    ) -> CGFloat {
+        let screen = NSScreen.main ?? NSScreen.screens.first
+        let backingScale = screen?.backingScaleFactor ?? 2
+        let visibleSize = screen?.visibleFrame.size ?? CGSize(width: 1440, height: 900)
+        let chromeHeight: CGFloat = 110
+        let contentSize = AnnotationEditorWindowGeometry.contentSize(
+            imagePixelSize: imageSize,
+            backingScaleFactor: backingScale,
+            visibleSize: visibleSize,
+            chromeHeight: chromeHeight
+        )
+        let effectiveSize = cropRect?.size ?? imageSize
+        let previewPixelSize = beautifySettings.isEnabled
+            ? CGSize(
+                width: effectiveSize.width + beautifySettings.outerInset * 2,
+                height: effectiveSize.height + beautifySettings.outerInset * 2
+            )
+            : effectiveSize
+        return AnnotationEditorWindowGeometry.fitZoomScale(
+            contentPixelSize: previewPixelSize,
+            availableViewportSize: CGSize(
+                width: max(contentSize.width, 1),
+                height: max(contentSize.height - chromeHeight, 1)
+            )
+        )
     }
 
     // MARK: - Persisted tool preferences (issue #75)
@@ -95,17 +140,18 @@ struct AnnotationEditorView: View {
     /// Width to load when a preset switches tools, instead of that tool's last width.
     @State private var pendingPresetWidth: CGFloat?
 
-    @State private var lineWidth: CGFloat = 3
-    @State private var strokePattern: StrokePattern = .solid
+    @State private var lineWidth: CGFloat
+    @State private var strokePattern: StrokePattern
     /// True while an inline text editor is active. Lets the toolbar show
     /// the font-size slider even when the tool is `.select` (happens when
     /// re-editing via double-click).
     @State private var isEditingText = false
-    @State private var beautifySettings = BeautifySettings.saved()
+    @State private var beautifySettings: BeautifySettings
     @State private var beautifyPersistence = BeautifyStylePersistenceDebouncer()
     @State private var showBeautifyPanel = false
     @State private var refreshTrigger = 0
-    @State private var zoomScale: CGFloat = 1.0
+    @State private var zoomScale: CGFloat
+    @State private var canvasViewportSize: CGSize = .zero
     @State private var isCropMode = false
     @State private var outputSize: CGSize?
     @State private var commitEditingTrigger = 0
@@ -379,10 +425,19 @@ struct AnnotationEditorView: View {
     }
 
     private var cropEditor: some View {
-        CropEditorView(
+        let initialCropZoom: CGFloat = if canvasViewportSize.width > 0, canvasViewportSize.height > 0 {
+            CropEditorView.fitScale(
+                imageSize: CGSize(width: sourceImage.width, height: sourceImage.height),
+                available: canvasViewportSize
+            )
+        } else {
+            zoomScale
+        }
+        return CropEditorView(
             sourceImage: sourceImage,
             initialCropRect: document.cropRect,
             initialOutputSize: outputSize,
+            initialZoomScale: initialCropZoom,
             canTransformImage: document.objects.isEmpty,
             onCancel: { isCropMode = false },
             onCommit: commitCrop
@@ -458,12 +513,19 @@ struct AnnotationEditorView: View {
         GeometryReader { geo in
             ZoomableScrollContainer(
                 zoomScale: $zoomScale,
-                contentSize: CGSize(width: previewWidth, height: previewHeight)
+                contentSize: CGSize(width: previewWidth, height: previewHeight),
+                canvasOrigin: canvasRect.origin
             ) {
                 previewCanvas
             }
             .background(Self.canvasBackground)
-            .onAppear { handleCanvasAppear(size: geo.size) }
+            .onAppear {
+                canvasViewportSize = geo.size
+                handleCanvasAppear(size: geo.size)
+            }
+            .onChange(of: geo.size) { _, newSize in
+                canvasViewportSize = newSize
+            }
             .onChange(of: currentTool, handleToolChange)
             .onChange(of: currentColor) { _, _ in updateSelectedStyle() }
             .onChange(of: lineWidth, handleLineWidthChange)
@@ -634,8 +696,13 @@ struct AnnotationEditorView: View {
 
     private func handleCanvasAppear(size: CGSize) {
         fitToWindow(availableSize: size)
-        lineWidth = savedWidth(for: currentTool)
-        strokePattern = savedStrokePattern
+        let targetWidth = savedWidth(for: currentTool)
+        if lineWidth != targetWidth {
+            lineWidth = targetWidth
+        }
+        if strokePattern != savedStrokePattern {
+            strokePattern = savedStrokePattern
+        }
         Task {
             if let regions = try? await OCRProcessFallback.recognize(
                 image: sourceImage, level: .fast, detectURLs: false
@@ -735,7 +802,9 @@ struct AnnotationEditorView: View {
     }
 
     private func refitToCurrentWindow() {
-        if let window = NSApp.keyWindow {
+        if canvasViewportSize.width > 0, canvasViewportSize.height > 0 {
+            fitToWindow(availableSize: canvasViewportSize)
+        } else if let window = NSApp.keyWindow {
             let toolbarH: CGFloat = 90
             let available = CGSize(
                 width: window.contentView?.bounds.width ?? 800,
@@ -746,11 +815,10 @@ struct AnnotationEditorView: View {
     }
 
     private func fitScale(for size: CGSize) -> CGFloat {
-        guard previewContentWidth > 0, previewContentHeight > 0 else { return 1 }
-        let viewportPadding: CGFloat = 20
-        let scaleX = (size.width - viewportPadding) / previewContentWidth
-        let scaleY = (size.height - viewportPadding) / previewContentHeight
-        return min(scaleX, scaleY, 1.0) // Never zoom above 100%
+        AnnotationEditorWindowGeometry.fitZoomScale(
+            contentPixelSize: CGSize(width: previewContentWidth, height: previewContentHeight),
+            availableViewportSize: size
+        )
     }
 
     private func fitToWindow(availableSize: CGSize) {

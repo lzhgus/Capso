@@ -20,6 +20,11 @@ struct ZoomableScrollContainer<Content: View>: NSViewRepresentable {
     /// Full pixel size of the content at the current `zoomScale`
     /// (i.e. the editor's `previewWidth` × `previewHeight`).
     let contentSize: CGSize
+    /// Origin of the expanded annotation canvas in image-pixel coordinates.
+    /// When an annotation extends past the top/left edge (`canvasOrigin` goes
+    /// negative), `syncDocumentSize` compensates the scroll clip origin by
+    /// `-ΔcanvasOrigin * zoomScale` so the image stays anchored under the cursor.
+    let canvasOrigin: CGPoint
     let minScale: CGFloat
     let maxScale: CGFloat
     let content: Content
@@ -27,12 +32,14 @@ struct ZoomableScrollContainer<Content: View>: NSViewRepresentable {
     init(
         zoomScale: Binding<CGFloat>,
         contentSize: CGSize,
+        canvasOrigin: CGPoint = .zero,
         minScale: CGFloat = 0.1,
         maxScale: CGFloat = 4.0,
         @ViewBuilder content: () -> Content
     ) {
         self._zoomScale = zoomScale
         self.contentSize = contentSize
+        self.canvasOrigin = canvasOrigin
         self.minScale = minScale
         self.maxScale = maxScale
         self.content = content()
@@ -51,6 +58,7 @@ struct ZoomableScrollContainer<Content: View>: NSViewRepresentable {
         scrollView.minScale = minScale
         scrollView.maxScale = maxScale
         scrollView.currentScale = zoomScale
+        scrollView.lastCanvasOrigin = canvasOrigin
 
         let documentView = FlippedContainerView()
         documentView.frame = CGRect(origin: .zero, size: contentSize)
@@ -79,10 +87,15 @@ struct ZoomableScrollContainer<Content: View>: NSViewRepresentable {
         // Apply any scale change here, once SwiftUI has re-rendered `content` at
         // the new scale, so the document resize and the content match exactly.
         if abs(zoomScale - scrollView.currentScale) > 0.0001 {
-            scrollView.applyScale(zoomScale, contentSize: contentSize, focal: coordinator.pendingFocal)
+            scrollView.applyScale(
+                zoomScale,
+                contentSize: contentSize,
+                focal: coordinator.pendingFocal,
+                canvasOrigin: canvasOrigin
+            )
             coordinator.pendingFocal = nil
         } else {
-            scrollView.syncDocumentSize(contentSize)
+            scrollView.syncDocumentSize(contentSize, canvasOrigin: canvasOrigin)
         }
     }
 
@@ -125,6 +138,7 @@ final class FocalZoomScrollView: NSScrollView {
     var currentScale: CGFloat = 1
     var minScale: CGFloat = 0.1
     var maxScale: CGFloat = 4.0
+    var lastCanvasOrigin: CGPoint = .zero
     /// Reports a desired (newScale, focalInViewport). Focal is in viewport-relative
     /// coordinates (0...viewportSize, top-left origin).
     var onZoomRequest: ((CGFloat, CGPoint) -> Void)?
@@ -220,17 +234,31 @@ final class FocalZoomScrollView: NSScrollView {
 
     /// Resize the document to `contentSize` and reposition so `focal` (or the
     /// viewport center when nil) stays fixed, then record the new scale.
-    func applyScale(_ newScale: CGFloat, contentSize: CGSize, focal: CGPoint?) {
+    func applyScale(
+        _ newScale: CGFloat,
+        contentSize: CGSize,
+        focal: CGPoint?,
+        canvasOrigin: CGPoint? = nil
+    ) {
+        let resolvedOrigin = canvasOrigin ?? lastCanvasOrigin
+        let originDelta = CGPoint(
+            x: resolvedOrigin.x - lastCanvasOrigin.x,
+            y: resolvedOrigin.y - lastCanvasOrigin.y
+        )
         guard let documentView, currentScale > 0 else {
-            syncDocumentSize(contentSize)
+            syncDocumentSize(contentSize, canvasOrigin: resolvedOrigin)
             currentScale = newScale
             return
         }
+        lastCanvasOrigin = resolvedOrigin
         let oldScale = currentScale
         let clipView = contentView
         let viewport = clipView.bounds.size
         let f = focal ?? CGPoint(x: viewport.width / 2, y: viewport.height / 2)
-        let currentOffset = CGPoint(x: -clipView.bounds.origin.x, y: -clipView.bounds.origin.y)
+        let currentOffset = CGPoint(
+            x: -clipView.bounds.origin.x + originDelta.x * oldScale,
+            y: -clipView.bounds.origin.y + originDelta.y * oldScale
+        )
 
         documentView.setFrameSize(contentSize)
 
@@ -248,10 +276,51 @@ final class FocalZoomScrollView: NSScrollView {
         recenterIfContentFits()
     }
 
-    /// Resize the document view without disturbing the scroll position.
-    func syncDocumentSize(_ size: CGSize) {
-        guard let documentView, documentView.frame.size != size else { return }
-        documentView.setFrameSize(size)
+    /// Resize the document view without disturbing the visual position of the
+    /// image. When `canvasOrigin` shifts (e.g., an annotation grows past the
+    /// top/left edge while zoomed in), compensates `clipView.bounds.origin` by
+    /// `-ΔcanvasOrigin * currentScale` so the image stays anchored under the cursor.
+    func syncDocumentSize(_ size: CGSize, canvasOrigin: CGPoint? = nil) {
+        let resolvedOrigin = canvasOrigin ?? lastCanvasOrigin
+        let originDelta = CGPoint(
+            x: resolvedOrigin.x - lastCanvasOrigin.x,
+            y: resolvedOrigin.y - lastCanvasOrigin.y
+        )
+        lastCanvasOrigin = resolvedOrigin
+        guard let documentView else { return }
+
+        let sizeChanged = documentView.frame.size != size
+        let originChanged = abs(originDelta.x) > 0.0001 || abs(originDelta.y) > 0.0001
+        guard sizeChanged || originChanged else { return }
+
+        if sizeChanged {
+            documentView.setFrameSize(size)
+        }
+
+        if originChanged {
+            let clipView = contentView
+            let viewport = clipView.bounds.size
+            var newOrigin = clipView.bounds.origin
+            if size.width > viewport.width {
+                newOrigin.x = pannedAxis(
+                    newOrigin.x - originDelta.x * currentScale,
+                    doc: size.width,
+                    viewport: viewport.width
+                )
+            }
+            if size.height > viewport.height {
+                newOrigin.y = pannedAxis(
+                    newOrigin.y - originDelta.y * currentScale,
+                    doc: size.height,
+                    viewport: viewport.height
+                )
+            }
+            if newOrigin != clipView.bounds.origin {
+                clipView.setBoundsOrigin(newOrigin)
+                reflectScrolledClipView(clipView)
+            }
+        }
+
         recenterIfContentFits()
     }
 }

@@ -166,4 +166,32 @@ struct AnnotationEditorWindowGeometryTests {
             ) == .zero
         )
     }
+
+    @Test("Computes Retina initial fit zoom scale below 1.0 to avoid 2x flash")
+    func fitZoomScaleForRetinaImage() {
+        let scale = AnnotationEditorWindowGeometry.fitZoomScale(
+            contentPixelSize: CGSize(width: 2000, height: 1000),
+            availableViewportSize: CGSize(width: 1000, height: 500),
+            viewportPadding: 20
+        )
+
+        // scaleX = 980 / 2000 = 0.49, scaleY = 480 / 1000 = 0.48
+        #expect(abs(scale - 0.48) < 0.0001)
+    }
+
+    @Test("Caps fit zoom scale at 1.0 and floors at minScale")
+    func fitZoomScaleClampsBounds() {
+        let smallImageScale = AnnotationEditorWindowGeometry.fitZoomScale(
+            contentPixelSize: CGSize(width: 200, height: 100),
+            availableViewportSize: CGSize(width: 800, height: 600)
+        )
+        #expect(smallImageScale == 1.0)
+
+        let hugeImageScale = AnnotationEditorWindowGeometry.fitZoomScale(
+            contentPixelSize: CGSize(width: 20000, height: 20000),
+            availableViewportSize: CGSize(width: 500, height: 500),
+            minScale: 0.1
+        )
+        #expect(hugeImageScale == 0.1)
+    }
 }

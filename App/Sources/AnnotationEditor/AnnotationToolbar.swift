@@ -106,12 +106,16 @@ struct AnnotationToolbar: View {
                     in: AnnotationToolbarChrome.sizeRange(for: currentTool, isFontSizeMode: isFontSizeMode),
                     step: AnnotationToolbarChrome.sizeStep(for: currentTool, isFontSizeMode: isFontSizeMode)
                 )
-                .frame(width: 92)
+                .frame(width: AnnotationToolbarChrome.sliderWidth)
                 .help(AnnotationToolbarChrome.sizeHelp(
                     for: currentTool,
                     isFontSizeMode: isFontSizeMode,
                     value: lineWidth
                 ))
+            } else {
+                Color.clear
+                    .frame(width: AnnotationToolbarChrome.sliderWidth, height: 28)
+                    .accessibilityHidden(true)
             }
 
             if currentTool == .pixelate && !isFontSizeMode {
@@ -151,6 +155,7 @@ struct AnnotationToolbar: View {
                 )
             }
         }
+        .frame(width: AnnotationToolbarChrome.strokeGroupWidth, alignment: .leading)
     }
 
     private var editGroup: some View {
