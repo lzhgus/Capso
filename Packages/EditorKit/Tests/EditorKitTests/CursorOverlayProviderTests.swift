@@ -165,4 +165,41 @@ struct CursorOverlayProviderTests {
         #expect(image.extent == CGRect(x: -20, y: -20, width: 40, height: 40))
         #expect(provider.rippleImage(at: 3, fullRadius: 20) == nil)
     }
+
+    @Test("Presorted initializer and updatingHidesIdleCursor match unsorted initializer identically")
+    func presortedAndHidesIdleToggleConsistency() {
+        let chronological = moves(during: [0...2, 5...6]) + [
+            CursorEvent(timestamp: 1.0, x: 0.4, y: 0.4, type: .leftClick),
+            CursorEvent(timestamp: 1.4, x: 0.4, y: 0.4, type: .mouseUp),
+            CursorEvent(timestamp: 3.0, x: 0.4, y: 0.4, type: .keyDown),
+            CursorEvent(timestamp: 5.2, x: 0.6, y: 0.6, type: .rightClick),
+        ]
+        let shuffled = chronological.reversed().map { $0 }
+        let sortedSnapshot = SortedCursorTelemetry(
+            telemetry: CursorTelemetryData(
+                recordingAreaWidth: 1280,
+                recordingAreaHeight: 720,
+                events: shuffled
+            )
+        )
+
+        let baselineHidden = CursorOverlayProvider(events: shuffled, hidesIdleCursor: true)
+        let baselineShown = CursorOverlayProvider(events: shuffled, hidesIdleCursor: false)
+
+        let fromPresortedHidden = CursorOverlayProvider(sortedTelemetry: sortedSnapshot, hidesIdleCursor: true)
+        let toggledShown = fromPresortedHidden.updatingHidesIdleCursor(false, sortedEvents: sortedSnapshot.events)
+        let toggledBackHidden = toggledShown.updatingHidesIdleCursor(true, sortedEvents: sortedSnapshot.events)
+
+        for step in 0...160 {
+            let t = Double(step) * 0.05
+            #expect(abs(fromPresortedHidden.clickScale(at: t) - baselineHidden.clickScale(at: t)) < 1e-12)
+            #expect(abs(fromPresortedHidden.opacity(at: t) - baselineHidden.opacity(at: t)) < 1e-12)
+            #expect(abs(toggledShown.clickScale(at: t) - baselineShown.clickScale(at: t)) < 1e-12)
+            #expect(abs(toggledShown.opacity(at: t) - baselineShown.opacity(at: t)) < 1e-12)
+            #expect(abs(toggledBackHidden.opacity(at: t) - baselineHidden.opacity(at: t)) < 1e-12)
+            #expect(fromPresortedHidden.ripple(at: t)?.radius == baselineHidden.ripple(at: t)?.radius)
+            #expect(fromPresortedHidden.ripple(at: t)?.opacity == baselineHidden.ripple(at: t)?.opacity)
+            #expect(toggledShown.ripple(at: t)?.radius == baselineShown.ripple(at: t)?.radius)
+        }
+    }
 }

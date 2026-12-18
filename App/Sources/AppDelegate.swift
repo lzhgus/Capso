@@ -93,7 +93,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         performPendingAutomationURLAction()
         performPendingImageFileOpen()
         performPendingPDFFileOpen()
-        historyCoordinator?.runCleanup()
+        Task(priority: .utility) { [weak historyCoordinator] in
+            _ = await historyCoordinator?.runCleanup()?.value
+        }
 
         NotificationCenter.default.addObserver(
             forName: .openScreenshotSettings,

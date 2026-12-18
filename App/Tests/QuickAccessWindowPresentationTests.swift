@@ -1,6 +1,7 @@
 import AppKit
 import CaptureKit
 import HistoryKit
+import os
 import SharedKit
 import SwiftUI
 import XCTest
@@ -512,7 +513,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         }
     }
 
-    func testCaptureTemporarilyHidesAndRestoresQuickAccessCard() throws {
+    func testCaptureTemporarilyHidesAndRestoresQuickAccessCard() async throws {
         let suiteName = "CaptureQuickAccessVisibilityTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defaults.removePersistentDomain(forName: suiteName)
@@ -535,12 +536,141 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         settleRunLoop(for: 0.5)
         XCTAssertTrue(preview.isVisible)
 
-        let wasVisibleDuringCapture = coordinator.withQuickAccessHidden {
+        let wasVisibleDuringCapture = await coordinator.withQuickAccessHidden {
             preview.isVisible
         }
 
         XCTAssertFalse(wasVisibleDuringCapture)
         XCTAssertTrue(preview.isVisible, "The preview should return after capture sampling")
+    }
+
+    func testPrecomputedThumbnailIsUsedDirectlyWithoutMainThreadScaling() throws {
+        let suiteName = "QuickAccessWindowPresentationTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let settings = AppSettings(defaults: defaults)
+        settings.quickAccessAutoClose = false
+
+        let original = try makeImage(width: 4096, height: 2048)
+        let precomputed = try makeImage(width: 268, height: 142)
+        let window = QuickAccessWindow(
+            result: CaptureResult(
+                image: original,
+                mode: .area,
+                captureRect: CGRect(x: 0, y: 0, width: 640, height: 480)
+            ),
+            settings: settings,
+            screen: try XCTUnwrap(NSScreen.main),
+            shareCoordinator: nil,
+            autoUpload: false,
+            precomputedThumbnail: precomputed
+        )
+        defer { window.orderOut(nil) }
+
+        let view = try XCTUnwrap(window.contentView as? NSHostingView<QuickAccessView>).rootView
+        let thumbnailCG = try XCTUnwrap(view.thumbnail.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        XCTAssertEqual(thumbnailCG.width, 268)
+        XCTAssertEqual(thumbnailCG.height, 142)
+        XCTAssertEqual(view.captureImage.width, 4096)
+        XCTAssertEqual(view.captureImage.height, 2048)
+    }
+
+    func testDragImageProviderUsesBoundedThumbnailInsteadOfFullResolutionCapture() throws {
+        let original = try makeImage(width: 4096, height: 2048)
+        let (window, suiteName) = try makeWindow(autoClose: false, image: original)
+        defer {
+            window.orderOut(nil)
+            UserDefaults.standard.removePersistentDomain(forName: suiteName)
+        }
+        window.show()
+        settleRunLoop(for: 0.5)
+
+        let dragSource = try XCTUnwrap(dragSourceView(in: window))
+        let dragImage = try XCTUnwrap(dragSource.dragImageProvider())
+        let dragCG = try XCTUnwrap(dragImage.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        let scale = max(2, window.targetScreen.backingScaleFactor)
+        XCTAssertLessThanOrEqual(dragCG.width, Int(268 * scale))
+        XCTAssertLessThanOrEqual(dragCG.height, Int(142 * scale))
+    }
+
+    func testQuickAccessDragReusesMatchingPreferredFileWithoutReencodingOrDeletingIt() throws {
+        let suiteName = "QuickAccessWindowPresentationTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let settings = AppSettings(defaults: defaults)
+        settings.quickAccessAutoClose = false
+        settings.screenshotOutputFormat = .png
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("QuickAccessPreferredDrag-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let autoSavedURL = tempDir.appendingPathComponent("autosaved.png")
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: autoSavedURL)
+
+        let encodeCalls = OSAllocatedUnfairLock(initialState: 0)
+        let guardedStore = QuickAccessDragFileStore(directory: tempDir.appendingPathComponent("drag", isDirectory: true)) { _ in
+            encodeCalls.withLock { $0 += 1 }
+            return nil
+        }
+
+        do {
+            let window = QuickAccessWindow(
+                result: CaptureResult(
+                    image: try makeImage(width: 64, height: 64),
+                    mode: .area,
+                    captureRect: CGRect(x: 0, y: 0, width: 64, height: 64)
+                ),
+                settings: settings,
+                screen: try XCTUnwrap(NSScreen.main),
+                shareCoordinator: nil,
+                autoUpload: false,
+                preferredFileURL: autoSavedURL,
+                dragFileStore: guardedStore
+            )
+            window.show()
+            settleRunLoop(for: 0.5)
+
+            let dragSource = try XCTUnwrap(dragSourceView(in: window))
+            let providedURL = try XCTUnwrap(dragSource.fileURLProvider())
+            XCTAssertEqual(providedURL.standardizedFileURL, autoSavedURL.standardizedFileURL)
+            XCTAssertEqual(encodeCalls.withLock { $0 }, 0, "Matching preferredFileURL must be reused without re-encoding")
+
+            dragSource.onDragStarted()
+            dragSource.onDragEnded(false)
+            window.close()
+        }
+        settleRunLoop(for: 0.6)
+
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: autoSavedURL.path),
+            "Closing an undropped card must never delete the user's Auto-Save file"
+        )
+    }
+
+    func testDragSourcePreviewCacheHitsSameImageAndInvalidatesOnReplacementOrResize() throws {
+        let firstImage = NSImage(cgImage: try makeImage(width: 64, height: 32), size: NSSize(width: 64, height: 32))
+        let secondImage = NSImage(cgImage: try makeImage(width: 64, height: 32), size: NSSize(width: 64, height: 32))
+        let dragView = DragSourceNSView(
+            thumbnail: firstImage,
+            dragImageSize: CGSize(width: 268, height: 142),
+            fileURLProvider: { nil },
+            dragImageProvider: { nil },
+            onDragStarted: {},
+            onDragEnded: { _ in }
+        )
+
+        let renderedFirst = dragView.dragImage(previewImage: firstImage)
+        let cachedFirst = dragView.dragImage(previewImage: firstImage)
+        XCTAssertTrue(renderedFirst === cachedFirst, "Repeated drag with the same preview image and scale should hit cache")
+
+        let renderedSecond = dragView.dragImage(previewImage: secondImage)
+        XCTAssertFalse(renderedSecond === renderedFirst, "Different NSImage instance must invalidate drag preview cache")
+
+        dragView.dragImageSize = CGSize(width: 200, height: 100)
+        let resizedSecond = dragView.dragImage(previewImage: secondImage)
+        XCTAssertFalse(resizedSecond === renderedSecond, "Changing dragImageSize must invalidate drag preview cache")
     }
 
     func testAsyncCaptureDoesNotRestoreQuickAccessCardClosedDuringCapture() async throws {
@@ -573,6 +703,127 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
 
         XCTAssertFalse(coordinator.hasQuickAccess)
         XCTAssertFalse(preview.isVisible, "A card closed during async capture must not be restored")
+    }
+
+    func testOverlappingWithQuickAccessHiddenKeepsCardsHiddenUntilAllCapturesFinish() async throws {
+        let suiteName = "CaptureQuickAccessOverlapTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        let settings = AppSettings(defaults: defaults)
+        settings.quickAccessAutoClose = false
+        let coordinator = CaptureCoordinator(settings: settings)
+        let preview = coordinator.showQuickAccess(
+            for: CaptureResult(
+                image: try makeImage(),
+                mode: .area,
+                captureRect: CGRect(x: 0, y: 0, width: 8, height: 6)
+            ),
+            entryID: UUID(),
+            autoUpload: false
+        )
+        defer {
+            coordinator.closeAllQuickAccess()
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+        settleRunLoop(for: 0.5)
+        XCTAssertTrue(preview.isVisible)
+
+        var releaseFirst: CheckedContinuation<Void, Never>?
+        var releaseSecond: CheckedContinuation<Void, Never>?
+        var firstEntered: CheckedContinuation<Void, Never>?
+        var secondEntered: CheckedContinuation<Void, Never>?
+
+        let firstTask = Task { @MainActor in
+            await coordinator.withQuickAccessHidden {
+                firstEntered?.resume()
+                firstEntered = nil
+                await withCheckedContinuation { continuation in
+                    releaseFirst = continuation
+                }
+            }
+        }
+
+        await withCheckedContinuation { continuation in
+            if releaseFirst != nil {
+                continuation.resume()
+            } else {
+                firstEntered = continuation
+            }
+        }
+        XCTAssertFalse(preview.isVisible, "First capture must hide Quick Access")
+
+        let secondTask = Task { @MainActor in
+            await coordinator.withQuickAccessHidden {
+                secondEntered?.resume()
+                secondEntered = nil
+                await withCheckedContinuation { continuation in
+                    releaseSecond = continuation
+                }
+                return preview.isVisible
+            }
+        }
+
+        await withCheckedContinuation { continuation in
+            if releaseSecond != nil {
+                continuation.resume()
+            } else {
+                secondEntered = continuation
+            }
+        }
+
+        // Complete the first capture while the second capture is still sampling.
+        releaseFirst?.resume()
+        releaseFirst = nil
+        await firstTask.value
+
+        XCTAssertFalse(
+            preview.isVisible,
+            "Quick Access must stay hidden while an overlapping capture is still active"
+        )
+
+        // Now finish the second capture; Quick Access should be restored.
+        releaseSecond?.resume()
+        releaseSecond = nil
+        let wasVisibleAtEndOfSecond = await secondTask.value
+        XCTAssertFalse(wasVisibleAtEndOfSecond)
+        XCTAssertTrue(preview.isVisible, "Quick Access should return once all overlapping captures finish")
+    }
+
+    func testNewQuickAccessCardCreatedDuringCaptureStaysHiddenUntilCaptureFinishes() async throws {
+        let suiteName = "CaptureQuickAccessDeferredShowTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        let settings = AppSettings(defaults: defaults)
+        settings.quickAccessAutoClose = false
+        let coordinator = CaptureCoordinator(settings: settings)
+        defer {
+            coordinator.closeAllQuickAccess()
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+
+        let image = try makeImage()
+        let (createdWindow, wasVisibleDuringCapture): (QuickAccessWindow, Bool) = await coordinator.withQuickAccessHidden {
+            let window = coordinator.showQuickAccess(
+                for: CaptureResult(
+                    image: image,
+                    mode: .area,
+                    captureRect: CGRect(x: 0, y: 0, width: 8, height: 6)
+                ),
+                entryID: UUID(),
+                autoUpload: false
+            )
+            return (window, window.isVisible)
+        }
+
+        XCTAssertFalse(
+            wasVisibleDuringCapture,
+            "A Quick Access card created while another capture is sampling must stay hidden"
+        )
+        settleRunLoop(for: 0.5)
+        XCTAssertTrue(
+            createdWindow.isVisible,
+            "Deferred Quick Access card should appear once the active capture finishes"
+        )
     }
 
     private func makeWindow(

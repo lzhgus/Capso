@@ -392,4 +392,41 @@ struct AutoZoomDetectorTests {
             #expect(abs(x - 0.2) < 1e-9 && abs(y - 0.8) < 1e-9)
         }
     }
+
+    // MARK: - Sorted vs unsorted equivalence
+
+    @Test("detect produces identical segments for sorted, unsorted, and SortedCursorTelemetry inputs")
+    func sortedAndUnsortedProduceIdenticalResults() {
+        let sortedEvents = (
+            [click(at: 2.0, x: 0.2, y: 0.3), click(at: 2.3, x: 0.22, y: 0.31), click(at: 2.5, x: 0.21, y: 0.29)]
+            + dwell(from: 8.0, to: 10.0, x: 0.75, y: 0.65)
+            + [click(at: 14.0, x: 0.4, y: 0.8)]
+            + keys(from: 14.8, count: 6, every: 0.25, x: 0.45, y: 0.78)
+        ).sorted { $0.timestamp < $1.timestamp }
+
+        // Deterministic permutation that breaks timestamp monotonicity across all event kinds.
+        let unsortedEvents = Array(sortedEvents.reversed())
+        #expect(SortedCursorTelemetry.isSortedByTimestamp(sortedEvents))
+        #expect(!SortedCursorTelemetry.isSortedByTimestamp(unsortedEvents))
+
+        let fromSorted = AutoZoomDetector.detect(events: sortedEvents, duration: 25)
+        let fromUnsorted = AutoZoomDetector.detect(events: unsortedEvents, duration: 25)
+        let fromSortedAPI = AutoZoomDetector.detect(sortedEvents: sortedEvents, duration: 25)
+        let telemetry = SortedCursorTelemetry(
+            telemetry: CursorTelemetryData(recordingAreaWidth: 1920, recordingAreaHeight: 1080, events: unsortedEvents)
+        )
+        let fromSortedTelemetry = AutoZoomDetector.detect(sortedTelemetry: telemetry, duration: 25)
+
+        #expect(fromSorted.count == 3)
+        for candidate in [fromUnsorted, fromSortedAPI, fromSortedTelemetry] {
+            #expect(candidate.count == fromSorted.count)
+            for (lhs, rhs) in zip(fromSorted, candidate) {
+                #expect(abs(lhs.startTime - rhs.startTime) < 1e-9)
+                #expect(abs(lhs.endTime - rhs.endTime) < 1e-9)
+                #expect(abs(lhs.zoomLevel - rhs.zoomLevel) < 1e-9)
+                #expect(lhs.focusMode == rhs.focusMode)
+                #expect(lhs.source == rhs.source)
+            }
+        }
+    }
 }

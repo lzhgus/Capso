@@ -3,6 +3,7 @@
 @preconcurrency import Foundation
 import CoreGraphics
 import AppKit
+import Synchronization
 
 /// Records cursor movement and click events during a screen recording session.
 ///
@@ -15,11 +16,38 @@ import AppKit
 ///   accumulates data for offline editor use.
 public final class CursorTelemetry: @unchecked Sendable {
 
+    // MARK: - Constants & Internal Types
+
+    /// Minimum interval between consecutive throttled `.move` events (~125Hz cap).
+    /// Click, mouse-up, scroll-wheel, and key-down events bypass throttling.
+    public static let defaultMoveThrottleInterval: TimeInterval = 0.008
+
+    enum CaptureSource {
+        case eventTap
+        case nsEventFallback
+    }
+
+    final class MonitorHandle: @unchecked Sendable {
+        let raw: Any
+        init(_ raw: Any) {
+            self.raw = raw
+        }
+    }
+
+    struct FallbackMonitorHooks: Sendable {
+        let install: @Sendable () -> (global: MonitorHandle?, local: MonitorHandle?)
+        let remove: @Sendable (MonitorHandle?, MonitorHandle?) -> Void
+    }
+
     // MARK: - Private state
 
     private let recordingRect: CGRect
+    private let moveThrottleInterval: TimeInterval
+    private let fallbackHooks: FallbackMonitorHooks?
     private let stateLock = NSLock()
+    private let tapActiveFlag = Atomic<Bool>(false)
     private var events: [CursorEvent] = []
+    private var lastMoveTimestamp: TimeInterval?
 
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
@@ -27,15 +55,17 @@ public final class CursorTelemetry: @unchecked Sendable {
     private var tapThread: Thread?
     private var tapThreadStarted: Bool = false
     private var isStarting: Bool = false
+    private var isTapActive: Bool = false
     private var watchdogTimer: DispatchSourceTimer?
     private var receivedEventCount: Int = 0
     private var isStopped: Bool = false
 
-    // NSEvent monitors — fallback capture path when the HID tap is nil or
-    // disabled (e.g. Secure Input mode). Gated on `eventTap` enabled state so
-    // active tap events are never duplicated into `events`.
-    private var globalNSMonitor: Any?
-    private var localNSMonitor: Any?
+    // NSEvent monitors — installed ON DEMAND only when CGEventTap fails to
+    // create or becomes disabled (e.g. Secure Input mode), and removed once
+    // the tap recovers.
+    private var globalNSMonitor: MonitorHandle?
+    private var localNSMonitor: MonitorHandle?
+    private var nsMonitorsInstallPending: Bool = false
     private var nsEventCount: Int = 0
 
     // MARK: - Debug log file
@@ -73,11 +103,49 @@ public final class CursorTelemetry: @unchecked Sendable {
     // MARK: - Init
 
     /// Creates a new telemetry recorder for the given recording area.
-    /// - Parameter recordingRect: The region being recorded, in global display coordinates
-    ///   (flipped or un-flipped — must match the coordinate system of the CGEvent location
-    ///   values that will be reported by the event tap on the target display).
-    public init(recordingRect: CGRect) {
+    /// - Parameters:
+    ///   - recordingRect: The region being recorded, in global display coordinates
+    ///     (flipped or un-flipped — must match the coordinate system of the CGEvent location
+    ///     values that will be reported by the event tap on the target display).
+    ///   - moveThrottleInterval: Minimum time interval between consecutive recorded move/drag
+    ///     samples. Click, scroll, mouse-up, and key-down events are never throttled.
+    public init(
+        recordingRect: CGRect,
+        moveThrottleInterval: TimeInterval = CursorTelemetry.defaultMoveThrottleInterval
+    ) {
         self.recordingRect = recordingRect
+        self.moveThrottleInterval = max(0, moveThrottleInterval)
+        self.fallbackHooks = nil
+    }
+
+    init(
+        recordingRect: CGRect,
+        moveThrottleInterval: TimeInterval = CursorTelemetry.defaultMoveThrottleInterval,
+        fallbackHooks: FallbackMonitorHooks?,
+        initialStartTime: TimeInterval = 0
+    ) {
+        self.recordingRect = recordingRect
+        self.moveThrottleInterval = max(0, moveThrottleInterval)
+        self.fallbackHooks = fallbackHooks
+        self.startTime = initialStartTime
+    }
+
+    // MARK: - Internal Diagnostics (for unit tests)
+
+    var debugIsTapActive: Bool {
+        stateLock.withLock { isTapActive }
+    }
+
+    var debugIsNSEventFallbackInstalled: Bool {
+        stateLock.withLock { globalNSMonitor != nil || localNSMonitor != nil }
+    }
+
+    var debugReceivedEventCount: Int {
+        stateLock.withLock { receivedEventCount }
+    }
+
+    var debugNSEventCount: Int {
+        stateLock.withLock { nsEventCount }
     }
 
     // MARK: - Coordinate normalization
@@ -136,13 +204,23 @@ public final class CursorTelemetry: @unchecked Sendable {
     /// `start()` and `stop()`.
     public func start() {
         let canStart: Bool = stateLock.withLock {
-            guard !isStarting, eventTap == nil, selfRetainPointer == nil else { return false }
+            guard !isStarting,
+                  eventTap == nil,
+                  selfRetainPointer == nil,
+                  globalNSMonitor == nil,
+                  localNSMonitor == nil,
+                  !nsMonitorsInstallPending else {
+                return false
+            }
             isStarting = true
             isStopped = false
+            isTapActive = false
+            tapActiveFlag.store(false, ordering: .releasing)
             tapThreadStarted = false
             receivedEventCount = 0
             nsEventCount = 0
-            // Record the reference time for relative timestamps.
+            lastMoveTimestamp = nil
+            // Record the reference time for relative timestamps (immutable for this session).
             startTime = ProcessInfo.processInfo.systemUptime
             return true
         }
@@ -185,15 +263,10 @@ public final class CursorTelemetry: @unchecked Sendable {
 
                 // If the system disabled the tap (callback took too long, or
                 // a user-input issue), re-enable it so subsequent events flow.
-                // Without this, a single timeout kills all capture for the
-                // rest of the recording.
+                // If re-enabling fails (e.g. Secure Input), install on-demand
+                // NSEvent fallback monitors until the tap recovers.
                 if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-                    CursorTelemetry.debugLog("CALLBACK: tap disabled (type=\(type.rawValue)); re-enabling")
-                    telemetry.stateLock.withLock {
-                        if !telemetry.isStopped, let t = telemetry.eventTap {
-                            CGEvent.tapEnable(tap: t, enable: true)
-                        }
-                    }
+                    telemetry.handleTapDisabled(type: type)
                     return Unmanaged.passUnretained(event)
                 }
 
@@ -202,17 +275,36 @@ public final class CursorTelemetry: @unchecked Sendable {
             },
             userInfo: userInfo
         ) else {
-            // tapCreate failed; release the retained self to avoid leak.
-            stateLock.withLock { isStarting = false }
+            // tapCreate failed; release the retained self and activate on-demand
+            // NSEvent fallback so cursor telemetry is still captured.
+            let shouldActivateFallback: Bool = stateLock.withLock {
+                isStarting = false
+                isTapActive = false
+                tapActiveFlag.store(false, ordering: .releasing)
+                return !isStopped
+            }
             Unmanaged<CursorTelemetry>.fromOpaque(userInfo).release()
+            if shouldActivateFallback {
+                Self.debugLog("tapCreate failed; activating on-demand NSEvent fallback")
+                activateNSEventFallback()
+            }
             return
         }
 
         guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
             CGEvent.tapEnable(tap: tap, enable: false)
             CFMachPortInvalidate(tap)
-            stateLock.withLock { isStarting = false }
+            let shouldActivateFallback: Bool = stateLock.withLock {
+                isStarting = false
+                isTapActive = false
+                tapActiveFlag.store(false, ordering: .releasing)
+                return !isStopped
+            }
             Unmanaged<CursorTelemetry>.fromOpaque(userInfo).release()
+            if shouldActivateFallback {
+                Self.debugLog("CFMachPortCreateRunLoopSource failed; activating on-demand NSEvent fallback")
+                activateNSEventFallback()
+            }
             return
         }
 
@@ -304,32 +396,48 @@ public final class CursorTelemetry: @unchecked Sendable {
 
         guard stateLock.withLock({ !isStopped }) else { return }
 
-        Self.debugLog("tap created and enabled; bg thread running")
+        // Check initial tap health once after enabling. When healthy (the normal
+        // path), NSEvent monitors stay completely uninstalled — zero main-thread
+        // wakeups or lock contention during recording.
+        let initialTapEnabled = CGEvent.tapIsEnabled(tap: tap)
+        applyTapHealthUpdate(isHealthy: initialTapEnabled)
 
-        // Watchdog: periodically report the event count and check that the
-        // tap is still enabled; re-enable if macOS silently disabled it.
+        Self.debugLog("tap created; bg thread running (initialEnabled=\(initialTapEnabled))")
+
+        // Watchdog: periodically check tap health at 1Hz (outside stateLock),
+        // re-enable if macOS silently disabled it, and toggle on-demand NSEvent
+        // fallback monitors only when the tap cannot be re-enabled.
         let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
         timer.schedule(deadline: .now() + 1.0, repeating: 1.0)
         var lastTapCount = 0
         var lastNSCount = 0
         timer.setEventHandler { [weak self] in
             guard let self else { return }
-            let (tapCount, nsCount) = self.stateLock.withLock { (self.receivedEventCount, self.nsEventCount) }
+            let (tapCount, nsCount, currentTap, stopped) = self.stateLock.withLock {
+                (self.receivedEventCount, self.nsEventCount, self.eventTap, self.isStopped)
+            }
+            guard !stopped else { return }
             let tapDelta = tapCount - lastTapCount
             let nsDelta = nsCount - lastNSCount
             lastTapCount = tapCount
             lastNSCount = nsCount
-            let tapAlive: String = self.stateLock.withLock {
-                guard !self.isStopped, let t = self.eventTap else {
-                    return "tap=nil"
-                }
+
+            let tapAlive: String
+            if let t = currentTap {
                 let enabled = CGEvent.tapIsEnabled(tap: t)
                 if !enabled {
                     CursorTelemetry.debugLog("WATCHDOG: tap disabled; re-enabling")
                     CGEvent.tapEnable(tap: t, enable: true)
-                    return "DISABLED"
+                    let recovered = CGEvent.tapIsEnabled(tap: t)
+                    self.applyTapHealthUpdate(isHealthy: recovered)
+                    tapAlive = recovered ? "recovered" : "DISABLED"
+                } else {
+                    self.applyTapHealthUpdate(isHealthy: true)
+                    tapAlive = "enabled"
                 }
-                return "enabled"
+            } else {
+                self.applyTapHealthUpdate(isHealthy: false)
+                tapAlive = "tap=nil"
             }
             CursorTelemetry.debugLog(
                 "heartbeat: tap=(total=\(tapCount) delta=\(tapDelta) \(tapAlive)) ns=(total=\(nsCount) delta=\(nsDelta))"
@@ -347,72 +455,149 @@ public final class CursorTelemetry: @unchecked Sendable {
             timer.resume()
             return
         }
-
-        // Parallel capture path via NSEvent monitors — NSEvent uses a
-        // different delivery mechanism than CGEventTap and is NOT killed
-        // by Secure Input or tap-timeout. If the tap dies, these keep the
-        // telemetry flowing.
-        installNSEventMonitors()
     }
 
-    private func installNSEventMonitors() {
-        guard stateLock.withLock({ !isStopped }) else { return }
+    private func handleTapDisabled(type: CGEventType) {
+        Self.debugLog("CALLBACK: tap disabled (type=\(type.rawValue)); re-enabling")
+        let tap: CFMachPort? = stateLock.withLock {
+            guard !isStopped else { return nil }
+            return eventTap
+        }
+        guard let tap else { return }
+        CGEvent.tapEnable(tap: tap, enable: true)
+        let reenabled = CGEvent.tapIsEnabled(tap: tap)
+        applyTapHealthUpdate(isHealthy: reenabled)
+    }
 
-        let mask: NSEvent.EventTypeMask = [
-            .mouseMoved,
-            .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
-            .leftMouseDown, .rightMouseDown,
-            .leftMouseUp, .rightMouseUp,
-            .scrollWheel,
-        ]
+    /// Updates tap health state and installs/removes on-demand NSEvent fallback monitors.
+    func applyTapHealthUpdate(isHealthy: Bool) {
+        let transition: (activateFallback: Bool, deactivateFallback: Bool) = stateLock.withLock {
+            guard !isStopped else { return (false, false) }
+            isTapActive = isHealthy
+            tapActiveFlag.store(isHealthy, ordering: .releasing)
+            if isHealthy {
+                let hasFallback = globalNSMonitor != nil || localNSMonitor != nil || nsMonitorsInstallPending
+                return (false, hasFallback)
+            } else {
+                let needsFallback = globalNSMonitor == nil && localNSMonitor == nil && !nsMonitorsInstallPending
+                return (needsFallback, false)
+            }
+        }
+        if transition.activateFallback {
+            activateNSEventFallback()
+        } else if transition.deactivateFallback {
+            deactivateNSEventFallback()
+        }
+    }
 
-        let handler: (NSEvent) -> Void = { [weak self] ns in
-            guard let self else { return }
-            self.handleNSEvent(ns)
+    private func activateNSEventFallback() {
+        let shouldDispatch: Bool = stateLock.withLock {
+            guard !isStopped, !isTapActive,
+                  globalNSMonitor == nil, localNSMonitor == nil,
+                  !nsMonitorsInstallPending else {
+                return false
+            }
+            nsMonitorsInstallPending = true
+            return true
+        }
+        guard shouldDispatch else { return }
+
+        let installWork: @Sendable () -> Void = { [weak self] in
+            self?.installNSEventMonitorsIfNeeded()
+        }
+        if fallbackHooks != nil || Thread.isMainThread {
+            installWork()
+        } else {
+            DispatchQueue.main.async(execute: installWork)
+        }
+    }
+
+    private func deactivateNSEventFallback() {
+        let monitors: (global: MonitorHandle?, local: MonitorHandle?) = stateLock.withLock {
+            nsMonitorsInstallPending = false
+            let g = globalNSMonitor
+            let l = localNSMonitor
+            globalNSMonitor = nil
+            localNSMonitor = nil
+            return (g, l)
+        }
+        removeNSEventMonitors(global: monitors.global, local: monitors.local)
+    }
+
+    private func installNSEventMonitorsIfNeeded() {
+        let shouldInstall: Bool = stateLock.withLock {
+            guard !isStopped, !isTapActive, globalNSMonitor == nil, localNSMonitor == nil else {
+                nsMonitorsInstallPending = false
+                return false
+            }
+            return true
+        }
+        guard shouldInstall else { return }
+
+        let handles: (global: MonitorHandle?, local: MonitorHandle?)
+        if let hooks = fallbackHooks {
+            handles = hooks.install()
+        } else {
+            let mask: NSEvent.EventTypeMask = [
+                .mouseMoved,
+                .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+                .leftMouseDown, .rightMouseDown,
+                .leftMouseUp, .rightMouseUp,
+                .scrollWheel,
+            ]
+
+            let handler: (NSEvent) -> Void = { [weak self] ns in
+                guard let self else { return }
+                self.handleNSEvent(ns)
+            }
+
+            let g = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: handler).map(MonitorHandle.init)
+            // Local monitor so we also see events when Capso is frontmost.
+            let l = NSEvent.addLocalMonitorForEvents(matching: mask) { ns in
+                handler(ns)
+                return ns
+            }.map(MonitorHandle.init)
+            handles = (g, l)
         }
 
-        let g = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: handler)
-        // Local monitor so we also see events when Capso is frontmost.
-        let l = NSEvent.addLocalMonitorForEvents(matching: mask) { ns in
-            handler(ns)
-            return ns
-        }
         let installed: Bool = stateLock.withLock {
-            guard !isStopped else { return false }
-            globalNSMonitor = g
-            localNSMonitor = l
+            nsMonitorsInstallPending = false
+            guard !isStopped, !isTapActive, globalNSMonitor == nil, localNSMonitor == nil else {
+                return false
+            }
+            globalNSMonitor = handles.global
+            localNSMonitor = handles.local
             return true
         }
         if installed {
-            Self.debugLog("NSEvent global+local monitors installed")
+            Self.debugLog("NSEvent global+local fallback monitors installed on demand")
         } else {
-            Self.removeNSEventMonitors(global: g, local: l)
+            removeNSEventMonitors(global: handles.global, local: handles.local)
         }
     }
 
-    private static func removeNSEventMonitors(global: Any?, local: Any?) {
+    private func removeNSEventMonitors(global: MonitorHandle?, local: MonitorHandle?) {
         guard global != nil || local != nil else { return }
-        nonisolated(unsafe) let g = global
-        nonisolated(unsafe) let l = local
+        if let hooks = fallbackHooks {
+            hooks.remove(global, local)
+            return
+        }
         if Thread.isMainThread {
-            if let g { NSEvent.removeMonitor(g) }
-            if let l { NSEvent.removeMonitor(l) }
+            if let g = global?.raw { NSEvent.removeMonitor(g) }
+            if let l = local?.raw { NSEvent.removeMonitor(l) }
         } else {
             DispatchQueue.main.async {
-                if let g { NSEvent.removeMonitor(g) }
-                if let l { NSEvent.removeMonitor(l) }
+                if let g = global?.raw { NSEvent.removeMonitor(g) }
+                if let l = local?.raw { NSEvent.removeMonitor(l) }
             }
         }
     }
 
     private func handleNSEvent(_ ns: NSEvent) {
-        // Only record via NSEvent when the CGEventTap is missing or disabled
-        // (e.g. Secure Input), avoiding duplicate events after normal idle pauses.
-        let (tap, stopped, refTime) = stateLock.withLock { (eventTap, isStopped, startTime) }
-        guard !stopped else { return }
-        if let tap, CGEvent.tapIsEnabled(tap: tap) {
-            return
-        }
+        // Fast lock-free atomic check — avoids both stateLock contention and
+        // synchronous WindowServer Mach IPC (`CGEvent.tapIsEnabled`).
+        guard !tapActiveFlag.load(ordering: .acquiring) else { return }
+
         let now = ProcessInfo.processInfo.systemUptime
 
         // Prefer the event's own cgEvent.location — that's already in global
@@ -428,25 +613,36 @@ public final class CursorTelemetry: @unchecked Sendable {
             cgPoint = CGPoint(x: ap.x, y: primaryHeight - ap.y)
         }
 
-        // Cursor was outside the capture region — skip, otherwise clamping
-        // to an edge makes the overlay "jump" to a boundary during playback.
-        guard isInsideRecordingRect(cgPoint) else { return }
-
         let eventType: CursorEventType
+        let throttleMove: Bool
         switch ns.type {
-        case .leftMouseDown:  eventType = .leftClick
-        case .rightMouseDown: eventType = .rightClick
-        case .leftMouseUp, .rightMouseUp: eventType = .mouseUp
-        default:              eventType = .move
+        case .leftMouseDown:
+            eventType = .leftClick
+            throttleMove = false
+        case .rightMouseDown:
+            eventType = .rightClick
+            throttleMove = false
+        case .leftMouseUp, .rightMouseUp:
+            eventType = .mouseUp
+            throttleMove = false
+        case .scrollWheel:
+            eventType = .move
+            throttleMove = false
+        case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+            eventType = .move
+            throttleMove = true
+        default:
+            eventType = .move
+            throttleMove = false
         }
 
-        let timestamp = now - refTime
-        let (nx, ny) = normalize(globalPoint: cgPoint)
-        let cursorEvent = CursorEvent(timestamp: timestamp, x: nx, y: ny, type: eventType)
-        stateLock.withLock {
-            events.append(cursorEvent)
-            nsEventCount &+= 1
-        }
+        recordCapturedEvent(
+            uptime: now,
+            globalPoint: cgPoint,
+            type: eventType,
+            throttleMove: throttleMove,
+            source: .nsEventFallback
+        )
     }
 
     /// Stops the event tap and tears down capture resources.
@@ -460,14 +656,17 @@ public final class CursorTelemetry: @unchecked Sendable {
         let resources = stateLock.withLock {
             () -> (
                 watchdog: DispatchSourceTimer?,
-                globalMonitor: Any?,
-                localMonitor: Any?,
+                globalMonitor: MonitorHandle?,
+                localMonitor: MonitorHandle?,
                 tap: CFMachPort?,
                 source: CFRunLoopSource?,
                 runLoop: CFRunLoop?,
                 fallbackRetain: UnsafeMutableRawPointer?
             ) in
             isStopped = true
+            isTapActive = false
+            tapActiveFlag.store(false, ordering: .releasing)
+            nsMonitorsInstallPending = false
             let watchdog = watchdogTimer
             let g = globalNSMonitor
             let l = localNSMonitor
@@ -497,7 +696,7 @@ public final class CursorTelemetry: @unchecked Sendable {
         }
 
         resources.watchdog?.cancel()
-        Self.removeNSEventMonitors(global: resources.globalMonitor, local: resources.localMonitor)
+        removeNSEventMonitors(global: resources.globalMonitor, local: resources.localMonitor)
 
         if let tap = resources.tap {
             CGEvent.tapEnable(tap: tap, enable: false)
@@ -544,42 +743,108 @@ public final class CursorTelemetry: @unchecked Sendable {
     // MARK: - Private helpers
 
     private func handleCGEvent(type: CGEventType, event: CGEvent) {
+        if type == .keyDown, event.getIntegerValueField(.keyboardEventAutorepeat) != 0 {
+            return
+        }
+
         let now = ProcessInfo.processInfo.systemUptime
         let location = event.location
         let point = CGPoint(x: location.x, y: location.y)
 
-        // Cursor outside the captured region — skip, same rationale as
-        // handleNSEvent (avoid edge-clamped positions in telemetry).
-        guard isInsideRecordingRect(point) else {
-            stateLock.withLock { receivedEventCount &+= 1 }
-            return
-        }
-
-        // Timestamp is relative to when start() was called, not absolute uptime.
-        let refTime = stateLock.withLock { startTime }
-        let timestamp = now - refTime
-
         let eventType: CursorEventType
+        let throttleMove: Bool
         switch type {
         case .leftMouseDown:
             eventType = .leftClick
+            throttleMove = false
         case .rightMouseDown:
             eventType = .rightClick
+            throttleMove = false
         case .keyDown:
-            guard event.getIntegerValueField(.keyboardEventAutorepeat) == 0 else { return }
             eventType = .keyDown
+            throttleMove = false
         case .leftMouseUp, .rightMouseUp:
             eventType = .mouseUp
+            throttleMove = false
+        case .scrollWheel:
+            eventType = .move
+            throttleMove = false
+        case .mouseMoved, .leftMouseDragged, .rightMouseDragged:
+            eventType = .move
+            throttleMove = true
         default:
             eventType = .move
+            throttleMove = false
         }
 
-        let (nx, ny) = normalize(globalPoint: point)
-        let cursorEvent = CursorEvent(timestamp: timestamp, x: nx, y: ny, type: eventType)
-        stateLock.withLock {
-            events.append(cursorEvent)
-            receivedEventCount &+= 1
+        recordCapturedEvent(
+            uptime: now,
+            globalPoint: point,
+            type: eventType,
+            throttleMove: throttleMove,
+            source: .eventTap
+        )
+    }
+
+    @discardableResult
+    func recordCapturedEvent(
+        uptime: TimeInterval,
+        globalPoint: CGPoint,
+        type: CursorEventType,
+        throttleMove: Bool,
+        source: CaptureSource
+    ) -> Bool {
+        if source == .nsEventFallback, tapActiveFlag.load(ordering: .acquiring) {
+            return false
         }
+
+        let isInside = isInsideRecordingRect(globalPoint)
+        let normalized = isInside ? normalize(globalPoint: globalPoint) : (x: 0.0, y: 0.0)
+
+        // Single lock acquisition per event: updates counters, tap-recovery state,
+        // move throttling, and appends the normalized event.
+        let outcome: (recorded: Bool, shouldDeactivateFallback: Bool) = stateLock.withLock {
+            guard !isStopped else { return (false, false) }
+
+            var shouldDeactivateFallback = false
+            switch source {
+            case .eventTap:
+                receivedEventCount &+= 1
+                if !isTapActive {
+                    isTapActive = true
+                    tapActiveFlag.store(true, ordering: .releasing)
+                    shouldDeactivateFallback = globalNSMonitor != nil || localNSMonitor != nil || nsMonitorsInstallPending
+                }
+            case .nsEventFallback:
+                guard !isTapActive else { return (false, false) }
+            }
+
+            guard isInside else { return (false, shouldDeactivateFallback) }
+
+            let timestamp = max(0, uptime - startTime)
+            if throttleMove,
+               moveThrottleInterval > 0,
+               let lastMove = lastMoveTimestamp,
+               timestamp >= lastMove,
+               (timestamp - lastMove) < moveThrottleInterval {
+                return (false, shouldDeactivateFallback)
+            }
+
+            if throttleMove {
+                lastMoveTimestamp = timestamp
+            }
+
+            events.append(CursorEvent(timestamp: timestamp, x: normalized.x, y: normalized.y, type: type))
+            if source == .nsEventFallback {
+                nsEventCount &+= 1
+            }
+            return (true, shouldDeactivateFallback)
+        }
+
+        if outcome.shouldDeactivateFallback {
+            deactivateNSEventFallback()
+        }
+        return outcome.recorded
     }
 
     // MARK: - Deinit

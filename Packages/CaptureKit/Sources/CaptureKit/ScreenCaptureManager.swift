@@ -45,13 +45,120 @@ public enum ScreenCaptureManager {
 
     // MARK: - Window Capture
 
+    public struct WindowCaptureBundle: Sendable {
+        public let result: CaptureResult
+        public let desktopBackground: CGImage?
+
+        public init(result: CaptureResult, desktopBackground: CGImage?) {
+            self.result = result
+            self.desktopBackground = desktopBackground
+        }
+    }
+
+    /// Default padding around a captured window for frosted-glass desktop
+    /// backdrop compositing: 4% of the shorter pixel side (minimum 30) plus
+    /// 20px shadow blur headroom.
+    public static func defaultFrostedBackdropPadding(pixelSize: CGSize) -> CGFloat {
+        let shorter = min(pixelSize.width, pixelSize.height)
+        return max(30, shorter * 0.04) + 20
+    }
+
+    static func desktopBackdropCropRect(
+        windowFrame: CGRect,
+        displayFrame: CGRect,
+        padding: CGFloat
+    ) -> CGRect {
+        let cropRect = CGRect(
+            x: windowFrame.origin.x - displayFrame.origin.x - padding,
+            y: windowFrame.origin.y - displayFrame.origin.y - padding,
+            width: windowFrame.width + padding * 2,
+            height: windowFrame.height + padding * 2
+        )
+        let displayBounds = CGRect(x: 0, y: 0, width: displayFrame.width, height: displayFrame.height)
+        return cropRect.intersection(displayBounds)
+    }
+
+    /// Capture a window and (optionally) the desktop behind it using a single
+    /// `SCShareableContent` snapshot. When `captureDesktopBackground` is true,
+    /// both `SCScreenshotManager.captureImage` calls run concurrently.
+    public static func captureWindowWithDesktopBackground(
+        windowID: CGWindowID,
+        includeShadow: Bool = false,
+        showsCursor: Bool = false,
+        captureDesktopBackground: Bool,
+        desktopPadding: (@Sendable (_ pixelSize: CGSize) -> CGFloat)? = nil
+    ) async throws -> WindowCaptureBundle {
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+        let (scWindow, display) = try resolveWindowAndDisplay(windowID: windowID, in: content)
+
+        let (windowFilter, windowConfig) = try makeWindowCaptureFilterAndConfig(
+            scWindow: scWindow,
+            display: display,
+            includeShadow: includeShadow,
+            showsCursor: showsCursor
+        )
+
+        let image: CGImage
+        let desktopBackground: CGImage?
+
+        if captureDesktopBackground {
+            let pixelSize = CGSize(width: windowConfig.width, height: windowConfig.height)
+            let padding = desktopPadding?(pixelSize) ?? defaultFrostedBackdropPadding(pixelSize: pixelSize)
+            let (bgFilter, bgConfig) = try makeDesktopBehindWindowFilterAndConfig(
+                scWindow: scWindow,
+                display: display,
+                padding: padding
+            )
+
+            async let capturedWindow = SCScreenshotManager.captureImage(
+                contentFilter: windowFilter,
+                configuration: windowConfig
+            )
+            async let capturedBackground = SCScreenshotManager.captureImage(
+                contentFilter: bgFilter,
+                configuration: bgConfig
+            )
+
+            let (windowImage, backgroundImage) = try await (capturedWindow, capturedBackground)
+            image = windowImage
+            desktopBackground = backgroundImage
+        } else {
+            image = try await SCScreenshotManager.captureImage(
+                contentFilter: windowFilter,
+                configuration: windowConfig
+            )
+            desktopBackground = nil
+        }
+
+        let result = CaptureResult(
+            image: image,
+            mode: .window,
+            captureRect: scWindow.frame,
+            windowName: scWindow.title,
+            appName: scWindow.owningApplication?.applicationName,
+            appBundleIdentifier: scWindow.owningApplication?.bundleIdentifier,
+            displayID: display.displayID
+        )
+        return WindowCaptureBundle(result: result, desktopBackground: desktopBackground)
+    }
+
     public static func captureWindow(
         windowID: CGWindowID,
         includeShadow: Bool = true,
         showsCursor: Bool = false
     ) async throws -> CaptureResult {
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+        try await captureWindowWithDesktopBackground(
+            windowID: windowID,
+            includeShadow: includeShadow,
+            showsCursor: showsCursor,
+            captureDesktopBackground: false
+        ).result
+    }
 
+    private static func resolveWindowAndDisplay(
+        windowID: CGWindowID,
+        in content: SCShareableContent
+    ) throws -> (SCWindow, SCDisplay) {
         guard let scWindow = content.windows.first(where: { $0.windowID == windowID }) else {
             throw CaptureError.windowNotFound(windowID)
         }
@@ -64,6 +171,15 @@ public enum ScreenCaptureManager {
             throw CaptureError.noDisplayFound
         }
 
+        return (scWindow, display)
+    }
+
+    private static func makeWindowCaptureFilterAndConfig(
+        scWindow: SCWindow,
+        display: SCDisplay,
+        includeShadow: Bool,
+        showsCursor: Bool
+    ) throws -> (SCContentFilter, SCStreamConfiguration) {
         let filter: SCContentFilter
         let config = SCStreamConfiguration()
         config.captureResolution = .best
@@ -103,20 +219,35 @@ public enum ScreenCaptureManager {
             config.height = Int(localRect.height * scaleFactor)
         }
 
-        let image = try await SCScreenshotManager.captureImage(
-            contentFilter: filter,
-            configuration: config
-        )
+        return (filter, config)
+    }
 
-        return CaptureResult(
-            image: image,
-            mode: .window,
-            captureRect: scWindow.frame,
-            windowName: scWindow.title,
-            appName: scWindow.owningApplication?.applicationName,
-            appBundleIdentifier: scWindow.owningApplication?.bundleIdentifier,
-            displayID: display.displayID
+    private static func makeDesktopBehindWindowFilterAndConfig(
+        scWindow: SCWindow,
+        display: SCDisplay,
+        padding: CGFloat
+    ) throws -> (SCContentFilter, SCStreamConfiguration) {
+        // Capture the entire display EXCLUDING the target window.
+        let filter = SCContentFilter(display: display, excludingWindows: [scWindow])
+        let config = SCStreamConfiguration()
+        config.captureResolution = .best
+        config.showsCursor = false
+
+        // Crop to the window area + padding, in display-local coordinates.
+        let cropRect = desktopBackdropCropRect(
+            windowFrame: scWindow.frame,
+            displayFrame: display.frame,
+            padding: padding
         )
+        guard !cropRect.isEmpty else {
+            throw CaptureError.captureFailed("Window background is not visible")
+        }
+
+        config.sourceRect = cropRect
+        let scaleFactor = CGFloat(filter.pointPixelScale)
+        config.width = Int(cropRect.width * scaleFactor)
+        config.height = Int(cropRect.height * scaleFactor)
+        return (filter, config)
     }
 
     // MARK: - Multi-Window Capture
@@ -240,40 +371,12 @@ public enum ScreenCaptureManager {
         padding: CGFloat
     ) async throws -> CGImage {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-
-        guard let scWindow = content.windows.first(where: { $0.windowID == windowID }) else {
-            throw CaptureError.windowNotFound(windowID)
-        }
-
-        let windowCenter = CGPoint(x: scWindow.frame.midX, y: scWindow.frame.midY)
-        guard let display = content.displays.first(where: { $0.frame.contains(windowCenter) })
-            ?? content.displays.first else {
-            throw CaptureError.noDisplayFound
-        }
-
-        // Capture the entire display EXCLUDING the target window.
-        let filter = SCContentFilter(display: display, excludingWindows: [scWindow])
-        let config = SCStreamConfiguration()
-        config.captureResolution = .best
-        config.showsCursor = false
-
-        // Crop to the window area + padding, in display-local coordinates.
-        var cropRect = CGRect(
-            x: scWindow.frame.origin.x - display.frame.origin.x - padding,
-            y: scWindow.frame.origin.y - display.frame.origin.y - padding,
-            width: scWindow.frame.width + padding * 2,
-            height: scWindow.frame.height + padding * 2
+        let (scWindow, display) = try resolveWindowAndDisplay(windowID: windowID, in: content)
+        let (filter, config) = try makeDesktopBehindWindowFilterAndConfig(
+            scWindow: scWindow,
+            display: display,
+            padding: padding
         )
-        let displayBounds = CGRect(x: 0, y: 0, width: display.frame.width, height: display.frame.height)
-        cropRect = cropRect.intersection(displayBounds)
-        guard !cropRect.isEmpty else {
-            throw CaptureError.captureFailed("Window background is not visible")
-        }
-
-        config.sourceRect = cropRect
-        let scaleFactor = CGFloat(filter.pointPixelScale)
-        config.width = Int(cropRect.width * scaleFactor)
-        config.height = Int(cropRect.height * scaleFactor)
 
         return try await SCScreenshotManager.captureImage(
             contentFilter: filter,

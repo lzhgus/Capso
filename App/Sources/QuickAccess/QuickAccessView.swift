@@ -32,15 +32,19 @@ struct QuickAccessView: View {
     let onDragEnded: (Bool) -> Void
     let onHoverChanged: (Bool) -> Void
     let onClose: () -> Void
+    var dragFileStore: QuickAccessDragFileStore = .shared
+    var preferredFileState: QuickAccessPreferredFileState? = nil
+    var preferredFileURLProvider: () -> URL? = { nil }
+    var isAutoSavePendingProvider: () -> Bool = { false }
 
     @State private var isHovering = false
     @State private var hoveredAction: HoverAction?
     @State private var visualState: PanelUploadState = .idle
     @State private var uploadAttemptGate = UploadAttemptGate()
     @State private var didStartAutoUpload = false
-    @State private var dragFileStore = QuickAccessDragFileStore()
     @State private var dragFileID = UUID()
     @State private var preparedDragFileURL: URL?
+    @State private var ownsPreparedDragFile = false
     @State private var dragPreparationTask: Task<Void, Never>?
     @State private var dragError: QuickAccessDragFileStoreError?
     @State private var didDropDragFile = false
@@ -106,6 +110,14 @@ struct QuickAccessView: View {
         .onAppear {
             isFocused = false
             startAutoUploadIfNeeded()
+            if (preferredFileState?.dragPreparationRequestCount ?? 0) > 0 {
+                prepareDragFileIfNeeded()
+            }
+        }
+        .onChange(of: preferredFileState?.dragPreparationRequestCount ?? 0) { _, count in
+            if count > 0 {
+                prepareDragFileIfNeeded()
+            }
         }
         .onDisappear { cleanupPreparedDragFile() }
         .focusable()
@@ -325,7 +337,7 @@ struct QuickAccessView: View {
                 thumbnail: thumbnail,
                 dragImageSize: Self.thumbnailSize,
                 fileURLProvider: dragFileURL,
-                dragImageProvider: { ImageUtilities.nsImage(from: captureImage) },
+                dragImageProvider: { thumbnail },
                 onDragStarted: onDragStarted,
                 onDragEnded: { dropped in
                     if dropped { didDropDragFile = true }
@@ -362,15 +374,27 @@ struct QuickAccessView: View {
         String(localized: "Drag unavailable because the temporary screenshot file could not be created")
     }
 
+    private func reusablePreferredFileURL() -> URL? {
+        guard let preferredURL = preferredFileURLProvider(),
+              QuickAccessDragFileStore.fileURLMatchesOutput(preferredURL, output: screenshotOutput) else {
+            return nil
+        }
+        return preferredURL
+    }
+
     private func dragFileURL() -> URL? {
+        if let preferredURL = reusablePreferredFileURL() {
+            dragError = nil
+            return preferredURL
+        }
+
         if let preparedDragFileURL,
            FileManager.default.isReadableFile(atPath: preparedDragFileURL.path) {
             return preparedDragFileURL
         }
 
-        prepareDragFileIfNeeded()
-
         do {
+            let preferredURL = preferredFileURLProvider()
             let url = try dragFileStore.fileURL(
                 for: captureImage,
                 id: dragFileID,
@@ -378,9 +402,12 @@ struct QuickAccessView: View {
                 date: capturedAt,
                 sourceAppName: sourceAppName,
                 sourceWindowTitle: sourceWindowTitle,
-                template: screenshotFilenameTemplate
+                template: screenshotFilenameTemplate,
+                preferredFileURL: preferredURL
             )
+            let isReusedPreferred = preferredURL.map { $0.standardizedFileURL == url.standardizedFileURL } ?? false
             preparedDragFileURL = url
+            ownsPreparedDragFile = !isReusedPreferred
             dragError = nil
             return url
         } catch let error as QuickAccessDragFileStoreError {
@@ -393,8 +420,16 @@ struct QuickAccessView: View {
     }
 
     private func prepareDragFileIfNeeded() {
+        if let preferredURL = reusablePreferredFileURL() {
+            preparedDragFileURL = preferredURL
+            ownsPreparedDragFile = false
+            dragError = nil
+            return
+        }
+        guard !isAutoSavePendingProvider() else { return }
         guard preparedDragFileURL == nil, dragPreparationTask == nil else { return }
 
+        let store = dragFileStore
         let image = captureImage
         let id = dragFileID
         let output = screenshotOutput
@@ -402,43 +437,56 @@ struct QuickAccessView: View {
         let sourceAppName = sourceAppName
         let sourceWindowTitle = sourceWindowTitle
         let template = screenshotFilenameTemplate
+        let preferredURL = preferredFileURLProvider()
 
         dragPreparationTask = Task { @MainActor in
-            let result = await Task.detached(priority: .utility) { () -> DragPreparationResult in
-                let store = QuickAccessDragFileStore()
-                do {
-                    let url = try store.fileURL(
-                        for: image,
-                        id: id,
-                        output: output,
-                        date: date,
-                        sourceAppName: sourceAppName,
-                        sourceWindowTitle: sourceWindowTitle,
-                        template: template
-                    )
-                    return .success(url)
-                } catch let error as QuickAccessDragFileStoreError {
-                    return .failure(error)
-                } catch {
-                    return .failure(.storageUnavailable)
-                }
-            }.value
+            let result: DragPreparationResult
+            do {
+                let url = try await store.prepareFileURL(
+                    for: image,
+                    id: id,
+                    output: output,
+                    date: date,
+                    sourceAppName: sourceAppName,
+                    sourceWindowTitle: sourceWindowTitle,
+                    template: template,
+                    preferredFileURL: preferredURL
+                )
+                result = .success(url)
+            } catch let error as QuickAccessDragFileStoreError {
+                result = .failure(error)
+            } catch {
+                result = .failure(.storageUnavailable)
+            }
 
             dragPreparationTask = nil
+            let latestPreferred = preferredFileURLProvider()
             if Task.isCancelled {
                 if case .success(let url) = result {
-                    try? FileManager.default.removeItem(at: url)
+                    let isReused = latestPreferred.map { $0.standardizedFileURL == url.standardizedFileURL } ?? false
+                    if !isReused {
+                        Task.detached(priority: .utility) {
+                            try? store.removeFile(for: id)
+                            try? FileManager.default.removeItem(at: url)
+                        }
+                    }
                 }
                 return
             }
 
             switch result {
             case .success(let url):
+                let isReused = latestPreferred.map { $0.standardizedFileURL == url.standardizedFileURL } ?? false
                 if let preparedDragFileURL, preparedDragFileURL != url {
-                    try? FileManager.default.removeItem(at: url)
+                    if !isReused {
+                        Task.detached(priority: .utility) {
+                            try? FileManager.default.removeItem(at: url)
+                        }
+                    }
                     return
                 }
                 preparedDragFileURL = url
+                ownsPreparedDragFile = !isReused
                 dragError = nil
             case .failure(let error):
                 dragError = error
@@ -450,15 +498,25 @@ struct QuickAccessView: View {
         dragPreparationTask?.cancel()
         dragPreparationTask = nil
 
-        // The app that received a dropped file may read it long after the card closes; stale-file pruning removes it later.
-        guard !didDropDragFile else { return }
-
-        if let preparedDragFileURL {
-            try? FileManager.default.removeItem(at: preparedDragFileURL)
-            self.preparedDragFileURL = nil
+        // The app that received a dropped file may read it long after the card closes;
+        // relinquish the in-memory pin so stale-file pruning removes it once it ages out.
+        if didDropDragFile {
+            dragFileStore.releaseCacheEntry(for: dragFileID)
+            return
         }
 
-        try? dragFileStore.removeFile(for: dragFileID)
+        let ownedURL = ownsPreparedDragFile ? preparedDragFileURL : nil
+        preparedDragFileURL = nil
+        ownsPreparedDragFile = false
+
+        let store = dragFileStore
+        let id = dragFileID
+        Task.detached(priority: .utility) {
+            if let ownedURL {
+                try? FileManager.default.removeItem(at: ownedURL)
+            }
+            try? store.removeFile(for: id)
+        }
     }
 
     private func performUpload() async {

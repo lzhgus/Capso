@@ -33,22 +33,37 @@ struct EditorTimelineView: View {
                     trimHandle(
                         time: coordinator.effectiveStartTime,
                         trackWidth: trackWidth,
-                        edge: .leading
-                    ) { newTime in
-                        coordinator.setHeadTrim(to: newTime)
-                    }
+                        edge: .leading,
+                        onDrag: { newTime in
+                            coordinator.setHeadTrim(to: newTime, exact: false)
+                        },
+                        onEnd: { newTime in
+                            coordinator.setHeadTrim(to: newTime, exact: true)
+                            coordinator.commitExactSeekIfNeeded()
+                        }
+                    )
 
                     // Tail trim handle
                     trimHandle(
                         time: coordinator.effectiveEndTime,
                         trackWidth: trackWidth,
-                        edge: .trailing
-                    ) { newTime in
-                        coordinator.setTailTrim(to: newTime)
-                    }
+                        edge: .trailing,
+                        onDrag: { newTime in
+                            coordinator.setTailTrim(to: newTime, exact: false)
+                        },
+                        onEnd: { newTime in
+                            coordinator.setTailTrim(to: newTime, exact: true)
+                            coordinator.commitExactSeekIfNeeded()
+                        }
+                    )
 
-                    // Playhead
-                    playhead(trackWidth: trackWidth)
+                    // Playhead (isolated subview so 30Hz currentTime updates
+                    // don't invalidate the rest of the timeline)
+                    TimelinePlayheadView(
+                        coordinator: coordinator,
+                        trackWidth: trackWidth,
+                        trackHeight: trimTrackHeight
+                    )
                 }
                 .contentShape(Rectangle())
                 .gesture(trackScrubGesture(trackWidth: trackWidth))
@@ -62,26 +77,7 @@ struct EditorTimelineView: View {
         }
     }
 
-    // MARK: - Playhead
-
-    private func playhead(trackWidth: Double) -> some View {
-        let x = timeToX(coordinator.currentTime, in: trackWidth)
-        let handleWidth: Double = 12
-        let offsetX = max(0, min(trackWidth - handleWidth, x - handleWidth / 2))
-
-        return VStack(spacing: 0) {
-            Circle()
-                .fill(Color.accentColor)
-                .frame(width: 10, height: 10)
-
-            Rectangle()
-                .fill(Color.accentColor)
-                .frame(width: 2, height: trimTrackHeight - 10)
-        }
-        .frame(width: handleWidth, height: trimTrackHeight, alignment: .top)
-        .offset(x: offsetX)
-        .allowsHitTesting(false)
-    }
+    // MARK: - Scrub Gesture
 
     private func trackScrubGesture(trackWidth: Double) -> some Gesture {
         DragGesture(minimumDistance: 0)
@@ -89,8 +85,8 @@ struct EditorTimelineView: View {
                 beginScrubbing()
                 scrub(to: value.location.x, trackWidth: trackWidth)
             }
-            .onEnded { _ in
-                endScrubbing()
+            .onEnded { value in
+                endScrubbing(at: value.location.x, trackWidth: trackWidth)
             }
     }
 
@@ -100,7 +96,8 @@ struct EditorTimelineView: View {
         time: TimeInterval,
         trackWidth: Double,
         edge: HorizontalEdge,
-        onDrag: @escaping (TimeInterval) -> Void
+        onDrag: @escaping (TimeInterval) -> Void,
+        onEnd: @escaping (TimeInterval) -> Void
     ) -> some View {
         let x = timeToX(time, in: trackWidth)
         let handleWidth: Double = 10
@@ -136,6 +133,11 @@ struct EditorTimelineView: View {
                     let newTime = xToTime(value.location.x, in: trackWidth)
                     let clamped = max(0, min(coordinator.duration, newTime))
                     onDrag(clamped)
+                }
+                .onEnded { value in
+                    let newTime = xToTime(value.location.x, in: trackWidth)
+                    let clamped = max(0, min(coordinator.duration, newTime))
+                    onEnd(clamped)
                 }
         )
         .help(edge == .leading ? "Drag to trim start" : "Drag to trim end")
@@ -204,15 +206,46 @@ struct EditorTimelineView: View {
     private func scrub(to x: Double, trackWidth: Double) {
         let clampedX = max(0, min(trackWidth, x))
         let time = xToTime(clampedX, in: trackWidth)
-        coordinator.seek(to: time)
+        coordinator.scrub(to: time)
     }
 
-    private func endScrubbing() {
+    private func endScrubbing(at x: Double, trackWidth: Double) {
         guard isScrubbingTimeline else { return }
         isScrubbingTimeline = false
+        let clampedX = max(0, min(trackWidth, x))
+        let time = xToTime(clampedX, in: trackWidth)
         if shouldResumePlaybackAfterScrub {
-            coordinator.play()
+            coordinator.play(from: time)
+        } else {
+            coordinator.seek(to: time, exact: true)
         }
         shouldResumePlaybackAfterScrub = false
+    }
+}
+
+private struct TimelinePlayheadView: View {
+    let coordinator: EditorCoordinator
+    let trackWidth: Double
+    let trackHeight: Double
+
+    var body: some View {
+        let x = coordinator.duration > 0
+            ? (coordinator.currentTime / coordinator.duration) * trackWidth
+            : 0
+        let handleWidth: Double = 12
+        let offsetX = max(0, min(trackWidth - handleWidth, x - handleWidth / 2))
+
+        VStack(spacing: 0) {
+            Circle()
+                .fill(Color.accentColor)
+                .frame(width: 10, height: 10)
+
+            Rectangle()
+                .fill(Color.accentColor)
+                .frame(width: 2, height: trackHeight - 10)
+        }
+        .frame(width: handleWidth, height: trackHeight, alignment: .top)
+        .offset(x: offsetX)
+        .allowsHitTesting(false)
     }
 }

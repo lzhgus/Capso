@@ -25,8 +25,89 @@ final class HistoryCoordinator {
         }
     }
 
+    private struct LoadedHistorySnapshot: Sendable {
+        let snapshot: HistorySnapshot
+        let groupedEntries: [(String, [HistoryEntry])]
+        let persistedCloudURLs: [(UUID, String)]
+    }
+
+    private struct DetachedDragCleanup: Sendable {
+        let ids: [UUID]
+        let managedURLs: [URL]
+    }
+
+    private enum PreparedHistoryClipboardPayload: Sendable {
+        case image(PreparedClipboardPayload)
+        case fileURL(URL, temporaryDragFileID: UUID?)
+    }
+
+    @MainActor
+    private final class InFlightThumbnailLoad {
+        let entryID: UUID
+        let workerTask: Task<CGImage?, Never>
+        private var activeWaiterIDs: Set<UUID> = []
+        private var cancelledWaiterIDs: Set<UUID> = []
+        private var continuations: [UUID: CheckedContinuation<NSImage?, Never>] = [:]
+        private(set) var isFinished = false
+        private(set) var result: NSImage?
+
+        init(entryID: UUID, workerTask: Task<CGImage?, Never>) {
+            self.entryID = entryID
+            self.workerTask = workerTask
+        }
+
+        func registerWaiter(_ waiterID: UUID) {
+            activeWaiterIDs.insert(waiterID)
+        }
+
+        func attachContinuation(
+            _ continuation: CheckedContinuation<NSImage?, Never>,
+            for waiterID: UUID
+        ) {
+            if cancelledWaiterIDs.contains(waiterID) {
+                continuation.resume(returning: nil)
+                return
+            }
+            if isFinished {
+                continuation.resume(returning: result)
+                return
+            }
+            continuations[waiterID] = continuation
+        }
+
+        /// Removes a cancelled waiter and wakes its continuation immediately.
+        /// Returns `true` when the last active waiter cancelled and the underlying
+        /// detached decode task should be cancelled.
+        func cancelWaiter(_ waiterID: UUID) -> Bool {
+            cancelledWaiterIDs.insert(waiterID)
+            activeWaiterIDs.remove(waiterID)
+            if let continuation = continuations.removeValue(forKey: waiterID) {
+                continuation.resume(returning: nil)
+            }
+            guard !isFinished, activeWaiterIDs.isEmpty else {
+                return false
+            }
+            isFinished = true
+            result = nil
+            return true
+        }
+
+        func finish(with image: NSImage?) {
+            guard !isFinished else { return }
+            isFinished = true
+            result = image
+            let pending = continuations
+            continuations.removeAll()
+            activeWaiterIDs.removeAll()
+            for continuation in pending.values {
+                continuation.resume(returning: image)
+            }
+        }
+    }
+
     private enum HistorySaveError: Error {
         case pngEncodingFailed
+        case imageEncodingFailed
     }
 
     let settings: AppSettings
@@ -40,7 +121,11 @@ final class HistoryCoordinator {
     private(set) var pdfImportError: String?
     private(set) var totalSize: Int64 = 0
     private var filterCounts: [HistoryFilter: Int] = [:]
-    @ObservationIgnored private var hasLoadedFilterCounts = false
+    @ObservationIgnored private var loadTask: Task<Void, Never>?
+    @ObservationIgnored private var loadGeneration: UInt64 = 0
+    #if DEBUG
+    @ObservationIgnored private(set) var loadEntriesCallCountForTesting: Int = 0
+    #endif
     @ObservationIgnored
     private let thumbnailCache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
@@ -48,6 +133,13 @@ final class HistoryCoordinator {
         cache.totalCostLimit = 64 * 1024 * 1024
         return cache
     }()
+    @ObservationIgnored private var inFlightThumbnailLoads: [String: InFlightThumbnailLoad] = [:]
+    /// Test seam. Production decodes thumbnails via ImageIO off the main actor;
+    /// tests can override this to observe deduplication and cancellation.
+    @ObservationIgnored
+    var thumbnailDecoder: @Sendable (URL) async -> CGImage? = { url in
+        HistoryCoordinator.decodeThumbnailImage(at: url)
+    }
     var currentFilter: HistoryFilter = .all
     /// Cloud sharing coordinator — set by AppDelegate after creation.
     /// Non-nil only when cloud sharing is configured.
@@ -64,8 +156,12 @@ final class HistoryCoordinator {
     private var pinnedControllers: [PinnedScreenshotController] = []
     private let dragFileStore: QuickAccessDragFileStore
     private var dragFileURLs: [UUID: URL] = [:]
-    private var dragPreparationTasks: [UUID: Task<Void, Never>] = [:]
-    @ObservationIgnored private var dragPreparationTokens: [UUID: UUID] = [:]
+    @ObservationIgnored private var dragFileOutputOptions: [UUID: ScreenshotOutputOptions] = [:]
+    @ObservationIgnored private var copyTask: Task<Void, Never>?
+    @ObservationIgnored private var activeCopyToken: UUID?
+    @ObservationIgnored private var editLoadTask: Task<Void, Never>?
+    @ObservationIgnored private var activeEditLoadToken: UUID?
+    @ObservationIgnored private var activeEditEntryID: UUID?
     private var pendingCloudURLs = PendingHistoryCloudURLTracker()
     @ObservationIgnored private(set) var pdfImportTask: Task<Void, Never>?
     @ObservationIgnored private var cancellingPDFImportTask: Task<Void, Never>?
@@ -74,12 +170,18 @@ final class HistoryCoordinator {
     init(
         settings: AppSettings,
         store: HistoryStore? = nil,
-        dragFileStore: QuickAccessDragFileStore = QuickAccessDragFileStore()
+        dragFileStore: QuickAccessDragFileStore? = nil
     ) {
         self.settings = settings
         self.store = store ?? (try? HistoryStore())
-        self.dragFileStore = dragFileStore
+        self.dragFileStore = dragFileStore ?? .shared
     }
+
+    #if DEBUG
+    var dragFileStoreForTesting: QuickAccessDragFileStore {
+        dragFileStore
+    }
+    #endif
 
     var activeCollection: HistoryCollectionSummary? {
         guard let activeCollectionID else { return nil }
@@ -114,52 +216,145 @@ final class HistoryCoordinator {
 
     // MARK: - Data Loading
 
-    func loadEntries() {
-        guard let store else { return }
-        persistHeldCloudURLs(using: store)
-        do {
-            entries = try store.fetchAll(filter: currentFilter)
-            groupedEntries = Self.groupEntriesByDate(entries)
-            collections = try store.fetchCollectionSummaries()
-            if let activeCollectionID {
-                if collections.contains(where: { $0.id == activeCollectionID }) {
-                    activeCollectionEntries = try store.fetchCollectionEntries(collectionID: activeCollectionID)
-                } else {
-                    self.activeCollectionID = nil
-                    activeCollectionEntries = []
+    @discardableResult
+    func loadEntries() -> Task<Void, Never>? {
+        guard let store else { return nil }
+
+        loadTask?.cancel()
+        loadGeneration &+= 1
+        let generation = loadGeneration
+        let filter = currentFilter
+        let requestedActiveCollectionID = activeCollectionID
+        let heldURLs = pendingCloudURLs.heldURLsForPersistence
+
+        #if DEBUG
+        loadEntriesCallCountForTesting += 1
+        #endif
+
+        let task = Task { @MainActor [weak self] in
+            let workerTask = Task.detached(priority: .userInitiated) { () -> LoadedHistorySnapshot? in
+                guard !Task.isCancelled else { return nil }
+                var persistedCloudURLs: [(UUID, String)] = []
+                for (id, cloudURL) in heldURLs {
+                    guard !Task.isCancelled else { return nil }
+                    do {
+                        if try store.setCloudURL(id: id, url: cloudURL) {
+                            persistedCloudURLs.append((id, cloudURL))
+                        }
+                    } catch {
+                        // Keep the URL in the tracker so a later load can retry.
+                        print("Failed to persist pending cloud URL: \(error)")
+                    }
                 }
-            } else {
-                activeCollectionEntries = []
+                guard !Task.isCancelled else { return nil }
+                do {
+                    let snapshot = try store.fetchSnapshot(
+                        filter: filter,
+                        activeCollectionID: requestedActiveCollectionID
+                    )
+                    guard !Task.isCancelled else { return nil }
+                    let grouped = Self.groupEntriesByDate(snapshot.entries)
+                    guard !Task.isCancelled else { return nil }
+                    return LoadedHistorySnapshot(
+                        snapshot: snapshot,
+                        groupedEntries: grouped,
+                        persistedCloudURLs: persistedCloudURLs
+                    )
+                } catch {
+                    print("Failed to load history: \(error)")
+                    return nil
+                }
             }
-            totalSize = try store.totalFileSize()
-            filterCounts = [
-                .all: (try? store.count(filter: .all)) ?? entries.count,
-                .screenshots: (try? store.count(filter: .screenshots)) ?? 0,
-                .recordings: (try? store.count(filter: .recordings)) ?? 0,
-                .collections: collections.count,
-            ]
-            hasLoadedFilterCounts = true
-        } catch {
-            print("Failed to load history: \(error)")
+
+            let loaded = await withTaskCancellationHandler {
+                await workerTask.value
+            } onCancel: {
+                workerTask.cancel()
+            }
+
+            guard let self else { return }
+            if let loaded {
+                for (id, cloudURL) in loaded.persistedCloudURLs {
+                    if self.pendingCloudURLs.heldURL(for: id) == cloudURL {
+                        self.pendingCloudURLs.completePersistence(id: id)
+                    }
+                }
+            }
+
+            guard !Task.isCancelled, self.loadGeneration == generation else { return }
+            self.loadTask = nil
+
+            guard let loaded else { return }
+            self.applyLoadedSnapshot(
+                loaded.snapshot,
+                groupedEntries: loaded.groupedEntries,
+                requestedActiveCollectionID: requestedActiveCollectionID
+            )
         }
+
+        loadTask = task
+        return task
     }
 
-    private static func groupEntriesByDate(_ entries: [HistoryEntry]) -> [(String, [HistoryEntry])] {
+    /// Triggers a fresh asynchronous snapshot load and suspends until MainActor state is updated.
+    func reloadEntries() async {
+        guard let task = loadEntries() else { return }
+        await task.value
+    }
+
+    /// Suspends until the latest in-flight load (if any) finishes.
+    func awaitCurrentLoad() async {
+        await loadTask?.value
+    }
+
+    private func applyLoadedSnapshot(
+        _ snapshot: HistorySnapshot,
+        groupedEntries: [(String, [HistoryEntry])],
+        requestedActiveCollectionID: UUID?
+    ) {
+        entries = snapshot.entries
+        self.groupedEntries = groupedEntries
+        collections = snapshot.collections
+        if activeCollectionID == requestedActiveCollectionID {
+            activeCollectionID = snapshot.activeCollectionID
+            activeCollectionEntries = snapshot.activeCollectionEntries
+        }
+        totalSize = snapshot.totalFileSize
+        filterCounts = snapshot.filterCounts
+    }
+
+    private nonisolated static func groupEntriesByDate(_ entries: [HistoryEntry]) -> [(String, [HistoryEntry])] {
         let calendar = Calendar.current
         let now = Date()
+        let todayLabel = String(localized: "Today")
+        let yesterdayLabel = String(localized: "Yesterday")
+        var weekdayFormatter: DateFormatter?
+        var mediumDateFormatter: DateFormatter?
         var groups: [String: [HistoryEntry]] = [:]
         var order: [String] = []
 
         for entry in entries {
             let key: String
             if calendar.isDateInToday(entry.createdAt) {
-                key = String(localized: "Today")
+                key = todayLabel
             } else if calendar.isDateInYesterday(entry.createdAt) {
-                key = String(localized: "Yesterday")
+                key = yesterdayLabel
             } else if let daysAgo = calendar.dateComponents([.day], from: entry.createdAt, to: now).day, daysAgo < 7 {
-                key = HistoryFormatters.weekday.string(from: entry.createdAt)
+                let formatter = weekdayFormatter ?? {
+                    let formatter = DateFormatter()
+                    formatter.dateFormat = "EEEE"
+                    weekdayFormatter = formatter
+                    return formatter
+                }()
+                key = formatter.string(from: entry.createdAt)
             } else {
-                key = HistoryFormatters.mediumDate.string(from: entry.createdAt)
+                let formatter = mediumDateFormatter ?? {
+                    let formatter = DateFormatter()
+                    formatter.dateFormat = "MMM d, yyyy"
+                    mediumDateFormatter = formatter
+                    return formatter
+                }()
+                key = formatter.string(from: entry.createdAt)
             }
 
             if groups[key] == nil {
@@ -174,9 +369,10 @@ final class HistoryCoordinator {
         }
     }
 
-    func setFilter(_ filter: HistoryFilter) {
+    @discardableResult
+    func setFilter(_ filter: HistoryFilter) -> Task<Void, Never>? {
         currentFilter = filter
-        loadEntries()
+        return loadEntries()
     }
 
     /// Returns all regular screenshots in history (used by the "Add Screenshots to Deck" picker).
@@ -189,6 +385,19 @@ final class HistoryCoordinator {
 
     func openCollection(_ id: UUID) {
         activeCollectionID = id
+        if let store, let detail = try? store.fetchCollectionDetail(collectionID: id) {
+            if let summary = detail.summary {
+                if let existingIndex = collections.firstIndex(where: { $0.id == id }) {
+                    collections[existingIndex] = summary
+                } else {
+                    collections.insert(summary, at: 0)
+                }
+                activeCollectionEntries = detail.entries
+            } else {
+                activeCollectionID = nil
+                activeCollectionEntries = []
+            }
+        }
         loadEntries()
     }
 
@@ -215,7 +424,8 @@ final class HistoryCoordinator {
         guard let store else { return }
         do {
             let orphanedPages = try store.deleteCollection(id: id)
-            removeEntryDirectories(for: orphanedPages, in: store)
+            removeEntryDirectoriesInBackground(for: orphanedPages, in: store)
+            collections.removeAll { $0.id == id }
             if activeCollectionID == id {
                 activeCollectionID = nil
                 activeCollectionEntries = []
@@ -228,10 +438,19 @@ final class HistoryCoordinator {
 
     func addEntries(_ entries: [HistoryEntry], toCollection collectionID: UUID, insertAt index: Int? = nil) {
         guard let store else { return }
-        let screenshotIDs = entries.filter { isScreenshot($0) }.map(\.id)
+        let screenshots = entries.filter { isScreenshot($0) }
+        let screenshotIDs = screenshots.map(\.id)
         guard !screenshotIDs.isEmpty else { return }
         do {
             try store.addEntries(screenshotIDs, toCollection: collectionID, insertAt: index)
+            if activeCollectionID == collectionID {
+                var existingIDs = Set(activeCollectionEntries.map(\.id))
+                let inserted = screenshots.filter { existingIDs.insert($0.id).inserted }
+                if !inserted.isEmpty {
+                    let targetIndex = max(0, min(index ?? activeCollectionEntries.count, activeCollectionEntries.count))
+                    activeCollectionEntries.insert(contentsOf: inserted, at: targetIndex)
+                }
+            }
             loadEntries()
         } catch {
             print("Failed to add entries to collection: \(error)")
@@ -279,8 +498,12 @@ final class HistoryCoordinator {
     func removeEntries(_ entries: [HistoryEntry], fromCollection collectionID: UUID) {
         guard let store, !entries.isEmpty else { return }
         do {
+            let removedIDs = Set(entries.map(\.id))
             let orphanedPages = try store.removeEntries(entries.map(\.id), fromCollection: collectionID)
-            removeEntryDirectories(for: orphanedPages, in: store)
+            removeEntryDirectoriesInBackground(for: orphanedPages, in: store)
+            if activeCollectionID == collectionID {
+                activeCollectionEntries.removeAll { removedIDs.contains($0.id) }
+            }
             loadEntries()
         } catch {
             print("Failed to remove entries from collection: \(error)")
@@ -294,18 +517,96 @@ final class HistoryCoordinator {
         return true
     }
 
-    func addImageFiles(_ urls: [URL], toCollection collectionID: UUID, insertAt index: Int? = nil) {
+    @discardableResult
+    func addImageFiles(
+        _ urls: [URL],
+        toCollection collectionID: UUID,
+        insertAt index: Int? = nil
+    ) -> Task<Void, Never>? {
+        guard let store else { return nil }
         let supported = urls.filter { ImageFileReader.isSupported($0) }
-        guard !supported.isEmpty else { return }
-        var currentIndex = index
-        for url in supported {
-            guard let cgImage = ImageFileReader.image(at: url) else { continue }
-            let title = url.deletingPathExtension().lastPathComponent
-            addImage(cgImage, displayName: title, toCollection: collectionID, insertAt: currentIndex)
-            if let idx = currentIndex {
-                currentIndex = idx + 1
+        guard !supported.isEmpty else { return nil }
+        let entriesDirectory = store.entriesDirectory
+
+        return Task.detached(priority: .userInitiated) { [weak self] in
+            var currentIndex = index
+            var insertedAny = false
+
+            for url in supported {
+                guard !Task.isCancelled else { break }
+                let didInsert = autoreleasepool { () -> Bool in
+                    guard let cgImage = ImageFileReader.image(at: url) else { return false }
+                    let title = url.deletingPathExtension().lastPathComponent
+                    let entryID = UUID()
+                    let entryDir = entriesDirectory.appendingPathComponent(entryID.uuidString, isDirectory: true)
+                    do {
+                        try FileManager.default.createDirectory(at: entryDir, withIntermediateDirectories: true)
+                        let fullImageName = "capture.png"
+                        let fullImageURL = entryDir.appendingPathComponent(fullImageName)
+
+                        let fullImageData: Data
+                        if let rawData = Self.reusablePNGDataIfUnrotated(at: url) {
+                            fullImageData = rawData
+                        } else if let encoded = ImageUtilities.pngData(from: cgImage) {
+                            fullImageData = encoded
+                        } else {
+                            throw HistorySaveError.pngEncodingFailed
+                        }
+                        try fullImageData.write(to: fullImageURL, options: [.atomic])
+
+                        let thumbName = "thumbnail.jpg"
+                        let thumbURL = entryDir.appendingPathComponent(thumbName)
+                        if let thumbData = ThumbnailGenerator.generateThumbnail(from: cgImage) {
+                            try thumbData.write(to: thumbURL, options: [.atomic])
+                        }
+
+                        let entry = HistoryEntry(
+                            id: entryID,
+                            captureMode: .pdfPage,
+                            imageWidth: cgImage.width,
+                            imageHeight: cgImage.height,
+                            sourceAppName: title,
+                            thumbnailFileName: thumbName,
+                            fullImageFileName: fullImageName,
+                            fileSize: Int64(fullImageData.count)
+                        )
+                        try store.insertEntryAndAddToCollection(
+                            entry,
+                            collectionID: collectionID,
+                            insertAt: currentIndex
+                        )
+                        return true
+                    } catch {
+                        try? FileManager.default.removeItem(at: entryDir)
+                        print("Failed to add image file to collection: \(error)")
+                        return false
+                    }
+                }
+
+                if didInsert {
+                    insertedAny = true
+                    if let idx = currentIndex {
+                        currentIndex = idx + 1
+                    }
+                }
+            }
+
+            if insertedAny {
+                await self?.reloadEntries()
             }
         }
+    }
+
+    private nonisolated static func reusablePNGDataIfUnrotated(at url: URL) -> Data? {
+        guard let type = UTType(filenameExtension: url.pathExtension.lowercased()),
+              type.conforms(to: .png),
+              let data = try? Data(contentsOf: url),
+              let metadata = ImageFileReader.containerMetadata(for: data),
+              metadata.type.conforms(to: .png),
+              metadata.orientation == .up else {
+            return nil
+        }
+        return data
     }
 
     func addImage(_ image: CGImage, displayName: String, toCollection collectionID: UUID, insertAt index: Int? = nil) {
@@ -339,7 +640,7 @@ final class HistoryCoordinator {
                     fileSize: Int64(pngData.count)
                 )
                 try store.insertEntryAndAddToCollection(entry, collectionID: collectionID, insertAt: index)
-                await MainActor.run { self.loadEntries() }
+                await self.reloadEntries()
             } catch {
                 try? FileManager.default.removeItem(at: entryDir)
                 print("Failed to add image to collection: \(error)")
@@ -404,6 +705,7 @@ final class HistoryCoordinator {
                 self.pdfImportTask = nil
                 if !Task.isCancelled, let lastCreatedCollectionID, intoCollectionID == nil {
                     self.openCollection(lastCreatedCollectionID)
+                    await self.reloadEntries()
                 }
             }
         }
@@ -518,7 +820,7 @@ final class HistoryCoordinator {
 
         let fileName = url.lastPathComponent
         pdfImportProgress = PDFImportProgress(fileName: fileName, completedPages: 0, totalPages: pageCount)
-        loadEntries()
+        await reloadEntries()
 
         let entriesDirectory = store.entriesDirectory
         let workerTask = Task.detached(priority: .userInitiated) { [weak self] () -> (importedAny: Bool, importedCount: Int) in
@@ -616,11 +918,11 @@ final class HistoryCoordinator {
 
         if !workerResult.importedAny, createdNewCollection {
             _ = try? store.deleteCollection(id: collectionID)
-            loadEntries()
+            await reloadEntries()
             return nil
         }
 
-        loadEntries()
+        await reloadEntries()
         return (collectionID: collectionID, importedCount: workerResult.importedCount)
     }
 
@@ -641,7 +943,8 @@ final class HistoryCoordinator {
         )
         guard let entry else { return }
         totalSize += entry.fileSize
-        if activeCollectionID == collectionID {
+        if activeCollectionID == collectionID,
+           !activeCollectionEntries.contains(where: { $0.id == entry.id }) {
             if let idx = targetInsertIndex {
                 let clamped = max(0, min(activeCollectionEntries.count, idx))
                 activeCollectionEntries.insert(entry, at: clamped)
@@ -711,12 +1014,23 @@ final class HistoryCoordinator {
         return field.stringValue
     }
 
-    private func removeEntryDirectories(for entries: [HistoryEntry], in store: HistoryStore) {
-        let fm = FileManager.default
-        for entry in entries {
-            let entryDir = store.entriesDirectory.appendingPathComponent(entry.id.uuidString, isDirectory: true)
-            try? fm.removeItem(at: entryDir)
-            clearDragFileCache(for: entry)
+    private func removeEntryDirectoriesInBackground(for entries: [HistoryEntry], in store: HistoryStore) {
+        guard !entries.isEmpty else { return }
+        let entryIDs = entries.map(\.id)
+        let dragCleanup = detachDragFileCacheState(for: entryIDs)
+        let dragFileStore = self.dragFileStore
+        let directories = entryIDs.map { store.entryDirectory(for: $0) }
+        Task.detached(priority: .utility) {
+            let fm = FileManager.default
+            for dir in directories {
+                try? fm.removeItem(at: dir)
+            }
+            for fileURL in dragCleanup.managedURLs {
+                try? fm.removeItem(at: fileURL)
+            }
+            for id in dragCleanup.ids {
+                try? dragFileStore.removeFile(for: id)
+            }
         }
     }
 
@@ -1017,64 +1331,114 @@ final class HistoryCoordinator {
         pendingCloudURLs.cancel(id: id)
     }
 
-    private func persistHeldCloudURLs(using store: HistoryStore) {
-        for (id, cloudURL) in pendingCloudURLs.heldURLsForPersistence {
-            do {
-                if try store.setCloudURL(id: id, url: cloudURL) {
-                    pendingCloudURLs.completePersistence(id: id)
-                }
-            } catch {
-                // Keep the URL in the tracker so a later load can retry.
-                print("Failed to persist pending cloud URL: \(error)")
-            }
-        }
-    }
-
     // MARK: - Actions
 
-    func deleteEntry(_ entry: HistoryEntry) {
-        guard let store else { return }
-        do {
-            try store.delete(id: entry.id)
-            let entryDir = store.entriesDirectory.appendingPathComponent(entry.id.uuidString, isDirectory: true)
-            try? FileManager.default.removeItem(at: entryDir)
-            clearDragFileCache(for: entry)
-            loadEntries()
-        } catch {
-            print("Failed to delete history entry: \(error)")
+    @discardableResult
+    func deleteEntry(_ entry: HistoryEntry) -> Task<Void, Never>? {
+        deleteEntries([entry.id])
+    }
+
+    @discardableResult
+    func deleteEntries(_ ids: Set<UUID>) -> Task<Void, Never>? {
+        guard let store, !ids.isEmpty else { return nil }
+
+        loadTask?.cancel()
+        loadGeneration &+= 1
+        cancelInFlightThumbnailLoads(for: ids)
+        let dragCleanup = detachDragFileCacheState(for: ids)
+        let dragFileStore = self.dragFileStore
+        let targetIDs = Array(ids)
+
+        return Task { @MainActor [weak self] in
+            let didDelete = await Task.detached(priority: .userInitiated) { () -> Bool in
+                let fm = FileManager.default
+                for fileURL in dragCleanup.managedURLs {
+                    try? fm.removeItem(at: fileURL)
+                }
+                for id in dragCleanup.ids {
+                    try? dragFileStore.removeFile(for: id)
+                }
+                do {
+                    let directories = try store.deleteEntries(ids: targetIDs)
+                    for entryDir in directories {
+                        try? fm.removeItem(at: entryDir)
+                    }
+                    return true
+                } catch {
+                    print("Failed to delete history entries: \(error)")
+                    return false
+                }
+            }.value
+
+            guard didDelete, let self else { return }
+            await self.reloadEntries()
         }
     }
 
-    func clearAll() {
-        guard let store else { return }
-        do {
-            try HistoryCleanup.clearAll(store: store)
-            clearDragFileCaches()
-            thumbnailCache.removeAllObjects()
-            loadEntries()
-        } catch {
-            print("Failed to clear history: \(error)")
+    @discardableResult
+    func clearAll() -> Task<Void, Never>? {
+        guard let store else { return nil }
+
+        loadTask?.cancel()
+        loadGeneration &+= 1
+        let dragCleanup = detachAllDragFileCacheState()
+        let dragFileStore = self.dragFileStore
+        cancelAllInFlightThumbnailLoads()
+        thumbnailCache.removeAllObjects()
+
+        return Task { @MainActor [weak self] in
+            let didClear = await Task.detached(priority: .userInitiated) { () -> Bool in
+                let fm = FileManager.default
+                for fileURL in dragCleanup.managedURLs {
+                    try? fm.removeItem(at: fileURL)
+                }
+                for id in dragCleanup.ids {
+                    try? dragFileStore.removeFile(for: id)
+                }
+                do {
+                    try HistoryCleanup.clearAll(store: store)
+                    return true
+                } catch {
+                    print("Failed to clear history: \(error)")
+                    return false
+                }
+            }.value
+
+            guard didClear, let self else { return }
+            await self.reloadEntries()
         }
+    }
+
+    private func entryFullImageURL(for entry: HistoryEntry) -> URL? {
+        guard let store else { return nil }
+        return store.entriesDirectory
+            .appendingPathComponent(entry.id.uuidString, isDirectory: true)
+            .appendingPathComponent(entry.fullImageFileName)
+    }
+
+    private func entryThumbnailURL(for entry: HistoryEntry) -> URL? {
+        guard let store else { return nil }
+        return store.entriesDirectory
+            .appendingPathComponent(entry.id.uuidString, isDirectory: true)
+            .appendingPathComponent(entry.thumbnailFileName)
     }
 
     func fullImageURL(for entry: HistoryEntry) -> URL? {
-        guard let store else { return nil }
-        let url = store.entriesDirectory
-            .appendingPathComponent(entry.id.uuidString, isDirectory: true)
-            .appendingPathComponent(entry.fullImageFileName)
+        guard let url = entryFullImageURL(for: entry) else { return nil }
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
     func thumbnailURL(for entry: HistoryEntry) -> URL? {
-        guard let store else { return nil }
-        let url = store.entriesDirectory
-            .appendingPathComponent(entry.id.uuidString, isDirectory: true)
-            .appendingPathComponent(entry.thumbnailFileName)
+        guard let url = entryThumbnailURL(for: entry) else { return nil }
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
+    private func thumbnailCacheKeyString(for entry: HistoryEntry) -> String {
+        "\(entry.id.uuidString):\(entry.fileSize):\(entry.imageWidth)x\(entry.imageHeight)"
+    }
+
     private func thumbnailCacheKey(for entry: HistoryEntry) -> NSString {
-        "\(entry.id.uuidString):\(entry.fileSize):\(entry.imageWidth)x\(entry.imageHeight)" as NSString
+        thumbnailCacheKeyString(for: entry) as NSString
     }
 
     func cachedThumbnail(for entry: HistoryEntry) -> NSImage? {
@@ -1082,20 +1446,115 @@ final class HistoryCoordinator {
     }
 
     func loadThumbnail(for entry: HistoryEntry) async -> NSImage? {
-        let key = thumbnailCacheKey(for: entry)
-        if let cached = thumbnailCache.object(forKey: key) {
+        let keyString = thumbnailCacheKeyString(for: entry)
+        let cacheKey = keyString as NSString
+        if let cached = thumbnailCache.object(forKey: cacheKey) {
             return cached
         }
-        guard let url = thumbnailURL(for: entry) else { return nil }
-        let cgImage: CGImage? = await Task.detached(priority: .utility) {
-            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-            return CGImageSourceCreateImageAtIndex(source, 0, nil)
-        }.value
-        guard let cgImage else { return nil }
+        guard !Task.isCancelled else { return nil }
+        guard let url = entryThumbnailURL(for: entry) else { return nil }
+
+        let load = inFlightThumbnailLoad(forKey: keyString, entryID: entry.id, url: url)
+        let waiterID = UUID()
+        load.registerWaiter(waiterID)
+
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled {
+                    self.cancelThumbnailWaiter(waiterID, forKey: keyString, load: load)
+                    continuation.resume(returning: nil)
+                    return
+                }
+                load.attachContinuation(continuation, for: waiterID)
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                if let self {
+                    self.cancelThumbnailWaiter(waiterID, forKey: keyString, load: load)
+                } else if load.cancelWaiter(waiterID) {
+                    load.workerTask.cancel()
+                }
+            }
+        }
+    }
+
+    private func inFlightThumbnailLoad(forKey key: String, entryID: UUID, url: URL) -> InFlightThumbnailLoad {
+        if let existing = inFlightThumbnailLoads[key] {
+            return existing
+        }
+        let decoder = thumbnailDecoder
+        let workerTask = Task.detached(priority: .utility) { () -> CGImage? in
+            guard !Task.isCancelled else { return nil }
+            return await decoder(url)
+        }
+        let load = InFlightThumbnailLoad(entryID: entryID, workerTask: workerTask)
+        inFlightThumbnailLoads[key] = load
+        Task { @MainActor [weak self] in
+            let cgImage = await workerTask.value
+            if let self {
+                self.finishThumbnailLoad(forKey: key, load: load, cgImage: cgImage)
+            } else {
+                load.finish(with: nil)
+            }
+        }
+        return load
+    }
+
+    private func finishThumbnailLoad(forKey key: String, load: InFlightThumbnailLoad, cgImage: CGImage?) {
+        guard !load.isFinished else { return }
+        let isCurrent = inFlightThumbnailLoads[key] === load
+        if isCurrent {
+            inFlightThumbnailLoads.removeValue(forKey: key)
+        }
+        guard isCurrent, !load.workerTask.isCancelled, let cgImage else {
+            load.finish(with: nil)
+            return
+        }
         let nsImage = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
         let cost = cgImage.bytesPerRow * cgImage.height
-        thumbnailCache.setObject(nsImage, forKey: key, cost: cost)
-        return nsImage
+        thumbnailCache.setObject(nsImage, forKey: key as NSString, cost: cost)
+        load.finish(with: nsImage)
+    }
+
+    private func cancelThumbnailWaiter(_ waiterID: UUID, forKey key: String, load: InFlightThumbnailLoad) {
+        if load.cancelWaiter(waiterID) {
+            if inFlightThumbnailLoads[key] === load {
+                inFlightThumbnailLoads.removeValue(forKey: key)
+            }
+            load.workerTask.cancel()
+        }
+    }
+
+    private func cancelInFlightThumbnailLoads(for entryIDs: Set<UUID>) {
+        let matchingKeys = inFlightThumbnailLoads.compactMap { key, load in
+            entryIDs.contains(load.entryID) ? key : nil
+        }
+        for key in matchingKeys {
+            if let load = inFlightThumbnailLoads.removeValue(forKey: key) {
+                load.workerTask.cancel()
+                load.finish(with: nil)
+            }
+        }
+    }
+
+    private func cancelAllInFlightThumbnailLoads() {
+        let loads = Array(inFlightThumbnailLoads.values)
+        inFlightThumbnailLoads.removeAll()
+        for load in loads {
+            load.workerTask.cancel()
+            load.finish(with: nil)
+        }
+    }
+
+    private nonisolated static func decodeThumbnailImage(at url: URL) -> CGImage? {
+        guard !Task.isCancelled else { return nil }
+        let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions) else { return nil }
+        let decodeOptions: [CFString: Any] = [
+            kCGImageSourceShouldCache: true,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        return CGImageSourceCreateImageAtIndex(source, 0, decodeOptions as CFDictionary)
     }
 
     func loadFullImage(for entry: HistoryEntry) -> CGImage? {
@@ -1103,113 +1562,42 @@ final class HistoryCoordinator {
         return ImageFileReader.image(at: url)
     }
 
-    func dragPreparationTask(for id: UUID) -> Task<Void, Never>? {
-        dragPreparationTasks[id]
-    }
-
-    func prepareDragFile(for entry: HistoryEntry) {
-        guard isScreenshot(entry) else { return }
-        if let cachedURL = dragFileURLs[entry.id] {
-            if FileManager.default.isReadableFile(atPath: cachedURL.path) {
-                return
-            }
-            dragFileURLs[entry.id] = nil
-        }
-
-        guard dragFileURLs[entry.id] == nil,
-              dragPreparationTasks[entry.id] == nil,
-              let fullURL = fullImageURL(for: entry) else { return }
-
-        let id = entry.id
-        let token = UUID()
-        let output = settings.screenshotOutputOptions
-        let date = entry.createdAt
-        let sourceAppName = entry.sourceAppName
-        let sourceWindowTitle = entry.sourceWindowTitle
-        let template = settings.screenshotFilenameTemplate
-        let store = self.dragFileStore
-
-        dragPreparationTokens[id] = token
-        dragPreparationTasks[id] = Task { [weak self] in
-            let workerTask = Task.detached(priority: .utility) { () -> URL? in
-                guard !Task.isCancelled,
-                      let image = ImageFileReader.image(at: fullURL),
-                      !Task.isCancelled else { return nil }
-                return try? store.fileURL(
-                    for: image,
-                    id: id,
-                    output: output,
-                    date: date,
-                    sourceAppName: sourceAppName,
-                    sourceWindowTitle: sourceWindowTitle,
-                    template: template
-                )
-            }
-
-            let preparedURL = await withTaskCancellationHandler {
-                await workerTask.value
-            } onCancel: {
-                workerTask.cancel()
-            }
-            let wasCancelled = Task.isCancelled
-
-            await MainActor.run {
-                guard let self else {
-                    if preparedURL != nil {
-                        try? store.removeFile(for: id)
-                    }
-                    return
-                }
-
-                if self.dragPreparationTokens[id] == token {
-                    self.dragPreparationTokens[id] = nil
-                    self.dragPreparationTasks[id] = nil
-                }
-
-                guard let preparedURL else { return }
-                if let liveURL = self.dragFileURLs[id] {
-                    if preparedURL.standardizedFileURL != liveURL.standardizedFileURL {
-                        try? FileManager.default.removeItem(at: preparedURL)
-                    }
-                    return
-                }
-                if wasCancelled {
-                    if self.dragPreparationTasks[id] == nil {
-                        try? self.dragFileStore.removeFile(for: id)
-                    }
-                    return
-                }
-                self.dragFileURLs[id] = preparedURL
-            }
-        }
+    private func canUseDirectSourceForDrag(sourceURL: URL, output: ScreenshotOutputOptions) -> Bool {
+        guard let sourceFormat = FileFormat(pathExtension: sourceURL.pathExtension) else { return false }
+        return sourceFormat == output.format.fileFormat
     }
 
     func dragFileURL(for entry: HistoryEntry) -> URL? {
-        guard isScreenshot(entry) else { return nil }
-        if let cachedURL = dragFileURLs[entry.id] {
-            if FileManager.default.isReadableFile(atPath: cachedURL.path) {
-                return cachedURL
-            }
-            dragFileURLs[entry.id] = nil
+        guard isScreenshot(entry),
+              let fullURL = fullImageURL(for: entry) else { return nil }
+
+        let output = settings.screenshotOutputOptions
+        if canUseDirectSourceForDrag(sourceURL: fullURL, output: output) {
+            return fullURL
         }
 
-        dragPreparationTasks[entry.id]?.cancel()
-        dragPreparationTasks[entry.id] = nil
-        dragPreparationTokens[entry.id] = nil
+        if let cachedURL = dragFileURLs[entry.id] {
+            if dragFileOutputOptions[entry.id] == output,
+               FileManager.default.isReadableFile(atPath: cachedURL.path) {
+                return cachedURL
+            }
+            clearDragFileCache(for: entry.id)
+        }
 
-        guard let image = loadFullImage(for: entry) else { return nil }
+        guard let image = ImageFileReader.image(at: fullURL) else { return nil }
 
         do {
             let fileURL = try dragFileStore.fileURL(
                 for: image,
                 id: entry.id,
-                output: settings.screenshotOutputOptions,
+                output: output,
                 date: entry.createdAt,
                 sourceAppName: entry.sourceAppName,
                 sourceWindowTitle: entry.sourceWindowTitle,
                 template: settings.screenshotFilenameTemplate
             )
             dragFileURLs[entry.id] = fileURL
+            dragFileOutputOptions[entry.id] = output
             return fileURL
         } catch {
             return nil
@@ -1218,21 +1606,66 @@ final class HistoryCoordinator {
 
     func editEntry(_ entry: HistoryEntry) {
         if !isScreenshot(entry) {
+            cancelPendingEditLoad()
             if let videoURL = fullImageURL(for: entry) {
                 onEditRecording?(HistoryRecordingSource(entry: entry, videoURL: videoURL))
             }
             return
         }
-        guard let image = loadFullImage(for: entry) else { return }
+
+        // Prevent duplicate concurrent loads for the same entry while decoding is already in flight.
+        if editLoadTask != nil, activeEditEntryID == entry.id {
+            return
+        }
+
+        guard let sourceURL = entryFullImageURL(for: entry) else { return }
+
+        cancelPendingEditLoad()
 
         let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }
             ?? NSScreen.main
+        let token = UUID()
+        activeEditLoadToken = token
+        activeEditEntryID = entry.id
 
+        editLoadTask = Task { @MainActor [weak self] in
+            let workerTask = Task.detached(priority: .userInitiated) { () -> CGImage? in
+                guard !Task.isCancelled else { return nil }
+                return ImageFileReader.image(at: sourceURL)
+            }
+            let image = await withTaskCancellationHandler {
+                await workerTask.value
+            } onCancel: {
+                workerTask.cancel()
+            }
+
+            guard let self, !Task.isCancelled, self.activeEditLoadToken == token else { return }
+            self.activeEditLoadToken = nil
+            self.activeEditEntryID = nil
+            self.editLoadTask = nil
+
+            guard let image else { return }
+            self.presentAnnotationEditor(for: entry, image: image, anchorScreen: screen)
+        }
+    }
+
+    private func cancelPendingEditLoad() {
+        editLoadTask?.cancel()
+        editLoadTask = nil
+        activeEditLoadToken = nil
+        activeEditEntryID = nil
+    }
+
+    private func presentAnnotationEditor(
+        for entry: HistoryEntry,
+        image: CGImage,
+        anchorScreen: NSScreen?
+    ) {
         annotationWindow?.close()
         annotationWindow = nil
         let window = AnnotationEditorWindow(
             image: image,
-            anchorScreen: screen,
+            anchorScreen: anchorScreen,
             sourceAppName: entry.sourceAppName,
             sourceWindowTitle: entry.sourceWindowTitle,
             captureDate: entry.createdAt,
@@ -1244,7 +1677,7 @@ final class HistoryCoordinator {
                 return true
             },
             onCopy: { [weak self] rendered in
-                self?.copyScreenshotToClipboard(rendered)
+                self?.copyScreenshotToClipboardAsync(rendered)
                 self?.annotationWindow = nil
             },
             onPin: { [weak self] rendered, frame in
@@ -1315,31 +1748,54 @@ final class HistoryCoordinator {
         }
     }
 
+    private func detachDragFileCacheState(for ids: some Sequence<UUID>) -> DetachedDragCleanup {
+        var removedIDs: [UUID] = []
+        var managedURLs: [URL] = []
+        let managedRoot = dragFileStore.directory.standardizedFileURL.path
+        for id in ids {
+            dragFileOutputOptions[id] = nil
+            if let fileURL = dragFileURLs.removeValue(forKey: id),
+               fileURL.standardizedFileURL.path.hasPrefix(managedRoot + "/") {
+                managedURLs.append(fileURL)
+            }
+            removedIDs.append(id)
+        }
+        return DetachedDragCleanup(ids: removedIDs, managedURLs: managedURLs)
+    }
+
+    private func detachAllDragFileCacheState() -> DetachedDragCleanup {
+        dragFileOutputOptions.removeAll()
+        let managedRoot = dragFileStore.directory.standardizedFileURL.path
+        var ids: [UUID] = []
+        var managedURLs: [URL] = []
+        ids.reserveCapacity(dragFileURLs.count)
+        for (id, fileURL) in dragFileURLs {
+            ids.append(id)
+            if fileURL.standardizedFileURL.path.hasPrefix(managedRoot + "/") {
+                managedURLs.append(fileURL)
+            }
+        }
+        dragFileURLs.removeAll()
+        return DetachedDragCleanup(ids: ids, managedURLs: managedURLs)
+    }
+
     private func clearDragFileCache(for entry: HistoryEntry) {
         clearDragFileCache(for: entry.id)
     }
 
     private func clearDragFileCache(for id: UUID) {
-        dragPreparationTasks[id]?.cancel()
-        dragPreparationTasks[id] = nil
-        dragPreparationTokens[id] = nil
+        dragFileOutputOptions[id] = nil
         if let fileURL = dragFileURLs.removeValue(forKey: id) {
-            try? FileManager.default.removeItem(at: fileURL)
+            removeManagedDragFileIfSafe(fileURL)
         }
         try? dragFileStore.removeFile(for: id)
     }
 
-    private func clearDragFileCaches() {
-        for task in dragPreparationTasks.values {
-            task.cancel()
-        }
-        dragPreparationTasks.removeAll()
-        dragPreparationTokens.removeAll()
-        for (id, fileURL) in dragFileURLs {
-            try? FileManager.default.removeItem(at: fileURL)
-            try? dragFileStore.removeFile(for: id)
-        }
-        dragFileURLs.removeAll()
+    private func removeManagedDragFileIfSafe(_ fileURL: URL) {
+        let managedRoot = dragFileStore.directory.standardizedFileURL.path
+        let targetPath = fileURL.standardizedFileURL.path
+        guard targetPath.hasPrefix(managedRoot + "/") else { return }
+        try? FileManager.default.removeItem(at: fileURL)
     }
 
     @discardableResult
@@ -1348,6 +1804,10 @@ final class HistoryCoordinator {
         preferredFileURL: URL? = nil,
         pasteboard: NSPasteboard = .general
     ) -> Bool {
+        copyTask?.cancel()
+        copyTask = nil
+        activeCopyToken = nil
+
         return ScreenshotClipboard.copy(
             image,
             content: settings.screenshotClipboardContent,
@@ -1358,13 +1818,115 @@ final class HistoryCoordinator {
                FileManager.default.isReadableFile(atPath: preferredFileURL.path) {
                 return preferredFileURL
             }
-            return try self.dragFileStore.fileURL(
+            let tempID = UUID()
+            let fileURL = try self.dragFileStore.fileURL(
                 for: image,
-                id: UUID(),
+                id: tempID,
                 output: self.settings.screenshotOutputOptions,
                 template: self.settings.screenshotFilenameTemplate
             )
+            self.dragFileStore.releaseCacheEntry(for: tempID)
+            return fileURL
         }
+    }
+
+    @discardableResult
+    func copyScreenshotToClipboardAsync(
+        _ image: CGImage,
+        preferredFileURL: URL? = nil,
+        pasteboard: NSPasteboard = .general
+    ) -> Task<Void, Never> {
+        copyTask?.cancel()
+        copyTask = nil
+
+        let token = UUID()
+        activeCopyToken = token
+        let clipboardContent = settings.screenshotClipboardContent
+        let imageFormat = settings.screenshotClipboardFormat
+        let outputOptions = settings.screenshotOutputOptions
+        let filenameTemplate = settings.screenshotFilenameTemplate
+        let dragFileStore = self.dragFileStore
+        let initialChangeCount = pasteboard.changeCount
+
+        let task = Task { @MainActor [weak self] in
+            let workerTask = Task.detached(priority: .userInitiated) { () -> PreparedHistoryClipboardPayload? in
+                guard !Task.isCancelled else { return nil }
+                switch clipboardContent {
+                case .image:
+                    guard let payload = ScreenshotClipboard.prepareImagePayload(
+                        from: image,
+                        format: imageFormat
+                    ) else {
+                        return nil
+                    }
+                    return .image(payload)
+
+                case .filePath:
+                    if let preferredFileURL,
+                       preferredFileURL.isFileURL,
+                       FileManager.default.isReadableFile(atPath: preferredFileURL.path) {
+                        return .fileURL(preferredFileURL, temporaryDragFileID: nil)
+                    }
+                    let tempID = UUID()
+                    guard let fileURL = try? dragFileStore.fileURL(
+                        for: image,
+                        id: tempID,
+                        output: outputOptions,
+                        template: filenameTemplate
+                    ) else {
+                        return nil
+                    }
+                    if Task.isCancelled {
+                        try? dragFileStore.removeFile(for: tempID)
+                        return nil
+                    }
+                    return .fileURL(fileURL, temporaryDragFileID: tempID)
+                }
+            }
+
+            let prepared = await withTaskCancellationHandler {
+                await workerTask.value
+            } onCancel: {
+                workerTask.cancel()
+            }
+
+            guard let self else {
+                if case .fileURL(_, let tempID?) = prepared {
+                    Task.detached(priority: .utility) {
+                        try? dragFileStore.removeFile(for: tempID)
+                    }
+                }
+                return
+            }
+
+            let isCurrent = !Task.isCancelled && self.activeCopyToken == token
+            if isCurrent {
+                self.activeCopyToken = nil
+                self.copyTask = nil
+            }
+
+            guard isCurrent, pasteboard.changeCount == initialChangeCount, let prepared else {
+                if case .fileURL(_, let tempID?) = prepared {
+                    Task.detached(priority: .utility) {
+                        try? dragFileStore.removeFile(for: tempID)
+                    }
+                }
+                return
+            }
+
+            switch prepared {
+            case .image(let payload):
+                ScreenshotClipboard.writePreparedPayload(payload, to: pasteboard)
+            case .fileURL(let fileURL, let tempID):
+                ScreenshotClipboard.writeFilePath(fileURL, to: pasteboard)
+                if let tempID {
+                    dragFileStore.releaseCacheEntry(for: tempID)
+                }
+            }
+        }
+
+        copyTask = task
+        return task
     }
 
     private func pinImage(
@@ -1378,7 +1940,7 @@ final class HistoryCoordinator {
             image: image,
             anchorRect: anchor,
             onCopy: { [weak self] in
-                self?.copyScreenshotToClipboard(image)
+                self?.copyScreenshotToClipboardAsync(image)
             },
             onSave: { [weak self] in
                 self?.saveImageToExportLocation(
@@ -1396,17 +1958,14 @@ final class HistoryCoordinator {
         controller.show()
     }
 
-    private func saveImageToExportLocation(
+    @discardableResult
+    func saveImageToExportLocation(
         _ image: CGImage,
         sourceAppName: String?,
         sourceWindowTitle: String?,
         date: Date
-    ) {
+    ) -> Task<URL?, Never> {
         let output = settings.screenshotOutputOptions
-        guard let data = ImageEncoders.default.encode(
-            image, format: output.format, quality: output.quality
-        ) else { return }
-
         let directory = settings.screenshotMonthlyFolders
             ? FileNaming.monthlyDirectory(in: settings.exportLocation)
             : settings.exportLocation
@@ -1419,22 +1978,85 @@ final class HistoryCoordinator {
             sourceWindowTitle: sourceWindowTitle,
             template: settings.screenshotFilenameTemplate
         )
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try? data.write(to: url)
+
+        return Task { @MainActor in
+            let result = await Task.detached(priority: .userInitiated) { () -> Result<URL, Error> in
+                guard let data = ImageEncoders.default.encode(
+                    image,
+                    format: output.format,
+                    quality: output.quality
+                ) else {
+                    return .failure(HistorySaveError.imageEncodingFailed)
+                }
+                do {
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                    try data.write(to: url, options: [.atomic])
+                    return .success(url)
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+
+            switch result {
+            case .success(let savedURL):
+                return savedURL
+            case .failure(let error):
+                print("Failed to save pinned image to export location: \(error)")
+                return nil
+            }
+        }
     }
 
-    func copyToClipboard(_ entry: HistoryEntry) {
-        guard let sourceURL = fullImageURL(for: entry) else { return }
+    @discardableResult
+    func copyToClipboard(
+        _ entry: HistoryEntry,
+        pasteboard: NSPasteboard = .general
+    ) -> Task<Void, Never>? {
+        copyTask?.cancel()
+        copyTask = nil
+        activeCopyToken = nil
+
+        guard let sourceURL = entryFullImageURL(for: entry) else { return nil }
 
         switch entry.captureMode {
         case .recording, .gif:
-            let pasteboard = NSPasteboard.general
+            guard FileManager.default.fileExists(atPath: sourceURL.path) else { return nil }
             pasteboard.clearContents()
             pasteboard.writeObjects([sourceURL as NSURL])
+            return nil
 
         case .area, .fullscreen, .window, .pdfPage:
-            guard let image = ImageFileReader.image(at: sourceURL) else { return }
-            copyScreenshotToClipboard(image, preferredFileURL: sourceURL)
+            let clipboardContent = settings.screenshotClipboardContent
+            let imageFormat = settings.screenshotClipboardFormat
+
+            if clipboardContent == .filePath {
+                ScreenshotClipboard.writeFilePath(sourceURL, to: pasteboard)
+                return nil
+            }
+
+            let token = UUID()
+            let initialChangeCount = pasteboard.changeCount
+            activeCopyToken = token
+            let task = Task { @MainActor [weak self] in
+                let workerTask = Task.detached(priority: .userInitiated) { () -> PreparedClipboardPayload? in
+                    guard !Task.isCancelled else { return nil }
+                    return ScreenshotClipboard.prepareImagePayload(fromFileURL: sourceURL, format: imageFormat)
+                }
+                let payload = await withTaskCancellationHandler {
+                    await workerTask.value
+                } onCancel: {
+                    workerTask.cancel()
+                }
+
+                guard let self, !Task.isCancelled, self.activeCopyToken == token else { return }
+                self.activeCopyToken = nil
+                self.copyTask = nil
+
+                guard pasteboard.changeCount == initialChangeCount, let payload else { return }
+                ScreenshotClipboard.writePreparedPayload(payload, to: pasteboard)
+            }
+            copyTask = task
+            return task
         }
     }
 
@@ -1655,26 +2277,33 @@ final class HistoryCoordinator {
         }
     }
 
-    func runCleanup() {
-        guard let store else { return }
+    @discardableResult
+    func runCleanup() -> Task<Int, Never>? {
+        guard let store else { return nil }
         let retention = HistoryRetention(rawValue: settings.historyRetention) ?? .oneMonth
-        do {
-            let removed = try HistoryCleanup.enforce(store: store, retention: retention)
-            if removed > 0 {
-                print("History cleanup: removed \(removed) expired entries")
-                loadEntries()
+        guard retention.days != nil else { return nil }
+
+        return Task { @MainActor [weak self] in
+            let removed = await Task.detached(priority: .utility) { () -> Int in
+                do {
+                    return try HistoryCleanup.enforce(store: store, retention: retention)
+                } catch {
+                    print("History cleanup failed: \(error)")
+                    return 0
+                }
+            }.value
+
+            guard removed > 0 else { return 0 }
+            print("History cleanup: removed \(removed) expired entries")
+            if let self {
+                await self.reloadEntries()
             }
-        } catch {
-            print("History cleanup failed: \(error)")
+            return removed
         }
     }
 
     func entryCount(for filter: HistoryFilter) -> Int {
-        if hasLoadedFilterCounts {
-            return filterCounts[filter] ?? 0
-        }
-        guard let store else { return 0 }
-        return (try? store.count(filter: filter)) ?? 0
+        filterCounts[filter] ?? 0
     }
 }
 

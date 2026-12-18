@@ -33,6 +33,23 @@ final class CaptureSelectionActionTests: XCTestCase {
         }
     }
 
+    func testCaptureWindowMarksSelectionActiveImmediatelyAndRejectsReentry() throws {
+        let suiteName = "CaptureSelectionActionTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let coordinator = CaptureCoordinator(settings: AppSettings(defaults: defaults))
+
+        coordinator.captureWindow()
+        XCTAssertTrue(coordinator.isCaptureSelectionActive)
+
+        coordinator.captureAreaToClipboard()
+        XCTAssertEqual(
+            coordinator.pendingAction,
+            .default,
+            "A second capture trigger while window capture is starting must be rejected"
+        )
+    }
+
     private func start(_ action: CaptureCoordinator.PostCaptureAction, on coordinator: CaptureCoordinator) {
         switch action {
         case .default: coordinator.captureArea()

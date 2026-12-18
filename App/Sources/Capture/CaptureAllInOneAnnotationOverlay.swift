@@ -96,6 +96,7 @@ final class CaptureAllInOneAnnotationOverlay {
     }
 
     func close() {
+        session?.invalidate()
         toolbarWindow?.close()
         // Clear hosted SwiftUI views immediately so view-owned monitors
         // (e.g. AnnotationToolShortcutMonitor) tear down before panel deallocation.
@@ -412,6 +413,11 @@ final class AllInOneAnnotationSession: ObservableObject {
     @Published var showsOverflow = false
     @Published var showsTextStylePopover = false
     var isTextStylePopoverPresented = false
+    private let exportController = AnnotationExportController()
+
+    var isExporting: Bool {
+        exportController.isExporting
+    }
 
     let document: AnnotationDocument
     var onRequestCanvasFocus: (() -> Void)?
@@ -558,15 +564,46 @@ final class AllInOneAnnotationSession: ObservableObject {
         }
     }
 
-    private func renderedOutputImage() -> CGImage? {
-        return AnnotationRenderer.render(sourceImage: sourceImage, objects: document.objects)
+    func invalidate() {
+        exportController.invalidate()
+    }
+
+    private struct AllInOneExportEditRevision: Equatable {
+        let sourceImageID: ObjectIdentifier
+        let objectIDs: [ObjectID]
+        let canUndo: Bool
+        let canRedo: Bool
+        let refreshTrigger: Int
+    }
+
+    private func currentExportEditRevision() -> AllInOneExportEditRevision {
+        AllInOneExportEditRevision(
+            sourceImageID: ObjectIdentifier(sourceImage),
+            objectIDs: document.objects.map(\.id),
+            canUndo: document.canUndo,
+            canRedo: document.canRedo,
+            refreshTrigger: refreshTrigger
+        )
     }
 
     func renderImage(afterCommit completion: @escaping (CGImage?) -> Void) {
-        commitEditingTrigger += 1
-        DispatchQueue.main.async { [weak self] in
-            completion(self?.renderedOutputImage())
-        }
+        exportController.export(
+            beforeCommit: { self.commitEditingTrigger += 1 },
+            makeSnapshot: {
+                AnnotationRenderSnapshot(
+                    sourceImage: self.sourceImage,
+                    objects: self.document.objects.map { $0.copy() }
+                )
+            },
+            captureEditGuard: { [weak self] in
+                let snapshotRevision = self?.currentExportEditRevision()
+                return { self?.currentExportEditRevision() == snapshotRevision }
+            },
+            render: { snapshot in
+                AnnotationRenderer.render(sourceImage: snapshot.sourceImage, objects: snapshot.objects)
+            },
+            completion: completion
+        )
     }
 
     func markChanged() {
@@ -659,6 +696,7 @@ private struct AllInOneAnnotationCanvasView: View {
             refreshTrigger: session.refreshTrigger,
             textRegions: session.textRegions,
             commitEditingTrigger: session.commitEditingTrigger,
+            isInteractionDisabled: session.isExporting,
             onDocumentChanged: { session.markChanged() },
             onSwitchToSelect: {
                 session.document.clearSelection()
@@ -679,12 +717,13 @@ private struct AllInOneAnnotationCanvasView: View {
             }
         )
         .background(Color.clear)
+        .allowsHitTesting(!session.isExporting)
         .annotationToolShortcuts(
             currentTool: Binding(
                 get: { session.currentTool },
                 set: { session.switchTool($0) }
             ),
-            isEnabled: !session.isEditingText,
+            isEnabled: !session.isEditingText && !session.isExporting,
             shouldHandleWindow: session.shouldHandleShortcutWindow
         )
     }
@@ -710,6 +749,7 @@ private struct AllInOneAnnotationToolbarView: View {
                 adaptiveToolbar
             }
         }
+        .disabled(session.isExporting)
         .onChange(of: isFontSizeMode) { _, isTextMode in
             if !isTextMode {
                 showsTextStylePopover = false

@@ -19,10 +19,9 @@ struct EditorPlaybackControls: View {
             .buttonStyle(.plain)
             .keyboardShortcut(.space, modifiers: [])
 
-            // Time display
-            Text(coordinator.formatTime(coordinator.currentTime))
-                .font(.system(size: 12, weight: .medium, design: .monospaced))
-                .foregroundStyle(.secondary)
+            // Time display (isolated subview so 30Hz currentTime updates
+            // don't invalidate playback controls, menus, or export UI)
+            PlaybackCurrentTimeText(coordinator: coordinator)
 
             Text("/")
                 .font(.system(size: 11))
@@ -152,5 +151,15 @@ struct EditorPlaybackControls: View {
         alert.informativeText = String(describing: error)
         alert.alertStyle = .warning
         alert.runModal()
+    }
+}
+
+private struct PlaybackCurrentTimeText: View {
+    let coordinator: EditorCoordinator
+
+    var body: some View {
+        Text(coordinator.formatTime(coordinator.currentTime))
+            .font(.system(size: 12, weight: .medium, design: .monospaced))
+            .foregroundStyle(.secondary)
     }
 }

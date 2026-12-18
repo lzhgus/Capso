@@ -23,6 +23,19 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
     private static let style: NSWindow.StyleMask = [.titled, .closable, .resizable, .miniaturizable]
     private static let chromeHeight: CGFloat = 110
 
+    /// Shared export/save lock controller passed to `AnnotationEditorView` so
+    /// asynchronous post-render saves (e.g. Overwrite Original) can keep
+    /// editing disabled until disk persistence completes.
+    let exportController = AnnotationExportController()
+
+    func beginExternalSave() {
+        exportController.beginExternalSave()
+    }
+
+    func endExternalSave() {
+        exportController.endExternalSave()
+    }
+
     init(
         image: CGImage,
         anchorScreen: NSScreen? = nil,
@@ -99,6 +112,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
             captureDate: captureDate,
             screenshotOutput: screenshotOutput,
             screenshotFilenameTemplate: screenshotFilenameTemplate,
+            exportController: exportController,
             onSave: { [weak self] rendered in
                 // `onSave` may cancel (e.g. the user dismisses an "overwrite
                 // vs. save a copy" prompt) — only close the window when a

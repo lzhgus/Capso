@@ -2,6 +2,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import os
 import UniformTypeIdentifiers
 import Testing
 @testable import SharedKit
@@ -150,6 +151,48 @@ struct QuickAccessDragFileStoreTests {
         #expect(FileManager.default.fileExists(atPath: activeURL.path))
     }
 
+    @Test("expires cached entries older than staleFileAge during pruning in a long-lived store")
+    func expiresStaleCachedEntriesDuringPruning() throws {
+        let directory = temporaryDirectory()
+        defer { remove(directory) }
+        let store = QuickAccessDragFileStore(directory: directory, staleFileAge: 60)
+        let id = UUID()
+        let url = try store.fileURL(for: try makeImage(), id: id)
+
+        // Advance past staleFileAge while file modificationDate is still its creation time.
+        let futureReference = Date().addingTimeInterval(120)
+        let removed = try store.pruneStaleFiles(referenceDate: futureReference)
+
+        #expect(removed.map(\.lastPathComponent) == [url.lastPathComponent])
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+    }
+
+    @Test("releaseCacheEntry preserves fresh files on disk and allows pruning once stale")
+    func releaseCacheEntryAllowsPruningOnceStale() throws {
+        let directory = temporaryDirectory()
+        defer { remove(directory) }
+        let now = Date()
+        let store = QuickAccessDragFileStore(directory: directory, staleFileAge: 60)
+        let id = UUID()
+        let url = try store.fileURL(for: try makeImage(), id: id)
+
+        store.releaseCacheEntry(for: id)
+
+        // Fresh file remains readable for clipboard paste / drop recipients.
+        let removedWhileFresh = try store.pruneStaleFiles(referenceDate: now)
+        #expect(removedWhileFresh.isEmpty)
+        #expect(FileManager.default.isReadableFile(atPath: url.path))
+
+        // Once aged past staleFileAge, it is no longer pinned and is pruned.
+        try FileManager.default.setAttributes(
+            [.modificationDate: now.addingTimeInterval(-120)],
+            ofItemAtPath: url.path
+        )
+        let removedWhenStale = try store.pruneStaleFiles(referenceDate: now)
+        #expect(removedWhenStale.map(\.lastPathComponent) == [url.lastPathComponent])
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+    }
+
     @Test("reports encoding failure without creating a file")
     func reportsEncodingFailure() throws {
         let directory = temporaryDirectory()
@@ -188,6 +231,147 @@ struct QuickAccessDragFileStoreTests {
         try store.removeFile(for: id)
 
         #expect(!FileManager.default.fileExists(atPath: url.path))
+    }
+
+    @Test("joins an in-flight encode by default without duplicate encoding")
+    func joinsInFlightEncodeByDefault() async throws {
+        let directory = temporaryDirectory()
+        defer { remove(directory) }
+        let gate = EncodeGate()
+        let store = QuickAccessDragFileStore(directory: directory, encoder: { gate.encode($0) })
+        let image = try makeImage()
+        let id = UUID()
+
+        let backgroundTask = Task {
+            try await store.prepareFileURL(for: image, id: id)
+        }
+        defer { gate.releaseFirst() }
+
+        let started = await Task.detached {
+            gate.waitForFirstStart()
+        }.value
+        #expect(started)
+
+        let joinTask = Task.detached(priority: .userInitiated) {
+            try store.fileURL(for: image, id: id)
+        }
+
+        // Release after a brief pause so joinTask coalesces onto the in-flight operation.
+        try await Task.sleep(for: .milliseconds(30))
+        gate.releaseFirst()
+
+        let backgroundURL = try await backgroundTask.value
+        let joinedURL = try await joinTask.value
+
+        #expect(backgroundURL == joinedURL)
+        #expect(gate.callCount == 1)
+        #expect(FileManager.default.isReadableFile(atPath: joinedURL.path))
+    }
+
+    @Test("deduplicates concurrent in-flight prepares into a single encode")
+    func deduplicatesConcurrentInFlightEncodes() async throws {
+        let directory = temporaryDirectory()
+        defer { remove(directory) }
+
+        let encodeCount = OSAllocatedUnfairLock(initialState: 0)
+        let store = QuickAccessDragFileStore(directory: directory) { image in
+            encodeCount.withLock { $0 += 1 }
+            Thread.sleep(forTimeInterval: 0.05)
+            return ImageUtilities.pngData(from: image)
+        }
+        let image = try makeImage()
+        let id = UUID()
+
+        let urls = try await withThrowingTaskGroup(of: URL.self) { group in
+            for _ in 0..<4 {
+                group.addTask {
+                    try await store.prepareFileURL(for: image, id: id)
+                }
+            }
+            var collected: [URL] = []
+            for try await url in group {
+                collected.append(url)
+            }
+            return collected
+        }
+
+        #expect(Set(urls.map(\.standardizedFileURL)).count == 1)
+        #expect(encodeCount.withLock { $0 } == 1)
+    }
+
+    @MainActor
+    @Test("main-thread fileURL joins in-flight prepare without duplicate encode or priority inversion")
+    func mainThreadFileURLJoinsInFlightPrepareWithoutDuplicateEncodeOrPriorityInversion() async throws {
+        let directory = temporaryDirectory()
+        defer { remove(directory) }
+
+        let encodeCount = OSAllocatedUnfairLock(initialState: 0)
+        let enteredEncode = DispatchSemaphore(value: 0)
+        let releaseEncode = DispatchSemaphore(value: 0)
+        let waitForStart: @Sendable () -> Bool = {
+            enteredEncode.wait(timeout: .now() + 2) == .success
+        }
+        let store = QuickAccessDragFileStore(directory: directory) { image in
+            encodeCount.withLock { $0 += 1 }
+            enteredEncode.signal()
+            _ = releaseEncode.wait(timeout: .now() + 2)
+            return ImageUtilities.pngData(from: image)
+        }
+        let image = try makeImage()
+        let id = UUID()
+
+        let prepareTask = Task {
+            try await store.prepareFileURL(for: image, id: id)
+        }
+        defer { releaseEncode.signal() }
+
+        let started = await Task.detached {
+            waitForStart()
+        }.value
+        #expect(started)
+
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.03) {
+            releaseEncode.signal()
+        }
+
+        // Main-thread synchronous join on an in-flight prepareFileURL must coalesce without TPC QoS warnings.
+        let mainThreadURL = try store.fileURL(for: image, id: id)
+        let preparedURL = try await prepareTask.value
+
+        #expect(mainThreadURL.standardizedFileURL == preparedURL.standardizedFileURL)
+        #expect(encodeCount.withLock { $0 } == 1)
+        #expect(FileManager.default.isReadableFile(atPath: mainThreadURL.path))
+    }
+
+    private final class EncodeGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        private let enteredFirst = DispatchSemaphore(value: 0)
+        private let allowFirst = DispatchSemaphore(value: 0)
+
+        var callCount: Int {
+            lock.withLock { count }
+        }
+
+        func encode(_ image: CGImage) -> Data? {
+            let isFirst = lock.withLock { () -> Bool in
+                count += 1
+                return count == 1
+            }
+            if isFirst {
+                enteredFirst.signal()
+                _ = allowFirst.wait(timeout: .now() + 5)
+            }
+            return ImageEncoders.default.encode(image, format: .png, quality: 0.85)
+        }
+
+        func waitForFirstStart() -> Bool {
+            enteredFirst.wait(timeout: .now() + 5) == .success
+        }
+
+        func releaseFirst() {
+            allowFirst.signal()
+        }
     }
 
     private func temporaryDirectory() -> URL {

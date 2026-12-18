@@ -197,3 +197,236 @@ struct CursorTelemetryExportTests {
         try? FileManager.default.removeItem(at: url)
     }
 }
+
+@Suite("CursorTelemetry throttling, fallback, and concurrency")
+struct CursorTelemetryHotpathTests {
+
+    private final class HookCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _installs = 0
+        private var _removals = 0
+
+        var installs: Int { lock.withLock { _installs } }
+        var removals: Int { lock.withLock { _removals } }
+
+        func recordInstall() { lock.withLock { _installs += 1 } }
+        func recordRemoval() { lock.withLock { _removals += 1 } }
+    }
+
+    private func makeHookedTelemetry(
+        throttleInterval: TimeInterval = 0.008
+    ) -> (CursorTelemetry, HookCounter) {
+        let counter = HookCounter()
+        let hooks = CursorTelemetry.FallbackMonitorHooks(
+            install: {
+                counter.recordInstall()
+                return (
+                    CursorTelemetry.MonitorHandle("global"),
+                    CursorTelemetry.MonitorHandle("local")
+                )
+            },
+            remove: { g, l in
+                if g != nil || l != nil {
+                    counter.recordRemoval()
+                }
+            }
+        )
+        let telemetry = CursorTelemetry(
+            recordingRect: CGRect(x: 0, y: 0, width: 1000, height: 1000),
+            moveThrottleInterval: throttleInterval,
+            fallbackHooks: hooks,
+            initialStartTime: 100.0
+        )
+        return (telemetry, counter)
+    }
+
+    @Test("High-frequency move events are throttled while preserving click, scroll, mouseUp, and keyDown")
+    func moveThrottlingPreservesNonMoveEvents() {
+        let (telemetry, _) = makeHookedTelemetry(throttleInterval: 0.008)
+        telemetry.applyTapHealthUpdate(isHealthy: true)
+
+        // Feed 1000Hz move events across 40ms (41 samples).
+        for step in 0...40 {
+            let uptime = 100.0 + Double(step) * 0.001
+            telemetry.recordCapturedEvent(
+                uptime: uptime,
+                globalPoint: CGPoint(x: Double(step * 10), y: 200),
+                type: .move,
+                throttleMove: true,
+                source: .eventTap
+            )
+        }
+
+        // Inject non-throttled click, mouseUp, scrollWheel (throttleMove: false), and keyDown
+        // immediately after a recorded move (only 1ms later).
+        #expect(telemetry.recordCapturedEvent(
+            uptime: 100.041,
+            globalPoint: CGPoint(x: 500, y: 500),
+            type: .leftClick,
+            throttleMove: false,
+            source: .eventTap
+        ))
+        #expect(telemetry.recordCapturedEvent(
+            uptime: 100.042,
+            globalPoint: CGPoint(x: 500, y: 500),
+            type: .rightClick,
+            throttleMove: false,
+            source: .eventTap
+        ))
+        #expect(telemetry.recordCapturedEvent(
+            uptime: 100.043,
+            globalPoint: CGPoint(x: 500, y: 500),
+            type: .mouseUp,
+            throttleMove: false,
+            source: .eventTap
+        ))
+        #expect(telemetry.recordCapturedEvent(
+            uptime: 100.044,
+            globalPoint: CGPoint(x: 500, y: 500),
+            type: .move, // scrollWheel maps to .move with throttleMove: false
+            throttleMove: false,
+            source: .eventTap
+        ))
+        #expect(telemetry.recordCapturedEvent(
+            uptime: 100.045,
+            globalPoint: CGPoint(x: 500, y: 500),
+            type: .keyDown,
+            throttleMove: false,
+            source: .eventTap
+        ))
+
+        let events = telemetry.exportData().events
+        let throttledMoves = events.filter { $0.type == .move && $0.timestamp <= 0.0405 }
+        // 41 1kHz move samples over 40ms are throttled to <= 6 samples spaced >= 8ms apart.
+        #expect(throttledMoves.count >= 5 && throttledMoves.count <= 6)
+        for pair in zip(throttledMoves, throttledMoves.dropFirst()) {
+            #expect(pair.1.timestamp - pair.0.timestamp >= 0.008 - 1e-12)
+        }
+        #expect(events.filter { $0.type == .leftClick }.count == 1)
+        #expect(events.filter { $0.type == .rightClick }.count == 1)
+        #expect(events.filter { $0.type == .mouseUp }.count == 1)
+        #expect(events.filter { $0.type == .keyDown }.count == 1)
+        // Scroll event at t=0.044 must be present.
+        #expect(events.contains { $0.type == .move && abs($0.timestamp - 0.044) < 1e-6 })
+    }
+
+    @Test("On-demand NSEvent fallback installs only when tap is unhealthy and uninstalls on recovery")
+    func fallbackLifecycleTransitions() {
+        let (telemetry, counter) = makeHookedTelemetry()
+
+        // 1. Healthy tap: no fallback monitors installed; NSEvent fallback events ignored.
+        telemetry.applyTapHealthUpdate(isHealthy: true)
+        #expect(telemetry.debugIsTapActive)
+        #expect(!telemetry.debugIsNSEventFallbackInstalled)
+        #expect(counter.installs == 0)
+        #expect(counter.removals == 0)
+
+        let droppedWhileHealthy = telemetry.recordCapturedEvent(
+            uptime: 100.1,
+            globalPoint: CGPoint(x: 200, y: 200),
+            type: .leftClick,
+            throttleMove: false,
+            source: .nsEventFallback
+        )
+        #expect(!droppedWhileHealthy)
+        #expect(telemetry.exportData().events.isEmpty)
+
+        // 2. Tap disabled and re-enable failed: fallback installs once and captures events.
+        telemetry.applyTapHealthUpdate(isHealthy: false)
+        telemetry.applyTapHealthUpdate(isHealthy: false) // idempotent
+        #expect(!telemetry.debugIsTapActive)
+        #expect(telemetry.debugIsNSEventFallbackInstalled)
+        #expect(counter.installs == 1)
+        #expect(counter.removals == 0)
+
+        let capturedByFallback = telemetry.recordCapturedEvent(
+            uptime: 100.2,
+            globalPoint: CGPoint(x: 300, y: 400),
+            type: .leftClick,
+            throttleMove: false,
+            source: .nsEventFallback
+        )
+        #expect(capturedByFallback)
+        #expect(telemetry.debugNSEventCount == 1)
+        #expect(telemetry.exportData().events.count == 1)
+
+        // 3. Tap recovers via an incoming tap event: fallback uninstalls automatically.
+        let recoveredTapEvent = telemetry.recordCapturedEvent(
+            uptime: 100.3,
+            globalPoint: CGPoint(x: 400, y: 500),
+            type: .rightClick,
+            throttleMove: false,
+            source: .eventTap
+        )
+        #expect(recoveredTapEvent)
+        #expect(telemetry.debugIsTapActive)
+        #expect(!telemetry.debugIsNSEventFallbackInstalled)
+        #expect(counter.removals == 1)
+
+        // Subsequent fallback events are rejected again without IPC.
+        let rejectedAfterRecovery = telemetry.recordCapturedEvent(
+            uptime: 100.4,
+            globalPoint: CGPoint(x: 500, y: 500),
+            type: .leftClick,
+            throttleMove: false,
+            source: .nsEventFallback
+        )
+        #expect(!rejectedAfterRecovery)
+
+        // 4. Disable again then stop() -> stop() removes fallback monitors cleanly.
+        telemetry.applyTapHealthUpdate(isHealthy: false)
+        #expect(counter.installs == 2)
+        #expect(telemetry.debugIsNSEventFallbackInstalled)
+
+        telemetry.stop()
+        #expect(!telemetry.debugIsNSEventFallbackInstalled)
+        #expect(counter.removals == 2)
+    }
+
+    @Test("Single-lock capture path is thread-safe under concurrent tap, fallback, and export calls")
+    func concurrentCaptureAndExportSafety() async {
+        let (telemetry, _) = makeHookedTelemetry(throttleInterval: 0.004)
+        telemetry.applyTapHealthUpdate(isHealthy: true)
+
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                for i in 0..<200 {
+                    telemetry.recordCapturedEvent(
+                        uptime: 100.0 + Double(i) * 0.002,
+                        globalPoint: CGPoint(x: Double(i % 1000), y: Double((i * 3) % 1000)),
+                        type: i % 10 == 0 ? .leftClick : .move,
+                        throttleMove: i % 10 != 0,
+                        source: .eventTap
+                    )
+                }
+            }
+            group.addTask {
+                for i in 0..<100 {
+                    telemetry.applyTapHealthUpdate(isHealthy: i % 2 == 0)
+                    telemetry.recordCapturedEvent(
+                        uptime: 100.0 + Double(i) * 0.005,
+                        globalPoint: CGPoint(x: 250, y: 250),
+                        type: .move,
+                        throttleMove: true,
+                        source: .nsEventFallback
+                    )
+                }
+            }
+            group.addTask {
+                for _ in 0..<50 {
+                    let snapshot = telemetry.exportData()
+                    for event in snapshot.events {
+                        #expect(event.x >= 0 && event.x <= 1)
+                        #expect(event.y >= 0 && event.y <= 1)
+                        #expect(event.timestamp >= 0)
+                    }
+                }
+            }
+        }
+
+        let finalData = telemetry.exportData()
+        // All 20 click events from the tap must have been preserved.
+        #expect(finalData.events.filter { $0.type == .leftClick }.count == 20)
+        telemetry.stop()
+    }
+}

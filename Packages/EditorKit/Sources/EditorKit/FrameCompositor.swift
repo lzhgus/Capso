@@ -17,12 +17,114 @@ public final class FrameCompositor: Sendable {
     private static let cursorHotspotYRatio: CGFloat = 0.88
 
     private let sourceSize: CGSize
+    private let renderSize: CGSize
+    private let frameScaleX: CGFloat
+    private let frameScaleY: CGFloat
+    private let effectiveScale: CGFloat
+    private let needsDownscale: Bool
     private let backgroundStyle: BackgroundStyle
     private let scale: CGFloat
     private let frameRect: CGRect
     private let cachedRoundedRectMask: CIImage?
     private let cachedShadow: CIImage?
     private let cachedStaticCanvas: CIImage?
+
+    /// Exposes the pre-rasterized shadow image for unit tests.
+    var debugCachedShadow: CIImage? { cachedShadow }
+    /// Exposes the scaled video frame rect inside `outputSize` for unit tests.
+    var debugFrameRect: CGRect { frameRect }
+
+    // MARK: - Static Raster Caches
+
+    private struct MaskCacheKey: Hashable, Sendable {
+        let width: Int
+        let height: Int
+        let radiusTenths: Int
+    }
+
+    private struct ShadowCacheKey: Hashable, Sendable {
+        let width: Int
+        let height: Int
+        let cornerRadiusTenths: Int
+        let blurRadiusTenths: Int
+        let opacityThousandths: Int
+    }
+
+    private struct CachedShadowEntry: Sendable {
+        let cgImage: CGImage
+        let expansion: CGFloat
+    }
+
+    private final class RasterCache<Key: Hashable & Sendable, Value: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        private let maxEntries: Int
+        private var entries: [Key: Value] = [:]
+        private var insertionOrder: [Key] = []
+        private var hits = 0
+        private var misses = 0
+
+        init(maxEntries: Int) {
+            self.maxEntries = maxEntries
+        }
+
+        func value(for key: Key, create: () -> Value?) -> Value? {
+            lock.lock()
+            if let existing = entries[key] {
+                hits += 1
+                lock.unlock()
+                return existing
+            }
+            lock.unlock()
+
+            guard let created = create() else { return nil }
+
+            lock.lock()
+            if let existing = entries[key] {
+                hits += 1
+                lock.unlock()
+                return existing
+            }
+            misses += 1
+            entries[key] = created
+            insertionOrder.append(key)
+            if insertionOrder.count > maxEntries {
+                let evicted = insertionOrder.removeFirst()
+                entries.removeValue(forKey: evicted)
+            }
+            lock.unlock()
+            return created
+        }
+
+        func stats() -> (hits: Int, misses: Int, count: Int) {
+            lock.lock()
+            defer { lock.unlock() }
+            return (hits, misses, entries.count)
+        }
+
+        func clear() {
+            lock.lock()
+            entries.removeAll()
+            insertionOrder.removeAll()
+            hits = 0
+            misses = 0
+            lock.unlock()
+        }
+    }
+
+    private static let maskCache = RasterCache<MaskCacheKey, CGImage>(maxEntries: 8)
+    private static let shadowCache = RasterCache<ShadowCacheKey, CachedShadowEntry>(maxEntries: 16)
+    private static let shadowRasterContext = CIContext(
+        options: [.cacheIntermediates: false]
+    )
+    private static let deviceRGBColorSpace = CGColorSpaceCreateDeviceRGB()
+
+    static func shadowCacheStats() -> (hits: Int, misses: Int, count: Int) {
+        shadowCache.stats()
+    }
+
+    static func clearShadowCache() {
+        shadowCache.clear()
+    }
 
     // MARK: - Computed Properties
 
@@ -38,27 +140,52 @@ public final class FrameCompositor: Sendable {
     /// - Parameters:
     ///   - sourceSize: The pixel dimensions of the raw video frames.
     ///   - backgroundStyle: Background canvas configuration.
-    ///   - outputScale: Display scale factor (e.g. 2.0 for Retina).  All padding /
-    ///     radius values are multiplied by this factor before rendering.
+    ///   - outputScale: Output scale factor (`<= 1.0` downscales both the video frame
+    ///     and all effects/decorations for lower-resolution preview compositing; `1.0`
+    ///     preserves full source resolution for export).
     public init(sourceSize: CGSize, backgroundStyle: BackgroundStyle, outputScale: CGFloat) {
+        let sanitizedScale: CGFloat = (outputScale.isFinite && outputScale > 0) ? outputScale : 1.0
+        let renderScale = min(sanitizedScale, 1.0)
+        let resolvedRenderSize: CGSize
+        if renderScale < 1.0, sourceSize.width > 0, sourceSize.height > 0 {
+            resolvedRenderSize = CGSize(
+                width: max(1, (sourceSize.width * renderScale).rounded()),
+                height: max(1, (sourceSize.height * renderScale).rounded())
+            )
+        } else {
+            resolvedRenderSize = sourceSize
+        }
+
+        let scaleX = sourceSize.width > 0 ? resolvedRenderSize.width / sourceSize.width : renderScale
+        let scaleY = sourceSize.height > 0 ? resolvedRenderSize.height / sourceSize.height : renderScale
+        let resolvedEffectiveScale = renderScale < 1.0 ? min(scaleX, scaleY) : sanitizedScale
+
         self.sourceSize = sourceSize
+        self.renderSize = resolvedRenderSize
+        self.frameScaleX = scaleX
+        self.frameScaleY = scaleY
+        self.effectiveScale = resolvedEffectiveScale
+        self.needsDownscale = resolvedRenderSize != sourceSize
         self.backgroundStyle = backgroundStyle
-        self.scale = outputScale
+        self.scale = sanitizedScale
+
         let computedOutputSize = Self.computeOutputSize(
-            sourceSize: sourceSize,
+            renderSize: resolvedRenderSize,
             backgroundStyle: backgroundStyle,
-            outputScale: outputScale
+            outputScale: sanitizedScale,
+            roundPadding: renderScale < 1.0
         )
         self.outputSize = computedOutputSize
 
         if backgroundStyle.enabled {
-            let padding = CGFloat(backgroundStyle.padding) * outputScale
-            let frameRect = CGRect(origin: CGPoint(x: padding, y: padding), size: sourceSize)
+            let rawPadding = CGFloat(backgroundStyle.padding) * sanitizedScale
+            let padding = renderScale < 1.0 ? rawPadding.rounded() : rawPadding
+            let frameRect = CGRect(origin: CGPoint(x: padding, y: padding), size: resolvedRenderSize)
             let canvasRect = CGRect(origin: .zero, size: computedOutputSize)
             self.frameRect = frameRect
 
-            let clampedRadius = backgroundStyle.clampedCornerRadius(for: frameRect.size)
-            let radius = CGFloat(clampedRadius) * outputScale
+            let clampedRadius = backgroundStyle.clampedCornerRadius(for: sourceSize)
+            let radius = CGFloat(clampedRadius) * resolvedEffectiveScale
             self.cachedRoundedRectMask = radius > 0
                 ? Self.makeRoundedRectMask(rect: frameRect, radius: radius)
                 : nil
@@ -66,7 +193,8 @@ public final class FrameCompositor: Sendable {
             if backgroundStyle.shadowEnabled && backgroundStyle.shadowOpacity > 0 {
                 self.cachedShadow = Self.buildShadow(
                     frameRect: frameRect,
-                    shadowRadius: CGFloat(backgroundStyle.shadowRadius) * outputScale,
+                    cornerRadius: radius,
+                    shadowRadius: CGFloat(backgroundStyle.shadowRadius) * resolvedEffectiveScale,
                     shadowOpacity: CGFloat(backgroundStyle.shadowOpacity)
                 )
             } else {
@@ -84,7 +212,7 @@ public final class FrameCompositor: Sendable {
                 self.cachedStaticCanvas = nil
             }
         } else {
-            self.frameRect = CGRect(origin: .zero, size: sourceSize)
+            self.frameRect = CGRect(origin: .zero, size: resolvedRenderSize)
             self.cachedRoundedRectMask = nil
             self.cachedShadow = nil
             self.cachedStaticCanvas = nil
@@ -147,7 +275,13 @@ public final class FrameCompositor: Sendable {
     // MARK: - Private: Zoom
 
     private func applyZoom(to image: CIImage, transform: FrameTransform) -> CIImage {
-        guard transform != .identity else { return image }
+        if transform == .identity {
+            guard needsDownscale else { return image }
+            let viewport = CGRect(origin: .zero, size: renderSize)
+            return image
+                .transformed(by: CGAffineTransform(scaleX: frameScaleX, y: frameScaleY))
+                .cropped(to: viewport)
+        }
 
         let w = sourceSize.width
         let h = sourceSize.height
@@ -158,28 +292,36 @@ public final class FrameCompositor: Sendable {
         // CIImage uses bottom-left origin, so flip Y.
         let focusX = CGFloat(transform.translateX) * w
         let focusY = (1.0 - CGFloat(transform.translateY)) * h
-        let centerX = w / 2.0
-        let centerY = h / 2.0
+        let centerX = renderSize.width / 2.0
+        let centerY = renderSize.height / 2.0
 
-        // Scale around the focus point, then translate so focus appears at viewport center.
-        // For point (px, py):
-        //   1. (px - focusX, py - focusY)
-        //   2. ((px - focusX) * s, (py - focusY) * s)
-        //   3. ((px - focusX) * s + centerX, (py - focusY) * s + centerY)
-        // → focus point (focusX, focusY) maps to (centerX, centerY) ✓
+        // Combine zoom and output-scale downsampling in one affine transform so
+        // zoomed high-res previews sample directly from full-resolution source pixels.
         let affine = CGAffineTransform.identity
             .translatedBy(x: centerX, y: centerY)
-            .scaledBy(x: s, y: s)
+            .scaledBy(x: s * frameScaleX, y: s * frameScaleY)
             .translatedBy(x: -focusX, y: -focusY)
 
         let zoomed = image.transformed(by: affine)
 
-        // Crop back to the original source viewport so the output size stays fixed.
-        let viewport = CGRect(x: 0, y: 0, width: w, height: h)
+        // Crop back to the render viewport so the output size stays fixed.
+        let viewport = CGRect(origin: .zero, size: renderSize)
         return zoomed.cropped(to: viewport)
     }
 
     // MARK: - Private: Blur
+
+    /// Selects a 2x–4x ROI downsample scale for large-radius Gaussian blur regions,
+    /// reducing GPU convolution cost up to 16x while keeping tiny regions and small
+    /// radii crisp.
+    static func blurDownsampleScale(forRadius radius: Double, rectSize: CGSize) -> CGFloat {
+        let minDimension = min(rectSize.width, rectSize.height)
+        guard radius > 4, minDimension >= 8 else { return 1.0 }
+        if radius >= 16, minDimension >= 16 {
+            return 0.25
+        }
+        return 0.5
+    }
 
     private func applyBlurEffects(
         _ effects: [RecordingEffectSegment],
@@ -190,16 +332,28 @@ public final class FrameCompositor: Sendable {
 
         for effect in effects where effect.contains(time) {
             guard case .blur(let payload) = effect.payload else { continue }
-            let rect = payload.rect.cgRect(in: sourceSize)
-            guard rect.width > 0, rect.height > 0 else { continue }
+            let rawRect = payload.rect.cgRect(in: renderSize)
+            let blurRect = rawRect.intersection(image.extent)
+            guard blurRect.width > 0, blurRect.height > 0 else { continue }
 
-            let radius = max(0, payload.radius)
+            let radius = max(0, payload.radius * Double(effectiveScale))
             guard radius > 0 else { continue }
 
-            let blurred = result
-                .clampedToExtent()
-                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
-                .cropped(to: rect)
+            let downsampleScale = Self.blurDownsampleScale(forRadius: radius, rectSize: blurRect.size)
+            let blurred: CIImage
+            if downsampleScale < 1.0 {
+                blurred = downsampledROIBlur(
+                    in: result,
+                    blurRect: blurRect,
+                    radius: radius,
+                    downsampleScale: downsampleScale
+                )
+            } else {
+                blurred = result
+                    .clampedToExtent()
+                    .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
+                    .cropped(to: blurRect)
+            }
 
             result = blurred
                 .composited(over: result)
@@ -209,12 +363,84 @@ public final class FrameCompositor: Sendable {
         return result
     }
 
+    /// Blurs `blurRect` by extracting a clamped 3-sigma ROI, downsampling by
+    /// `downsampleScale` (2x or 4x), applying `CIGaussianBlur` with proportionally
+    /// scaled radius, and smoothly upscaling back to exact `blurRect` coordinates.
+    private func downsampledROIBlur(
+        in source: CIImage,
+        blurRect: CGRect,
+        radius: Double,
+        downsampleScale: CGFloat
+    ) -> CIImage {
+        let step = 1.0 / downsampleScale
+        let margin = ceil(CGFloat(radius) * 3.0)
+        let expanded = blurRect.insetBy(dx: -margin, dy: -margin)
+
+        // Snap the expanded ROI outward to exact multiples of `step` so the
+        // downsampled grid has exact integer origin and dimensions (zero sub-pixel drift).
+        let snappedMinX = floor(expanded.minX / step) * step
+        let snappedMinY = floor(expanded.minY / step) * step
+        let snappedMaxX = ceil(expanded.maxX / step) * step
+        let snappedMaxY = ceil(expanded.maxY / step) * step
+        let snappedROI = CGRect(
+            x: snappedMinX,
+            y: snappedMinY,
+            width: snappedMaxX - snappedMinX,
+            height: snappedMaxY - snappedMinY
+        )
+
+        // Clamp the source frame BEFORE cropping to the expanded ROI so blur rects
+        // touching the frame boundary extend edge pixels rather than sampling black/alpha.
+        let localROI = source
+            .clampedToExtent()
+            .cropped(to: snappedROI)
+            .transformed(by: CGAffineTransform(translationX: -snappedROI.minX, y: -snappedROI.minY))
+
+        let smallExtent = CGRect(
+            x: 0,
+            y: 0,
+            width: snappedROI.width * downsampleScale,
+            height: snappedROI.height * downsampleScale
+        )
+
+        // Multi-tap Lanczos downsampling preserves thin high-frequency details (such as
+        // 1px text/borders) inside the ROI before Gaussian convolution.
+        let downsampled: CIImage
+        if let lanczos = CIFilter(name: "CILanczosScaleTransform", parameters: [
+            kCIInputImageKey: localROI,
+            kCIInputScaleKey: downsampleScale,
+            kCIInputAspectRatioKey: 1.0,
+        ]), let output = lanczos.outputImage {
+            downsampled = output.cropped(to: smallExtent)
+        } else {
+            downsampled = localROI
+                .transformed(by: CGAffineTransform(scaleX: downsampleScale, y: downsampleScale))
+                .cropped(to: smallExtent)
+        }
+
+        let scaledRadius = radius * Double(downsampleScale)
+        let blurredSmall = downsampled
+            .clampedToExtent()
+            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: scaledRadius])
+            .cropped(to: smallExtent)
+
+        // Linear upscaling on a strictly low-pass Gaussian-blurred signal avoids Lanczos
+        // ringing while clamping protects the outer ROI border from transparent bleed.
+        return blurredSmall
+            .clampedToExtent()
+            .samplingLinear()
+            .transformed(by: CGAffineTransform(scaleX: step, y: step))
+            .transformed(by: CGAffineTransform(translationX: snappedROI.minX, y: snappedROI.minY))
+            .cropped(to: blurRect)
+    }
+
     // MARK: - Private: Cursor
 
-    /// Where a normalized cursor position lands in the (possibly zoomed) frame, and the zoom scale.
+    /// Where a normalized cursor position lands in the (possibly zoomed & scaled) frame,
+    /// and the combined cursor scale relative to source-pixel cursor assets.
     private func placement(of position: CGPoint, zoomTransform: FrameTransform) -> (point: CGPoint, scale: CGFloat) {
-        let w = sourceSize.width
-        let h = sourceSize.height
+        let w = renderSize.width
+        let h = renderSize.height
         // `.identity` (no zoom) carries a (0, 0) focus; without zoom the view is centred.
         let focus = zoomTransform == .identity
             ? CGPoint(x: 0.5, y: 0.5)
@@ -222,7 +448,7 @@ public final class FrameCompositor: Sendable {
         let s = CGFloat(zoomTransform.scale)
         let x = (position.x * w - focus.x * w) * s + w / 2
         let y = ((1 - position.y) * h - (1 - focus.y) * h) * s + h / 2
-        return (CGPoint(x: x, y: y), s)
+        return (CGPoint(x: x, y: y), s * effectiveScale)
     }
 
     private func applyRipple(_ ripple: CIImage, at position: CGPoint, zoomTransform: FrameTransform, over background: CIImage) -> CIImage {
@@ -315,24 +541,33 @@ public final class FrameCompositor: Sendable {
         let h = Int(rect.height.rounded())
         guard w > 0, h > 0 else { return CIImage.empty() }
 
-        let colorSpace = CGColorSpaceCreateDeviceGray()
-        guard let ctx = CGContext(
-            data: nil,
+        let key = MaskCacheKey(
             width: w,
             height: h,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.none.rawValue
-        ) else { return CIImage.empty() }
+            radiusTenths: Int((radius * 10).rounded())
+        )
+        guard let cgImage = maskCache.value(for: key, create: {
+            let colorSpace = CGColorSpaceCreateDeviceGray()
+            guard let ctx = CGContext(
+                data: nil,
+                width: w,
+                height: h,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.none.rawValue
+            ) else { return nil }
 
-        ctx.setFillColor(gray: 1.0, alpha: 1.0)
-        let localRect = CGRect(x: 0, y: 0, width: rect.width, height: rect.height)
-        let path = Self.continuousRoundedRectPath(rect: localRect, cornerRadius: radius)
-        ctx.addPath(path)
-        ctx.fillPath()
+            ctx.setFillColor(gray: 1.0, alpha: 1.0)
+            let localRect = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
+            let path = Self.continuousRoundedRectPath(rect: localRect, cornerRadius: radius)
+            ctx.addPath(path)
+            ctx.fillPath()
+            return ctx.makeImage()
+        }) else {
+            return CIImage.empty()
+        }
 
-        guard let cgImage = ctx.makeImage() else { return CIImage.empty() }
         let ci = CIImage(cgImage: cgImage)
         return ci.transformed(by: CGAffineTransform(translationX: rect.origin.x, y: rect.origin.y))
     }
@@ -402,30 +637,143 @@ public final class FrameCompositor: Sendable {
 
     // MARK: - Private: Shadow
 
-    private static func buildShadow(
+    /// Builds a feathered, pre-rasterized drop shadow for `frameRect`.
+    ///
+    /// Blurs a finite black shape surrounded by transparent pixels (never
+    /// `.clampedToExtent()`, which turns a solid rectangle into an infinite
+    /// constant field with zero feathering) and rasterizes the result into a
+    /// cached `CGImage` so compositing frames does not re-run `CIGaussianBlur`.
+    static func buildShadow(
         frameRect: CGRect,
+        cornerRadius: CGFloat = 0,
         shadowRadius blurRadius: CGFloat,
         shadowOpacity opacity: CGFloat
     ) -> CIImage {
-        // Create a solid-black rectangle matching the frame footprint.
-        let shadowColor = CIColor(red: 0, green: 0, blue: 0, alpha: opacity)
-        let blackRect = CIImage(color: shadowColor).cropped(to: frameRect)
+        let clampedOpacity = min(max(opacity, 0), 1)
+        let clampedBlur = max(blurRadius, 0)
+        let clampedCorner = max(cornerRadius, 0)
+        let w = Int(frameRect.width.rounded())
+        let h = Int(frameRect.height.rounded())
+        guard w > 0, h > 0, clampedOpacity > 0 else { return CIImage.empty() }
 
-        // Blur it to simulate a drop shadow.
-        guard blurRadius > 0,
-              let blurFilter = CIFilter(name: "CIGaussianBlur") else {
-            return blackRect
+        if clampedBlur == 0 && clampedCorner == 0 {
+            let shadowColor = CIColor(red: 0, green: 0, blue: 0, alpha: clampedOpacity)
+            return CIImage(color: shadowColor).cropped(to: frameRect)
         }
-        // Clamp before blur to prevent edge artifacts
-        let clamped = blackRect.clampedToExtent()
-        blurFilter.setValue(clamped, forKey: kCIInputImageKey)
-        blurFilter.setValue(blurRadius, forKey: kCIInputRadiusKey)
-        let blurred = blurFilter.outputImage ?? blackRect
 
-        // The blur expands the image; crop it back to a reasonable bounding region.
-        let expansion = blurRadius * 3
-        let shadowRect = frameRect.insetBy(dx: -expansion, dy: -expansion)
-        return blurred.cropped(to: shadowRect)
+        let key = ShadowCacheKey(
+            width: w,
+            height: h,
+            cornerRadiusTenths: Int((clampedCorner * 10).rounded()),
+            blurRadiusTenths: Int((clampedBlur * 10).rounded()),
+            opacityThousandths: Int((clampedOpacity * 1000).rounded())
+        )
+
+        guard let entry = shadowCache.value(for: key, create: {
+            Self.rasterizeShadow(
+                size: CGSize(width: CGFloat(w), height: CGFloat(h)),
+                cornerRadius: clampedCorner,
+                blurRadius: clampedBlur,
+                opacity: clampedOpacity
+            )
+        }) else {
+            return CIImage.empty()
+        }
+
+        let expansion = entry.expansion
+        let targetWidth = frameRect.width + 2 * expansion
+        let targetHeight = frameRect.height + 2 * expansion
+        let ci = CIImage(cgImage: entry.cgImage)
+        let scaleX = targetWidth / CGFloat(entry.cgImage.width)
+        let scaleY = targetHeight / CGFloat(entry.cgImage.height)
+        let scaled = (abs(scaleX - 1.0) > 1e-4 || abs(scaleY - 1.0) > 1e-4)
+            ? ci.transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
+            : ci
+        return scaled.transformed(
+            by: CGAffineTransform(
+                translationX: frameRect.origin.x - expansion,
+                y: frameRect.origin.y - expansion
+            )
+        )
+    }
+
+    private static func rasterizeShadow(
+        size: CGSize,
+        cornerRadius: CGFloat,
+        blurRadius: CGFloat,
+        opacity: CGFloat
+    ) -> CachedShadowEntry? {
+        let expansion = blurRadius > 0 ? ceil(blurRadius * 3.0) : 0
+        let fullWidth = size.width + 2 * expansion
+        let fullHeight = size.height + 2 * expansion
+
+        // Large Gaussian blurs are strictly low-frequency; rasterizing on a
+        // reduced grid (down to 0.25x) preserves smooth feathering while cutting
+        // blur time and memory up to 16x.
+        let maxDimension = max(fullWidth, fullHeight)
+        let downsample: CGFloat = (blurRadius >= 4 && maxDimension > 512)
+            ? min(1.0, max(0.25, 4.0 / blurRadius))
+            : 1.0
+
+        let scaledW = max(1, Int((size.width * downsample).rounded()))
+        let scaledH = max(1, Int((size.height * downsample).rounded()))
+        let effectiveScale = min(CGFloat(scaledW) / size.width, CGFloat(scaledH) / size.height)
+        let scaledExpansion = blurRadius > 0 ? ceil(expansion * effectiveScale) : 0
+        let scaledShapeRect = CGRect(x: 0, y: 0, width: CGFloat(scaledW), height: CGFloat(scaledH))
+        let scaledCropRect = CGRect(
+            x: -scaledExpansion,
+            y: -scaledExpansion,
+            width: CGFloat(scaledW) + 2 * scaledExpansion,
+            height: CGFloat(scaledH) + 2 * scaledExpansion
+        )
+
+        let shapeImage: CIImage
+        if cornerRadius > 0 {
+            guard let ctx = CGContext(
+                data: nil,
+                width: scaledW,
+                height: scaledH,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: deviceRGBColorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return nil }
+            ctx.clear(scaledShapeRect)
+            ctx.setFillColor(red: 0, green: 0, blue: 0, alpha: opacity)
+            let path = continuousRoundedRectPath(
+                rect: scaledShapeRect,
+                cornerRadius: cornerRadius * effectiveScale
+            )
+            ctx.addPath(path)
+            ctx.fillPath()
+            guard let shapeCG = ctx.makeImage() else { return nil }
+            shapeImage = CIImage(cgImage: shapeCG)
+        } else {
+            let shadowColor = CIColor(red: 0, green: 0, blue: 0, alpha: opacity)
+            shapeImage = CIImage(color: shadowColor).cropped(to: scaledShapeRect)
+        }
+
+        let outputCI: CIImage
+        if blurRadius > 0, let blurFilter = CIFilter(name: "CIGaussianBlur") {
+            // Do NOT call clampedToExtent(): pixels outside `shapeImage.extent`
+            // are transparent, which produces a true feathered drop shadow.
+            blurFilter.setValue(shapeImage, forKey: kCIInputImageKey)
+            blurFilter.setValue(blurRadius * effectiveScale, forKey: kCIInputRadiusKey)
+            outputCI = (blurFilter.outputImage ?? shapeImage).cropped(to: scaledCropRect)
+        } else {
+            outputCI = shapeImage.cropped(to: scaledCropRect)
+        }
+
+        guard let rasterized = shadowRasterContext.createCGImage(
+            outputCI,
+            from: scaledCropRect,
+            format: .RGBA8,
+            colorSpace: deviceRGBColorSpace
+        ) else {
+            return nil
+        }
+
+        return CachedShadowEntry(cgImage: rasterized, expansion: expansion)
     }
 
     // MARK: - Private: Canvas
@@ -455,12 +803,12 @@ public final class FrameCompositor: Sendable {
             ci = out
         }
 
-        // Clamp before blur to prevent edge fade; radius scales with downsample factor.
+        // Clamp before blur to prevent edge fade; radius scales with effective output scale & downsample factor.
         let smallExtent = ci.extent
         let clamped = ci.clampedToExtent()
         if let f = CIFilter(name: "CIGaussianBlur", parameters: [
             kCIInputImageKey: clamped,
-            kCIInputRadiusKey: 120.0 * downsampleFactor,
+            kCIInputRadiusKey: 120.0 * effectiveScale * downsampleFactor,
         ]), let out = f.outputImage {
             ci = out.cropped(to: smallExtent)
         }
@@ -502,15 +850,17 @@ public final class FrameCompositor: Sendable {
     // MARK: - Private: Output size computation
 
     private static func computeOutputSize(
-        sourceSize: CGSize,
+        renderSize: CGSize,
         backgroundStyle: BackgroundStyle,
-        outputScale: CGFloat
+        outputScale: CGFloat,
+        roundPadding: Bool
     ) -> CGSize {
-        guard backgroundStyle.enabled else { return sourceSize }
+        guard backgroundStyle.enabled else { return renderSize }
 
-        let padding = CGFloat(backgroundStyle.padding) * outputScale
-        let rawWidth  = sourceSize.width  + 2 * padding
-        let rawHeight = sourceSize.height + 2 * padding
+        let rawPadding = CGFloat(backgroundStyle.padding) * outputScale
+        let padding = roundPadding ? rawPadding.rounded() : rawPadding
+        let rawWidth  = renderSize.width  + 2 * padding
+        let rawHeight = renderSize.height + 2 * padding
 
         // Round up to even numbers (required by most video codecs).
         let w = CGFloat(Self.roundUpToEven(rawWidth))

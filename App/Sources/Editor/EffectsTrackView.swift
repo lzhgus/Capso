@@ -226,12 +226,30 @@ struct EffectsTrackView: View {
     private func cutDragGesture(cut: TrimRegion, trackWidth: Double) -> some Gesture {
         DragGesture(minimumDistance: 4)
             .onChanged { value in
-                coordinator.selectedCutRegionID = cut.id
-                coordinator.selectedEffectSegmentID = nil
+                if coordinator.selectedCutRegionID != cut.id {
+                    coordinator.selectedCutRegionID = cut.id
+                }
+                if coordinator.selectedEffectSegmentID != nil {
+                    coordinator.selectedEffectSegmentID = nil
+                }
                 let state = dragState(id: cut.id, action: .move, startTime: cut.startTime, endTime: cut.endTime)
-                coordinator.moveCutRegion(id: cut.id, to: state.startTime + timeDelta(for: value.translation.width, in: trackWidth))
+                coordinator.moveCutRegion(
+                    id: cut.id,
+                    to: state.startTime + timeDelta(for: value.translation.width, in: trackWidth),
+                    exact: false
+                )
             }
-            .onEnded { _ in activeDrag = nil }
+            .onEnded { value in
+                if let state = activeDrag, state.id == cut.id, state.action == .move {
+                    coordinator.moveCutRegion(
+                        id: cut.id,
+                        to: state.startTime + timeDelta(for: value.translation.width, in: trackWidth),
+                        exact: true
+                    )
+                }
+                coordinator.commitExactSeekIfNeeded()
+                activeDrag = nil
+            }
     }
 
     private func resizeHandle(
@@ -264,8 +282,12 @@ struct EffectsTrackView: View {
     private func dragToMoveGesture(segment: RecordingEffectSegment, trackWidth: Double) -> some Gesture {
         DragGesture(minimumDistance: 4)
             .onChanged { value in
-                coordinator.selectedEffectSegmentID = segment.id
-                coordinator.selectedCutRegionID = nil
+                if coordinator.selectedEffectSegmentID != segment.id {
+                    coordinator.selectedEffectSegmentID = segment.id
+                }
+                if coordinator.selectedCutRegionID != nil {
+                    coordinator.selectedCutRegionID = nil
+                }
                 let state = dragState(id: segment.id, action: .move, startTime: segment.startTime, endTime: segment.endTime)
                 coordinator.moveEffectSegment(id: segment.id, to: state.startTime + timeDelta(for: value.translation.width, in: trackWidth))
             }

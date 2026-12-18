@@ -175,4 +175,41 @@ struct CursorSmootherTests {
             #expect(abs(smoothed.x - raw.x) < 0.001 && abs(smoothed.y - raw.y) < 0.001, "lag at \(t)")
         }
     }
+
+    @Test("SortedCursorTelemetry sorts out-of-order events once and matches CursorSmoother output")
+    func presortedTelemetryMatchesStandardSmoother() {
+        let unsortedEvents: [CursorEvent] = [
+            CursorEvent(timestamp: 1.5, x: 0.9, y: 0.9, type: .move),
+            CursorEvent(timestamp: 0.0, x: 0.1, y: 0.1, type: .move),
+            CursorEvent(timestamp: 2.0, x: 0.9, y: 0.1, type: .move),
+            CursorEvent(timestamp: 1.0, x: 0.5, y: 0.5, type: .leftClick),
+            CursorEvent(timestamp: 0.5, x: 0.5, y: 0.5, type: .move),
+        ]
+        #expect(!SortedCursorTelemetry.isSortedByTimestamp(unsortedEvents))
+
+        let unsortedData = CursorTelemetryData(
+            recordingAreaWidth: 1280,
+            recordingAreaHeight: 720,
+            events: unsortedEvents
+        )
+        let sortedSnapshot = SortedCursorTelemetry(telemetry: unsortedData)
+        #expect(SortedCursorTelemetry.isSortedByTimestamp(sortedSnapshot.events))
+
+        let baselineTimeline = CursorSmoother(telemetry: makeTelemetry(), config: .smooth)
+            .buildSmoothedTimeline(fps: 60, duration: 2.0)
+        let fromSortedTelemetry = CursorSmoother(sortedTelemetry: sortedSnapshot, config: .smooth)
+            .buildSmoothedTimeline(fps: 60, duration: 2.0)
+        let fromUnsortedTelemetry = CursorSmoother(telemetry: unsortedData, config: .smooth)
+            .buildSmoothedTimeline(fps: 60, duration: 2.0)
+
+        #expect(fromSortedTelemetry.sampleCount == baselineTimeline.sampleCount)
+        for i in 0..<baselineTimeline.sampleCount {
+            let t = Double(i) / 60.0
+            let a = baselineTimeline.position(at: t)
+            let b = fromSortedTelemetry.position(at: t)
+            let c = fromUnsortedTelemetry.position(at: t)
+            #expect(abs(a.x - b.x) < 1e-12 && abs(a.y - b.y) < 1e-12)
+            #expect(abs(a.x - c.x) < 1e-12 && abs(a.y - c.y) < 1e-12)
+        }
+    }
 }

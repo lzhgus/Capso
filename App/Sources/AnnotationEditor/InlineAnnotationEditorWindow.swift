@@ -8,6 +8,8 @@ import OCRKit
 final class InlineAnnotationEditorWindow: NSPanel, NSWindowDelegate {
     let document: AnnotationDocument
     private let onCloseCallback: () -> Void
+    private let exportController = AnnotationExportController()
+    private var isClosed = false
     /// Injectable so tests never present a real modal alert.
     var confirmDiscard: () -> Bool = { false }
 
@@ -61,17 +63,21 @@ final class InlineAnnotationEditorWindow: NSPanel, NSWindowDelegate {
             document: document,
             screenSize: screen.frame.size,
             screenLocalRect: screenLocalRect,
+            exportController: exportController,
             onSave: { [weak self] rendered in
+                guard let self, !self.isClosed else { return }
                 onSave(rendered)
-                self?.close()
+                self.close()
             },
             onCopy: { [weak self] rendered in
+                guard let self, !self.isClosed else { return }
                 onCopy(rendered)
-                self?.close()
+                self.close()
             },
             onPin: { [weak self] rendered in
+                guard let self, !self.isClosed else { return }
                 onPin(rendered, pinAnchor)
-                self?.close()
+                self.close()
             },
             onCancel: { [weak self] in
                 self?.requestClose()
@@ -109,6 +115,8 @@ final class InlineAnnotationEditorWindow: NSPanel, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        isClosed = true
+        exportController.cancel()
         onCloseCallback()
     }
 
@@ -139,6 +147,7 @@ private struct InlineAnnotationEditorView: View {
     let document: AnnotationDocument
     let screenSize: CGSize
     let screenLocalRect: CGRect
+    let exportController: AnnotationExportController
     let onSave: (CGImage) -> Void
     let onCopy: (CGImage) -> Void
     let onPin: (CGImage) -> Void
@@ -262,13 +271,16 @@ private struct InlineAnnotationEditorView: View {
         ZStack(alignment: .topLeading) {
             dimmingOverlay
             canvas
+                .allowsHitTesting(!exportController.isExporting)
             toolbar
+                .disabled(exportController.isExporting)
             resetZoomShortcut
             escapeKeyHandler
         }
         .frame(width: screenSize.width, height: screenSize.height)
         .background(Color.clear)
         .onAppear(perform: handleAppear)
+        .onDisappear { exportController.cancel() }
         .onChange(of: currentTool, handleToolChange)
         .onChange(of: currentColor) { _, _ in updateSelectedStyle() }
         .onChange(of: lineWidth, handleLineWidthChange)
@@ -278,7 +290,10 @@ private struct InlineAnnotationEditorView: View {
         .onChange(of: textOutlineEnabled) { _, _ in updateSelectedStyle() }
         .onChange(of: textStrokeEnabled) { _, _ in updateSelectedStyle() }
         .onChange(of: redactionMode) { _, _ in updateSelectedStyle() }
-        .annotationToolShortcuts(currentTool: $currentTool, isEnabled: !isEditingText)
+        .annotationToolShortcuts(
+            currentTool: $currentTool,
+            isEnabled: !isEditingText && !exportController.isExporting
+        )
     }
 
     private var dimmingOverlay: some View {
@@ -301,6 +316,7 @@ private struct InlineAnnotationEditorView: View {
             refreshTrigger: refreshTrigger,
             textRegions: textRegions,
             commitEditingTrigger: commitEditingTrigger,
+            isInteractionDisabled: exportController.isExporting,
             onSwitchToSelect: switchToSelectTool,
             onTextEditingStarted: handleTextEditingStarted,
             onTextEditingEnded: handleTextEditingEnded,
@@ -595,35 +611,54 @@ private struct InlineAnnotationEditorView: View {
         }
     }
 
-    private func renderedOutputImage() -> CGImage? {
-        AnnotationRenderer.render(sourceImage: sourceImage, objects: document.objects)
+    private struct InlineExportEditRevision: Equatable {
+        let sourceImageID: ObjectIdentifier
+        let objectIDs: [ObjectID]
+        let canUndo: Bool
+        let canRedo: Bool
+        let refreshTrigger: Int
+    }
+
+    private func currentExportEditRevision() -> InlineExportEditRevision {
+        InlineExportEditRevision(
+            sourceImageID: ObjectIdentifier(sourceImage),
+            objectIDs: document.objects.map(\.id),
+            canUndo: document.canUndo,
+            canRedo: document.canRedo,
+            refreshTrigger: refreshTrigger
+        )
+    }
+
+    private func performExportAction(_ completion: @escaping (CGImage) -> Void) {
+        exportController.export(
+            beforeCommit: { commitEditingTrigger += 1 },
+            makeSnapshot: {
+                AnnotationRenderSnapshot(
+                    sourceImage: sourceImage,
+                    objects: document.objects.map { $0.copy() }
+                )
+            },
+            captureEditGuard: {
+                let snapshotRevision = currentExportEditRevision()
+                return { currentExportEditRevision() == snapshotRevision }
+            },
+            render: { snapshot in
+                AnnotationRenderer.render(sourceImage: snapshot.sourceImage, objects: snapshot.objects)
+            },
+            onRendered: completion
+        )
     }
 
     private func save() {
-        commitEditingTrigger += 1
-        DispatchQueue.main.async {
-            if let rendered = renderedOutputImage() {
-                onSave(rendered)
-            }
-        }
+        performExportAction(onSave)
     }
 
     private func copy() {
-        commitEditingTrigger += 1
-        DispatchQueue.main.async {
-            if let rendered = renderedOutputImage() {
-                onCopy(rendered)
-            }
-        }
+        performExportAction(onCopy)
     }
 
     private func pin() {
-        commitEditingTrigger += 1
-        DispatchQueue.main.async {
-            if let rendered = renderedOutputImage() {
-                onPin(rendered)
-            }
-        }
+        performExportAction(onPin)
     }
 }
 

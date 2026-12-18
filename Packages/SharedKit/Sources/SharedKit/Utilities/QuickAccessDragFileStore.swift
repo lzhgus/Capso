@@ -10,6 +10,11 @@ public enum QuickAccessDragFileStoreError: Error, Equatable {
 public final class QuickAccessDragFileStore: @unchecked Sendable {
     public typealias Encoder = @Sendable (CGImage) -> Data?
 
+    /// Process-wide shared store so the 300-second stale-file prune throttle
+    /// and in-flight deduplication apply across all Quick Access cards and
+    /// clipboard temporary-file requests.
+    public static let shared = QuickAccessDragFileStore()
+
     public static let defaultStaleFileAge: TimeInterval = 24 * 60 * 60
 
     public let directory: URL
@@ -17,10 +22,29 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
 
     private static let autoPruneInterval: TimeInterval = 300
 
+    private struct CacheKey: Hashable {
+        let id: UUID
+        let format: ScreenshotOutputFormat
+        let quality: Double
+    }
+
+    private struct CachedEntry {
+        let url: URL
+        let format: ScreenshotOutputFormat
+        let quality: Double
+        var lastAccessedAt: Date
+    }
+
+    private final class InFlightOperation: @unchecked Sendable {
+        let completionLock = NSLock()
+        var result: Result<URL, QuickAccessDragFileStoreError>?
+    }
+
     private let lock = NSLock()
     private let fileManager: FileManager
     private let encoder: Encoder?
-    private var cachedFileURLs: [UUID: URL] = [:]
+    private var cachedEntries: [UUID: CachedEntry] = [:]
+    private var inFlightOperations: [CacheKey: InFlightOperation] = [:]
     private var lastAutoPruneDate: Date?
 
     public init(
@@ -37,6 +61,60 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         self.encoder = encoder
     }
 
+    /// Returns `true` when `fileURL` points to an existing readable file whose
+    /// extension matches `output.format`, allowing callers to reuse an
+    /// Auto-Save file without re-encoding or writing a temporary copy.
+    public static func fileURLMatchesOutput(
+        _ fileURL: URL,
+        output: ScreenshotOutputOptions,
+        fileManager: FileManager = .default
+    ) -> Bool {
+        guard fileURL.isFileURL,
+              fileManager.isReadableFile(atPath: fileURL.path) else {
+            return false
+        }
+        let ext = fileURL.pathExtension.lowercased()
+        switch output.format {
+        case .png:
+            return ext == "png"
+        case .jpeg:
+            return ext == "jpeg" || ext == "jpg"
+        case .heic:
+            return ext == "heic" || ext == "heif"
+        }
+    }
+
+    public func prepareFileURL(
+        for image: CGImage,
+        id: UUID,
+        output: ScreenshotOutputOptions = ScreenshotOutputOptions(format: .png, quality: 0.85),
+        date: Date = Date(),
+        sourceAppName: String? = nil,
+        sourceWindowTitle: String? = nil,
+        template: String? = nil,
+        preferredFileURL: URL? = nil,
+        preEncodedData: Data? = nil,
+        priority: TaskPriority = .userInitiated
+    ) async throws -> URL {
+        if let preferredFileURL,
+           Self.fileURLMatchesOutput(preferredFileURL, output: output, fileManager: fileManager) {
+            return preferredFileURL
+        }
+        return try await Task.detached(priority: priority) { [self] in
+            try self.fileURL(
+                for: image,
+                id: id,
+                output: output,
+                date: date,
+                sourceAppName: sourceAppName,
+                sourceWindowTitle: sourceWindowTitle,
+                template: template,
+                preferredFileURL: preferredFileURL,
+                preEncodedData: preEncodedData
+            )
+        }.value
+    }
+
     public func fileURL(
         for image: CGImage,
         id: UUID,
@@ -44,47 +122,117 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         date: Date = Date(),
         sourceAppName: String? = nil,
         sourceWindowTitle: String? = nil,
-        template: String? = nil
+        template: String? = nil,
+        preferredFileURL: URL? = nil,
+        preEncodedData: Data? = nil
     ) throws -> URL {
-        if let cachedURL = try lock.withLock({ () throws -> URL? in
-            if let cachedURL = cachedFileURLs[id], fileManager.isReadableFile(atPath: cachedURL.path) {
-                return cachedURL
+        if let preferredFileURL,
+           Self.fileURLMatchesOutput(preferredFileURL, output: output, fileManager: fileManager) {
+            return preferredFileURL
+        }
+
+        let key = CacheKey(id: id, format: output.format, quality: output.quality)
+
+        enum LookupOutcome {
+            case cached(URL)
+            case join(InFlightOperation)
+            case produce(InFlightOperation)
+        }
+
+        let outcome: LookupOutcome = try lock.withLock {
+            if var cached = cachedEntries[id],
+               cached.format == output.format,
+               cached.quality == output.quality,
+               fileManager.isReadableFile(atPath: cached.url.path) {
+                cached.lastAccessedAt = Date()
+                cachedEntries[id] = cached
+                return .cached(cached.url)
+            }
+            if let existing = inFlightOperations[key] {
+                return .join(existing)
             }
             try prepareStorageLocked()
-            return nil
-        }) {
+            let operation = InFlightOperation()
+            operation.completionLock.lock()
+            inFlightOperations[key] = operation
+            return .produce(operation)
+        }
+
+        switch outcome {
+        case .cached(let cachedURL):
             return cachedURL
-        }
-
-        guard let data = encodedData(from: image, output: output) else {
-            throw QuickAccessDragFileStoreError.encodingFailed
-        }
-
-        let preferredURL = FileNaming.generateFileURL(
-            in: directory,
-            type: .screenshot,
-            format: output.format.fileFormat,
-            date: date,
-            sourceAppName: sourceAppName,
-            sourceWindowTitle: sourceWindowTitle,
-            template: template
-        )
-
-        return try lock.withLock {
-            if let cachedURL = cachedFileURLs[id], fileManager.isReadableFile(atPath: cachedURL.path) {
-                return cachedURL
+        case .join(let operation):
+            let result = operation.completionLock.withLock {
+                operation.result
             }
-
-            let fileURL = availableFileURL(for: preferredURL)
-
-            do {
-                try data.write(to: fileURL, options: [.atomic])
-            } catch {
+            guard let result else {
                 throw QuickAccessDragFileStoreError.storageUnavailable
             }
+            return try result.get()
+        case .produce(let operation):
+            var producedResult: Result<URL, QuickAccessDragFileStoreError> = .failure(.storageUnavailable)
+            defer {
+                lock.withLock {
+                    if inFlightOperations[key] === operation {
+                        _ = inFlightOperations.removeValue(forKey: key)
+                    }
+                }
+                operation.result = producedResult
+                operation.completionLock.unlock()
+            }
 
-            cachedFileURLs[id] = fileURL
-            return fileURL
+            guard let data = preEncodedData ?? encodedData(from: image, output: output) else {
+                producedResult = .failure(.encodingFailed)
+                throw QuickAccessDragFileStoreError.encodingFailed
+            }
+
+            let preferredURL = FileNaming.generateFileURL(
+                in: directory,
+                type: .screenshot,
+                format: output.format.fileFormat,
+                date: date,
+                sourceAppName: sourceAppName,
+                sourceWindowTitle: sourceWindowTitle,
+                template: template
+            )
+
+            do {
+                let writtenURL = try lock.withLock { () throws -> URL in
+                    let now = Date()
+                    if var cached = cachedEntries[id],
+                       cached.format == output.format,
+                       cached.quality == output.quality,
+                       fileManager.isReadableFile(atPath: cached.url.path) {
+                        cached.lastAccessedAt = now
+                        cachedEntries[id] = cached
+                        return cached.url
+                    }
+
+                    let fileURL = availableFileURL(for: preferredURL)
+
+                    do {
+                        try data.write(to: fileURL, options: [.atomic])
+                    } catch {
+                        throw QuickAccessDragFileStoreError.storageUnavailable
+                    }
+
+                    cachedEntries[id] = CachedEntry(
+                        url: fileURL,
+                        format: output.format,
+                        quality: output.quality,
+                        lastAccessedAt: now
+                    )
+                    return fileURL
+                }
+                producedResult = .success(writtenURL)
+                return writtenURL
+            } catch let storeError as QuickAccessDragFileStoreError {
+                producedResult = .failure(storeError)
+                throw storeError
+            } catch {
+                producedResult = .failure(.storageUnavailable)
+                throw QuickAccessDragFileStoreError.storageUnavailable
+            }
         }
     }
 
@@ -97,10 +245,19 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
 
     public func removeFile(for id: UUID) throws {
         try lock.withLock {
-            guard let fileURL = cachedFileURLs.removeValue(forKey: id),
-                  fileManager.fileExists(atPath: fileURL.path) else { return }
+            guard let entry = cachedEntries.removeValue(forKey: id),
+                  fileManager.fileExists(atPath: entry.url.path) else { return }
 
-            try fileManager.removeItem(at: fileURL)
+            try fileManager.removeItem(at: entry.url)
+        }
+    }
+
+    /// Relinquishes the in-memory cache pin for `id` without deleting the file
+    /// on disk so receiving apps or the clipboard can continue reading it until
+    /// normal `staleFileAge` pruning removes it.
+    public func releaseCacheEntry(for id: UUID) {
+        lock.withLock {
+            _ = cachedEntries.removeValue(forKey: id)
         }
     }
 
@@ -139,8 +296,19 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
     private func pruneStaleFilesLocked(referenceDate: Date) throws -> [URL] {
         guard fileManager.fileExists(atPath: directory.path) else { return [] }
 
-        let preservedURLs = Set(cachedFileURLs.values.map { $0.standardizedFileURL })
         let cutoff = referenceDate.addingTimeInterval(-staleFileAge)
+        let activeInFlightIDs = Set(inFlightOperations.keys.map(\.id))
+        cachedEntries = cachedEntries.filter { id, entry in
+            if activeInFlightIDs.contains(id) {
+                return true
+            }
+            guard entry.lastAccessedAt >= cutoff else {
+                return false
+            }
+            return fileManager.fileExists(atPath: entry.url.path)
+        }
+
+        let preservedURLs = Set(cachedEntries.values.map { $0.url.resolvingSymlinksInPath().standardizedFileURL })
         let fileURLs = try fileManager.contentsOfDirectory(
             at: directory,
             includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
@@ -149,7 +317,7 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
 
         var removed: [URL] = []
         for fileURL in fileURLs where Self.prunableExtensions.contains(fileURL.pathExtension.lowercased()) {
-            let standardizedURL = fileURL.standardizedFileURL
+            let standardizedURL = fileURL.resolvingSymlinksInPath().standardizedFileURL
             guard !preservedURLs.contains(standardizedURL) else { continue }
 
             let values = try fileURL.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey])

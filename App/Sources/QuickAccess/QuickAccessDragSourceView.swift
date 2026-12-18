@@ -58,8 +58,24 @@ final class DragSourceNSView: NSView, NSDraggingSource {
     var onDragStarted: () -> Void
     var onDragEnded: (Bool) -> Void
 
+    private final class WeakImageBox {
+        weak var image: NSImage?
+
+        init(_ image: NSImage) {
+            self.image = image
+        }
+    }
+
+    private struct CachedDragPreview {
+        let source: WeakImageBox
+        let size: CGSize
+        let scale: CGFloat
+        let image: NSImage
+    }
+
     private var mouseDownEvent: NSEvent?
     private var isDragging = false
+    private var cachedDragPreview: CachedDragPreview?
 
     init(
         thumbnail: NSImage,
@@ -142,32 +158,85 @@ final class DragSourceNSView: NSView, NSDraggingSource {
         return NSRect(origin: origin, size: size)
     }
 
-    private func dragImage(previewImage: NSImage) -> NSImage {
+    func dragImage(previewImage: NSImage) -> NSImage {
+        let scale = max(1, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2)
+        if let cached = cachedDragPreview,
+           let cachedSource = cached.source.image,
+           cachedSource === previewImage,
+           cached.size == dragImageSize,
+           cached.scale == scale {
+            return cached.image
+        }
+
         let size = NSSize(width: dragImageSize.width, height: dragImageSize.height)
-        let image = NSImage(size: size)
-        image.lockFocus()
-        defer { image.unlockFocus() }
-
-        let rect = NSRect(origin: .zero, size: size)
-        let clipPath = NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7)
-        clipPath.addClip()
-
-        NSColor.black.withAlphaComponent(0.12).setFill()
-        rect.fill()
-
-        previewImage.draw(
-            in: aspectFitRect(for: previewImage.size, in: rect),
-            from: .zero,
-            operation: .sourceOver,
-            fraction: 1,
-            respectFlipped: true,
-            hints: [.interpolation: NSImageInterpolation.high]
+        let rendered = renderDragImage(previewImage: previewImage, size: size, scale: scale)
+        cachedDragPreview = CachedDragPreview(
+            source: WeakImageBox(previewImage),
+            size: dragImageSize,
+            scale: scale,
+            image: rendered
         )
+        return rendered
+    }
 
-        NSColor.black.withAlphaComponent(0.18).setStroke()
-        clipPath.lineWidth = 1
-        clipPath.stroke()
-        return image
+    private func renderDragImage(previewImage: NSImage, size: NSSize, scale: CGFloat) -> NSImage {
+        let pixelWidth = max(1, Int((size.width * scale).rounded()))
+        let pixelHeight = max(1, Int((size.height * scale).rounded()))
+
+        if let cgPreview = previewImage.cgImage(forProposedRect: nil, context: nil, hints: nil),
+           let context = CGContext(
+               data: nil,
+               width: pixelWidth,
+               height: pixelHeight,
+               bitsPerComponent: 8,
+               bytesPerRow: pixelWidth * 4,
+               space: CGColorSpaceCreateDeviceRGB(),
+               bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+           ) {
+            context.scaleBy(x: scale, y: scale)
+            let rect = CGRect(origin: .zero, size: size)
+            let clipPath = CGPath(roundedRect: rect, cornerWidth: 7, cornerHeight: 7, transform: nil)
+            context.addPath(clipPath)
+            context.clip()
+
+            context.setFillColor(CGColor(gray: 0, alpha: 0.12))
+            context.fill(rect)
+
+            context.interpolationQuality = .medium
+            let drawRect = aspectFitRect(for: previewImage.size, in: rect)
+            context.draw(cgPreview, in: drawRect)
+
+            context.setStrokeColor(CGColor(gray: 0, alpha: 0.18))
+            context.setLineWidth(1)
+            context.addPath(clipPath)
+            context.strokePath()
+
+            if let output = context.makeImage() {
+                return NSImage(cgImage: output, size: size)
+            }
+        }
+
+        return NSImage(size: size, flipped: false) { rect in
+            let clipPath = NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7)
+            clipPath.addClip()
+
+            NSColor.black.withAlphaComponent(0.12).setFill()
+            rect.fill()
+
+            previewImage.draw(
+                in: self.aspectFitRect(for: previewImage.size, in: rect),
+                from: .zero,
+                operation: .sourceOver,
+                fraction: 1,
+                respectFlipped: true,
+                hints: [.interpolation: NSImageInterpolation.medium]
+            )
+
+            NSColor.black.withAlphaComponent(0.18).setStroke()
+            clipPath.lineWidth = 1
+            clipPath.stroke()
+            return true
+        }
     }
 
     private func aspectFitRect(for imageSize: NSSize, in bounds: NSRect) -> NSRect {

@@ -1,4 +1,6 @@
 import AppKit
+import CaptureKit
+import QuartzCore
 import XCTest
 @testable import Capso
 import SharedKit
@@ -833,6 +835,234 @@ final class CaptureOverlayInteractionTests: XCTestCase {
         XCTAssertEqual(firstCancelCount, 0)
         XCTAssertEqual(secondCancelCount, 1)
         XCTAssertFalse(hud.isShowing)
+    }
+
+    // MARK: - GPU CALayer Composition & Caching
+
+    func testGPULayerTreeInitializationDisablesImplicitAnimationsAndBackingStore() throws {
+        let (settings, defaultsSuiteName) = makeSettings()
+        defer { UserDefaults.standard.removePersistentDomain(forName: defaultsSuiteName) }
+
+        let view = makeAreaOverlayView(settings: settings)
+        XCTAssertTrue(view.wantsLayer)
+        XCTAssertTrue(view.wantsUpdateLayer)
+        XCTAssertEqual(view.layerContentsRedrawPolicy, .never)
+
+        let rootLayer = try XCTUnwrap(view.layer)
+        let sublayers = try XCTUnwrap(rootLayer.sublayers)
+        XCTAssertTrue(sublayers.contains(where: { $0 === view.backdropLayer }))
+        XCTAssertTrue(sublayers.contains(where: { $0 === view.windowHighlightsContainerLayer }))
+        XCTAssertTrue(sublayers.contains(where: { $0 === view.selectionInnerBorderLayer }))
+        XCTAssertTrue(sublayers.contains(where: { $0 === view.selectionFrameLayer }))
+        XCTAssertTrue(sublayers.contains(where: { $0 === view.dimensionLabelLayer }))
+        XCTAssertTrue(sublayers.contains(where: { $0 === view.windowLabelLayer }))
+        XCTAssertTrue(sublayers.contains(where: { $0 === view.reticleLayer }))
+        XCTAssertTrue(sublayers.contains(where: { $0 === view.coordinateLabelLayer }))
+        XCTAssertTrue(sublayers.contains(where: { $0 === view.presetBadgeLayer }))
+        XCTAssertTrue(sublayers.contains(where: { $0 === view.bottomHintBadgeLayer }))
+
+        XCTAssertEqual(view.backdropLayer.fillRule, .evenOdd)
+        XCTAssertEqual(view.reticleLayer.sublayers?.count, 8)
+        XCTAssertTrue(view.reticleLayer.actions?["position"] is NSNull)
+        XCTAssertTrue(view.backdropLayer.actions?["path"] is NSNull)
+        XCTAssertTrue(view.selectionFrameLayer.actions?["shadowPath"] is NSNull)
+    }
+
+    func testSelectionDragUpdatesEvenOddBackdropCutoutAndHollowHardwareShadowPath() throws {
+        let (settings, defaultsSuiteName) = makeSettings()
+        defer { UserDefaults.standard.removePersistentDomain(forName: defaultsSuiteName) }
+
+        let view = makeAreaOverlayView(settings: settings)
+        view.mouseDown(with: try makeMouseEvent(.leftMouseDown, at: NSPoint(x: 150, y: 120)))
+        view.mouseDragged(with: try makeMouseEvent(.leftMouseDragged, at: NSPoint(x: 350, y: 280)))
+
+        XCTAssertFalse(view.selectionFrameLayer.isHidden)
+        XCTAssertFalse(view.selectionInnerBorderLayer.isHidden)
+        XCTAssertFalse(view.dimensionLabelLayer.isHidden)
+        XCTAssertEqual(view.selectionFrameLayer.borderWidth, 1.5)
+        XCTAssertGreaterThan(view.selectionFrameLayer.shadowOpacity, 0)
+        XCTAssertGreaterThan(view.selectionFrameLayer.shadowRadius, 0)
+
+        let backdropPath = try XCTUnwrap(view.backdropLayer.path)
+        XCTAssertFalse(
+            backdropPath.contains(CGPoint(x: 250, y: 200), using: .evenOdd),
+            "Selection interior must be punched out of the dimmed backdrop"
+        )
+        XCTAssertTrue(
+            backdropPath.contains(CGPoint(x: 40, y: 40), using: .evenOdd),
+            "Area outside the selection must stay dimmed"
+        )
+
+        let shadowPath = try XCTUnwrap(view.selectionFrameLayer.shadowPath)
+        let shadowBounds = view.selectionFrameLayer.bounds
+        XCTAssertFalse(
+            shadowPath.contains(CGPoint(x: shadowBounds.midX, y: shadowBounds.midY), using: .winding),
+            "Hollow shadowPath must keep the selection interior unshadowed"
+        )
+        XCTAssertTrue(
+            shadowPath.contains(CGPoint(x: shadowBounds.midX, y: 0.75), using: .winding),
+            "Hollow shadowPath must cover the 1.5pt selection border strip"
+        )
+        XCTAssertEqual(view.reticleLayer.position, CGPoint(x: 350, y: 280))
+
+        view.mouseUp(with: try makeMouseEvent(.leftMouseUp, at: NSPoint(x: 350, y: 280)))
+        XCTAssertTrue(view.selectionFrameLayer.isHidden)
+        XCTAssertTrue(view.selectionInnerBorderLayer.isHidden)
+        let restoredPath = try XCTUnwrap(view.backdropLayer.path)
+        XCTAssertTrue(restoredPath.contains(CGPoint(x: 250, y: 200), using: .evenOdd))
+    }
+
+    func testStaticBadgesAreCachedAcrossHighFrequencyMouseMoved() throws {
+        let (settings, defaultsSuiteName) = makeSettings()
+        defer { UserDefaults.standard.removePersistentDomain(forName: defaultsSuiteName) }
+
+        let frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        let view = CaptureOverlayView(
+            frame: frame,
+            settings: settings,
+            safeAreaTopInset: 0,
+            smartSelection: .screenshot
+        )
+        let hostWindow = NSWindow(
+            contentRect: frame,
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        hostWindow.contentView = view
+        view.setMode(.area)
+
+        XCTAssertFalse(view.presetBadgeLayer.isHidden)
+        XCTAssertFalse(view.bottomHintBadgeLayer.isHidden)
+        let initialPresetRenders = view.presetBadgeRenderCount
+        let initialBottomHintRenders = view.bottomHintBadgeRenderCount
+        XCTAssertEqual(initialPresetRenders, 1)
+        XCTAssertEqual(initialBottomHintRenders, 1)
+
+        // Simulate 60 high-frequency cursor moves; static badges must stay cached.
+        for step in 0..<60 {
+            let pt = NSPoint(x: 100 + CGFloat(step) * 5, y: 120 + CGFloat(step) * 3)
+            view.mouseMoved(with: try makeMouseEvent(.mouseMoved, at: pt))
+        }
+
+        XCTAssertEqual(view.presetBadgeRenderCount, initialPresetRenders)
+        XCTAssertEqual(view.bottomHintBadgeRenderCount, initialBottomHintRenders)
+        XCTAssertFalse(view.reticleLayer.isHidden)
+        XCTAssertEqual(view.reticleLayer.position, CGPoint(x: 100 + 59 * 5, y: 120 + 59 * 3))
+        XCTAssertFalse(view.coordinateLabelLayer.isHidden)
+
+        // Cycling preset with R invalidates and re-renders only the preset badge cache.
+        view.keyDown(with: try makeKeyEvent(keyCode: 15, characters: "r", modifierFlags: []))
+        XCTAssertEqual(view.presetBadgeRenderCount, initialPresetRenders + 1)
+        XCTAssertEqual(view.bottomHintBadgeRenderCount, initialBottomHintRenders)
+    }
+
+    func testFixedSizePresetPreviewReusesDimensionLabelCacheAcrossMouseMoves() throws {
+        let (settings, defaultsSuiteName) = makeSettings()
+        defer { UserDefaults.standard.removePersistentDomain(forName: defaultsSuiteName) }
+        settings.capturePreset = .fixedSize(width: 240, height: 160, name: "Card")
+
+        let view = makeAreaOverlayView(settings: settings)
+        let initialPresetRenders = view.presetBadgeRenderCount
+
+        view.mouseMoved(with: try makeMouseEvent(.mouseMoved, at: NSPoint(x: 300, y: 260)))
+        XCTAssertEqual(view.dimensionLabelRenderCount, 1)
+        let firstLabelOrigin = view.dimensionLabelLayer.frame.origin
+
+        for offset in 1...20 {
+            let pt = NSPoint(x: 300 + CGFloat(offset) * 4, y: 260 + CGFloat(offset) * 2)
+            view.mouseMoved(with: try makeMouseEvent(.mouseMoved, at: pt))
+        }
+
+        XCTAssertEqual(view.dimensionLabelRenderCount, 1)
+        XCTAssertEqual(view.presetBadgeRenderCount, initialPresetRenders)
+        XCTAssertNotEqual(view.dimensionLabelLayer.frame.origin, firstLabelOrigin)
+        XCTAssertTrue(view.reticleLayer.isHidden)
+        XCTAssertFalse(view.selectionFrameLayer.isHidden)
+        XCTAssertNotNil(view.selectionFrameLayer.shadowPath)
+
+        let lastCenter = CGPoint(x: 380, y: 300)
+        let backdropPath = try XCTUnwrap(view.backdropLayer.path)
+        XCTAssertFalse(backdropPath.contains(lastCenter, using: .evenOdd))
+        XCTAssertTrue(backdropPath.contains(CGPoint(x: 10, y: 10), using: .evenOdd))
+    }
+
+    func testWindowSelectionAndOverlappingMultiSelectUpdateBackdropAndHighlights() throws {
+        let (settings, defaultsSuiteName) = makeSettings()
+        defer { UserDefaults.standard.removePersistentDomain(forName: defaultsSuiteName) }
+
+        let screen = try XCTUnwrap(NSScreen.main)
+        let displayBounds = CGDisplayBounds(screen.displayID)
+        let firstWindow = WindowInfo(
+            id: 101,
+            title: "First",
+            appName: "Capso",
+            frame: CGRect(
+                x: displayBounds.minX + 100,
+                y: displayBounds.maxY - 360,
+                width: 260,
+                height: 200
+            )
+        )
+        let secondWindow = WindowInfo(
+            id: 202,
+            title: "Second",
+            appName: "Capso",
+            frame: CGRect(
+                x: displayBounds.minX + 220,
+                y: displayBounds.maxY - 300,
+                width: 260,
+                height: 200
+            )
+        )
+
+        let overlayWindow = CaptureOverlayWindow(
+            screen: screen,
+            settings: settings,
+            handlesGlobalKeyEvents: false
+        )
+        defer { overlayWindow.deactivate() }
+        let view = try XCTUnwrap(overlayWindow.contentView as? CaptureOverlayView)
+        view.setMode(.windowSelection([firstWindow, secondWindow]))
+
+        // Hover inside firstWindow (view-local y = displayBounds.height - (localTopLeftY + height) = 160...360).
+        let firstPoint = NSPoint(x: 150, y: 240)
+        view.mouseMoved(with: try makeMouseEvent(.mouseMoved, at: firstPoint))
+        XCTAssertFalse(view.windowLabelLayer.isHidden)
+        XCTAssertEqual(view.windowLabelRenderCount, 1)
+        let firstBackdrop = try XCTUnwrap(view.backdropLayer.path)
+        XCTAssertFalse(firstBackdrop.contains(firstPoint, using: .evenOdd))
+
+        // Moving inside the same window must not re-render the cached window label.
+        view.mouseMoved(with: try makeMouseEvent(.mouseMoved, at: NSPoint(x: 165, y: 250)))
+        XCTAssertEqual(view.windowLabelRenderCount, 1)
+
+        // Multi-select both overlapping windows and verify the overlap stays punched out.
+        let hintRendersBeforeSelect = view.bottomHintBadgeRenderCount
+        view.handleWindowClick(firstWindow.id, modifierFlags: .shift)
+        view.handleWindowClick(secondWindow.id, modifierFlags: .shift)
+        XCTAssertGreaterThan(view.bottomHintBadgeRenderCount, hintRendersBeforeSelect)
+
+        let overlapPoint = CGPoint(x: 280, y: 220)
+        let multiBackdrop = try XCTUnwrap(view.backdropLayer.path)
+        XCTAssertFalse(
+            multiBackdrop.contains(overlapPoint, using: .evenOdd),
+            "Overlapping multi-selected windows must stay punched out rather than flipping even-odd parity"
+        )
+        XCTAssertTrue(multiBackdrop.contains(CGPoint(x: 10, y: 10), using: .evenOdd))
+    }
+
+    func testBackingScaleSyncsContentsScaleAcrossLayerTree() throws {
+        let (settings, defaultsSuiteName) = makeSettings()
+        defer { UserDefaults.standard.removePersistentDomain(forName: defaultsSuiteName) }
+
+        let view = makeAreaOverlayView(settings: settings)
+        let expectedScale = max(view.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0, 1.0)
+        XCTAssertEqual(view.backdropLayer.contentsScale, expectedScale)
+        XCTAssertEqual(view.selectionFrameLayer.contentsScale, expectedScale)
+        XCTAssertEqual(view.reticleLayer.contentsScale, expectedScale)
+        XCTAssertEqual(view.presetBadgeLayer.contentsScale, expectedScale)
+        XCTAssertEqual(view.bottomHintBadgeLayer.contentsScale, expectedScale)
     }
 
     /// Hosts the all-in-one selection overlay and records every live preview it

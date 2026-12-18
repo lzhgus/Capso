@@ -25,7 +25,9 @@ struct MetalPreviewView: NSViewRepresentable {
     let cursorCIImage: CIImage?
     let cursorOverlayProvider: CursorOverlayProvider?
     let isPlaying: Bool
-    let currentTime: TimeInterval
+    /// Monotonic token incremented when an explicit seek settles, avoiding
+    /// 30Hz SwiftUI/updateNSView churn from `currentTime` during playback.
+    let seekRevision: Int
     /// Corner radius applied directly to the MTKView's CALayer so the
     /// Metal texture itself is clipped evenly on all four sides. SwiftUI's
     /// `.clipShape` on an `NSViewRepresentable` backed by `CAMetalLayer`
@@ -41,7 +43,7 @@ struct MetalPreviewView: NSViewRepresentable {
         var videoOutput: AVPlayerItemVideoOutput?
         weak var playerItem: AVPlayerItem?
         weak var mtkView: MTKView?
-        var lastCurrentTime: TimeInterval = .nan
+        var lastSeekRevision: Int = 0
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -87,7 +89,7 @@ struct MetalPreviewView: NSViewRepresentable {
         playerItem.add(videoOutput)
         context.coordinator.videoOutput = videoOutput
         context.coordinator.playerItem = playerItem
-        context.coordinator.lastCurrentTime = currentTime
+        context.coordinator.lastSeekRevision = seekRevision
 
         // Create the renderer; if Metal is unavailable, leave delegate nil (black view).
         if let renderer = MetalPreviewRenderer(player: player, videoOutput: videoOutput) {
@@ -138,8 +140,8 @@ struct MetalPreviewView: NSViewRepresentable {
             settingsChanged = true
         }
 
-        let didSeek = !isPlaying && context.coordinator.lastCurrentTime != currentTime
-        context.coordinator.lastCurrentTime = currentTime
+        let didSeek = !isPlaying && context.coordinator.lastSeekRevision != seekRevision
+        context.coordinator.lastSeekRevision = seekRevision
         renderer.syncPlaybackState(
             isPlaying: isPlaying,
             didSeek: didSeek,

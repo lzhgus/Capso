@@ -29,7 +29,7 @@ public enum HistoryRetention: String, CaseIterable, Sendable {
 }
 
 /// Enforces retention policy by deleting expired entries and their files.
-public enum HistoryCleanup {
+public enum HistoryCleanup: Sendable {
     /// Delete entries older than the retention period.
     /// Returns the number of entries removed.
     @discardableResult
@@ -41,7 +41,7 @@ public enum HistoryCleanup {
 
         let fm = FileManager.default
         for entry in expired {
-            let entryDir = store.entriesDirectory.appendingPathComponent(entry.id.uuidString, isDirectory: true)
+            let entryDir = store.entryDirectory(for: entry.id)
             try? fm.removeItem(at: entryDir)
         }
 
@@ -50,12 +50,9 @@ public enum HistoryCleanup {
 
     /// Delete all history entries, collections, and their files.
     public static func clearAll(store: HistoryStore) throws {
-        let all = try store.fetchAllIncludingCollectionPages()
-        try store.deleteAllCollections()
-        try store.deleteAllEntries()
+        let directories = try store.deleteAllRecords()
         let fm = FileManager.default
-        for entry in all {
-            let entryDir = store.entriesDirectory.appendingPathComponent(entry.id.uuidString, isDirectory: true)
+        for entryDir in directories {
             try? fm.removeItem(at: entryDir)
         }
     }
