@@ -74,10 +74,9 @@ struct AutomationURLsSheetView: View {
             ]
         ),
         AutomationCommandSection(
-            id: "app-history",
-            title: "History & Settings",
+            id: "app-settings",
+            title: "Settings",
             items: [
-                AutomationCommandItem(id: "history", name: "Screenshot History", urlString: "capso://grab/history"),
                 AutomationCommandItem(id: "preferences", name: "Preferences", urlString: "capso://grab/preferences")
             ]
         )

@@ -1,5 +1,4 @@
 import AppKit
-import HistoryKit
 import ShareKit
 import SharedKit
 import SwiftUI
@@ -127,70 +126,5 @@ final class AppSupportHelpersTests: XCTestCase {
         XCTAssertTrue(ShareError.network(underlying: "timed out").localizedSummary.contains("timed out"))
         XCTAssertTrue(ShareError.invalidURLPrefix(reason: "missing https").localizedSummary.contains("missing https"))
         XCTAssertTrue(ShareError.unknown("disk full").localizedSummary.contains("disk full"))
-    }
-
-    // MARK: - HistoryCollectionDetailView.insertIndex & HistoryGridSelection
-
-    @MainActor
-    func testInsertIndexAfterSelectionHandlesEmptyAndMissingAnchor() {
-        let anchor = UUID()
-        // Empty collection must return nil instead of trapping on entries[0].
-        XCTAssertNil(HistoryCollectionDetailView.insertIndex(after: anchor, in: []))
-        XCTAssertNil(HistoryCollectionDetailView.insertIndex(after: nil, in: []))
-
-        let e1 = makeEntry()
-        let e2 = makeEntry()
-        XCTAssertNil(HistoryCollectionDetailView.insertIndex(after: UUID(), in: [e1, e2]))
-        XCTAssertEqual(HistoryCollectionDetailView.insertIndex(after: e1.id, in: [e1, e2]), 1)
-        XCTAssertEqual(HistoryCollectionDetailView.insertIndex(after: e2.id, in: [e1, e2]), 2)
-    }
-
-    func testHistoryGridSelectionClickAndKeyboardMove() {
-        let ids = (0..<4).map { _ in UUID() }
-        var selection: Set<UUID> = []
-        var anchor: UUID?
-
-        XCTAssertEqual(HistoryGridSelection.columnCount(for: 100), 1)
-        XCTAssertGreaterThanOrEqual(HistoryGridSelection.columnCount(for: 600), 3)
-
-        HistoryGridSelection.applyClick(
-            id: ids[0], orderedIDs: ids, modifiers: [], selection: &selection, anchorID: &anchor
-        )
-        XCTAssertEqual(selection, [ids[0]])
-        XCTAssertEqual(anchor, ids[0])
-
-        // Shift-click selects range [0...2].
-        HistoryGridSelection.applyClick(
-            id: ids[2], orderedIDs: ids, modifiers: [.shift], selection: &selection, anchorID: &anchor
-        )
-        XCTAssertEqual(selection, Set(ids[0...2]))
-
-        // Command-click toggles item out.
-        HistoryGridSelection.applyClick(
-            id: ids[1], orderedIDs: ids, modifiers: [.command], selection: &selection, anchorID: &anchor
-        )
-        XCTAssertEqual(selection, [ids[0], ids[2]])
-        XCTAssertEqual(anchor, ids[1])
-
-        // Move right from index 1 -> index 2.
-        HistoryGridSelection.move(
-            .rightArrow, extending: false, columns: 2, orderedIDs: ids, selection: &selection, anchorID: &anchor
-        )
-        XCTAssertEqual(selection, [ids[2]])
-        XCTAssertEqual(anchor, ids[2])
-    }
-
-    // MARK: - Helpers
-
-    private func makeEntry() -> HistoryEntry {
-        HistoryEntry(
-            id: UUID(),
-            captureMode: .area,
-            imageWidth: 100,
-            imageHeight: 100,
-            thumbnailFileName: "thumbnail.jpg",
-            fullImageFileName: "capture.png",
-            fileSize: 1024
-        )
     }
 }

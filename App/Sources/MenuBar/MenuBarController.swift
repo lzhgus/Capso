@@ -16,17 +16,15 @@ final class MenuBarController: NSObject {
     private let recordingCoordinator: RecordingCoordinator
     private let ocrCoordinator: OCRCoordinator
     private let translationCoordinator: TranslationCoordinator
-    private let historyCoordinator: HistoryCoordinator
     private let desktopIconsCover: DesktopIconsCover
     private let onShowPreferences: () -> Void
 
-    init(settings: AppSettings, captureCoordinator: CaptureCoordinator, recordingCoordinator: RecordingCoordinator, ocrCoordinator: OCRCoordinator, translationCoordinator: TranslationCoordinator, historyCoordinator: HistoryCoordinator, desktopIconsCover: DesktopIconsCover, onShowPreferences: @escaping () -> Void) {
+    init(settings: AppSettings, captureCoordinator: CaptureCoordinator, recordingCoordinator: RecordingCoordinator, ocrCoordinator: OCRCoordinator, translationCoordinator: TranslationCoordinator, desktopIconsCover: DesktopIconsCover, onShowPreferences: @escaping () -> Void) {
         self.settings = settings
         self.captureCoordinator = captureCoordinator
         self.recordingCoordinator = recordingCoordinator
         self.ocrCoordinator = ocrCoordinator
         self.translationCoordinator = translationCoordinator
-        self.historyCoordinator = historyCoordinator
         self.desktopIconsCover = desktopIconsCover
         self.onShowPreferences = onShowPreferences
         super.init()
@@ -168,9 +166,6 @@ final class MenuBarController: NSObject {
 
         menu.addItem(.separator())
 
-        let screenshotHistory = menuItem(String(localized: "Screenshot History..."), action: #selector(openHistory))
-        screenshotHistory.setShortcut(for: .screenshotHistory)
-        menu.addItem(screenshotHistory)
         menu.addItem(menuItem(String(localized: "Hide Desktop Icons"), action: #selector(toggleDesktopIcons)))
         menu.addItem(.separator())
 
@@ -338,10 +333,6 @@ final class MenuBarController: NSObject {
         recordingCoordinator.startFullScreenRecordingFlow()
     }
 
-    @objc private func openHistory() {
-        historyCoordinator.showWindow()
-    }
-
     @objc private func openPreferences() {
         onShowPreferences()
     }
@@ -410,7 +401,6 @@ extension MenuBarController: NSMenuDelegate {
             case #selector(captureSelfTimer):
                 item.setShortcut(for: .selfTimerCapture)
                 refreshSelfTimerTitle(item)
-            case #selector(openHistory): item.setShortcut(for: .screenshotHistory)
             default: break
             }
         }

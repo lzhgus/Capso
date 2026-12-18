@@ -2,9 +2,9 @@ import AppKit
 
 /// Presents an `NSSavePanel` only after the current AppKit event has finished.
 ///
-/// Quick Access Save As (Option-click and the card's menu item), History's
-/// "Save to…" button, and the other SwiftUI save buttons all run on the main
-/// thread inside `AppKitEventBindingBridge.flushActions` →
+/// Quick Access Save As (Option-click and the card's menu item) and the other
+/// SwiftUI save buttons all run on the main thread inside
+/// `AppKitEventBindingBridge.flushActions` →
 /// `UpdateGroup.dispatchActions`. AppKit calls that from a gesture recognizer
 /// during `-[NSApplication sendEvent:]`. `-[NSSavePanel runModal]` nests
 /// `-[NSApplication runModalForWindow:]` on the same stack, so the gesture

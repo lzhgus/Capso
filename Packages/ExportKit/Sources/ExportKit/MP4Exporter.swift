@@ -176,7 +176,7 @@ enum MP4Exporter {
         // buffers for both tracks stay balanced. AVFoundation types aren't
         // Sendable, so wrap the work in a non-Sendable closure via a
         // continuation rather than a Swift Task.
-        try await runDrain(videoPair: videoPair, audioOutput: audioOutput, audioInput: audioInput)
+        try await runDrain(writer: writer, videoPair: videoPair, audioOutput: audioOutput, audioInput: audioInput)
         progress?(0.9)
         status?(ExportStatus(stage: .finalizing, fractionCompleted: 0.9))
 
@@ -198,6 +198,7 @@ enum MP4Exporter {
     /// using `requestMediaDataWhenReady(on:)` on a single serial dispatch queue.
     private final class DrainState: @unchecked Sendable {
         let queue = DispatchQueue(label: "com.capso.mp4exporter.drain")
+        let writer: AVAssetWriter
         let videoPair: (output: AVAssetReaderOutput, input: AVAssetWriterInput)?
         let audioOutput: AVAssetReaderOutput
         let audioInput: AVAssetWriterInput
@@ -207,11 +208,13 @@ enum MP4Exporter {
         var completed = false
 
         init(
+            writer: AVAssetWriter,
             videoPair: (output: AVAssetReaderOutput, input: AVAssetWriterInput)?,
             audioOutput: AVAssetReaderOutput,
             audioInput: AVAssetWriterInput,
             continuation: CheckedContinuation<Void, Error>
         ) {
+            self.writer = writer
             self.videoPair = videoPair
             self.audioOutput = audioOutput
             self.audioInput = audioInput
@@ -252,6 +255,10 @@ enum MP4Exporter {
         ) {
             guard !completed else { return }
             while input.isReadyForMoreMediaData {
+                guard writer.status == .writing else {
+                    fail(writer.error?.localizedDescription ?? failureMessage)
+                    return
+                }
                 let keepGoing: Bool = autoreleasepool {
                     if let buffer = output.copyNextSampleBuffer() {
                         if !input.append(buffer) {
@@ -292,12 +299,14 @@ enum MP4Exporter {
     }
 
     private static func runDrain(
+        writer: AVAssetWriter,
         videoPair: (output: AVAssetReaderOutput, input: AVAssetWriterInput)?,
         audioOutput: AVAssetReaderOutput,
         audioInput: AVAssetWriterInput
     ) async throws {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             let state = DrainState(
+                writer: writer,
                 videoPair: videoPair,
                 audioOutput: audioOutput,
                 audioInput: audioInput,

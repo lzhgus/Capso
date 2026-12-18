@@ -21,13 +21,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let desktopIconsCover = DesktopIconsCover()
     private(set) var ocrCoordinator: OCRCoordinator?
     private(set) var translationCoordinator: TranslationCoordinator?
-    private(set) var historyCoordinator: HistoryCoordinator?
     private(set) var shareCoordinator: ShareCoordinator?
     private var preferencesWindow: PreferencesWindow?
     private var dockPresenceController: DockPresenceController?
     private var automationURLRequestBuffer = AutomationURLRequestBuffer()
     private var imageFileOpenBuffer = ImageFileOpenBuffer()
-    private var pdfFileOpenBuffer = ImageFileOpenBuffer()
     /// Sparkle update coordinator used by preferences and manual update checks.
     let updateManager = UpdateManager()
 
@@ -57,18 +55,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         recordingCoordinator = RecordingCoordinator(settings: settings)
         ocrCoordinator = OCRCoordinator(settings: settings)
         translationCoordinator = TranslationCoordinator(settings: settings)
-        historyCoordinator = HistoryCoordinator(settings: settings)
         shareCoordinator = makeShareCoordinator(settings: settings)
         captureCoordinator!.ocrCoordinator = ocrCoordinator
         captureCoordinator!.translationCoordinator = translationCoordinator
         captureCoordinator!.recordingCoordinator = recordingCoordinator
-        captureCoordinator!.historyCoordinator = historyCoordinator
         captureCoordinator!.shareCoordinator = shareCoordinator
-        historyCoordinator!.shareCoordinator = shareCoordinator
-        recordingCoordinator!.historyCoordinator = historyCoordinator
-        historyCoordinator!.onEditRecording = { [weak recordingCoordinator] source in
-            recordingCoordinator?.openEditor(for: source)
-        }
+        recordingCoordinator!.shareCoordinator = shareCoordinator
         recordingCoordinator!.desktopIconsCover = desktopIconsCover
         recordingCoordinator!.recoverInterruptedRecording()
         preferencesWindow = PreferencesWindow(settings: settings, permissionManager: permissionManager, updateManager: updateManager)
@@ -85,17 +77,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             recordingCoordinator: recordingCoordinator!,
             ocrCoordinator: ocrCoordinator!,
             translationCoordinator: translationCoordinator!,
-            historyCoordinator: historyCoordinator!,
             desktopIconsCover: desktopIconsCover,
             onShowPreferences: { [weak self] in self?.showPreferences() }
         )
         registerGlobalShortcuts()
         performPendingAutomationURLAction()
         performPendingImageFileOpen()
-        performPendingPDFFileOpen()
-        Task(priority: .utility) { [weak historyCoordinator] in
-            _ = await historyCoordinator?.runCleanup()?.value
-        }
 
         NotificationCenter.default.addObserver(
             forName: .openScreenshotSettings,
@@ -186,9 +173,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         KeyboardShortcuts.onKeyDown(for: .captureLastArea) { [weak self] in
             self?.captureCoordinator?.replayLastCapture()
         }
-        KeyboardShortcuts.onKeyDown(for: .screenshotHistory) { [weak self] in
-            self?.historyCoordinator?.toggleWindow()
-        }
         KeyboardShortcuts.onKeyDown(for: .captureAndTranslate) { [weak self] in
             guard let self else { return }
             // If the user pressed the global Translate shortcut while a Quick
@@ -214,19 +198,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        let (imageFiles, nonImageURLs) = ImageFileOpenRequest.partition(urls: urls)
-        let (pdfFiles, remainder) = ImageFileOpenRequest.partitionPDFs(urls: nonImageURLs)
+        let (imageFiles, remainder) = ImageFileOpenRequest.partition(urls: urls)
 
-        // Opening image and PDF files is never gated by the Automation URLs toggle —
+        // Opening image files is never gated by the Automation URLs toggle —
         // that setting only governs the `capso://` automation scheme.
         if !imageFiles.isEmpty {
             imageFileOpenBuffer.enqueue(imageFiles)
             performPendingImageFileOpen()
-        }
-
-        if !pdfFiles.isEmpty {
-            pdfFileOpenBuffer.enqueue(pdfFiles)
-            performPendingPDFFileOpen()
         }
 
         guard !remainder.isEmpty else { return }
@@ -267,13 +245,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         captureCoordinator?.openImageFiles(urls)
-    }
-
-    private func performPendingPDFFileOpen() {
-        guard let urls = pdfFileOpenBuffer.takeIfReady(coordinatorIsReady: historyCoordinator != nil) else {
-            return
-        }
-        historyCoordinator?.importPDFFiles(urls, openHistoryWindow: true)
     }
 
     private func performPendingAutomationURLAction() {
@@ -328,8 +299,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             recordingCoordinator?.startRecordingFlow()
         case .recordFullscreen:
             recordingCoordinator?.startFullScreenRecordingFlow()
-        case .openHistory:
-            historyCoordinator?.showWindow()
         case .openPreferences:
             showPreferences()
         case .hideDesktopIcons:
@@ -368,7 +337,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func refreshShareCoordinator() {
         shareCoordinator = makeShareCoordinator(settings: settings)
         captureCoordinator?.shareCoordinator = shareCoordinator
-        historyCoordinator?.shareCoordinator = shareCoordinator
+        recordingCoordinator?.shareCoordinator = shareCoordinator
     }
 
     private func makeShareCoordinator(settings: AppSettings) -> ShareCoordinator? {

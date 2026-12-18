@@ -156,47 +156,76 @@ final class MetalPreviewRendererTests: XCTestCase {
         let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
         window.contentView = view
         defer { window.contentView = nil }
+        view.autoResizeDrawable = false
         view.framebufferOnly = false
         view.drawableSize = CGSize(width: 64, height: 64)
         view.isPaused = true
         view.enableSetNeedsDisplay = true
         view.delegate = renderer
 
+        func attachReadback(
+            to targetRenderer: MetalPreviewRenderer
+        ) -> () -> MTLTexture? {
+            var latestTexture: MTLTexture?
+            targetRenderer.onRenderedTextureForTesting = { sourceTexture, commandBuffer in
+                let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+                    pixelFormat: sourceTexture.pixelFormat,
+                    width: sourceTexture.width,
+                    height: sourceTexture.height,
+                    mipmapped: false
+                )
+                descriptor.usage = [.shaderRead]
+                descriptor.storageMode = .shared
+                guard let copy = targetRenderer.device.makeTexture(descriptor: descriptor),
+                      let blit = commandBuffer.makeBlitCommandEncoder() else { return }
+                blit.copy(
+                    from: sourceTexture,
+                    sourceSlice: 0,
+                    sourceLevel: 0,
+                    sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+                    sourceSize: MTLSize(width: sourceTexture.width, height: sourceTexture.height, depth: 1),
+                    to: copy,
+                    destinationSlice: 0,
+                    destinationLevel: 0,
+                    destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0)
+                )
+                blit.endEncoding()
+                latestTexture = copy
+            }
+            return { latestTexture }
+        }
+
+        let cachedReadback = attachReadback(to: renderer)
+
         // Deliver a frame whose TOP half is red and BOTTOM half is blue.
         output.enqueue(try makeTwoTonePixelBuffer(width: 64, height: 64))
-        renderer.draw(in: view)
+        view.draw()
 
         // Resize #1 populates `cachedRasterizedFrame`; resize #2 blits from `cachedRasterizedFrame`.
         view.drawableSize = CGSize(width: 80, height: 80)
         renderer.mtkView(view, drawableSizeWillChange: view.drawableSize)
-        renderer.draw(in: view)
+        view.draw()
 
         view.drawableSize = CGSize(width: 96, height: 96)
         renderer.mtkView(view, drawableSizeWillChange: view.drawableSize)
-        renderer.draw(in: view)
+        view.draw()
+        renderer.waitUntilRenderedForTesting()
 
-        let texture = try XCTUnwrap(view.lastReturnedDrawable?.texture)
-        // Wait for GPU work to finish by encoding a no-op barrier on a command buffer?
-        // Read via a dedicated CIContext which synchronizes MTLTexture access.
-        let ciContext = CIContext(mtlDevice: renderer.device)
+        let texture = try XCTUnwrap(cachedReadback())
         let width = texture.width
         let height = texture.height
         var bytes = [UInt8](repeating: 0, count: width * height * 4)
-        let ciFromDrawable = try XCTUnwrap(
-            CIImage(mtlTexture: texture, options: [.colorSpace: CGColorSpaceCreateDeviceRGB()])
-        )
-        ciContext.render(
-            ciFromDrawable,
-            toBitmap: &bytes,
-            rowBytes: width * 4,
-            bounds: CGRect(x: 0, y: 0, width: width, height: height),
-            format: .RGBA8,
-            colorSpace: CGColorSpaceCreateDeviceRGB()
+        texture.getBytes(
+            &bytes,
+            bytesPerRow: width * 4,
+            from: MTLRegionMake2D(0, 0, width, height),
+            mipmapLevel: 0
         )
 
         // Compare with a fresh uncached render to guarantee identical orientation!
         let freshOutput = StubVideoOutput(pixelBufferAttributes: nil)
         let freshRenderer = try XCTUnwrap(MetalPreviewRenderer(player: AVPlayer(), videoOutput: freshOutput))
+        let freshReadback = attachReadback(to: freshRenderer)
         let freshView = CountingDrawableMTKView(
             frame: CGRect(x: 0, y: 0, width: 96, height: 96),
             device: freshRenderer.device
@@ -204,6 +233,7 @@ final class MetalPreviewRendererTests: XCTestCase {
         let freshWindow = NSWindow(contentRect: freshView.frame, styleMask: .borderless, backing: .buffered, defer: false)
         freshWindow.contentView = freshView
         defer { freshWindow.contentView = nil }
+        freshView.autoResizeDrawable = false
         freshView.framebufferOnly = false
         freshView.drawableSize = CGSize(width: 96, height: 96)
         freshView.isPaused = true
@@ -211,24 +241,24 @@ final class MetalPreviewRendererTests: XCTestCase {
         freshView.delegate = freshRenderer
 
         freshOutput.enqueue(try makeTwoTonePixelBuffer(width: 64, height: 64))
-        freshRenderer.draw(in: freshView)
-        let freshTexture = try XCTUnwrap(freshView.lastReturnedDrawable?.texture)
+        freshView.draw()
+        freshRenderer.waitUntilRenderedForTesting()
+
+        let freshTexture = try XCTUnwrap(freshReadback())
+        XCTAssertEqual(freshTexture.width, width)
+        XCTAssertEqual(freshTexture.height, height)
         var freshBytes = [UInt8](repeating: 0, count: width * height * 4)
-        let freshCI = try XCTUnwrap(
-            CIImage(mtlTexture: freshTexture, options: [.colorSpace: CGColorSpaceCreateDeviceRGB()])
-        )
-        ciContext.render(
-            freshCI,
-            toBitmap: &freshBytes,
-            rowBytes: width * 4,
-            bounds: CGRect(x: 0, y: 0, width: width, height: height),
-            format: .RGBA8,
-            colorSpace: CGColorSpaceCreateDeviceRGB()
+        freshTexture.getBytes(
+            &freshBytes,
+            bytesPerRow: width * 4,
+            from: MTLRegionMake2D(0, 0, width, height),
+            mipmapLevel: 0
         )
 
+        // MTKView default colorPixelFormat is `.bgra8Unorm` (B, G, R, A).
         func pixel(_ buf: [UInt8], x: Int, row: Int) -> (r: UInt8, g: UInt8, b: UInt8) {
             let offset = (row * width + x) * 4
-            return (buf[offset], buf[offset + 1], buf[offset + 2])
+            return (buf[offset + 2], buf[offset + 1], buf[offset])
         }
 
         let cachedTop = pixel(bytes, x: width / 2, row: height / 4)
@@ -236,6 +266,10 @@ final class MetalPreviewRendererTests: XCTestCase {
         let freshTop = pixel(freshBytes, x: width / 2, row: height / 4)
         let freshBottom = pixel(freshBytes, x: width / 2, row: (height * 3) / 4)
 
+        XCTAssertGreaterThan(freshTop.r, 200, "fresh render top half should be red")
+        XCTAssertLessThan(freshTop.b, 50, "fresh render top half should be red")
+        XCTAssertGreaterThan(freshBottom.b, 200, "fresh render bottom half should be blue")
+        XCTAssertLessThan(freshBottom.r, 50, "fresh render bottom half should be blue")
         XCTAssertEqual(cachedTop.r > cachedTop.b, freshTop.r > freshTop.b, "cached resize flipped top half")
         XCTAssertEqual(cachedBottom.b > cachedBottom.r, freshBottom.b > freshBottom.r, "cached resize flipped bottom half")
     }

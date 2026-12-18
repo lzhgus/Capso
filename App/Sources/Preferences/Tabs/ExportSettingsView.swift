@@ -28,7 +28,7 @@ struct ExportSettingsView: View {
                             Text("Export Quality")
                                 .font(.system(size: 13))
                                 .foregroundStyle(.primary)
-                            Text("Sets the initial recording size and the quality of exports from history. The recording toolbar remembers later choices.")
+                            Text("Sets the initial recording size. The recording toolbar remembers later choices.")
                                 .font(.system(size: 11))
                                 .foregroundStyle(.tertiary)
                         }

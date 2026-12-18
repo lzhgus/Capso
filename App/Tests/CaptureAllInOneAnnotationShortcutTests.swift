@@ -1,7 +1,6 @@
 import AppKit
 import AnnotationKit
 import CaptureKit
-import HistoryKit
 import SharedKit
 import XCTest
 
@@ -427,20 +426,17 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         XCTAssertTrue(canvas2.isEditingText)
     }
 
-    func testAllInOneCommandCRecordsRenderedCaptureToHistory() async throws {
-        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
+    func testAllInOneCommandCCopiesRenderedCaptureToClipboard() async throws {
+        let suite = "CaptureAllInOneAnnotationShortcutTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
 
-        let settings = AppSettings()
-        let previousHistoryEnabled = settings.historyEnabled
-        settings.historyEnabled = true
-        defer { settings.historyEnabled = previousHistoryEnabled }
-
-        let store = try HistoryStore(directory: tempDir)
-        let historyCoordinator = HistoryCoordinator(settings: settings, store: store)
-        let captureCoordinator = CaptureCoordinator(settings: settings)
-        captureCoordinator.historyCoordinator = historyCoordinator
+        let settings = AppSettings(defaults: defaults)
+        settings.screenshotClipboardContent = .image
+        settings.screenshotClipboardFormat = .png
+        let pasteboard = NSPasteboard.withUniqueName()
+        let captureCoordinator = CaptureCoordinator(settings: settings, capturePasteboard: pasteboard)
 
         let screen = try XCTUnwrap(NSScreen.main)
         let frozenImage = try makeImage(size: screen.frame.size)
@@ -461,12 +457,12 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
 
         let deadline = Date(timeIntervalSinceNow: 2.0)
         while Date() < deadline {
-            if ((try? store.count(filter: .screenshots)) ?? 0) == 1 {
+            if pasteboard.data(forType: .png) != nil {
                 break
             }
             try await Task.sleep(for: .milliseconds(50))
         }
-        XCTAssertEqual(try store.count(filter: .screenshots), 1)
+        XCTAssertNotNil(pasteboard.data(forType: .png))
     }
 
     private func makeImage(size: CGSize) throws -> CGImage {

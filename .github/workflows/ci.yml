@@ -64,9 +64,6 @@ jobs:
       - name: Test ExportKit
         run: swift test --package-path Packages/ExportKit --scratch-path "$RUNNER_TEMP/capso-spm/ExportKit" -Xcc -fmodules-cache-path="$RUNNER_TEMP/capso-clang-cache"
 
-      - name: Test HistoryKit
-        run: swift test --package-path Packages/HistoryKit --scratch-path "$RUNNER_TEMP/capso-spm/HistoryKit" -Xcc -fmodules-cache-path="$RUNNER_TEMP/capso-clang-cache"
-
       - name: Test OCRKit
         run: swift test --package-path Packages/OCRKit --scratch-path "$RUNNER_TEMP/capso-spm/OCRKit" -Xcc -fmodules-cache-path="$RUNNER_TEMP/capso-clang-cache"
 

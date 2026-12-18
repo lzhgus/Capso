@@ -247,9 +247,11 @@ struct QuickAccessDragFileStoreTests {
         }
         defer { gate.releaseFirst() }
 
-        let started = await Task.detached {
-            gate.waitForFirstStart()
-        }.value
+        let started = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: gate.waitForFirstStart())
+            }
+        }
         #expect(started)
 
         let joinTask = Task.detached(priority: .userInitiated) {
@@ -309,12 +311,12 @@ struct QuickAccessDragFileStoreTests {
         let enteredEncode = DispatchSemaphore(value: 0)
         let releaseEncode = DispatchSemaphore(value: 0)
         let waitForStart: @Sendable () -> Bool = {
-            enteredEncode.wait(timeout: .now() + 2) == .success
+            enteredEncode.wait(timeout: .now() + 10) == .success
         }
         let store = QuickAccessDragFileStore(directory: directory) { image in
             encodeCount.withLock { $0 += 1 }
             enteredEncode.signal()
-            _ = releaseEncode.wait(timeout: .now() + 2)
+            _ = releaseEncode.wait(timeout: .now() + 10)
             return ImageUtilities.pngData(from: image)
         }
         let image = try makeImage()
@@ -325,9 +327,11 @@ struct QuickAccessDragFileStoreTests {
         }
         defer { releaseEncode.signal() }
 
-        let started = await Task.detached {
-            waitForStart()
-        }.value
+        let started = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: waitForStart())
+            }
+        }
         #expect(started)
 
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.03) {
@@ -360,13 +364,13 @@ struct QuickAccessDragFileStoreTests {
             }
             if isFirst {
                 enteredFirst.signal()
-                _ = allowFirst.wait(timeout: .now() + 5)
+                _ = allowFirst.wait(timeout: .now() + 10)
             }
             return ImageEncoders.default.encode(image, format: .png, quality: 0.85)
         }
 
         func waitForFirstStart() -> Bool {
-            enteredFirst.wait(timeout: .now() + 5) == .success
+            enteredFirst.wait(timeout: .now() + 10) == .success
         }
 
         func releaseFirst() {

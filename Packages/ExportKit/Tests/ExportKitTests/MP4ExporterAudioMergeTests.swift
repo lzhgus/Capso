@@ -11,10 +11,11 @@ import Testing
 /// separate AAC tracks into the raw `.mov`. Most consumer tools (Slack,
 /// Linear, macOS Services re-encode) only read the first audio track, so
 /// the exported `.mp4` must merge them into a single mixed track.
+@Suite(.serialized)
 struct MP4ExporterAudioMergeTests {
-    @Test
+    @Test(.timeLimit(.minutes(1)))
     func exportMergesDualAudioTracksIntoOne() async throws {
-        let source = try DualAudioFixture.make()
+        let source = try await DualAudioFixture.make()
         defer { try? FileManager.default.removeItem(at: source) }
 
         let dest = FileManager.default.temporaryDirectory
@@ -34,9 +35,9 @@ struct MP4ExporterAudioMergeTests {
         #expect(videoTracks.count == 1, "Exported file must contain a single video track")
     }
 
-    @Test
+    @Test(.timeLimit(.minutes(1)))
     func exportPreservesSingleAudioTrack() async throws {
-        let source = try DualAudioFixture.make(audioTrackCount: 1)
+        let source = try await DualAudioFixture.make(audioTrackCount: 1)
         defer { try? FileManager.default.removeItem(at: source) }
 
         let dest = FileManager.default.temporaryDirectory

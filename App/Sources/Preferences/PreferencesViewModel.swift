@@ -118,10 +118,6 @@ final class PreferencesViewModel {
         get { read(\.screenshotShowPreview, from: \.screenshotShowPreview) }
         set { write(\.screenshotShowPreview, to: \.screenshotShowPreview, value: newValue) }
     }
-    var screenshotAutoCopy: Bool {
-        get { read(\.screenshotAutoCopy, from: \.screenshotAutoCopy) }
-        set { write(\.screenshotAutoCopy, to: \.screenshotAutoCopy, value: newValue) }
-    }
     var screenshotClipboardFormat: ScreenshotClipboardFormat {
         get { read(\.screenshotClipboardFormat, from: \.screenshotClipboardFormat) }
         set { write(\.screenshotClipboardFormat, to: \.screenshotClipboardFormat, value: newValue) }
@@ -498,17 +494,6 @@ final class PreferencesViewModel {
     var cloudShareAutoUploadEnabled: Bool {
         get { read(\.cloudShareAutoUploadEnabled, from: \.cloudShareAutoUploadEnabled) }
         set { write(\.cloudShareAutoUploadEnabled, to: \.cloudShareAutoUploadEnabled, value: newValue) }
-    }
-
-    // MARK: History
-
-    var historyEnabled: Bool {
-        get { read(\.historyEnabled, from: \.historyEnabled) }
-        set { write(\.historyEnabled, to: \.historyEnabled, value: newValue) }
-    }
-    var historyRetention: String {
-        get { read(\.historyRetention, from: \.historyRetention) }
-        set { write(\.historyRetention, to: \.historyRetention, value: newValue) }
     }
 
     // MARK: Version

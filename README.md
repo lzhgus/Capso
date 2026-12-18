@@ -140,11 +140,6 @@ Choose a format, size and frame rate after selecting the target. The toolbar sho
 - **Capture & Translate** — select any screen area, extract text with OCR, and show translated text in a floating card
 - **Flexible language controls** — change the target language from the result card, pin it above other windows, or launch translation from Quick Access
 
-### Screenshot History
-- **Persistent library** — browse screenshots, GIFs, and recordings in one place
-- **Built-in actions** — filter captures, copy, save, show in Finder, and delete without leaving Capso
-- **Retention controls** — keep history automatically and choose how long entries stay around
-
 ### More
 - **Pin to Screen** — float screenshots as always-on-top windows with lock/click-through mode
 - **Global keyboard shortcuts** — fully configurable
@@ -154,7 +149,6 @@ Choose a format, size and frame rate after selecting the target. The toolbar sho
 ### Cloud Sharing (Optional)
 - **Bring-your-own storage** — point Capso at your own Cloudflare R2 bucket; we never run a hosted service
 - **One-click upload** — After configuring Cloud Share, choose **More → Share to Cloud** in Smart Screenshot or click the cloud icon in Quick Access.
-- **History integration** — upload past captures from the History window, or copy any previously-shared link with one click
 - **Setup wizard** in Preferences → Cloud Share — 5-minute guided R2 configuration, with Test Connection and Reset
 - **Zero project cost** — your captures, your storage, your bill (R2 has 10 GB free + zero egress fees)
 - Future provider support: Backblaze B2, AWS S3, generic S3-compatible — coming in a future release
@@ -224,7 +218,7 @@ xcodebuild -project Capso.xcodeproj -scheme Capso -configuration Release build
 
 ## Architecture
 
-Capso uses a modular SPM (Swift Package Manager) architecture. The app is a thin SwiftUI + AppKit shell; all core capabilities live in 12 independent packages.
+Capso uses a modular SPM (Swift Package Manager) architecture. The app is a thin SwiftUI + AppKit shell; all core capabilities live in 11 independent packages.
 
 ```
 Capso/
@@ -239,7 +233,6 @@ Capso/
 │   ├── AnnotationEditor/    # Annotation editor, inline annotation + beautify
 │   ├── OCR/                 # OCR coordinator, overlay, toast
 │   ├── Translation/         # Capture translation flow and result card
-│   ├── History/             # Screenshot history window
 │   ├── QuickAccess/         # Floating preview window
 │   ├── Preferences/         # Settings window
 │   └── Support/             # Shared app-level helpers (shortcuts, window drag, localized errors)
@@ -253,7 +246,6 @@ Capso/
 │   ├── ExportKit/           # Video/GIF export + composited editor export
 │   ├── EffectsKit/          # Cursor telemetry, click highlights, effects
 │   ├── EditorKit/           # Recording editor models, compositor, zoom/cursor logic
-│   ├── HistoryKit/          # Persistent screenshot/recording history
 │   ├── ShareKit/            # Cloud sharing destinations and uploads
 │   └── TranslationKit/      # OCR-backed translation service models
 └── project.yml              # XcodeGen project definition

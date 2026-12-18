@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-final class RecordingEditorWindow: NSPanel {
+final class RecordingEditorWindow: NSPanel, NSWindowDelegate {
 
     private let coordinator: EditorCoordinator
 
@@ -22,6 +22,7 @@ final class RecordingEditorWindow: NSPanel {
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
         titlebarAppearsTransparent = false
+        delegate = self
 
         let visualEffect = NSVisualEffectView()
         visualEffect.blendingMode = .behindWindow
@@ -49,5 +50,13 @@ final class RecordingEditorWindow: NSPanel {
         setFrameOrigin(NSPoint(x: x, y: y))
         NSApp.activate(ignoringOtherApps: true)
         makeKeyAndOrderFront(nil)
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        !coordinator.isExporting
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        coordinator.closeEditor()
     }
 }

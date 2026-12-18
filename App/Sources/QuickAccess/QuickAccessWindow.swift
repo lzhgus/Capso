@@ -36,8 +36,6 @@ final class QuickAccessWindow: NSPanel {
     var onPreview: (() -> Void)?
     var onClose: (() -> Void)?
     var onDismissedUnused: (() -> Void)?
-    /// Called with the public URL string when a cloud upload succeeds.
-    var onUploadSucceeded: ((String) -> Void)?
 
     private var autoDismissTimer: Timer?
     private var isAutoDismissSuspended = false
@@ -191,7 +189,6 @@ final class QuickAccessWindow: NSPanel {
             targetLanguageDisplay: targetDisplay,
             shareCoordinator: shareCoordinator,
             autoUpload: autoUpload,
-            onUploadSucceeded: { [weak self] url in self?.onUploadSucceeded?(url) },
             onCopy:      { [weak self] in self?.onCopy?() },
             onSave:      { [weak self] in self?.onSave?() },
             onSaveAs:    { [weak self] in self?.onSaveAs?() },

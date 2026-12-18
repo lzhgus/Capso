@@ -81,25 +81,6 @@ struct GeneralSettingsView: View {
                 UpdatesSettingsSection(updateManager: updateManager)
             }
 
-            SettingGroup(title: "History") {
-                SettingCard {
-                    SettingRow(label: "Save to History", sublabel: "Automatically save all captures") {
-                        Toggle("", isOn: $viewModel.historyEnabled)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
-                    SettingRow(label: "Keep History", sublabel: "Auto-delete older captures", showDivider: true) {
-                        Picker("", selection: $viewModel.historyRetention) {
-                            Text("1 Week").tag("oneWeek")
-                            Text("2 Weeks").tag("twoWeeks")
-                            Text("1 Month").tag("oneMonth")
-                            Text("Unlimited").tag("unlimited")
-                        }
-                        .frame(width: 130)
-                    }
-                }
-            }
-
             SettingGroup(title: "Diagnostics") {
                 SettingCard {
                     SettingRow(label: "Diagnostic Logging", sublabel: "Write local troubleshooting logs when enabled") {
@@ -167,10 +148,9 @@ struct GeneralSettingsView: View {
     private var hideMenuBarMessage: String {
         let screenshot = shortcutDescription(for: .captureAllInOne) ?? String(localized: "not set")
         let recordScreen = shortcutDescription(for: .recordScreen) ?? String(localized: "not set")
-        let history = shortcutDescription(for: .screenshotHistory) ?? String(localized: "not set")
         return String(
-            format: String(localized: "Capso will keep running, and your global shortcuts still work:\n\n• Smart Screenshot: %@\n• Smart Recording: %@\n• Screenshot History: %@\n\nTo open Preferences again, launch Capso from Spotlight, Launchpad, or Finder — even while it's still running."),
-            screenshot, recordScreen, history
+            format: String(localized: "Capso will keep running, and your global shortcuts still work:\n\n• Smart Screenshot: %@\n• Smart Recording: %@\n\nTo open Preferences again, launch Capso from Spotlight, Launchpad, or Finder — even while it's still running."),
+            screenshot, recordScreen
         )
     }
 

@@ -25,6 +25,16 @@ final class MetalPreviewRenderer: NSObject {
     private let commandQueue: MTLCommandQueue
     private let ciContext: CIContext
 
+    /// Test-only hook invoked on the active `MTLCommandBuffer` right after
+    /// Core Image renders into the drawable texture and before `present(_:)`.
+    var onRenderedTextureForTesting: ((MTLTexture, MTLCommandBuffer) -> Void)?
+
+    func waitUntilRenderedForTesting() {
+        guard let barrier = commandQueue.makeCommandBuffer() else { return }
+        barrier.commit()
+        barrier.waitUntilCompleted()
+    }
+
     // MARK: - Playback sources
 
     private let player: AVPlayer
@@ -531,6 +541,7 @@ final class MetalPreviewRenderer: NSObject {
             bounds: dst,
             colorSpace: Self.deviceRGBColorSpace
         )
+        onRenderedTextureForTesting?(texture, commandBuffer)
 
         commandBuffer.present(drawable)
         commandBuffer.commit()

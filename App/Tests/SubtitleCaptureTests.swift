@@ -1,7 +1,6 @@
 import AppKit
 import AVFoundation
 import CaptureKit
-import HistoryKit
 import ImageIO
 import Observation
 import SharedKit
@@ -20,28 +19,22 @@ final class SubtitleCaptureTests: XCTestCase {
         return try XCTUnwrap(coordinator.subtitleWindow)
     }
 
-    func testFailedAutoSaveKeepsOneHistoryEntryPerCompositionAndAllowsPNGRetry() async throws {
+    func testFailedAutoSaveKeepsEditorOpenAndAllowsPNGRetry() async throws {
         let movie = try EditorVideoFixture.make()
         let png = movie.deletingPathExtension().appendingPathExtension("png")
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer {
             try? FileManager.default.removeItem(at: movie)
             try? FileManager.default.removeItem(at: png)
-            try? FileManager.default.removeItem(at: root)
             defaults.removePersistentDomain(forName: suite)
         }
         let settings = AppSettings(defaults: defaults)
-        settings.historyEnabled = true
         settings.screenshotShowPreview = false
-        settings.screenshotAutoCopy = false
         settings.screenshotAutoSave = true
         settings.playShutterSound = false
         settings.setExportLocation(movie) // A regular file cannot be a destination directory.
-        let coordinator = CaptureCoordinator(settings: settings)
-        let history = HistoryCoordinator(settings: settings, store: try HistoryStore(directory: root))
-        coordinator.historyCoordinator = history
+        let coordinator = CaptureCoordinator(settings: settings, capturePasteboard: NSPasteboard.withUniqueName())
         let editor = try await openMovie(movie, on: coordinator)
         editor.capture()
         await editor.operation?.value
@@ -51,33 +44,8 @@ final class SubtitleCaptureTests: XCTestCase {
         XCTAssertNotNil(editor.message)
         XCTAssertEqual(editor.session.stack.strips.count, 1)
 
-        func waitForHistory(count: Int) async throws {
-            let deadline = Date(timeIntervalSinceNow: 2)
-            while history.entries.count < count && Date() < deadline {
-                try await Task.sleep(for: .milliseconds(20))
-            }
-            XCTAssertEqual(history.entries.count, count)
-        }
-        try await waitForHistory(count: 1)
-        let entry = try XCTUnwrap(history.entries.first)
-        let recovered = try XCTUnwrap(history.loadFullImage(for: entry))
-        XCTAssertEqual(recovered.width, 160)
-        XCTAssertEqual(recovered.height, 144)
-
         editor.capture()
         await editor.operation?.value
-        editor.finish(.done)
-        await editor.operation?.value
-        try await waitForHistory(count: 2)
-        XCTAssertEqual(history.entries.map(\.imageHeight).sorted(), [144, 168])
-
-        let duplicate = expectation(description: "Retry should reuse the same history entry")
-        duplicate.isInverted = true
-        withObservationTracking {
-            _ = history.entries
-        } onChange: {
-            duplicate.fulfill()
-        }
         editor.finish(.done)
         await editor.operation?.value
         XCTAssertTrue(coordinator.subtitleWindow === editor)
@@ -89,7 +57,6 @@ final class SubtitleCaptureTests: XCTestCase {
         let exported = try XCTUnwrap(CGImageSourceCreateImageAtIndex(file, 0, nil))
         XCTAssertEqual(exported.width, 160)
         XCTAssertEqual(exported.height, 168)
-        await fulfillment(of: [duplicate], timeout: 0.5)
     }
 
     func testAllInOneDoesNotAcceptAnotherRegionWhileEditingAMovie() async throws {
@@ -110,48 +77,6 @@ final class SubtitleCaptureTests: XCTestCase {
             selectionRect: rect, screen: screen, frozenImage: nil
         ))
         XCTAssertNotNil(ready.onSubtitles)
-    }
-
-    func testExportHistoryKeepsOnlyTheOriginalSourceMetadata() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: root.lastPathComponent))
-        defer { defaults.removePersistentDomain(forName: root.lastPathComponent) }
-        let history = HistoryCoordinator(settings: AppSettings(defaults: defaults), store: try HistoryStore(directory: root))
-        let image = makeFrame(1)
-        let movie = history.saveCapture(result: CaptureResult(image: image, mode: .subtitles, captureRect: .zero))
-        let screen = history.saveCapture(result: CaptureResult(
-            image: image, mode: .subtitles, captureRect: CGRect(x: 4, y: 10, width: 80, height: 50),
-            appName: "Video Player", appBundleIdentifier: "example.player"
-        ))
-        let deadline = Date(timeIntervalSinceNow: 2)
-        while history.entries.count < 2 && Date() < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        let local = try XCTUnwrap(history.entries.first { $0.id == movie })
-        XCTAssertNil(local.sourceAppName)
-        XCTAssertNil(local.sourceAppBundleID)
-        let live = try XCTUnwrap(history.entries.first { $0.id == screen })
-        XCTAssertEqual(live.sourceAppName, "Video Player")
-        XCTAssertEqual(live.sourceAppBundleID, "example.player")
-    }
-
-    func testDoneOffersPNGWhenNoDefaultActionWouldKeepTheImage() async throws {
-        let image = makeFrame(1)
-        let session = try await SubtitleSession(source: .init(duration: nil, frameInterval: 0) { _ in image })
-        try await session.append()
-        let window = SubtitleCaptureWindow(session: session)
-        window.hasDefaultDestination = { false }
-        var offeredSave = false
-        window.savePanelPresentation = SavePanelPresentation(
-            schedule: { $0() }, chooseURL: { _ in offeredSave = true; return nil }
-        )
-        window.onOutput = { _, _ in XCTFail("Cancelling save should keep editing") }
-        window.finish(.done)
-        await window.operation?.value
-        XCTAssertTrue(offeredSave)
-        XCTAssertTrue(window.canCapture)
-        XCTAssertEqual(session.stack.height, 120)
     }
 
     func testSavePanelReservesTheCompositionAndReleasesItAfterCancel() async throws {

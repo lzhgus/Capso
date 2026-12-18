@@ -20,7 +20,7 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         settings.setExportLocation(blockedDirectory)
         let coordinator = CaptureCoordinator(settings: settings)
         let window = coordinator.showQuickAccess(
-            for: try makeCaptureResult(), entryID: UUID(), autoUpload: false,
+            for: try makeCaptureResult(), captureID: UUID(), autoUpload: false,
             pasteboard: makePasteboard()
         )
         defer { window.orderOut(nil) }
@@ -48,7 +48,7 @@ final class ScreenshotClipboardContentTests: XCTestCase {
 
         XCTAssertTrue(coordinator.copyScreenshotToClipboard(
             try makeCaptureResult(),
-            entryID: UUID(),
+            captureID: UUID(),
             pasteboard: pasteboard
         ))
 
@@ -72,7 +72,7 @@ final class ScreenshotClipboardContentTests: XCTestCase {
 
         XCTAssertTrue(coordinator.copyScreenshotToClipboard(
             try makeCaptureResult(),
-            entryID: UUID(),
+            captureID: UUID(),
             preferredFileURL: savedURL,
             pasteboard: pasteboard
         ))
@@ -80,10 +80,27 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         XCTAssertEqual(pasteboard.string(forType: .string), savedURL.path)
     }
 
+    func testDefaultPostCaptureAlwaysCopiesImageByDefault() throws {
+        let settings = makeSettings()
+        settings.screenshotShowPreview = false
+        settings.screenshotAutoSave = false
+        let coordinator = CaptureCoordinator(settings: settings)
+        let pasteboard = makePasteboard()
+
+        let outcome = coordinator.applyDefaultPostCaptureActions(
+            try makeCaptureResult(),
+            captureID: UUID(),
+            pasteboard: pasteboard
+        )
+
+        XCTAssertTrue(outcome.copied)
+        XCTAssertNil(outcome.savedFileURL)
+        XCTAssertNotNil(pasteboard.data(forType: .png))
+    }
+
     func testDefaultPostCaptureCopiesFilePathWhenPreviewIsDisabled() throws {
         let settings = makeSettings()
         settings.screenshotShowPreview = false
-        settings.screenshotAutoCopy = true
         settings.screenshotAutoSave = false
         settings.screenshotClipboardContent = .filePath
         let coordinator = CaptureCoordinator(settings: settings)
@@ -91,7 +108,7 @@ final class ScreenshotClipboardContentTests: XCTestCase {
 
         coordinator.applyDefaultPostCaptureActions(
             try makeCaptureResult(),
-            entryID: UUID(),
+            captureID: UUID(),
             pasteboard: pasteboard
         )
 
@@ -109,7 +126,6 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: exportDirectory) }
         settings.setExportLocation(exportDirectory)
         settings.screenshotShowPreview = false
-        settings.screenshotAutoCopy = true
         settings.screenshotAutoSave = true
         settings.screenshotClipboardContent = .filePath
         let coordinator = CaptureCoordinator(settings: settings)
@@ -117,7 +133,7 @@ final class ScreenshotClipboardContentTests: XCTestCase {
 
         coordinator.applyDefaultPostCaptureActions(
             try makeCaptureResult(),
-            entryID: UUID(),
+            captureID: UUID(),
             pasteboard: pasteboard
         )
 
@@ -147,26 +163,26 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         try FileManager.default.createDirectory(at: exportDirectory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: exportDirectory) }
         settings.setExportLocation(exportDirectory)
-        settings.screenshotAutoCopy = false
         settings.screenshotAutoSave = true
         settings.screenshotClipboardContent = .filePath
         let coordinator = CaptureCoordinator(settings: settings)
         let pasteboard = makePasteboard()
         let result = try makeCaptureResult()
-        let entryID = UUID()
+        let captureID = UUID()
 
         let savedFileURL = try XCTUnwrap(coordinator.applyDefaultPostCaptureActions(
             result,
-            entryID: entryID,
+            captureID: captureID,
             pasteboard: pasteboard
         ).savedFileURL)
         let window = coordinator.showQuickAccess(
             for: result,
-            entryID: entryID,
+            captureID: captureID,
             autoUpload: false,
             preferredFileURL: savedFileURL,
             pasteboard: pasteboard
         )
+        pasteboard.clearContents()
         window.onCopy?()
 
         XCTAssertEqual(
@@ -184,17 +200,16 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         try FileManager.default.createDirectory(at: exportDirectory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: exportDirectory) }
         settings.setExportLocation(exportDirectory)
-        settings.screenshotAutoCopy = true
         settings.screenshotAutoSave = false
         settings.screenshotClipboardContent = .filePath
         let coordinator = CaptureCoordinator(settings: settings)
         let pasteboard = makePasteboard()
         let result = try makeCaptureResult()
-        let entryID = UUID()
+        let captureID = UUID()
 
         coordinator.applyDefaultPostCaptureActions(
             result,
-            entryID: entryID,
+            captureID: captureID,
             pasteboard: pasteboard
         )
         let temporaryPath = try XCTUnwrap(pasteboard.string(forType: .string))
@@ -202,7 +217,7 @@ final class ScreenshotClipboardContentTests: XCTestCase {
 
         let window = coordinator.showQuickAccess(
             for: result,
-            entryID: entryID,
+            captureID: captureID,
             autoUpload: false,
             pasteboard: pasteboard
         )
@@ -235,26 +250,6 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         XCTAssertTrue(FileManager.default.isReadableFile(atPath: savedPath))
     }
 
-    func testHistoryScreenshotCopyUsesExistingReadableFilePath() throws {
-        let settings = makeSettings()
-        settings.screenshotClipboardContent = .filePath
-        let coordinator = HistoryCoordinator(settings: settings)
-        let pasteboard = makePasteboard()
-        let sourceURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-history-\(UUID().uuidString)")
-            .appendingPathExtension("png")
-        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: sourceURL)
-        defer { try? FileManager.default.removeItem(at: sourceURL) }
-
-        XCTAssertTrue(coordinator.copyScreenshotToClipboard(
-            try makeCaptureResult().image,
-            preferredFileURL: sourceURL,
-            pasteboard: pasteboard
-        ))
-
-        XCTAssertEqual(pasteboard.string(forType: .string), sourceURL.path)
-    }
-
     func testAutoSaveAndImageClipboardReuseSingleEncodeWhenFormatsMatch() throws {
         let cases: [(ScreenshotOutputFormat, ScreenshotClipboardFormat, NSPasteboard.PasteboardType)] = [
             (.png, .png, .png),
@@ -268,7 +263,6 @@ final class ScreenshotClipboardContentTests: XCTestCase {
             defer { try? FileManager.default.removeItem(at: exportDirectory) }
 
             let config = CaptureCoordinator.ScreenshotDeliveryConfiguration(
-                autoCopy: true,
                 autoSave: true,
                 clipboardContent: .image,
                 clipboardFormat: clipboardFormat,
@@ -281,7 +275,7 @@ final class ScreenshotClipboardContentTests: XCTestCase {
             var clipboardEncodeCount = 0
             let payload = CaptureCoordinator.prepareDeliveryPayload(
                 for: try makeCaptureResult(),
-                entryID: UUID(),
+                captureID: UUID(),
                 config: config,
                 encodeOutput: { image, format, quality in
                     outputEncodeCount += 1
@@ -313,7 +307,6 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: exportDirectory) }
 
         let config = CaptureCoordinator.ScreenshotDeliveryConfiguration(
-            autoCopy: true,
             autoSave: true,
             clipboardContent: .image,
             clipboardFormat: .tiff,
@@ -326,7 +319,7 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         var clipboardEncodeCount = 0
         let payload = CaptureCoordinator.prepareDeliveryPayload(
             for: try makeCaptureResult(),
-            entryID: UUID(),
+            captureID: UUID(),
             config: config,
             encodeOutput: { image, format, quality in
                 outputEncodeCount += 1
@@ -470,7 +463,6 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         let settings = makeSettings()
         settings.setExportLocation(exportDirectory)
         settings.screenshotShowPreview = false
-        settings.screenshotAutoCopy = true
         settings.screenshotAutoSave = true
         settings.screenshotClipboardContent = .image
         settings.screenshotClipboardFormat = .png
@@ -493,10 +485,10 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         let slowTask = coordinator.deliverCaptureResultAsync(
             slowResult,
             action: .default,
-            prepareDelivery: { result, entryID, config in
+            prepareDelivery: { result, captureID, config in
                 enteredSlow.signal()
                 _ = releaseSlow.wait(timeout: .now() + 5)
-                return CaptureCoordinator.prepareDeliveryPayload(for: result, entryID: entryID, config: config)
+                return CaptureCoordinator.prepareDeliveryPayload(for: result, captureID: captureID, config: config)
             }
         )
 
@@ -542,7 +534,6 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         let settings = makeSettings()
         settings.setExportLocation(exportDirectory)
         settings.screenshotShowPreview = false
-        settings.screenshotAutoCopy = true
         settings.screenshotAutoSave = true
         settings.screenshotClipboardContent = .image
         settings.screenshotClipboardFormat = .png
@@ -566,10 +557,10 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         let slowTask = coordinator.deliverCaptureResultAsync(
             slowResult,
             action: .default,
-            prepareDelivery: { result, entryID, config in
+            prepareDelivery: { result, captureID, config in
                 enteredSlow.signal()
                 _ = releaseSlow.wait(timeout: .now() + 5)
-                return CaptureCoordinator.prepareDeliveryPayload(for: result, entryID: entryID, config: config)
+                return CaptureCoordinator.prepareDeliveryPayload(for: result, captureID: captureID, config: config)
             }
         )
 
@@ -602,10 +593,10 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         let slowTask2 = coordinator.deliverCaptureResultAsync(
             slowResult2,
             action: .default,
-            prepareDelivery: { result, entryID, config in
+            prepareDelivery: { result, captureID, config in
                 enteredSlow2.signal()
                 _ = releaseSlow2.wait(timeout: .now() + 5)
-                return CaptureCoordinator.prepareDeliveryPayload(for: result, entryID: entryID, config: config)
+                return CaptureCoordinator.prepareDeliveryPayload(for: result, captureID: captureID, config: config)
             }
         )
 
@@ -667,7 +658,6 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         settings.setExportLocation(blockedExportLocation)
         settings.screenshotShowPreview = true
         settings.screenshotAutoSave = true
-        settings.screenshotAutoCopy = false
         settings.quickAccessAutoClose = false
         settings.playShutterSound = false
 
@@ -759,7 +749,6 @@ final class ScreenshotClipboardContentTests: XCTestCase {
 
     func testFullscreenMetadataSnapshotDoesNotConsumeNewerPendingAction() throws {
         let settings = makeSettings()
-        settings.screenshotAutoCopy = true
         settings.screenshotAutoSave = false
         settings.screenshotShowPreview = false
         settings.playShutterSound = false
