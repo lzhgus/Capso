@@ -119,8 +119,7 @@ final class AnnotationFocusTests: XCTestCase {
 
         overlay.show(
             sourceImage: try makeImage(size: CGSize(width: 240, height: 160)),
-            selectionRect: CGRect(x: 100, y: 100, width: 240, height: 160),
-            avoidingFrame: nil
+            selectionRect: CGRect(x: 100, y: 100, width: 240, height: 160)
         )
 
         let canvasWindow = try XCTUnwrap(overlay.canvasWindow)
@@ -149,9 +148,9 @@ final class AnnotationFocusTests: XCTestCase {
 
         overlay.show(
             sourceImage: try makeImage(size: CGSize(width: 320, height: 220)),
-            selectionRect: CGRect(x: 100, y: 100, width: 320, height: 220),
-            avoidingFrame: nil
+            selectionRect: CGRect(x: 100, y: 100, width: 320, height: 220)
         )
+        overlay.session?.switchTool(.text)
         pumpRunLoop()
 
         let canvasWindow = try XCTUnwrap(overlay.canvasWindow)
@@ -195,9 +194,9 @@ final class AnnotationFocusTests: XCTestCase {
 
         overlay.show(
             sourceImage: try makeImage(size: CGSize(width: 320, height: 220)),
-            selectionRect: CGRect(x: 100, y: 100, width: 320, height: 220),
-            avoidingFrame: nil
+            selectionRect: CGRect(x: 100, y: 100, width: 320, height: 220)
         )
+        overlay.session?.switchTool(.text)
         pumpRunLoop()
 
         let canvasWindow = try XCTUnwrap(overlay.canvasWindow)
@@ -263,9 +262,9 @@ final class AnnotationFocusTests: XCTestCase {
 
         overlay.show(
             sourceImage: try makeImage(size: CGSize(width: 320, height: 220)),
-            selectionRect: CGRect(x: 100, y: 100, width: 320, height: 220),
-            avoidingFrame: nil
+            selectionRect: CGRect(x: 100, y: 100, width: 320, height: 220)
         )
+        overlay.session?.switchTool(.arrow)
         pumpRunLoop()
 
         let canvasWindow = try XCTUnwrap(overlay.canvasWindow)
@@ -317,11 +316,7 @@ final class AnnotationFocusTests: XCTestCase {
         XCTAssertFalse(canvasWindow.isKeyWindow)
     }
 
-    func testAllInOneTextStylePopoverToggleRestoresCanvasFocusWithoutStealingFromUnrelatedWindow() throws {
-        let previousTool = UserDefaults.standard.object(forKey: "annotationLastTool")
-        UserDefaults.standard.set(AnnotationTool.text.rawValue, forKey: "annotationLastTool")
-        defer { UserDefaults.standard.set(previousTool, forKey: "annotationLastTool") }
-
+    func testAllInOneSubbarPopoversRestoreCanvasFocusWithoutStealingFromUnrelatedWindow() throws {
         let screen = try XCTUnwrap(NSScreen.main)
         let overlay = CaptureAllInOneAnnotationOverlay(screen: screen)
         let (unrelatedWindow, _) = makeKeyRecordingPanel()
@@ -330,12 +325,11 @@ final class AnnotationFocusTests: XCTestCase {
             overlay.close()
         }
 
-        // 320pt width selects mini/compact toolbar where textStyleButton (.popover) is mounted.
         overlay.show(
             sourceImage: try makeImage(size: CGSize(width: 320, height: 220)),
-            selectionRect: CGRect(x: 100, y: 100, width: 320, height: 220),
-            avoidingFrame: nil
+            selectionRect: CGRect(x: 100, y: 100, width: 320, height: 220)
         )
+        overlay.session?.switchTool(.text)
         pumpRunLoop(duration: 0.1)
 
         let session = try XCTUnwrap(overlay.session)
@@ -346,20 +340,28 @@ final class AnnotationFocusTests: XCTestCase {
 
         let canvas = try XCTUnwrap(canvasWindow.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
 
-        // 1. Not editing text (text tool selected): opening and closing the real popover
+        // 1. Not editing text: opening and closing real showsSizePopover and showsColorPopover
         //    restores canvasWindow key status and AnnotationCanvasNSView first responder.
-        session.showsTextStylePopover = true
+        session.showsSizePopover = true
         pumpRunLoop(duration: 0.15)
-
-        session.showsTextStylePopover = false
+        session.showsSizePopover = false
         pumpRunLoop(duration: 0.15)
 
         XCTAssertTrue(canvasWindow.isKeyWindow)
         XCTAssertTrue(canvasWindow.firstResponder === canvas)
         XCTAssertFalse(toolbarWindow.isKeyWindow)
 
-        // 2. Active text editing: opening and closing the real popover preserves
-        //    text editing and restores canvasWindow key status + NSTextView first responder.
+        session.showsColorPopover = true
+        pumpRunLoop(duration: 0.15)
+        session.showsColorPopover = false
+        pumpRunLoop(duration: 0.15)
+
+        XCTAssertTrue(canvasWindow.isKeyWindow)
+        XCTAssertTrue(canvasWindow.firstResponder === canvas)
+        XCTAssertFalse(toolbarWindow.isKeyWindow)
+
+        // 2. Active text editing: opening and closing showsColorPopover (which holds a HEX TextField)
+        //    preserves text editing and restores canvasWindow key status + NSTextView first responder.
         let clickPoint = NSPoint(x: 80, y: 100)
         canvas.mouseDown(with: try mouseEvent(type: .leftMouseDown, location: clickPoint, windowNumber: canvasWindow.windowNumber))
         canvas.mouseUp(with: try mouseEvent(type: .leftMouseUp, location: clickPoint, windowNumber: canvasWindow.windowNumber))
@@ -368,24 +370,23 @@ final class AnnotationFocusTests: XCTestCase {
         XCTAssertTrue(canvas.isEditingText)
         let textView = try XCTUnwrap(canvasWindow.firstResponder as? NSTextView)
 
-        session.showsTextStylePopover = true
+        session.showsColorPopover = true
         pumpRunLoop(duration: 0.15)
-
-        session.showsTextStylePopover = false
+        session.showsColorPopover = false
         pumpRunLoop(duration: 0.15)
 
         XCTAssertTrue(canvasWindow.isKeyWindow)
         XCTAssertTrue(canvasWindow.firstResponder === textView)
         XCTAssertTrue(canvas.isEditingText)
 
-        // 3. If an unrelated window becomes key while the popover closes, neither the
+        // 3. If an unrelated window becomes key while a popover closes, neither the
         //    immediate nor the deferred restore may steal key focus from it.
-        session.showsTextStylePopover = true
+        session.showsSizePopover = true
         pumpRunLoop(duration: 0.15)
 
         unrelatedWindow.orderFrontRegardless()
         unrelatedWindow.makeKey()
-        session.showsTextStylePopover = false
+        session.showsSizePopover = false
         pumpRunLoop(duration: 0.15)
 
         XCTAssertTrue(unrelatedWindow.isKeyWindow)
@@ -467,7 +468,7 @@ final class AnnotationFocusTests: XCTestCase {
         pumpRunLoop()
 
         let selectionWindow = try XCTUnwrap(toolbar.selectionOverlayWindow)
-        let actionToolbarWindow = try XCTUnwrap(toolbar.toolbarWindow)
+        XCTAssertNil(toolbar.toolbarWindow, "Frozen All-in-One unifies actions into the bottom annotation toolbar")
         let overlay = try XCTUnwrap(toolbar.annotationOverlay)
         let canvasWindow = try XCTUnwrap(overlay.canvasWindow)
         let annotationToolbarWindow = try XCTUnwrap(overlay.toolbarWindow)
@@ -476,11 +477,10 @@ final class AnnotationFocusTests: XCTestCase {
 
         XCTAssertTrue(selectionWindow.canBecomeKey)
         XCTAssertFalse(selectionWindow.canBecomeMain)
-        XCTAssertTrue(actionToolbarWindow.canBecomeKey)
-        XCTAssertFalse(actionToolbarWindow.canBecomeMain)
+        XCTAssertFalse(annotationToolbarWindow.canBecomeKey)
+        XCTAssertFalse(annotationToolbarWindow.canBecomeMain)
 
         XCTAssertTrue(toolbar.owns(window: selectionWindow))
-        XCTAssertTrue(toolbar.owns(window: actionToolbarWindow))
         XCTAssertTrue(toolbar.owns(window: canvasWindow))
         XCTAssertTrue(toolbar.owns(window: annotationToolbarWindow))
         XCTAssertFalse(toolbar.owns(window: unrelatedWindow))
@@ -500,7 +500,7 @@ final class AnnotationFocusTests: XCTestCase {
         XCTAssertFalse(didCopy)
         XCTAssertFalse(didSave)
         XCTAssertFalse(didPin)
-        XCTAssertEqual(canvas.currentTool, .arrow)
+        XCTAssertNil(overlay.activeTool)
         XCTAssertTrue(recorder.receivedKeyCodes.contains(53))
         XCTAssertTrue(recorder.receivedKeyCodes.contains(36))
         XCTAssertTrue(recorder.receivedKeyCodes.contains(17))
