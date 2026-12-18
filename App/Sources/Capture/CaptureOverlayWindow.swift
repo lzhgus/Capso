@@ -77,6 +77,7 @@ final class CaptureOverlayWindow: NSPanel {
         self.isOpaque = false
         self.backgroundColor = .clear
         self.hasShadow = false
+        self.animationBehavior = .none
         self.ignoresMouseEvents = false
         self.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         self.isMovable = false
@@ -124,9 +125,18 @@ final class CaptureOverlayWindow: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
-    func activate(mode: CaptureOverlayMode = .area, makeKey shouldMakeKey: Bool = true) {
+    func activate(
+        mode: CaptureOverlayMode = .area,
+        makeKey shouldMakeKey: Bool = true,
+        flush: Bool = true
+    ) {
         overlayView.setMode(mode)
         overlayView.resetSelection()
+
+        // Prime the cursor, reticle, fixed-size preview, and any pre-fetched
+        // window hover BEFORE ordering front so frame 1 is fully composed
+        // (eliminating the transparent first-frame flash in fixed-size mode).
+        overlayView.prepareForPresentation(flush: flush)
 
         // Show the window. Non-activating panel won't activate our app.
         orderFrontRegardless()
@@ -137,10 +147,7 @@ final class CaptureOverlayWindow: NSPanel {
             focusForKeyEvents()
         }
 
-        // Prime the reticle/cursor only after the window is visible (and key,
-        // when focused here). Doing this earlier can leave the first frame
-        // using a stale or zero cursor position until the user moves the mouse.
-        overlayView.prepareForPresentation()
+        invalidateCursorRects(for: overlayView)
 
         // Also install global ESC monitor as fallback
         // (in case the window doesn't receive key events)
@@ -182,25 +189,25 @@ final class CaptureOverlayWindow: NSPanel {
     static func attachWindowSnapCandidates(
         to overlays: [CaptureOverlayWindow],
         excluding panels: [NSWindow],
+        excludingWindowIDs: Set<CGWindowID> = [],
         enumerateWindows: @escaping @Sendable () async throws -> [WindowInfo] = ContentEnumerator.windows
     ) {
         guard !overlays.isEmpty else { return }
-        let excluded = Set((panels + overlays).map { CGWindowID($0.windowNumber) })
+        let excluded = excludingWindowIDs.union((panels + overlays).map { CGWindowID($0.windowNumber) })
         let targets = NSHashTable<CaptureOverlayWindow>.weakObjects()
         overlays.forEach(targets.add)
         Task {
             guard let windows = try? await enumerateWindows() else { return }
             let candidates = windows.filter { !excluded.contains($0.id) }
             for overlay in targets.allObjects where overlay.isVisible {
-                overlay.setWindowSnapCandidates(candidates)
+                overlay.setWindowSnapCandidates(candidates, animated: true)
             }
         }
     }
 
     /// Feed the area overlay the windows it can hover and click to snap to.
-    /// Populated asynchronously after the overlay is on screen.
-    func setWindowSnapCandidates(_ windows: [WindowInfo]) {
-        overlayView.setWindowSnapCandidates(windows)
+    func setWindowSnapCandidates(_ windows: [WindowInfo], animated: Bool = false) {
+        overlayView.setWindowSnapCandidates(windows, animated: animated)
     }
 
     func setPointerOverPanel(_ isOver: Bool) {
