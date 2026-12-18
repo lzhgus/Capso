@@ -152,6 +152,7 @@ final class AnnotationFocusTests: XCTestCase {
             selectionRect: CGRect(x: 100, y: 100, width: 320, height: 220),
             avoidingFrame: nil
         )
+        overlay.session?.switchTool(.text)
         pumpRunLoop()
 
         let canvasWindow = try XCTUnwrap(overlay.canvasWindow)
@@ -198,6 +199,7 @@ final class AnnotationFocusTests: XCTestCase {
             selectionRect: CGRect(x: 100, y: 100, width: 320, height: 220),
             avoidingFrame: nil
         )
+        overlay.session?.switchTool(.text)
         pumpRunLoop()
 
         let canvasWindow = try XCTUnwrap(overlay.canvasWindow)
@@ -266,6 +268,7 @@ final class AnnotationFocusTests: XCTestCase {
             selectionRect: CGRect(x: 100, y: 100, width: 320, height: 220),
             avoidingFrame: nil
         )
+        overlay.session?.switchTool(.arrow)
         pumpRunLoop()
 
         let canvasWindow = try XCTUnwrap(overlay.canvasWindow)
@@ -330,12 +333,13 @@ final class AnnotationFocusTests: XCTestCase {
             overlay.close()
         }
 
-        // 320pt width selects mini/compact toolbar where textStyleButton (.popover) is mounted.
+        // 320pt width mounts the unified toolbar; activate text tool so the text subbar is mounted.
         overlay.show(
             sourceImage: try makeImage(size: CGSize(width: 320, height: 220)),
             selectionRect: CGRect(x: 100, y: 100, width: 320, height: 220),
             avoidingFrame: nil
         )
+        overlay.session?.switchTool(.text)
         pumpRunLoop(duration: 0.1)
 
         let session = try XCTUnwrap(overlay.session)
@@ -467,7 +471,7 @@ final class AnnotationFocusTests: XCTestCase {
         pumpRunLoop()
 
         let selectionWindow = try XCTUnwrap(toolbar.selectionOverlayWindow)
-        let actionToolbarWindow = try XCTUnwrap(toolbar.toolbarWindow)
+        XCTAssertNil(toolbar.toolbarWindow, "Frozen All-in-One unifies actions into the bottom annotation toolbar")
         let overlay = try XCTUnwrap(toolbar.annotationOverlay)
         let canvasWindow = try XCTUnwrap(overlay.canvasWindow)
         let annotationToolbarWindow = try XCTUnwrap(overlay.toolbarWindow)
@@ -476,11 +480,10 @@ final class AnnotationFocusTests: XCTestCase {
 
         XCTAssertTrue(selectionWindow.canBecomeKey)
         XCTAssertFalse(selectionWindow.canBecomeMain)
-        XCTAssertTrue(actionToolbarWindow.canBecomeKey)
-        XCTAssertFalse(actionToolbarWindow.canBecomeMain)
+        XCTAssertFalse(annotationToolbarWindow.canBecomeKey)
+        XCTAssertFalse(annotationToolbarWindow.canBecomeMain)
 
         XCTAssertTrue(toolbar.owns(window: selectionWindow))
-        XCTAssertTrue(toolbar.owns(window: actionToolbarWindow))
         XCTAssertTrue(toolbar.owns(window: canvasWindow))
         XCTAssertTrue(toolbar.owns(window: annotationToolbarWindow))
         XCTAssertFalse(toolbar.owns(window: unrelatedWindow))
@@ -500,7 +503,7 @@ final class AnnotationFocusTests: XCTestCase {
         XCTAssertFalse(didCopy)
         XCTAssertFalse(didSave)
         XCTAssertFalse(didPin)
-        XCTAssertEqual(canvas.currentTool, .arrow)
+        XCTAssertNil(overlay.activeTool)
         XCTAssertTrue(recorder.receivedKeyCodes.contains(53))
         XCTAssertTrue(recorder.receivedKeyCodes.contains(36))
         XCTAssertTrue(recorder.receivedKeyCodes.contains(17))

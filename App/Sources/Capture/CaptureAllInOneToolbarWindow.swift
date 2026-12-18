@@ -78,7 +78,9 @@ final class CaptureAllInOneToolbarWindow {
         updateToolbarState()
 
         showSelectionOverlay()
-        showToolbar()
+        if frozenImage == nil {
+            showToolbar()
+        }
         showAnnotationOverlayIfPossible()
         installKeyboardMonitor()
     }
@@ -134,13 +136,19 @@ final class CaptureAllInOneToolbarWindow {
             minSelectionSize: Self.minimumSelectionSize,
             activePreset: activePreset
         )
-        overlayView.passesThroughSelectionBody = frozenImage != nil
+        // Start idle (no tool selected): dragging inside moves the selection directly.
+        // Switches to pass-through once the user activates any annotation tool.
+        overlayView.passesThroughSelectionBody = false
         overlayView.squareCenterLockShortcut = AppSettings().squareCenterLockShortcut
         overlayView.onSelectionPreviewChanged = { [weak self] selectionRect in
             self?.updateSelection(selectionRect, phase: .live)
         }
         overlayView.onSelectionChanged = { [weak self] selectionRect in
             self?.updateSelection(selectionRect, phase: .final)
+        }
+        overlayView.onDoubleClickSelection = { [weak self] in
+            guard let self, self.frozenImage != nil else { return }
+            self.performCopyAction()
         }
         overlayView.onCancel = { [weak self] in
             self?.onCancel?()
@@ -346,6 +354,7 @@ final class CaptureAllInOneToolbarWindow {
         screenLocalSelectionRect = fittedRect
         selectionOverlayView?.setSelectionRect(fittedRect)
         updateToolbarState()
+        annotationOverlay?.updateActions(makeUnifiedToolbarActions())
         layoutChrome(animated: true)
         updateAnnotationOverlayIfPossible(isLive: false)
         onPresetChanged?(preset)
@@ -372,11 +381,64 @@ final class CaptureAllInOneToolbarWindow {
             || annotationOverlay?.owns(window: window) == true
     }
 
+    private func makeUnifiedToolbarActions() -> CaptureAllInOneToolbarActions {
+        CaptureAllInOneToolbarActions(
+            presets: presets,
+            activePreset: activePreset,
+            canCaptureSubtitles: onSubtitles != nil,
+            canShareToCloud: canShareToCloud,
+            canRecordSelection: onRecording != nil,
+            onLongCapture: { [weak self] mode in self?.startLongCapture(mode) },
+            onOCR: { [weak self] in
+                guard let self else { return }
+                if let annotationOverlay = self.annotationOverlay {
+                    annotationOverlay.renderImage(afterCommit: { [weak self] rendered in
+                        guard let self else { return }
+                        if let rendered {
+                            self.onOCRRendered?(rendered, self.screenLocalSelectionRect)
+                        } else {
+                            self.onOCR?(self.screenLocalSelectionRect)
+                        }
+                    })
+                } else {
+                    self.onOCR?(self.screenLocalSelectionRect)
+                }
+            },
+            onImageAction: { [weak self] action in self?.performImageAction(action) },
+            onTimer: { [weak self] in
+                guard let self else { return }
+                self.onTimer?(self.screenLocalSelectionRect)
+            },
+            onRecording: { [weak self] in
+                guard let self else { return }
+                self.onRecording?(self.screenLocalSelectionRect)
+            },
+            onFullscreen: { [weak self] in self?.selectFullScreen() },
+            onWindow: { [weak self] in self?.onWindow?() },
+            onArea: { [weak self] in
+                guard let self else { return }
+                self.onArea?(self.screenLocalSelectionRect)
+            },
+            onPresetSelected: { [weak self] preset in
+                self?.applyPreset(preset)
+            },
+            onPin: { [weak self] in self?.performPinAction() },
+            onSave: { [weak self] in self?.performSaveAction() },
+            onCopy: { [weak self] in self?.performCopyAction() },
+            onCancel: { [weak self] in self?.onCancel?() }
+        )
+    }
+
     private func makeAnnotationOverlay() -> CaptureAllInOneAnnotationOverlay {
         let overlay = CaptureAllInOneAnnotationOverlay(screen: screen)
         overlay.additionalShortcutWindowCheck = { [weak self] window in
             guard let self else { return false }
             return window === self.selectionOverlayWindow || window === self.toolbarWindow
+        }
+        overlay.onActiveToolChanged = { [weak self] activeTool in
+            guard let self else { return }
+            self.selectionOverlayView?.passesThroughSelectionBody = (activeTool != nil)
+            self.updateSelectionMouseHandling()
         }
         return overlay
     }
@@ -388,8 +450,11 @@ final class CaptureAllInOneToolbarWindow {
         overlay.show(
             sourceImage: sourceImage,
             selectionRect: screenLocalSelectionRect,
-            avoidingFrame: toolbarWindow?.frame
+            avoidingFrame: toolbarWindow?.frame,
+            actions: makeUnifiedToolbarActions()
         )
+        selectionOverlayView?.passesThroughSelectionBody = overlay.isAnnotationActive
+        updateSelectionMouseHandling()
     }
 
     private func updateAnnotationOverlayIfPossible(isLive: Bool) {
@@ -400,14 +465,18 @@ final class CaptureAllInOneToolbarWindow {
             overlay.show(
                 sourceImage: sourceImage,
                 selectionRect: screenLocalSelectionRect,
-                avoidingFrame: toolbarWindow?.frame
+                avoidingFrame: toolbarWindow?.frame,
+                actions: makeUnifiedToolbarActions()
             )
+            selectionOverlayView?.passesThroughSelectionBody = overlay.isAnnotationActive
+            updateSelectionMouseHandling()
         } else {
             annotationOverlay?.update(
                 sourceImage: sourceImage,
                 selectionRect: screenLocalSelectionRect,
                 avoidingFrame: toolbarWindow?.frame,
-                isLive: isLive
+                isLive: isLive,
+                actions: makeUnifiedToolbarActions()
             )
         }
     }
@@ -779,6 +848,7 @@ private struct CaptureAllInOneToolbarView: View {
                 .stroke(Color.white.opacity(0.16), lineWidth: 0.5)
         )
         .environment(\.colorScheme, .dark)
+        .focusEffectDisabled()
         .onHover { hovering in
             if hovering {
                 NSCursor.arrow.set()
@@ -806,6 +876,7 @@ private struct CaptureAllInOneToolbarView: View {
                 .stroke(Color.white.opacity(0.16), lineWidth: 0.5)
         )
         .environment(\.colorScheme, .dark)
+        .focusEffectDisabled()
         .onHover { hovering in
             if hovering {
                 NSCursor.arrow.set()
@@ -1145,6 +1216,7 @@ private struct UtilityShortcutBadge: View {
 final class AllInOneSelectionOverlayView: NSView {
     var onSelectionPreviewChanged: ((CGRect) -> Void)?
     var onSelectionChanged: ((CGRect) -> Void)?
+    var onDoubleClickSelection: (() -> Void)?
     var onCancel: (() -> Void)?
     var passesThroughSelectionBody = false {
         didSet { window?.invalidateCursorRects(for: self) }
@@ -1371,6 +1443,11 @@ final class AllInOneSelectionOverlayView: NSView {
             dragOperation = .resize(handle: handle, startRect: selectionRect)
             cursor(for: .resize(handle), at: point).set()
         case .move:
+            if !passesThroughSelectionBody, event.clickCount == 2 {
+                dragOperation = .none
+                onDoubleClickSelection?()
+                return
+            }
             dragOperation = .move(startRect: selectionRect, startPoint: point)
             NSCursor.closedHand.set()
         case nil:

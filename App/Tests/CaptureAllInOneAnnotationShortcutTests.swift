@@ -244,7 +244,11 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         let canvasWindow = try XCTUnwrap(
             NSApp.windows.first { $0.contentView?.firstSubview(of: AnnotationCanvasNSView.self) != nil }
         )
+        // Activate Text tool via 't' from the default idle single-row state.
+        NSApp.sendEvent(try commandEvent(character: "t", keyCode: 17, modifiers: [], windowNumber: canvasWindow.windowNumber))
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
         let canvas = try XCTUnwrap(canvasWindow.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
+        XCTAssertEqual(canvas.currentTool, .text)
 
         let clickPoint = NSPoint(x: 80, y: 100)
         canvas.mouseDown(with: try XCTUnwrap(NSEvent.mouseEvent(
@@ -348,15 +352,16 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         XCTAssertEqual(canvas.document?.objects.compactMap { ($0 as? TextObject)?.text }, ["Label", "Label 2"])
     }
 
-    func testAllInOneNextCaptureStartsWithTextToolActiveWhenLastUsed() throws {
-        let previousTool = UserDefaults.standard.object(forKey: "annotationLastTool")
-        UserDefaults.standard.set(AnnotationTool.arrow.rawValue, forKey: "annotationLastTool")
-        defer { UserDefaults.standard.set(previousTool, forKey: "annotationLastTool") }
+    func testAllInOneStartsIdleAndRemembersGroupedSlotSelectionAcrossSessions() throws {
+        let shapeKey = AllInOneToolSlot.shape.defaultsKey
+        let previousShape = UserDefaults.standard.object(forKey: shapeKey)
+        UserDefaults.standard.removeObject(forKey: shapeKey)
+        defer { UserDefaults.standard.set(previousShape, forKey: shapeKey) }
 
         let screen = try XCTUnwrap(NSScreen.main)
         let frozenImage = try makeImage(size: screen.frame.size)
 
-        // Session 1: switch to Text via 'T', place a label, commit.
+        // Session 1: starts idle (no active tool, subbar collapsed).
         let toolbar1 = CaptureAllInOneToolbarWindow(
             selectionRect: CGRect(x: 100, y: 100, width: 320, height: 220),
             screen: screen,
@@ -366,36 +371,37 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         )
         toolbar1.show()
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
-        for window in NSApp.windows {
-            window.contentView?.layoutSubtreeIfNeeded()
-        }
-        let canvasWindow1 = try XCTUnwrap(
-            NSApp.windows.first { $0.contentView?.firstSubview(of: AnnotationCanvasNSView.self) != nil }
-        )
-        let canvas1 = try XCTUnwrap(canvasWindow1.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
-        XCTAssertEqual(canvas1.currentTool, .arrow)
 
-        NSApp.sendEvent(try commandEvent(character: "t", keyCode: 17, modifiers: [], windowNumber: canvasWindow1.windowNumber))
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
-        XCTAssertEqual(canvas1.currentTool, .text)
+        let overlay1 = try XCTUnwrap(toolbar1.annotationOverlay)
+        let session1 = try XCTUnwrap(overlay1.session)
+        XCTAssertNil(toolbar1.toolbarWindow, "Frozen capture uses the unified bottom toolbar without a separate side rail")
+        XCTAssertNil(session1.activeTool)
+        XCTAssertFalse(session1.showsSubbar)
 
-        let p1 = NSPoint(x: 80, y: 100)
-        canvas1.mouseDown(with: try XCTUnwrap(NSEvent.mouseEvent(
-            with: .leftMouseDown, location: p1, modifierFlags: [], timestamp: 0,
-            windowNumber: canvasWindow1.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
-        )))
-        canvas1.mouseUp(with: try XCTUnwrap(NSEvent.mouseEvent(
-            with: .leftMouseUp, location: p1, modifierFlags: [], timestamp: 0,
-            windowNumber: canvasWindow1.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
-        )))
-        let tv1 = try XCTUnwrap(canvas1.firstSubview(of: NSTextView.self))
-        tv1.insertText("Session 1", replacementRange: NSRange(location: 0, length: 0))
-        canvas1.commitTextEditingIfNeeded()
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        // Tap shape slot → activates default (.rectangle) and shows subbar.
+        session1.tapSlot(.shape)
+        XCTAssertEqual(session1.activeTool, .rectangle)
+        XCTAssertTrue(session1.showsSubbar)
+
+        // Switch subtool inside subbar to .ellipse.
+        session1.selectSubtool(.ellipse)
+        XCTAssertEqual(session1.activeTool, .ellipse)
+        XCTAssertEqual(session1.displayedTool(for: .shape), .ellipse)
+
+        // Re-tapping active grouped slot deactivates and collapses subbar.
+        session1.tapSlot(.shape)
+        XCTAssertNil(session1.activeTool)
+        XCTAssertFalse(session1.showsSubbar)
+
+        // Tapping .select activates select mode without opening the subbar.
+        session1.tapSlot(.select)
+        XCTAssertEqual(session1.activeTool, .select)
+        XCTAssertFalse(session1.showsSubbar)
+
         toolbar1.close()
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
 
-        // Session 2: next screenshot opens with Text still active, ready to click & type immediately.
+        // Session 2: starts idle again, and tapping .shape restores remembered .ellipse.
         let toolbar2 = CaptureAllInOneToolbarWindow(
             selectionRect: CGRect(x: 100, y: 100, width: 320, height: 220),
             screen: screen,
@@ -406,24 +412,13 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         defer { toolbar2.close() }
         toolbar2.show()
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
-        for window in NSApp.windows {
-            window.contentView?.layoutSubtreeIfNeeded()
-        }
-        let canvasWindow2 = try XCTUnwrap(
-            NSApp.windows.first { $0.isVisible && $0.contentView?.firstSubview(of: AnnotationCanvasNSView.self) != nil }
-        )
-        let canvas2 = try XCTUnwrap(canvasWindow2.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
-        XCTAssertEqual(canvas2.currentTool, .text)
 
-        canvas2.mouseDown(with: try XCTUnwrap(NSEvent.mouseEvent(
-            with: .leftMouseDown, location: p1, modifierFlags: [], timestamp: 0,
-            windowNumber: canvasWindow2.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
-        )))
-        canvas2.mouseUp(with: try XCTUnwrap(NSEvent.mouseEvent(
-            with: .leftMouseUp, location: p1, modifierFlags: [], timestamp: 0,
-            windowNumber: canvasWindow2.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
-        )))
-        XCTAssertTrue(canvas2.isEditingText)
+        let session2 = try XCTUnwrap(toolbar2.annotationOverlay?.session)
+        XCTAssertNil(session2.activeTool)
+        XCTAssertFalse(session2.showsSubbar)
+        session2.tapSlot(.shape)
+        XCTAssertEqual(session2.activeTool, .ellipse)
+        XCTAssertTrue(session2.showsSubbar)
     }
 
     func testAllInOneCommandCCopiesRenderedCaptureToClipboard() async throws {
