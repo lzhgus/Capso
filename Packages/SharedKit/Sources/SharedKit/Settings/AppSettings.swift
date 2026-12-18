@@ -122,6 +122,11 @@ public enum ScreenshotOutputPreset: String, CaseIterable, Sendable {
     }
 }
 
+public enum QuickAccessCardSize: String, CaseIterable, Sendable {
+    case small
+    case `default`
+}
+
 public enum QuickAccessPosition: String, CaseIterable, Sendable {
     case bottomLeft
     case centerScreen
@@ -539,6 +544,15 @@ public final class AppSettings: @unchecked Sendable {
     }
 
     // MARK: Quick Access
+    public var quickAccessCardSize: QuickAccessCardSize {
+        get {
+            guard let raw = defaults.string(forKey: "quickAccessCardSize"),
+                  let value = QuickAccessCardSize(rawValue: raw) else { return .default }
+            return value
+        }
+        set { defaults.set(newValue.rawValue, forKey: "quickAccessCardSize") }
+    }
+
     public var quickAccessPosition: QuickAccessPosition {
         get {
             guard let raw = defaults.string(forKey: "quickAccessPosition"),

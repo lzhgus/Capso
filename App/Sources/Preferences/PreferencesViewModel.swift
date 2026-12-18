@@ -629,6 +629,17 @@ final class PreferencesViewModel {
     }
 
     // MARK: Quick Access
+    var quickAccessCardSize: QuickAccessCardSize {
+        get {
+            access(keyPath: \.quickAccessCardSize)
+            return settings.quickAccessCardSize
+        }
+        set {
+            withMutation(keyPath: \.quickAccessCardSize) {
+                settings.quickAccessCardSize = newValue
+            }
+        }
+    }
     var quickAccessPosition: QuickAccessPosition {
         get {
             access(keyPath: \.quickAccessPosition)

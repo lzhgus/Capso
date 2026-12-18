@@ -14,10 +14,170 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         let view = try XCTUnwrap(window.contentView as? NSHostingView<QuickAccessView>).rootView
         let thumbnail = try XCTUnwrap(view.thumbnail.cgImage(forProposedRect: nil, context: nil, hints: nil))
         let scale = max(2, window.targetScreen.backingScaleFactor)
+        XCTAssertEqual(window.frame.size, CGSize(width: 288, height: 200))
+        XCTAssertEqual(view.cardSize.thumbnailSize, CGSize(width: 268, height: 142))
         XCTAssertLessThanOrEqual(thumbnail.width, Int(268 * scale))
         XCTAssertLessThanOrEqual(thumbnail.height, Int(142 * scale))
         XCTAssertEqual(view.captureImage.width, 4096)
         XCTAssertEqual(view.captureImage.height, 2048)
+    }
+
+    func testSmallStackKeepsItsSizeUntilEmptyAtEveryPosition() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let result = CaptureResult(
+            image: try makeImage(width: 2048, height: 1024),
+            mode: .area,
+            captureRect: CGRect(x: 0, y: 0, width: 1024, height: 512),
+            displayID: screen.displayID
+        )
+        for position in QuickAccessPosition.allCases {
+            let suite = "QuickAccessWindowPresentationTests.\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            let settings = AppSettings(defaults: defaults)
+            settings.quickAccessAutoClose = false
+            settings.quickAccessPosition = position
+            settings.quickAccessCardSize = .small
+            let coordinator = CaptureCoordinator(settings: settings)
+            defer {
+                coordinator.closeAllQuickAccess()
+                defaults.removePersistentDomain(forName: suite)
+            }
+
+            let first = coordinator.showQuickAccess(for: result, entryID: UUID(), autoUpload: false)
+            settings.quickAccessCardSize = .default
+            let second = coordinator.showQuickAccess(for: result, entryID: UUID(), autoUpload: false)
+            settleRunLoop(for: 0.6)
+
+            let size = CGSize(width: 180, height: 101)
+            for (index, window) in [first, second].enumerated() {
+                let expected = QuickAccessStackGeometry.frame(
+                    position: position,
+                    screenFrame: screen.frame,
+                    visibleFrame: screen.visibleFrame,
+                    windowSize: size,
+                    stackIndex: index,
+                    stackCount: 2
+                )
+                XCTAssertEqual(window.frame.size, size)
+                XCTAssertEqual(window.frame.minX, expected.minX, accuracy: 1)
+                XCTAssertEqual(window.frame.minY, expected.minY, accuracy: 1)
+            }
+            XCTAssertEqual(second.frame.minY - first.frame.maxY, 12, accuracy: 1)
+            let view = try XCTUnwrap(second.contentView as? NSHostingView<QuickAccessView>).rootView
+            XCTAssertEqual(view.cardSize.thumbnailSize, CGSize(width: 160, height: 85))
+            let scale = max(2, screen.backingScaleFactor)
+            XCTAssertEqual(view.thumbnail.size.width, 160 * scale, accuracy: 1)
+            XCTAssertEqual(view.thumbnail.size.height, 85 * scale, accuracy: 1)
+            XCTAssertEqual(view.captureImage.width, result.image.width)
+
+            coordinator.closeAllQuickAccess()
+            let fresh = coordinator.showQuickAccess(for: result, entryID: UUID(), autoUpload: false)
+            settleRunLoop(for: 0.6)
+            XCTAssertEqual(fresh.frame.size, CGSize(width: 288, height: 200))
+        }
+    }
+
+    func testRapidBackToBackCapturesDoNotSquishFirstCard() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let result = CaptureResult(
+            image: try makeImage(width: 640, height: 360),
+            mode: .area,
+            captureRect: CGRect(x: 0, y: 0, width: 640, height: 360),
+            displayID: screen.displayID
+        )
+
+        for cardSize in QuickAccessCardSize.allCases {
+            for position in QuickAccessPosition.allCases {
+                let suite = "QuickAccessWindowPresentationTests.\(UUID().uuidString)"
+                let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+                let settings = AppSettings(defaults: defaults)
+                settings.quickAccessAutoClose = false
+                settings.quickAccessPosition = position
+                settings.quickAccessCardSize = cardSize
+                let coordinator = CaptureCoordinator(settings: settings)
+                defer {
+                    coordinator.closeAllQuickAccess()
+                    defaults.removePersistentDomain(forName: suite)
+                }
+
+                // Trigger two captures back-to-back with no delay so the first card
+                // is restacked while its entrance scaling animation is still in flight.
+                let first = coordinator.showQuickAccess(for: result, entryID: UUID(), autoUpload: false)
+                let second = coordinator.showQuickAccess(for: result, entryID: UUID(), autoUpload: false)
+                settleRunLoop(for: 0.6)
+
+                for (index, window) in [first, second].enumerated() {
+                    let expected = QuickAccessWindow.integralOriginFrame(QuickAccessStackGeometry.frame(
+                        position: position,
+                        screenFrame: screen.frame,
+                        visibleFrame: screen.visibleFrame,
+                        windowSize: cardSize.panelSize,
+                        stackIndex: index,
+                        stackCount: 2
+                    ))
+                    XCTAssertTrue(window.isVisible, "Card \(index) should be visible for \(cardSize)/\(position)")
+                    XCTAssertEqual(window.alphaValue, 1, accuracy: 0.01)
+                    XCTAssertTrue(
+                        window.canFollowPointer,
+                        "Entrance animation state should settle for \(cardSize)/\(position)"
+                    )
+                    XCTAssertEqual(
+                        window.frame.size,
+                        cardSize.panelSize,
+                        "Card \(index) size squished for \(cardSize)/\(position)"
+                    )
+                    XCTAssertEqual(window.frame.minX, floor(window.frame.minX))
+                    XCTAssertEqual(window.frame.minY, floor(window.frame.minY))
+                    XCTAssertEqual(window.frame.minX, expected.minX, accuracy: 1)
+                    XCTAssertEqual(window.frame.minY, expected.minY, accuracy: 1)
+                }
+                XCTAssertEqual(second.frame.minY - first.frame.maxY, 12, accuracy: 1)
+            }
+        }
+    }
+
+    func testIntegralOriginFrameRoundsFractionalOriginsWithoutExpandingHeight() {
+        let screenFrame = CGRect(x: 0, y: 0, width: 1280, height: 720)
+        let smallSize = QuickAccessCardSize.small.panelSize // (180, 101) — odd height
+
+        let rawSingle = QuickAccessStackGeometry.frame(
+            position: .centerScreen,
+            screenFrame: screenFrame,
+            visibleFrame: screenFrame,
+            windowSize: smallSize,
+            stackIndex: 0,
+            stackCount: 1
+        )
+        // Centering an odd height (101) inside an even visible height (720) produces a .5 origin.y.
+        XCTAssertEqual(rawSingle.origin.y.truncatingRemainder(dividingBy: 1), 0.5, accuracy: 0.001)
+
+        let alignedSingle = QuickAccessWindow.integralOriginFrame(rawSingle)
+        XCTAssertEqual(alignedSingle.origin.x, rawSingle.origin.x.rounded())
+        XCTAssertEqual(alignedSingle.origin.y, rawSingle.origin.y.rounded())
+        XCTAssertEqual(alignedSingle.size, smallSize)
+
+        let oddHeightVisibleFrame = CGRect(x: 0, y: 0, width: 1280, height: 721)
+        let alignedFirst = QuickAccessWindow.integralOriginFrame(QuickAccessStackGeometry.frame(
+            position: .centerScreen,
+            screenFrame: oddHeightVisibleFrame,
+            visibleFrame: oddHeightVisibleFrame,
+            windowSize: smallSize,
+            stackIndex: 0,
+            stackCount: 2
+        ))
+        let alignedSecond = QuickAccessWindow.integralOriginFrame(QuickAccessStackGeometry.frame(
+            position: .centerScreen,
+            screenFrame: oddHeightVisibleFrame,
+            visibleFrame: oddHeightVisibleFrame,
+            windowSize: smallSize,
+            stackIndex: 1,
+            stackCount: 2
+        ))
+        XCTAssertEqual(alignedFirst.size, smallSize)
+        XCTAssertEqual(alignedSecond.size, smallSize)
+        XCTAssertEqual(alignedFirst.minY, floor(alignedFirst.minY))
+        XCTAssertEqual(alignedSecond.minY, floor(alignedSecond.minY))
+        XCTAssertEqual(alignedSecond.minY - alignedFirst.maxY, 12)
     }
 
     func testPanoramicAndPortraitThumbnailsCropBeforeDownsampling() throws {
