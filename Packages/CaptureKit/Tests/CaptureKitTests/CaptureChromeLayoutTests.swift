@@ -66,4 +66,137 @@ struct CaptureChromeLayoutTests {
         #expect(layoutCenter.subbarOffsetX == 0)
         #expect(layoutCenter.caretXInSubbar == 210)
     }
+
+    @Test("Expanded height budget prevents 66-116pt bottom-band edge teleport when toggling subbar")
+    func expandedHeightBudgetPreventsEdgeTeleport() {
+        let visible = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        // 84pt above bottom edge: fits 44pt idle bar (needs 66pt) but NOT 96pt expanded bar (needs 118pt).
+        let selection = CGRect(x: 300, y: 84, width: 500, height: 320)
+        let shadow = CGSize(width: 16, height: 18)
+
+        let idlePlacement = CaptureChromeLayout.unifiedToolbarPlacement(
+            selectionRect: selection,
+            visibleFrame: visible,
+            contentSize: CGSize(width: 600, height: 44),
+            shadowPadding: shadow,
+            expandedContentHeight: 96
+        )
+        let openPlacement = CaptureChromeLayout.unifiedToolbarPlacement(
+            selectionRect: selection,
+            visibleFrame: visible,
+            contentSize: CGSize(width: 600, height: 96),
+            shadowPadding: shadow,
+            expandedContentHeight: 96,
+            preferredEdge: idlePlacement.edge,
+            lockEdge: true
+        )
+
+        #expect(idlePlacement.edge == .above)
+        #expect(openPlacement.edge == .above)
+        // Main bar stays anchored at the exact same bottom Y when subbar opens above it.
+        #expect(idlePlacement.panelFrame.minY == openPlacement.panelFrame.minY)
+    }
+
+    @Test("Live drag hysteresis prevents rapid edge-flip oscillation at threshold")
+    func dragEdgeHysteresisPreventsOscillation() {
+        let visible = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let shadow = CGSize(width: 16, height: 18)
+        let content = CGSize(width: 600, height: 44)
+        // requiredSpace = margin(12) + gap(10) + expanded(96) = 118.
+
+        // Start below threshold -> flips to .above.
+        let flipped = CaptureChromeLayout.unifiedToolbarPlacement(
+            selectionRect: CGRect(x: 300, y: 110, width: 500, height: 300),
+            visibleFrame: visible,
+            contentSize: content,
+            shadowPadding: shadow,
+            expandedContentHeight: 96,
+            preferredEdge: .below,
+            edgeHysteresis: 20
+        )
+        #expect(flipped.edge == .above)
+
+        // Jitter back slightly above 118pt (to 126pt < 118 + 20 = 138pt) -> stays .above.
+        let jittered = CaptureChromeLayout.unifiedToolbarPlacement(
+            selectionRect: CGRect(x: 300, y: 126, width: 500, height: 300),
+            visibleFrame: visible,
+            contentSize: content,
+            shadowPadding: shadow,
+            expandedContentHeight: 96,
+            preferredEdge: flipped.edge,
+            edgeHysteresis: 20
+        )
+        #expect(jittered.edge == .above)
+
+        // Drag clearly past hysteresis band (140pt >= 138pt) -> flips back to .below.
+        let recovered = CaptureChromeLayout.unifiedToolbarPlacement(
+            selectionRect: CGRect(x: 300, y: 140, width: 500, height: 300),
+            visibleFrame: visible,
+            contentSize: content,
+            shadowPadding: shadow,
+            expandedContentHeight: 96,
+            preferredEdge: jittered.edge,
+            edgeHysteresis: 20
+        )
+        #expect(recovered.edge == .below)
+    }
+
+    @Test("Shadow padding is applied consistently to horizontal clamping and insideBottom")
+    func consistentShadowPaddingClamping() {
+        let visible = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let shadow = CGSize(width: 16, height: 18)
+        let margin: CGFloat = 12
+
+        // Left-clamped full-height selection.
+        let placement = CaptureChromeLayout.unifiedToolbarPlacement(
+            selectionRect: CGRect(x: 0, y: 0, width: 200, height: 900),
+            visibleFrame: visible,
+            contentSize: CGSize(width: 600, height: 44),
+            shadowPadding: shadow,
+            margin: margin,
+            expandedContentHeight: 96
+        )
+        #expect(placement.edge == .insideBottom)
+        // Visual chrome left and bottom sit at exact `margin` inside visibleFrame.
+        #expect(placement.panelFrame.minX + shadow.width == visible.minX + margin)
+        #expect(placement.panelFrame.minY + shadow.height == visible.minY + margin)
+    }
+
+    @Test("Wider subbar near screen edge preserves main bar screen X via mainBarLeadInContent")
+    func widerSubbarPreservesMainBarScreenX() {
+        let visible = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let shadow = CGSize(width: 16, height: 18)
+        let selection = CGRect(x: 0, y: 300, width: 200, height: 300)
+
+        let idle = CaptureChromeLayout.unifiedToolbarPlacement(
+            selectionRect: selection,
+            visibleFrame: visible,
+            contentSize: CGSize(width: 580, height: 44),
+            shadowPadding: shadow,
+            expandedContentHeight: 96,
+            mainBarWidth: 580
+        )
+        let wideSubbar = CaptureChromeLayout.unifiedToolbarPlacement(
+            selectionRect: selection,
+            visibleFrame: visible,
+            contentSize: CGSize(width: 680, height: 96),
+            shadowPadding: shadow,
+            expandedContentHeight: 96,
+            mainBarWidth: 580
+        )
+
+        let idleMainBarScreenX = idle.panelFrame.minX + shadow.width + idle.mainBarLeadInContent
+        let wideMainBarScreenX = wideSubbar.panelFrame.minX + shadow.width + wideSubbar.mainBarLeadInContent
+        #expect(idleMainBarScreenX == wideMainBarScreenX)
+
+        // Caret layout uses mainBarLeftInContainer so caret still points at slot X.
+        let subbarLayout = CaptureChromeLayout.subbarHorizontalLayout(
+            containerWidth: 680,
+            mainBarWidth: 580,
+            subbarWidth: 680,
+            anchorXInMainBar: 87,
+            mainBarLeftInContainer: wideSubbar.mainBarLeadInContent
+        )
+        #expect(subbarLayout.caretXInSubbar == 87)
+    }
 }
