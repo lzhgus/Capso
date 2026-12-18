@@ -23,7 +23,6 @@ extension KeyboardShortcuts.Name {
     static let captureAreaAndPin = Self("captureAreaAndPin")
     static let pinFromClipboard = Self("pinFromClipboard")
     static let editClipboardImage = Self("editClipboardImage")
-    static let screenshotHistory = Self("screenshotHistory")
     static let captureAndTranslate = Self("captureAndTranslate")
     static let translateSelectedText = Self("translateSelectedText")
     static let translateTypedText = Self("translateTypedText")
@@ -40,7 +39,7 @@ extension KeyboardShortcuts.Name {
     static let allCapso: [Self] = [
         .captureAllInOne, .captureArea, .captureFullscreen, .captureWindow, .captureText, .recordScreen,
         .recordFullscreen, .captureScrolling, .captureSubtitles, .appendSubtitle, .captureAreaToClipboard, .captureAreaAndShare,
-        .captureAreaAndAnnotate, .captureAreaAndPin, .pinFromClipboard, .editClipboardImage, .screenshotHistory,
+        .captureAreaAndAnnotate, .captureAreaAndPin, .pinFromClipboard, .editClipboardImage,
         .captureAndTranslate, .translateSelectedText, .translateTypedText, .selfTimerCapture, .captureLastArea, .togglePins,
     ]
 }
@@ -184,7 +183,6 @@ struct ShortcutSettingsView: View {
                     shortcutRow("Translate Typed Text", name: .translateTypedText, showDivider: true)
                     shortcutRow("Capture Previous Area", name: .captureLastArea, showDivider: true)
                     shortcutRow("Record Full Screen", name: .recordFullscreen, showDivider: true)
-                    shortcutRow("Screenshot History", name: .screenshotHistory, showDivider: true)
                 }
                 .padding(.top, 8)
                 SystemScreenshotShortcutsCard()

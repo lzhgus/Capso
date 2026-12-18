@@ -1,5 +1,4 @@
 import AppKit
-import HistoryKit
 import SharedKit
 import UniformTypeIdentifiers
 import XCTest
@@ -154,48 +153,6 @@ final class SavePanelPresentationTests: XCTestCase {
         XCTAssertNil(saved)
     }
 
-    func testHistorySaveToFileDoesNotRunThePanelInsideTheCaller() throws {
-        let harness = try HistoryHarness()
-        defer { harness.cleanup() }
-        var chooseCount = 0
-        var scheduled: (@MainActor () -> Void)?
-        harness.coordinator.savePanelPresentation = SavePanelPresentation(
-            schedule: { scheduled = $0 },
-            chooseURL: { panel in
-                chooseCount += 1
-                XCTAssertTrue(panel.nameFieldStringValue.lowercased().hasSuffix(".png"))
-                return nil
-            }
-        )
-
-        harness.coordinator.saveToFile(harness.entry)
-
-        XCTAssertEqual(chooseCount, 0)
-        try XCTUnwrap(scheduled)()
-        XCTAssertEqual(chooseCount, 1)
-    }
-
-    func testHistoryPDFExportDoesNotRunThePanelInsideTheCaller() throws {
-        let harness = try HistoryHarness()
-        defer { harness.cleanup() }
-        var chooseCount = 0
-        var scheduled: (@MainActor () -> Void)?
-        harness.coordinator.savePanelPresentation = SavePanelPresentation(
-            schedule: { scheduled = $0 },
-            chooseURL: { panel in
-                chooseCount += 1
-                XCTAssertTrue(panel.nameFieldStringValue.lowercased().hasSuffix(".pdf"))
-                return nil
-            }
-        )
-
-        harness.coordinator.exportAsPDF([harness.entry])
-
-        XCTAssertEqual(chooseCount, 0)
-        try XCTUnwrap(scheduled)()
-        XCTAssertEqual(chooseCount, 1)
-    }
-
     private func makeDirectory() throws -> URL {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("capso-save-panel-\(UUID().uuidString)", isDirectory: true)
@@ -214,65 +171,6 @@ final class SavePanelPresentationTests: XCTestCase {
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ))
         context.setFillColor(CGColor(red: 0.1, green: 0.4, blue: 0.8, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        return try XCTUnwrap(context.makeImage())
-    }
-}
-
-@MainActor
-private struct HistoryHarness {
-    let coordinator: HistoryCoordinator
-    let entry: HistoryEntry
-    let root: URL
-    let suiteName: String
-
-    func cleanup() {
-        try? FileManager.default.removeItem(at: root)
-        UserDefaults.standard.removePersistentDomain(forName: suiteName)
-    }
-
-    init() throws {
-        suiteName = "SavePanelPresentationTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defaults.removePersistentDomain(forName: suiteName)
-        root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-history-save-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let store = try HistoryStore(directory: root.appendingPathComponent("store", isDirectory: true))
-        coordinator = HistoryCoordinator(settings: AppSettings(defaults: defaults), store: store)
-
-        let image = try SavePanelPresentationTests.makeImageForHarness(width: 5, height: 5)
-        let id = UUID()
-        let entryDir = store.entriesDirectory.appendingPathComponent(id.uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: entryDir, withIntermediateDirectories: true)
-        let data = try XCTUnwrap(ImageUtilities.pngData(from: image))
-        try data.write(to: entryDir.appendingPathComponent("capture.png"))
-        entry = HistoryEntry(
-            id: id,
-            captureMode: .area,
-            imageWidth: 5,
-            imageHeight: 5,
-            sourceAppName: "Notes",
-            thumbnailFileName: "thumbnail.jpg",
-            fullImageFileName: "capture.png",
-            fileSize: Int64(data.count)
-        )
-        try store.insert(entry)
-    }
-}
-
-extension SavePanelPresentationTests {
-    fileprivate static func makeImageForHarness(width: Int, height: Int) throws -> CGImage {
-        let context = try XCTUnwrap(CGContext(
-            data: nil,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ))
-        context.setFillColor(CGColor(red: 0.2, green: 0.2, blue: 0.2, alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
         return try XCTUnwrap(context.makeImage())
     }

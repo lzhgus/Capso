@@ -771,11 +771,6 @@ public final class AppSettings: @unchecked Sendable {
         set { defaults.set(newValue, forKey: "screenshotShowPreview") }
     }
 
-    public var screenshotAutoCopy: Bool {
-        get { bool("screenshotAutoCopy", default: false) }
-        set { defaults.set(newValue, forKey: "screenshotAutoCopy") }
-    }
-
     public var screenshotClipboardFormat: ScreenshotClipboardFormat {
         get { enumValue("screenshotClipboardFormat", default: .png) }
         set { defaults.set(newValue.rawValue, forKey: "screenshotClipboardFormat") }
@@ -962,18 +957,6 @@ public final class AppSettings: @unchecked Sendable {
             defaults.set(Int(newValue.keyCode), forKey: "squareCenterLockKeyCode")
             defaults.set(newValue.displayCharacter, forKey: "squareCenterLockDisplayCharacter")
         }
-    }
-
-    // MARK: History
-    public var historyEnabled: Bool {
-        get { bool("historyEnabled", default: true) }
-        set { defaults.set(newValue, forKey: "historyEnabled") }
-    }
-
-    /// Raw string value matching HistoryRetention enum in HistoryKit.
-    public var historyRetention: String {
-        get { defaults.string(forKey: "historyRetention") ?? "oneMonth" }
-        set { defaults.set(newValue, forKey: "historyRetention") }
     }
 
     // MARK: OCR

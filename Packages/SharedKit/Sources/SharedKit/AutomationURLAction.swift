@@ -21,7 +21,6 @@ public enum AutomationURLAction: Equatable, Sendable {
     case translateTypedText
     case recordArea
     case recordFullscreen
-    case openHistory
     case openPreferences
     case hideDesktopIcons
     case showDesktopIcons
@@ -60,7 +59,6 @@ public enum AutomationURLAction: Equatable, Sendable {
         case "/translate-text", "/translate-typed-text": self = .translateTypedText
         case "/record", "/record-area", "/record-screen": self = .recordArea
         case "/record-fullscreen", "/record-full-screen": self = .recordFullscreen
-        case "/history", "/screenshot-history": self = .openHistory
         case "/preferences", "/settings": self = .openPreferences
         case "/hide-desktop-icons": self = .hideDesktopIcons
         case "/show-desktop-icons": self = .showDesktopIcons

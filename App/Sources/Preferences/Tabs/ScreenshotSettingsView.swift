@@ -36,11 +36,6 @@ struct ScreenshotSettingsView: View {
                             .toggleStyle(.switch)
                             .controlSize(.small)
                     }
-                    SettingRow(label: "Copy to Clipboard", sublabel: "Copy screenshot immediately", showDivider: true) {
-                        Toggle("", isOn: $viewModel.screenshotAutoCopy)
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                    }
                     SettingRow(
                         label: "Clipboard Content",
                         sublabel: clipboardContentDescription,

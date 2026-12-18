@@ -8,7 +8,6 @@ import AppKit
 // caching old artefacts; CI's clean build is authoritative.
 @preconcurrency import AVFoundation
 import Observation
-import HistoryKit
 import RecordingKit
 import CameraKit
 import CaptureKit
@@ -35,7 +34,7 @@ final class RecordingCoordinator {
     private let settings: AppSettings
     let recorder = ScreenRecorder()
     let cameraManager = CameraManager()
-    var historyCoordinator: HistoryCoordinator?
+    var shareCoordinator: ShareCoordinator?
     var desktopIconsCover: DesktopIconsCover?
 
     private var overlayWindows: [CaptureOverlayWindow] = []
@@ -61,7 +60,6 @@ final class RecordingCoordinator {
     @ObservationIgnored nonisolated(unsafe) private var escEventTap: CFMachPort?
     @ObservationIgnored nonisolated(unsafe) private var escEventTapRunLoopSource: CFRunLoopSource?
     private var automaticUploadSourceTasks: [URL: Task<URL?, Never>] = [:]
-    private var historySourceCopyTasks: [URL: Task<Void, Never>] = [:]
     private struct AutomaticClipboardCopyResult {
         let copied: Bool
         let fileURL: URL?
@@ -672,7 +670,14 @@ final class RecordingCoordinator {
         Task {
             do {
                 let result = try await recorder.stopRecording()
-                let cursorTelemetryURL = stopCursorTelemetry()
+                let cursorTelemetryURL: URL?
+                if completion == .edit {
+                    cursorTelemetryURL = stopCursorTelemetry()
+                } else {
+                    cursorTelemetry?.stop()
+                    cursorTelemetry = nil
+                    cursorTelemetryURL = nil
+                }
                 hideRecordingUI()
                 let saved = await finishRecording(result, cursorTelemetryURL: cursorTelemetryURL, completion: completion)
                 if completion == .save {
@@ -696,18 +701,8 @@ final class RecordingCoordinator {
     ) async -> URL? {
         let url = result.fileURL
         let format = result.format
-        let entryID = UUID()
-        // Start copying the source to History concurrently; `.save` waits only for the copy before removing `url`.
-        saveRecordingToHistory(
-            url: url, format: format, entryID: entryID, cursorTelemetryURL: cursorTelemetryURL,
-            info: HistoryRecordingInfo(
-                showsCursor: settings.showCursor,
-                recordingAreaWidth: result.size.width,
-                recordingAreaHeight: result.size.height
-            )
-        )
         startAutomaticClipboardCopyIfNeeded(url: url, format: format)
-        startAutomaticUploadIfNeeded(url: url, format: format, entryID: entryID)
+        startAutomaticUploadIfNeeded(url: url, format: format)
         switch completion {
         case .edit:
             openEditor(
@@ -916,7 +911,6 @@ final class RecordingCoordinator {
                 return
             }
             guard let savedURL = await exportRecording(url, format: .video) else { return }
-            saveRecordingToHistory(url: savedURL, format: .video, entryID: UUID())
             CaptureCoordinator.postNotification(
                 title: String(localized: "Recording recovered"),
                 body: String(localized: "Capso quit unexpectedly during a recording. What was captured has been saved to \(savedURL.deletingLastPathComponent().path).")
@@ -945,7 +939,7 @@ final class RecordingCoordinator {
         if previewAvailable {
             alert.informativeText = String(localized: "Copying the \(kind) to the clipboard failed. The recording is still available in the preview — close this dialog and try Copy again, or use Save.")
         } else {
-            alert.informativeText = String(localized: "Copying the \(kind) to the clipboard failed. Try Copy from History, or export it again from the editor.")
+            alert.informativeText = String(localized: "Copying the \(kind) to the clipboard failed. Try exporting it again from the editor.")
         }
         alert.addButton(withTitle: String(localized: "OK"))
         alert.runModal()
@@ -978,6 +972,12 @@ final class RecordingCoordinator {
                 self?.editorWindow?.close()
                 self?.editorWindow = nil
                 self?.editorCoordinator = nil
+                if let cursorTelemetryURL {
+                    try? FileManager.default.removeItem(at: cursorTelemetryURL)
+                }
+                Task { [weak self] in
+                    await self?.waitForBackgroundSourceCopiesThenDeleteSource(tempURL)
+                }
             }
             let window = RecordingEditorWindow(coordinator: coordinator)
             self.editorCoordinator = coordinator
@@ -1066,6 +1066,9 @@ final class RecordingCoordinator {
             guard !state.isSaving else { return }
             self?.recordingPreviewWindow?.close()
             self?.recordingPreviewWindow = nil
+            Task { [weak self] in
+                await self?.waitForBackgroundSourceCopiesThenDeleteSource(tempURL)
+            }
         }
 
         window.show()
@@ -1176,9 +1179,6 @@ final class RecordingCoordinator {
     private func waitForBackgroundSourceCopiesThenDeleteSource(_ tempURL: URL) async {
         if let sourceTask = automaticUploadSourceTasks[tempURL] {
             _ = await sourceTask.value
-        }
-        if let historyCopyTask = historySourceCopyTasks[tempURL] {
-            _ = await historyCopyTask.value
         }
         try? FileManager.default.removeItem(at: tempURL)
         // Evict clipboard copy tracking once no upload task still depends on it.
@@ -1438,52 +1438,15 @@ final class RecordingCoordinator {
         cameraManager.stop()
     }
 
-    private func saveRecordingToHistory(
-        url: URL,
-        format: RecordingKit.RecordingFormat,
-        entryID: UUID,
-        cursorTelemetryURL: URL? = nil,
-        info: HistoryRecordingInfo? = nil
-    ) {
-        guard let historyCoordinator else { return }
-        let mode: HistoryCaptureMode = format == .gif ? .gif : .recording
-        guard let copyTask = historyCoordinator.saveRecording(
-            url: url,
-            mode: mode,
-            entryID: entryID,
-            cursorTelemetryURL: cursorTelemetryURL,
-            info: info
-        ) else { return }
-        historySourceCopyTasks[url] = copyTask
-        Task { [weak self] in
-            _ = await copyTask.value
-            self?.historySourceCopyTasks[url] = nil
-        }
-    }
-
-    /// Reopens a recording saved in history in the editor.
-    func openEditor(for source: HistoryRecordingSource) {
-        openEditor(
-            tempURL: source.videoURL,
-            cursorTelemetryURL: source.cursorTelemetryURL,
-            showsCursor: source.info?.showsCursor ?? true,
-            recordingAreaSize: source.info.map { CGSize(width: $0.recordingAreaWidth, height: $0.recordingAreaHeight) } ?? .zero,
-            outputFormat: source.mode == .gif ? .gif : .mp4
-        )
-    }
-
     private func startAutomaticUploadIfNeeded(
         url: URL,
-        format: RecordingKit.RecordingFormat,
-        entryID: UUID
+        format: RecordingKit.RecordingFormat
     ) {
         guard settings.cloudShareAutoUploadEnabled,
-              let historyCoordinator,
-              historyCoordinator.shareCoordinator != nil else {
+              let shareCoordinator else {
             return
         }
 
-        let mode: HistoryCaptureMode = format == .gif ? .gif : .recording
         let sourceTask = Task.detached(priority: .utility) { () -> URL? in
             let stagedURL = FileManager.default.temporaryDirectory
                 .appendingPathComponent(UUID().uuidString)
@@ -1521,10 +1484,10 @@ final class RecordingCoordinator {
             defer { try? FileManager.default.removeItem(at: stagedURL) }
 
             do {
-                let cloudURL = try await historyCoordinator.uploadRecording(
+                let cloudURL = try await Self.uploadRecording(
                     url: stagedURL,
-                    mode: mode,
-                    entryID: entryID
+                    format: format,
+                    using: shareCoordinator
                 )
                 if let copyTask = automaticClipboardCopyTasks[url] {
                     _ = await copyTask.value
@@ -1547,5 +1510,36 @@ final class RecordingCoordinator {
                 )
             }
         }
+    }
+
+    static func uploadRecording(
+        url: URL,
+        format: RecordingKit.RecordingFormat,
+        using shareCoordinator: ShareCoordinator
+    ) async throws -> URL {
+        let exportFormat: ExportFormat = format == .gif ? .gif : .mp4
+        let fileExtension = format == .gif ? "gif" : "mp4"
+        let contentType = format == .gif ? "image/gif" : "video/mp4"
+
+        let temporaryURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+            .appendingPathExtension(fileExtension)
+        defer { try? FileManager.default.removeItem(at: temporaryURL) }
+
+        try await Task.detached(priority: .userInitiated) {
+            if FileManager.default.fileExists(atPath: temporaryURL.path) {
+                try FileManager.default.removeItem(at: temporaryURL)
+            }
+            _ = try await VideoExporter.export(
+                source: url,
+                options: ExportOptions(
+                    format: exportFormat,
+                    quality: .maximum,
+                    destination: temporaryURL
+                )
+            )
+        }.value
+
+        return try await shareCoordinator.upload(file: temporaryURL, contentType: contentType)
     }
 }

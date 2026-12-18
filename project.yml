@@ -56,8 +56,6 @@ packages:
     path: Packages/EffectsKit
   EditorKit:
     path: Packages/EditorKit
-  HistoryKit:
-    path: Packages/HistoryKit
   ShareKit:
     path: Packages/ShareKit
   KeyboardShortcuts:
@@ -100,7 +98,6 @@ targets:
       - package: ExportKit
       - package: EffectsKit
       - package: EditorKit
-      - package: HistoryKit
       - package: ShareKit
       - package: KeyboardShortcuts
       - package: LaunchAtLogin

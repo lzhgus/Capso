@@ -17,9 +17,6 @@ struct QuickAccessView: View {
     let targetLanguageDisplay: String?  // e.g. "Simplified Chinese"
     let shareCoordinator: ShareCoordinator?
     let autoUpload: Bool
-    /// Called with the public URL string when a cloud upload succeeds.
-    /// Use this to persist the URL to the history entry.
-    let onUploadSucceeded: ((String) -> Void)?
     let onCopy: () -> Void
     let onSave: () -> Void
     let onSaveAs: () -> Void
@@ -201,8 +198,14 @@ struct QuickAccessView: View {
         "\(dimensions) · \(relativeTime)"
     }
 
+    private static let relativeDateFormatter: RelativeDateTimeFormatter = {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .abbreviated
+        return formatter
+    }()
+
     private var relativeTime: String {
-        HistoryFormatters.relativeString(for: capturedAt)
+        Self.relativeDateFormatter.localizedString(for: capturedAt, relativeTo: Date())
     }
 
     // MARK: - Chrome (revealed on hover/focus)
@@ -552,8 +555,7 @@ struct QuickAccessView: View {
         defer { try? FileManager.default.removeItem(at: tempURL) }
 
         do {
-            let cloudURL = try await coord.upload(file: tempURL, contentType: output.format.mimeType)
-            onUploadSucceeded?(cloudURL.absoluteString)
+            _ = try await coord.upload(file: tempURL, contentType: output.format.mimeType)
             visualState = .succeeded
             try? await Task.sleep(for: .seconds(3))
             if case .succeeded = visualState {

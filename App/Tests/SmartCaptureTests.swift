@@ -1,12 +1,12 @@
 import AppKit
 @preconcurrency import AVFoundation
-import HistoryKit
 import ImageIO
 import Observation
 import os
 import RecordingKit
 import CaptureKit
 import KeyboardShortcuts
+import ShareKit
 import SharedKit
 import XCTest
 @testable import Capso
@@ -375,39 +375,23 @@ final class SmartCaptureTests: XCTestCase {
         XCTAssertEqual(contents.count, existing.count + 1)
     }
 
-    func testDirectSaveRetainsSourceUntilHistoryCopyCompletes() async throws {
+    func testDirectSaveDeletesSourceAfterExportCompletes() async throws {
         let suite = "SmartCaptureTests.\(UUID().uuidString)"
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
-        let historyRoot = FileManager.default.temporaryDirectory.appendingPathComponent("\(suite)-history", isDirectory: true)
         let source = try EditorVideoFixture.make(timescale: 24)
         defer {
             UserDefaults.standard.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: directory)
-            try? FileManager.default.removeItem(at: historyRoot)
             try? FileManager.default.removeItem(at: source)
         }
         let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
         settings.setExportLocation(directory)
-        settings.historyEnabled = true
-        let store = try HistoryStore(directory: historyRoot)
-        let history = HistoryCoordinator(settings: settings, store: store)
         let coordinator = RecordingCoordinator(settings: settings)
-        coordinator.historyCoordinator = history
 
         let result = RecordingResult(fileURL: source, duration: 0.25, format: .video, size: CGSize(width: 160, height: 120))
         let saved = await coordinator.finishRecording(result, cursorTelemetryURL: nil, completion: .save)
         XCTAssertNotNil(saved)
         XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
-
-        let deadline = Date(timeIntervalSinceNow: 5)
-        while history.entries.isEmpty && Date() < deadline {
-            try await Task.sleep(for: .milliseconds(25))
-        }
-        let entry = try XCTUnwrap(history.entries.first)
-        let copiedURL = store.entriesDirectory
-            .appendingPathComponent(entry.id.uuidString, isDirectory: true)
-            .appendingPathComponent(entry.fullImageFileName)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: copiedURL.path))
     }
 
     func testToolbarRecordingChangesNotifyPreferencesViewModel() throws {
@@ -489,5 +473,52 @@ final class SmartCaptureTests: XCTestCase {
         let mp4Request = state.request()
         XCTAssertTrue(mp4Request.micEnabled)
         XCTAssertEqual(mp4Request.microphoneDeviceID, "usb-mic")
+    }
+
+    func testRecordingUploadTranscodesAndUploadsDirectlyWithoutHistory() async throws {
+        let source = try EditorVideoFixture.make(timescale: 24)
+        defer { try? FileManager.default.removeItem(at: source) }
+
+        final class MockRecordingShareDestination: ShareDestination, @unchecked Sendable {
+            private let lock = OSAllocatedUnfairLock<(contentType: String?, uploadedFileURL: URL?)>(initialState: (nil, nil))
+
+            var capturedContentType: String? { lock.withLock { $0.contentType } }
+            var capturedUploadedFileURL: URL? { lock.withLock { $0.uploadedFileURL } }
+
+            func upload(file: URL, key: String, contentType: String) async throws -> URL {
+                let exists = FileManager.default.fileExists(atPath: file.path)
+                XCTAssertTrue(exists, "Transcoded upload file must exist during upload")
+                lock.withLock {
+                    $0.contentType = contentType
+                    $0.uploadedFileURL = file
+                }
+                return publicURL(for: key)
+            }
+
+            nonisolated func publicURL(for key: String) -> URL {
+                URL(string: "https://share.example.com/\(key)")!
+            }
+
+            func delete(key: String) async throws {}
+            func validateConfig() async throws {}
+        }
+
+        let destination = MockRecordingShareDestination()
+        let shareCoordinator = ShareCoordinator(destination: destination)
+
+        let cloudURL = try await RecordingCoordinator.uploadRecording(
+            url: source,
+            format: .video,
+            using: shareCoordinator
+        )
+
+        XCTAssertTrue(cloudURL.absoluteString.hasPrefix("https://share.example.com/"))
+        XCTAssertEqual(destination.capturedContentType, "video/mp4")
+        let tempUploadedFile = try XCTUnwrap(destination.capturedUploadedFileURL)
+        XCTAssertEqual(tempUploadedFile.pathExtension, "mp4")
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: tempUploadedFile.path),
+            "Temporary transcoded file must be removed after upload"
+        )
     }
 }
