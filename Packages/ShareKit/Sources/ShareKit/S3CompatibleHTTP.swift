@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import SharedKit
 
 /// Shared SigV4 + URLSession transport for Amazon S3 and S3-compatible stores (R2).
 ///
@@ -57,8 +58,12 @@ enum S3CompatibleHTTP {
         region: String,
         accessKeyId: String,
         secretAccessKey: String,
-        contentType: String
+        contentType: String,
+        networkPolicy: NetworkPolicy = .process
     ) async throws {
+        guard !networkPolicy.isOffline else {
+            throw ShareError.offline
+        }
         let (payloadHash, contentLength): (String, Int)
         do {
             (payloadHash, contentLength) = try sha256File(file)
@@ -90,8 +95,12 @@ enum S3CompatibleHTTP {
         target: Target,
         region: String,
         accessKeyId: String,
-        secretAccessKey: String
+        secretAccessKey: String,
+        networkPolicy: NetworkPolicy = .process
     ) async throws {
+        guard !networkPolicy.isOffline else {
+            throw ShareError.offline
+        }
         let request = try signedDeleteRequest(
             target: target,
             region: region,

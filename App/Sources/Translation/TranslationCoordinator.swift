@@ -34,6 +34,7 @@ struct TranslationRequestGeneration {
 @Observable
 final class TranslationCoordinator {
     private let settings: AppSettings
+    private let networkPolicy: NetworkPolicy
     private var overlayWindows: [CaptureOverlayWindow] = []
     private var onboardingWindow: TranslationOnboardingWindow?
     private var typedInputWindow: TypedTranslationInputWindow?
@@ -42,8 +43,13 @@ final class TranslationCoordinator {
     private var translationTask: Task<Void, Never>?
     private var translationGeneration = TranslationRequestGeneration()
 
-    init(settings: AppSettings) {
+    init(settings: AppSettings, networkPolicy: NetworkPolicy = .process) {
         self.settings = settings
+        self.networkPolicy = networkPolicy
+    }
+
+    var effectiveTranslationProvider: TranslationProviderKind {
+        networkPolicy.isOffline ? .apple : settings.translationProvider
     }
 
     // MARK: - Entry points
@@ -293,7 +299,7 @@ final class TranslationCoordinator {
         window.showTranslation(
             regions: regions,
             target: target,
-            provider: settings.translationProvider,
+            provider: effectiveTranslationProvider,
             providerConfig: providerConfig()
         )
     }
@@ -360,7 +366,10 @@ final class TranslationCoordinator {
     }
 
     private func providerConfig() -> TranslationProviderConfiguration {
-        TranslationProviderConfiguration(
+        guard !networkPolicy.isOffline else {
+            return TranslationProviderConfiguration(apiKey: "", endpoint: "", model: "")
+        }
+        return TranslationProviderConfiguration(
             apiKey: settings.translationAPIKey() ?? "",
             endpoint: settings.translationProviderEndpoint,
             model: settings.translationProviderModel

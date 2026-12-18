@@ -28,8 +28,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var automationURLRequestBuffer = AutomationURLRequestBuffer()
     private var imageFileOpenBuffer = ImageFileOpenBuffer()
     private var pdfFileOpenBuffer = ImageFileOpenBuffer()
+    let networkPolicy: NetworkPolicy = .process
     /// Sparkle update coordinator used by preferences and manual update checks.
-    let updateManager = UpdateManager()
+    let updateManager = UpdateManager(isOffline: NetworkPolicy.process.isOffline)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // A hosted unit-test bundle only needs the AppKit run loop. Avoid
@@ -51,10 +52,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         migrateShortcutsIfNeeded()
         settings.startTrial()
-        captureCoordinator = CaptureCoordinator(settings: settings)
+        captureCoordinator = CaptureCoordinator(settings: settings, networkPolicy: networkPolicy)
         recordingCoordinator = RecordingCoordinator(settings: settings)
         ocrCoordinator = OCRCoordinator(settings: settings)
-        translationCoordinator = TranslationCoordinator(settings: settings)
+        translationCoordinator = TranslationCoordinator(settings: settings, networkPolicy: networkPolicy)
         historyCoordinator = HistoryCoordinator(settings: settings)
         shareCoordinator = makeShareCoordinator(settings: settings)
         captureCoordinator!.ocrCoordinator = ocrCoordinator
@@ -69,7 +70,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         recordingCoordinator!.desktopIconsCover = desktopIconsCover
         recordingCoordinator!.recoverInterruptedRecording()
-        preferencesWindow = PreferencesWindow(settings: settings, permissionManager: permissionManager, updateManager: updateManager)
+        preferencesWindow = PreferencesWindow(
+            settings: settings,
+            permissionManager: permissionManager,
+            updateManager: updateManager,
+            networkPolicy: networkPolicy
+        )
         dockPresenceController = DockPresenceController()
         if settings.diagnosticLoggingEnabled {
             DiagnosticLogger.append(
@@ -371,6 +377,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         preferencesWindow?.show()
     }
 
+    func relaunchApplication() {
+        if recordingCoordinator?.isRecording == true {
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.alertStyle = .informational
+            alert.messageText = String(localized: "Stop recording before restarting")
+            alert.informativeText = String(localized: "A screen recording is currently in progress. Stop the recording before restarting Capso.")
+            alert.addButton(withTitle: String(localized: "OK"))
+            alert.runModal()
+            return
+        }
+
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = true
+        let bundleURL = Bundle.main.bundleURL
+        NSWorkspace.shared.openApplication(at: bundleURL, configuration: config) { _, error in
+            Task { @MainActor in
+                if let error {
+                    NSApp.activate(ignoringOtherApps: true)
+                    let alert = NSAlert()
+                    alert.alertStyle = .warning
+                    alert.messageText = String(localized: "Couldn't restart Capso")
+                    alert.informativeText = error.localizedDescription
+                    alert.addButton(withTitle: String(localized: "OK"))
+                    alert.runModal()
+                    return
+                }
+                NSApp.terminate(nil)
+            }
+        }
+    }
+
     /// Rebuild the live `ShareCoordinator` from current `AppSettings` + Keychain.
     /// Called after the Cloud Share wizard saves new credentials, and after the
     /// user resets the configuration — so the next capture's share button
@@ -382,6 +420,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func makeShareCoordinator(settings: AppSettings) -> ShareCoordinator? {
+        guard !networkPolicy.isOffline else { return nil }
         guard
             settings.isCloudShareConfigured,
             let providerRaw = settings.cloudShareProvider,

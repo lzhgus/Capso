@@ -9,11 +9,18 @@ final class PreferencesWindow {
     private let settings: AppSettings
     private let permissionManager: PermissionManager
     private let updateManager: UpdateManager?
+    private let networkPolicy: NetworkPolicy
 
-    init(settings: AppSettings, permissionManager: PermissionManager, updateManager: UpdateManager? = nil) {
+    init(
+        settings: AppSettings,
+        permissionManager: PermissionManager,
+        updateManager: UpdateManager? = nil,
+        networkPolicy: NetworkPolicy = .process
+    ) {
         self.settings = settings
         self.permissionManager = permissionManager
         self.updateManager = updateManager
+        self.networkPolicy = networkPolicy
     }
 
     func show(tab: PreferencesTab? = nil) {
@@ -49,7 +56,11 @@ final class PreferencesWindow {
         visualEffect.state = .active
         window.contentView = visualEffect
 
-        let viewModel = PreferencesViewModel(settings: settings, permissionManager: permissionManager)
+        let viewModel = PreferencesViewModel(
+            settings: settings,
+            permissionManager: permissionManager,
+            networkPolicy: networkPolicy
+        )
         let hostingView = NSHostingView(rootView: PreferencesView(viewModel: viewModel, updateManager: updateManager, initialTab: tab))
         hostingView.translatesAutoresizingMaskIntoConstraints = false
         visualEffect.addSubview(hostingView)

@@ -15,6 +15,10 @@ struct CloudShareSettingsView: View {
             Text("Cloud Share")
                 .font(.system(size: 20, weight: .bold))
 
+            if viewModel.isOfflineModeActive {
+                offlineNoticeBanner
+            }
+
             if viewModel.isCloudShareConfigured {
                 configuredView
             } else {
@@ -46,6 +50,30 @@ struct CloudShareSettingsView: View {
         }
     }
 
+    private var offlineNoticeBanner: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "wifi.slash")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.orange)
+                .padding(.top, 1)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Cloud Share is disabled in Offline Mode.")
+                    .font(.system(size: 13, weight: .medium))
+                Text("Your saved configuration is kept and will work again once Offline Mode is turned off.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(Color.orange.opacity(0.28), lineWidth: 0.5)
+        )
+    }
+
     private var notConfiguredView: some View {
         VStack(spacing: 16) {
             Spacer()
@@ -62,6 +90,7 @@ struct CloudShareSettingsView: View {
             }
             .controlSize(.large)
             .buttonStyle(.borderedProminent)
+            .disabled(viewModel.isOfflineModeActive)
             Spacer()
         }
         .frame(maxWidth: .infinity)
@@ -121,6 +150,7 @@ struct CloudShareSettingsView: View {
                         Toggle("", isOn: automaticUploadBinding)
                             .toggleStyle(.switch)
                             .controlSize(.small)
+                            .disabled(viewModel.isOfflineModeActive)
                     }
                     SettingRow(
                         label: "Copy Link When Upload Starts",
@@ -130,6 +160,7 @@ struct CloudShareSettingsView: View {
                         Toggle("", isOn: $viewModel.cloudShareCopyLinkWhenUploadStarts)
                             .toggleStyle(.switch)
                             .controlSize(.small)
+                            .disabled(viewModel.isOfflineModeActive)
                     }
                 }
             }
@@ -141,6 +172,7 @@ struct CloudShareSettingsView: View {
                             showWizard = true
                         }
                         .controlSize(.small)
+                        .disabled(viewModel.isOfflineModeActive)
                     }
                     SettingRow(label: "Test Connection", sublabel: "Verify the bucket is reachable", showDivider: true) {
                         Button {
@@ -156,7 +188,7 @@ struct CloudShareSettingsView: View {
                             }
                         }
                         .controlSize(.small)
-                        .disabled(testing)
+                        .disabled(testing || viewModel.isOfflineModeActive)
                     }
                     SettingRow(label: "Reset Configuration", sublabel: "Remove all Cloud Share credentials", showDivider: true) {
                         Button(String(localized: "Reset"), role: .destructive) {
@@ -188,6 +220,13 @@ struct CloudShareSettingsView: View {
     }
 
     private func testConnection() async {
+        guard !viewModel.isOfflineModeActive else {
+            testResult = TestResultAlert(
+                title: String(localized: "Test failed"),
+                message: humanize(.offline)
+            )
+            return
+        }
         guard
             let providerRaw = viewModel.cloudShareProvider,
             let provider = ShareProvider(rawValue: providerRaw),
@@ -265,6 +304,8 @@ struct CloudShareSettingsView: View {
             return String(localized: "Storage quota exceeded — free up space in your provider dashboard.")
         case .publicAccessUnreachable:
             return String(localized: "Upload worked, but the file isn't publicly reachable. Enable public access or use a public custom domain.")
+        case .offline:
+            return String(localized: "Cloud Share is disabled in Offline Mode.")
         case .unknown(let s):
             return s
         }

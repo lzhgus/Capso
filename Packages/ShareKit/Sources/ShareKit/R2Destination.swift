@@ -1,14 +1,22 @@
 import Foundation
+import SharedKit
 
 public actor R2Destination: ShareDestination {
     private let config: ShareConfig
     private let accessKey: String
     private let secretKey: String
+    private let networkPolicy: NetworkPolicy
 
-    public init(config: ShareConfig, accessKey: String, secretKey: String) {
+    public init(
+        config: ShareConfig,
+        accessKey: String,
+        secretKey: String,
+        networkPolicy: NetworkPolicy = .process
+    ) {
         self.config = config
         self.accessKey = accessKey
         self.secretKey = secretKey
+        self.networkPolicy = networkPolicy
     }
 
     public nonisolated func publicURL(for key: String) -> URL {
@@ -29,7 +37,8 @@ public actor R2Destination: ShareDestination {
             region: "auto",
             accessKeyId: accessKey,
             secretAccessKey: secretKey,
-            contentType: contentType
+            contentType: contentType,
+            networkPolicy: networkPolicy
         )
         return config.publicURL(forObjectKey: objectKey)
     }
@@ -45,11 +54,19 @@ public actor R2Destination: ShareDestination {
             target: target,
             region: "auto",
             accessKeyId: accessKey,
-            secretAccessKey: secretKey
+            secretAccessKey: secretKey,
+            networkPolicy: networkPolicy
         )
     }
 
     public func validateConfig() async throws {
+        try await validateConfig(networkPolicy: networkPolicy)
+    }
+
+    public func validateConfig(networkPolicy: NetworkPolicy) async throws {
+        guard !networkPolicy.isOffline else {
+            throw ShareError.offline
+        }
         let testID = IDGenerator.shortID()
         let testKey = "_capso_test_\(testID).txt"
         let tmpFile = FileManager.default.temporaryDirectory.appendingPathComponent(testKey)

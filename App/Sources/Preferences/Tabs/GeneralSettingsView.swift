@@ -93,6 +93,41 @@ struct GeneralSettingsView: View {
                 }
             }
 
+            SettingGroup(title: "Privacy") {
+                SettingCard {
+                    SettingRow(
+                        label: "Offline Mode",
+                        sublabel: viewModel.isOfflineModeManaged
+                            ? "Managed by your organization"
+                            : "Disable update checks, Cloud Share, and online translation"
+                    ) {
+                        Toggle("", isOn: $viewModel.offlineMode)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .disabled(viewModel.isOfflineModeManaged)
+                    }
+                    if viewModel.offlineModeRequiresRelaunch {
+                        Divider()
+                            .background(Color.white.opacity(0.06))
+                        HStack(spacing: 10) {
+                            Image(systemName: "arrow.clockwise.circle")
+                                .font(.system(size: 13))
+                                .foregroundStyle(.secondary)
+                            Text("Restart Capso for this change to take effect")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Relaunch") {
+                                AppDelegate.shared?.relaunchApplication()
+                            }
+                            .controlSize(.small)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                    }
+                }
+            }
+
             if let updateManager {
                 UpdatesSettingsSection(updateManager: updateManager)
             }

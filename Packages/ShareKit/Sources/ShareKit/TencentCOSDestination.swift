@@ -1,14 +1,22 @@
 import Foundation
+import SharedKit
 
 public actor TencentCOSDestination: ShareDestination {
     private let config: ShareConfig
     private let secretID: String
     private let secretKey: String
+    private let networkPolicy: NetworkPolicy
 
-    public init(config: ShareConfig, secretID: String, secretKey: String) {
+    public init(
+        config: ShareConfig,
+        secretID: String,
+        secretKey: String,
+        networkPolicy: NetworkPolicy = .process
+    ) {
         self.config = config
         self.secretID = secretID
         self.secretKey = secretKey
+        self.networkPolicy = networkPolicy
     }
 
     public nonisolated func publicURL(for key: String) -> URL {
@@ -18,14 +26,18 @@ public actor TencentCOSDestination: ShareDestination {
     public func upload(file: URL, key: String, contentType: String) async throws -> URL {
         let objectKey = config.objectKey(for: key)
         let request = try signedRequest(method: "PUT", objectKey: objectKey, contentType: contentType)
-        try await ShareHTTP.upload(request: request, file: file)
+        try await ShareHTTP.upload(request: request, file: file, networkPolicy: networkPolicy)
         return config.publicURL(forObjectKey: objectKey)
     }
 
     public func delete(key: String) async throws {
         let objectKey = config.objectKey(for: key)
         let request = try signedRequest(method: "DELETE", objectKey: objectKey, contentType: nil)
-        try await ShareHTTP.data(request: request)
+        try await ShareHTTP.data(request: request, networkPolicy: networkPolicy)
+    }
+
+    public func validateConfig() async throws {
+        try await validateConfig(networkPolicy: networkPolicy)
     }
 
     private func signedRequest(method: String, objectKey: String, contentType: String?) throws -> URLRequest {

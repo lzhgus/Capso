@@ -2,6 +2,7 @@
 
 import Foundation
 import Observation
+import SharedKit
 #if canImport(AppKit)
 import AppKit
 #endif
@@ -18,6 +19,7 @@ public enum UploadState: Sendable {
 public final class ShareCoordinator {
     public private(set) var state: UploadState = .idle
     public let destination: ShareDestination
+    private let networkPolicy: NetworkPolicy
     /// Read when each upload starts; when `true` the link is copied right away
     /// instead of after the upload finishes.
     private let copiesLinkWhenUploadStarts: @MainActor () -> Bool
@@ -30,8 +32,13 @@ public final class ShareCoordinator {
         let continuation: CheckedContinuation<URL, Error>
     }
 
-    public init(destination: ShareDestination, copiesLinkWhenUploadStarts: @escaping @MainActor () -> Bool = { false }) {
+    public init(
+        destination: ShareDestination,
+        networkPolicy: NetworkPolicy = .process,
+        copiesLinkWhenUploadStarts: @escaping @MainActor () -> Bool = { false }
+    ) {
         self.destination = destination
+        self.networkPolicy = networkPolicy
         self.copiesLinkWhenUploadStarts = copiesLinkWhenUploadStarts
     }
 
@@ -41,7 +48,11 @@ public final class ShareCoordinator {
     /// Clipboard is **never** written on failure.
     @discardableResult
     public func upload(file: URL, contentType: String) async throws -> URL {
-        try await withCheckedThrowingContinuation { continuation in
+        guard !networkPolicy.isOffline else {
+            state = .failed(.offline)
+            throw ShareError.offline
+        }
+        return try await withCheckedThrowingContinuation { continuation in
             uploadQueue.append(
                 UploadRequest(
                     file: file,

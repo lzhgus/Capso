@@ -1,5 +1,6 @@
 // App/Sources/Preferences/Components/SoftwareUpdating.swift
 import Foundation
+import SharedKit
 import Sparkle
 
 /// The slice of Sparkle's updater that Capso drives.
@@ -61,4 +62,57 @@ extension SPUUpdater: SoftwareUpdating {
         }
         set { AutomaticInstallPreference.setValue(newValue, in: .standard) }
     }
+}
+
+/// Stand-in updater used in Offline Mode so Sparkle's `SPUStandardUpdaterController`
+/// is never instantiated. Reads Sparkle's stored `UserDefaults` values read-only
+/// without writing anything back, and turns all update checks into no-ops.
+@MainActor
+final class OfflineSoftwareUpdater: SoftwareUpdating {
+    private let defaults: UserDefaults
+    private let bundle: Bundle
+
+    init(defaults: UserDefaults = .standard, bundle: Bundle = .main) {
+        self.defaults = defaults
+        self.bundle = bundle
+    }
+
+    var canCheckForUpdates: Bool { false }
+
+    var automaticallyChecksForUpdates: Bool {
+        get {
+            if let stored = defaults.object(forKey: "SUEnableAutomaticChecks") as? Bool {
+                return stored
+            }
+            return bundle.object(forInfoDictionaryKey: "SUEnableAutomaticChecks") as? Bool ?? true
+        }
+        set {}
+    }
+
+    var storedAutomaticallyDownloadsUpdates: Bool {
+        get {
+            AutomaticInstallPreference.value(
+                in: defaults,
+                fallback: bundle.object(forInfoDictionaryKey: AutomaticInstallPreference.key) as? Bool
+            )
+        }
+        set {}
+    }
+
+    var updateCheckInterval: TimeInterval {
+        get {
+            if let stored = defaults.object(forKey: "SUScheduledCheckInterval") as? TimeInterval {
+                return stored
+            }
+            if let fallback = bundle.object(forInfoDictionaryKey: "SUScheduledCheckInterval") as? TimeInterval {
+                return fallback
+            }
+            return UpdateCheckFrequency.daily.timeInterval
+        }
+        set {}
+    }
+
+    func checkForUpdateInformation() {}
+
+    func checkForUpdates() {}
 }

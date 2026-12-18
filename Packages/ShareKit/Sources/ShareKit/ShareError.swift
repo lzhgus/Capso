@@ -7,5 +7,6 @@ public enum ShareError: Error, Equatable, Sendable {
     case network(underlying: String)
     case quotaExceeded
     case publicAccessUnreachable  // upload succeeded but public URL fetch failed
+    case offline
     case unknown(String)
 }

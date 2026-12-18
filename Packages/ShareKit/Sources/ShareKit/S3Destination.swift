@@ -1,14 +1,22 @@
 import Foundation
+import SharedKit
 
 public actor S3Destination: ShareDestination {
     private let config: ShareConfig
     private let accessKey: String
     private let secretKey: String
+    private let networkPolicy: NetworkPolicy
 
-    public init(config: ShareConfig, accessKey: String, secretKey: String) {
+    public init(
+        config: ShareConfig,
+        accessKey: String,
+        secretKey: String,
+        networkPolicy: NetworkPolicy = .process
+    ) {
         self.config = config
         self.accessKey = accessKey
         self.secretKey = secretKey
+        self.networkPolicy = networkPolicy
     }
 
     public nonisolated func publicURL(for key: String) -> URL {
@@ -29,7 +37,8 @@ public actor S3Destination: ShareDestination {
             region: config.region,
             accessKeyId: accessKey,
             secretAccessKey: secretKey,
-            contentType: contentType
+            contentType: contentType,
+            networkPolicy: networkPolicy
         )
         return config.publicURL(forObjectKey: objectKey)
     }
@@ -46,7 +55,12 @@ public actor S3Destination: ShareDestination {
             target: target,
             region: config.region,
             accessKeyId: accessKey,
-            secretAccessKey: secretKey
+            secretAccessKey: secretKey,
+            networkPolicy: networkPolicy
         )
+    }
+
+    public func validateConfig() async throws {
+        try await validateConfig(networkPolicy: networkPolicy)
     }
 }
