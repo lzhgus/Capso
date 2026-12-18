@@ -491,6 +491,69 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         XCTAssertFalse(session.showsSubbar)
     }
 
+    func testRepositionToolbarBeforeUpdatePreservesAnnotationObjectOffset() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let overlay = CaptureAllInOneAnnotationOverlay(screen: screen)
+        defer { overlay.close() }
+
+        let initialRect = CGRect(x: 100, y: 100, width: 200, height: 150)
+        overlay.show(
+            sourceImage: try makeImage(size: initialRect.size),
+            selectionRect: initialRect
+        )
+
+        let document = try XCTUnwrap(overlay.annotationDocument)
+        let rectObj = RectangleObject(rect: CGRect(x: 40, y: 30, width: 60, height: 40))
+        document.addObject(rectObj)
+
+        // Mimic CaptureAllInOneToolbarWindow.updateSelection(): layoutChrome() runs
+        // repositionToolbar() BEFORE updateAnnotationOverlayIfPossible() calls update().
+        let movedRect = CGRect(x: 120, y: 110, width: 200, height: 150)
+        overlay.repositionToolbar(selectionRect: movedRect, animated: false)
+        overlay.update(
+            sourceImage: try makeImage(size: movedRect.size),
+            selectionRect: movedRect
+        )
+
+        // Moving selection right by +20 and up by +10 (top increases by +10) shifts
+        // object coordinates by (-20, +10) to remain anchored to the same screen content.
+        XCTAssertEqual(rectObj.rect.origin.x, 20, accuracy: 0.5)
+        XCTAssertEqual(rectObj.rect.origin.y, 40, accuracy: 0.5)
+    }
+
+    func testResizedSelectedTextKeepsNewFontSizeWhenStyleChanges() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let overlay = CaptureAllInOneAnnotationOverlay(screen: screen)
+        defer { overlay.close() }
+        overlay.show(
+            sourceImage: try makeImage(size: CGSize(width: 400, height: 260)),
+            selectionRect: CGRect(x: 100, y: 100, width: 400, height: 260)
+        )
+
+        let session = try XCTUnwrap(overlay.session)
+        session.tapSlot(.select)
+
+        let textObj = TextObject(
+            text: "Resize me",
+            origin: CGPoint(x: 40, y: 40),
+            fontSize: 24,
+            style: AnnotationKit.StrokeStyle(color: .red)
+        )
+        session.document.addObject(textObj)
+        session.markChanged()
+        XCTAssertEqual(session.textFontSize, 24)
+
+        // Simulate canvas handle resize mutating fontSize while selectedObjectID stays unchanged.
+        textObj.fontSize = 44
+        session.markChanged()
+        XCTAssertEqual(session.textFontSize, 44)
+
+        // Changing color afterward must preserve the resized 44pt font size.
+        session.setColor(.blue)
+        XCTAssertEqual(textObj.style.color, .blue)
+        XCTAssertEqual(textObj.fontSize, 44)
+    }
+
     func testElevatedColorPanelRendersAboveCaptureStackAndDetachesOnClose() throws {
         let screen = try XCTUnwrap(NSScreen.main)
         let originalLevel = NSColorPanel.shared.level

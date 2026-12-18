@@ -92,7 +92,10 @@ final class CaptureAllInOneAnnotationOverlay {
     private(set) var canvasWindow: NSPanel?
     private(set) var toolbarWindow: NSPanel?
     private(set) var session: AllInOneAnnotationSession?
-    private var currentSelectionRect: CGRect?
+    /// Last selection rect applied to the annotation canvas (used to compute `objectOffset`).
+    private var canvasSelectionRect: CGRect?
+    /// Latest selection rect used to anchor the floating toolbar.
+    private var toolbarSelectionRect: CGRect?
     private var currentActions: CaptureAllInOneToolbarActions?
     private var layoutScheduled = false
     var additionalShortcutWindowCheck: ((NSWindow) -> Bool)?
@@ -156,7 +159,8 @@ final class CaptureAllInOneAnnotationOverlay {
             actions: actions
         )
         self.session = session
-        currentSelectionRect = selectionRect
+        canvasSelectionRect = selectionRect
+        toolbarSelectionRect = selectionRect
 
         showCanvas(session: session, selectionRect: selectionRect)
         showToolbar(session: session, selectionRect: selectionRect)
@@ -170,7 +174,7 @@ final class CaptureAllInOneAnnotationOverlay {
         if let actions {
             currentActions = actions
         }
-        let previousSelectionRect = currentSelectionRect
+        let previousSelectionRect = canvasSelectionRect
         if session == nil {
             session = makeSession(
                 sourceImage: sourceImage,
@@ -193,7 +197,8 @@ final class CaptureAllInOneAnnotationOverlay {
             displayScale: displayScale(for: sourceImage, selectionRect: selectionRect),
             objectOffset: objectOffset
         )
-        currentSelectionRect = selectionRect
+        canvasSelectionRect = selectionRect
+        toolbarSelectionRect = selectionRect
         canvasWindow?.setFrame(canvasFrame(for: selectionRect), display: true)
         repositionToolbar(selectionRect: selectionRect, animated: false)
     }
@@ -216,7 +221,8 @@ final class CaptureAllInOneAnnotationOverlay {
         canvasWindow?.contentView = nil
         canvasWindow = nil
         session = nil
-        currentSelectionRect = nil
+        canvasSelectionRect = nil
+        toolbarSelectionRect = nil
     }
 
     func renderImage(afterCommit completion: @escaping (CGImage?) -> Void) {
@@ -305,13 +311,13 @@ final class CaptureAllInOneAnnotationOverlay {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.layoutScheduled = false
-            guard let rect = self.currentSelectionRect else { return }
+            guard let rect = self.toolbarSelectionRect else { return }
             self.repositionToolbar(selectionRect: rect, animated: false)
         }
     }
 
     func repositionToolbar(selectionRect: CGRect, animated: Bool) {
-        currentSelectionRect = selectionRect
+        toolbarSelectionRect = selectionRect
         let placement = toolbarPlacement(for: selectionRect, hostingView: toolbarWindow?.contentView)
         if session?.subbarPointsUp != placement.subbarPointsUp {
             session?.subbarPointsUp = placement.subbarPointsUp
@@ -883,10 +889,10 @@ final class AllInOneAnnotationSession: ObservableObject {
         let currentSelected = document.selectedObjectID
         selectedObjectID = currentSelected
 
+        if activeTool == .select, let obj = document.selectedObject {
+            syncControls(from: obj)
+        }
         if currentSelected != previousSelected {
-            if activeTool == .select, let obj = document.selectedObject {
-                syncControls(from: obj)
-            }
             onRequestToolbarLayout?()
         }
         refreshTrigger += 1
