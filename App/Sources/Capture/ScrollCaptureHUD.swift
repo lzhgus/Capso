@@ -10,12 +10,21 @@ import SharedKit
 final class ScrollCaptureOverlay {
     private var borderWindow: NSPanel?
     private var controlsWindow: NSPanel?
+    private var controlsHostingView: NSHostingView<ScrollCaptureControlsView>?
+    private var controlsAnchorSelectionRect: NSRect?
+    private var controlsVisibleFrame: NSRect?
     private var previewWindow: NSPanel?
     private let viewModel = ScrollCaptureViewModel()
     nonisolated(unsafe) private var localKeyMonitor: Any?
     nonisolated(unsafe) private var globalKeyMonitor: Any?
     nonisolated(unsafe) private var keyEventTap: CFMachPort?
     nonisolated(unsafe) private var keyEventTapRunLoopSource: CFRunLoopSource?
+
+    var controlsFrameForTesting: CGRect? { controlsWindow?.frame }
+    var borderFrameForTesting: CGRect? { borderWindow?.frame }
+    var borderStrokeRectForTesting: CGRect? {
+        (borderWindow?.contentView as? ScrollCaptureBorderView)?.strokeRectForTesting
+    }
 
     var onStart: (() -> Void)?
     var onDone: (() -> Void)?
@@ -42,6 +51,7 @@ final class ScrollCaptureOverlay {
 
     func setCapturing(_ capturing: Bool) {
         viewModel.isCapturing = capturing
+        updateControlsLayout()
     }
 
     func updatePreview(image: CGImage, height: Int, frameCount: Int) {
@@ -59,6 +69,9 @@ final class ScrollCaptureOverlay {
         borderWindow = nil
         controlsWindow?.orderOut(nil)
         controlsWindow = nil
+        controlsHostingView = nil
+        controlsAnchorSelectionRect = nil
+        controlsVisibleFrame = nil
         previewWindow?.orderOut(nil)
         previewWindow = nil
     }
@@ -158,8 +171,12 @@ final class ScrollCaptureOverlay {
     // MARK: - Border
 
     private func showBorder(screenRect: NSRect) {
-        let inset: CGFloat = 3
-        let borderRect = screenRect.insetBy(dx: -inset, dy: -inset)
+        let layout = ScrollCaptureGeometry.borderLayout(
+            selectionRect: screenRect,
+            lineWidth: ScrollCaptureBorderView.strokeLineWidth,
+            outerMargin: ScrollCaptureBorderView.outerMargin
+        )
+        let borderRect = layout.windowFrame
 
         let panel = NSPanel(
             contentRect: borderRect,
@@ -173,9 +190,11 @@ final class ScrollCaptureOverlay {
         panel.hasShadow = false
         panel.ignoresMouseEvents = true
         panel.hidesOnDeactivate = false
+        panel.animationBehavior = .none
 
         let borderView = ScrollCaptureBorderView(frame: NSRect(origin: .zero, size: borderRect.size))
         panel.contentView = borderView
+        panel.displayIfNeeded()
 
         self.borderWindow = panel
         panel.orderFrontRegardless()
@@ -183,14 +202,35 @@ final class ScrollCaptureOverlay {
 
     // MARK: - Controls
 
+    private func makeControlsView() -> ScrollCaptureControlsView {
+        ScrollCaptureControlsView(
+            viewModel: viewModel,
+            onStart: { [weak self] in self?.onStart?() },
+            onCancel: { [weak self] in self?.onCancel?() },
+            onDone: { [weak self] in self?.onDone?() }
+        )
+    }
+
+    private func measuredControlsSize(for hostingView: NSHostingView<ScrollCaptureControlsView>) -> CGSize {
+        hostingView.layoutSubtreeIfNeeded()
+        let fitted = hostingView.fittingSize
+        guard fitted.width > 0, fitted.height > 0 else {
+            return ScrollCaptureOverlayPlacement.defaultControlsSize
+        }
+        return CGSize(width: ceil(fitted.width), height: ceil(fitted.height))
+    }
+
     private func showControls(screenRect: NSRect, screen: NSScreen) {
-        let controlsRect = ScrollCaptureOverlayPlacement.controlsFrame(
+        controlsAnchorSelectionRect = screenRect
+        controlsVisibleFrame = screen.visibleFrame
+
+        let initialRect = ScrollCaptureOverlayPlacement.controlsFrame(
             selectionRect: screenRect,
             visibleFrame: screen.visibleFrame
         )
 
         let panel = NSPanel(
-            contentRect: controlsRect,
+            contentRect: initialRect,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -200,17 +240,56 @@ final class ScrollCaptureOverlay {
         panel.backgroundColor = .clear
         panel.hasShadow = true
         panel.hidesOnDeactivate = false
+        panel.animationBehavior = .none
 
-        let hostingView = NSHostingView(rootView: ScrollCaptureControlsView(
-            viewModel: viewModel,
-            onStart: { [weak self] in self?.onStart?() },
-            onCancel: { [weak self] in self?.onCancel?() },
-            onDone: { [weak self] in self?.onDone?() }
-        ))
+        let hostingView = NSHostingView(rootView: makeControlsView())
+        hostingView.sizingOptions = [.intrinsicContentSize]
         panel.contentView = hostingView
 
+        let fittedSize = measuredControlsSize(for: hostingView)
+        let controlsRect = ScrollCaptureOverlayPlacement.controlsFrame(
+            selectionRect: screenRect,
+            visibleFrame: screen.visibleFrame,
+            controlsSize: fittedSize
+        )
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        panel.setFrame(controlsRect, display: true)
+        hostingView.frame = NSRect(origin: .zero, size: controlsRect.size)
+        hostingView.layoutSubtreeIfNeeded()
+        panel.displayIfNeeded()
+        panel.invalidateShadow()
+        CATransaction.commit()
+
+        self.controlsHostingView = hostingView
         self.controlsWindow = panel
         panel.orderFrontRegardless()
+    }
+
+    private func updateControlsLayout() {
+        guard let panel = controlsWindow,
+              let hostingView = controlsHostingView,
+              let selectionRect = controlsAnchorSelectionRect,
+              let visibleFrame = controlsVisibleFrame else {
+            return
+        }
+
+        hostingView.rootView = makeControlsView()
+        let fittedSize = measuredControlsSize(for: hostingView)
+        let updatedRect = ScrollCaptureOverlayPlacement.controlsFrame(
+            selectionRect: selectionRect,
+            visibleFrame: visibleFrame,
+            controlsSize: fittedSize
+        )
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        panel.setFrame(updatedRect, display: true)
+        hostingView.frame = NSRect(origin: .zero, size: updatedRect.size)
+        hostingView.layoutSubtreeIfNeeded()
+        panel.displayIfNeeded()
+        panel.invalidateShadow()
+        CATransaction.commit()
     }
 
     // MARK: - Preview
@@ -233,9 +312,12 @@ final class ScrollCaptureOverlay {
         panel.hasShadow = true
         panel.ignoresMouseEvents = true
         panel.hidesOnDeactivate = false
+        panel.animationBehavior = .none
 
         let hostingView = NSHostingView(rootView: ScrollCapturePreviewView(viewModel: viewModel))
         panel.contentView = hostingView
+        hostingView.layoutSubtreeIfNeeded()
+        panel.displayIfNeeded()
 
         self.previewWindow = panel
         panel.orderFrontRegardless()
@@ -245,7 +327,11 @@ final class ScrollCaptureOverlay {
 // MARK: - Border View
 
 final class ScrollCaptureBorderView: NSView {
+    static let strokeLineWidth: CGFloat = 2.5
+    static let outerMargin: CGFloat = 0.5
+
     private let borderLayer = CAShapeLayer()
+    private(set) var strokeRectForTesting: CGRect = .zero
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -253,7 +339,7 @@ final class ScrollCaptureBorderView: NSView {
 
         borderLayer.fillColor = nil
         borderLayer.strokeColor = NSColor.systemBlue.withAlphaComponent(0.8).cgColor
-        borderLayer.lineWidth = 2.5
+        borderLayer.lineWidth = Self.strokeLineWidth
         borderLayer.lineDashPattern = [6, 4]
         layer?.addSublayer(borderLayer)
 
@@ -276,8 +362,14 @@ final class ScrollCaptureBorderView: NSView {
     }
 
     private func updateBorderPath() {
+        let strokeRect = ScrollCaptureGeometry.borderStrokeRect(
+            in: bounds,
+            lineWidth: Self.strokeLineWidth,
+            outerMargin: Self.outerMargin
+        )
+        strokeRectForTesting = strokeRect
         borderLayer.frame = bounds
-        borderLayer.path = CGPath(rect: bounds.insetBy(dx: 3, dy: 3), transform: nil)
+        borderLayer.path = CGPath(rect: strokeRect, transform: nil)
     }
 }
 
@@ -336,6 +428,7 @@ struct ScrollCaptureControlsView: View {
             }
         }
         .padding(8)
+        .fixedSize()
         .background(.ultraThinMaterial)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .environment(\.colorScheme, .dark)

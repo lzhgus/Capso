@@ -43,4 +43,37 @@ public enum ScrollCaptureGeometry {
             screenHeight: screenHeight
         )
     }
+
+    /// Computes the border window frame (in global screen coordinates) and
+    /// view-local stroke path rect so that a centered stroke of `lineWidth`
+    /// renders strictly outside `selectionRect` with no inward overlap and no
+    /// outer clipping against the border window bounds.
+    public static func borderLayout(
+        selectionRect: CGRect,
+        lineWidth: CGFloat,
+        outerMargin: CGFloat = 0.5
+    ) -> (windowFrame: CGRect, strokeRect: CGRect) {
+        let selection = selectionRect.standardized
+        let stroke = max(0, lineWidth)
+        let margin = max(0, outerMargin)
+        let padding = stroke + margin
+        let windowFrame = selection.insetBy(dx: -padding, dy: -padding)
+        let strokeRect = borderStrokeRect(
+            in: CGRect(origin: .zero, size: windowFrame.size),
+            lineWidth: stroke,
+            outerMargin: margin
+        )
+        return (windowFrame, strokeRect)
+    }
+
+    /// Computes the view-local stroke path rect inside a border view whose
+    /// `bounds` extend `lineWidth + outerMargin` beyond the selection on each side.
+    public static func borderStrokeRect(
+        in bounds: CGRect,
+        lineWidth: CGFloat,
+        outerMargin: CGFloat = 0.5
+    ) -> CGRect {
+        let inset = max(0, lineWidth) / 2 + max(0, outerMargin)
+        return bounds.standardized.insetBy(dx: inset, dy: inset)
+    }
 }

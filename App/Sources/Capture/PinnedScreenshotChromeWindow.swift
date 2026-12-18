@@ -23,13 +23,18 @@ final class PinnedScreenshotChromeWindow: NSPanel {
         backgroundColor = .clear
         hasShadow = false
         hidesOnDeactivate = false
+        animationBehavior = .none
         collectionBehavior = [.canJoinAllSpaces]
 
         chromeView.autoresizingMask = [.width, .height]
         contentView = chromeView
     }
 
-    func sync(to frame: CGRect) {
-        setFrame(frame, display: true)
+    func sync(to frame: CGRect, animated: Bool = false) {
+        if animated {
+            animator().setFrame(frame, display: true)
+        } else {
+            setFrame(frame, display: true)
+        }
     }
 }

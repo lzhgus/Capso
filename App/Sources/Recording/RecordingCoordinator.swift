@@ -631,6 +631,9 @@ final class RecordingCoordinator {
             guard let self else { return }
             Task { @MainActor in
                 do {
+                    if self.settings.hideDesktopIconsWhileRecording {
+                        await self.desktopIconsCover?.setHiddenForRecordingAndWait(true)
+                    }
                     // Show the red border before starting the stream so its
                     // window ID can be passed to SCContentFilter — otherwise
                     // it gets composited into the first captured frames.

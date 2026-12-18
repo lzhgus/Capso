@@ -53,6 +53,9 @@ final class PinnedScreenshotController {
         contentWindow.onFrameChanged = { [weak self] frame in
             self?.chromeWindow.sync(to: frame)
         }
+        contentWindow.onAnimateFrame = { [weak self] frame in
+            self?.chromeWindow.sync(to: frame, animated: true)
+        }
         contentWindow.onScaleChanged = { [weak self] percent in
             self?.chromeWindow.chromeView.showZoom(percent)
         }
@@ -64,6 +67,11 @@ final class PinnedScreenshotController {
     }
 
     func show() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        chromeWindow.sync(to: contentWindow.frame)
+        chromeWindow.contentView?.layoutSubtreeIfNeeded()
+        chromeWindow.displayIfNeeded()
         contentWindow.show()
         contentWindow.addChildWindow(chromeWindow, ordered: .above)
         if activatesApp {
@@ -71,6 +79,7 @@ final class PinnedScreenshotController {
         } else {
             chromeWindow.orderFrontRegardless()
         }
+        CATransaction.commit()
     }
 
     var isHidden: Bool { !contentWindow.isVisible }
