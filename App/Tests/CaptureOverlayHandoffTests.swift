@@ -473,6 +473,123 @@ final class CaptureOverlayHandoffTests: XCTestCase {
         XCTAssertEqual(pinWindows.count, 1, "Duplicate click during in-flight transform must not spawn a second pin")
     }
 
+    // MARK: - Window enumeration timeout race
+
+    func testAwaitWindowEnumerationTimesOutWithoutWaitingForSlowTaskAndPreservesLatePickup() async throws {
+        let expected = WindowInfo(
+            id: 42,
+            title: "Slow Window",
+            appName: "Capso",
+            frame: CGRect(x: 10, y: 20, width: 300, height: 200)
+        )
+        let slowTask = Task.detached(priority: .userInitiated) { () throws -> [WindowInfo] in
+            try await Task.sleep(for: .milliseconds(1_000))
+            return [expected]
+        }
+        defer { slowTask.cancel() }
+
+        let clock = ContinuousClock()
+        let start = clock.now
+        let result = await CaptureCoordinator.awaitWindowEnumeration(slowTask, budgetMilliseconds: 50)
+        let elapsed = start.duration(to: clock.now)
+
+        guard case .timedOut = result else {
+            XCTFail("Expected .timedOut for slow enumeration, got \(result)")
+            return
+        }
+        XCTAssertLessThan(
+            elapsed,
+            .milliseconds(400),
+            "Timeout helper must return promptly without waiting for the 1.0s enumeration task"
+        )
+        XCTAssertFalse(slowTask.isCancelled, "Timed-out enumeration task must remain uncancelled for late-candidate pickup")
+
+        let lateWindows = try await slowTask.value
+        XCTAssertEqual(lateWindows.map(\.id), [expected.id])
+        XCTAssertEqual(lateWindows.first?.title, expected.title)
+        XCTAssertEqual(lateWindows.first?.appName, expected.appName)
+        XCTAssertEqual(lateWindows.first?.frame, expected.frame)
+    }
+
+    func testAwaitWindowEnumerationReturnsCompletedPromptlyBeforeTimeout() async {
+        let expected = WindowInfo(
+            id: 99,
+            title: "Fast Window",
+            appName: "Capso",
+            frame: CGRect(x: 50, y: 60, width: 400, height: 240)
+        )
+        let fastTask = Task.detached(priority: .userInitiated) { () throws -> [WindowInfo] in
+            [expected]
+        }
+
+        let clock = ContinuousClock()
+        let start = clock.now
+        let result = await CaptureCoordinator.awaitWindowEnumeration(fastTask, budgetMilliseconds: 2_000)
+        let elapsed = start.duration(to: clock.now)
+
+        guard case .completed(let windows) = result else {
+            XCTFail("Expected .completed for fast enumeration, got \(result)")
+            return
+        }
+        XCTAssertEqual(windows.map(\.id), [expected.id])
+        XCTAssertLessThan(
+            elapsed,
+            .milliseconds(400),
+            "Completed enumeration must return immediately without waiting for timeout"
+        )
+    }
+
+    func testAwaitWindowEnumerationReturnsFailedPromptlyBeforeTimeout() async {
+        struct EnumerationError: Error {}
+        let failingTask = Task.detached(priority: .userInitiated) { () throws -> [WindowInfo] in
+            throw EnumerationError()
+        }
+
+        let clock = ContinuousClock()
+        let start = clock.now
+        let result = await CaptureCoordinator.awaitWindowEnumeration(failingTask, budgetMilliseconds: 2_000)
+        let elapsed = start.duration(to: clock.now)
+
+        guard case .failed = result else {
+            XCTFail("Expected .failed for failing enumeration, got \(result)")
+            return
+        }
+        XCTAssertLessThan(
+            elapsed,
+            .milliseconds(400),
+            "Failed enumeration must return immediately without waiting for timeout"
+        )
+    }
+
+    func testAwaitWindowEnumerationReturnsPromptlyWhenCallerCancels() async throws {
+        let slowTask = Task.detached(priority: .userInitiated) { () throws -> [WindowInfo] in
+            try await Task.sleep(for: .milliseconds(2_000))
+            return []
+        }
+        defer { slowTask.cancel() }
+
+        let clock = ContinuousClock()
+        let start = clock.now
+        let waiter = Task {
+            await CaptureCoordinator.awaitWindowEnumeration(slowTask, budgetMilliseconds: 2_000)
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        waiter.cancel()
+        let result = await waiter.value
+        let elapsed = start.duration(to: clock.now)
+
+        guard case .timedOut = result else {
+            XCTFail("Expected .timedOut on caller cancellation, got \(result)")
+            return
+        }
+        XCTAssertLessThan(
+            elapsed,
+            .milliseconds(400),
+            "Caller cancellation must resume promptly without waiting for timeout or slow task"
+        )
+        XCTAssertFalse(slowTask.isCancelled, "Helper itself must not cancel the underlying enumeration task")
+    }
+
     // MARK: - Helpers
 
     private func assertPixelAligned(

@@ -785,31 +785,109 @@ final class CaptureCoordinator {
         }
     }
 
-    private enum WindowEnumerationBudgetResult: Sendable {
+    enum WindowEnumerationBudgetResult: Sendable {
         case completed([WindowInfo])
         case failed
         case timedOut
     }
 
-    private static func awaitWindowEnumeration(
+    private final class WindowEnumerationBudgetRace: Sendable {
+        private struct State: Sendable {
+            var continuation: CheckedContinuation<WindowEnumerationBudgetResult, Never>?
+            var pendingResult: WindowEnumerationBudgetResult?
+            var isFinished = false
+            var timeoutTask: Task<Void, Never>?
+        }
+
+        private let lock = OSAllocatedUnfairLock(initialState: State())
+
+        func attachContinuation(
+            _ continuation: CheckedContinuation<WindowEnumerationBudgetResult, Never>
+        ) -> Bool {
+            let immediate: WindowEnumerationBudgetResult? = lock.withLock { state in
+                if state.isFinished {
+                    let result = state.pendingResult ?? .timedOut
+                    state.pendingResult = nil
+                    return result
+                }
+                state.continuation = continuation
+                return nil
+            }
+            if let immediate {
+                continuation.resume(returning: immediate)
+                return false
+            }
+            return true
+        }
+
+        func setTimeoutTask(_ timeoutTask: Task<Void, Never>) {
+            let shouldCancel = lock.withLock { state -> Bool in
+                if state.isFinished {
+                    return true
+                }
+                state.timeoutTask = timeoutTask
+                return false
+            }
+            if shouldCancel {
+                timeoutTask.cancel()
+            }
+        }
+
+        func finish(with result: WindowEnumerationBudgetResult) {
+            let (continuation, timeoutTask): (
+                CheckedContinuation<WindowEnumerationBudgetResult, Never>?,
+                Task<Void, Never>?
+            ) = lock.withLock { state in
+                guard !state.isFinished else { return (nil, nil) }
+                state.isFinished = true
+                let cont = state.continuation
+                state.continuation = nil
+                if cont == nil {
+                    state.pendingResult = result
+                }
+                let timer = state.timeoutTask
+                state.timeoutTask = nil
+                return (cont, timer)
+            }
+            timeoutTask?.cancel()
+            continuation?.resume(returning: result)
+        }
+    }
+
+    nonisolated static func awaitWindowEnumeration(
         _ task: Task<[WindowInfo], Error>,
         budgetMilliseconds: Int = 120
     ) async -> WindowEnumerationBudgetResult {
-        await withTaskGroup(of: WindowEnumerationBudgetResult.self) { group in
-            group.addTask {
-                do {
-                    return .completed(try await task.value)
-                } catch {
-                    return .failed
+        if Task.isCancelled {
+            return .timedOut
+        }
+        let race = WindowEnumerationBudgetRace()
+        let budget = max(budgetMilliseconds, 0)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard race.attachContinuation(continuation) else { return }
+
+                Task.detached(priority: .userInitiated) {
+                    do {
+                        let windows = try await task.value
+                        race.finish(with: .completed(windows))
+                    } catch {
+                        race.finish(with: .failed)
+                    }
                 }
+
+                let timeoutTask = Task.detached(priority: .userInitiated) {
+                    do {
+                        try await Task.sleep(for: .milliseconds(budget))
+                        race.finish(with: .timedOut)
+                    } catch {
+                        // Timer cancelled after enumeration completed or caller cancelled.
+                    }
+                }
+                race.setTimeoutTask(timeoutTask)
             }
-            group.addTask {
-                try? await Task.sleep(for: .milliseconds(budgetMilliseconds))
-                return .timedOut
-            }
-            let result = await group.next() ?? .timedOut
-            group.cancelAll()
-            return result
+        } onCancel: {
+            race.finish(with: .timedOut)
         }
     }
 
