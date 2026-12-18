@@ -1,5 +1,7 @@
 import AppKit
 import CaptureKit
+import RecordingKit
+import SharedKit
 import XCTest
 
 @testable import Capso
@@ -251,6 +253,218 @@ final class CaptureAuxiliaryJitterTests: XCTestCase {
         XCTAssertNotEqual(replacementWindows, initialWindows)
         XCTAssertTrue(replacementWindows.allSatisfy { $0.alphaValue == 1 && $0.isVisible })
         XCTAssertTrue(initialWindows.allSatisfy { !$0.isVisible })
+    }
+
+    func testRecordingFlowGuardedWhileAwaitingDesktopIconsCoverAndRestoredOnFailure() async throws {
+        let suiteName = "CaptureAuxiliaryJitterTests.\(UUID().uuidString)"
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suiteName)))
+        settings.hideDesktopIconsWhileRecording = true
+        settings.showCountdown = false
+        settings.warnAboutLowDiskSpace = false
+        settings.showKeyPressesWhileRecording = false
+        settings.highlightClicks = false
+
+        var resumeWallpaperCapture: CheckedContinuation<Void, Never>?
+        let cover = DesktopIconsCover(wallpaperProvider: { screens in
+            await withCheckedContinuation { continuation in
+                resumeWallpaperCapture = continuation
+            }
+            return screens.map { _ in nil }
+        })
+
+        let coordinator = RecordingCoordinator(settings: settings)
+        coordinator.desktopIconsCover = cover
+        defer {
+            resumeWallpaperCapture?.resume()
+            coordinator.cancelPendingRecordingFlowForTesting()
+            coordinator.hideRecordingUIForTesting()
+            cover.setHiddenForRecording(false)
+            UserDefaults.standard.removePersistentDomain(forName: suiteName)
+        }
+
+        var recorderStartCount = 0
+        coordinator.startRecorderForTesting = { _, _ in
+            recorderStartCount += 1
+            throw RecordingError.writerFailedToStart
+        }
+
+        let rect = CGRect(x: 80, y: 80, width: 320, height: 240)
+        coordinator.startRecordingFlow(withSelectedArea: rect, screen: screen)
+        XCTAssertFalse(coordinator.canStartRecordingFlow)
+
+        let request = RecordingRequest(
+            profile: settings.recordingProfile(for: .mp4),
+            completion: .preview,
+            cameraEnabled: false,
+            cameraDeviceID: nil,
+            micEnabled: false,
+            microphoneDeviceID: nil,
+            systemAudioEnabled: false
+        )
+        coordinator.startRecordingForTesting(request)
+
+        // Immediately after dismissing the toolbar and before the Task even yields,
+        // startup must already be marked pending so a second shortcut cannot open a setup flow.
+        XCTAssertTrue(coordinator.isStartingRecording)
+        XCTAssertEqual(coordinator.recorder.state, .idle)
+        XCTAssertFalse(coordinator.canStartRecordingFlow)
+
+        let startupTask = try XCTUnwrap(coordinator.recordingStartupTaskForTesting)
+        for _ in 0..<20 where resumeWallpaperCapture == nil {
+            await Task.yield()
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNotNil(resumeWallpaperCapture)
+
+        // While suspended awaiting wallpaper capture, duplicate flow starts must be rejected.
+        XCTAssertTrue(coordinator.isStartingRecording)
+        XCTAssertFalse(coordinator.canStartRecordingFlow)
+        coordinator.startRecordingFlow(withSelectedArea: rect, screen: screen)
+        XCTAssertFalse(NSApp.windows.contains { $0 is RecordingToolbarWindow && $0.isVisible })
+
+        let continuation = resumeWallpaperCapture
+        resumeWallpaperCapture = nil
+        continuation?.resume()
+        await startupTask.value
+
+        XCTAssertEqual(recorderStartCount, 1)
+        XCTAssertFalse(coordinator.isStartingRecording)
+        XCTAssertTrue(coordinator.canStartRecordingFlow)
+        XCTAssertFalse(cover.areIconsHidden)
+    }
+
+    func testCancellingPendingRecordingStartupRestoresFlowGuardWithoutStartingRecorder() async throws {
+        let suiteName = "CaptureAuxiliaryJitterTests.\(UUID().uuidString)"
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suiteName)))
+        settings.hideDesktopIconsWhileRecording = true
+        settings.showCountdown = false
+        settings.warnAboutLowDiskSpace = false
+        settings.showKeyPressesWhileRecording = false
+        settings.highlightClicks = false
+
+        var resumeWallpaperCapture: CheckedContinuation<Void, Never>?
+        let cover = DesktopIconsCover(wallpaperProvider: { screens in
+            await withCheckedContinuation { continuation in
+                resumeWallpaperCapture = continuation
+            }
+            return screens.map { _ in nil }
+        })
+
+        let coordinator = RecordingCoordinator(settings: settings)
+        coordinator.desktopIconsCover = cover
+        defer {
+            resumeWallpaperCapture?.resume()
+            coordinator.cancelPendingRecordingFlowForTesting()
+            coordinator.hideRecordingUIForTesting()
+            cover.setHiddenForRecording(false)
+            UserDefaults.standard.removePersistentDomain(forName: suiteName)
+        }
+
+        var recorderStartCount = 0
+        coordinator.startRecorderForTesting = { _, _ in
+            recorderStartCount += 1
+        }
+
+        let rect = CGRect(x: 80, y: 80, width: 320, height: 240)
+        coordinator.startRecordingFlow(withSelectedArea: rect, screen: screen)
+        let request = RecordingRequest(
+            profile: settings.recordingProfile(for: .mp4),
+            completion: .preview,
+            cameraEnabled: false,
+            cameraDeviceID: nil,
+            micEnabled: false,
+            microphoneDeviceID: nil,
+            systemAudioEnabled: false
+        )
+        coordinator.startRecordingForTesting(request)
+
+        let startupTask = try XCTUnwrap(coordinator.recordingStartupTaskForTesting)
+        for _ in 0..<20 where resumeWallpaperCapture == nil {
+            await Task.yield()
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNotNil(resumeWallpaperCapture)
+        XCTAssertFalse(coordinator.canStartRecordingFlow)
+
+        // Cancel while wallpaper capture is still pending.
+        coordinator.cancelPendingRecordingFlowForTesting()
+
+        let continuation = resumeWallpaperCapture
+        resumeWallpaperCapture = nil
+        continuation?.resume()
+        await startupTask.value
+
+        XCTAssertEqual(recorderStartCount, 0)
+        XCTAssertFalse(coordinator.isStartingRecording)
+        XCTAssertTrue(coordinator.canStartRecordingFlow)
+        XCTAssertFalse(cover.areIconsHidden)
+    }
+
+    func testRecordingStartupClearsPendingFlagOnCompletion() async throws {
+        let suiteName = "CaptureAuxiliaryJitterTests.\(UUID().uuidString)"
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suiteName)))
+        settings.hideDesktopIconsWhileRecording = true
+        settings.showCountdown = false
+        settings.warnAboutLowDiskSpace = false
+        settings.showKeyPressesWhileRecording = false
+        settings.highlightClicks = false
+
+        var resumeWallpaperCapture: CheckedContinuation<Void, Never>?
+        let cover = DesktopIconsCover(wallpaperProvider: { screens in
+            await withCheckedContinuation { continuation in
+                resumeWallpaperCapture = continuation
+            }
+            return screens.map { _ in nil }
+        })
+
+        let coordinator = RecordingCoordinator(settings: settings)
+        coordinator.desktopIconsCover = cover
+        defer {
+            resumeWallpaperCapture?.resume()
+            coordinator.cancelPendingRecordingFlowForTesting()
+            coordinator.hideRecordingUIForTesting()
+            cover.setHiddenForRecording(false)
+            UserDefaults.standard.removePersistentDomain(forName: suiteName)
+        }
+
+        var recorderStartCount = 0
+        coordinator.startRecorderForTesting = { _, _ in
+            recorderStartCount += 1
+        }
+
+        let rect = CGRect(x: 80, y: 80, width: 320, height: 240)
+        coordinator.startRecordingFlow(withSelectedArea: rect, screen: screen)
+        let request = RecordingRequest(
+            profile: settings.recordingProfile(for: .mp4),
+            completion: .preview,
+            cameraEnabled: false,
+            cameraDeviceID: nil,
+            micEnabled: false,
+            microphoneDeviceID: nil,
+            systemAudioEnabled: false
+        )
+        coordinator.startRecordingForTesting(request)
+
+        let startupTask = try XCTUnwrap(coordinator.recordingStartupTaskForTesting)
+        for _ in 0..<20 where resumeWallpaperCapture == nil {
+            await Task.yield()
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNotNil(resumeWallpaperCapture)
+        XCTAssertTrue(coordinator.isStartingRecording)
+        XCTAssertFalse(coordinator.canStartRecordingFlow)
+
+        let continuation = resumeWallpaperCapture
+        resumeWallpaperCapture = nil
+        continuation?.resume()
+        await startupTask.value
+
+        XCTAssertEqual(recorderStartCount, 1)
+        XCTAssertFalse(coordinator.isStartingRecording)
+        XCTAssertTrue(coordinator.canStartRecordingFlow)
     }
 
     // MARK: - Helpers
