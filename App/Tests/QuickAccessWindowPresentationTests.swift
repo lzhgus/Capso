@@ -72,8 +72,112 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
 
             coordinator.closeAllQuickAccess()
             let fresh = coordinator.showQuickAccess(for: result, entryID: UUID(), autoUpload: false)
+            settleRunLoop(for: 0.6)
             XCTAssertEqual(fresh.frame.size, CGSize(width: 288, height: 200))
         }
+    }
+
+    func testRapidBackToBackCapturesDoNotSquishFirstCard() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let result = CaptureResult(
+            image: try makeImage(width: 640, height: 360),
+            mode: .area,
+            captureRect: CGRect(x: 0, y: 0, width: 640, height: 360),
+            displayID: screen.displayID
+        )
+
+        for cardSize in QuickAccessCardSize.allCases {
+            for position in QuickAccessPosition.allCases {
+                let suite = "QuickAccessWindowPresentationTests.\(UUID().uuidString)"
+                let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+                let settings = AppSettings(defaults: defaults)
+                settings.quickAccessAutoClose = false
+                settings.quickAccessPosition = position
+                settings.quickAccessCardSize = cardSize
+                let coordinator = CaptureCoordinator(settings: settings)
+                defer {
+                    coordinator.closeAllQuickAccess()
+                    defaults.removePersistentDomain(forName: suite)
+                }
+
+                // Trigger two captures back-to-back with no delay so the first card
+                // is restacked while its entrance scaling animation is still in flight.
+                let first = coordinator.showQuickAccess(for: result, entryID: UUID(), autoUpload: false)
+                let second = coordinator.showQuickAccess(for: result, entryID: UUID(), autoUpload: false)
+                settleRunLoop(for: 0.6)
+
+                for (index, window) in [first, second].enumerated() {
+                    let expected = QuickAccessWindow.integralOriginFrame(QuickAccessStackGeometry.frame(
+                        position: position,
+                        screenFrame: screen.frame,
+                        visibleFrame: screen.visibleFrame,
+                        windowSize: cardSize.panelSize,
+                        stackIndex: index,
+                        stackCount: 2
+                    ))
+                    XCTAssertTrue(window.isVisible, "Card \(index) should be visible for \(cardSize)/\(position)")
+                    XCTAssertEqual(window.alphaValue, 1, accuracy: 0.01)
+                    XCTAssertTrue(
+                        window.canFollowPointer,
+                        "Entrance animation state should settle for \(cardSize)/\(position)"
+                    )
+                    XCTAssertEqual(
+                        window.frame.size,
+                        cardSize.panelSize,
+                        "Card \(index) size squished for \(cardSize)/\(position)"
+                    )
+                    XCTAssertEqual(window.frame.minX, floor(window.frame.minX))
+                    XCTAssertEqual(window.frame.minY, floor(window.frame.minY))
+                    XCTAssertEqual(window.frame.minX, expected.minX, accuracy: 1)
+                    XCTAssertEqual(window.frame.minY, expected.minY, accuracy: 1)
+                }
+                XCTAssertEqual(second.frame.minY - first.frame.maxY, 12, accuracy: 1)
+            }
+        }
+    }
+
+    func testIntegralOriginFrameRoundsFractionalOriginsWithoutExpandingHeight() {
+        let screenFrame = CGRect(x: 0, y: 0, width: 1280, height: 720)
+        let smallSize = QuickAccessCardSize.small.panelSize // (180, 101) — odd height
+
+        let rawSingle = QuickAccessStackGeometry.frame(
+            position: .centerScreen,
+            screenFrame: screenFrame,
+            visibleFrame: screenFrame,
+            windowSize: smallSize,
+            stackIndex: 0,
+            stackCount: 1
+        )
+        // Centering an odd height (101) inside an even visible height (720) produces a .5 origin.y.
+        XCTAssertEqual(rawSingle.origin.y.truncatingRemainder(dividingBy: 1), 0.5, accuracy: 0.001)
+
+        let alignedSingle = QuickAccessWindow.integralOriginFrame(rawSingle)
+        XCTAssertEqual(alignedSingle.origin.x, rawSingle.origin.x.rounded())
+        XCTAssertEqual(alignedSingle.origin.y, rawSingle.origin.y.rounded())
+        XCTAssertEqual(alignedSingle.size, smallSize)
+
+        let oddHeightVisibleFrame = CGRect(x: 0, y: 0, width: 1280, height: 721)
+        let alignedFirst = QuickAccessWindow.integralOriginFrame(QuickAccessStackGeometry.frame(
+            position: .centerScreen,
+            screenFrame: oddHeightVisibleFrame,
+            visibleFrame: oddHeightVisibleFrame,
+            windowSize: smallSize,
+            stackIndex: 0,
+            stackCount: 2
+        ))
+        let alignedSecond = QuickAccessWindow.integralOriginFrame(QuickAccessStackGeometry.frame(
+            position: .centerScreen,
+            screenFrame: oddHeightVisibleFrame,
+            visibleFrame: oddHeightVisibleFrame,
+            windowSize: smallSize,
+            stackIndex: 1,
+            stackCount: 2
+        ))
+        XCTAssertEqual(alignedFirst.size, smallSize)
+        XCTAssertEqual(alignedSecond.size, smallSize)
+        XCTAssertEqual(alignedFirst.minY, floor(alignedFirst.minY))
+        XCTAssertEqual(alignedSecond.minY, floor(alignedSecond.minY))
+        XCTAssertEqual(alignedSecond.minY - alignedFirst.maxY, 12)
     }
 
     func testPanoramicAndPortraitThumbnailsCropBeforeDownsampling() throws {

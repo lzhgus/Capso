@@ -39,6 +39,7 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
     private var alphaValueBeforeDrag: CGFloat?
     private var transitionWindow: QuickAccessTransitionWindow?
     private var isAnimatingEntrance = false
+    private var entranceAnimationID = UUID()
     private var closeAnimationID = UUID()
     private var isClosing = false
     private var anchoredPosition: QuickAccessPosition
@@ -90,14 +91,14 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
             height: thumbnail.height
         ))
 
-        let contentRect = QuickAccessStackGeometry.frame(
+        let contentRect = Self.integralOriginFrame(QuickAccessStackGeometry.frame(
             position: settings.quickAccessPosition,
             screenFrame: targetScreen.frame,
             visibleFrame: targetScreen.visibleFrame,
             windowSize: cardSize.panelSize,
             stackIndex: 0,
             stackCount: 1
-        )
+        ))
 
         super.init(
             contentRect: contentRect,
@@ -276,6 +277,7 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
         resetDismissalContentTransform()
         let finalFrame = frame
         isClosing = false
+        entranceAnimationID = UUID()
         closeAnimationID = UUID()
         ignoresMouseEvents = false
         alphaValueBeforeDrag = nil
@@ -320,7 +322,8 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
         makeKey()
 
         isAnimatingEntrance = true
-        let animationID = closeAnimationID
+        let animationID = UUID()
+        entranceAnimationID = animationID
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.42
             ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 0.8, 0.2, 1)
@@ -328,7 +331,7 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
             self.animator().alphaValue = 1
         }, completionHandler: { [weak self] in
             MainActor.assumeIsolated {
-                guard let self, self.closeAnimationID == animationID else { return }
+                guard let self, self.entranceAnimationID == animationID else { return }
                 self.isAnimatingEntrance = false
             }
         })
@@ -461,6 +464,7 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
     }
 
     private func cancelEntranceTransition() {
+        entranceAnimationID = UUID()
         isAnimatingEntrance = false
         let transitionWindow = self.transitionWindow
         self.transitionWindow = nil
@@ -499,18 +503,60 @@ final class QuickAccessWindow: NSPanel, NSMenuDelegate {
         }
     }
 
+    /// Rounds frame origin to whole points while keeping the exact panel size,
+    /// avoiding 1pt expansion on 1x displays when AppKit aligns fractional rects.
+    static func integralOriginFrame(_ rect: CGRect) -> CGRect {
+        CGRect(
+            x: rect.origin.x.rounded(),
+            y: rect.origin.y.rounded(),
+            width: rect.width,
+            height: rect.height
+        )
+    }
+
     /// Reposition this window within a stack, centering the group when requested.
     func repositionForStack(index: Int, count: Int, animated: Bool = true) {
         guard !isClosing else { return }
         anchoredPosition = settings.quickAccessPosition
-        let newFrame = QuickAccessStackGeometry.frame(
+        let newFrame = Self.integralOriginFrame(QuickAccessStackGeometry.frame(
             position: anchoredPosition,
             screenFrame: targetScreen.frame,
             visibleFrame: targetScreen.visibleFrame,
-            windowSize: frame.size,
+            windowSize: cardSize.panelSize,
             stackIndex: index,
             stackCount: count
-        )
+        ))
+
+        if transitionWindow != nil {
+            setFrame(newFrame, display: false)
+            return
+        }
+
+        if isAnimatingEntrance {
+            let animationID = UUID()
+            entranceAnimationID = animationID
+            if animated {
+                NSAnimationContext.runAnimationGroup({ ctx in
+                    ctx.duration = 0.25
+                    ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    self.animator().setFrame(newFrame, display: true)
+                    self.animator().alphaValue = 1
+                }, completionHandler: { [weak self] in
+                    MainActor.assumeIsolated {
+                        guard let self, self.entranceAnimationID == animationID else { return }
+                        self.isAnimatingEntrance = false
+                    }
+                })
+            } else {
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0
+                    self.animator().setFrame(newFrame, display: true)
+                    self.animator().alphaValue = 1
+                }
+                isAnimatingEntrance = false
+            }
+            return
+        }
 
         if animated {
             NSAnimationContext.runAnimationGroup { ctx in
