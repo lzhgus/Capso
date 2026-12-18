@@ -187,7 +187,7 @@ struct HistoryItemView: View {
         .contextMenu { contextMenu }
         .sheet(isPresented: $showDeleteConfirm) {
             DeleteConfirmSheet(
-                entry: entry,
+                canDeleteFromCloud: entry.cloudURL != nil && coordinator.shareCoordinator != nil,
                 onDelete: { alsoDeleteCloud in
                     showDeleteConfirm = false
                     Task {
@@ -306,6 +306,7 @@ struct HistoryItemView: View {
         case .publicAccessUnreachable: return String(localized: "Upload OK but public URL unreachable.")
         case .invalidURLPrefix(let r): return String(localized: "Invalid URL prefix: \(r)")
         case .notConfigured: return String(localized: "Cloud sharing is not configured.")
+        case .offline: return String(localized: "Cloud Share is disabled in Offline Mode.")
         case .unknown(let d): return String(localized: "Upload failed: \(d)")
         }
     }
@@ -433,20 +434,21 @@ struct HistoryItemView: View {
 
 /// A custom sheet used for delete confirmation because SwiftUI's `.alert`
 /// does not support `Toggle` in its action builder.
-/// Shows a "Also delete from cloud" toggle only when the entry has a cloud URL.
+/// Shows a "Also delete from cloud" toggle only when the entry has a cloud URL
+/// and Cloud Share is active (not offline / unconfigured).
 private struct DeleteConfirmSheet: View {
-    let entry: HistoryEntry
+    let canDeleteFromCloud: Bool
     let onDelete: (Bool) -> Void
     let onCancel: () -> Void
 
     @State private var alsoDeleteFromCloud: Bool
 
-    init(entry: HistoryEntry, onDelete: @escaping (Bool) -> Void, onCancel: @escaping () -> Void) {
-        self.entry = entry
+    init(canDeleteFromCloud: Bool, onDelete: @escaping (Bool) -> Void, onCancel: @escaping () -> Void) {
+        self.canDeleteFromCloud = canDeleteFromCloud
         self.onDelete = onDelete
         self.onCancel = onCancel
-        // Default to true (delete cloud copy) if one exists
-        _alsoDeleteFromCloud = State(initialValue: entry.cloudURL != nil)
+        // Default to true (delete cloud copy) only when cloud deletion is available
+        _alsoDeleteFromCloud = State(initialValue: canDeleteFromCloud)
     }
 
     var body: some View {
@@ -455,7 +457,7 @@ private struct DeleteConfirmSheet: View {
                 Text("Delete capture?")
                     .font(.system(size: 14, weight: .semibold))
 
-                if entry.cloudURL != nil {
+                if canDeleteFromCloud {
                     Text("This will remove the capture from this Mac. You can also remove the cloud copy.")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
@@ -466,7 +468,7 @@ private struct DeleteConfirmSheet: View {
                 }
             }
 
-            if entry.cloudURL != nil {
+            if canDeleteFromCloud {
                 Toggle(isOn: $alsoDeleteFromCloud) {
                     Text("Also delete from cloud")
                         .font(.system(size: 12))

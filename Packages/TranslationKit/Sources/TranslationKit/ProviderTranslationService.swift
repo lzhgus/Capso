@@ -30,6 +30,7 @@ public enum ProviderTranslationError: LocalizedError, Sendable, Equatable {
     case badResponse
     case responseTooLarge
     case httpStatus(Int, String)
+    case offline
 
     public var errorDescription: String? {
         switch self {
@@ -43,6 +44,8 @@ public enum ProviderTranslationError: LocalizedError, Sendable, Equatable {
             return "Translation provider returned too much data."
         case .httpStatus(let code, let body):
             return body.isEmpty ? "Translation provider returned HTTP \(code)." : "Translation provider returned HTTP \(code): \(body)"
+        case .offline:
+            return "Online translation is disabled in Offline Mode."
         }
     }
 }
@@ -154,17 +157,22 @@ public enum ProviderTranslationService {
         text: String,
         target: String,
         provider: TranslationProviderKind,
-        config: TranslationProviderConfiguration
+        config: TranslationProviderConfiguration,
+        networkPolicy: NetworkPolicy = .process
     ) -> AsyncThrowingStream<ProviderTranslationResult, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
+                    guard !networkPolicy.isOffline else {
+                        throw ProviderTranslationError.offline
+                    }
                     guard provider.supportsStreaming else {
                         continuation.yield(try await translate(
                             text: text,
                             target: target,
                             provider: provider,
-                            config: config
+                            config: config,
+                            networkPolicy: networkPolicy
                         ))
                         continuation.finish()
                         return
@@ -179,7 +187,8 @@ public enum ProviderTranslationService {
                         text: text,
                         target: target,
                         provider: provider,
-                        config: config
+                        config: config,
+                        networkPolicy: networkPolicy
                     ) {
                         let accumulated = try accumulator.append(delta)
                         let now = clock.now
@@ -215,8 +224,12 @@ public enum ProviderTranslationService {
         text: String,
         target: String,
         provider: TranslationProviderKind,
-        config: TranslationProviderConfiguration
+        config: TranslationProviderConfiguration,
+        networkPolicy: NetworkPolicy = .process
     ) async throws -> ProviderTranslationResult {
+        guard !networkPolicy.isOffline else {
+            throw ProviderTranslationError.offline
+        }
         let request = try makeRequest(text: text, target: target, provider: provider, config: config)
         let (data, response) = try await loadBoundedResponse(for: request)
         guard let http = response as? HTTPURLResponse else {
@@ -249,17 +262,22 @@ public enum ProviderTranslationService {
         text: String,
         target: String,
         provider: TranslationProviderKind,
-        config: TranslationProviderConfiguration
+        config: TranslationProviderConfiguration,
+        networkPolicy: NetworkPolicy = .process
     ) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
+                    guard !networkPolicy.isOffline else {
+                        throw ProviderTranslationError.offline
+                    }
                     guard provider.supportsStreaming else {
                         let result = try await translate(
                             text: text,
                             target: target,
                             provider: provider,
-                            config: config
+                            config: config,
+                            networkPolicy: networkPolicy
                         )
                         continuation.yield(result.text)
                         continuation.finish()

@@ -1070,6 +1070,9 @@ private struct URLPrefixStep: View {
         case .publicAccessUnreachable:
             return (String(localized: "The upload worked, but the file isn't publicly reachable."),
                     String(localized: "The bucket URL is not publicly readable. Enable public access or use a public custom domain, then re-test."))
+        case .offline:
+            return (String(localized: "Cloud Share is disabled in Offline Mode."),
+                    String(localized: "Disable Offline Mode in General settings and restart Capso to test or upload."))
         case .unknown(let s):
             return (String(localized: "Something went wrong."),
                     s)
@@ -1611,8 +1614,12 @@ enum CloudShareTester {
         bucket: String,
         fields: [String: String],
         accessKey: String,
-        secretKey: String
+        secretKey: String,
+        networkPolicy: NetworkPolicy = .process
     ) async -> Result<TimeInterval, ShareError> {
+        guard !networkPolicy.isOffline else {
+            return .failure(.offline)
+        }
         // Validate the prefix on this side first so the user gets a sharper
         // error message instead of an opaque network failure.
         do {
@@ -1631,7 +1638,12 @@ enum CloudShareTester {
         )
         let dest: any ShareDestination
         do {
-            dest = try ShareDestinationFactory.make(config: config, accessKey: accessKey, secretKey: secretKey)
+            dest = try ShareDestinationFactory.make(
+                config: config,
+                accessKey: accessKey,
+                secretKey: secretKey,
+                networkPolicy: networkPolicy
+            )
         } catch let err as ShareError {
             return .failure(err)
         } catch {

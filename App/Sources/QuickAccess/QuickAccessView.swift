@@ -673,6 +673,8 @@ private struct FailureToast: View {
             return String(localized: "Cloud URL prefix is invalid: \(reason)")
         case .notConfigured:
             return String(localized: "Cloud sharing is not configured.")
+        case .offline:
+            return String(localized: "Cloud Share is disabled in Offline Mode.")
         case .unknown(let detail):
             return String(localized: "Upload failed: \(detail)")
         }

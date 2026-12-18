@@ -9,6 +9,7 @@ import TranslationKit
 final class PreferencesViewModel {
     private let settings: AppSettings
     private let permissionManager: PermissionManager
+    private let networkPolicy: NetworkPolicy
 
     private(set) var screenRecordingGranted: Bool = false
     private(set) var accessibilityGranted: Bool = false
@@ -29,9 +30,14 @@ final class PreferencesViewModel {
         return components.date ?? Date(timeIntervalSince1970: 0)
     }()
 
-    init(settings: AppSettings, permissionManager: PermissionManager) {
+    init(
+        settings: AppSettings,
+        permissionManager: PermissionManager,
+        networkPolicy: NetworkPolicy = .process
+    ) {
         self.settings = settings
         self.permissionManager = permissionManager
+        self.networkPolicy = networkPolicy
     }
 
     // MARK: General
@@ -103,6 +109,27 @@ final class PreferencesViewModel {
                 settings.automationURLsEnabled = newValue
             }
         }
+    }
+    var offlineMode: Bool {
+        get {
+            access(keyPath: \.offlineMode)
+            return settings.offlineMode
+        }
+        set {
+            guard !isOfflineModeManaged else { return }
+            withMutation(keyPath: \.offlineMode) {
+                settings.offlineMode = newValue
+            }
+        }
+    }
+    var isOfflineModeManaged: Bool {
+        networkPolicy.isManaged || settings.isOfflineModeManaged
+    }
+    var isOfflineModeActive: Bool {
+        networkPolicy.isOffline
+    }
+    var offlineModeRequiresRelaunch: Bool {
+        offlineMode != isOfflineModeActive
     }
 
     // MARK: Screenshots
@@ -791,6 +818,9 @@ final class PreferencesViewModel {
         try settings.setTranslationAPIKey(value)
     }
     func testTranslationProviderConnection() async throws {
+        guard !networkPolicy.isOffline else {
+            throw ProviderTranslationError.offline
+        }
         let provider = settings.translationProvider
         guard provider != .apple else { return }
         let result = try await ProviderTranslationService.translate(
@@ -801,7 +831,8 @@ final class PreferencesViewModel {
                 apiKey: settings.translationAPIKey() ?? "",
                 endpoint: settings.translationProviderEndpoint,
                 model: settings.translationProviderModel
-            )
+            ),
+            networkPolicy: networkPolicy
         )
         if result.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw ProviderTranslationError.badResponse

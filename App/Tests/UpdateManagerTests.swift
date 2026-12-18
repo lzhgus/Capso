@@ -359,4 +359,63 @@ final class UpdateManagerTests: XCTestCase {
         XCTAssertEqual(updater.automaticallyChecksForUpdatesWriteCount, checksWrites)
         XCTAssertEqual(updater.automaticallyDownloadsUpdatesWriteCount, downloadsWrites)
     }
+
+    func testOfflineModeNeverInitializesSparkleControllerAndDisablesChecks() {
+        let manager = UpdateManager(isOffline: true)
+
+        XCTAssertTrue(manager.isOffline)
+        XCTAssertFalse(manager.didInitializeSparkleController)
+        XCTAssertFalse(manager.canCheckForUpdates)
+
+        manager.checkForUpdates()
+        XCTAssertNil(manager.status)
+        XCTAssertFalse(manager.didInitializeSparkleController)
+    }
+
+    func testOfflineModeBlocksManualChecksAndWritesEvenWithInjectedUpdater() {
+        let updater = FakeSoftwareUpdater()
+        let manager = UpdateManager(updater: updater, isOffline: true)
+
+        XCTAssertFalse(manager.canCheckForUpdates)
+        manager.checkForUpdates()
+        XCTAssertEqual(updater.checkForUpdateInformationCount, 0)
+        XCTAssertNil(manager.status)
+
+        let checkWrites = updater.automaticallyChecksForUpdatesWriteCount
+        let downloadWrites = updater.automaticallyDownloadsUpdatesWriteCount
+        manager.automaticallyChecksForUpdates = false
+        manager.automaticallyDownloadsUpdates = true
+        manager.updateCheckFrequency = .monthly
+
+        XCTAssertEqual(updater.automaticallyChecksForUpdatesWriteCount, checkWrites)
+        XCTAssertEqual(updater.automaticallyDownloadsUpdatesWriteCount, downloadWrites)
+        XCTAssertEqual(updater.updateCheckInterval, 86_400)
+    }
+
+    func testOfflineSoftwareUpdaterReadsDefaultsWithoutWritingBack() {
+        let suite = "test.offlineUpdater.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        defaults.set(false, forKey: "SUEnableAutomaticChecks")
+        defaults.set(true, forKey: AutomaticInstallPreference.key)
+        defaults.set(UpdateCheckFrequency.weekly.timeInterval, forKey: "SUScheduledCheckInterval")
+
+        let updater = OfflineSoftwareUpdater(defaults: defaults)
+        XCTAssertFalse(updater.canCheckForUpdates)
+        XCTAssertFalse(updater.automaticallyChecksForUpdates)
+        XCTAssertTrue(updater.storedAutomaticallyDownloadsUpdates)
+        XCTAssertEqual(updater.updateCheckInterval, UpdateCheckFrequency.weekly.timeInterval)
+
+        updater.automaticallyChecksForUpdates = true
+        updater.storedAutomaticallyDownloadsUpdates = false
+        updater.updateCheckInterval = UpdateCheckFrequency.monthly.timeInterval
+        updater.checkForUpdateInformation()
+        updater.checkForUpdates()
+
+        XCTAssertEqual(defaults.object(forKey: "SUEnableAutomaticChecks") as? Bool, false)
+        XCTAssertEqual(defaults.object(forKey: AutomaticInstallPreference.key) as? Bool, true)
+        XCTAssertEqual(defaults.object(forKey: "SUScheduledCheckInterval") as? TimeInterval, UpdateCheckFrequency.weekly.timeInterval)
+    }
 }

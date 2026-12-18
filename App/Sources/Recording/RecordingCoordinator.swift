@@ -43,6 +43,10 @@ final class RecordingCoordinator {
     var historyCoordinator: HistoryCoordinator?
     var desktopIconsCover: DesktopIconsCover?
 
+    var isRecording: Bool {
+        recorder.state != .idle
+    }
+
     private var overlayWindows: [CaptureOverlayWindow] = []
     private var selectionModeWindow: RecordingSelectionModeWindow?
     private var windowSelectionTask: Task<Void, Never>?

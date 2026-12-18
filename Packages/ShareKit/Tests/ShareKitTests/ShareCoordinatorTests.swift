@@ -3,6 +3,7 @@
 import Testing
 import Foundation
 import AppKit
+import SharedKit
 @testable import ShareKit
 
 @Suite("ShareCoordinator", .serialized)
@@ -11,9 +12,11 @@ struct ShareCoordinatorTests {
     actor StubDestination: ShareDestination {
         var shouldFail: ShareError?
         var lastContentType: String?
+        var uploadCallCount = 0
         func setShouldFail(_ err: ShareError?) { shouldFail = err }
 
         func upload(file: URL, key: String, contentType: String) async throws -> URL {
+            uploadCallCount += 1
             lastContentType = contentType
             if let err = shouldFail { throw err }
             return URL(string: "https://stub/\(key)")!
@@ -290,5 +293,105 @@ struct ShareCoordinatorTests {
     func publicURLBeforeUpload(config: ShareConfig) throws {
         let destination = try ShareDestinationFactory.make(config: config, accessKey: "AK", secretKey: "SK")
         #expect(destination.publicURL(for: "Ab3x9.png").absoluteString == "https://cdn.example.com/shots/Ab3x9.png")
+    }
+
+    @Test("Offline policy rejects uploads immediately without calling destination or changing clipboard")
+    func offlinePolicyBlocksUpload() async {
+        let stub = StubDestination()
+        let coord = ShareCoordinator(
+            destination: stub,
+            networkPolicy: NetworkPolicy(isOffline: true),
+            copiesLinkWhenUploadStarts: { true }
+        )
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString("untouched", forType: .string)
+
+        await #expect(throws: ShareError.offline) {
+            try await coord.upload(file: URL(fileURLWithPath: "/tmp/nonexistent.png"), contentType: "image/png")
+        }
+
+        #expect(await stub.uploadCallCount == 0)
+        #expect(NSPasteboard.general.string(forType: .string) == "untouched")
+        if case .failed(.offline) = coord.state {} else {
+            Issue.record("expected failed(.offline), got \(coord.state)")
+        }
+    }
+
+    @Test("Offline policy blocks underlying ShareHTTP, S3CompatibleHTTP, and destinations before network I/O")
+    func offlinePolicyBlocksUnderlyingTransports() async throws {
+        let offline = NetworkPolicy(isOffline: true)
+        let missingFile = URL(fileURLWithPath: "/nonexistent/offline-test-\(UUID().uuidString).png")
+        let request = URLRequest(url: URL(string: "https://example.invalid/object.png")!)
+
+        await #expect(throws: ShareError.offline) {
+            try await ShareHTTP.upload(request: request, file: missingFile, networkPolicy: offline)
+        }
+        await #expect(throws: ShareError.offline) {
+            try await ShareHTTP.data(request: request, networkPolicy: offline)
+        }
+
+        let target = S3CompatibleHTTP.r2Target(accountID: "acct", bucket: "bucket", objectKey: "a.png")
+        await #expect(throws: ShareError.offline) {
+            try await S3CompatibleHTTP.putObject(
+                file: missingFile,
+                target: target,
+                region: "auto",
+                accessKeyId: "AK",
+                secretAccessKey: "SK",
+                contentType: "image/png",
+                networkPolicy: offline
+            )
+        }
+        await #expect(throws: ShareError.offline) {
+            try await S3CompatibleHTTP.deleteObject(
+                target: target,
+                region: "auto",
+                accessKeyId: "AK",
+                secretAccessKey: "SK",
+                networkPolicy: offline
+            )
+        }
+
+        let r2Config = ShareConfig(provider: .r2, urlPrefix: "https://cdn.example.com", bucket: "capso", fields: ["accountID": "acct"])
+        let r2 = R2Destination(config: r2Config, accessKey: "AK", secretKey: "SK", networkPolicy: offline)
+        await #expect(throws: ShareError.offline) {
+            try await r2.validateConfig()
+        }
+        await #expect(throws: ShareError.offline) {
+            try await r2.upload(file: missingFile, key: "a.png", contentType: "image/png")
+        }
+        await #expect(throws: ShareError.offline) {
+            try await r2.delete(key: "a.png")
+        }
+
+        let s3Config = ShareConfig(provider: .s3, urlPrefix: "https://cdn.example.com", bucket: "capso", fields: ["region": "us-east-1"])
+        let s3 = try ShareDestinationFactory.make(config: s3Config, accessKey: "AK", secretKey: "SK", networkPolicy: offline)
+        await #expect(throws: ShareError.offline) {
+            try await s3.validateConfig()
+        }
+        await #expect(throws: ShareError.offline) {
+            try await s3.upload(file: missingFile, key: "a.png", contentType: "image/png")
+        }
+        await #expect(throws: ShareError.offline) {
+            try await s3.delete(key: "a.png")
+        }
+
+        let cosConfig = ShareConfig(provider: .tencentCOS, urlPrefix: "https://cdn.example.com", bucket: "capso-123456", fields: ["region": "ap-guangzhou"])
+        let cos = try ShareDestinationFactory.make(config: cosConfig, accessKey: "AK", secretKey: "SK", networkPolicy: offline)
+        await #expect(throws: ShareError.offline) {
+            try await cos.validateConfig()
+        }
+
+        let ossConfig = ShareConfig(provider: .aliyunOSS, urlPrefix: "https://cdn.example.com", bucket: "capso", fields: ["region": "oss-cn-hangzhou"])
+        let oss = try ShareDestinationFactory.make(config: ossConfig, accessKey: "AK", secretKey: "SK", networkPolicy: offline)
+        await #expect(throws: ShareError.offline) {
+            try await oss.validateConfig()
+        }
+
+        let stub = StubDestination()
+        await #expect(throws: ShareError.offline) {
+            try await stub.validateConfig(networkPolicy: offline)
+        }
+        #expect(await stub.uploadCallCount == 0)
     }
 }

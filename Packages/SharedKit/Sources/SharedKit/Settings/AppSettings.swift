@@ -393,6 +393,18 @@ public final class AppSettings: @unchecked Sendable {
         set { defaults.set(newValue, forKey: "automationURLsAsked") }
     }
 
+    public var offlineMode: Bool {
+        get { defaults.bool(forKey: NetworkPolicy.defaultsKey) }
+        set {
+            guard !isOfflineModeManaged else { return }
+            defaults.set(newValue, forKey: NetworkPolicy.defaultsKey)
+        }
+    }
+
+    public var isOfflineModeManaged: Bool {
+        defaults.objectIsForced(forKey: NetworkPolicy.defaultsKey)
+    }
+
     // MARK: Export
     public var screenshotFormat: ScreenshotFormat {
         get {

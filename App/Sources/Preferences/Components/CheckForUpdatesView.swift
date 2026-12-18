@@ -17,17 +17,20 @@ final class UpdateManager: NSObject, ObservableObject {
         let kind: StatusKind
     }
 
+    let isOffline: Bool
+    private(set) var didInitializeSparkleController = false
+
     @Published private(set) var canCheckForUpdates = false
     @Published private(set) var status: Status?
     @Published var automaticallyChecksForUpdates: Bool = true {
         didSet {
-            guard oldValue != automaticallyChecksForUpdates else { return }
+            guard !isOffline, oldValue != automaticallyChecksForUpdates else { return }
             updater.automaticallyChecksForUpdates = automaticallyChecksForUpdates
         }
     }
     @Published var updateCheckFrequency: UpdateCheckFrequency = .daily {
         didSet {
-            guard oldValue != updateCheckFrequency else { return }
+            guard !isOffline, oldValue != updateCheckFrequency else { return }
             updater.updateCheckInterval = updateCheckFrequency.timeInterval
         }
     }
@@ -35,7 +38,7 @@ final class UpdateManager: NSObject, ObservableObject {
     /// checks off must not disturb what the user chose here.
     @Published var automaticallyDownloadsUpdates: Bool = false {
         didSet {
-            guard oldValue != automaticallyDownloadsUpdates else { return }
+            guard !isOffline, oldValue != automaticallyDownloadsUpdates else { return }
             updater.storedAutomaticallyDownloadsUpdates = automaticallyDownloadsUpdates
         }
     }
@@ -52,28 +55,46 @@ final class UpdateManager: NSObject, ObservableObject {
     private var autoDownloadObservation: NSKeyValueObservation?
     private var clearStatusTask: Task<Void, Never>?
 
-    lazy var updaterController = SPUStandardUpdaterController(
-        startingUpdater: true,
-        updaterDelegate: self,
-        userDriverDelegate: nil
-    )
+    lazy var updaterController: SPUStandardUpdaterController = {
+        didInitializeSparkleController = true
+        return SPUStandardUpdaterController(
+            startingUpdater: true,
+            updaterDelegate: self,
+            userDriverDelegate: nil
+        )
+    }()
 
     private let injectedUpdater: (any SoftwareUpdating)?
 
     var updater: any SoftwareUpdating { injectedUpdater ?? updaterController.updater }
 
-    /// - Parameter updater: Overrides Sparkle's updater. Tests pass a stand-in;
-    ///   the app passes nothing so the real `SPUStandardUpdaterController` is used.
-    init(updater: (any SoftwareUpdating)? = nil) {
-        injectedUpdater = updater
+    /// - Parameters:
+    ///   - updater: Overrides Sparkle's updater. Tests pass a stand-in; the app
+    ///     passes nothing so the real `SPUStandardUpdaterController` is used when online.
+    ///   - isOffline: When `true` and no custom updater is injected, uses
+    ///     `OfflineSoftwareUpdater` so Sparkle is never initialized.
+    init(
+        updater: (any SoftwareUpdating)? = nil,
+        isOffline: Bool = NetworkPolicy.process.isOffline
+    ) {
+        self.isOffline = isOffline
+        if let updater {
+            injectedUpdater = updater
+        } else if isOffline {
+            injectedUpdater = OfflineSoftwareUpdater()
+        } else {
+            injectedUpdater = nil
+        }
         super.init()
         // Property observers don't run inside an initializer, so seeding these
         // never writes back to the updater.
-        canCheckForUpdates = self.updater.canCheckForUpdates
+        canCheckForUpdates = isOffline ? false : self.updater.canCheckForUpdates
         automaticallyChecksForUpdates = self.updater.automaticallyChecksForUpdates
         updateCheckFrequency = UpdateCheckFrequency(closestTo: self.updater.updateCheckInterval)
         automaticallyDownloadsUpdates = self.updater.storedAutomaticallyDownloadsUpdates
-        startObservingSparkleUpdater()
+        if !isOffline {
+            startObservingSparkleUpdater()
+        }
     }
 
     /// Sparkle's properties are KVO-compliant; a stand-in updater is not, and
@@ -102,7 +123,7 @@ final class UpdateManager: NSObject, ObservableObject {
     }
 
     func checkForUpdates() {
-        guard updater.canCheckForUpdates else { return }
+        guard !isOffline, updater.canCheckForUpdates else { return }
         clearStatusTask?.cancel()
         manualCheckState = .probing
         probeFoundValidUpdate = false
@@ -162,7 +183,7 @@ final class UpdateManager: NSObject, ObservableObject {
     /// installing it silently, whatever the automatic check and install settings
     /// happen to be.
     func handleProbeFinished(error: (any Error)?) {
-        guard manualCheckState == .probing else { return }
+        guard !isOffline, manualCheckState == .probing else { return }
 
         let shouldLaunchInteractiveFlow = probeFoundValidUpdate && error == nil
         clearManualProbeState()

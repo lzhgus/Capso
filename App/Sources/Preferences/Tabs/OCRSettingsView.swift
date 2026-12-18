@@ -44,20 +44,28 @@ struct TextAndTranslationSettingsView: View {
                     }
                     SettingRow(
                         label: "Provider",
-                        sublabel: LocalizedStringKey(viewModel.translationProvider.connectionSummary),
+                        sublabel: viewModel.isOfflineModeActive
+                            ? LocalizedStringKey("On-device Apple Translation only in Offline Mode")
+                            : LocalizedStringKey(viewModel.translationProvider.connectionSummary),
                         showDivider: true
                     ) {
-                        Picker("", selection: $viewModel.translationProvider) {
+                        Picker(
+                            "",
+                            selection: viewModel.isOfflineModeActive
+                                ? .constant(TranslationProviderKind.apple)
+                                : $viewModel.translationProvider
+                        ) {
                             ForEach(TranslationProviderKind.allCases, id: \.rawValue) { provider in
                                 Text(provider.displayName).tag(provider)
                             }
                         }
                         .frame(width: 180)
+                        .disabled(viewModel.isOfflineModeActive)
                         .onChange(of: viewModel.translationProvider) { _, _ in
                             loadProviderAPIKey()
                         }
                     }
-                    if viewModel.translationProvider.requiresAPIKey {
+                    if !viewModel.isOfflineModeActive && viewModel.translationProvider.requiresAPIKey {
                         SettingRow(label: "API Key", sublabel: "Stored in Keychain", showDivider: true) {
                             HStack(spacing: 8) {
                                 SecureField("API Key", text: $providerAPIKey)
@@ -159,6 +167,11 @@ struct TextAndTranslationSettingsView: View {
     }
 
     private func loadProviderAPIKey() {
+        guard !viewModel.isOfflineModeActive else {
+            providerAPIKey = ""
+            providerStatusMessage = nil
+            return
+        }
         providerAPIKey = viewModel.translationAPIKey()
         providerStatusMessage = nil
     }

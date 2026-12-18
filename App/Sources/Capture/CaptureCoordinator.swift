@@ -14,6 +14,7 @@ import ShareKit
 @Observable
 final class CaptureCoordinator {
     private let settings: AppSettings
+    private let networkPolicy: NetworkPolicy
     private let pointerLocation: () -> NSPoint
     private var overlayWindows: [CaptureOverlayWindow] = []
     private var pendingWindowToggle: Task<Void, Never>?
@@ -124,9 +125,11 @@ final class CaptureCoordinator {
 
     init(
         settings: AppSettings,
+        networkPolicy: NetworkPolicy = .process,
         pointerLocation: @escaping () -> NSPoint = { NSEvent.mouseLocation }
     ) {
         self.settings = settings
+        self.networkPolicy = networkPolicy
         self.pointerLocation = pointerLocation
     }
 
@@ -436,6 +439,15 @@ final class CaptureCoordinator {
 
     func captureAreaAndShare() {
         logDiagnostic("Capture and Share shortcut invoked")
+        guard !networkPolicy.isOffline else {
+            logDiagnostic("Cloud Share shortcut blocked: Offline Mode enabled")
+            showToast(
+                String(localized: "Cloud Share is disabled in Offline Mode"),
+                icon: "wifi.slash",
+                iconColor: .systemOrange
+            )
+            return
+        }
         // Gate: Cloud Share not configured → ask AppDelegate (via notification) to
         // open Preferences → Cloud Share tab. We avoid `NSApp.delegate as? AppDelegate`
         // because the cast fails under SwiftUI's @NSApplicationDelegateAdaptor proxying.
@@ -2687,6 +2699,8 @@ final class CaptureCoordinator {
             return String(localized: "Invalid URL prefix: \(reason)")
         case .notConfigured:
             return String(localized: "Cloud Share is not configured.")
+        case .offline:
+            return String(localized: "Cloud Share is disabled in Offline Mode.")
         case .unknown(let detail):
             return detail
         }

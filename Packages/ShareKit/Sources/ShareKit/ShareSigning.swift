@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import SharedKit
 
 enum ShareSigning {
     static func hmacSHA1(key: String, message: String) -> Data {
@@ -32,12 +33,25 @@ enum ShareSigning {
 }
 
 enum ShareHTTP {
-    static func upload(request: URLRequest, file: URL) async throws {
+    static func upload(
+        request: URLRequest,
+        file: URL,
+        networkPolicy: NetworkPolicy = .process
+    ) async throws {
+        guard !networkPolicy.isOffline else {
+            throw ShareError.offline
+        }
         let (_, response) = try await URLSession.shared.upload(for: request, fromFile: file)
         try validate(response: response)
     }
 
-    static func data(request: URLRequest) async throws {
+    static func data(
+        request: URLRequest,
+        networkPolicy: NetworkPolicy = .process
+    ) async throws {
+        guard !networkPolicy.isOffline else {
+            throw ShareError.offline
+        }
         let (_, response) = try await URLSession.shared.data(for: request)
         try validate(response: response)
     }
