@@ -15,28 +15,32 @@ final class RecordingPreviewWindow: NSPanel {
 
     private var autoDismissTimer: Timer?
     private let settings: AppSettings
+    private let allowsAutoDismiss: Bool
+    private static let windowWidth: CGFloat = 340
+    private static let windowHeight: CGFloat = 140
 
     init(
         thumbnail: NSImage?,
         duration: String,
         fileSize: String,
         state: RecordingPreviewState,
-        settings: AppSettings
+        settings: AppSettings,
+        allowsAutoDismiss: Bool = false,
+        stackIndex: Int = 0,
+        stackCount: Int = 1
     ) {
         self.state = state
         self.settings = settings
-
-        let windowWidth: CGFloat = 340
-        let windowHeight: CGFloat = 140
+        self.allowsAutoDismiss = allowsAutoDismiss
 
         let screen = NSScreen.main ?? NSScreen.screens.first!
         let contentRect = QuickAccessStackGeometry.frame(
             position: settings.quickAccessPosition,
             screenFrame: screen.frame,
             visibleFrame: screen.visibleFrame,
-            windowSize: CGSize(width: windowWidth, height: windowHeight),
-            stackIndex: 0,
-            stackCount: 1
+            windowSize: CGSize(width: Self.windowWidth, height: Self.windowHeight),
+            stackIndex: stackIndex,
+            stackCount: stackCount
         )
 
         super.init(
@@ -77,6 +81,27 @@ final class RecordingPreviewWindow: NSPanel {
         autoDismissTimer = nil
     }
 
+    func updateStackPosition(index: Int, count: Int, animated: Bool = true) {
+        let screen = self.screen ?? NSScreen.main ?? NSScreen.screens.first!
+        let newFrame = QuickAccessStackGeometry.frame(
+            position: settings.quickAccessPosition,
+            screenFrame: screen.frame,
+            visibleFrame: screen.visibleFrame,
+            windowSize: CGSize(width: Self.windowWidth, height: Self.windowHeight),
+            stackIndex: index,
+            stackCount: count
+        )
+        if animated {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.25
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                self.animator().setFrame(newFrame, display: true)
+            }
+        } else {
+            setFrame(newFrame, display: true)
+        }
+    }
+
     func show() {
         let finalFrame = frame
         var startFrame = finalFrame
@@ -93,7 +118,7 @@ final class RecordingPreviewWindow: NSPanel {
             self.animator().alphaValue = 1
         }
 
-        if settings.quickAccessAutoClose {
+        if allowsAutoDismiss && settings.quickAccessAutoClose {
             autoDismissTimer = Timer.scheduledTimer(
                 withTimeInterval: TimeInterval(settings.quickAccessAutoCloseInterval),
                 repeats: false

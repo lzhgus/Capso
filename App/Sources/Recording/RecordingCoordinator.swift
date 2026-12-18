@@ -50,8 +50,15 @@ final class RecordingCoordinator {
         let coordinator: EditorCoordinator
     }
 
+    private struct PreviewSession {
+        let window: RecordingPreviewWindow
+        let sourceURL: URL
+    }
+
     private var cameraPiPWindow: CameraPiPWindow?
-    private(set) var recordingPreviewWindow: RecordingPreviewWindow?
+    private var previewSessions: [PreviewSession] = []
+    var recordingPreviewWindow: RecordingPreviewWindow? { previewSessions.last?.window }
+    var openPreviewCountForTesting: Int { previewSessions.count }
     private var editorSessions: [EditorSession] = []
     var editorWindow: RecordingEditorWindow? { editorSessions.last?.window }
     var editorCoordinator: EditorCoordinator? { editorSessions.last?.coordinator }
@@ -722,8 +729,6 @@ final class RecordingCoordinator {
             fileSize: VideoThumbnail.formattedFileSize(VideoThumbnail.fileSize(at: url)),
             tempURL: url, format: format
         )
-        // A failed direct save leaves a retry prompt. Keep it until the user acts.
-        if completion == .save { recordingPreviewWindow?.cancelAutoDismissForSave() }
         return nil
     }
 
@@ -996,19 +1001,18 @@ final class RecordingCoordinator {
 
     private func showRecordingPreview(thumbnail: NSImage?, duration: String, fileSize: String,
                                       tempURL: URL, format: RecordingKit.RecordingFormat) {
-        if let existingPreview = recordingPreviewWindow {
-            if existingPreview.state.isSaving {
-                existingPreview.close()
-                recordingPreviewWindow = nil
-            } else {
-                existingPreview.onClose?()
-            }
-        }
+        let stackIndex = previewSessions.count
+        let stackCount = stackIndex + 1
 
         let state = RecordingPreviewState()
+        // Never auto-dismiss an unsaved recording preview: without History,
+        // dismissing deletes the only local copy of the recording.
         let window = RecordingPreviewWindow(
             thumbnail: thumbnail, duration: duration, fileSize: fileSize,
-            state: state, settings: settings
+            state: state, settings: settings,
+            allowsAutoDismiss: false,
+            stackIndex: stackIndex,
+            stackCount: stackCount
         )
 
         window.onCopy = { [weak self, weak window] in
@@ -1030,15 +1034,15 @@ final class RecordingCoordinator {
                 }
 
                 if copied {
-                    if let window, self.recordingPreviewWindow === window {
-                        self.recordingPreviewWindow = nil
+                    if let window {
+                        self.removeRecordingPreview(window)
+                        window.close()
                     }
-                    window?.close()
                 } else {
                     state.isSaving = false
                     state.saveProgress = 0
                     state.progressLabel = String(localized: "Saving…")
-                    let previewStillVisible = window != nil && self.recordingPreviewWindow === window
+                    let previewStillVisible = window != nil && self.previewSessions.contains { $0.window === window }
                     if !previewStillVisible {
                         await self.waitForBackgroundSourceCopiesThenDeleteSource(tempURL)
                     }
@@ -1068,16 +1072,16 @@ final class RecordingCoordinator {
                 }
 
                 if result != nil {
-                    if let window, self.recordingPreviewWindow === window {
-                        self.recordingPreviewWindow = nil
+                    if let window {
+                        self.removeRecordingPreview(window)
+                        window.close()
                     }
-                    window?.close()
                 } else {
                     // Reset state so the buttons return and the user can
                     // retry without restarting the recording.
                     state.isSaving = false
                     state.saveProgress = 0
-                    let previewStillVisible = window != nil && self.recordingPreviewWindow === window
+                    let previewStillVisible = window != nil && self.previewSessions.contains { $0.window === window }
                     if previewStillVisible {
                         self.showRecordingSaveFailureAlert(format: format)
                     } else {
@@ -1093,17 +1097,30 @@ final class RecordingCoordinator {
             // recover from. Block until the save finishes.
             guard !didClose, !state.isSaving else { return }
             didClose = true
-            if let window, self?.recordingPreviewWindow === window {
-                self?.recordingPreviewWindow = nil
+            if let window {
+                self?.removeRecordingPreview(window)
+                window.close()
             }
-            window?.close()
             Task { [weak self] in
                 await self?.waitForBackgroundSourceCopiesThenDeleteSource(tempURL)
             }
         }
 
+        for (index, session) in previewSessions.enumerated() {
+            session.window.updateStackPosition(index: index, count: stackCount, animated: true)
+        }
+        previewSessions.append(PreviewSession(window: window, sourceURL: tempURL))
         window.show()
-        recordingPreviewWindow = window
+    }
+
+    private func removeRecordingPreview(_ window: RecordingPreviewWindow) {
+        let beforeCount = previewSessions.count
+        previewSessions.removeAll { $0.window === window }
+        guard previewSessions.count != beforeCount else { return }
+        let count = previewSessions.count
+        for (index, session) in previewSessions.enumerated() {
+            session.window.updateStackPosition(index: index, count: count, animated: true)
+        }
     }
 
     private func startAutomaticClipboardCopyIfNeeded(
@@ -1129,7 +1146,7 @@ final class RecordingCoordinator {
             if !result.copied {
                 showRecordingCopyFailureAlert(
                     format: format,
-                    previewAvailable: self.recordingPreviewWindow != nil
+                    previewAvailable: self.previewSessions.contains { $0.sourceURL == url }
                 )
             }
         }

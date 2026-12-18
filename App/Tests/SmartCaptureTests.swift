@@ -553,7 +553,7 @@ final class SmartCaptureTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
     }
 
-    func testReplacingOpenRecordingPreviewCleansUpPreviousTempFile() async throws {
+    func testUnsavedRecordingPreviewsSurviveAutoCloseAndSubsequentRecordings() async throws {
         let suite = "SmartCaptureTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defaults.removePersistentDomain(forName: suite)
@@ -566,28 +566,48 @@ final class SmartCaptureTests: XCTestCase {
         }
 
         let settings = AppSettings(defaults: defaults)
-        settings.quickAccessAutoClose = false
+        settings.quickAccessAutoClose = true
+        settings.quickAccessAutoCloseInterval = 0
+        settings.recordingAutoCopy = false
         let coordinator = RecordingCoordinator(settings: settings)
 
         let first = RecordingResult(fileURL: firstSource, duration: 0.25, format: .video, size: CGSize(width: 160, height: 120))
         _ = await coordinator.finishRecording(first, cursorTelemetryURL: nil, completion: .preview)
-        XCTAssertNotNil(coordinator.recordingPreviewWindow)
+        let firstPreview = try XCTUnwrap(coordinator.recordingPreviewWindow)
 
+        // Auto-close must not dismiss or delete an unsaved recording preview.
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(coordinator.openPreviewCountForTesting, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: firstSource.path))
+
+        // Completing a second recording must keep the first unsaved preview and its source intact.
         let second = RecordingResult(fileURL: secondSource, duration: 0.25, format: .video, size: CGSize(width: 160, height: 120))
         _ = await coordinator.finishRecording(second, cursorTelemetryURL: nil, completion: .preview)
+        let secondPreview = try XCTUnwrap(coordinator.recordingPreviewWindow)
 
-        let replaceDeadline = Date(timeIntervalSinceNow: 3)
-        while FileManager.default.fileExists(atPath: firstSource.path) && Date() < replaceDeadline {
+        XCTAssertFalse(firstPreview === secondPreview)
+        XCTAssertEqual(coordinator.openPreviewCountForTesting, 2)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: firstSource.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: secondSource.path))
+
+        // Explicitly closing the first preview deletes only its source and leaves the second intact.
+        firstPreview.onClose?()
+        let firstCloseDeadline = Date(timeIntervalSinceNow: 3)
+        while FileManager.default.fileExists(atPath: firstSource.path) && Date() < firstCloseDeadline {
             try await Task.sleep(for: .milliseconds(20))
         }
+        XCTAssertEqual(coordinator.openPreviewCountForTesting, 1)
         XCTAssertFalse(FileManager.default.fileExists(atPath: firstSource.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: secondSource.path))
 
-        coordinator.recordingPreviewWindow?.onClose?()
+        secondPreview.onClose?()
         let secondDeadline = Date(timeIntervalSinceNow: 3)
         while FileManager.default.fileExists(atPath: secondSource.path) && Date() < secondDeadline {
             try await Task.sleep(for: .milliseconds(20))
         }
+        XCTAssertEqual(coordinator.openPreviewCountForTesting, 0)
+        XCTAssertNil(coordinator.recordingPreviewWindow)
         XCTAssertFalse(FileManager.default.fileExists(atPath: secondSource.path))
     }
 
