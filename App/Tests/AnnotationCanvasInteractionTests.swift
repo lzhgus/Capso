@@ -6,6 +6,12 @@ import XCTest
 
 @MainActor
 final class AnnotationCanvasInteractionTests: XCTestCase {
+    override func setUp() async throws {
+        try await super.setUp()
+        NSApp.activate(ignoringOtherApps: true)
+        pumpRunLoop()
+    }
+
     func testShiftDragCommitsASquareRectangle() throws {
         let (view, document) = makeCanvas(tool: .rectangle)
 
@@ -249,8 +255,13 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
 
     func testFullEditorKeepsTextToolActiveAcrossMultipleLabelsAndNextSession() throws {
         let previousTool = UserDefaults.standard.object(forKey: "annotationLastTool")
+        let previousFontSize = UserDefaults.standard.object(forKey: "annotationTextFontSize")
         UserDefaults.standard.set(AnnotationTool.arrow.rawValue, forKey: "annotationLastTool")
-        defer { UserDefaults.standard.set(previousTool, forKey: "annotationLastTool") }
+        UserDefaults.standard.set(48.0, forKey: "annotationTextFontSize")
+        defer {
+            UserDefaults.standard.set(previousTool, forKey: "annotationLastTool")
+            UserDefaults.standard.set(previousFontSize, forKey: "annotationTextFontSize")
+        }
 
         let image = try makeImage(width: 600, height: 400)
         let window1 = AnnotationEditorWindow(
@@ -262,50 +273,68 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
             onPin: { _, _ in },
             onClose: {}
         )
-        defer { window1.close() }
+        defer {
+            window1.close()
+            window1.contentView = nil
+            pumpRunLoop()
+        }
 
         window1.show()
-        pumpRunLoop()
-        window1.contentView?.layoutSubtreeIfNeeded()
+        _ = waitUntil(window: window1) {
+            window1.windowNumber > 0
+                && window1.contentView?.firstSubview(of: AnnotationCanvasNSView.self) != nil
+        }
         let canvas1 = try XCTUnwrap(window1.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
         XCTAssertEqual(canvas1.currentTool, .arrow)
 
         // Press 'T' shortcut through the live AnnotationToolShortcutMonitor.
+        // AnnotationCanvasView lives inside ZoomableScrollContainer's nested NSHostingView,
+        // so flushing layout while pumping ensures both SwiftUI update hops settle on CI.
         NSApp.sendEvent(keyEvent(keyCode: 17, characters: "t", modifierFlags: [], windowNumber: window1.windowNumber))
-        pumpRunLoop()
+        _ = waitUntil(window: window1) {
+            canvas1.currentTool == .text
+                && UserDefaults.standard.string(forKey: "annotationLastTool") == AnnotationTool.text.rawValue
+        }
         XCTAssertEqual(canvas1.currentTool, .text)
         XCTAssertEqual(UserDefaults.standard.string(forKey: "annotationLastTool"), AnnotationTool.text.rawValue)
 
         // Place first text label and commit by clicking outside on the canvas.
         let point1 = canvas1.convert(NSPoint(x: 80, y: 80), to: nil)
-        let point2 = canvas1.convert(NSPoint(x: 320, y: 220), to: nil)
         click(canvas1, at: point1, windowNumber: window1.windowNumber)
-        pumpRunLoop()
+        _ = waitUntil(window: window1) { canvas1.isEditingText }
         XCTAssertTrue(canvas1.isEditingText)
         let textView1 = try XCTUnwrap(canvas1.firstSubview(of: NSTextView.self))
         textView1.insertText("First Label", replacementRange: NSRange(location: 0, length: 0))
 
+        // Compute the outside click after layout/text sizing so it is guaranteed
+        // outside the active text editor box regardless of backing scale or zoom.
+        let editor1Frame = canvas1.firstSubview(of: AnnotationTextEditor.self)?.frame ?? .zero
+        let outsideCanvasPoint = NSPoint(x: 320, y: max(220, editor1Frame.maxY + 40))
+        let point2 = canvas1.convert(outsideCanvasPoint, to: nil)
         click(canvas1, at: point2, windowNumber: window1.windowNumber)
-        pumpRunLoop()
+        _ = waitUntil(window: window1) { !canvas1.isEditingText }
         XCTAssertFalse(canvas1.isEditingText, "Outside click should commit without spawning an empty box")
         XCTAssertEqual(canvas1.currentTool, .text, "Text tool must remain active after committing")
         XCTAssertEqual(UserDefaults.standard.string(forKey: "annotationLastTool"), AnnotationTool.text.rawValue)
         XCTAssertEqual((window1.document.objects.first as? TextObject)?.text, "First Label")
 
         // Immediately place a second label WITHOUT pressing T again.
-        click(canvas1, at: point2, windowNumber: window1.windowNumber)
-        pumpRunLoop()
+        let point2ForSecondLabel = canvas1.convert(outsideCanvasPoint, to: nil)
+        click(canvas1, at: point2ForSecondLabel, windowNumber: window1.windowNumber)
+        _ = waitUntil(window: window1) { canvas1.isEditingText }
         XCTAssertTrue(canvas1.isEditingText)
         XCTAssertNil(window1.document.selectedObjectID)
         let textView2 = try XCTUnwrap(canvas1.firstSubview(of: NSTextView.self))
         textView2.insertText("Second Label", replacementRange: NSRange(location: 0, length: 0))
+        window1.contentView?.layoutSubtreeIfNeeded()
+        pumpRunLoop()
 
         // Commit via Esc — Text tool should still stay active.
         let escEvent = keyEvent(keyCode: 53, characters: "\u{1B}", modifierFlags: [], windowNumber: window1.windowNumber)
         if !window1.performKeyEquivalent(with: escEvent) {
             textView2.keyDown(with: escEvent)
         }
-        pumpRunLoop()
+        _ = waitUntil(window: window1) { !canvas1.isEditingText }
         XCTAssertFalse(canvas1.isEditingText)
         XCTAssertEqual(canvas1.currentTool, .text)
         XCTAssertEqual(window1.document.objects.compactMap { ($0 as? TextObject)?.text }, ["First Label", "Second Label"])
@@ -321,24 +350,37 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
             onPin: { _, _ in },
             onClose: {}
         )
-        defer { window2.close() }
+        defer {
+            window2.close()
+            window2.contentView = nil
+            pumpRunLoop()
+        }
 
         window2.show()
-        pumpRunLoop()
-        window2.contentView?.layoutSubtreeIfNeeded()
+        _ = waitUntil(window: window2) {
+            guard let canvas = window2.contentView?.firstSubview(of: AnnotationCanvasNSView.self) else {
+                return false
+            }
+            return canvas.currentTool == .text
+        }
         let canvas2 = try XCTUnwrap(window2.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
         XCTAssertEqual(canvas2.currentTool, .text)
 
         let point3 = canvas2.convert(NSPoint(x: 120, y: 120), to: nil)
         click(canvas2, at: point3, windowNumber: window2.windowNumber)
-        pumpRunLoop()
+        _ = waitUntil(window: window2) { canvas2.isEditingText }
         XCTAssertTrue(canvas2.isEditingText, "Clicking directly in a new session should start text editing without re-selecting T")
     }
 
     func testInlineEditorKeepsTextToolActiveAcrossMultipleLabels() throws {
         let previousTool = UserDefaults.standard.object(forKey: "annotationLastTool")
+        let previousFontSize = UserDefaults.standard.object(forKey: "annotationTextFontSize")
         UserDefaults.standard.set(AnnotationTool.text.rawValue, forKey: "annotationLastTool")
-        defer { UserDefaults.standard.set(previousTool, forKey: "annotationLastTool") }
+        UserDefaults.standard.set(48.0, forKey: "annotationTextFontSize")
+        defer {
+            UserDefaults.standard.set(previousTool, forKey: "annotationLastTool")
+            UserDefaults.standard.set(previousFontSize, forKey: "annotationTextFontSize")
+        }
 
         let screen = try XCTUnwrap(NSScreen.main)
         let window = InlineAnnotationEditorWindow(
@@ -350,36 +392,46 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
             onPin: { _, _ in },
             onClose: {}
         )
-        defer { window.close() }
+        defer {
+            window.close()
+            window.contentView = nil
+            pumpRunLoop()
+        }
 
         window.show()
-        pumpRunLoop()
-        window.contentView?.layoutSubtreeIfNeeded()
+        _ = waitUntil(window: window) {
+            guard let canvas = window.contentView?.firstSubview(of: AnnotationCanvasNSView.self) else {
+                return false
+            }
+            return canvas.currentTool == .text
+        }
         let canvas = try XCTUnwrap(window.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
         XCTAssertEqual(canvas.currentTool, .text)
 
         let point1 = canvas.convert(NSPoint(x: 60, y: 60), to: nil)
-        let point2 = canvas.convert(NSPoint(x: 240, y: 180), to: nil)
-
         click(canvas, at: point1, windowNumber: window.windowNumber)
-        pumpRunLoop()
+        _ = waitUntil(window: window) { canvas.isEditingText }
         XCTAssertTrue(canvas.isEditingText)
         let tv1 = try XCTUnwrap(canvas.firstSubview(of: NSTextView.self))
         tv1.insertText("Inline 1", replacementRange: NSRange(location: 0, length: 0))
 
+        let editorFrame = canvas.firstSubview(of: AnnotationTextEditor.self)?.frame ?? .zero
+        let outsideCanvasPoint = NSPoint(x: 240, y: max(180, editorFrame.maxY + 40))
+        let point2 = canvas.convert(outsideCanvasPoint, to: nil)
         click(canvas, at: point2, windowNumber: window.windowNumber)
-        pumpRunLoop()
+        _ = waitUntil(window: window) { !canvas.isEditingText }
         XCTAssertFalse(canvas.isEditingText)
         XCTAssertEqual(canvas.currentTool, .text)
 
-        click(canvas, at: point2, windowNumber: window.windowNumber)
-        pumpRunLoop()
+        let point2ForSecondLabel = canvas.convert(outsideCanvasPoint, to: nil)
+        click(canvas, at: point2ForSecondLabel, windowNumber: window.windowNumber)
+        _ = waitUntil(window: window) { canvas.isEditingText }
         XCTAssertTrue(canvas.isEditingText)
         let tv2 = try XCTUnwrap(canvas.firstSubview(of: NSTextView.self))
         tv2.insertText("Inline 2", replacementRange: NSRange(location: 0, length: 0))
 
         canvas.commitTextEditingIfNeeded()
-        pumpRunLoop()
+        _ = waitUntil(window: window) { !canvas.isEditingText }
         XCTAssertEqual(canvas.currentTool, .text)
         XCTAssertEqual(window.document.objects.compactMap { ($0 as? TextObject)?.text }, ["Inline 1", "Inline 2"])
     }
@@ -783,6 +835,26 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
 
     private func pumpRunLoop(_ duration: TimeInterval = 0.05) {
         RunLoop.main.run(until: Date(timeIntervalSinceNow: duration))
+    }
+
+    @discardableResult
+    private func waitUntil(
+        window: NSWindow? = nil,
+        timeout: TimeInterval = 2.0,
+        condition: () -> Bool
+    ) -> Bool {
+        let deadline = Date(timeIntervalSinceNow: timeout)
+        while Date() < deadline {
+            window?.contentView?.layoutSubtreeIfNeeded()
+            window?.displayIfNeeded()
+            if condition() {
+                return true
+            }
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+        }
+        window?.contentView?.layoutSubtreeIfNeeded()
+        window?.displayIfNeeded()
+        return condition()
     }
 
     private func makeImage(width: Int, height: Int) throws -> CGImage {
