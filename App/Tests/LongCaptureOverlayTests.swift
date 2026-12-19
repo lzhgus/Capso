@@ -2,6 +2,7 @@ import AppKit
 import CaptureKit
 import SharedKit
 import SwiftUI
+import Synchronization
 import XCTest
 @testable import Capso
 
@@ -228,8 +229,15 @@ final class LongCaptureOverlayTests: XCTestCase {
         }
     }
 
+    private func openScroll(on coordinator: CaptureCoordinator) throws -> LongCaptureOverlay {
+        let toolbar = try XCTUnwrap(coordinator.showAllInOneToolbarForTesting(
+            selectionRect: rect, screen: try XCTUnwrap(NSScreen.main), frozenImage: nil
+        ))
+        toolbar.startLongCapture(.scrolling)
+        return try XCTUnwrap(coordinator.longCaptureOverlay)
+    }
+
     func testCancelledScrollCannotDeliverAnImageOrCloseItsReplacement() async throws {
-        let screen = try XCTUnwrap(NSScreen.main)
         let coordinator = try coordinator()
         let image = frame()
         weak var worker: ScrollCaptureController?
@@ -238,23 +246,16 @@ final class LongCaptureOverlayTests: XCTestCase {
             worker = controller
             return controller
         }
-        func open() throws -> LongCaptureOverlay {
-            let toolbar = try XCTUnwrap(coordinator.showAllInOneToolbarForTesting(
-                selectionRect: rect, screen: screen, frozenImage: nil
-            ))
-            toolbar.startLongCapture(.scrolling)
-            return try XCTUnwrap(coordinator.longCaptureOverlay)
-        }
         defer {
             coordinator.longCaptureOverlay?.model.cancel()
             coordinator.dismissAllInOneForTesting()
         }
-        let first = try open()
+        let first = try openScroll(on: coordinator)
         first.pressKey(36)
         try await waitUntil { first.model.frameCount == 1 }
         first.pressKey(53)
         XCTAssertNil(coordinator.longCaptureOverlay)
-        let replacement = try open()
+        let replacement = try openScroll(on: coordinator)
         try await waitUntil { worker == nil }
         XCTAssertNil(coordinator.lastCaptureResult)
         XCTAssertTrue(coordinator.longCaptureOverlay === replacement)
@@ -270,15 +271,49 @@ final class LongCaptureOverlayTests: XCTestCase {
         XCTAssertFalse(coordinator.isCaptureSelectionActive)
     }
 
+    func testQueuedScrollCallbacksCannotUpdateOrFinishANewerCapture() async throws {
+        let coordinator = try coordinator()
+        let callbacks = Mutex<[@MainActor @Sendable () -> Void]>([])
+        coordinator.scheduleScrollUpdate = { callback in callbacks.withLock { $0.append(callback) } }
+        let image = frame()
+        coordinator.makeScrollCaptureController = { config in
+            let singleFrame = ScrollCaptureConfig(
+                captureRect: config.captureRect, displayID: config.displayID, maxHeight: image.height
+            )
+            return ScrollCaptureController(config: singleFrame) { image }
+        }
+        defer {
+            coordinator.longCaptureOverlay?.model.cancel()
+            coordinator.dismissAllInOneForTesting()
+        }
+        let first = try openScroll(on: coordinator)
+        first.model.start()
+        // The worker has already delivered progress and completion. Only the main actor is behind.
+        try await waitUntil { callbacks.withLock { $0.count == 2 } }
+        let queued = callbacks.withLock { pending in
+            defer { pending.removeAll() }
+            return pending
+        }
+        first.model.cancel()
+        let replacement = try openScroll(on: coordinator)
+        replacement.model.start()
+        for callback in queued { callback() }
+        XCTAssertTrue(coordinator.longCaptureOverlay === replacement)
+        XCTAssertEqual(replacement.model.phase, .capturing)
+        XCTAssertNil(replacement.model.previewImage)
+        XCTAssertNil(coordinator.lastCaptureResult)
+
+        try await waitUntil { callbacks.withLock { $0.count == 2 } }
+        for callback in callbacks.withLock({ $0 }) { callback() }
+        XCTAssertEqual(coordinator.lastCaptureResult?.mode, .scrolling)
+        XCTAssertNil(coordinator.longCaptureOverlay)
+    }
+
     func testMissingFirstScrollFrameEndsTheCaptureWithoutAnImage() async throws {
         let coordinator = try coordinator()
         coordinator.makeScrollCaptureController = { ScrollCaptureController(config: $0) { nil } }
-        let toolbar = try XCTUnwrap(coordinator.showAllInOneToolbarForTesting(
-            selectionRect: rect, screen: try XCTUnwrap(NSScreen.main), frozenImage: nil
-        ))
         defer { coordinator.dismissAllInOneForTesting() }
-        toolbar.startLongCapture(.scrolling)
-        let overlay = try XCTUnwrap(coordinator.longCaptureOverlay)
+        let overlay = try openScroll(on: coordinator)
         overlay.model.start()
         try await waitUntil { coordinator.longCaptureOverlay == nil }
         XCTAssertEqual(overlay.model.phase, .closed)

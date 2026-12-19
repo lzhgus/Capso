@@ -59,6 +59,9 @@ final class CaptureCoordinator {
     @ObservationIgnored var makeScrollCaptureController: (ScrollCaptureConfig) -> ScrollCaptureController = {
         ScrollCaptureController(config: $0)
     }
+    @ObservationIgnored var scheduleScrollUpdate: @Sendable (@escaping @MainActor @Sendable () -> Void) -> Void = { update in
+        Task { @MainActor in update() }
+    }
     private(set) var subtitleWindow: SubtitleCaptureWindow?
     private var isOpeningSubtitles = false
     private var isAllInOneActionInFlight = false
@@ -2203,10 +2206,11 @@ final class CaptureCoordinator {
 
     private func beginScrollingCaptureLoop(config: ScrollCaptureConfig, metadata: CaptureMetadataSnapshot) {
         let controller = makeScrollCaptureController(config)
+        let schedule = scheduleScrollUpdate
         scrollCaptureController = controller
         controller.start(
             onProgress: { [weak self] progress in
-                Task { @MainActor in
+                schedule { [weak self] in
                     guard let self, self.scrollCaptureController === controller,
                           let image = controller.currentPreviewImage else { return }
                     self.longCaptureOverlay?.model.updatePreview(
@@ -2215,7 +2219,7 @@ final class CaptureCoordinator {
                 }
             },
             onComplete: { [weak self] image in
-                Task { @MainActor in
+                schedule { [weak self] in
                     // A cancelled worker can have a callback queued when another capture starts.
                     guard let self, self.scrollCaptureController === controller else { return }
                     self.scrollCaptureController = nil
