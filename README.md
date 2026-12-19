@@ -84,11 +84,11 @@ Upgrades preserve existing shortcuts, including custom and disabled bindings. To
 - **Selection toolbar** — Press Return to copy, **⌘S** to save, or **Esc** to cancel. Choose **Long Capture** to scroll or capture subtitles in the same selection. **More** includes translation, a self-timer and Record Selection.
 - **Quick Screenshot** — Enable this under **Settings → Screenshots** to copy immediately. Hold **⌘** when releasing the mouse to show the toolbar.
 - **Adjustable selection** — resize or move the capture area before committing, with dimmed surroundings and a bright selected region
-- **Aspect-ratio and fixed-size presets** — quickly switch between Freeform, 1:1, 4:3, 16:9, and custom fixed pixel sizes
+- **Aspect-ratio and fixed-size presets** — quickly switch between Freeform, 1:1, 4:3, 16:9, and custom sizes in screen points (pt)
 - **Inline annotation** — draw arrows, shapes, text, highlights, and pixelation directly on the captured area before saving or copying
 
 ### Screenshots
-- **Area capture** — drag to select with dimension display; press **R** to cycle aspect ratio and fixed-size presets (1:1, 16:9, 1920×1080, custom)
+- **Area capture** — drag to select an area and see its dimensions. Press **R** to cycle through presets such as 1:1, 16:9, 1920 × 1080 pt and your own sizes.
 - **Fullscreen capture** — one-click full screen
 - **Window capture** — click any window to capture
 - **Scrolling capture** — select an area and choose **Long Capture → Scrolling Capture**. Click **Start Capture** and scroll down slowly. Toggle the side preview from the toolbar. Click **Done** to keep the image or press Esc to cancel.

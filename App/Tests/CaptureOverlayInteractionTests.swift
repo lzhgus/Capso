@@ -1019,6 +1019,8 @@ final class CaptureOverlayInteractionTests: XCTestCase {
         let size = CapturePreset.fixedSize(width: 201, height: 101, name: nil)
         let (view, previews) = makeAllInOneOverlayView(activePreset: size)
         let point = NSPoint(x: 650.5, y: 475.5)
+        let previousCursor = NSCursor.current
+        defer { previousCursor.set() }
         view.mouseDown(with: try makeMouseEvent(.leftMouseDown, at: point))
         view.mouseUp(with: try makeMouseEvent(.leftMouseUp, at: point))
         let rect = try XCTUnwrap(previews.last)
