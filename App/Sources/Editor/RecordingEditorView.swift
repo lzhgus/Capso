@@ -29,7 +29,7 @@ struct RecordingEditorView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
-                .frame(height: 226)
+                .frame(height: 262)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 

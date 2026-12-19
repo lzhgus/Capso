@@ -65,11 +65,13 @@ public struct RecordingEffectSegment: Codable, Sendable, Identifiable, Equatable
 public enum RecordingEffectKind: String, Codable, Sendable, CaseIterable {
     case zoom
     case blur
+    case speed
 
     public var displayName: String {
         switch self {
         case .zoom: "Zoom"
         case .blur: "Blur"
+        case .speed: "Speed"
         }
     }
 }
@@ -77,11 +79,13 @@ public enum RecordingEffectKind: String, Codable, Sendable, CaseIterable {
 public enum RecordingEffectPayload: Codable, Sendable, Equatable {
     case zoom(ZoomEffectPayload)
     case blur(BlurEffectPayload)
+    case speed(SpeedEffectPayload)
 
     public var kind: RecordingEffectKind {
         switch self {
         case .zoom: .zoom
         case .blur: .blur
+        case .speed: .speed
         }
     }
 
@@ -99,6 +103,8 @@ public enum RecordingEffectPayload: Codable, Sendable, Equatable {
             self = .zoom(try container.decode(ZoomEffectPayload.self, forKey: .payload))
         case .blur:
             self = .blur(try container.decode(BlurEffectPayload.self, forKey: .payload))
+        case .speed:
+            self = .speed(try container.decode(SpeedEffectPayload.self, forKey: .payload))
         }
     }
 
@@ -110,6 +116,8 @@ public enum RecordingEffectPayload: Codable, Sendable, Equatable {
         case .zoom(let payload):
             try container.encode(payload, forKey: .payload)
         case .blur(let payload):
+            try container.encode(payload, forKey: .payload)
+        case .speed(let payload):
             try container.encode(payload, forKey: .payload)
         }
     }
@@ -174,7 +182,40 @@ public struct BlurEffectPayload: Codable, Sendable, Equatable {
     }
 }
 
+public struct SpeedEffectPayload: Codable, Sendable, Equatable {
+    public static let ratePresets: [Double] = [0.5, 1.25, 1.5, 2.0, 4.0]
+    public static let rateRange: ClosedRange<Double> = 0.25...8.0
+
+    /// 2 plays twice as fast.
+    public var rate: Double
+    public var muteAudio: Bool
+
+    public init(rate: Double = 2.0, muteAudio: Bool = false) {
+        self.rate = rate
+        self.muteAudio = muteAudio
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        rate = try c.decode(Double.self, forKey: .rate)
+        muteAudio = try c.decodeIfPresent(Bool.self, forKey: .muteAudio) ?? false
+    }
+
+    public var clampedRate: Double {
+        min(max(Self.rateRange.lowerBound, rate), Self.rateRange.upperBound)
+    }
+
+    public var formattedRate: String {
+        String(format: "%g×", clampedRate)
+    }
+}
+
 public extension Array where Element == RecordingEffectSegment {
+    var speedSegments: [RecordingEffectSegment] {
+        filter { $0.kind == .speed }
+            .sorted { ($0.startTime, $0.endTime) < ($1.startTime, $1.endTime) }
+    }
+
     var zoomSegments: [ZoomSegment] {
         compactMap(\.zoomSegment)
             .sorted { lhs, rhs in

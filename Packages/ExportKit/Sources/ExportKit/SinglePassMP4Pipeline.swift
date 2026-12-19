@@ -5,7 +5,7 @@ import Foundation
 import os
 import SharedKit
 
-/// Writes an MP4 in one decode/encode pass: cuts, compositing, scaling, codec
+/// Writes an MP4 in one decode/encode pass: cuts, speed changes, compositing, scaling, codec
 /// conversion and audio mix-down all happen between a single reader and writer.
 enum SinglePassMP4Pipeline {
     typealias ProgressHandler = @Sendable (Double) -> Void
@@ -15,6 +15,7 @@ enum SinglePassMP4Pipeline {
     static func export(
         source: URL,
         trimRegions: [TrimRegion] = [],
+        speedSegments: [RecordingEffectSegment] = [],
         timeRange: CMTimeRange? = nil,
         effects: FrameEffects? = nil,
         quality: ExportQuality,
@@ -41,7 +42,7 @@ enum SinglePassMP4Pipeline {
         }
 
         let keptRanges = TrimRegion.keptRanges(duration: duration.seconds, removing: trimRegions)
-        let isUncut = CompositionTimeline(keptRanges: keptRanges)
+        let isUncut = CompositionTimeline(keptRanges: keptRanges, speedSegments: speedSegments)
             .isFullUnmodified(sourceDuration: duration.seconds)
 
         let canPassThrough = effects == nil && isUncut
@@ -68,6 +69,7 @@ enum SinglePassMP4Pipeline {
                     video: video,
                     audioTracks: audioTracks,
                     keptRanges: clip(keptRanges, to: playRange),
+                    speedSegments: speedSegments,
                     isFullRange: isUncut && playRange == fullRange,
                     effects: effects,
                     quality: quality,
@@ -158,6 +160,7 @@ enum SinglePassMP4Pipeline {
         video: SourceVideo,
         audioTracks: [MixTrack],
         keptRanges: [TrimRegion.TimeRange],
+        speedSegments: [RecordingEffectSegment],
         isFullRange: Bool,
         effects: FrameEffects?,
         quality: ExportQuality,
@@ -174,7 +177,9 @@ enum SinglePassMP4Pipeline {
 
         if !isFullRange {
             status?(ExportStatus(stage: .trimming, fractionCompleted: 0.02))
-            let built = try await CompositionTimeline.buildComposition(from: asset, keptRanges: keptRanges)
+            let built = try await CompositionTimeline.buildComposition(
+                from: asset, keptRanges: keptRanges, speedSegments: speedSegments
+            )
             guard let track = try await built.composition.loadTracks(withMediaType: .video).first else {
                 throw ExportError.frameExtractionFailed
             }
@@ -187,6 +192,7 @@ enum SinglePassMP4Pipeline {
 
         let contentSize = effects?.compositor.outputSize ?? video.displaySize
         let targetSize = ExportEncodingProfile.targetDimensions(sourceSize: contentSize, quality: quality)
+        let fps = timeline.hasSpeedChanges ? video.steadyFPS : video.fps
         let output: AVAssetReaderOutput
         var encodedSize = targetSize
         var transform = CGAffineTransform.identity
@@ -201,10 +207,23 @@ enum SinglePassMP4Pipeline {
                 for: workingAsset,
                 timeline: timeline,
                 targetSize: targetSize,
-                fps: video.fps
+                fps: fps
             )
             output = compositionOutput
             colorProperties = FrameEffects.outputColorProperties
+        } else if timeline.hasSpeedChanges {
+            // Read at a fixed rate: sped-up parts would otherwise pack in every source frame.
+            let compositionOutput = AVAssetReaderVideoCompositionOutput(
+                videoTracks: [videoTrack],
+                videoSettings: [
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                ]
+            )
+            let composition = try await AVMutableVideoComposition.videoComposition(withPropertiesOf: workingAsset)
+            composition.renderSize = video.displaySize
+            composition.useFixedFrameRate(fps)
+            compositionOutput.videoComposition = composition
+            output = compositionOutput
         } else {
             output = AVAssetReaderTrackOutput(
                 track: videoTrack,
@@ -217,7 +236,7 @@ enum SinglePassMP4Pipeline {
 
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings(
             size: encodedSize,
-            fps: video.fps,
+            fps: fps,
             quality: quality,
             codec: codec,
             colorProperties: colorProperties
@@ -331,6 +350,8 @@ enum SinglePassMP4Pipeline {
             AVLinearPCMIsNonInterleaved: false,
             AVLinearPCMIsBigEndianKey: false,
         ])
+        // Keeps voices at their natural pitch where the speed changes.
+        output.audioTimePitchAlgorithm = .spectral
         if hasCustomVolume(tracks) {
             let mix = AVMutableAudioMix()
             mix.inputParameters = tracks.map { track, volume in
@@ -357,21 +378,29 @@ struct SourceVideo {
     let track: AVAssetTrack
     let naturalSize: CGSize
     let preferredTransform: CGAffineTransform
+    /// The average, which is low for a recording of a mostly still screen.
     let fps: Double
+    /// The rate at which the video's closest frames follow each other, for rendering at an
+    /// even rate without dropping movement.
+    let steadyFPS: Double
     let formatDescription: CMFormatDescription?
 
     static func load(from asset: AVAsset) async throws -> SourceVideo {
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
             throw ExportError.frameExtractionFailed
         }
-        let (naturalSize, transform, rate, formats) = try await track.load(
-            .naturalSize, .preferredTransform, .nominalFrameRate, .formatDescriptions
+        let (naturalSize, transform, rate, minFrameDuration, formats) = try await track.load(
+            .naturalSize, .preferredTransform, .nominalFrameRate, .minFrameDuration, .formatDescriptions
         )
+        let fps = rate > 0 ? Double(rate) : 30
+        let peakFPS = minFrameDuration.seconds > 0 ? 1 / minFrameDuration.seconds : fps
         return SourceVideo(
             track: track,
             naturalSize: naturalSize,
             preferredTransform: transform,
-            fps: rate > 0 ? Double(rate) : 30,
+            fps: fps,
+            // Capped, as uneven timing can bring two frames arbitrarily close.
+            steadyFPS: max(fps, min(60, peakFPS)),
             formatDescription: formats.first
         )
     }

@@ -31,6 +31,7 @@ enum GIFExporter {
     static func export(
         source: URL,
         trimRegions: [TrimRegion] = [],
+        speedSegments: [RecordingEffectSegment] = [],
         effects: FrameEffects? = nil,
         quality: ExportQuality,
         destination: URL,
@@ -41,6 +42,7 @@ enum GIFExporter {
             try await encode(
                 source: source,
                 trimRegions: trimRegions,
+                speedSegments: speedSegments,
                 effects: effects,
                 quality: quality,
                 destination: stagingURL,
@@ -56,6 +58,7 @@ enum GIFExporter {
     private static func encode(
         source: URL,
         trimRegions: [TrimRegion],
+        speedSegments: [RecordingEffectSegment],
         effects: FrameEffects?,
         quality: ExportQuality,
         destination: URL,
@@ -79,10 +82,12 @@ enum GIFExporter {
         guard totalSeconds > 0 else { throw ExportError.frameExtractionFailed }
 
         let keptRanges = TrimRegion.keptRanges(duration: totalSeconds, removing: trimRegions)
-        var timeline = CompositionTimeline(keptRanges: keptRanges)
+        var timeline = CompositionTimeline(keptRanges: keptRanges, speedSegments: speedSegments)
         if !timeline.isFullUnmodified(sourceDuration: totalSeconds) {
             status?(ExportStatus(stage: .trimming, fractionCompleted: 0.02))
-            let built = try await CompositionTimeline.buildComposition(from: asset, keptRanges: keptRanges)
+            let built = try await CompositionTimeline.buildComposition(
+                from: asset, keptRanges: keptRanges, speedSegments: speedSegments
+            )
             guard let track = try await built.composition.loadTracks(withMediaType: .video).first else {
                 throw ExportError.frameExtractionFailed
             }
@@ -134,7 +139,7 @@ enum GIFExporter {
                     sourceSize: effects.compositor.outputSize,
                     quality: .maximum
                 ),
-                fps: video.fps
+                fps: timeline.hasSpeedChanges ? video.steadyFPS : video.fps
             )
             frameOutput = output
         } else {

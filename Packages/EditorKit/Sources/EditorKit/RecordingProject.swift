@@ -159,12 +159,24 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         self.createdAt = createdAt
     }
 
-    /// The playback/export duration after all trim regions are removed.
+    /// The parts left after trimming, with their playback speeds.
+    public var speedMap: TimelineSpeedMap {
+        TimelineSpeedMap(
+            keptRanges: TrimRegion.keptRanges(duration: videoDuration, removing: trimRegions),
+            speedSegments: effectSegments
+        )
+    }
+
+    /// Whether any kept part plays at another speed or has its audio muted.
+    public var hasSpeedChanges: Bool {
+        speedMap.pieces.contains { !$0.isUnmodified }
+    }
+
+    /// The playback/export duration after trims and speed changes.
     ///
     /// Guaranteed to be non-negative. Overlapping regions are only counted once.
     public var effectiveDuration: TimeInterval {
-        TrimRegion.keptRanges(duration: videoDuration, removing: trimRegions)
-            .reduce(0.0) { $0 + $1.duration }
+        speedMap.effectiveDuration
     }
 
     public static let cursorScaleRange = 0.5...2.5

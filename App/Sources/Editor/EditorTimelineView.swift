@@ -156,7 +156,7 @@ struct EditorTimelineView: View {
                     .foregroundStyle(.tertiary)
             }
             Spacer()
-            if coordinator.project.effectiveDuration < coordinator.duration {
+            if abs(coordinator.project.effectiveDuration - coordinator.duration) > 0.001 {
                 Text("Duration: \(coordinator.formatTime(coordinator.project.effectiveDuration))")
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(.secondary)

@@ -127,6 +127,7 @@ final class EditorCoordinator {
         }
         let asset = AVURLAsset(url: project.sourceVideoURL)
         self.playerItem = AVPlayerItem(asset: asset)
+        playerItem.audioTimePitchAlgorithm = .spectral
         self.player = AVPlayer(playerItem: playerItem)
         self.cameraPlayer = project.cameraVideoURL.map { url in
             let player = AVPlayer(url: url)
@@ -421,8 +422,10 @@ final class EditorCoordinator {
             guard let self else { return }
             Task { @MainActor [capturedTime] in
                 self.currentTime = capturedTime
-                self.player.play()
-                self.cameraPlayer?.play()
+                let speed = self.project.speedMap.speed(atSourceTime: capturedTime)
+                self.player.isMuted = speed.muteAudio
+                self.player.rate = Float(speed.rate)
+                self.cameraPlayer?.rate = Float(speed.rate)
                 self.isPlaying = true
             }
         }
@@ -432,6 +435,17 @@ final class EditorCoordinator {
         player.pause()
         cameraPlayer?.pause()
         isPlaying = false
+    }
+
+    /// Keeps both players at the speed of the part being played. One that stopped by itself
+    /// stays stopped. Muting the player leaves the tracks' own mix alone.
+    private func applyPlaybackSpeed(at time: TimeInterval) {
+        let speed = project.speedMap.speed(atSourceTime: time)
+        let rate = Float(speed.rate)
+        if player.isMuted != speed.muteAudio { player.isMuted = speed.muteAudio }
+        for player in [player, cameraPlayer].compactMap({ $0 }) where player.rate != 0 && player.rate != rate {
+            player.rate = rate
+        }
     }
 
     func seek(to time: TimeInterval) {
@@ -465,10 +479,12 @@ final class EditorCoordinator {
     private func correctCameraDrift(at time: TimeInterval) {
         guard let cameraPlayer, !isCameraSeeking else { return }
         let target = cameraTime(for: time)
-        guard abs(cameraPlayer.currentTime().seconds - target) > 0.08 else { return }
+        let rate = project.speedMap.speed(atSourceTime: time).rate
+        // The same delay in reading the clocks spans more of the video at a higher speed.
+        guard abs(cameraPlayer.currentTime().seconds - target) > 0.08 * max(1, rate) else { return }
         seekCamera(to: target)
         // It stops by itself at its end, which may come before the recording's.
-        if target == time { cameraPlayer.play() }
+        if target == time { cameraPlayer.rate = Float(rate) }
     }
 
     // MARK: - Trim
@@ -489,12 +505,7 @@ final class EditorCoordinator {
 
     /// `currentTime` on the edited timeline, so it never exceeds `project.effectiveDuration`.
     var effectiveCurrentTime: TimeInterval {
-        var elapsed: TimeInterval = 0
-        for range in TrimRegion.keptRanges(duration: duration, removing: project.trimRegions) {
-            guard currentTime > range.start else { break }
-            elapsed += min(currentTime, range.end) - range.start
-        }
-        return elapsed
+        project.speedMap.effectiveTime(forSourceTime: currentTime)
     }
 
     func setHeadTrim(to time: TimeInterval) {
@@ -651,6 +662,22 @@ final class EditorCoordinator {
         selectedCutRegionID = nil
     }
 
+    /// Uses the first free stretch at or after `time`, as speed segments can't overlap.
+    func addSpeedSegment(at time: TimeInterval) {
+        let others = project.effectSegments.speedSegments
+        var start = max(0, time)
+        for other in others where other.endTime > start && other.startTime < start + 0.5 {
+            start = other.endTime
+        }
+        let next = others.first { $0.startTime >= start }?.startTime ?? duration
+        let end = min(start + 3.0, next, duration)
+        guard end - start >= 0.5 else { return }
+        let segment = RecordingEffectSegment(startTime: start, endTime: end, payload: .speed(SpeedEffectPayload()))
+        mutateProject { $0.effectSegments.append(segment) }
+        selectedEffectSegmentID = segment.id
+        selectedCutRegionID = nil
+    }
+
     // MARK: - Auto-zoom
 
     /// True when the project has cursor telemetry available for auto-detection.
@@ -712,6 +739,29 @@ final class EditorCoordinator {
         if selectedEffectSegmentID == id { selectedEffectSegmentID = nil }
     }
 
+    /// Returns `false` when nothing on the timeline is selected.
+    func removeSelectedSegment() -> Bool {
+        if let cut = selectedCutRegion {
+            removeTrimRegion(id: cut.id)
+        } else if let segment = selectedEffectSegment {
+            removeEffectSegment(id: segment.id)
+        } else {
+            return false
+        }
+        return true
+    }
+
+    /// How far a segment may reach. Speed segments stop at their neighbours.
+    private func timelineLimits(for segment: RecordingEffectSegment) -> (lower: TimeInterval, upper: TimeInterval) {
+        guard segment.kind == .speed else { return (0, duration) }
+        let speeds = project.effectSegments.speedSegments
+        guard let index = speeds.firstIndex(where: { $0.id == segment.id }) else { return (0, duration) }
+        let previousEnd = speeds[..<index].map(\.endTime).max() ?? 0
+        let nextStart = index + 1 < speeds.count ? speeds[index + 1].startTime : duration
+        // Segments that already overlap are left where they are.
+        return (min(previousEnd, segment.startTime), max(nextStart, segment.endTime))
+    }
+
     func moveZoomSegment(id: UUID, to newStart: TimeInterval) {
         moveEffectSegment(id: id, to: newStart)
     }
@@ -719,7 +769,8 @@ final class EditorCoordinator {
     func moveEffectSegment(id: UUID, to newStart: TimeInterval) {
         guard let index = project.effectSegments.firstIndex(where: { $0.id == id }) else { return }
         let dur = project.effectSegments[index].duration
-        let clamped = max(0, min(duration - dur, newStart))
+        let limits = timelineLimits(for: project.effectSegments[index])
+        let clamped = max(limits.lower, min(limits.upper - dur, newStart))
         updateProject {
             $0.effectSegments[index].startTime = clamped
             $0.effectSegments[index].endTime = clamped + dur
@@ -732,12 +783,13 @@ final class EditorCoordinator {
 
     func resizeEffectSegment(id: UUID, newStart: TimeInterval? = nil, newEnd: TimeInterval? = nil) {
         guard let index = project.effectSegments.firstIndex(where: { $0.id == id }) else { return }
+        let limits = timelineLimits(for: project.effectSegments[index])
         updateProject { project in
             if let newStart {
-                project.effectSegments[index].startTime = max(0, min(project.effectSegments[index].endTime - 0.5, newStart))
+                project.effectSegments[index].startTime = max(limits.lower, min(project.effectSegments[index].endTime - 0.5, newStart))
             }
             if let newEnd {
-                project.effectSegments[index].endTime = min(duration, max(project.effectSegments[index].startTime + 0.5, newEnd))
+                project.effectSegments[index].endTime = min(limits.upper, max(project.effectSegments[index].startTime + 0.5, newEnd))
             }
         }
     }
@@ -768,6 +820,24 @@ final class EditorCoordinator {
               case .blur(var payload) = project.effectSegments[index].payload else { return }
         payload.rect = rect.clamped(minSize: 0.04)
         updateProject { $0.effectSegments[index].payload = .blur(payload) }
+    }
+
+    func updateSpeedRate(id: UUID, rate: Double) {
+        updateSpeed(id: id) {
+            $0.rate = rate
+            $0.rate = $0.clampedRate
+        }
+    }
+
+    func updateSpeedMuteAudio(id: UUID, muteAudio: Bool) {
+        updateSpeed(id: id) { $0.muteAudio = muteAudio }
+    }
+
+    private func updateSpeed(id: UUID, _ update: (inout SpeedEffectPayload) -> Void) {
+        guard let index = project.effectSegments.firstIndex(where: { $0.id == id }),
+              case .speed(var payload) = project.effectSegments[index].payload else { return }
+        update(&payload)
+        mutateProject { $0.effectSegments[index].payload = .speed(payload) }
     }
 
     // MARK: - Cursor Timeline
@@ -830,8 +900,10 @@ final class EditorCoordinator {
     // MARK: - Export
 
     /// Use CompositorExporter when visual effects need to be baked into the export.
+    /// Speed changes alone only need re-encoding.
     var hasCompositingEffects: Bool {
-        project.backgroundStyle.enabled || !project.effectSegments.isEmpty || shouldRenderCursorOverlay
+        project.backgroundStyle.enabled || project.effectSegments.contains { $0.kind != .speed }
+            || shouldRenderCursorOverlay
             || project.hasVisibleCameraOverlay
     }
 
@@ -914,12 +986,13 @@ final class EditorCoordinator {
                 status: status
             )
         }
-        if !project.trimRegions.isEmpty {
+        if !project.trimRegions.isEmpty || project.hasSpeedChanges {
             switch format {
             case .mp4:
                 return try await CutExporter.exportMP4(
                     source: project.sourceVideoURL,
                     trimRegions: project.trimRegions,
+                    speedSegments: project.effectSegments.speedSegments,
                     quality: quality,
                     codec: codec,
                     audioMix: project.audioTracks,
@@ -931,6 +1004,7 @@ final class EditorCoordinator {
                 return try await CutExporter.exportGIF(
                     source: project.sourceVideoURL,
                     trimRegions: project.trimRegions,
+                    speedSegments: project.effectSegments.speedSegments,
                     quality: quality,
                     destination: destination,
                     progress: progress,
@@ -1047,6 +1121,8 @@ final class EditorCoordinator {
                 if time >= self.effectiveEndTime - 0.03 {
                     self.pause()
                     self.currentTime = self.effectiveEndTime
+                } else {
+                    self.applyPlaybackSpeed(at: time)
                 }
             }
         }
