@@ -91,17 +91,18 @@ final class CaptureAllInOneChromeTests: XCTestCase {
         spin()
         XCTAssertTrue(session.isEditingText)
 
-        // Drag the font-size slider.
+        // Press near the end of the font-size slider. The press alone sets the value:
+        // sliders that track inside mouseDown ignore drags sent afterwards.
+        let initialFontSize = session.textFontSize
         let track = try frameOfControl(width: 92, in: panel)
         let end = NSPoint(x: track.maxX - 4, y: track.midY)
-        NSApp.sendEvent(try mouse(.leftMouseDown, at: NSPoint(x: track.midX, y: track.midY), in: panel))
-        spin()
-        NSApp.sendEvent(try mouse(.leftMouseDragged, at: end, in: panel))
-        spin()
-        NSApp.sendEvent(try mouse(.leftMouseUp, at: end, in: panel))
-        spin()
-        XCTAssertGreaterThan(session.textFontSize, 100)
-        assertTextKeepsFocus(textView, in: canvasWindow, canvas: canvas)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseDragged, .leftMouseUp] {
+            NSApp.sendEvent(try mouse(type, at: end, in: panel))
+            spin()
+            assertTextKeepsFocus(textView, in: canvasWindow, canvas: canvas)
+        }
+        XCTAssertEqual(initialFontSize, 48)
+        XCTAssertGreaterThan(session.textFontSize, 90)
 
         // Click the first tool button (Select) of the main bar.
         let button = try frameOfControl(width: 29, in: panel)
@@ -122,14 +123,18 @@ final class CaptureAllInOneChromeTests: XCTestCase {
             .filter(\.isVisible)
             .compactMap { $0.contentView as? AllInOneSelectionOverlayView }.first)
         let start = panel.frame
-        let selection = CGRect(x: 200, y: 400, width: 400, height: 260)
+        let selection = try makeSelection()
 
         selectionView.onSelectionPreviewChanged?(selection.offsetBy(dx: 0, dy: 30))
         XCTAssertEqual(panel.frame, start.offsetBy(dx: 0, dy: 30))
 
-        // The animated move returns before it finishes, and a drag overrides it.
+        // Headless displays may apply the animated frame at once, so check that the call
+        // doesn't block for the animation rather than where the panel is when it returns.
+        let callStart = ProcessInfo.processInfo.systemUptime
         selectionView.onSelectionChanged?(selection.offsetBy(dx: 0, dy: 90))
-        XCTAssertNotEqual(panel.frame, start.offsetBy(dx: 0, dy: 90))
+        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - callStart, 0.12)
+
+        // A drag that starts right away wins over the animation.
         selectionView.onSelectionPreviewChanged?(selection.offsetBy(dx: 0, dy: 10))
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.3))
         XCTAssertEqual(panel.frame, start.offsetBy(dx: 0, dy: 10))
@@ -214,10 +219,16 @@ final class CaptureAllInOneChromeTests: XCTestCase {
         ))
     }
 
+    /// Leaves room for the panel below and for moving up by 90 pt, even on a small CI display.
+    private func makeSelection() throws -> CGRect {
+        let screen = try XCTUnwrap(NSScreen.main)
+        return CGRect(x: 200, y: screen.visibleFrame.minY - screen.frame.minY + 130, width: 400, height: 160)
+    }
+
     private func makeToolbar() throws -> CaptureAllInOneToolbarWindow {
         let screen = try XCTUnwrap(NSScreen.main)
         return CaptureAllInOneToolbarWindow(
-            selectionRect: CGRect(x: 200, y: 400, width: 400, height: 260),
+            selectionRect: try makeSelection(),
             screen: screen,
             presets: [.freeform],
             activePreset: .freeform,
