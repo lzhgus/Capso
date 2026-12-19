@@ -17,7 +17,7 @@ struct QuickAccessSettingsView: View {
                             Text("Preview Position")
                                 .font(.system(size: 13))
                                 .foregroundStyle(.primary)
-                            Text("Where the floating preview appears")
+                            Text("Applies to screenshot and recording previews")
                                 .font(.system(size: 11))
                                 .foregroundStyle(.tertiary)
                         }
@@ -41,9 +41,9 @@ struct QuickAccessSettingsView: View {
                 }
             }
 
-            SettingGroup(title: "Auto-Close") {
+            SettingGroup(title: "Screenshot Previews") {
                 SettingCard {
-                    SettingRow(label: "Auto-Close Preview", sublabel: "Dismiss after timeout") {
+                    SettingRow(label: "Auto-Close Preview", sublabel: "Unsaved recordings stay open") {
                         Toggle("", isOn: $viewModel.quickAccessAutoClose)
                             .toggleStyle(.switch)
                             .controlSize(.small)

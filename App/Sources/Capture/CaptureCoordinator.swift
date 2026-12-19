@@ -1,6 +1,5 @@
 // App/Sources/Capture/CaptureCoordinator.swift
 import AppKit
-import Combine
 import CoreImage
 import Observation
 import os
@@ -16,7 +15,6 @@ import ShareKit
 @Observable
 final class CaptureCoordinator {
     private let settings: AppSettings
-    private let pointerLocation: () -> NSPoint
     private let capturePasteboard: NSPasteboard
     private var overlayWindows: [CaptureOverlayWindow] = []
     private var isSelectionFlowStarting = false
@@ -25,20 +23,12 @@ final class CaptureCoordinator {
     private var windowEnumerationTask: Task<Void, Never>?
     private var selectionGeneration: UInt64 = 0
     private var clipboardWriteGeneration: UInt64 = 0
-    /// Stack of active preview windows:
-    /// - `[0]` is the OLDEST preview, anchored at the bottom-left primary slot
-    /// - `[N]` is the NEWEST preview, sitting at the top of the visual stack
-    /// - New captures append to the end, growing the stack upward
-    /// - When the stack overflows, `[0]` (the oldest) slides off-screen to
-    ///   the left and the rest shift down one slot
-    private var quickAccessWindows: [QuickAccessWindow] = []
-    @ObservationIgnored private var quickAccessHideDepth = 0
-    @ObservationIgnored private var hiddenQuickAccessWindows: [QuickAccessWindow] = []
-    @ObservationIgnored private var deferredQuickAccessPresentations: [(window: QuickAccessWindow, sourceFrame: NSRect?)] = []
+    let previewStack: CaptureResultStack
+    private var quickAccessWindows: [QuickAccessWindow] {
+        previewStack.panels.compactMap { $0 as? QuickAccessWindow }
+    }
     @ObservationIgnored private var quickAccessHideCommitTask: Task<Void, Never>?
     @ObservationIgnored private var quickAccessHideCommitGeneration: UInt64 = 0
-    @ObservationIgnored private var quickAccessDisplayTimer: Timer?
-    @ObservationIgnored private var quickAccessDisplayChanges: AnyCancellable?
     /// Brings back the last Quick Access screenshot that was closed, timed out or pushed out of the stack.
     /// ponytail: only the last one, so at most one extra screenshot is kept in memory.
     private var reopenLastClosedQuickAccess: (() -> Void)?
@@ -128,8 +118,9 @@ final class CaptureCoordinator {
         pointerLocation: @escaping () -> NSPoint = { NSEvent.mouseLocation }
     ) {
         self.settings = settings
-        self.pointerLocation = pointerLocation
         self.capturePasteboard = capturePasteboard
+        previewStack = CaptureResultStack(settings: settings, pointerLocation: pointerLocation)
+        previewStack.isSelecting = { [weak self] in self?.isCaptureSelectionActive ?? false }
     }
 
     private func rememberSourceApplication() {
@@ -919,7 +910,7 @@ final class CaptureCoordinator {
     }
 
     private var quickAccessExclusionWindows: [NSWindow] {
-        quickAccessWindows + quickAccessWindows.compactMap(\.activeTransitionWindow)
+        previewStack.panels + previewStack.panels.compactMap(\.activeTransitionWindow)
     }
 
     private func startFrozenWindowSelection() {
@@ -1744,22 +1735,13 @@ final class CaptureCoordinator {
     /// captures so cards remain hidden until every active sampling interval
     /// finishes, and defer any newly created cards until then.
     func withQuickAccessHidden<T>(_ operation: @MainActor () async throws -> T) async rethrows -> T {
-        quickAccessHideDepth += 1
+        let hidPanels = previewStack.beginCapture()
         defer {
-            quickAccessHideDepth -= 1
-            if quickAccessHideDepth == 0 {
-                quickAccessHideCommitTask = nil
-                restoreQuickAccessAfterCapture()
-            }
+            if previewStack.endCapture() { quickAccessHideCommitTask = nil }
         }
 
-        let newlyVisibleWindows = quickAccessWindows.filter { window in
-            window.isVisibleOrTransitioning && !hiddenQuickAccessWindows.contains { $0 === window }
-        }
-        if !newlyVisibleWindows.isEmpty {
+        if hidPanels {
             needsOverlayDismissCommitWait = false
-            hiddenQuickAccessWindows.append(contentsOf: newlyVisibleWindows)
-            hideQuickAccessWindowsImmediately(newlyVisibleWindows)
             CATransaction.flush()
             // Wait one display frame asynchronously so WindowServer commits the
             // orderOut before display capture runs, without blocking the main thread.
@@ -1786,26 +1768,6 @@ final class CaptureCoordinator {
         }
 
         return try await operation()
-    }
-
-    private func restoreQuickAccessAfterCapture() {
-        let windowsToRestore = hiddenQuickAccessWindows
-        hiddenQuickAccessWindows = []
-        let deferredPresentations = deferredQuickAccessPresentations
-        deferredQuickAccessPresentations = []
-
-        for window in windowsToRestore where quickAccessWindows.contains(where: { $0 === window }) {
-            window.restoreAfterCapture()
-        }
-        for presentation in deferredPresentations where quickAccessWindows.contains(where: { $0 === presentation.window }) {
-            presentation.window.show(from: presentation.sourceFrame)
-        }
-    }
-
-    /// Suppress window transitions and cancel any in-flight flying snapshot so
-    /// Quick Access pixels cannot leak into the capture.
-    private func hideQuickAccessWindowsImmediately(_ windows: [QuickAccessWindow]) {
-        windows.forEach { $0.hideImmediatelyForCapture() }
     }
 
     private func showFreezeWindows(_ frozenScreens: [(NSScreen, CGImage)], flush: Bool = true) {
@@ -2608,7 +2570,7 @@ final class CaptureCoordinator {
         let deliveryConfig = currentDeliveryConfiguration()
         let showPreview = settings.screenshotShowPreview
         let shouldAutoUpload = settings.cloudShareAutoUploadEnabled && shareCoordinator != nil
-        let targetDisplayScale = quickAccessTargetScreen(for: result)?.backingScaleFactor ?? 2
+        let targetDisplayScale = previewStack.targetScreen(for: result.displayID)?.backingScaleFactor ?? 2
         let pasteboard = capturePasteboard
         let willWriteClipboard = action == .clipboard || action == .default
         let clipboardRequest = willWriteClipboard ? beginClipboardWriteRequest(for: pasteboard) : nil
@@ -2729,11 +2691,8 @@ final class CaptureCoordinator {
                         prepareDelivery(outputResult, captureID, deliveryConfig)
                     }.value
                     if deliveryConfig.autoSave {
-                        if let savedURL = payload.savedFileURL {
-                            window.isAutoSavePending = false
-                            window.preferredFileURL = savedURL
-                        } else {
-                            window.handleAutoSaveFailure()
+                        window.finishAutoSave(url: payload.savedFileURL, failureReason: payload.saveFailure)
+                        if payload.savedFileURL == nil {
                             self.showToast(
                                 String(localized: "Failed to save screenshot"),
                                 icon: "exclamationmark.triangle.fill",
@@ -2840,13 +2799,17 @@ final class CaptureCoordinator {
                 pasteboard: capturePasteboard
             )
             if settings.screenshotShowPreview {
-                showQuickAccess(
+                let window = showQuickAccess(
                     for: outputResult,
                     captureID: captureID,
                     autoUpload: shouldAutoUpload,
                     preferredFileURL: delivery.savedFileURL,
-                    animationSourceFrame: quickAccessAnimationSourceFrame(for: outputResult)
+                    animationSourceFrame: quickAccessAnimationSourceFrame(for: outputResult),
+                    isAutoSavePending: delivery.saveFailure != nil
                 )
+                if let failure = delivery.saveFailure {
+                    window.finishAutoSave(url: nil, failureReason: failure)
+                }
             } else if shouldAutoUpload, let coord = shareCoordinator {
                 Task {
                     await self.performShareAfterCapture(
@@ -2877,19 +2840,6 @@ final class CaptureCoordinator {
         return NSSound(named: "Pop")
     }()
 
-    private func quickAccessTargetScreen(for result: CaptureResult) -> NSScreen? {
-        let screens = NSScreen.screens
-        let pointerDisplayID = settings.quickAccessFollowsPointer
-            ? QuickAccessStackGeometry.destinationDisplayID(
-                for: pointerLocation(),
-                displays: screens.map { ($0.displayID, $0.frame) },
-                currentDisplayIDs: [result.displayID]
-            )
-            : nil
-        let previewDisplayID = pointerDisplayID ?? result.displayID
-        return screens.first { $0.displayID == previewDisplayID }
-    }
-
     @discardableResult
     func showQuickAccess(
         for result: CaptureResult,
@@ -2902,27 +2852,14 @@ final class CaptureCoordinator {
         isAutoSavePending: Bool = false,
         dragFileStore: QuickAccessDragFileStore = .shared
     ) -> QuickAccessWindow {
-        // If the stack is full, evict the oldest (the one anchored at the
-        // bottom slot) with a slide-off-left animation. The remaining
-        // previews will slide down one slot as part of the restack below.
-        while quickAccessWindows.count >= maxQuickAccessStackSize {
-            let oldest = quickAccessWindows.removeFirst()
-            hiddenQuickAccessWindows.removeAll { $0 === oldest }
-            deferredQuickAccessPresentations.removeAll { $0.window === oldest }
+        while quickAccessWindows.count >= maxQuickAccessStackSize,
+              let oldest = quickAccessWindows.first(where: { !$0.delivery.isBusy && $0.delivery.failed == nil }) {
+            previewStack.remove(oldest)
             oldest.onDismissedUnused?()
             oldest.slideOffLeftAndClose()
         }
 
-        let screens = NSScreen.screens
-        let pointerDisplayID = settings.quickAccessFollowsPointer
-            ? QuickAccessStackGeometry.destinationDisplayID(
-                for: pointerLocation(),
-                displays: screens.map { ($0.displayID, $0.frame) },
-                currentDisplayIDs: [result.displayID]
-            )
-            : nil
-        let previewDisplayID = pointerDisplayID ?? result.displayID
-        let previewScreen = screens.first { $0.displayID == previewDisplayID }
+        let previewScreen = previewStack.targetScreen(for: result.displayID)
         let window = QuickAccessWindow(
             result: result,
             settings: settings,
@@ -2938,20 +2875,25 @@ final class CaptureCoordinator {
         // All callbacks capture the specific `window` weakly so the right
         // stack slot gets dismissed — not whichever one happens to be newest.
         window.onCopy = { [weak self, weak window] in
-            guard let self, let window else { return }
+            guard let self, let window, !window.isClosing, window.delivery.begin(.copy) != nil else { return }
+            window.suspendAutoDismiss()
             let preferred = window.preferredFileURL ?? preferredFileURL
             let clipboardRequest = self.beginClipboardWriteRequest(for: pasteboard)
-            if self.settings.screenshotClipboardContent == .filePath,
-               let preferred,
+            let config = self.currentDeliveryConfiguration()
+            @MainActor func deliver(_ payload: DeliveryClipboardPayload?) {
+                if self.writeClipboardPayload(payload, to: pasteboard, request: clipboardRequest) {
+                    window.delivery.finish()
+                    self.dismissQuickAccessWindow(window)
+                } else {
+                    window.delivery.fail(String(localized: "The clipboard could not be updated."))
+                }
+            }
+            if config.clipboardContent == .filePath, let preferred,
                FileManager.default.isReadableFile(atPath: preferred.path) {
-                _ = self.writeClipboardPayload(.fileURL(preferred), to: pasteboard, request: clipboardRequest)
-                self.dismissQuickAccessWindow(window)
+                deliver(.fileURL(preferred))
                 return
             }
-            let config = self.currentDeliveryConfiguration()
-            self.dismissQuickAccessWindow(window)
-            Task { @MainActor [weak self] in
-                guard let self else { return }
+            Task { @MainActor in
                 let payload = await Task.detached(priority: .userInitiated) {
                     Self.prepareClipboardPayload(
                         for: result,
@@ -2961,36 +2903,29 @@ final class CaptureCoordinator {
                         dragFileStore: dragFileStore
                     )
                 }.value
-                _ = self.writeClipboardPayload(payload, to: pasteboard, request: clipboardRequest)
+                deliver(payload)
             }
         }
-        var isSavingCard = false
         window.onSave = { [weak self, weak window] in
-            guard let self, let window, !isSavingCard else { return }
-            isSavingCard = true
+            guard let self, let window, !window.isClosing, window.delivery.begin(.save) != nil else { return }
+            window.suspendAutoDismiss()
             let config = self.currentDeliveryConfiguration()
             let clipboardRequest = (config.clipboardContent == .filePath)
                 ? self.beginClipboardWriteRequest(for: pasteboard)
                 : nil
             Task { @MainActor [weak self, weak window] in
                 guard let self, let window else { return }
-                let savedFileURL = await Task.detached(priority: .userInitiated) {
+                let outcome = await Task.detached(priority: .userInitiated) {
                     Self.encodeAndSaveScreenshot(
                         result.image,
                         sourceAppName: result.appName,
                         sourceWindowTitle: result.windowName,
                         date: result.timestamp,
                         config: config
-                    ).savedFileURL
-                }.value
-                isSavingCard = false
-                guard let savedFileURL else {
-                    self.showToast(
-                        String(localized: "Failed to save screenshot"),
-                        icon: "exclamationmark.triangle.fill",
-                        iconColor: .systemOrange,
-                        screen: window.targetScreen
                     )
+                }.value
+                guard let savedFileURL = outcome.savedFileURL else {
+                    window.delivery.fail(outcome.failure)
                     return
                 }
                 window.preferredFileURL = savedFileURL
@@ -3001,11 +2936,14 @@ final class CaptureCoordinator {
                         request: clipboardRequest
                     )
                 }
+                window.delivery.finish()
                 self.dismissQuickAccessWindow(window)
             }
         }
         window.onSaveAs = { [weak self, weak window] in
-            guard let self, let window else { return }
+            guard let self, let window, !window.isClosing, !SavePanelPresentation.isPresenting else { return }
+            let previousFailure = window.delivery.failureReason
+            guard window.delivery.begin(.save) != nil else { return }
             // The card's auto-dismiss timer does not fire during the modal
             // session, then becomes overdue and closes the card the moment
             // the panel returns. Hold it across Save As so Cancel leaves the
@@ -3017,13 +2955,20 @@ final class CaptureCoordinator {
                 date: result.timestamp,
                 sourceAppName: result.appName,
                 sourceWindowTitle: result.windowName,
-                template: self.settings.screenshotFilenameTemplate
+                template: self.settings.screenshotFilenameTemplate,
+                onFailure: { [weak window] error in window?.delivery.fail(error.localizedDescription) }
             ) { [weak self, weak window] savedFileURL in
-                guard let self, let window else { return }
+                guard let self, let window, !window.isClosing else { return }
                 guard let savedFileURL else {
-                    window.resumeAutoDismiss()
+                    if let previousFailure {
+                        window.delivery.fail(previousFailure)
+                    } else {
+                        window.delivery.finish(showSuccess: false)
+                        window.resumeAutoDismiss()
+                    }
                     return
                 }
+                window.delivery.finish()
                 if self.settings.screenshotClipboardContent == .filePath {
                     self.copyScreenshotToClipboard(
                         result,
@@ -3036,29 +2981,29 @@ final class CaptureCoordinator {
             }
         }
         window.onAnnotate = { [weak self, weak window] in
-            guard let self, let window else { return }
+            guard let self, let window, !window.delivery.isBusy, !window.isClosing else { return }
             let anchor = window.targetScreen
             self.dismissQuickAccessWindow(window)
             self.openAnnotationEditor(result, anchorScreen: anchor)
         }
         window.onPreview = { [weak self, weak window] in
-            guard let self, let window else { return }
+            guard let self, let window, !window.delivery.isBusy, !window.isClosing else { return }
             self.openQuickAccessPreview(result, anchorScreen: window.targetScreen)
         }
         window.onPin = { [weak self, weak window] in
-            guard let self, let window else { return }
+            guard let self, let window, !window.delivery.isBusy, !window.isClosing else { return }
             let anchor = window.frame
             self.dismissQuickAccessWindow(window)
             self.pinToScreen(result, anchor: anchor)
         }
         window.onOCR = { [weak self, weak window] in
-            guard let self, let window else { return }
+            guard let self, let window, !window.delivery.isBusy, !window.isClosing else { return }
             let anchor = window.targetScreen
             self.dismissQuickAccessWindow(window)
             self.ocrCoordinator?.startVisualOCR(image: result.image, anchorScreen: anchor)
         }
         window.onTranslate = { [weak self, weak window] in
-            guard let self, let window else { return }
+            guard let self, let window, !window.delivery.isBusy, !window.isClosing else { return }
             let anchor = window.targetScreen
             self.dismissQuickAccessWindow(window)
             self.translationCoordinator?.translate(image: result.image, anchorScreen: anchor)
@@ -3078,24 +3023,13 @@ final class CaptureCoordinator {
             }
         }
         window.onClose = { [weak self, weak window] in
-            guard let self, let window else { return }
+            guard let self, let window, !window.delivery.isBusy, !window.isClosing else { return }
             window.onDismissedUnused?()
             self.dismissQuickAccessWindow(window)
         }
 
-        quickAccessWindows.append(window)
-        restackQuickAccessWindows(excluding: window)
-        // A card on another display should animate in place.
-        let sourceFrame = pointerDisplayID == nil ? animationSourceFrame : nil
-        if quickAccessHideDepth > 0 {
-            deferredQuickAccessPresentations.append((window: window, sourceFrame: sourceFrame))
-        } else {
-            window.show(from: sourceFrame)
-        }
-        if quickAccessDisplayChanges == nil {
-            observeQuickAccessDisplayChanges()
-        }
-        refreshQuickAccessDisplayTracking()
+        let sourceFrame = previewScreen?.displayID == result.displayID ? animationSourceFrame : nil
+        previewStack.present(window, from: sourceFrame)
         return window
     }
 
@@ -3107,12 +3041,9 @@ final class CaptureCoordinator {
     }
 
     func closeAllQuickAccess() {
-        let windows = quickAccessWindows
-        quickAccessWindows = []
-        hiddenQuickAccessWindows = []
-        deferredQuickAccessPresentations = []
-        stopTrackingQuickAccessDisplay()
-        windows.forEach { $0.close() }
+        for window in quickAccessWindows where !window.delivery.isBusy {
+            dismissQuickAccessWindow(window)
+        }
     }
 
     func reopenQuickAccess() {
@@ -3135,106 +3066,8 @@ final class CaptureCoordinator {
     /// Remove a specific preview from the stack and close it, then slide the
     /// remaining previews on the same screen down to collapse the gap.
     private func dismissQuickAccessWindow(_ window: QuickAccessWindow) {
-        guard let idx = quickAccessWindows.firstIndex(where: { $0 === window }) else {
-            return
-        }
-        quickAccessWindows.remove(at: idx)
-        hiddenQuickAccessWindows.removeAll { $0 === window }
-        deferredQuickAccessPresentations.removeAll { $0.window === window }
+        guard previewStack.remove(window) else { return }
         window.close()
-        if quickAccessWindows.isEmpty {
-            stopTrackingQuickAccessDisplay()
-        }
-        restackQuickAccessWindows()
-    }
-
-    private func observeQuickAccessDisplayChanges() {
-        let notifications = NotificationCenter.default
-        quickAccessDisplayChanges = notifications.publisher(for: .quickAccessPointerFollowingChanged, object: settings)
-            .merge(with: notifications.publisher(for: NSApplication.didChangeScreenParametersNotification))
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                MainActor.assumeIsolated {
-                    self?.refreshQuickAccessDisplayTracking()
-                }
-            }
-    }
-
-    private func refreshQuickAccessDisplayTracking() {
-        let screens = NSScreen.screens
-        // With one display left, keep tracking just long enough to bring back
-        // cards whose display was disconnected.
-        let needsReanchor = screens.count == 1
-            && quickAccessWindows.contains { $0.targetScreen.displayID != screens[0].displayID }
-        guard settings.quickAccessFollowsPointer, !quickAccessWindows.isEmpty,
-              screens.count > 1 || needsReanchor else {
-            quickAccessDisplayTimer?.invalidate()
-            quickAccessDisplayTimer = nil
-            return
-        }
-        guard quickAccessDisplayTimer == nil else { return }
-
-        let timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] timer in
-            let shouldRepeat = MainActor.assumeIsolated {
-                guard let self else { return false }
-                self.updateQuickAccessDisplay()
-                return true
-            }
-            if !shouldRepeat {
-                timer.invalidate()
-            }
-        }
-        timer.tolerance = 0.05
-        quickAccessDisplayTimer = timer
-    }
-
-    private func stopTrackingQuickAccessDisplay() {
-        quickAccessDisplayChanges = nil
-        quickAccessDisplayTimer?.invalidate()
-        quickAccessDisplayTimer = nil
-    }
-
-    private func updateQuickAccessDisplay() {
-        guard settings.quickAccessFollowsPointer,
-              !isCaptureSelectionActive,
-              NSEvent.pressedMouseButtons == 0,
-              quickAccessWindows.allSatisfy(\.canFollowPointer) else { return }
-
-        let screens = NSScreen.screens
-        guard let destinationID = QuickAccessStackGeometry.destinationDisplayID(
-            for: pointerLocation(),
-            displays: screens.map { ($0.displayID, $0.frame) },
-            currentDisplayIDs: quickAccessWindows.map { $0.targetScreen.displayID }
-        ), let destination = screens.first(where: { $0.displayID == destinationID }) else { return }
-        for (index, window) in quickAccessWindows.enumerated() {
-            window.moveToDisplay(destination, index: index, count: quickAccessWindows.count)
-        }
-        if screens.count == 1 {
-            refreshQuickAccessDisplayTracking()
-        }
-    }
-
-    /// Reposition all preview windows using per-screen stacking: windows on
-    /// the same screen share a stack (index 0 at the bottom, 1 above it, …),
-    /// independent of windows on other screens.
-    ///
-    /// - Parameter skipAnimation: A window to position without animation
-    ///   (used for the newly-created preview so it appears at the correct
-    ///   slot immediately before its show() fade-in).
-    private func restackQuickAccessWindows(excluding skipAnimation: QuickAccessWindow? = nil) {
-        // Group windows by their target screen's displayID, preserving order
-        // (oldest → newest within each group) so the oldest sits at index 0.
-        var perScreen: [CGDirectDisplayID: [QuickAccessWindow]] = [:]
-        for win in quickAccessWindows {
-            let id = win.targetScreen.displayID
-            perScreen[id, default: []].append(win)
-        }
-        for (_, windows) in perScreen {
-            for (i, win) in windows.enumerated() {
-                let animated = (win !== skipAnimation)
-                win.repositionForStack(index: i, count: windows.count, animated: animated)
-            }
-        }
     }
 
     private func openAnnotationEditor(
@@ -3465,7 +3298,7 @@ final class CaptureCoordinator {
     @discardableResult
     func invokeQuickAccessTranslateIfKey() -> Bool {
         guard let key = NSApp.keyWindow as? QuickAccessWindow,
-              quickAccessWindows.contains(where: { $0 === key }),
+              quickAccessWindows.contains(where: { $0 === key }), !key.delivery.isBusy,
               let handler = key.onTranslate else {
             return false
         }
@@ -3540,6 +3373,7 @@ final class CaptureCoordinator {
     struct PreparedDeliveryPayload: Sendable {
         let savedFileURL: URL?
         let clipboardPayload: DeliveryClipboardPayload?
+        var saveFailure: String?
     }
 
     private struct ClipboardWriteRequest {
@@ -3587,11 +3421,11 @@ final class CaptureCoordinator {
         encodeOutput: (CGImage, ScreenshotOutputFormat, Double) -> Data? = { image, format, quality in
             ImageEncoders.default.encode(image, format: format, quality: quality)
         }
-    ) -> (savedFileURL: URL?, encodedData: Data?) {
+    ) -> (savedFileURL: URL?, encodedData: Data?, failure: String?) {
         guard let data = preEncodedData ?? encodeOutput(
             image, config.outputOptions.format, config.outputOptions.quality
         ) else {
-            return (nil, nil)
+            return (nil, nil, String(localized: "Could not encode the screenshot."))
         }
         let url = FileNaming.generateFileURL(
             in: config.exportDirectory,
@@ -3605,9 +3439,9 @@ final class CaptureCoordinator {
         do {
             try FileManager.default.createDirectory(at: config.exportDirectory, withIntermediateDirectories: true)
             try data.write(to: url, options: .atomic)
-            return (url, data)
+            return (url, data, nil)
         } catch {
-            return (nil, data)
+            return (nil, data, error.localizedDescription)
         }
     }
 
@@ -3675,6 +3509,7 @@ final class CaptureCoordinator {
     ) -> PreparedDeliveryPayload {
         var savedFileURL: URL?
         var encodedOutputData: Data?
+        var saveFailure: String?
 
         if config.autoSave {
             let saveOutcome = encodeAndSaveScreenshot(
@@ -3687,6 +3522,7 @@ final class CaptureCoordinator {
             )
             savedFileURL = saveOutcome.savedFileURL
             encodedOutputData = saveOutcome.encodedData
+            saveFailure = saveOutcome.failure
         }
 
         let clipboardPayload = prepareClipboardPayload(
@@ -3701,7 +3537,8 @@ final class CaptureCoordinator {
 
         return PreparedDeliveryPayload(
             savedFileURL: savedFileURL,
-            clipboardPayload: clipboardPayload
+            clipboardPayload: clipboardPayload,
+            saveFailure: saveFailure
         )
     }
 
@@ -3745,7 +3582,7 @@ final class CaptureCoordinator {
         _ result: CaptureResult,
         captureID: UUID,
         pasteboard: NSPasteboard = .general
-    ) -> (savedFileURL: URL?, copied: Bool) {
+    ) -> (savedFileURL: URL?, copied: Bool, saveFailure: String?) {
         let config = currentDeliveryConfiguration()
         let request = beginClipboardWriteRequest(for: pasteboard)
         let payload = Self.prepareDeliveryPayload(
@@ -3754,7 +3591,7 @@ final class CaptureCoordinator {
             config: config
         )
         let copied = writeClipboardPayload(payload.clipboardPayload, to: pasteboard, request: request)
-        return (payload.savedFileURL, copied)
+        return (payload.savedFileURL, copied, payload.saveFailure)
     }
 
     @discardableResult

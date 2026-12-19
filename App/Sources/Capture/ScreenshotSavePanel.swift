@@ -14,6 +14,7 @@ enum ScreenshotSavePanel {
         sourceAppName: String?,
         sourceWindowTitle: String?,
         template: String,
+        onFailure: (@MainActor (Error) -> Void)? = nil,
         completion: @escaping @MainActor (URL?) -> Void
     ) {
         save(
@@ -25,6 +26,7 @@ enum ScreenshotSavePanel {
             template: template,
             presentation: .live,
             writesAsynchronously: true,
+            onFailure: onFailure,
             completion: completion
         )
     }
@@ -38,8 +40,18 @@ enum ScreenshotSavePanel {
         template: String,
         presentation: SavePanelPresentation,
         writesAsynchronously: Bool = false,
+        onFailure: (@MainActor (Error) -> Void)? = nil,
         completion: @escaping @MainActor (URL?) -> Void
     ) {
+        func reportFailure(_ error: Error) {
+            if let onFailure {
+                onFailure(error)
+            } else {
+                NSAlert(error: error).runModal()
+                completion(nil)
+            }
+        }
+
         let fileFormat = output.format.fileFormat
         let panel = NSSavePanel()
         panel.nameFieldStringValue = FileNaming.generateFileName(
@@ -72,16 +84,14 @@ enum ScreenshotSavePanel {
                     case .success(let writtenURL):
                         completion(writtenURL)
                     case .failure(let error):
-                        NSAlert(error: error).runModal()
-                        completion(nil)
+                        reportFailure(error)
                     }
                 }
             } else {
                 do {
                     completion(try encodeAndWrite(image, output: output, to: url))
                 } catch {
-                    NSAlert(error: error).runModal()
-                    completion(nil)
+                    reportFailure(error)
                 }
             }
         }

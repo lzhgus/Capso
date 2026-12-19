@@ -52,7 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         settings.startTrial()
         captureCoordinator = CaptureCoordinator(settings: settings)
-        recordingCoordinator = RecordingCoordinator(settings: settings)
+        recordingCoordinator = RecordingCoordinator(settings: settings, previewStack: captureCoordinator?.previewStack)
         ocrCoordinator = OCRCoordinator(settings: settings)
         translationCoordinator = TranslationCoordinator(settings: settings)
         shareCoordinator = makeShareCoordinator(settings: settings)

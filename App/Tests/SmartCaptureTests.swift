@@ -330,14 +330,80 @@ final class SmartCaptureTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
         let preview = try XCTUnwrap(NSApp.windows.compactMap { $0 as? RecordingPreviewWindow }.first { $0.isVisible })
         defer { preview.close() }
+        XCTAssertEqual(preview.state.delivery.failed, .save)
+        preview.requestClose()
+        XCTAssertTrue(preview.state.isConfirmingDiscard)
 
         settings.setExportLocation(directory)
         preview.onSave?()
+        preview.requestClose()
+        XCTAssertTrue(preview.state.isSaving)
+        XCTAssertFalse(preview.state.isConfirmingDiscard)
+        preview.onDiscard?()
+        XCTAssertEqual(coordinator.openPreviewCountForTesting, 1)
         for _ in 0..<100 where FileManager.default.fileExists(atPath: source.path) {
             try await Task.sleep(for: .milliseconds(50))
         }
         let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
         XCTAssertEqual(files.map(\.pathExtension), ["mp4"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
+    }
+
+    func testPreviewCopyPreservesSourceUntilSaveAsSucceeds() async throws {
+        let suite = "RecordingPreviewCopy.\(UUID().uuidString)"
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        let source = try EditorVideoFixture.make()
+        let destination = FileManager.default.temporaryDirectory.appendingPathComponent("\(suite).mp4")
+        settings.recordingAutoCopy = false
+        settings.cloudShareAutoUploadEnabled = false
+        settings.setExportLocation(source)
+        let coordinator = RecordingCoordinator(settings: settings)
+        var copies: [URL] = []
+        coordinator.copyRecordingFile = { url in
+            copies.append(url)
+            return copies.count > 1
+        }
+        defer {
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+            for url in copies + [source, destination] { try? FileManager.default.removeItem(at: url) }
+        }
+        let result = RecordingResult(fileURL: source, duration: 0.4, format: .video, size: CGSize(width: 160, height: 120))
+        _ = await coordinator.finishRecording(result, cursorTelemetryURL: nil, completion: .preview)
+        let preview = try XCTUnwrap(coordinator.recordingPreviewWindow)
+        defer { preview.close() }
+        func waitForDelivery() async throws {
+            for _ in 0..<200 where preview.state.isSaving {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertFalse(preview.state.isSaving)
+        }
+
+        preview.onCopy?()
+        preview.onCopy?()
+        try await waitForDelivery()
+        XCTAssertEqual(copies.count, 1)
+        XCTAssertEqual(preview.state.delivery.failed, .copy)
+        preview.onCopy?()
+        try await waitForDelivery()
+        XCTAssertEqual(copies.count, 2)
+        XCTAssertEqual(preview.state.delivery.succeeded, .copy)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+        XCTAssertTrue(coordinator.recordingPreviewWindow === preview)
+
+        preview.onSave?()
+        try await waitForDelivery()
+        XCTAssertEqual(preview.state.delivery.failed, .save)
+        XCTAssertNotNil(preview.state.delivery.failureReason)
+        coordinator.previewSavePresentation = .init(schedule: { $0() }, chooseURL: { _ in nil })
+        preview.onSaveAs?()
+        XCTAssertEqual(preview.state.delivery.failed, .save)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+        try Data([0]).write(to: destination)
+        coordinator.previewSavePresentation = .init(schedule: { $0() }, chooseURL: { _ in destination })
+        preview.onSaveAs?()
+        try await waitForDelivery()
+        XCTAssertNil(coordinator.recordingPreviewWindow)
+        XCTAssertGreaterThan(try Data(contentsOf: destination).count, 1)
         XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
     }
 
@@ -538,6 +604,8 @@ final class SmartCaptureTests: XCTestCase {
         coordinator.setAutomaticClipboardCopyTaskForTesting(copyTask, for: source)
 
         previewWindow.onClose?()
+        XCTAssertTrue(previewWindow.state.isConfirmingDiscard)
+        previewWindow.onDiscard?()
         try await Task.sleep(for: .milliseconds(150))
 
         XCTAssertTrue(
@@ -591,8 +659,16 @@ final class SmartCaptureTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: firstSource.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: secondSource.path))
 
-        // Explicitly closing the first preview deletes only its source and leaves the second intact.
+        firstPreview.onDiscard?()
+        XCTAssertEqual(coordinator.openPreviewCountForTesting, 2, "Discard requires a confirmation")
         firstPreview.onClose?()
+        XCTAssertTrue(firstPreview.state.isConfirmingDiscard)
+        firstPreview.state.isConfirmingDiscard = false
+        XCTAssertTrue(FileManager.default.fileExists(atPath: firstSource.path))
+        firstPreview.performClose(nil)
+        XCTAssertTrue(firstPreview.state.isConfirmingDiscard)
+        XCTAssertEqual(coordinator.openPreviewCountForTesting, 2)
+        firstPreview.onDiscard?()
         let firstCloseDeadline = Date(timeIntervalSinceNow: 3)
         while FileManager.default.fileExists(atPath: firstSource.path) && Date() < firstCloseDeadline {
             try await Task.sleep(for: .milliseconds(20))
@@ -602,6 +678,7 @@ final class SmartCaptureTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: secondSource.path))
 
         secondPreview.onClose?()
+        secondPreview.onDiscard?()
         let secondDeadline = Date(timeIntervalSinceNow: 3)
         while FileManager.default.fileExists(atPath: secondSource.path) && Date() < secondDeadline {
             try await Task.sleep(for: .milliseconds(20))
@@ -609,6 +686,62 @@ final class SmartCaptureTests: XCTestCase {
         XCTAssertEqual(coordinator.openPreviewCountForTesting, 0)
         XCTAssertNil(coordinator.recordingPreviewWindow)
         XCTAssertFalse(FileManager.default.fileExists(atPath: secondSource.path))
+    }
+
+    func testRestartPreservesPreviousTakeUntilTheNewRecorderStarts() async throws {
+        for outcome in ["failure", "cancel", "success"] {
+            let suite = "RecordingRestart.\(UUID().uuidString)"
+            let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+            settings.showCountdown = outcome == "cancel"
+            settings.recordingAutoCopy = false
+            settings.cloudShareAutoUploadEnabled = false
+            let source = try EditorVideoFixture.make(timescale: 24)
+            let recording = RecordingCoordinator(settings: settings)
+            defer {
+                recording.hideRecordingUIForTesting()
+                UserDefaults.standard.removePersistentDomain(forName: suite)
+                try? FileManager.default.removeItem(at: source)
+            }
+            recording.availableCameraDeviceIDsProviderForTesting = { ["mock-camera"] }
+            recording.selectCameraOnlyForRecording()
+            let request = try XCTUnwrap(recording.toolbarWindowForTesting).toolbarState.request()
+            recording.startRecorderForTesting = { _, _ in }
+            recording.startRecordingForTesting(request)
+            if outcome == "cancel" {
+                recording.cancelPendingRecordingFlowForTesting()
+            } else {
+                await recording.recordingStartupTaskForTesting?.value
+            }
+            recording.startRecorderForTesting = { _, _ in
+                XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+                XCTAssertNotEqual(outcome, "cancel")
+                if outcome == "failure" { throw CocoaError(.fileWriteUnknown) }
+            }
+            let result = RecordingResult(fileURL: source, duration: 0.25, format: .video, size: CGSize(width: 160, height: 120))
+            recording.restartAfterStop(result, request: request)
+            if outcome == "cancel" { recording.cancelPendingRecordingFlowForTesting() }
+            await recording.recordingStartupTaskForTesting?.value
+            if outcome == "success" {
+                XCTAssertFalse(FileManager.default.fileExists(atPath: source.path))
+                XCTAssertNil(recording.recordingPreviewWindow)
+            } else {
+                for _ in 0..<100 where recording.recordingPreviewWindow == nil {
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+                let preview = try XCTUnwrap(recording.recordingPreviewWindow)
+                XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+                preview.requestClose()
+                preview.onDiscard?()
+            }
+        }
+    }
+
+    func testDiscardPromptsDefaultToKeepingTheRecording() {
+        for action in [RecordingCoordinator.DiscardAction.restart, .delete] {
+            let alert = RecordingCoordinator.discardAlert(for: action)
+            XCTAssertFalse(alert.buttons[0].hasDestructiveAction)
+            XCTAssertTrue(alert.buttons[1].hasDestructiveAction)
+        }
     }
 
     func testToolbarRecordingChangesNotifyPreferencesViewModel() throws {

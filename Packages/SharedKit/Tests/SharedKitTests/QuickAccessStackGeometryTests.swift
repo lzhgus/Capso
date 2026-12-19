@@ -8,6 +8,27 @@ struct QuickAccessStackGeometryTests {
     private let visibleFrame = CGRect(x: 100, y: 90, width: 1160, height: 740)
     private let previewSize = CGSize(width: 288, height: 200)
 
+    @Test("Every full preview page fits on its display with no overlap")
+    func pageCapacity() {
+        for size in [CGSize(width: 640, height: 400), CGSize(width: 900, height: 630), visibleFrame.size] {
+            let visible = CGRect(origin: CGPoint(x: -1250, y: 42), size: size)
+            let count = QuickAccessStackGeometry.pageCapacity(visibleFrame: visible, windowSize: previewSize)
+            #expect(count > 0)
+            for position in [QuickAccessPosition.bottomLeft, .centerScreen, .bottomRight] {
+                var frames: [CGRect] = []
+                for index in 0..<count {
+                    let frame = QuickAccessStackGeometry.frame(
+                        position: position, screenFrame: visible, visibleFrame: visible,
+                        windowSize: previewSize, stackIndex: index, stackCount: count
+                    )
+                    #expect(visible.contains(frame))
+                    #expect(!frames.contains { $0.intersects(frame) })
+                    frames.append(frame)
+                }
+            }
+        }
+    }
+
     @Test("A single center-screen preview sits below the visible center")
     func singlePreviewSitsBelowVisibleCenter() {
         let frame = QuickAccessStackGeometry.frame(
@@ -89,8 +110,11 @@ struct QuickAccessStackGeometryTests {
         }
 
         #expect(frames.allSatisfy { shortDisplay.insetBy(dx: 16, dy: 16).contains($0) })
-        for (lower, upper) in zip(frames, frames.dropFirst()) {
-            #expect(lower.minY < upper.minY)
+        #expect(frames[0].minY < frames[1].minY && frames[1].minY < frames[2].minY)
+        #expect(frames[3].minY == frames[0].minY)
+        #expect(frames[4].minY == frames[1].minY)
+        for (index, frame) in frames.enumerated() {
+            #expect(!frames.dropFirst(index + 1).contains(where: { frame.intersects($0) }))
         }
     }
 

@@ -19,7 +19,6 @@ final class PanelFocusPolicyTests: XCTestCase {
             ("RecordingWarningPanel", RecordingWarningPanel(message: "Warning", actions: [], above: context.sampleRect, screen: context.screen)),
             ("CountdownWindow", CountdownWindow(selectionRect: context.sampleRect, screen: context.screen)),
             ("SelectionBorderWindow", SelectionBorderWindow(selectionRect: context.sampleRect, screen: context.screen)),
-            ("RecordingPreviewWindow", makeRecordingPreviewWindow(context)),
             ("CameraPiPWindow", makeCameraPiPWindow(context)),
             ("ToastWindow", ToastWindow(message: "Copied", screen: context.screen)),
             ("ClickHighlightWindow", ClickHighlightWindow(displayID: context.screen.displayID)),
@@ -61,7 +60,6 @@ final class PanelFocusPolicyTests: XCTestCase {
             controls.orderOut(nil)
             selectionBorder.orderOut(nil)
             countdown.cancel()
-            preview.cancelAutoDismissForSave()
             preview.orderOut(nil)
             cameraPiP.orderOut(nil)
             toast.orderOut(nil)
@@ -70,6 +68,8 @@ final class PanelFocusPolicyTests: XCTestCase {
         controls.show()
         selectionBorder.show()
         countdown.runCountdown {}
+        XCTAssertTrue(preview.canBecomeKey, "Explicit focus enables the same shortcuts as screenshot previews")
+        XCTAssertTrue(preview.styleMask.contains(.nonactivatingPanel))
         preview.show()
         cameraPiP.show()
         toast.show(autoDismissAfter: 60)

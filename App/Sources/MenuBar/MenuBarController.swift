@@ -147,8 +147,8 @@ final class MenuBarController: NSObject {
         let togglePins = menuItem(String(localized: "Hide All Pins"), action: #selector(togglePins))
         togglePins.setShortcut(for: .togglePins)
         menu.addItem(togglePins)
-        menu.addItem(menuItem(String(localized: "Save All in Quick Access"), action: #selector(saveAllQuickAccess)))
-        menu.addItem(menuItem(String(localized: "Close Quick Access"), action: #selector(closeAllQuickAccess)))
+        menu.addItem(menuItem(String(localized: "Save All Screenshots in Quick Access"), action: #selector(saveAllQuickAccess)))
+        menu.addItem(menuItem(String(localized: "Close All Screenshot Previews"), action: #selector(closeAllQuickAccess)))
         menu.addItem(menuItem(String(localized: "Reopen Last Closed Screenshot"), action: #selector(reopenQuickAccess)))
 
         let editClipboardImage = menuItem(String(localized: "Edit Clipboard Image"), action: #selector(editClipboardImage))

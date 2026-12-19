@@ -27,16 +27,23 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(0.6))
 
         window.onSave?()
+        XCTAssertEqual(window.delivery.active, .save)
+        window.onSave?()
         RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        XCTAssertEqual(window.delivery.failed, .save)
+        XCTAssertNotNil(window.delivery.failureReason)
         XCTAssertTrue(window.isVisible)
         XCTAssertFalse(window.ignoresMouseEvents)
 
         settings.setExportLocation(exportRoot)
         window.onSave?()
+        window.onSave?()
+        XCTAssertNil(window.delivery.failed)
         RunLoop.current.run(until: Date().addingTimeInterval(0.5))
         XCTAssertFalse(window.isVisible)
         let files = try FileManager.default.contentsOfDirectory(at: exportRoot, includingPropertiesForKeys: nil)
-        XCTAssertTrue(files.contains { $0.pathExtension == "png" })
+        XCTAssertEqual(files.filter { $0.pathExtension == "png" }.count, 1)
+        XCTAssertEqual(window.delivery.succeeded, .save)
     }
 
     func testFilePathContentCopiesReadableManagedFileWithoutPreview() throws {
@@ -684,6 +691,10 @@ final class ScreenshotClipboardContentTests: XCTestCase {
 
         XCTAssertTrue(coordinator.hasQuickAccess)
         XCTAssertNotNil(coordinator.toastWindow, "Auto-save failure with Quick Access preview must show failure toast")
+        let preview = try XCTUnwrap(coordinator.previewStack.panels.first as? QuickAccessWindow)
+        XCTAssertEqual(preview.delivery.failed, .save)
+        XCTAssertNotNil(preview.delivery.failureReason)
+        XCTAssertFalse(preview.delivery.isBusy)
 
         // Allow QuickAccessWindow entrance & QuickAccessView background drag preparation to complete.
         let deadline = Date(timeIntervalSinceNow: 3.0)

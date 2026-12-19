@@ -11,11 +11,10 @@ public enum QuickAccessActionKind: String, CaseIterable, Sendable {
 
 public enum QuickAccessActionLayout {
     public static func visibleActions(sharingAvailable: Bool) -> [QuickAccessActionKind] {
-        var actions: [QuickAccessActionKind] = [.drag, .copy, .save]
+        var actions: [QuickAccessActionKind] = [.annotate, .copy, .save, .drag, .pin]
         if sharingAvailable {
             actions.append(.upload)
         }
-        actions.append(contentsOf: [.annotate, .pin])
         return actions
     }
 
