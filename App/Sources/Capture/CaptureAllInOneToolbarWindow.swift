@@ -188,24 +188,6 @@ final class CaptureAllInOneToolbarWindow {
     }
 
     private func showToolbar() {
-        let initialFrame = toolbarFrame(for: globalSelectionRect, isLiveDrag: false)
-        let panel = AllInOnePanel(
-            contentRect: initialFrame,
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        panel.onEscape = { [weak self] in self?.onCancel?() }
-        panel.level = .screenSaver + 1
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = true
-        panel.animationBehavior = .none
-        panel.hidesOnDeactivate = false
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-
-        panel.acceptsMouseMovedEvents = true
-
         let hostingView = AllInOneToolbarHostingView(rootView: CaptureAllInOneToolbarView(
             state: toolbarState,
             onArea: { [weak self] in
@@ -240,6 +222,27 @@ final class CaptureAllInOneToolbarWindow {
             },
             onCancel: { [weak self] in self?.onCancel?() }
         ))
+        let initialFrame = toolbarFrame(
+            for: globalSelectionRect, isLiveDrag: false, contentWidth: ceil(hostingView.fittingSize.width)
+        )
+        let panel = AllInOnePanel(
+            contentRect: initialFrame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.onEscape = { [weak self] in self?.onCancel?() }
+        panel.level = .screenSaver + 1
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.animationBehavior = .none
+        panel.hidesOnDeactivate = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+
+        panel.acceptsMouseMovedEvents = true
+
+        hostingView.sizingOptions = []
         hostingView.wantsLayer = true
         hostingView.layer?.backgroundColor = NSColor.clear.cgColor
         hostingView.layer?.cornerRadius = Self.toolbarCornerRadius
@@ -254,9 +257,9 @@ final class CaptureAllInOneToolbarWindow {
         panel.orderFrontRegardless()
     }
 
-    private func toolbarFrame(for selectionRect: CGRect, isLiveDrag: Bool) -> CGRect {
+    private func toolbarFrame(for selectionRect: CGRect, isLiveDrag: Bool, contentWidth: CGFloat) -> CGRect {
         let margin: CGFloat = 12
-        let toolbarWidth = min(620, screen.visibleFrame.width - margin * 2)
+        let toolbarWidth = min(max(620, contentWidth), screen.visibleFrame.width - margin * 2)
         let toolbarHeight: CGFloat = 44
 
         let placement = CaptureChromeLayout.unifiedToolbarPlacement(
@@ -357,7 +360,9 @@ final class CaptureAllInOneToolbarWindow {
 
     private func layoutFallbackToolbar(isLiveDrag: Bool) {
         if let toolbarWindow {
-            let frame = toolbarFrame(for: globalSelectionRect, isLiveDrag: isLiveDrag)
+            let frame = toolbarFrame(
+                for: globalSelectionRect, isLiveDrag: isLiveDrag, contentWidth: toolbarWindow.frame.width
+            )
             if abs(toolbarWindow.frame.origin.x - frame.origin.x) > 0.5
                 || abs(toolbarWindow.frame.origin.y - frame.origin.y) > 0.5
                 || abs(toolbarWindow.frame.size.width - frame.size.width) > 0.5
@@ -838,6 +843,7 @@ private struct CaptureAllInOneToolbarView: View {
             Spacer(minLength: 0)
             divider
             SelectionResultActions(hasCanvas: false, onPin: onPin, onSave: onSave, onCancel: onCancel, onCopy: onCopy)
+                .layoutPriority(1)
         }
         .padding(.horizontal, 8)
         .frame(height: 44)
@@ -884,14 +890,17 @@ private struct CaptureAllInOneToolbarView: View {
                     .foregroundStyle(.secondary)
             }
             .foregroundStyle(.white)
-            .frame(width: 76, height: 32)
+            .padding(.horizontal, 8)
+            .frame(minWidth: 76, maxWidth: 144, minHeight: 32, maxHeight: 32)
             .background(Color.white.opacity(0.11), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .stroke(Color.white.opacity(0.08), lineWidth: 0.5)
             )
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
         .help("Capture preset")
     }
 

@@ -177,6 +177,59 @@ final class SmartCaptureTests: XCTestCase {
         XCTAssertEqual(subtitles, expected)
     }
 
+    func testLiveCopyNamesTheSelectionAndOnlyFrozenCopyOffersReturn() {
+        let live = SelectionResultActions(hasCanvas: false, onPin: {}, onSave: {}, onCancel: {}, onCopy: {})
+        let frozen = SelectionResultActions(hasCanvas: true, onPin: {}, onSave: {}, onCancel: {}, onCopy: {})
+        XCTAssertEqual(live.copyTitle, String(localized: "Copy Live Selection"))
+        XCTAssertEqual(frozen.copyTitle, String(localized: "Copy"))
+        XCTAssertTrue(live.copyHelp.contains("⌘C"))
+        XCTAssertTrue(live.copyHelp.contains("⌘⇧C"))
+        XCTAssertFalse(live.copyHelp.contains("⏎"))
+        XCTAssertTrue(frozen.copyHelp.contains("⏎"))
+    }
+
+    func testRecordingInputsDistinguishOffUnavailableAndEnabled() {
+        for device in [RecordingInputControl.Device.microphone, .camera] {
+            let missing = RecordingInputControl(device: device, available: false, enabled: true)
+            let off = RecordingInputControl(device: device, available: true, enabled: false)
+            let on = RecordingInputControl(device: device, available: true, enabled: true)
+            XCTAssertFalse(missing.isOn)
+            XCTAssertTrue(off.symbol.contains("slash"))
+            XCTAssertTrue(on.isOn)
+            XCTAssertEqual(Set([missing.help, off.help, on.help]).count, 3)
+            XCTAssertEqual(Set([missing.symbol, off.symbol, on.symbol]).count, 3)
+        }
+    }
+
+    func testDisconnectClearsStaleInputsAndRequiresCameraReselectionInCameraOnlyMode() throws {
+        let suite = "RecordingDevices.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        settings.recordingMicEnabled = true
+        settings.recordingMicDeviceID = "mic"
+        let state = RecordingToolbarState(
+            settings: settings, isCameraOnly: true, initialCameraDeviceID: "camera", availableMicDeviceIDs: ["mic"]
+        )
+        XCTAssertTrue(state.canRecord)
+        state.removeDisconnectedInputs(microphoneIDs: ["mic"], cameraIDs: ["camera"])
+        XCTAssertTrue(state.request().micEnabled)
+        state.removeDisconnectedInputs(microphoneIDs: ["other"], cameraIDs: [])
+        XCTAssertFalse(state.canRecord)
+        XCTAssertFalse(state.micEnabled)
+        XCTAssertNil(state.selectedMicID)
+        XCTAssertNil(state.selectedCameraID)
+        XCTAssertFalse(state.cameraEnabled)
+        XCTAssertTrue(settings.recordingMicEnabled)
+        state.selectedCameraID = "new"
+        state.cameraEnabled = true
+        XCTAssertTrue(state.canRecord)
+        XCTAssertFalse(state.request().micEnabled)
+        state.isCameraOnly = false
+        state.removeDisconnectedInputs(microphoneIDs: [], cameraIDs: [])
+        XCTAssertTrue(state.canRecord)
+        XCTAssertFalse(state.request().cameraEnabled)
+    }
+
     func testRecordingHelpMatchesTheCaptureModeAndSelectionUnits() throws {
         let suite = "CaptureModeHelp.\(UUID().uuidString)"
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }

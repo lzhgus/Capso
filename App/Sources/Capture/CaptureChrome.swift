@@ -93,6 +93,15 @@ struct SelectionResultActions: View {
 
     @State private var hoveringCopy = false
 
+    var copyTitle: String {
+        hasCanvas ? String(localized: "Copy") : String(localized: "Copy Live Selection")
+    }
+
+    var copyHelp: String {
+        let shortcuts = hasCanvas ? "⌘C · ⏎ · ⌘⇧C" : "⌘C · ⌘⇧C"
+        return hasCanvas ? String(localized: "Copy selected area (\(shortcuts))") : "\(copyTitle) (\(shortcuts))"
+    }
+
     var body: some View {
         HStack(spacing: 2) {
             CaptureIconButton(symbol: "pin", title: String(localized: "Pin selected area"), shortcut: "⌘P", action: onPin)
@@ -100,10 +109,12 @@ struct SelectionResultActions: View {
                               shortcut: "⌘S", action: onSave)
             CaptureIconButton(symbol: "xmark", title: String(localized: "Cancel"), shortcut: "Esc", action: onCancel)
             Button(action: onCopy) {
-                Label("Copy", systemImage: "checkmark")
+                Label(copyTitle, systemImage: "checkmark")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.white)
-                    .fixedSize()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .fixedSize(horizontal: hasCanvas, vertical: true)
                     .padding(.horizontal, 11)
                     .frame(height: 32)
                     .background(Color.accentColor.opacity(hoveringCopy ? 0.92 : 1), in: RoundedRectangle(cornerRadius: 8))
@@ -115,7 +126,7 @@ struct SelectionResultActions: View {
             .buttonStyle(.plain)
             .focusEffectDisabled()
             .onHover { hoveringCopy = $0 }
-            .help(String(localized: "Copy selected area (\(hasCanvas ? "⌘C · ⏎ · ⌘⇧C" : "⌘C · ⌘⇧C"))"))
+            .help(copyHelp)
         }
     }
 }

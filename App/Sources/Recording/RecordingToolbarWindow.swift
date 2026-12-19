@@ -109,6 +109,20 @@ final class RecordingToolbarState {
         }
     }
 
+    var canRecord: Bool { !isCameraOnly || selectedCameraID != nil }
+
+    /// Unplugging an input disarms this take without changing the saved preference.
+    func removeDisconnectedInputs(microphoneIDs: [String], cameraIDs: [String]) {
+        if microphoneIDs.isEmpty || selectedMicID.map({ !microphoneIDs.contains($0) }) == true {
+            micEnabled = false
+            selectedMicID = nil
+        }
+        if let selectedCameraID, !cameraIDs.contains(selectedCameraID) {
+            cameraEnabled = false
+            self.selectedCameraID = nil
+        }
+    }
+
     var recordingShortcutHelp: String {
         if isCameraOnly { return String(localized: "Press Return to record the camera in MP4.") }
         if format == .gif { return String(localized: "Press Return to record a silent GIF.") }
@@ -245,7 +259,9 @@ final class RecordingToolbarWindow: NSPanel {
         }
         let modifiers = event.modifierFlags.intersection([.command, .control, .shift, .option])
         if (event.keyCode == 36 || event.keyCode == 76), modifiers.isEmpty || modifiers == .option {
-            if !event.isARepeat { onRecordAction(toolbarState.request(forceGIF: modifiers == .option)) }
+            if toolbarState.canRecord, !event.isARepeat {
+                onRecordAction(toolbarState.request(forceGIF: modifiers == .option))
+            }
             return
         }
         super.keyDown(with: event)

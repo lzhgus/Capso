@@ -57,6 +57,42 @@ extension RecordingResolution {
     }
 }
 
+struct RecordingInputControl {
+    enum Device { case microphone, camera }
+
+    let device: Device
+    let available: Bool
+    let enabled: Bool
+    var isOn: Bool { available && enabled }
+
+    var symbol: String {
+        let icon = device == .microphone ? "mic" : "video"
+        guard available else { return icon }
+        return isOn ? "\(icon).fill" : "\(icon).slash.fill"
+    }
+
+    var help: String {
+        guard available else {
+            return device == .microphone ? String(localized: "No Microphone Found") : String(localized: "No Camera Found")
+        }
+        let name = device == .microphone ? String(localized: "Microphone") : String(localized: "Camera")
+        return name + " · " + (isOn ? String(localized: "On") : String(localized: "Off"))
+    }
+}
+
+private extension View {
+    func recordingInputMenu(_ input: RecordingInputControl) -> some View {
+        menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .frame(width: 36, height: 32)
+            .background(input.isOn ? .white.opacity(0.15) : .clear)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .disabled(!input.available)
+            .help(input.help)
+            .accessibilityLabel(Text(input.help))
+    }
+}
+
 struct RecordingToolbarView: View {
     let displayScale: CGFloat
     let settings: AppSettings
@@ -189,7 +225,8 @@ struct RecordingToolbarView: View {
                 }
                 .buttonStyle(.plain)
                 .fixedSize()
-                .help(state.recordingShortcutHelp)
+                .disabled(!state.canRecord)
+                .help(state.canRecord ? state.recordingShortcutHelp : String(localized: "No Camera Found"))
             }
         }
         .foregroundStyle(.white)
@@ -213,6 +250,9 @@ struct RecordingToolbarView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification)) { _ in
             refreshAvailableDevices()
+            state.removeDisconnectedInputs(
+                microphoneIDs: availableMics.map(\.uniqueID), cameraIDs: availableCameras.map(\.uniqueID)
+            )
         }
         .onDisappear { cameraToggleTask?.cancel() }
     }
@@ -236,7 +276,8 @@ struct RecordingToolbarView: View {
     // MARK: - Mic Menu
 
     private var micMenuButton: some View {
-        Menu {
+        let input = RecordingInputControl(device: .microphone, available: !availableMics.isEmpty, enabled: state.micEnabled)
+        return Menu {
             Button {
                 state.micEnabled = false
                 state.selectedMicID = nil
@@ -265,17 +306,9 @@ struct RecordingToolbarView: View {
                 }
             }
         } label: {
-            Image(systemName: state.micEnabled ? "mic.fill" : "mic.slash.fill")
-                .font(.system(size: 14))
-                .foregroundStyle(state.micEnabled ? .white : .white.opacity(0.4))
+            Image(systemName: input.symbol).font(.system(size: 14))
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .frame(width: 36, height: 32)
-        .background(state.micEnabled ? .white.opacity(0.15) : .clear)
-        .clipShape(RoundedRectangle(cornerRadius: 6))
-        .help("Microphone")
-        .accessibilityLabel("Microphone")
+        .recordingInputMenu(input)
     }
 
     private func persistMicSelection() {
@@ -286,7 +319,8 @@ struct RecordingToolbarView: View {
     // MARK: - Camera Menu
 
     private var cameraMenuButton: some View {
-        Menu {
+        let input = RecordingInputControl(device: .camera, available: !availableCameras.isEmpty, enabled: state.cameraEnabled)
+        return Menu {
             cameraDeviceMenuItems
 
             Divider()
@@ -337,18 +371,10 @@ struct RecordingToolbarView: View {
                 }
             }
         } label: {
-            Image(systemName: state.cameraEnabled ? "camera.fill" : "camera")
-                .font(.system(size: 14))
-                .foregroundStyle(state.cameraEnabled ? .white : .white.opacity(0.4))
+            Image(systemName: input.symbol).font(.system(size: 14))
         }
         .id(cameraMenuRevision)
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .frame(width: 36, height: 32)
-        .background(state.cameraEnabled ? .white.opacity(0.15) : .clear)
-        .clipShape(RoundedRectangle(cornerRadius: 6))
-        .help("Camera")
-        .accessibilityLabel("Camera")
+        .recordingInputMenu(input)
     }
 
     @ViewBuilder
@@ -439,7 +465,7 @@ struct RecordingToolbarView: View {
         Button(action: { isOn.wrappedValue.toggle() }) {
             Image(systemName: icon)
                 .font(.system(size: 14))
-                .foregroundStyle(isOn.wrappedValue ? .white : .white.opacity(0.4))
+                .foregroundStyle(isOn.wrappedValue ? .white : .white.opacity(0.8))
                 .frame(width: 36, height: 32)
                 .background(isOn.wrappedValue ? .white.opacity(0.15) : .clear)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
