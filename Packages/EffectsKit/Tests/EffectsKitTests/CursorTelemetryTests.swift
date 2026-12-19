@@ -433,3 +433,91 @@ struct CursorTelemetryClockTests {
     }
     #endif
 }
+
+@Suite("CursorTelemetry keystrokes")
+struct CursorTelemetryKeystrokeTests {
+    private func makeTelemetry() -> CursorTelemetry {
+        let telemetry = CursorTelemetry(recordingRect: CGRect(x: 0, y: 0, width: 100, height: 100))
+        telemetry.makeEventTap = { _, _ in nil }
+        return telemetry
+    }
+
+    private func keystrokes(_ telemetry: CursorTelemetry) -> [KeystrokeEvent] {
+        telemetry.exportData().keystrokes ?? []
+    }
+
+    @Test("Keystrokes survive encoding, and files without them still open")
+    func codable() throws {
+        let key = KeystrokeEvent(timestamp: 1.5, label: "⌘S", isCommand: true)
+        let full = CursorTelemetryData(
+            recordingAreaWidth: 10, recordingAreaHeight: 20, events: [], keystrokes: [key]
+        )
+        #expect(try JSONDecoder().decode(CursorTelemetryData.self, from: JSONEncoder().encode(full)).keystrokes == [key])
+
+        let legacy = #"{"recordingAreaWidth":10,"recordingAreaHeight":20,"events":[]}"#
+        #expect(try JSONDecoder().decode(CursorTelemetryData.self, from: Data(legacy.utf8)).keystrokes == nil)
+
+        let empty = try JSONEncoder().encode(makeTelemetry().exportData())
+        #expect(!String(decoding: empty, as: UTF8.self).contains("keystrokes"))
+    }
+
+    @Test("Aligning to the first frame shifts keystrokes and drops earlier ones")
+    func alignment() {
+        let telemetry = makeTelemetry()
+        for (time, label) in [(99.0, "a"), (100.5, "b"), (102, "c")] {
+            telemetry.addKeystroke(timestamp: time, label: label, isCommand: false)
+        }
+        telemetry.alignOrigin(toHostTime: 100)
+        telemetry.addKeystroke(timestamp: 103, label: "⌘S", isCommand: true)
+        #expect(keystrokes(telemetry) == [
+            KeystrokeEvent(timestamp: 0.5, label: "b", isCommand: false),
+            KeystrokeEvent(timestamp: 2, label: "c", isCommand: false),
+            KeystrokeEvent(timestamp: 3, label: "⌘S", isCommand: true),
+        ])
+    }
+
+    @Test("Keys pressed during a pause are dropped and later ones move up")
+    func pauses() {
+        let telemetry = makeTelemetry()
+        telemetry.alignOrigin(toHostTime: 100)
+        telemetry.addKeystroke(timestamp: 101, label: "a", isCommand: false)
+        telemetry.pause(at: 102)
+        telemetry.addKeystroke(timestamp: 103, label: "b", isCommand: false)
+        telemetry.resume(at: 105)
+        telemetry.addKeystroke(timestamp: 106, label: "c", isCommand: false)
+        #expect(keystrokes(telemetry).map(\.label) == ["a", "c"])
+        #expect(keystrokes(telemetry).map(\.timestamp) == [1, 3])
+    }
+
+    @Test("Keys are only recorded while telemetry runs, and never without a label")
+    @MainActor
+    func lifecycle() {
+        let telemetry = makeTelemetry()
+        telemetry.recordKeystroke(label: "before", isCommand: false)
+        telemetry.start()
+        telemetry.recordKeystroke(label: "a", isCommand: false)
+        telemetry.recordKeystroke(label: "", isCommand: false)
+        telemetry.pause()
+        telemetry.recordKeystroke(label: "paused", isCommand: false)
+        telemetry.resume()
+        telemetry.recordKeystroke(label: "⌘S", isCommand: true)
+        telemetry.stop()
+        telemetry.recordKeystroke(label: "after", isCommand: false)
+        #expect(keystrokes(telemetry).map(\.label) == ["a", "⌘S"])
+        #expect(keystrokes(telemetry).map(\.isCommand) == [false, true])
+        #expect(keystrokes(telemetry).allSatisfy { (0..<5).contains($0.timestamp) })
+    }
+
+    @Test("A keystroke alone triggers the next incremental save")
+    func incrementalSave() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let telemetry = makeTelemetry()
+        #expect(telemetry.saveIfChanged(to: url))
+        #expect(!telemetry.saveIfChanged(to: url))
+        telemetry.addKeystroke(timestamp: 1, label: "a", isCommand: false)
+        #expect(telemetry.saveIfChanged(to: url))
+        #expect(!telemetry.saveIfChanged(to: url))
+        #expect(try CursorTelemetry.load(from: url).keystrokes?.map(\.label) == ["a"])
+    }
+}

@@ -27,6 +27,9 @@ struct EditorSettingsPanel: View {
                 backgroundSection
                 timelineEffectsSection
                 cursorSection
+                if coordinator.hasKeystrokes {
+                    keystrokeSection
+                }
                 if coordinator.project.cameraVideoURL != nil {
                     cameraSection
                 }
@@ -370,6 +373,95 @@ struct EditorSettingsPanel: View {
         }
     }
 
+    // MARK: - Keystroke Section
+
+    private var keystrokeSection: some View {
+        let overlay = coordinator.project.keystrokeOverlay
+        return VStack(alignment: .leading, spacing: 8) {
+            sectionLabel("Keystrokes")
+
+            settingCard {
+                keystrokeToggleRow("Show Keystrokes", isOn: Binding(
+                    get: { coordinator.project.keystrokeOverlay.enabled },
+                    set: { coordinator.setKeystrokeOverlayEnabled($0) }
+                ))
+
+                if overlay.enabled {
+                    cardDivider
+
+                    keystrokeToggleRow(
+                        "Shortcuts Only",
+                        subtext: "Hide regular typing, show modifier shortcuts only.",
+                        isOn: Binding(
+                            get: { coordinator.project.keystrokeOverlay.shortcutsOnly },
+                            set: { coordinator.setKeystrokeShortcutsOnly($0) }
+                        )
+                    )
+
+                    cardDivider
+
+                    settingPickerRow("Position", selection: Binding(
+                        get: { coordinator.project.keystrokeOverlay.position },
+                        set: { coordinator.setKeystrokePosition($0) }
+                    ), width: 146) {
+                        Text("Bottom Center").tag(KeystrokeOverlayPosition.bottomCenter)
+                        Text("Bottom Left").tag(KeystrokeOverlayPosition.bottomLeft)
+                        Text("Bottom Right").tag(KeystrokeOverlayPosition.bottomRight)
+                        Text("Top Center").tag(KeystrokeOverlayPosition.topCenter)
+                    }
+
+                    cardDivider
+
+                    settingPickerRow("Size", selection: Binding(
+                        get: { coordinator.project.keystrokeOverlay.size },
+                        set: { coordinator.setKeystrokeSize($0) }
+                    ), width: 146) {
+                        Text("Small").tag(KeystrokeOverlaySize.small)
+                        Text("Medium").tag(KeystrokeOverlaySize.medium)
+                        Text("Large").tag(KeystrokeOverlaySize.large)
+                    }
+
+                    cardDivider
+
+                    settingPickerRow("Style", selection: Binding(
+                        get: { coordinator.project.keystrokeOverlay.appearance },
+                        set: { coordinator.setKeystrokeAppearance($0) }
+                    ), width: 146) {
+                        Text("Dark").tag(KeystrokeOverlayAppearance.dark)
+                        Text("Light").tag(KeystrokeOverlayAppearance.light)
+                        Text("Accent").tag(KeystrokeOverlayAppearance.accent)
+                    }
+                }
+            }
+            .animation(.easeInOut(duration: 0.2), value: overlay.enabled)
+            .disabled(coordinator.isExporting)
+        }
+    }
+
+    private func keystrokeToggleRow(
+        _ label: LocalizedStringKey, subtext: LocalizedStringKey? = nil, isOn: Binding<Bool>
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .center) {
+                Text(label)
+                    .font(.system(size: 13))
+                Spacer()
+                Toggle(isOn: isOn) { Text(label) }
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+            }
+
+            if let subtext {
+                Text(subtext)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
     // MARK: - Camera Section
 
     private var cameraSection: some View {
@@ -488,7 +580,7 @@ struct EditorSettingsPanel: View {
     }
 
     private var normalizeAudioSubtext: String {
-        guard coordinator.project.normalizeAudio else {
+        guard coordinator.project.normalizeAudio, !coordinator.project.isAllAudioMuted else {
             return String(localized: "Balances volume to -16 dBFS without clipping.")
         }
         if coordinator.isAnalyzingNormalization { return String(localized: "Analyzing audio loudness…") }

@@ -725,7 +725,17 @@ final class RecordingCoordinator {
                     // it gets composited into the first captured frames.
                     self.showBorder()
                     self.borderWindow?.displayIfNeeded()
+                    // Started first so that they are listening when the first frame sets their zero point.
+                    self.startCursorTelemetry(savingTo: config.cursorTelemetryURL)
+                    if keyPressOverlayReady {
+                        self.startKeyPressOverlay()
+                    }
+                    // When opening the editor, keystrokes are rendered non-destructively from telemetry,
+                    // so keep the live HUD out of the raw capture. Quick-preview records it directly.
                     var excludedWindows: [NSWindow?] = [self.borderWindow]
+                    if self.settings.openEditorAfterRecording {
+                        excludedWindows.append(self.keyPressOverlayWindow)
+                    }
                     if config.cameraVideoURL != nil {
                         excludedWindows.append(self.cameraPiPWindow)
                     }
@@ -733,19 +743,15 @@ final class RecordingCoordinator {
                         .compactMap { $0?.windowNumber }
                         .filter { $0 > 0 }
                         .map { CGWindowID($0) }
-                    // Started first so that they are listening when the first frame sets their zero point.
-                    self.startCursorTelemetry(savingTo: config.cursorTelemetryURL)
                     if let cameraVideoURL = config.cameraVideoURL {
                         self.cameraManager.startRecording(to: cameraVideoURL)
                     }
                     try await self.recorder.startRecording(config: config, excludeWindowIDs: excludeIDs)
                     self.startClickHighlight()
-                    if keyPressOverlayReady {
-                        self.startKeyPressOverlay()
-                    }
                     self.showRecordingControls()
                 } catch {
                     print("Recording failed to start: \(error)")
+                    self.stopKeyPressOverlay()
                     self.discardCursorTelemetry()
                     self.cameraManager.discardRecording()
                     self.desktopIconsCover?.setHiddenForRecording(false)
@@ -1425,8 +1431,7 @@ final class RecordingCoordinator {
     private func prepareKeyPressOverlayPermission() -> KeyPressOverlayPermissionDecision {
         guard settings.showKeyPressesWhileRecording else { return .continueWithoutOverlay }
 
-        // Window-target capture only includes the selected app window, so Capso's HUD
-        // cannot appear in the file. Skip until we support compositing (if ever).
+        // Window-target recordings don't show or record keystrokes yet.
         if case .window = selectedTarget {
             return .continueWithoutOverlay
         }
@@ -1457,7 +1462,8 @@ final class RecordingCoordinator {
 
         let monitor = KeyPressMonitor()
         // Prefer detailed callback so command-ish keys (⌘/⌃) start a new bezel line (KeyCastr).
-        monitor.onKeyDisplayDetailed = { [weak self] label, isCommand in
+        monitor.onKeyDisplayDetailed = { [weak self, weak telemetry = cursorTelemetry] label, isCommand in
+            telemetry?.recordKeystroke(label: label, isCommand: isCommand)
             Task { @MainActor in
                 self?.keyPressOverlayWindow?.appendChip(label, isCommand: isCommand)
             }

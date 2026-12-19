@@ -138,6 +138,9 @@ final class EditorCoordinator {
             return player
         }
         self.duration = project.videoDuration
+        if let url = project.cursorTelemetryURL, let data = try? CursorTelemetry.load(from: url) {
+            self.keystrokeTimeline = KeystrokeTimeline(events: data.keystrokes ?? [])
+        }
 
         setupTimeObserver()
         setupEndObserver()
@@ -1068,6 +1071,37 @@ final class EditorCoordinator {
         return _cursorOverlayProvider
     }
 
+    // MARK: - Keystrokes
+
+    private(set) var keystrokeTimeline = KeystrokeTimeline(events: [])
+
+    var hasKeystrokes: Bool { !keystrokeTimeline.isEmpty }
+
+    var hasVisibleKeystrokeOverlay: Bool {
+        project.keystrokeOverlay.enabled
+            && keystrokeTimeline.hasVisibleEvents(shortcutsOnly: project.keystrokeOverlay.shortcutsOnly)
+    }
+
+    func setKeystrokeOverlayEnabled(_ enabled: Bool) {
+        mutateProject { $0.keystrokeOverlay.enabled = enabled }
+    }
+
+    func setKeystrokeShortcutsOnly(_ shortcutsOnly: Bool) {
+        mutateProject { $0.keystrokeOverlay.shortcutsOnly = shortcutsOnly }
+    }
+
+    func setKeystrokePosition(_ position: KeystrokeOverlayPosition) {
+        mutateProject { $0.keystrokeOverlay.position = position }
+    }
+
+    func setKeystrokeSize(_ size: KeystrokeOverlaySize) {
+        mutateProject { $0.keystrokeOverlay.size = size }
+    }
+
+    func setKeystrokeAppearance(_ appearance: KeystrokeOverlayAppearance) {
+        mutateProject { $0.keystrokeOverlay.appearance = appearance }
+    }
+
     // MARK: - Export
 
     /// Use CompositorExporter when visual effects need to be baked into the export.
@@ -1076,6 +1110,7 @@ final class EditorCoordinator {
         project.backgroundStyle.enabled || project.effectSegments.contains { $0.kind != .speed }
             || shouldRenderCursorOverlay
             || project.hasVisibleCameraOverlay
+            || hasVisibleKeystrokeOverlay
     }
 
     /// Frame size before the export quality's scaling.
@@ -1225,6 +1260,8 @@ final class EditorCoordinator {
                 blurEffects: blurEffects,
                 cursorSprites: cursorSprites,
                 cursorOverlayProvider: cursorOverlayProvider,
+                keystrokeTimeline: keystrokeTimeline,
+                keystrokeOverlay: project.keystrokeOverlay,
                 applyTrimRegions: true,
                 destination: destination,
                 quality: quality,
@@ -1243,6 +1280,8 @@ final class EditorCoordinator {
                 blurEffects: blurEffects,
                 cursorSprites: cursorSprites,
                 cursorOverlayProvider: cursorOverlayProvider,
+                keystrokeTimeline: keystrokeTimeline,
+                keystrokeOverlay: project.keystrokeOverlay,
                 applyTrimRegions: true,
                 destination: destination,
                 quality: quality,

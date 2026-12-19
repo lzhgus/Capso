@@ -119,6 +119,8 @@ public struct RecordingProject: Codable, Sendable, Equatable {
     public var audioTracks: [AudioTrackMix] = []
     /// Evens out the loudness of the mixed audio and keeps its peaks from clipping.
     public var normalizeAudio: Bool = false
+    /// How recorded keystrokes, if there are any, are drawn over the recording.
+    public var keystrokeOverlay: KeystrokeOverlayStyle = .default
     public var createdAt: Date
 
     public init(
@@ -140,6 +142,7 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         cameraOverlay: CameraOverlayStyle = .default,
         audioTracks: [AudioTrackMix] = [],
         normalizeAudio: Bool = false,
+        keystrokeOverlay: KeystrokeOverlayStyle = .default,
         createdAt: Date = Date()
     ) {
         self.id = id
@@ -160,6 +163,7 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         self.cameraOverlay = cameraOverlay
         self.audioTracks = audioTracks
         self.normalizeAudio = normalizeAudio
+        self.keystrokeOverlay = keystrokeOverlay
         self.createdAt = createdAt
     }
 
@@ -218,7 +222,7 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         case id, sourceVideoURL, cursorTelemetryURL, cameraVideoURL, showsCursor, cursorScale, videoDuration
         case videoSizeWidth, videoSizeHeight
         case recordingAreaWidth, recordingAreaHeight
-        case trimRegions, zoomSegments, effectSegments, backgroundStyle, cursorSmoothing, hidesIdleCursor, motionBlur, cameraOverlay, audioTracks, normalizeAudio, createdAt
+        case trimRegions, zoomSegments, effectSegments, backgroundStyle, cursorSmoothing, hidesIdleCursor, motionBlur, cameraOverlay, audioTracks, normalizeAudio, keystrokeOverlay, createdAt
     }
 
     public init(from decoder: any Decoder) throws {
@@ -250,6 +254,7 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         cameraOverlay = try c.decodeIfPresent(CameraOverlayStyle.self, forKey: .cameraOverlay) ?? .default
         audioTracks = try c.decodeIfPresent([AudioTrackMix].self, forKey: .audioTracks) ?? []
         normalizeAudio = try c.decodeIfPresent(Bool.self, forKey: .normalizeAudio) ?? false
+        keystrokeOverlay = try c.decodeIfPresent(KeystrokeOverlayStyle.self, forKey: .keystrokeOverlay) ?? .default
         createdAt = try c.decode(Date.self, forKey: .createdAt)
     }
 
@@ -276,6 +281,7 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         try c.encode(cameraOverlay, forKey: .cameraOverlay)
         try c.encode(audioTracks, forKey: .audioTracks)
         try c.encode(normalizeAudio, forKey: .normalizeAudio)
+        try c.encode(keystrokeOverlay, forKey: .keystrokeOverlay)
         try c.encode(createdAt, forKey: .createdAt)
     }
 

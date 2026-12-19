@@ -49,6 +49,22 @@ public struct CursorEvent: Codable, Sendable {
     }
 }
 
+/// A key press captured while the user shows keystrokes in a recording.
+public struct KeystrokeEvent: Codable, Sendable, Equatable {
+    /// Time in seconds since recording started, with paused time removed.
+    public let timestamp: TimeInterval
+    /// What was pressed, such as `"⌘S"` or `"a"`.
+    public let label: String
+    /// Whether ⌘ or ⌃ was held.
+    public let isCommand: Bool
+
+    public init(timestamp: TimeInterval, label: String, isCommand: Bool) {
+        self.timestamp = timestamp
+        self.label = label
+        self.isCommand = isCommand
+    }
+}
+
 /// Container for all cursor telemetry captured during a recording session.
 public struct CursorTelemetryData: Codable, Sendable {
     /// Width of the recording area in display points.
@@ -57,10 +73,18 @@ public struct CursorTelemetryData: Codable, Sendable {
     public let recordingAreaHeight: Double
     /// Ordered list of cursor events recorded during the session.
     public let events: [CursorEvent]
+    /// Keys pressed during the session, or `nil` if none were recorded.
+    public let keystrokes: [KeystrokeEvent]?
 
-    public init(recordingAreaWidth: Double, recordingAreaHeight: Double, events: [CursorEvent]) {
+    public init(
+        recordingAreaWidth: Double,
+        recordingAreaHeight: Double,
+        events: [CursorEvent],
+        keystrokes: [KeystrokeEvent]? = nil
+    ) {
         self.recordingAreaWidth = recordingAreaWidth
         self.recordingAreaHeight = recordingAreaHeight
         self.events = events
+        self.keystrokes = keystrokes
     }
 }

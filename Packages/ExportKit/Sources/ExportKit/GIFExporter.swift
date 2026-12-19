@@ -139,7 +139,7 @@ enum GIFExporter {
                     sourceSize: effects.compositor.outputSize,
                     quality: .maximum
                 ),
-                fps: timeline.hasSpeedChanges ? video.steadyFPS : video.fps
+                fps: effects.frameRate(for: video, timeline: timeline)
             )
             frameOutput = output
         } else {
