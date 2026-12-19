@@ -679,4 +679,369 @@ struct FrameCompositorTests {
             #expect(abs(center - 107.6) < 4.0, "expected cursor centered near viewport center, got \(center)")
         }
     }
+
+    // MARK: - W5: Spotlight, Crop & Aspect Ratio, Motion 3D, Device Frame, Stickers, Subtitles & HTML Overlays
+
+    @Test("Spotlight keeps cutout interior bright while dimming outside by dimOpacity")
+    func spotlightBrightnessInsideVsOutside() {
+        let width = 320
+        let height = 200
+        let whiteFrame = makeTestImage(width: width, height: height, color: .white)
+        let spotlight = RecordingEffectSegment(
+            startTime: 1.0,
+            endTime: 4.0,
+            payload: .spotlight(
+                SpotlightEffectPayload(
+                    rect: NormalizedRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5),
+                    dimOpacity: 0.7,
+                    cornerRadius: 12,
+                    feather: 6
+                )
+            )
+        )
+        let compositor = FrameCompositor(
+            sourceSize: CGSize(width: width, height: height),
+            backgroundStyle: BackgroundStyle(enabled: false),
+            outputScale: 1.0
+        )
+
+        let active = compositor.compose(
+            frame: whiteFrame,
+            zoomTransform: .identity,
+            cursorPosition: nil,
+            cursorImage: nil,
+            time: 2.0,
+            effects: [spotlight]
+        )
+        let inactive = compositor.compose(
+            frame: whiteFrame,
+            zoomTransform: .identity,
+            cursorPosition: nil,
+            cursorImage: nil,
+            time: 0.5,
+            effects: [spotlight]
+        )
+
+        #expect(active.extent == CGRect(x: 0, y: 0, width: width, height: height))
+
+        let activeBytes = renderedBytes(active, width: width, height: height)
+        let inactiveBytes = renderedBytes(inactive, width: width, height: height)
+        func luma(_ bytes: [UInt8], _ x: Int, _ row: Int) -> UInt8 { bytes[(row * width + x) * 4] }
+
+        // Deep inside cutout center (160, 100): stays full brightness (~255).
+        let inside = luma(activeBytes, 160, 100)
+        // Far outside cutout corner (12, 12): dimmed by 0.7 in CoreImage linear space -> ~149 in sRGB.
+        let outside = luma(activeBytes, 12, 12)
+        // Inactive frame outside segment stays pure white everywhere.
+        let outsideInactive = luma(inactiveBytes, 12, 12)
+
+        #expect(inside >= 245, "expected bright spotlight interior, got \(inside)")
+        #expect(outside > 40 && outside < 180, "expected dimmed exterior, got \(outside)")
+        #expect(Int(inside) > Int(outside) + 80)
+        #expect(outsideInactive == 255)
+    }
+
+    @Test("Spotlight and Blur coexist cleanly on the same frame")
+    func spotlightCoexistsWithBlur() {
+        let width = 320
+        let height = 200
+        let leftBlack = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 160, height: height))
+        let rightWhite = CIImage(color: .white).cropped(to: CGRect(x: 160, y: 0, width: 160, height: height))
+        let split = rightWhite.composited(over: leftBlack).cropped(to: CGRect(x: 0, y: 0, width: width, height: height))
+
+        let blur = RecordingEffectSegment(
+            startTime: 0,
+            endTime: 5,
+            payload: .blur(BlurEffectPayload(rect: NormalizedRect(x: 0.35, y: 0.25, width: 0.3, height: 0.5), radius: 16))
+        )
+        let spotlight = RecordingEffectSegment(
+            startTime: 0,
+            endTime: 5,
+            payload: .spotlight(
+                SpotlightEffectPayload(
+                    rect: NormalizedRect(x: 0.25, y: 0.2, width: 0.5, height: 0.6),
+                    dimOpacity: 0.65,
+                    cornerRadius: 8,
+                    feather: 4
+                )
+            )
+        )
+
+        let compositor = FrameCompositor(
+            sourceSize: CGSize(width: width, height: height),
+            backgroundStyle: BackgroundStyle(enabled: false),
+            outputScale: 1.0
+        )
+        let result = compositor.compose(
+            frame: split,
+            zoomTransform: .identity,
+            cursorPosition: nil,
+            cursorImage: nil,
+            time: 2.0,
+            effects: [blur, spotlight]
+        )
+        let bytes = renderedBytes(result, width: width, height: height)
+        func red(_ x: Int, _ row: Int) -> UInt8 { bytes[(row * width + x) * 4] }
+
+        // Blur softens the seam inside the spotlight cutout.
+        let nearSeamLeft = red(157, 100)
+        let nearSeamRight = red(163, 100)
+        #expect(nearSeamLeft > 25 && nearSeamLeft < 230)
+        #expect(nearSeamRight > 25 && nearSeamRight < 230)
+
+        // Bright unblurred white region inside spotlight stays bright (~255).
+        #expect(red(230, 100) >= 240)
+        // White region outside spotlight is dimmed noticeably below full white.
+        #expect(red(305, 10) < 190 && red(305, 10) > 40)
+    }
+
+    @Test("Crop and CanvasAspectRatio compute even pixel output dimensions and crop content")
+    func cropAndAspectRatioEvenDimensions() {
+        let sourceSize = CGSize(width: 1920, height: 1080)
+        let bg = BackgroundStyle(enabled: true, colorType: .solid, solidColor: .ink, padding: 40, cornerRadius: 16)
+
+        // 9:16 portrait from 16:9 landscape
+        let vertical = FrameCompositor(
+            sourceSize: sourceSize,
+            backgroundStyle: bg,
+            outputScale: 1.0,
+            aspectRatio: .ratio9x16
+        )
+        #expect(Int(vertical.outputSize.width) % 2 == 0)
+        #expect(Int(vertical.outputSize.height) % 2 == 0)
+        #expect(vertical.outputSize.height > vertical.outputSize.width)
+        let verticalRatio = vertical.outputSize.width / vertical.outputSize.height
+        #expect(abs(verticalRatio - (9.0 / 16.0)) < 0.01)
+
+        // 1:1 square with odd cropped source size
+        let oddCrop = NormalizedRect(x: 0.1, y: 0.1, width: 0.501, height: 0.601)
+        let square = FrameCompositor(
+            sourceSize: CGSize(width: 801, height: 601),
+            backgroundStyle: BackgroundStyle(enabled: false),
+            outputScale: 1.0,
+            cropRect: oddCrop,
+            aspectRatio: .ratio1x1
+        )
+        #expect(Int(square.outputSize.width) % 2 == 0)
+        #expect(Int(square.outputSize.height) % 2 == 0)
+        #expect(square.outputSize.width == square.outputSize.height)
+
+        // Verify crop extracts only the selected quadrant (top-right green quadrant of 4-color test frame).
+        let w = 200, h = 200
+        let redHalf = CIImage(color: .red).cropped(to: CGRect(x: 0, y: 0, width: w, height: h))
+        let topRightGreen = CIImage(color: .green).cropped(to: CGRect(x: 100, y: 100, width: 100, height: 100))
+        let quadFrame = topRightGreen.composited(over: redHalf).cropped(to: CGRect(x: 0, y: 0, width: w, height: h))
+
+        // Normalized top-right quadrant: x=0.5, y=0.0 (top-left origin), width=0.5, height=0.5
+        let croppedComp = FrameCompositor(
+            sourceSize: CGSize(width: w, height: h),
+            backgroundStyle: BackgroundStyle(enabled: false),
+            outputScale: 1.0,
+            cropRect: NormalizedRect(x: 0.5, y: 0.0, width: 0.5, height: 0.5),
+            aspectRatio: .auto
+        )
+        #expect(croppedComp.outputSize == CGSize(width: 100, height: 100))
+        let croppedOut = croppedComp.compose(
+            frame: quadFrame,
+            zoomTransform: .identity,
+            cursorPosition: nil,
+            cursorImage: nil
+        )
+        #expect(croppedOut.extent == CGRect(x: 0, y: 0, width: 100, height: 100))
+        let bytes = renderedBytes(croppedOut, width: 100, height: 100)
+        let centerIdx = (50 * 100 + 50) * 4
+        #expect(bytes[centerIdx] < 15 && bytes[centerIdx + 1] > 240 && bytes[centerIdx + 2] < 15)
+    }
+
+    @Test("Motion 3D computes smooth ease-in/out perspective quad and preserves output bounds")
+    func motion3DTransformBoundsAndEasing() {
+        let payload = Motion3DEffectPayload(tiltX: 6, tiltY: 18, pushScale: 1.0, easeIn: 0.5, easeOut: 0.5)
+        let segment = RecordingEffectSegment(startTime: 1.0, endTime: 4.0, payload: .motion3d(payload))
+
+        // Ease-in/out envelope checks.
+        #expect(FrameCompositor.motion3DProgress(at: 0.5, in: segment, payload: payload) == 0)
+        #expect(FrameCompositor.motion3DProgress(at: 1.0, in: segment, payload: payload) == 0)
+        let quarterIn = FrameCompositor.motion3DProgress(at: 1.25, in: segment, payload: payload)
+        #expect(quarterIn > 0.4 && quarterIn < 0.6)
+        #expect(FrameCompositor.motion3DProgress(at: 2.5, in: segment, payload: payload) == 1.0)
+        #expect(FrameCompositor.motion3DProgress(at: 4.0, in: segment, payload: payload) == 0)
+
+        // Perspective quad geometry checks.
+        let size = CGSize(width: 400, height: 240)
+        let identityQuad = FrameCompositor.perspectiveQuad(for: size, payload: payload, progress: 0.0)
+        #expect(abs(identityQuad.topLeft.x - 0) < 0.01 && abs(identityQuad.topLeft.y - 240) < 0.01)
+        #expect(abs(identityQuad.bottomRight.x - 400) < 0.01 && abs(identityQuad.bottomRight.y - 0) < 0.01)
+
+        let tiltedQuad = FrameCompositor.perspectiveQuad(for: size, payload: payload, progress: 1.0)
+        let leftEdgeHeight = tiltedQuad.topLeft.y - tiltedQuad.bottomLeft.y
+        let rightEdgeHeight = tiltedQuad.topRight.y - tiltedQuad.bottomRight.y
+        #expect(leftEdgeHeight > rightEdgeHeight, "Positive tiltY should foreshorten right edge relative to left")
+        #expect(tiltedQuad.boundingBox.width > 0 && tiltedQuad.boundingBox.height > 0)
+
+        // Compositor output preserves exact output bounds and visually alters corner pixels.
+        let compositor = FrameCompositor(
+            sourceSize: size,
+            backgroundStyle: BackgroundStyle(enabled: false),
+            outputScale: 1.0
+        )
+        let white = makeTestImage(width: 400, height: 240, color: .white)
+        let transformed = compositor.compose(
+            frame: white,
+            zoomTransform: .identity,
+            cursorPosition: nil,
+            cursorImage: nil,
+            time: 2.5,
+            effects: [segment]
+        )
+        #expect(transformed.extent == CGRect(origin: .zero, size: size))
+
+        let bytes = renderedBytes(transformed, width: 400, height: 240)
+        // Center stays white while the retracted far-right corner exposes dark backdrop.
+        let centerIdx = (120 * 400 + 200) * 4
+        let cornerIdx = (2 * 400 + 398) * 4
+        #expect(bytes[centerIdx] > 240)
+        #expect(bytes[cornerIdx] < 30, "Expected retracted perspective corner to show dark backdrop, got \(bytes[cornerIdx])")
+    }
+
+    @Test("Stickers composite built-in vector badges with fade-in/out and support custom image paths")
+    func stickersBuiltInAndCustomImage() throws {
+        let width = 320
+        let height = 200
+        let black = makeTestImage(width: width, height: height, color: .black)
+
+        let badgeSegment = RecordingEffectSegment(
+            startTime: 1.0,
+            endTime: 3.0,
+            payload: .sticker(
+                StickerEffectPayload(
+                    assetIdentifier: "badge.check",
+                    rect: NormalizedRect(x: 0.35, y: 0.25, width: 0.3, height: 0.5),
+                    opacity: 1.0,
+                    fadeDuration: 0.4
+                )
+            )
+        )
+        let compositor = FrameCompositor(
+            sourceSize: CGSize(width: width, height: height),
+            backgroundStyle: BackgroundStyle(enabled: false),
+            outputScale: 1.0
+        )
+
+        // At segment start (fade = 0) -> black frame unchanged.
+        let atStart = compositor.compose(
+            frame: black,
+            zoomTransform: .identity,
+            cursorPosition: nil,
+            cursorImage: nil,
+            time: 1.0,
+            effects: [badgeSegment]
+        )
+        let startBytes = renderedBytes(atStart, width: width, height: height)
+        #expect(startBytes[(100 * width + 160) * 4 + 1] == 0)
+
+        // At midpoint (full opacity) -> visible green/white badge pixels near center.
+        let atMid = compositor.compose(
+            frame: black,
+            zoomTransform: .identity,
+            cursorPosition: nil,
+            cursorImage: nil,
+            time: 2.0,
+            effects: [badgeSegment]
+        )
+        let midBytes = renderedBytes(atMid, width: width, height: height)
+        var nonBlackPixels = 0
+        for i in stride(from: 0, to: midBytes.count, by: 4) where midBytes[i] > 20 || midBytes[i + 1] > 20 || midBytes[i + 2] > 20 {
+            nonBlackPixels += 1
+        }
+        #expect(nonBlackPixels > 500, "Expected rendered built-in vector sticker pixels, got \(nonBlackPixels)")
+
+        // Custom PNG image file on disk.
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-w5-sticker-\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+        let blueCI = CIImage(color: .blue).cropped(to: CGRect(x: 0, y: 0, width: 32, height: 32))
+        let ctx = CIContext()
+        try ctx.writePNGRepresentation(of: blueCI, to: tempURL, format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+
+        let customSegment = RecordingEffectSegment(
+            startTime: 0,
+            endTime: 5,
+            payload: .sticker(
+                StickerEffectPayload(
+                    customImagePath: tempURL.path,
+                    rect: NormalizedRect(x: 0.0, y: 0.0, width: 0.25, height: 0.25),
+                    opacity: 1.0,
+                    fadeDuration: 0
+                )
+            )
+        )
+        let withCustom = compositor.compose(
+            frame: black,
+            zoomTransform: .identity,
+            cursorPosition: nil,
+            cursorImage: nil,
+            time: 1.0,
+            effects: [customSegment]
+        )
+        let customBytes = renderedBytes(withCustom, width: width, height: height)
+        // Top-left quadrant should contain blue pixels from custom PNG.
+        let topLeftIdx = (20 * width + 20) * 4
+        #expect(customBytes[topLeftIdx + 2] > 200 && customBytes[topLeftIdx] < 30)
+    }
+
+    @Test("Subtitle, HTML overlay, and DeviceFrame slots composite onto the final canvas")
+    func subtitleHTMLOverlayAndDeviceFrameSlots() {
+        let sourceSize = CGSize(width: 480, height: 270)
+        let project = RecordingProject(
+            sourceVideoURL: URL(fileURLWithPath: "/tmp/test.mov"),
+            videoDuration: 10,
+            videoSize: sourceSize,
+            recordingAreaSize: sourceSize,
+            backgroundStyle: BackgroundStyle(enabled: true, colorType: .solid, solidColor: .ink, padding: 30, cornerRadius: 12),
+            aspectRatio: .ratio16x9,
+            deviceFrame: .macOSWindowLight
+        )
+        let compositor = FrameCompositor(project: project, outputScale: 1.0)
+        #expect(Int(compositor.outputSize.width) % 2 == 0)
+        #expect(Int(compositor.outputSize.height) % 2 == 0)
+
+        let darkVideo = makeTestImage(width: 480, height: 270, color: CIColor(red: 0.05, green: 0.05, blue: 0.08))
+        let cue = SubtitleCue(startTime: 0, endTime: 5, primaryText: "Live Subtitle Test")
+        let htmlBadge = CIImage(color: .magenta).cropped(to: CGRect(x: 0, y: 0, width: 80, height: 40))
+
+        let composed = compositor.compose(
+            frame: darkVideo,
+            zoomTransform: .identity,
+            cursorPosition: nil,
+            cursorImage: nil,
+            time: 1.0,
+            subtitleCue: cue,
+            subtitleStyle: .default,
+            htmlOverlays: [(image: htmlBadge, rect: NormalizedRect(x: 0.75, y: 0.05, width: 0.2, height: 0.15))]
+        )
+
+        #expect(composed.extent == CGRect(origin: .zero, size: compositor.outputSize))
+
+        let w = Int(compositor.outputSize.width)
+        let h = Int(compositor.outputSize.height)
+        let bytes = renderedBytes(composed, width: w, height: h)
+
+        // Verify magenta HTML overlay pixels in top-right slot (x ~ 0.85 * w, row ~ 0.12 * h).
+        let htmlX = Int(Double(w) * 0.85)
+        let htmlRow = Int(Double(h) * 0.12)
+        let htmlIdx = (htmlRow * w + htmlX) * 4
+        #expect(bytes[htmlIdx] > 200 && bytes[htmlIdx + 1] < 40 && bytes[htmlIdx + 2] > 200)
+
+        // Verify bright subtitle text pixels appear in the bottom third of the canvas.
+        var brightSubtitlePixels = 0
+        for row in (h * 2 / 3)..<h {
+            for x in (w / 4)..<(w * 3 / 4) {
+                let i = (row * w + x) * 4
+                if bytes[i] > 200 && bytes[i + 1] > 200 && bytes[i + 2] > 200 {
+                    brightSubtitlePixels += 1
+                }
+            }
+        }
+        #expect(brightSubtitlePixels > 40, "Expected visible subtitle pixels in lower third, got \(brightSubtitlePixels)")
+    }
 }
