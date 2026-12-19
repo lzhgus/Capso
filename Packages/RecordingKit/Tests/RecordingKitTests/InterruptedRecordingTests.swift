@@ -29,7 +29,7 @@ struct InterruptedRecordingTests {
 
         InterruptedRecording.mark(file, defaults: defaults)
 
-        #expect(InterruptedRecording.take(defaults: defaults)?.path == file.path)
+        #expect(InterruptedRecording.take(defaults: defaults)?.videoURL.path == file.path)
         #expect(InterruptedRecording.take(defaults: defaults) == nil)
     }
 
@@ -55,5 +55,65 @@ struct InterruptedRecordingTests {
 
         #expect(InterruptedRecording.take(defaults: defaults) == nil)
         #expect(defaults.string(forKey: InterruptedRecording.key) == nil)
+    }
+
+    @Test("Cursor data and recording details come back with the video")
+    func detailsAreRestored() throws {
+        let defaults = makeDefaults()
+        let video = try makeFile()
+        let telemetry = try makeFile()
+        defer { [video, telemetry].forEach { try? FileManager.default.removeItem(at: $0) } }
+
+        InterruptedRecording.mark(
+            video, cursorTelemetryURL: telemetry, showsCursor: false,
+            recordingAreaSize: CGSize(width: 1440, height: 900), defaults: defaults
+        )
+
+        let taken = try #require(InterruptedRecording.take(defaults: defaults))
+        #expect(taken.cursorTelemetryURL?.path == telemetry.path)
+        #expect(taken.showsCursor == false)
+        #expect(taken.recordingAreaSize == CGSize(width: 1440, height: 900))
+        #expect(defaults.data(forKey: InterruptedRecording.detailsKey) == nil)
+    }
+
+    @Test("Cursor data that was never saved is left out")
+    func missingTelemetryIsDropped() throws {
+        let defaults = makeDefaults()
+        let video = try makeFile()
+        defer { try? FileManager.default.removeItem(at: video) }
+
+        InterruptedRecording.mark(
+            video, cursorTelemetryURL: URL(fileURLWithPath: "/nonexistent/cursor.json"), defaults: defaults
+        )
+
+        let taken = try #require(InterruptedRecording.take(defaults: defaults))
+        #expect(taken.cursorTelemetryURL == nil)
+        #expect(taken.showsCursor == true)
+    }
+
+    @Test("A marker from an older version still recovers the video")
+    func legacyMarker() throws {
+        let defaults = makeDefaults()
+        let video = try makeFile()
+        defer { try? FileManager.default.removeItem(at: video) }
+        defaults.set(video.path, forKey: "inProgressRecordingPath")
+
+        let taken = try #require(InterruptedRecording.take(defaults: defaults))
+        #expect(taken.videoURL.path == video.path)
+        #expect(taken.cursorTelemetryURL == nil)
+        #expect(taken.showsCursor == nil)
+        #expect(taken.recordingAreaSize == nil)
+    }
+
+    @Test("Details left by a different recording are not used")
+    func staleDetailsAreIgnored() throws {
+        let defaults = makeDefaults()
+        let old = try makeFile()
+        let new = try makeFile()
+        defer { [old, new].forEach { try? FileManager.default.removeItem(at: $0) } }
+        InterruptedRecording.mark(old, showsCursor: false, defaults: defaults)
+        defaults.set(new.path, forKey: InterruptedRecording.key)
+
+        #expect(InterruptedRecording.take(defaults: defaults)?.showsCursor == nil)
     }
 }

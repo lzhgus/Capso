@@ -197,3 +197,239 @@ struct CursorTelemetryExportTests {
         try? FileManager.default.removeItem(at: url)
     }
 }
+
+@Suite("CursorTelemetry duplicate channels")
+struct CursorTelemetryDuplicateTests {
+    private let telemetry = CursorTelemetry(recordingRect: CGRect(x: 0, y: 0, width: 100, height: 100))
+    private let center = CGPoint(x: 50, y: 50)
+
+    private func add(_ time: TimeInterval, _ type: CursorEventType, _ source: CursorTelemetry.EventSource) {
+        telemetry.addEvent(timestamp: time, globalPoint: center, type: type, source: source)
+    }
+
+    private func count(_ type: CursorEventType) -> Int {
+        telemetry.exportData().events.filter { $0.type == type }.count
+    }
+
+    @Test("Ten clicks seen by both channels are ten clicks, whichever channel is first", arguments: [true, false])
+    func bothChannels(tapFirst: Bool) {
+        let first: CursorTelemetry.EventSource = tapFirst ? .tap : .ns
+        let second: CursorTelemetry.EventSource = tapFirst ? .ns : .tap
+        for i in 0..<10 {
+            let down = 1 + Double(i) * 0.3
+            let lag = 0.0005 + Double(i) * (0.0115 / 9)
+            add(down, .leftClick, first)
+            add(down + lag, .leftClick, second)
+            add(down + 0.06, .mouseUp, first)
+            add(down + 0.06 + lag, .mouseUp, second)
+        }
+        #expect(count(.leftClick) == 10)
+        #expect(count(.mouseUp) == 10)
+    }
+
+    @Test("Without the tap, NSEvent keeps every click and move")
+    func nsOnly() {
+        for i in 0..<10 {
+            let time = 1 + Double(i) * 0.3
+            add(time - 0.01, .move, .ns)
+            add(time, .leftClick, .ns)
+            add(time + 0.06, .mouseUp, .ns)
+        }
+        #expect(count(.move) == 10)
+        #expect(count(.leftClick) == 10)
+        #expect(count(.mouseUp) == 10)
+    }
+
+    @Test("A fast double-click keeps both clicks", arguments: [false, true])
+    func doubleClick(mirrored: Bool) {
+        for time in [1, 1.1] {
+            add(time, .leftClick, .tap)
+            if mirrored { add(time + 0.005, .leftClick, .ns) }
+        }
+        #expect(count(.leftClick) == 2)
+    }
+
+    @Test("NSEvent moves are dropped while the tap is active and return once it goes quiet")
+    func moves() {
+        add(1, .move, .tap)
+        add(1.005, .move, .ns)
+        add(1.2, .move, .ns)
+        #expect(count(.move) == 1)
+        add(1.3, .move, .ns)
+        #expect(count(.move) == 2)
+    }
+
+    @Test("An NSEvent click somewhere else is not a duplicate")
+    func differentPosition() {
+        add(1, .leftClick, .tap)
+        telemetry.addEvent(timestamp: 1.005, globalPoint: CGPoint(x: 60, y: 50), type: .leftClick, source: .ns)
+        #expect(count(.leftClick) == 2)
+    }
+}
+
+@Suite("CursorTelemetry recording clock")
+struct CursorTelemetryClockTests {
+    private let center = CGPoint(x: 50, y: 50)
+
+    private func makeTelemetry(eventsAt times: [TimeInterval] = []) -> CursorTelemetry {
+        let telemetry = CursorTelemetry(recordingRect: CGRect(x: 0, y: 0, width: 100, height: 100))
+        times.forEach { telemetry.addEvent(timestamp: $0, globalPoint: center, type: .move) }
+        return telemetry
+    }
+
+    private func times(_ telemetry: CursorTelemetry) -> [TimeInterval] {
+        telemetry.exportData().events.map(\.timestamp)
+    }
+
+    @Test("Aligning to the first frame shifts events already collected and drops earlier ones")
+    func alignment() {
+        let telemetry = makeTelemetry(eventsAt: [99, 100, 101])
+        telemetry.alignOrigin(toHostTime: 100)
+        telemetry.addEvent(timestamp: 102.5, globalPoint: center, type: .move)
+        #expect(times(telemetry) == [0, 1, 2.5])
+    }
+
+    @Test("Paused events are dropped and later ones move up, over several pauses")
+    func pauses() {
+        let telemetry = makeTelemetry()
+        telemetry.alignOrigin(toHostTime: 100)
+        func add(_ time: TimeInterval) { telemetry.addEvent(timestamp: time, globalPoint: center, type: .move) }
+
+        add(101)
+        telemetry.pause(at: 102)
+        telemetry.pause(at: 103)
+        add(104)
+        telemetry.resume(at: 105)
+        telemetry.resume(at: 106)
+        add(105)
+        add(107)
+        telemetry.pause(at: 108)
+        add(109)
+        telemetry.resume(at: 110)
+        add(111)
+        #expect(times(telemetry) == [1, 2, 4, 6])
+    }
+
+    @Test("An event recorded just before the pause arrives is still cut at the pause")
+    func lateEvents() {
+        let telemetry = makeTelemetry(eventsAt: [1, 3])
+        telemetry.pause(at: 2)
+        telemetry.addEvent(timestamp: 1.5, globalPoint: center, type: .move)
+        #expect(times(telemetry) == [1, 1.5])
+        telemetry.resume(at: 4)
+        #expect(times(telemetry) == [1, 1.5])
+    }
+
+    @Test("A pause before the first frame doesn't shift the recording")
+    func pauseBeforeOrigin() {
+        let telemetry = makeTelemetry()
+        telemetry.pause(at: 10)
+        telemetry.resume(at: 20)
+        telemetry.alignOrigin(toHostTime: 25)
+        telemetry.addEvent(timestamp: 26, globalPoint: center, type: .move)
+        #expect(times(telemetry) == [1])
+    }
+
+    @Test("The start sample opens the recording at the last position before the first frame")
+    func startSample() {
+        let telemetry = makeTelemetry()
+        telemetry.recordStartSample(at: 99, globalPoint: CGPoint(x: 20, y: 20))
+        telemetry.alignOrigin(toHostTime: 100)
+        #expect(times(telemetry) == [0])
+        #expect(telemetry.exportData().events.first?.x == 0.2)
+
+        let moved = makeTelemetry()
+        moved.recordStartSample(at: 98, globalPoint: CGPoint(x: 20, y: 20))
+        moved.addEvent(timestamp: 99, globalPoint: center, type: .leftClick)
+        moved.addEvent(timestamp: 101, globalPoint: center, type: .move)
+        moved.alignOrigin(toHostTime: 100)
+        #expect(times(moved) == [0, 1])
+        #expect(moved.exportData().events.first?.x == 0.5)
+        #expect(moved.exportData().events.first?.type == .move)
+    }
+
+    @Test("A cursor outside the recording area leaves no start sample")
+    func startSampleOutside() {
+        let telemetry = makeTelemetry()
+        telemetry.recordStartSample(at: 99, globalPoint: CGPoint(x: 500, y: 500))
+        telemetry.alignOrigin(toHostTime: 100)
+        #expect(times(telemetry).isEmpty)
+    }
+
+    @Test("Without an event tap, saving and NSEvent monitoring still run, and stop() is final")
+    @MainActor
+    func noEventTap() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let telemetry = makeTelemetry()
+        var tapAttempts = 0
+        telemetry.makeEventTap = { _, _ in
+            tapAttempts += 1
+            return nil
+        }
+
+        telemetry.start(incrementalSaveURL: url)
+        telemetry.start(incrementalSaveURL: url)
+        #expect(tapAttempts == 1)
+        #expect(telemetry.isMonitoringNSEvents)
+        #expect(telemetry.reenableTap())
+        for _ in 0..<200 where !FileManager.default.fileExists(atPath: url.path) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(try CursorTelemetry.load(from: url).recordingAreaWidth == 100)
+
+        telemetry.stop()
+        #expect(!telemetry.isMonitoringNSEvents)
+        #expect(!telemetry.reenableTap())
+
+        telemetry.start()
+        #expect(tapAttempts == 2)
+        #expect(telemetry.reenableTap())
+        telemetry.stop()
+    }
+
+    @Test("Incremental saves start with an empty file, then write only when something changed")
+    func saveIfChanged() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let telemetry = makeTelemetry()
+        #expect(telemetry.saveIfChanged(to: url))
+        #expect(try CursorTelemetry.load(from: url).events.isEmpty)
+        #expect(!telemetry.saveIfChanged(to: url))
+
+        telemetry.addEvent(timestamp: 11, globalPoint: center, type: .leftClick)
+        telemetry.alignOrigin(toHostTime: 10)
+        #expect(telemetry.saveIfChanged(to: url))
+        #expect(!telemetry.saveIfChanged(to: url))
+        #expect(try CursorTelemetry.load(from: url).events.map(\.timestamp) == [1])
+    }
+
+    @Test("The timer saves on its own and never after stop()")
+    func timer() async throws {
+        #expect(CursorTelemetry.incrementalSaveInterval == 5)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let telemetry = makeTelemetry(eventsAt: [1])
+        telemetry.startIncrementalSave(to: url, interval: 0.02)
+        for _ in 0..<200 where !FileManager.default.fileExists(atPath: url.path) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(FileManager.default.fileExists(atPath: url.path))
+
+        telemetry.stop()
+        try FileManager.default.removeItem(at: url)
+        telemetry.addEvent(timestamp: 2, globalPoint: center, type: .move)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+    }
+
+    #if !DEBUG
+    @Test("Release builds write no debug log")
+    func noDebugLog() {
+        let marker = UUID().uuidString
+        CursorTelemetry.debugLog(marker)
+        let log = (try? String(contentsOf: CursorTelemetry.debugLogURL, encoding: .utf8)) ?? ""
+        #expect(!log.contains(marker))
+    }
+    #endif
+}

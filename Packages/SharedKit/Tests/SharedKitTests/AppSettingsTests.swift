@@ -4,6 +4,25 @@ import Testing
 
 @Suite("AppSettings")
 struct AppSettingsTests {
+    @Test("Recording frame rate defaults to 30, persists 60 and rejects anything else")
+    func recordingFPS() {
+        let suite = "test.recordingFPS"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+
+        let settings = AppSettings(defaults: defaults)
+        #expect(settings.recordingFPS == 30)
+
+        settings.recordingFPS = 60
+        #expect(AppSettings(defaults: defaults).recordingFPS == 60)
+
+        settings.recordingFPS = 45
+        #expect(settings.recordingFPS == 30)
+
+        defaults.set(120, forKey: "recordingFPS")
+        #expect(settings.recordingFPS == 30)
+    }
+
     @Test("Recording auto-copy defaults off and persists")
     func recordingAutoCopyPersists() {
         let suite = "test.recordingAutoCopy"

@@ -588,6 +588,18 @@ public final class AppSettings: @unchecked Sendable {
     }
 
     // MARK: Recording
+    public static let supportedRecordingFPS = [30, 60]
+
+    /// Frames per second for video recordings. Default `30`.
+    public var recordingFPS: Int {
+        get { Self.validRecordingFPS(defaults.integer(forKey: "recordingFPS")) }
+        set { defaults.set(Self.validRecordingFPS(newValue), forKey: "recordingFPS") }
+    }
+
+    private static func validRecordingFPS(_ fps: Int) -> Int {
+        supportedRecordingFPS.contains(fps) ? fps : 30
+    }
+
     public var showCursor: Bool {
         get { defaults.object(forKey: "showCursor") as? Bool ?? true }
         set { defaults.set(newValue, forKey: "showCursor") }

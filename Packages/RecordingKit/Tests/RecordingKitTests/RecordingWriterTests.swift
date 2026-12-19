@@ -1,0 +1,134 @@
+import AVFoundation
+import Foundation
+import Testing
+@testable import RecordingKit
+
+@Suite("Recording writer")
+struct RecordingWriterTests {
+    private final class FirstFrame: @unchecked Sendable {
+        var times: [TimeInterval] = []
+    }
+
+    private func makeVideo(at pts: CMTime) throws -> CMSampleBuffer {
+        var pixels: CVPixelBuffer?
+        CVPixelBufferCreate(
+            nil, 160, 120, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &pixels
+        )
+        let image = try #require(pixels)
+        var format: CMVideoFormatDescription?
+        CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: image, formatDescriptionOut: &format)
+        var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: pts, decodeTimeStamp: .invalid)
+        var buffer: CMSampleBuffer?
+        CMSampleBufferCreateReadyWithImageBuffer(
+            allocator: nil, imageBuffer: image, formatDescription: try #require(format),
+            sampleTiming: &timing, sampleBufferOut: &buffer
+        )
+        return try #require(buffer)
+    }
+
+    /// Stereo Float32 whose samples count up, with the right channel offset by 10 000.
+    private func makeAudio(at pts: CMTime, frames: Int, planar: Bool) throws -> CMSampleBuffer {
+        let layoutFlag = planar ? kAudioFormatFlagIsNonInterleaved : 0
+        let bytesPerFrame: UInt32 = planar ? 4 : 8
+        var asbd = AudioStreamBasicDescription(
+            mSampleRate: 48_000, mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked | layoutFlag,
+            mBytesPerPacket: bytesPerFrame, mFramesPerPacket: 1, mBytesPerFrame: bytesPerFrame,
+            mChannelsPerFrame: 2, mBitsPerChannel: 32, mReserved: 0
+        )
+        var format: CMAudioFormatDescription?
+        CMAudioFormatDescriptionCreate(
+            allocator: nil, asbd: &asbd, layoutSize: 0, layout: nil,
+            magicCookieSize: 0, magicCookie: nil, extensions: nil, formatDescriptionOut: &format
+        )
+        let left = (0..<frames).map(Float.init), right = left.map { $0 + 10_000 }
+        let samples = planar ? left + right : zip(left, right).flatMap { [$0, $1] }
+        var block: CMBlockBuffer?
+        CMBlockBufferCreateWithMemoryBlock(
+            allocator: nil, memoryBlock: nil, blockLength: samples.count * 4, blockAllocator: nil,
+            customBlockSource: nil, offsetToData: 0, dataLength: samples.count * 4,
+            flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block
+        )
+        let data = try #require(block)
+        CMBlockBufferReplaceDataBytes(with: samples, blockBuffer: data, offsetIntoDestination: 0, dataLength: samples.count * 4)
+        var timing = CMSampleTimingInfo(
+            duration: CMTime(value: 1, timescale: 48_000), presentationTimeStamp: pts, decodeTimeStamp: .invalid
+        )
+        var buffer: CMSampleBuffer?
+        CMSampleBufferCreate(
+            allocator: nil, dataBuffer: data, dataReady: true, makeDataReadyCallback: nil, refcon: nil,
+            formatDescription: format, sampleCount: frames, sampleTimingEntryCount: 1, sampleTimingArray: &timing,
+            sampleSizeEntryCount: 0, sampleSizeArray: nil, sampleBufferOut: &buffer
+        )
+        return try #require(buffer)
+    }
+
+    @Test("Cutting an audio buffer keeps both channels lined up", arguments: [true, false])
+    func audioCut(planar: Bool) throws {
+        let buffer = try makeAudio(at: .zero, frames: 10, planar: planar)
+        let format = try #require(CMSampleBufferGetFormatDescription(buffer))
+        let asbd = try #require(CMAudioFormatDescriptionGetStreamBasicDescription(format)).pointee
+        let start = CMTime(value: 5, timescale: 1)
+
+        let cut = try #require(RecordingWriter.createCleanAudioBuffer(
+            buffer, segment: .init(sampleRange: 3..<6, presentationTime: start), formatDesc: format, asbd: asbd
+        ))
+        #expect(CMSampleBufferGetNumSamples(cut) == 3)
+        #expect(CMSampleBufferGetPresentationTimeStamp(cut) == start)
+        #expect(CMSampleBufferGetDuration(cut) == CMTime(value: 3, timescale: 48_000))
+
+        var samples = [Float](repeating: 0, count: 6)
+        let data = try #require(CMSampleBufferGetDataBuffer(cut))
+        #expect(CMBlockBufferGetDataLength(data) == 24)
+        CMBlockBufferCopyDataBytes(data, atOffset: 0, dataLength: 24, destination: &samples)
+        #expect(samples == (planar ? [3, 4, 5, 10_003, 10_004, 10_005] : [3, 10_003, 4, 10_004, 5, 10_005]))
+    }
+
+    @Test("A paused second is missing from video and both audio tracks of the file")
+    func pausedRecording() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("writer_\(UUID().uuidString).mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let start = CMTime(value: 1_000 * 48_000, timescale: 48_000)
+        func at(_ samples: Int) -> CMTime { start + CMTime(value: CMTimeValue(samples), timescale: 48_000) }
+
+        let timeline = PauseTimeline()
+        timeline.pause(at: at(48_100))
+        timeline.resume(at: at(96_100))
+
+        let firstFrame = FirstFrame()
+        let writer = RecordingWriter()
+        var config = RecordingConfig(windowID: 1)
+        config.captureMicrophone = true
+        try writer.setup(
+            outputURL: url, config: config, videoWidth: 160, videoHeight: 120,
+            pauseTimeline: timeline, onFirstVideoFrame: { firstFrame.times.append($0) }
+        )
+        writer.activate()
+
+        // Audio from before the first frame must not start the file.
+        writer.appendSystemAudio(try makeAudio(at: at(-1600), frames: 1600, planar: true))
+        for frame in 0..<90 {
+            let pts = at(frame * 1600)
+            writer.appendVideo(try makeVideo(at: pts))
+            writer.appendSystemAudio(try makeAudio(at: pts, frames: 1600, planar: true))
+            writer.appendMicAudio(try makeAudio(at: pts, frames: 1600, planar: false))
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        writer.deactivate()
+        await writer.finalize()
+        #expect(writer.error == nil)
+        #expect(firstFrame.times == [1000])
+
+        let asset = AVURLAsset(url: url)
+        let video = try #require(try await asset.loadTracks(withMediaType: .video).first)
+        let videoDuration = try await video.load(.timeRange).duration.seconds
+        #expect(abs(videoDuration - 2) < 0.1)
+        let audio = try await asset.loadTracks(withMediaType: .audio)
+        #expect(audio.count == 2)
+        for track in audio {
+            let duration = try await track.load(.timeRange).duration.seconds
+            #expect(abs(duration - 2) < 0.1)
+        }
+    }
+}

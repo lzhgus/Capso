@@ -1,0 +1,127 @@
+import CoreMedia
+import Foundation
+import Testing
+@testable import RecordingKit
+
+@Suite("Pause timeline")
+struct PauseTimelineTests {
+    private func ms(_ value: Int64) -> CMTime { CMTime(value: value, timescale: 1000) }
+
+    private func timeline(_ pauses: [(Int64, Int64?)]) -> PauseTimeline {
+        let timeline = PauseTimeline()
+        for (start, end) in pauses {
+            timeline.pause(at: ms(start))
+            if let end { timeline.resume(at: ms(end)) }
+        }
+        return timeline
+    }
+
+    /// 100 samples, 1 ms each.
+    private func segments(_ timeline: PauseTimeline, at pts: Int64) -> [PauseTimeline.AudioSegment] {
+        timeline.audioSegments(pts: ms(pts), duration: ms(100), sampleCount: 100)
+    }
+
+    @Test("Without pauses nothing changes")
+    func noPause() {
+        #expect(timeline([]).adjustedTime(for: ms(500)) == ms(500))
+        #expect(segments(timeline([]), at: 0) == [.init(sampleRange: 0..<100, presentationTime: ms(0))])
+    }
+
+    @Test("A pause drops its own time, includes its start and excludes its end")
+    func singlePause() {
+        let timeline = timeline([(1000, 3000)])
+        #expect(timeline.adjustedTime(for: ms(999)) == ms(999))
+        #expect(timeline.adjustedTime(for: ms(1000)) == nil)
+        #expect(timeline.adjustedTime(for: ms(2999)) == nil)
+        #expect(timeline.adjustedTime(for: ms(3000)) == ms(1000))
+        #expect(timeline.adjustedTime(for: ms(3500)) == ms(1500))
+    }
+
+    @Test("Several pauses add up, and an open one drops everything after it")
+    func multiplePauses() {
+        let timeline = timeline([(1000, 2000), (3000, 3500), (5000, nil)])
+        #expect(timeline.adjustedTime(for: ms(2500)) == ms(1500))
+        #expect(timeline.adjustedTime(for: ms(4000)) == ms(2500))
+        #expect(timeline.adjustedTime(for: ms(60_000)) == nil)
+    }
+
+    @Test("Repeated pause and resume calls are ignored")
+    func idempotent() {
+        let timeline = PauseTimeline()
+        timeline.resume(at: ms(500))
+        timeline.pause(at: ms(1000))
+        timeline.pause(at: ms(1500))
+        timeline.resume(at: ms(2000))
+        timeline.resume(at: ms(9000))
+        #expect(timeline.adjustedTime(for: ms(3000)) == ms(2000))
+    }
+
+    @Test("Resuming before the pause started removes nothing")
+    func resumeBeforePause() {
+        let timeline = timeline([(1000, 500)])
+        #expect(timeline.adjustedTime(for: ms(1000)) == ms(1000))
+        #expect(segments(timeline, at: 950) == [.init(sampleRange: 0..<100, presentationTime: ms(950))])
+    }
+
+    @Test("The injected clock is used when no time is given")
+    func injectedClock() {
+        let timeline = PauseTimeline(now: { CMTime(value: 7, timescale: 1) })
+        timeline.pause()
+        #expect(!timeline.isPaused(at: 6.9))
+        #expect(timeline.isPaused(at: 7))
+    }
+
+    @Test("Paused duration counts a pause in progress")
+    func pausedDuration() {
+        let timeline = timeline([(1000, 2000), (3000, nil)])
+        #expect(timeline.totalPausedDuration(upTo: 0.5) == 0)
+        #expect(timeline.totalPausedDuration(upTo: 1.5) == 0.5)
+        #expect(timeline.totalPausedDuration(upTo: 2.5) == 1)
+        #expect(timeline.totalPausedDuration(upTo: 5) == 3)
+        #expect(!timeline.isPaused(at: 2))
+        #expect(timeline.isPaused(at: 3))
+    }
+
+    @Test("Audio is cut where the pause starts and where it ends")
+    func audioAcrossOneBoundary() {
+        let timeline = timeline([(1030, 2040)])
+        #expect(segments(timeline, at: 1000) == [.init(sampleRange: 0..<30, presentationTime: ms(1000))])
+        #expect(segments(timeline, at: 1500).isEmpty)
+        #expect(segments(timeline, at: 2000) == [.init(sampleRange: 40..<100, presentationTime: ms(1030))])
+        #expect(segments(timeline, at: 2100) == [.init(sampleRange: 0..<100, presentationTime: ms(1090))])
+    }
+
+    @Test("Pauses inside one buffer leave the samples around them, back to back")
+    func audioWithPausesInside() {
+        let timeline = timeline([(1020, 1050), (1070, 1080)])
+        #expect(segments(timeline, at: 1000) == [
+            .init(sampleRange: 0..<20, presentationTime: ms(1000)),
+            .init(sampleRange: 50..<70, presentationTime: ms(1020)),
+            .init(sampleRange: 80..<100, presentationTime: ms(1040)),
+        ])
+    }
+
+    @Test("An open pause keeps only the audio before it")
+    func audioIntoOpenPause() {
+        let timeline = timeline([(1060, nil)])
+        #expect(segments(timeline, at: 1000).map(\.sampleRange) == [0..<60])
+        #expect(segments(timeline, at: 1100).isEmpty)
+    }
+
+    @Test("A boundary between two samples rounds down")
+    func audioRoundsDown() {
+        let timeline = PauseTimeline()
+        timeline.pause(at: CMTime(value: 10_700, timescale: 1_000_000))
+        let segments = timeline.audioSegments(
+            pts: .zero, duration: CMTime(value: 960, timescale: 48_000), sampleCount: 960
+        )
+        #expect(segments.map(\.sampleRange) == [0..<513]) // 10.7 ms × 48 = 513.6
+    }
+
+    @Test("Empty or invalid buffers give nothing")
+    func invalidAudio() {
+        let timeline = timeline([])
+        #expect(timeline.audioSegments(pts: .zero, duration: ms(10), sampleCount: 0).isEmpty)
+        #expect(timeline.audioSegments(pts: .zero, duration: .invalid, sampleCount: 10).isEmpty)
+    }
+}

@@ -449,6 +449,17 @@ final class PreferencesViewModel {
             }
         }
     }
+    var recordingFPS: Int {
+        get {
+            access(keyPath: \.recordingFPS)
+            return settings.recordingFPS
+        }
+        set {
+            withMutation(keyPath: \.recordingFPS) {
+                settings.recordingFPS = newValue
+            }
+        }
+    }
     var showCursor: Bool {
         get {
             access(keyPath: \.showCursor)

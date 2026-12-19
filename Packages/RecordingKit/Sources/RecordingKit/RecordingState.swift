@@ -33,6 +33,12 @@ public struct RecordingConfig: Sendable {
     /// `AVCaptureDevice.uniqueID` to record from; `nil` uses the system default input.
     public var microphoneDeviceID: String?
     public var showCursor: Bool
+    /// Where the recording will be exported, so free space there is watched too.
+    public var exportDirectoryURL: URL?
+    /// Where cursor data is saved while recording, kept for recovery after a crash.
+    public var cursorTelemetryURL: URL?
+    /// Whether the editor should draw a cursor; `nil` means the same as `showCursor`.
+    public var showsCursorInEditor: Bool?
 
     public init(
         captureRect: CGRect,
