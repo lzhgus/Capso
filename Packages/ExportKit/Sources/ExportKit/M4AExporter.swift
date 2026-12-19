@@ -112,14 +112,17 @@ public enum M4AExporter {
         let totalDuration = max(0.001, built.outputDuration)
         let postMixGain = built.postMixAudioGain
 
-        try await drainAudio(
+        try await AssetReaderWriterDrainer.drain(
             reader: reader,
             writer: writer,
-            audioOutput: audioOutput,
-            audioInput: audioInput,
-            postMixGain: postMixGain,
+            videoPair: nil,
+            audioPair: (audioOutput, audioInput),
+            postMixAudioGain: postMixGain,
+            startSeconds: 0.0,
             totalDuration: totalDuration,
-            tracker: tracker
+            stage: .encoding,
+            tracker: tracker,
+            queueLabel: "com.capso.m4aexporter.drain"
         )
 
         if Task.isCancelled {
@@ -143,129 +146,5 @@ public enum M4AExporter {
 
         tracker.finish()
         return destination
-    }
-
-    // MARK: - Event-Driven Drain
-
-    private final class AudioDrainState: @unchecked Sendable {
-        let queue = DispatchQueue(label: "com.capso.m4aexporter.drain")
-        let reader: AVAssetReader
-        let writer: AVAssetWriter
-        let audioOutput: AVAssetReaderOutput
-        let audioInput: AVAssetWriterInput
-        let postMixGain: Float
-        let totalDuration: Double
-        let tracker: ExportProgressTracker
-        let continuation: CheckedContinuation<Void, Error>
-        var completed = false
-
-        init(
-            reader: AVAssetReader,
-            writer: AVAssetWriter,
-            audioOutput: AVAssetReaderOutput,
-            audioInput: AVAssetWriterInput,
-            postMixGain: Float,
-            totalDuration: Double,
-            tracker: ExportProgressTracker,
-            continuation: CheckedContinuation<Void, Error>
-        ) {
-            self.reader = reader
-            self.writer = writer
-            self.audioOutput = audioOutput
-            self.audioInput = audioInput
-            self.postMixGain = postMixGain
-            self.totalDuration = totalDuration
-            self.tracker = tracker
-            self.continuation = continuation
-        }
-
-        func start() {
-            audioInput.requestMediaDataWhenReady(on: queue) { [self] in
-                guard !completed else { return }
-                while audioInput.isReadyForMoreMediaData {
-                    guard writer.status == .writing else {
-                        fail(writer.error?.localizedDescription ?? "M4A writer stopped unexpectedly.")
-                        return
-                    }
-                    let keepGoing: Bool = autoreleasepool {
-                        guard let rawBuffer = audioOutput.copyNextSampleBuffer() else {
-                            audioInput.markAsFinished()
-                            completed = true
-                            continuation.resume()
-                            return false
-                        }
-
-                        let pts = CMSampleBufferGetPresentationTimeStamp(rawBuffer).seconds
-                        let finalBuffer = AudioMixHelper.applyPostMixGain(postMixGain, to: rawBuffer)
-                        if !audioInput.append(finalBuffer) {
-                            fail(writer.error?.localizedDescription ?? "Failed to append AAC audio sample.")
-                            return false
-                        }
-                        if pts.isFinite {
-                            tracker.reportPTS(
-                                pts,
-                                totalDuration: totalDuration,
-                                stage: .encoding,
-                                startFraction: 0.08,
-                                endFraction: 0.96
-                            )
-                        }
-                        return true
-                    }
-                    if !keepGoing { return }
-                }
-            }
-        }
-
-        func cancel() {
-            queue.async { [self] in
-                guard !completed else { return }
-                completed = true
-                audioInput.markAsFinished()
-                reader.cancelReading()
-                writer.cancelWriting()
-                continuation.resume(throwing: ExportError.cancelled)
-            }
-        }
-
-        private func fail(_ message: String) {
-            guard !completed else { return }
-            completed = true
-            audioInput.markAsFinished()
-            continuation.resume(throwing: ExportError.exportSessionFailed(message))
-        }
-    }
-
-    private static func drainAudio(
-        reader: AVAssetReader,
-        writer: AVAssetWriter,
-        audioOutput: AVAssetReaderOutput,
-        audioInput: AVAssetWriterInput,
-        postMixGain: Float,
-        totalDuration: Double,
-        tracker: ExportProgressTracker
-    ) async throws {
-        let slot = LockedSlot<AudioDrainState>()
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-                let state = AudioDrainState(
-                    reader: reader,
-                    writer: writer,
-                    audioOutput: audioOutput,
-                    audioInput: audioInput,
-                    postMixGain: postMixGain,
-                    totalDuration: totalDuration,
-                    tracker: tracker,
-                    continuation: cont
-                )
-                if slot.store(state) {
-                    state.cancel()
-                } else {
-                    state.start()
-                }
-            }
-        } onCancel: {
-            slot.markCancelledAndTake()?.cancel()
-        }
     }
 }

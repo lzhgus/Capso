@@ -6,6 +6,29 @@ import EditorKit
 import Foundation
 import SharedKit
 
+/// Semantic role of an audio track in a recording or composition.
+public enum AudioTrackRole: String, Sendable, Equatable {
+    case system
+    case microphone
+}
+
+/// Per-track configuration for building an `AVMutableAudioMix`.
+public struct AudioMixTrackDescriptor: @unchecked Sendable {
+    public let track: AVAssetTrack
+    public let role: AudioTrackRole
+    public let preservesPitch: Bool
+
+    public init(
+        track: AVAssetTrack,
+        role: AudioTrackRole,
+        preservesPitch: Bool = true
+    ) {
+        self.track = track
+        self.role = role
+        self.preservesPitch = preservesPitch
+    }
+}
+
 /// Result of constructing an `AVAudioMix` for single-track stereo downmix.
 public struct BuiltAudioMix {
     /// Configured `AVMutableAudioMix` with per-track volumes, mute, pitch mode, and ducking ramps.
@@ -78,13 +101,84 @@ public enum AudioMixHelper {
         return false
     }
 
+    /// Parses a track title string (e.g., `"System Audio"` or `"Microphone"`) into
+    /// an `AudioTrackRole`, or `nil` when unrecognized.
+    public static func role(fromTrackTitle title: String) -> AudioTrackRole? {
+        let lowered = title.lowercased()
+        if lowered.contains("mic") {
+            return .microphone
+        }
+        if lowered.contains("system") {
+            return .system
+        }
+        return nil
+    }
+
+    /// Resolves semantic roles for each audio track by inspecting its title metadata
+    /// (`AVMetadataIdentifier.commonIdentifierTitle`, e.g., `"System Audio"` vs `"Microphone"`).
+    ///
+    /// Falls back to positional convention (`0 -> .system`, `>= 1 -> .microphone`) only when a
+    /// track carries no recognizable role metadata (such as legacy or external untagged files).
+    public static func resolveTrackRoles(for audioTracks: [AVAssetTrack]) async -> [AudioTrackRole] {
+        var roles: [AudioTrackRole] = []
+        roles.reserveCapacity(audioTracks.count)
+        for (index, track) in audioTracks.enumerated() {
+            let fallback: AudioTrackRole = index == 0 ? .system : .microphone
+            if let metadataRole = await roleFromMetadata(of: track) {
+                roles.append(metadataRole)
+            } else {
+                roles.append(fallback)
+            }
+        }
+        return roles
+    }
+
+    private static func roleFromMetadata(of track: AVAssetTrack) async -> AudioTrackRole? {
+        let commonItems = (try? await track.load(.commonMetadata)) ?? []
+        if let role = await roleFromMetadataItems(commonItems) {
+            return role
+        }
+        let allItems = (try? await track.load(.metadata)) ?? []
+        if let role = await roleFromMetadataItems(allItems) {
+            return role
+        }
+        return nil
+    }
+
+    private static func roleFromMetadataItems(_ items: [AVMetadataItem]) async -> AudioTrackRole? {
+        let titleItems = AVMetadataItem.metadataItems(
+            from: items,
+            filteredByIdentifier: .commonIdentifierTitle
+        )
+        let candidates: [AVMetadataItem]
+        if !titleItems.isEmpty {
+            candidates = titleItems
+        } else {
+            candidates = items.filter { item in
+                item.identifier == .commonIdentifierTitle
+                    || item.commonKey == .commonKeyTitle
+                    || item.identifier == .quickTimeUserDataTrackName
+                    || item.identifier == .quickTimeMetadataDisplayName
+            }
+        }
+        for item in candidates {
+            if let title = try? await item.load(.stringValue),
+               let parsed = role(fromTrackTitle: title) {
+                return parsed
+            }
+        }
+        return nil
+    }
+
     /// Resolves source-time relative ducking attenuation ramps (`[0, 1]` multipliers)
     /// for `settings`. If `providedRamps` is non-empty, returns it directly; otherwise,
-    /// when `settings.duckingEnabled` is true and a microphone track (track index 1+) exists,
-    /// analyzes microphone RMS activity via `TimelineMediaAnalyzer` + `AudioDuckingPlanner`.
+    /// when `settings.duckingEnabled` is true and both a system track and a microphone track
+    /// exist (resolved via metadata with positional fallback), analyzes microphone RMS activity
+    /// via `TimelineMediaAnalyzer` + `AudioDuckingPlanner`.
     public static func resolveDuckingRamps(
         asset: AVAsset,
         audioTracks: [AVAssetTrack],
+        trackRoles: [AudioTrackRole]? = nil,
         settings: AudioMixSettings,
         providedRamps: [AudioVolumeRamp] = []
     ) async -> [AudioVolumeRamp] {
@@ -98,13 +192,25 @@ public enum AudioMixHelper {
             return []
         }
 
+        let roles: [AudioTrackRole]
+        if let trackRoles, trackRoles.count == audioTracks.count {
+            roles = trackRoles
+        } else {
+            roles = await resolveTrackRoles(for: audioTracks)
+        }
+        guard roles.contains(.system),
+              let micIndex = roles.firstIndex(of: .microphone) else {
+            return []
+        }
+        let micAssetTrack = audioTracks[micIndex]
+
         if let urlAsset = asset as? AVURLAsset {
             let analyzer = TimelineMediaAnalyzer()
             if let waveforms = try? await analyzer.extractWaveforms(
                 url: urlAsset.url,
                 bucketCount: TimelineMediaAnalysisOptions.maxWaveformBucketCount
-            ), waveforms.count >= 2 {
-                let micTrack = waveforms[1]
+            ), let micTrack = waveforms.first(where: { $0.trackID == micAssetTrack.trackID })
+                ?? (micIndex < waveforms.count ? waveforms[micIndex] : nil) {
                 let plan = AudioDuckingPlanner.planDucking(
                     microphoneTrack: micTrack,
                     settings: settings
@@ -118,7 +224,7 @@ public enum AudioMixHelper {
         guard duration.isFinite, duration > 0 else { return [] }
         let micBuckets = extractMicrophoneRMSBuckets(
             asset: asset,
-            track: audioTracks[1],
+            track: micAssetTrack,
             duration: duration,
             bucketCount: TimelineMediaAnalysisOptions.maxWaveformBucketCount
         )
@@ -212,20 +318,19 @@ public enum AudioMixHelper {
         }
     }
 
-    /// Builds an `AVMutableAudioMix` and post-mix gain factor for the given audio tracks.
+    /// Builds an `AVMutableAudioMix` and post-mix gain factor for explicit per-track
+    /// descriptors (role and pitch-preservation algorithm).
     ///
-    /// Track convention matches Capso's recorder:
-    /// - Index `0`: system audio (controlled by `systemVolume`, `systemMuted`, and `duckingRamps`)
-    /// - Index `>= 1`: microphone audio (controlled by `microphoneVolume`, `microphoneMuted`)
+    /// - `.system` tracks are controlled by `systemVolume`, `systemMuted`, and `duckingRamps`.
+    /// - `.microphone` tracks are controlled by `microphoneVolume` and `microphoneMuted`.
     public static func buildAudioMix(
-        for audioTracks: [AVAssetTrack],
+        for descriptors: [AudioMixTrackDescriptor],
         settings: AudioMixSettings = .default,
         duckingRamps: [AudioVolumeRamp] = [],
         loudnessGainDB: Double? = nil,
-        preservesPitch: Bool = true,
         totalDuration: TimeInterval? = nil
     ) -> BuiltAudioMix {
-        guard !audioTracks.isEmpty else {
+        guard !descriptors.isEmpty else {
             return BuiltAudioMix(audioMix: nil, postMixGain: 1.0, appliedLoudnessGainDB: 0.0)
         }
 
@@ -237,14 +342,15 @@ public enum AudioMixHelper {
             loudnessLinear = 1.0
         }
 
-        // Compute desired linear gain per track.
+        // Compute desired linear gain per track based on semantic role.
         var desiredGains: [Double] = []
-        desiredGains.reserveCapacity(audioTracks.count)
-        for index in audioTracks.indices {
+        desiredGains.reserveCapacity(descriptors.count)
+        for descriptor in descriptors {
             let baseGain: Double
-            if index == 0 {
+            switch descriptor.role {
+            case .system:
                 baseGain = settings.systemMuted ? 0.0 : max(0.0, settings.systemVolume)
-            } else {
+            case .microphone:
                 baseGain = settings.microphoneMuted ? 0.0 : max(0.0, settings.microphoneVolume)
             }
             desiredGains.append(baseGain * loudnessLinear)
@@ -264,16 +370,16 @@ public enum AudioMixHelper {
 
         let mix = AVMutableAudioMix()
         var parameters: [AVAudioMixInputParameters] = []
-        parameters.reserveCapacity(audioTracks.count)
+        parameters.reserveCapacity(descriptors.count)
 
-        for (index, track) in audioTracks.enumerated() {
-            let trackParams = AVMutableAudioMixInputParameters(track: track)
-            trackParams.audioTimePitchAlgorithm = preservesPitch ? .timeDomain : .varispeed
+        for (index, descriptor) in descriptors.enumerated() {
+            let trackParams = AVMutableAudioMixInputParameters(track: descriptor.track)
+            trackParams.audioTimePitchAlgorithm = descriptor.preservesPitch ? .timeDomain : .varispeed
 
             let normalizedGain = Float(min(1.0, max(0.0, desiredGains[index] / maxTrackGain)))
             trackParams.setVolume(normalizedGain, at: .zero)
 
-            if index == 0, !sanitizedRamps.isEmpty, normalizedGain > 0 {
+            if descriptor.role == .system, !sanitizedRamps.isEmpty, normalizedGain > 0 {
                 for ramp in sanitizedRamps {
                     let startCM = CMTime(seconds: ramp.startTime, preferredTimescale: 600)
                     let durationCM = CMTime(seconds: ramp.endTime - ramp.startTime, preferredTimescale: 600)
@@ -297,6 +403,42 @@ public enum AudioMixHelper {
             audioMix: mix,
             postMixGain: postMixGain,
             appliedLoudnessGainDB: appliedDB
+        )
+    }
+
+    /// Builds an `AVMutableAudioMix` and post-mix gain factor for the given audio tracks.
+    ///
+    /// When `trackRoles` is provided (for example from `resolveTrackRoles(for:)`), each track
+    /// is mapped according to its resolved role; otherwise falls back to positional convention
+    /// (`0 -> .system`, `>= 1 -> .microphone`).
+    public static func buildAudioMix(
+        for audioTracks: [AVAssetTrack],
+        trackRoles: [AudioTrackRole]? = nil,
+        settings: AudioMixSettings = .default,
+        duckingRamps: [AudioVolumeRamp] = [],
+        loudnessGainDB: Double? = nil,
+        preservesPitch: Bool = true,
+        totalDuration: TimeInterval? = nil
+    ) -> BuiltAudioMix {
+        let descriptors = audioTracks.enumerated().map { index, track in
+            let role: AudioTrackRole
+            if let trackRoles, index < trackRoles.count {
+                role = trackRoles[index]
+            } else {
+                role = index == 0 ? .system : .microphone
+            }
+            return AudioMixTrackDescriptor(
+                track: track,
+                role: role,
+                preservesPitch: preservesPitch
+            )
+        }
+        return buildAudioMix(
+            for: descriptors,
+            settings: settings,
+            duckingRamps: duckingRamps,
+            loudnessGainDB: loudnessGainDB,
+            totalDuration: totalDuration
         )
     }
 

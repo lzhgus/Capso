@@ -31,24 +31,19 @@ public enum CutExporter {
 
         let asset = AVURLAsset(url: source)
         let duration = try await asset.load(.duration).seconds
-        let slices = ExportCompositionBuilder.computeSlices(
+        let timelineMap = ExportCompositionBuilder.buildTimelineMap(
             sourceDuration: duration,
             trimRegions: trimRegions,
             speedSegments: speedSegments,
             freezeFrameSegments: freezeFrameSegments
         )
 
-        guard !slices.isEmpty else {
+        guard !timelineMap.slices.isEmpty else {
             throw ExportError.exportSessionFailed("No media remains after applying trim regions.")
         }
 
         // Delegate directly to MP4Exporter if the timeline is unmodified (identity).
-        if slices.count == 1,
-           let only = slices.first,
-           only.kind == .video,
-           abs(only.rate - 1.0) <= 0.001,
-           abs(only.sourceStart) < 0.01,
-           abs(only.sourceEnd - duration) < 0.01 {
+        if timelineMap.isIdentity {
             return try await MP4Exporter.export(
                 source: source,
                 quality: quality,
@@ -67,7 +62,7 @@ public enum CutExporter {
 
         let built = try await ExportCompositionBuilder.build(
             asset: asset,
-            precomputedSlices: slices,
+            precomputedTimelineMap: timelineMap,
             audioMixSettings: audioMix,
             duckingRamps: duckingRamps,
             loudnessGainDB: loudnessGainDB
