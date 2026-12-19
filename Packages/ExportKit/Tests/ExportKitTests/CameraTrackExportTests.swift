@@ -173,6 +173,18 @@ struct CameraTrackExportTests {
         defer { try? FileManager.default.removeItem(at: result) }
         #expect(isGreen(try await colors(in: result, at: 1).camera))
     }
+
+    @Test("A damaged camera video is left out instead of failing the export", arguments: [ExportFormat.mp4, .gif])
+    func damagedCamera(format: ExportFormat) async throws {
+        let (screen, camera) = try await makeSources { _ in (1, 0, 0) }
+        try Data("not a movie".utf8).write(to: camera)
+        defer { [screen, camera].forEach { try? FileManager.default.removeItem(at: $0) } }
+
+        let result = try await export(project(source: screen, camera: camera), as: format)
+        defer { try? FileManager.default.removeItem(at: result) }
+        #expect(abs(try await duration(of: result) - 2) < 0.05)
+        #expect(isGreen(try await colors(in: result, at: 1).camera))
+    }
 }
 
 @Suite("CameraFrameSampler", .serialized)

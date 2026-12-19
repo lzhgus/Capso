@@ -296,6 +296,19 @@ struct EditorSettingsPanel: View {
                     "Hide when idle",
                     isOn: discreteBinding(\.hidesIdleCursor)
                 )
+
+                if coordinator.project.showsCursor {
+                    cardDivider
+
+                    verticalSliderRow(
+                        "Cursor Size",
+                        value: continuousBinding(\.cursorScale),
+                        range: RecordingProject.cursorScaleRange,
+                        unit: "×",
+                        precision: 1,
+                        step: 0.1
+                    )
+                }
             }
         }
     }

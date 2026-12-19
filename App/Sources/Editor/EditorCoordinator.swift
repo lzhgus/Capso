@@ -787,17 +787,22 @@ final class EditorCoordinator {
 
     // MARK: - Cursor Overlay
 
-    private var _cursorCIImage: CIImage?
-    private var _cursorImageLoaded = false
+    @ObservationIgnored private var _cursorSpriteBank: CursorSpriteBank?
+    /// The height the cached sprites were requested at.
+    @ObservationIgnored private var _cursorSpriteBankHeight: CGFloat?
 
-    var cursorCIImage: CIImage? {
+    var cursorSpriteBank: CursorSpriteBank? {
         guard shouldRenderCursorOverlay else { return nil }
-        if !_cursorImageLoaded {
-            _cursorImageLoaded = true
-            _cursorCIImage = loadSystemCursorImage()
+        let height = project.cursorTargetHeight * CGFloat(project.clampedCursorScale)
+        if _cursorSpriteBankHeight != height {
+            _cursorSpriteBankHeight = height
+            _cursorSpriteBank = VectorCursorRenderer.makeBank(targetHeight: height)
         }
-        return _cursorCIImage
+        return _cursorSpriteBank
     }
+
+    /// The arrow alone, for drawing without sprites.
+    var cursorCIImage: CIImage? { cursorSpriteBank?.sprite(for: .arrow).image }
 
     private var _cursorOverlayProvider: CursorOverlayProvider?
     /// The `hidesIdleCursor` value the cached provider was built with.
@@ -814,101 +819,6 @@ final class EditorCoordinator {
             }
         }
         return _cursorOverlayProvider
-    }
-
-    private func loadSystemCursorImage() -> CIImage? {
-        let targetHeight = cursorTargetHeight()
-
-        if let cgImage = resolvedSystemCursorCGImage(),
-           let scaled = scaleCursorImage(cgImage, targetHeight: targetHeight) {
-            return scaled
-        }
-
-        return makeFallbackCursorImage(targetHeight: targetHeight)
-    }
-
-    private func cursorTargetHeight() -> CGFloat {
-        let displayScale: CGFloat
-        if project.recordingAreaSize.height > 0 {
-            displayScale = max(CGFloat(1.0), project.videoSize.height / project.recordingAreaSize.height)
-        } else {
-            displayScale = CGFloat(1.0)
-        }
-
-        let fromScale = CGFloat(18.0) * displayScale
-        let fromVideo = project.videoSize.height * 0.038
-        return min(max(fromScale, fromVideo), CGFloat(48.0))
-    }
-
-    private func resolvedSystemCursorCGImage() -> CGImage? {
-        let nsImage = NSCursor.arrow.image
-
-        if let cgImage = nsImage.cgImage(forProposedRect: nil, context: nil, hints: nil),
-           cgImage.width > 0,
-           cgImage.height > 0 {
-            return cgImage
-        }
-
-        if let tiffData = nsImage.tiffRepresentation,
-           let bitmap = NSBitmapImageRep(data: tiffData),
-           let cgImage = bitmap.cgImage,
-           cgImage.width > 0,
-           cgImage.height > 0 {
-            return cgImage
-        }
-
-        return nil
-    }
-
-    private func scaleCursorImage(_ cgImage: CGImage, targetHeight: CGFloat) -> CIImage? {
-        guard CGFloat(cgImage.height) > 0 else { return nil }
-        let scale = targetHeight / CGFloat(cgImage.height)
-        return CIImage(cgImage: cgImage).transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-    }
-
-    private func makeFallbackCursorImage(targetHeight: CGFloat) -> CIImage? {
-        let baseSize = CGSize(width: 128, height: 128)
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-
-        guard let context = CGContext(
-            data: nil,
-            width: Int(baseSize.width),
-            height: Int(baseSize.height),
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
-            return nil
-        }
-
-        context.clear(CGRect(origin: .zero, size: baseSize))
-        context.setAllowsAntialiasing(true)
-        context.setShouldAntialias(true)
-
-        let path = CGMutablePath()
-        path.move(to: CGPoint(x: 18, y: 112))
-        path.addLine(to: CGPoint(x: 58, y: 16))
-        path.addLine(to: CGPoint(x: 69, y: 47))
-        path.addLine(to: CGPoint(x: 92, y: 35))
-        path.addLine(to: CGPoint(x: 108, y: 68))
-        path.addLine(to: CGPoint(x: 82, y: 79))
-        path.addLine(to: CGPoint(x: 93, y: 112))
-        path.closeSubpath()
-
-        context.addPath(path)
-        context.setFillColor(NSColor.white.cgColor)
-        context.fillPath()
-
-        context.addPath(path)
-        context.setStrokeColor(NSColor.black.cgColor)
-        context.setLineWidth(6)
-        context.setLineJoin(.round)
-        context.setLineCap(.round)
-        context.strokePath()
-
-        guard let cgImage = context.makeImage() else { return nil }
-        return scaleCursorImage(cgImage, targetHeight: targetHeight)
     }
 
     // MARK: - Export
@@ -1059,11 +969,7 @@ final class EditorCoordinator {
         }
         let blurEffects = project.effectSegments.filter { $0.kind == .blur }
 
-        // Wrap `cursorCIImage` (MainActor-isolated, non-Sendable CIImage) in
-        // a Sendable box so Swift 6.0's region analysis lets us cross into
-        // the nonisolated exporter. See `SendableCIImage` in ExportKit for why
-        // a plain `sending CIImage?` parameter isn't enough on older toolchains.
-        let cursorImage = SendableCIImage(cursorCIImage)
+        let cursorSprites = cursorSpriteBank
 
         switch format {
         case .mp4:
@@ -1073,7 +979,7 @@ final class EditorCoordinator {
                 cursorTimeline: cursorTimeline,
                 zoomInterpolator: zoomInterpolator,
                 blurEffects: blurEffects,
-                cursorImage: cursorImage,
+                cursorSprites: cursorSprites,
                 cursorOverlayProvider: cursorOverlayProvider,
                 applyTrimRegions: true,
                 destination: destination,
@@ -1090,7 +996,7 @@ final class EditorCoordinator {
                 cursorTimeline: cursorTimeline,
                 zoomInterpolator: zoomInterpolator,
                 blurEffects: blurEffects,
-                cursorImage: cursorImage,
+                cursorSprites: cursorSprites,
                 cursorOverlayProvider: cursorOverlayProvider,
                 applyTrimRegions: true,
                 destination: destination,

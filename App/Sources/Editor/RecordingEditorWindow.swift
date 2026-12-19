@@ -98,14 +98,18 @@ final class RecordingEditorWindow: NSPanel {
         return super.performKeyEquivalent(with: event)
     }
 
-    func showCentered() {
-        guard let screen = NSScreen.main else { return }
-        let screenFrame = screen.visibleFrame
-        let x = screenFrame.midX - frame.width / 2
-        let y = screenFrame.midY - frame.height / 2
-        setFrameOrigin(NSPoint(x: x, y: y))
+    /// - Parameter preferredScreen: The screen to open on; `nil` means the one with keyboard focus.
+    func showCentered(on preferredScreen: NSScreen? = nil) {
+        guard let screen = preferredScreen ?? NSScreen.main else { return }
+        setFrameOrigin(Self.centeredOrigin(for: frame.size, in: screen.visibleFrame))
         NSApp.activate(ignoringOtherApps: true)
         makeKeyAndOrderFront(nil)
+    }
+}
+
+extension RecordingEditorWindow {
+    nonisolated static func centeredOrigin(for size: NSSize, in visibleFrame: NSRect) -> NSPoint {
+        NSPoint(x: visibleFrame.midX - size.width / 2, y: visibleFrame.midY - size.height / 2)
     }
 }
 

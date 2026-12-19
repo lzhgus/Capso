@@ -88,6 +88,8 @@ public struct RecordingProject: Codable, Sendable, Equatable {
     public var cameraVideoURL: URL?
     /// Whether the final preview/export should display a cursor overlay.
     public var showsCursor: Bool
+    /// Size of the rendered cursor, relative to its normal size.
+    public var cursorScale: Double = 1.0
     /// Total duration of the source video in seconds.
     public var videoDuration: TimeInterval
     /// Pixel dimensions of the source video.
@@ -123,6 +125,7 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         cursorTelemetryURL: URL? = nil,
         cameraVideoURL: URL? = nil,
         showsCursor: Bool = true,
+        cursorScale: Double = 1.0,
         videoDuration: TimeInterval,
         videoSize: CGSize,
         recordingAreaSize: CGSize,
@@ -141,6 +144,7 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         self.cursorTelemetryURL = cursorTelemetryURL
         self.cameraVideoURL = cameraVideoURL
         self.showsCursor = showsCursor
+        self.cursorScale = cursorScale
         self.videoDuration = videoDuration
         self.videoSize = videoSize
         self.recordingAreaSize = recordingAreaSize
@@ -163,6 +167,18 @@ public struct RecordingProject: Codable, Sendable, Equatable {
             .reduce(0.0) { $0 + $1.duration }
     }
 
+    public static let cursorScaleRange = 0.5...2.5
+
+    public var clampedCursorScale: Double {
+        min(max(Self.cursorScaleRange.lowerBound, cursorScale), Self.cursorScaleRange.upperBound)
+    }
+
+    /// Height to draw the cursor at, in source pixels, at a cursor scale of 1.
+    public var cursorTargetHeight: CGFloat {
+        let displayScale = recordingAreaSize.height > 0 ? max(1, videoSize.height / recordingAreaSize.height) : 1
+        return min(max(18 * displayScale, videoSize.height * 0.038), 48)
+    }
+
     public var hasVisibleCameraOverlay: Bool {
         cameraVideoURL != nil && cameraOverlay.enabled
     }
@@ -178,7 +194,7 @@ public struct RecordingProject: Codable, Sendable, Equatable {
     // MARK: - Codable (manual — CGSize is not Codable)
 
     private enum CodingKeys: String, CodingKey {
-        case id, sourceVideoURL, cursorTelemetryURL, cameraVideoURL, showsCursor, videoDuration
+        case id, sourceVideoURL, cursorTelemetryURL, cameraVideoURL, showsCursor, cursorScale, videoDuration
         case videoSizeWidth, videoSizeHeight
         case recordingAreaWidth, recordingAreaHeight
         case trimRegions, zoomSegments, effectSegments, backgroundStyle, cursorSmoothing, hidesIdleCursor, motionBlur, cameraOverlay, audioTracks, createdAt
@@ -191,6 +207,7 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         cursorTelemetryURL = try c.decodeIfPresent(URL.self, forKey: .cursorTelemetryURL)
         cameraVideoURL = try c.decodeIfPresent(URL.self, forKey: .cameraVideoURL)
         showsCursor = try c.decodeIfPresent(Bool.self, forKey: .showsCursor) ?? true
+        cursorScale = try c.decodeIfPresent(Double.self, forKey: .cursorScale) ?? 1.0
         videoDuration = try c.decode(TimeInterval.self, forKey: .videoDuration)
         let vsW = try c.decode(Double.self, forKey: .videoSizeWidth)
         let vsH = try c.decode(Double.self, forKey: .videoSizeHeight)
@@ -221,6 +238,7 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         try c.encodeIfPresent(cursorTelemetryURL, forKey: .cursorTelemetryURL)
         try c.encodeIfPresent(cameraVideoURL, forKey: .cameraVideoURL)
         try c.encode(showsCursor, forKey: .showsCursor)
+        try c.encode(cursorScale, forKey: .cursorScale)
         try c.encode(videoDuration, forKey: .videoDuration)
         try c.encode(videoSize.width, forKey: .videoSizeWidth)
         try c.encode(videoSize.height, forKey: .videoSizeHeight)

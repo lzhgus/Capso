@@ -13,6 +13,9 @@ public final class CursorOverlayProvider: Sendable {
     /// …and fades out (and back in before it moves again) over this long.
     static let idleFadeDuration: TimeInterval = 0.3
 
+    /// Normalized distance below which two positions count as the same.
+    private static let stillDistance = 0.0005
+
     /// Click ripple: grows in while the button goes down, holds while it's
     /// held, then widens and fades after release.
     static let ripplePressDuration: TimeInterval = 0.2
@@ -25,6 +28,7 @@ public final class CursorOverlayProvider: Sendable {
     private let releases: [TimeInterval]
     /// Pauses in pointer activity long enough to hide the cursor, as (last activity, next activity).
     private let idleGaps: [(start: TimeInterval, end: TimeInterval)]
+    private let shapeChanges: [(timestamp: TimeInterval, shape: CursorShape)]
 
     /// - Parameter hidesIdleCursor: Fade the cursor out while the mouse is still
     ///   (including while typing) and back in just before it moves again.
@@ -38,13 +42,24 @@ public final class CursorOverlayProvider: Sendable {
             return ups.first { $0 >= click.timestamp && $0 < nextClick } ?? click.timestamp + Self.assumedPressLength
         }
 
+        self.shapeChanges = sorted.compactMap { event in
+            event.shape.map { (event.timestamp, $0) }
+        }
+
         guard hidesIdleCursor else {
             self.idleGaps = []
             return
         }
         // The start of the recording counts as activity, so a cursor that never
         // moves (or only types) fades like any other pause.
-        let activity = [0] + sorted.filter { $0.type != .keyDown && $0.timestamp > 0 }.map(\.timestamp)
+        let activity = [0] + sorted.indices.filter { index in
+            let event = sorted[index]
+            guard event.type != .keyDown, event.timestamp > 0 else { return false }
+            // The cursor changing shape under a still mouse isn't activity.
+            guard event.type == .move, event.shape != nil, index > 0 else { return true }
+            let previous = sorted[index - 1]
+            return hypot(event.x - previous.x, event.y - previous.y) > Self.stillDistance
+        }.map { sorted[$0].timestamp }
         var gaps = zip(activity, activity.dropFirst())
             .filter { $1 - $0 >= Self.idleThreshold }
             .map { (start: $0, end: $1) }
@@ -103,6 +118,25 @@ public final class CursorOverlayProvider: Sendable {
         let fadeOut = (time - fadeOutStart) / Self.idleFadeDuration
         let fadeIn = (gap.end - time) / Self.idleFadeDuration
         return 1 - smoothstep(min(fadeOut, fadeIn))
+    }
+
+    /// `.arrow` before the first recorded shape, and for recordings without shapes.
+    public func shape(at time: TimeInterval) -> CursorShape {
+        var low = 0
+        var high = shapeChanges.count
+        while low < high {
+            let middle = (low + high) / 2
+            if shapeChanges[middle].timestamp <= time { low = middle + 1 } else { high = middle }
+        }
+        return low > 0 ? shapeChanges[low - 1].shape : .arrow
+    }
+
+    /// The sprite for the cursor's shape at `time`, styled like `styledCursor(_:at:)`.
+    public func styledCursor(
+        at time: TimeInterval, sprites: CursorSpriteBank
+    ) -> (image: CIImage, hotspot: CGPoint)? {
+        let sprite = sprites.sprite(for: shape(at: time))
+        return styledCursor(sprite.image, at: time).map { ($0, sprite.hotspot) }
     }
 
     /// The cursor image as it should be drawn at `time` (click squeeze and idle fade

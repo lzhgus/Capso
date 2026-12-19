@@ -38,6 +38,7 @@ final class MetalPreviewRenderer: NSObject {
     private var blurEffects: [RecordingEffectSegment] = []
     private var cursorTimeline: SmoothedCursorTimeline?
     private var cursorCIImage: CIImage?
+    private var cursorSpriteBank: CursorSpriteBank?
     private var cursorOverlayProvider: CursorOverlayProvider?
     private var motionBlur: MotionBlurLevel = .off
     private var sourceFPS: Double = 30
@@ -117,9 +118,11 @@ final class MetalPreviewRenderer: NSObject {
         needsRecomposite = true
     }
 
-    /// Updates the cursor image and click-shrink provider used for cursor rendering.
-    func updateCursor(image: CIImage?, provider: CursorOverlayProvider?) {
+    /// Updates the sprites and the provider of shapes, click squeeze and idle fade used for
+    /// cursor rendering. `image` is used when there are no sprites.
+    func updateCursor(image: CIImage?, sprites: CursorSpriteBank?, provider: CursorOverlayProvider?) {
         self.cursorCIImage = image
+        self.cursorSpriteBank = sprites
         self.cursorOverlayProvider = provider
         needsRecomposite = true
     }
@@ -138,6 +141,17 @@ final class MetalPreviewRenderer: NSObject {
     }
 
     // MARK: - Frame rendering
+
+    /// Click squeeze and idle fade are baked into the image; `nil` when the cursor is hidden.
+    private func cursor(at time: TimeInterval) -> (image: CIImage, hotspot: CGPoint?)? {
+        if let cursorSpriteBank, let cursorOverlayProvider {
+            return cursorOverlayProvider.styledCursor(at: time, sprites: cursorSpriteBank)
+                .map { ($0.image, $0.hotspot) }
+        }
+        guard let cursorCIImage else { return nil }
+        guard let cursorOverlayProvider else { return (cursorCIImage, nil) }
+        return cursorOverlayProvider.styledCursor(cursorCIImage, at: time).map { ($0, nil) }
+    }
 
     private func pullCameraFrame() {
         guard let camera else { return }
@@ -207,17 +221,18 @@ final class MetalPreviewRenderer: NSObject {
                     zoomTransform = .identity
                 }
 
-                // Cursor image with click squeeze and idle fade applied
-                let scaledCursor: CIImage? = cursorCIImage.flatMap { cursorImg in
-                    cursorOverlayProvider.map { $0.styledCursor(cursorImg, at: time) } ?? cursorImg
+                let cursor = cursor(at: time)
+                let ripple = (cursorSpriteBank?.targetHeight ?? cursorCIImage?.extent.height).flatMap {
+                    cursorOverlayProvider?.rippleImage(at: time, fullRadius: $0 * 1.3)
                 }
 
                 frameImage = comp.compose(
                     frame: raw,
                     zoomTransform: zoomTransform,
                     cursorPosition: cursorPos,
-                    cursorImage: scaledCursor,
-                    clickRipple: cursorCIImage.flatMap { cursorOverlayProvider?.rippleImage(at: time, fullRadius: $0.extent.height * 1.3) },
+                    cursorImage: cursor?.image,
+                    cursorHotspot: cursor?.hotspot,
+                    clickRipple: ripple,
                     blurEffects: blurEffects,
                     time: time,
                     motionBlur: blurParams,

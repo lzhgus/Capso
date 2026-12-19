@@ -134,6 +134,17 @@ final class EditorProjectPersistenceTests: XCTestCase {
 
     // MARK: - Project bundles
 
+    func testCursorSizeIsSavedToHistoryAndBundles() throws {
+        let coordinator = makeHistoryCoordinator()
+        coordinator.mutateProject { $0.cursorScale = 1.8 }
+        XCTAssertTrue(coordinator.flushPendingProjectSave())
+        XCTAssertEqual(try loadHistoryManifest().project.cursorScale, 1.8)
+
+        let bundle = dir.appendingPathComponent("Cursor.capso")
+        try coordinator.saveProjectBundle(to: bundle)
+        XCTAssertEqual(try CapsoProjectBundle.loadBundle(at: bundle).project.cursorScale, 1.8)
+    }
+
     func testSavingABundleRedirectsLaterEditsToIt() throws {
         let coordinator = makeHistoryCoordinator()
         let window = RecordingEditorWindow(coordinator: coordinator)

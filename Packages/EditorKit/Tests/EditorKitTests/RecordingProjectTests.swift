@@ -71,6 +71,27 @@ struct RecordingProjectTests {
         #expect(decoded.audioTracks.isEmpty)
     }
 
+    @Test("Cursor scale round-trips, defaults to 1 for older projects, and is clamped for drawing")
+    func cursorScale() throws {
+        var project = makeProject()
+        #expect(project.cursorScale == 1)
+        project.cursorScale = 1.7
+        let data = try JSONEncoder().encode(project)
+        #expect(try JSONDecoder().decode(RecordingProject.self, from: data).cursorScale == 1.7)
+
+        var json = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(json.removeValue(forKey: "cursorScale") != nil)
+        let old = try JSONDecoder().decode(
+            RecordingProject.self, from: JSONSerialization.data(withJSONObject: json)
+        )
+        #expect(old.cursorScale == 1)
+
+        for (scale, clamped) in [(0.1, 0.5), (1.7, 1.7), (9, 2.5)] {
+            project.cursorScale = scale
+            #expect(project.clampedCursorScale == clamped)
+        }
+    }
+
     @Test("Custom and fully muted mixes are detected")
     func audioMixFlags() {
         var project = makeProject()

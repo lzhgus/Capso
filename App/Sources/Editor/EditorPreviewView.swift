@@ -104,6 +104,7 @@ struct EditorPreviewView: View {
                 videoSize: coordinator.project.videoSize,
                 cursorTimeline: coordinator.cursorTimeline,
                 cursorCIImage: coordinator.cursorCIImage,
+                cursorSpriteBank: coordinator.cursorSpriteBank,
                 cursorOverlayProvider: coordinator.cursorOverlayProvider,
                 motionBlur: coordinator.project.motionBlur,
                 sourceFPS: coordinator.sourceFPS,

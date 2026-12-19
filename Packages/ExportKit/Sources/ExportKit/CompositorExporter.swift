@@ -27,6 +27,9 @@ public struct SendableCIImage: @unchecked Sendable {
 }
 
 /// Exports a recording with visual effects and cuts baked in, in a single pass.
+///
+/// The cursor is drawn from `cursorSprites`, which follow its recorded shape. Without them a
+/// `cursorImage` is used for every shape, and without either the sprites are made from the project.
 public enum CompositorExporter {
 
     public static func export(
@@ -36,6 +39,7 @@ public enum CompositorExporter {
         zoomInterpolator: ZoomInterpolator?,
         blurEffects: [RecordingEffectSegment] = [],
         cursorImage: SendableCIImage = SendableCIImage(nil),
+        cursorSprites: CursorSpriteBank? = nil,
         cursorOverlayProvider: CursorOverlayProvider? = nil,
         applyTrimRegions: Bool = true,
         destination: URL,
@@ -56,9 +60,12 @@ public enum CompositorExporter {
                 zoomInterpolator: zoomInterpolator,
                 blurEffects: blurEffects,
                 cursorImage: cursorImage,
+                cursorSprites: cursorSprites ?? defaultSprites(
+                    for: project, cursorImage: cursorImage, provider: cursorOverlayProvider
+                ),
                 cursorOverlayProvider: cursorOverlayProvider,
                 motionBlur: project.motionBlur,
-                camera: try await cameraSampler(for: project),
+                camera: await cameraSampler(for: project),
                 cameraOverlay: project.cameraOverlay
             ),
             quality: quality,
@@ -77,6 +84,7 @@ public enum CompositorExporter {
         zoomInterpolator: ZoomInterpolator?,
         blurEffects: [RecordingEffectSegment] = [],
         cursorImage: SendableCIImage = SendableCIImage(nil),
+        cursorSprites: CursorSpriteBank? = nil,
         cursorOverlayProvider: CursorOverlayProvider? = nil,
         applyTrimRegions: Bool = true,
         destination: URL,
@@ -95,9 +103,12 @@ public enum CompositorExporter {
                 zoomInterpolator: zoomInterpolator,
                 blurEffects: blurEffects,
                 cursorImage: cursorImage,
+                cursorSprites: cursorSprites ?? defaultSprites(
+                    for: project, cursorImage: cursorImage, provider: cursorOverlayProvider
+                ),
                 cursorOverlayProvider: cursorOverlayProvider,
                 motionBlur: project.motionBlur,
-                camera: try await cameraSampler(for: project),
+                camera: await cameraSampler(for: project),
                 cameraOverlay: project.cameraOverlay
             ),
             quality: quality,
@@ -108,10 +119,23 @@ public enum CompositorExporter {
     }
 }
 
-private func cameraSampler(for project: RecordingProject) async throws -> CameraFrameSampler? {
+private func defaultSprites(
+    for project: RecordingProject, cursorImage: SendableCIImage, provider: CursorOverlayProvider?
+) -> CursorSpriteBank? {
+    guard project.showsCursor, cursorImage.image == nil, provider != nil else { return nil }
+    return VectorCursorRenderer.makeBank(targetHeight: project.cursorTargetHeight * project.clampedCursorScale)
+}
+
+/// A camera video that can't be read is left out rather than failing the export.
+private func cameraSampler(for project: RecordingProject) async -> CameraFrameSampler? {
     guard project.hasVisibleCameraOverlay, let url = project.cameraVideoURL,
           FileManager.default.isReadableFile(atPath: url.path) else { return nil }
-    return try await CameraFrameSampler(url: url)
+    do {
+        return try await CameraFrameSampler(url: url)
+    } catch {
+        NSLog("[Capso] Exporting without the camera: %@", String(describing: error))
+        return nil
+    }
 }
 
 /// Everything needed to render one edited frame.
@@ -122,6 +146,7 @@ struct FrameEffects: Sendable {
     let zoomInterpolator: ZoomInterpolator?
     let blurEffects: [RecordingEffectSegment]
     let cursorImage: SendableCIImage
+    let cursorSprites: CursorSpriteBank?
     let cursorOverlayProvider: CursorOverlayProvider?
     let motionBlur: MotionBlurLevel
     let camera: CameraFrameSampler?
@@ -134,6 +159,7 @@ struct FrameEffects: Sendable {
         zoomInterpolator: ZoomInterpolator?,
         blurEffects: [RecordingEffectSegment],
         cursorImage: SendableCIImage,
+        cursorSprites: CursorSpriteBank?,
         cursorOverlayProvider: CursorOverlayProvider?,
         motionBlur: MotionBlurLevel,
         camera: CameraFrameSampler?,
@@ -149,6 +175,7 @@ struct FrameEffects: Sendable {
         self.zoomInterpolator = zoomInterpolator
         self.blurEffects = blurEffects
         self.cursorImage = cursorImage
+        self.cursorSprites = cursorSprites
         self.cursorOverlayProvider = cursorOverlayProvider
         self.motionBlur = motionBlur
         self.camera = camera
@@ -202,6 +229,20 @@ struct FrameEffects: Sendable {
         ) ?? .identity
     }
 
+    /// Click squeeze and idle fade are baked into the image; `nil` when the cursor is hidden.
+    private func cursor(at time: TimeInterval) -> (image: CIImage, hotspot: CGPoint?)? {
+        if let cursorSprites {
+            guard let cursorOverlayProvider else {
+                let sprite = cursorSprites.sprite(for: .arrow)
+                return (sprite.image, sprite.hotspot)
+            }
+            return cursorOverlayProvider.styledCursor(at: time, sprites: cursorSprites).map { ($0.image, $0.hotspot) }
+        }
+        guard let image = cursorImage.image else { return nil }
+        guard let cursorOverlayProvider else { return (image, nil) }
+        return cursorOverlayProvider.styledCursor(image, at: time).map { ($0, nil) }
+    }
+
     private func render(
         _ frame: CIImage,
         at time: TimeInterval,
@@ -219,19 +260,17 @@ struct FrameEffects: Sendable {
                 level: motionBlur
             )
 
-        // Click squeeze and idle fade are baked into the cursor image.
-        let cursor = cursorImage.image.map { image in
-            cursorOverlayProvider?.styledCursor(image, at: time) ?? image
-        }
-        let ripple = cursorImage.image.flatMap { image in
-            cursorOverlayProvider?.rippleImage(at: time, fullRadius: image.extent.height * 1.3)
+        let cursor = cursor(at: time)
+        let ripple = (cursorSprites?.targetHeight ?? cursorImage.image?.extent.height).flatMap { height in
+            cursorOverlayProvider?.rippleImage(at: time, fullRadius: height * 1.3)
         }
 
         var result = compositor.compose(
             frame: frame.cropped(to: CGRect(origin: .zero, size: sourceSize)),
             zoomTransform: zoomTransform,
             cursorPosition: cursorPosition.map { CGPoint(x: $0.x, y: $0.y) },
-            cursorImage: cursor,
+            cursorImage: cursor?.image,
+            cursorHotspot: cursor?.hotspot,
             clickRipple: ripple,
             blurEffects: blurEffects,
             time: time,
