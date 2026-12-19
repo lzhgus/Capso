@@ -2,7 +2,6 @@
 
 import EditorKit
 import Foundation
-import WebKit
 
 /// Errors thrown when parsing or applying the Capso HTML motion contract.
 public enum HTMLMotionContractError: Error, LocalizedError, Sendable, Equatable {
@@ -240,16 +239,6 @@ public enum HTMLMotionContract: Sendable {
       }
     })();
     """
-
-    /// Builds a `WKUserScript` that injects `capso-runtime.js` at document start.
-    @MainActor
-    public static func runtimeUserScript() -> WKUserScript {
-        WKUserScript(
-            source: runtimeScript,
-            injectionTime: .atDocumentStart,
-            forMainFrameOnly: true
-        )
-    }
 
     /// Parses `<script id="capso-params" type="application/json">` from template HTML into `[HTMLParamSchema]`.
     ///

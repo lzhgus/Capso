@@ -3,7 +3,7 @@ import AVFoundation
 import CoreGraphics
 import Observation
 @preconcurrency import ScreenCaptureKit
-import Speech
+@preconcurrency import Speech
 
 public enum PermissionKind: String, CaseIterable, Sendable {
     case screenRecording

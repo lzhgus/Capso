@@ -34,9 +34,11 @@ swift test --package-path Packages/CaptureKit
 swift test --package-path Packages/EditorKit
 swift test --package-path Packages/EffectsKit
 swift test --package-path Packages/ExportKit
+swift test --package-path Packages/MotionKit
 swift test --package-path Packages/OCRKit
 swift test --package-path Packages/RecordingKit
 swift test --package-path Packages/ShareKit
+swift test --package-path Packages/SpeechKit
 swift test --package-path Packages/TranslationKit
 ```
 
@@ -48,7 +50,7 @@ xcodebuild test -project Capso.xcodeproj -scheme Capso
 
 ### Project Structure
 
-Capso uses a modular architecture with 11 independent SPM packages. See [README.md](README.md#architecture) for the full breakdown.
+Capso uses a modular architecture with 13 independent SPM packages. See [README.md](README.md#architecture) for the full breakdown.
 
 **Key convention:** The `App/` target is a thin shell. Business logic belongs in the appropriate package under `Packages/`.
 
@@ -105,7 +107,16 @@ When adding features, consider which layer it belongs to:
 | Coordinator | `App/Sources/[Feature]/` | Orchestrates UI flow, owns windows/panels |
 | View | `App/Sources/[Feature]/` | SwiftUI views and AppKit NSViews |
 
-Packages should depend only on `SharedKit` and system frameworks. Never add cross-package dependencies between feature kits.
+Packages follow a strict layered acyclic dependency graph (cycles are strictly prohibited; packages may also depend on system frameworks):
+
+- **Foundation kits:** `SharedKit`, `EffectsKit`, `OCRKit`
+- **Core feature kits:** `EditorKit`, `TranslationKit`, `RecordingKit`, `CaptureKit`, `CameraKit`, `AnnotationKit`, `ShareKit`
+- **Composite feature kits:**
+  - `ExportKit` → `SharedKit`, `EditorKit`
+  - `SpeechKit` → `EditorKit`, `TranslationKit`
+  - `MotionKit` → `EditorKit`
+
+Dependencies must flow strictly downward through these layers. Never introduce circular or upward dependencies between packages.
 
 ## License
 
