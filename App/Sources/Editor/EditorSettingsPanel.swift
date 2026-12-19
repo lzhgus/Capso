@@ -60,9 +60,21 @@ struct EditorSettingsPanel: View {
 
                     cardDivider
 
-                    // Color presets (only for solid fills)
-                    if coordinator.project.backgroundStyle.colorType == .solid {
+                    switch coordinator.project.backgroundStyle.colorType {
+                    case .solid:
                         colorPresetRow
+                        cardDivider
+                    case .gradient:
+                        gradientPresetGrid
+                        cardDivider
+                    case .liquidGlass:
+                        EmptyView()
+                    }
+
+                    settingPickerRow("Ratio", selection: discreteBinding(\.backgroundStyle.aspectRatio)) {
+                        ForEach(VideoAspectRatio.allCases) { ratio in
+                            Text(LocalizedStringKey(ratio.displayName)).tag(ratio)
+                        }
                     }
 
                     cardDivider
@@ -166,21 +178,63 @@ struct EditorSettingsPanel: View {
         return Button {
             coordinator.mutateProject { $0.backgroundStyle.solidColor = color }
         } label: {
-            VStack(spacing: 4) {
-                RoundedRectangle(cornerRadius: 4)
-                    .fill(Color(red: color.red, green: color.green, blue: color.blue))
-                    .frame(width: 32, height: 22)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 4)
-                            .strokeBorder(
-                                isSelected ? Color.accentColor : Color.white.opacity(0.15),
-                                lineWidth: isSelected ? 2 : 0.5
-                            )
-                    )
-                Text(label)
-                    .font(.system(size: 9))
-                    .foregroundStyle(isSelected ? .primary : .tertiary)
+            swatchLabel(
+                fill: Color(red: color.red, green: color.green, blue: color.blue),
+                label: label,
+                isSelected: isSelected
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func swatchLabel(
+        fill: some ShapeStyle, label: LocalizedStringKey, isSelected: Bool
+    ) -> some View {
+        VStack(spacing: 4) {
+            RoundedRectangle(cornerRadius: 4)
+                .fill(fill)
+                .frame(width: 32, height: 22)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4)
+                        .strokeBorder(
+                            isSelected ? Color.accentColor : Color.white.opacity(0.15),
+                            lineWidth: isSelected ? 2 : 0.5
+                        )
+                )
+            Text(label)
+                .font(.system(size: 9))
+                .foregroundStyle(isSelected ? .primary : .tertiary)
+        }
+    }
+
+    private var gradientPresetGrid: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
+            ForEach(BackgroundGradientPreset.allCases) { preset in
+                gradientPresetButton(preset)
             }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    private func gradientPresetButton(_ preset: BackgroundGradientPreset) -> some View {
+        let points = BackgroundStyle(gradientAngle: preset.angle).gradientUnitPoints
+        return Button {
+            coordinator.mutateProject {
+                $0.backgroundStyle.gradientFrom = preset.from
+                $0.backgroundStyle.gradientTo = preset.to
+                $0.backgroundStyle.gradientAngle = preset.angle
+            }
+        } label: {
+            swatchLabel(
+                fill: LinearGradient(
+                    colors: [preset.from, preset.to].map { Color(red: $0.red, green: $0.green, blue: $0.blue) },
+                    startPoint: UnitPoint(x: points.start.x, y: points.start.y),
+                    endPoint: UnitPoint(x: points.end.x, y: points.end.y)
+                ),
+                label: LocalizedStringKey(preset.displayName),
+                isSelected: preset.matches(coordinator.project.backgroundStyle)
+            )
         }
         .buttonStyle(.plain)
     }

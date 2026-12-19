@@ -49,6 +49,54 @@ final class EditorUndoRedoTests: XCTestCase {
         XCTAssertFalse(coordinator.canRedo)
     }
 
+    func testAspectRatioAndGradientPresetUndoAndRedo() {
+        let coordinator = makeCoordinator()
+        coordinator.mutateProject { $0.backgroundStyle.enabled = true }
+        let original = coordinator.project
+        let originalSize = coordinator.exportOutputSize
+        let originalEstimate = coordinator.estimatedExportSizeText
+
+        coordinator.mutateProject { $0.backgroundStyle.aspectRatio = .vertical9x16 }
+        let vertical = coordinator.project
+        XCTAssertEqual(coordinator.exportOutputSize, CGSize(width: 200, height: 356))
+        XCTAssertNotEqual(coordinator.exportOutputSize, originalSize)
+
+        coordinator.mutateProject {
+            $0.backgroundStyle.gradientFrom = BackgroundGradientPreset.ocean.from
+            $0.backgroundStyle.gradientTo = BackgroundGradientPreset.ocean.to
+            $0.backgroundStyle.gradientAngle = BackgroundGradientPreset.ocean.angle
+        }
+        let gradient = coordinator.project
+        XCTAssertTrue(BackgroundGradientPreset.ocean.matches(gradient.backgroundStyle))
+
+        coordinator.undo()
+        XCTAssertEqual(coordinator.project, vertical)
+        coordinator.undo()
+        XCTAssertEqual(coordinator.project, original)
+        XCTAssertEqual(coordinator.exportOutputSize, originalSize)
+        XCTAssertEqual(coordinator.estimatedExportSizeText, originalEstimate)
+        coordinator.redo()
+        coordinator.redo()
+        XCTAssertEqual(coordinator.project, gradient)
+    }
+
+    func testEstimatedSizeFollowsTheAspectRatio() {
+        let coordinator = EditorCoordinator(
+            project: RecordingProject(
+                sourceVideoURL: URL(fileURLWithPath: "/nonexistent.mov"), videoDuration: 60,
+                videoSize: CGSize(width: 1280, height: 800), recordingAreaSize: CGSize(width: 1280, height: 800)
+            ),
+            outputFormat: .mp4
+        )
+        coordinator.mutateProject { $0.backgroundStyle.enabled = true }
+        var estimates = Set<String>()
+        for ratio in [VideoAspectRatio.widescreen16x9, .square1x1, .vertical9x16] {
+            coordinator.mutateProject { $0.backgroundStyle.aspectRatio = ratio }
+            estimates.insert(coordinator.estimatedExportSizeText)
+        }
+        XCTAssertEqual(estimates.count, 3)
+    }
+
     func testUnchangedEditIsNotRecorded() {
         let coordinator = makeCoordinator()
         coordinator.mutateProject { $0.showsCursor = $0.showsCursor }

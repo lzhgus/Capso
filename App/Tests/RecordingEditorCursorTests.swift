@@ -18,12 +18,12 @@ final class RecordingEditorCursorTests: XCTestCase {
         )
     }
 
-    func testSpritesFollowTheCursorSize() throws {
+    private func makeCoordinator(events: [CursorEvent]) throws -> EditorCoordinator {
         let telemetry = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).json")
-        defer { try? FileManager.default.removeItem(at: telemetry) }
-        try JSONEncoder().encode(CursorTelemetryData(recordingAreaWidth: 1920, recordingAreaHeight: 1080, events: []))
+        addTeardownBlock { try? FileManager.default.removeItem(at: telemetry) }
+        try JSONEncoder().encode(CursorTelemetryData(recordingAreaWidth: 1920, recordingAreaHeight: 1080, events: events))
             .write(to: telemetry)
-        let coordinator = EditorCoordinator(
+        return EditorCoordinator(
             project: RecordingProject(
                 sourceVideoURL: URL(fileURLWithPath: "/nonexistent.mov"), cursorTelemetryURL: telemetry,
                 videoDuration: 2, videoSize: CGSize(width: 3840, height: 2160),
@@ -31,6 +31,33 @@ final class RecordingEditorCursorTests: XCTestCase {
             ),
             outputFormat: .mp4
         )
+    }
+
+    func testTelemetryWithoutEventsDrawsNoCursor() throws {
+        let coordinator = try makeCoordinator(events: [])
+        XCTAssertTrue(coordinator.project.showsCursor)
+        XCTAssertNil(coordinator.cursorTimeline)
+        XCTAssertNil(coordinator.cursorOverlayProvider)
+        XCTAssertNil(coordinator.cursorSpriteBank)
+        XCTAssertNil(coordinator.cursorCIImage)
+        XCTAssertFalse(coordinator.shouldRenderCursorOverlay)
+        XCTAssertFalse(coordinator.hasCompositingEffects)
+
+        coordinator.mutateProject { $0.cursorSmoothing.enabled.toggle() }
+        coordinator.mutateProject { $0.hidesIdleCursor.toggle() }
+        XCTAssertNil(coordinator.cursorTimeline)
+        XCTAssertNil(coordinator.cursorOverlayProvider)
+    }
+
+    func testTelemetryWithEventsDrawsTheCursor() throws {
+        let coordinator = try makeCoordinator(events: [CursorEvent(timestamp: 0, x: 0.5, y: 0.5, type: .move)])
+        XCTAssertNotNil(coordinator.cursorTimeline)
+        XCTAssertNotNil(coordinator.cursorOverlayProvider)
+        XCTAssertTrue(coordinator.hasCompositingEffects)
+    }
+
+    func testSpritesFollowTheCursorSize() throws {
+        let coordinator = try makeCoordinator(events: [CursorEvent(timestamp: 0, x: 0.5, y: 0.5, type: .move)])
         XCTAssertEqual(coordinator.cursorSpriteBank?.targetHeight, 48)
         coordinator.mutateProject { $0.cursorScale = 2 }
         XCTAssertEqual(coordinator.cursorSpriteBank?.targetHeight, 96)

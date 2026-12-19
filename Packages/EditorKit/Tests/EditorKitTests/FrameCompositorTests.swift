@@ -235,4 +235,110 @@ struct FrameCompositorTests {
         #expect(topRight < 40, "top-right should hold the start colour, got \(topRight)")
         #expect(bottomLeft > 215, "bottom-left should hold the end colour, got \(bottomLeft)")
     }
+
+    // MARK: - Canvas layout
+
+    @Test("Every aspect ratio keeps the whole frame, centred on an even canvas", arguments: VideoAspectRatio.allCases, [
+        CGSize(width: 2880, height: 1800), CGSize(width: 1080, height: 1920),
+        CGSize(width: 1000, height: 1000), CGSize(width: 801, height: 601),
+    ])
+    func canvasLayoutFitsRatio(ratio: VideoAspectRatio, source: CGSize) {
+        for padding in [0.0, 20, 33.3] {
+            let style = BackgroundStyle(enabled: true, padding: padding, aspectRatio: ratio)
+            let (canvas, frame) = FrameCompositor.canvasLayout(sourceSize: source, backgroundStyle: style, outputScale: 1)
+
+            #expect(Int(canvas.width) % 2 == 0 && Int(canvas.height) % 2 == 0)
+            #expect(canvas.width == canvas.width.rounded() && canvas.height == canvas.height.rounded())
+            #expect(frame.size == source)
+            #expect(CGRect(origin: .zero, size: canvas).contains(frame))
+            #expect(abs(frame.midX - canvas.width / 2) <= 0.5 && abs(frame.midY - canvas.height / 2) <= 0.5)
+            #expect(min(frame.minX, frame.minY) >= padding.rounded(.down))
+
+            let padded = CGSize(width: source.width + 2 * padding, height: source.height + 2 * padding)
+            if let target = ratio.ratio {
+                let error = min(abs(canvas.width - canvas.height * target), abs(canvas.height - canvas.width / target))
+                #expect(error <= 2, "\(canvas)")
+                // Only one side grows.
+                #expect(canvas.width - padded.width < 2 || canvas.height - padded.height < 2)
+            } else {
+                #expect(canvas.width - padded.width < 2 && canvas.height - padded.height < 2)
+            }
+        }
+    }
+
+    @Test("Aspect ratio and padding are ignored without a background")
+    func canvasLayoutDisabled() {
+        let source = CGSize(width: 801, height: 601)
+        let layout = FrameCompositor.canvasLayout(
+            sourceSize: source, backgroundStyle: BackgroundStyle(enabled: false, aspectRatio: .vertical9x16), outputScale: 2
+        )
+        #expect(layout.canvasSize == source)
+        #expect(layout.frameRect == CGRect(origin: .zero, size: source))
+    }
+
+    @Test("Output scale applies to the padding", arguments: [1.0, 2.0])
+    func canvasLayoutScale(scale: CGFloat) {
+        let layout = FrameCompositor.canvasLayout(
+            sourceSize: CGSize(width: 200, height: 100), backgroundStyle: BackgroundStyle(enabled: true, padding: 20),
+            outputScale: scale
+        )
+        #expect(layout.canvasSize == CGSize(width: 200 + 40 * scale, height: 100 + 40 * scale))
+        #expect(layout.frameRect.origin == CGPoint(x: 20 * scale, y: 20 * scale))
+    }
+
+    @Test("The frame is drawn exactly where the layout puts it", arguments: VideoAspectRatio.allCases)
+    func frameDrawnAtLayout(ratio: VideoAspectRatio) {
+        let source = CGSize(width: 200, height: 125)
+        let style = BackgroundStyle(
+            enabled: true, solidColor: .white, padding: 10, cornerRadius: 0, shadowEnabled: false, aspectRatio: ratio
+        )
+        let (canvas, frame) = FrameCompositor.canvasLayout(sourceSize: source, backgroundStyle: style, outputScale: 1)
+        let result = FrameCompositor(sourceSize: source, backgroundStyle: style, outputScale: 1).compose(
+            frame: makeTestImage(width: 200, height: 125), zoomTransform: .identity, cursorPosition: nil, cursorImage: nil
+        )
+        #expect(result.extent == CGRect(origin: .zero, size: canvas))
+        let (width, height) = (Int(canvas.width), Int(canvas.height))
+        let bytes = renderedBytes(result, width: width, height: height)
+        var mismatches = 0
+        for row in 0..<height { for x in 0..<width {
+            let inside = frame.contains(CGPoint(x: Double(x) + 0.5, y: Double(height - row) - 0.5))
+            if (bytes[(row * width + x) * 4 + 1] < 128) != inside { mismatches += 1 }
+        } }
+        #expect(mismatches == 0)
+    }
+
+    // MARK: - Shadow
+
+    @Test("The shadow fades out smoothly from the frame's edge", arguments: [0.0, 12.0])
+    func shadowFadesOut(cornerRadius: Double) {
+        let source = CGSize(width: 300, height: 200)
+        let style = BackgroundStyle(
+            enabled: true, solidColor: .white, padding: 80, cornerRadius: cornerRadius,
+            shadowEnabled: true, shadowRadius: 15, shadowOpacity: 0.5
+        )
+        let (canvas, frame) = FrameCompositor.canvasLayout(sourceSize: source, backgroundStyle: style, outputScale: 1)
+        let result = FrameCompositor(sourceSize: source, backgroundStyle: style, outputScale: 1).compose(
+            frame: makeTestImage(width: 300, height: 200), zoomTransform: .identity, cursorPosition: nil, cursorImage: nil
+        )
+        let (width, height) = (Int(canvas.width), Int(canvas.height))
+        let bytes = renderedBytes(result, width: width, height: height)
+        func brightness(_ x: Int, _ row: Int) -> Int { Int(bytes[(row * width + x) * 4 + 1]) }
+
+        let (midX, midRow) = (width / 2, height / 2)
+        let sides: [(name: String, values: [Int])] = [
+            ("left", (0..<Int(frame.minX)).reversed().map { brightness($0, midRow) }),
+            ("right", (Int(frame.maxX)..<width).map { brightness($0, midRow) }),
+            ("top", (0..<Int(frame.minY)).reversed().map { brightness(midX, $0) }),
+            ("bottom", (Int(frame.maxY)..<height).map { brightness(midX, $0) }),
+        ]
+        for (name, values) in sides {
+            let steps = zip(values, values.dropFirst()).map { $1 - $0 }
+            #expect(values[0] < 235, "\(name) has no shadow: \(values)")
+            #expect(steps.allSatisfy { $0 >= -1 }, "\(name) is not monotonic: \(values)")
+            #expect(steps.allSatisfy { $0 <= 12 }, "\(name) has a hard edge: \(values)")
+            #expect(values.last! >= 254, "\(name) does not fade out: \(values)")
+        }
+        // Shifted down, so there is more of it below the frame than above.
+        #expect(sides[3].values[10] < sides[2].values[10])
+    }
 }

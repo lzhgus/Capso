@@ -14,6 +14,17 @@ public enum ExportEncodingProfile: Sendable {
         }
     }
 
+    /// GIF pixel size: fits the longest edge within `maxWidth`, never upscaled, always even.
+    static func gifDimensions(sourceSize: CGSize, maxWidth: CGFloat) -> CGSize {
+        let longest = max(sourceSize.width, sourceSize.height)
+        guard maxWidth > 0, longest > maxWidth else { return sourceSize }
+        let scale = maxWidth / longest
+        return CGSize(
+            width: max(2, (sourceSize.width * scale / 2).rounded() * 2),
+            height: max(2, (sourceSize.height * scale / 2).rounded() * 2)
+        )
+    }
+
     /// Output pixel size: fitted to the quality's box, never upscaled, always even.
     public static func targetDimensions(sourceSize: CGSize, quality: ExportQuality) -> CGSize {
         guard sourceSize.width > 0, sourceSize.height > 0 else { return CGSize(width: 2, height: 2) }
@@ -91,9 +102,8 @@ public enum ExportSizeEstimator: Sendable {
                 Double(ExportEncodingProfile.maxGIFFrames),
                 (duration * min(max(1, fps), limits.fps)).rounded(.up)
             )
-            let scale = min(1, limits.maxWidth / sourceSize.width)
-            let pixels = (sourceSize.width * scale).rounded() * (sourceSize.height * scale).rounded()
-            return Int64(frameCount * pixels * gifBytesPerPixel)
+            let size = ExportEncodingProfile.gifDimensions(sourceSize: sourceSize, maxWidth: limits.maxWidth)
+            return Int64(frameCount * size.width * size.height * gifBytesPerPixel)
         }
     }
 

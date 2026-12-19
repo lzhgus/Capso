@@ -661,8 +661,16 @@ final class EditorCoordinator {
     /// Render a software cursor only when this project is meant to show a
     /// cursor and telemetry exists to drive it.
     var shouldRenderCursorOverlay: Bool {
-        project.showsCursor && project.cursorTelemetryURL != nil
+        project.showsCursor && cursorTelemetry != nil
     }
+
+    /// `nil` without telemetry, and when it has no events because the cursor never
+    /// was on the recorded screen: there is no position to draw or follow then.
+    @ObservationIgnored private lazy var cursorTelemetry: CursorTelemetryData? = {
+        guard let url = project.cursorTelemetryURL,
+              let data = try? CursorTelemetry.load(from: url), !data.events.isEmpty else { return nil }
+        return data
+    }()
 
     /// Replace all `.auto` zoom segments with a fresh batch from AutoZoomDetector.
     /// `.manual` segments (user-created) are preserved.
@@ -764,7 +772,7 @@ final class EditorCoordinator {
 
     // MARK: - Cursor Timeline
 
-    /// Cursor timeline — always loaded if telemetry data exists.
+    /// Cursor timeline — always loaded if telemetry has any events.
     /// Used by zoom follow-cursor AND cursor smoothing.
     private var _cursorTimeline: SmoothedCursorTimeline?
     private var _cursorTimelineBuilt = false
@@ -772,8 +780,7 @@ final class EditorCoordinator {
     var cursorTimeline: SmoothedCursorTimeline? {
         if !_cursorTimelineBuilt {
             _cursorTimelineBuilt = true
-            if let url = project.cursorTelemetryURL,
-               let data = try? CursorTelemetry.load(from: url) {
+            if let data = cursorTelemetry {
                 // Use smoothing config if enabled, otherwise raw positions
                 let config = project.cursorSmoothing.enabled
                     ? project.cursorSmoothing
@@ -813,9 +820,8 @@ final class EditorCoordinator {
         let hidesIdle = project.hidesIdleCursor
         if _cursorOverlayProviderHidesIdle != hidesIdle {
             _cursorOverlayProviderHidesIdle = hidesIdle
-            if let url = project.cursorTelemetryURL,
-               let data = try? CursorTelemetry.load(from: url) {
-                _cursorOverlayProvider = CursorOverlayProvider(events: data.events, hidesIdleCursor: hidesIdle)
+            _cursorOverlayProvider = cursorTelemetry.map {
+                CursorOverlayProvider(events: $0.events, hidesIdleCursor: hidesIdle)
             }
         }
         return _cursorOverlayProvider
@@ -831,12 +837,11 @@ final class EditorCoordinator {
 
     /// Frame size before the export quality's scaling.
     var exportOutputSize: CGSize {
-        guard project.backgroundStyle.enabled else { return project.videoSize }
-        return FrameCompositor(
+        FrameCompositor.canvasLayout(
             sourceSize: project.videoSize,
             backgroundStyle: project.backgroundStyle,
             outputScale: 1.0
-        ).outputSize
+        ).canvasSize
     }
 
     var estimatedExportSizeText: String {
