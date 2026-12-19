@@ -28,7 +28,11 @@ extension EditorInspectorStyling {
     }
 
     func sectionLabel(_ title: String) -> some View {
-        inspectorLabel(title)
+        sectionLabel(inspectorLabel(title))
+    }
+
+    func sectionLabel(_ title: Text) -> some View {
+        title
             .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(.tertiary)
             .textCase(.uppercase)

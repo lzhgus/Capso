@@ -161,7 +161,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                     settingPickerRow("Style", selection: coordinator.undoableBinding(\.backgroundStyle.colorType)) {
                         Text("Solid").tag(BackgroundColorType.solid)
                         Text("Gradient").tag(BackgroundColorType.gradient)
-                        Text(coordinator.recordingText("Liquid Glass")).tag(BackgroundColorType.liquidGlass)
+                        Text("Liquid Glass").tag(BackgroundColorType.liquidGlass)
                     }
 
                     if coordinator.project.backgroundStyle.colorType == .solid {
@@ -706,7 +706,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
     @ViewBuilder
     private func selectedEffectControls(_ segment: RecordingEffectSegment) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(coordinator.recordingText("Selected %@", coordinator.recordingText(segment.kind.displayName)))
+            Text("Selected \(coordinator.recordingText(segment.kind.displayName))")
                 .font(.system(size: 11))
                 .foregroundStyle(.tertiary)
         }

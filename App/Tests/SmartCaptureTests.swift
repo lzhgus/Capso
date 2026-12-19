@@ -495,8 +495,15 @@ final class SmartCaptureTests: XCTestCase {
         editorCoordinator.isExporting = false
         XCTAssertTrue(editorCoordinator.needsRecordingSave)
         XCTAssertFalse(window.windowShouldClose(window))
-        window.endSheet(try XCTUnwrap(window.attachedSheet), returnCode: .alertFirstButtonReturn)
+        let sheet = try XCTUnwrap(window.attachedSheet)
+        let escape = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: sheet.windowNumber, context: nil, characters: "\u{1b}",
+            charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53
+        ))
+        XCTAssertTrue(sheet.performKeyEquivalent(with: escape))
         for _ in 0..<100 where window.attachedSheet != nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNil(window.attachedSheet)
         XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
         XCTAssertTrue(window.isVisible)
         XCTAssertFalse(window.windowShouldClose(window))
@@ -763,6 +770,13 @@ final class SmartCaptureTests: XCTestCase {
         XCTAssertTrue(editor.needsRecordingSave)
         editor.project = saved
         XCTAssertFalse(editor.needsRecordingSave)
+        let savedBytes = try Data(contentsOf: destination)
+        try Data(repeating: 0, count: savedBytes.count).write(to: destination, options: .atomic)
+        XCTAssertTrue(editor.needsRecordingSave, "A different file at the same path must not authorize deleting this recording")
+        _ = try await editor.exportVideo(format: .mp4, quality: .maximum, destination: destination)
+        XCTAssertFalse(editor.needsRecordingSave)
+        try Data().write(to: destination)
+        XCTAssertTrue(editor.needsRecordingSave, "A truncated export is no longer a recoverable copy")
         try FileManager.default.removeItem(at: destination)
         XCTAssertTrue(editor.needsRecordingSave)
     }

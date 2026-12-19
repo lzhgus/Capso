@@ -287,7 +287,26 @@ final class EditorCoordinator {
     var exportProgress: Double = 0
     var exportStatusMessage: String?
     var lastExportBanner: ExportCompletionBanner?
-    private var savedRecording: (project: RecordingProject, url: URL)?
+    private struct ExportedFile: Equatable {
+        let device: dev_t
+        let inode: ino_t
+        let size: off_t
+        let modified: time_t
+        let nanoseconds: Int
+
+        init?(_ url: URL) {
+            var info = stat()
+            guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+                  info.st_size > 0, FileManager.default.isReadableFile(atPath: url.path) else { return nil }
+            device = info.st_dev
+            inode = info.st_ino
+            size = info.st_size
+            modified = info.st_mtimespec.tv_sec
+            nanoseconds = info.st_mtimespec.tv_nsec
+        }
+    }
+
+    private var savedRecording: (project: RecordingProject, url: URL, file: ExportedFile)?
 
     var hasUnsavedRecording: Bool {
         project.ownsSourceFile && savedRecording?.project != project
@@ -296,7 +315,8 @@ final class EditorCoordinator {
     var needsRecordingSave: Bool {
         guard !hasUnsavedRecording else { return true }
         guard project.ownsSourceFile, let savedRecording else { return false }
-        return !FileManager.default.isReadableFile(atPath: savedRecording.url.path)
+        // A second editor can replace a readable file at the same destination.
+        return ExportedFile(savedRecording.url) != savedRecording.file
     }
 
     func dismissExportBanner() {
@@ -1685,6 +1705,14 @@ final class EditorCoordinator {
     @ObservationIgnored private var cursorOverlayGeneration: UInt64 = 0
     @ObservationIgnored nonisolated(unsafe) private var cursorOverlayProviderTask: Task<CursorOverlayProvider?, Never>?
 
+    // While an export awaits its snapshot, a newer preview may supersede these
+    // tasks but must not cancel the work the exporter still needs.
+    @ObservationIgnored private var exportTelemetry: (
+        load: Task<SortedCursorTelemetry?, Never>?,
+        timeline: Task<SmoothedCursorTimeline?, Never>?,
+        overlay: Task<CursorOverlayProvider?, Never>?
+    )?
+
     /// Cursor timeline — populated asynchronously off `@MainActor` when telemetry exists.
     /// Used by zoom follow-cursor AND cursor smoothing.
     private(set) var cursorTimeline: SmoothedCursorTimeline?
@@ -1739,7 +1767,7 @@ final class EditorCoordinator {
             if shouldRenderCursorOverlay {
                 scheduleCursorOverlayProviderRebuild()
             } else {
-                cursorOverlayProviderTask?.cancel()
+                if cursorOverlayProviderTask != exportTelemetry?.overlay { cursorOverlayProviderTask?.cancel() }
                 cursorOverlayProviderTask = nil
                 cursorOverlayGeneration &+= 1
                 cursorOverlayProvider = nil
@@ -1748,9 +1776,9 @@ final class EditorCoordinator {
     }
 
     private func startInitialTelemetryPipeline() {
-        telemetryLoadTask?.cancel()
-        cursorTimelineTask?.cancel()
-        cursorOverlayProviderTask?.cancel()
+        if telemetryLoadTask != exportTelemetry?.load { telemetryLoadTask?.cancel() }
+        if cursorTimelineTask != exportTelemetry?.timeline { cursorTimelineTask?.cancel() }
+        if cursorOverlayProviderTask != exportTelemetry?.overlay { cursorOverlayProviderTask?.cancel() }
 
         _telemetrySnapshot = nil
         _telemetryLoadCompleted = false
@@ -1796,7 +1824,7 @@ final class EditorCoordinator {
     }
 
     private func scheduleCursorTimelineRebuild() {
-        cursorTimelineTask?.cancel()
+        if cursorTimelineTask != exportTelemetry?.timeline { cursorTimelineTask?.cancel() }
         cursorTimelineGeneration &+= 1
         let generation = cursorTimelineGeneration
 
@@ -1861,7 +1889,7 @@ final class EditorCoordinator {
     }
 
     private func scheduleCursorOverlayProviderRebuild() {
-        cursorOverlayProviderTask?.cancel()
+        if cursorOverlayProviderTask != exportTelemetry?.overlay { cursorOverlayProviderTask?.cancel() }
         cursorOverlayGeneration &+= 1
         let generation = cursorOverlayGeneration
 
@@ -1944,43 +1972,15 @@ final class EditorCoordinator {
         cursorTimeline: SmoothedCursorTimeline?,
         cursorOverlayProvider: CursorOverlayProvider?
     ) {
-        let needsTimeline = !project.zoomSegments.isEmpty || shouldRenderCursorOverlay
         let needsOverlay = shouldRenderCursorOverlay
+        guard needsOverlay || !project.zoomSegments.isEmpty else { return (nil, nil) }
+        let timeline = cursorTimelineTask
+        let overlay = needsOverlay ? cursorOverlayProviderTask : nil
+        exportTelemetry = (telemetryLoadTask, timeline, overlay)
+        defer { exportTelemetry = nil }
 
-        var resolvedTimeline: SmoothedCursorTimeline?
-        if needsTimeline {
-            while true {
-                let currentGen = cursorTimelineGeneration
-                if let task = cursorTimelineTask {
-                    let value = await task.value
-                    if cursorTimelineGeneration == currentGen {
-                        resolvedTimeline = value
-                        break
-                    }
-                } else {
-                    resolvedTimeline = cursorTimeline
-                    break
-                }
-            }
-        }
-
-        var resolvedOverlay: CursorOverlayProvider?
-        if needsOverlay {
-            while true {
-                let currentGen = cursorOverlayGeneration
-                if let task = cursorOverlayProviderTask {
-                    let value = await task.value
-                    if cursorOverlayGeneration == currentGen {
-                        resolvedOverlay = value
-                        break
-                    }
-                } else {
-                    resolvedOverlay = cursorOverlayProvider
-                    break
-                }
-            }
-        }
-
+        let resolvedTimeline = await timeline?.value
+        let resolvedOverlay = await overlay?.value
         return (resolvedTimeline, resolvedOverlay)
     }
 
@@ -2151,11 +2151,11 @@ final class EditorCoordinator {
         let exportedURL: URL
         switch format {
         case .gif:
-            exportedURL = try await exportGIF(quality: quality, destination: destination)
+            exportedURL = try await exportGIF(exportedProject, quality: quality, destination: destination)
         case .m4a:
             exportedURL = try await exportM4A(quality: quality, destination: destination)
         case .mp4:
-            exportedURL = try await exportMP4(quality: quality, codec: effectiveCodec, destination: destination)
+            exportedURL = try await exportMP4(exportedProject, quality: quality, codec: effectiveCodec, destination: destination)
         }
 
         let resolvedFormat: EditorOutputFormat
@@ -2170,7 +2170,7 @@ final class EditorCoordinator {
                 throw EditorServiceError.serviceUnavailable(String(localized: "Copy failed"))
             }
         } else if exportedProject.ownsSourceFile, resolvedFormat != .m4a {
-            savedRecording = (exportedProject, exportedURL)
+            savedRecording = ExportedFile(exportedURL).map { (exportedProject, exportedURL, $0) }
         }
         lastExportBanner = ExportCompletionBanner(
             url: exportedURL,
@@ -2186,17 +2186,15 @@ final class EditorCoordinator {
             !project.freezeFrameSegments.isEmpty
     }
 
-    private var hasHTMLOverlays: Bool {
-        project.effectSegments.contains { $0.kind == .htmlOverlay }
-    }
-
     private func exportMP4(
+        _ project: RecordingProject,
         quality: ExportQuality,
         codec: VideoCodec,
         destination: URL
     ) async throws -> URL {
         if hasCompositingEffects {
             return try await exportWithCompositor(
+                project,
                 quality: quality,
                 codec: codec,
                 destination: destination
@@ -2264,9 +2262,11 @@ final class EditorCoordinator {
         }
     }
 
-    private func exportGIF(quality: ExportQuality, destination: URL) async throws -> URL {
+    private func exportGIF(_ project: RecordingProject, quality: ExportQuality, destination: URL) async throws -> URL {
         if hasCompositingEffects || hasTimelineEdits {
-            let (cursorTimeline, overlayProvider, zoomInterpolator) = await prepareCompositorExportInputs()
+            let cursorImage = SendableCIImage(cursorCIImage)
+            let hasHTMLOverlays = project.effectSegments.contains { $0.kind == .htmlOverlay }
+            let (cursorTimeline, overlayProvider, zoomInterpolator) = await prepareCompositorExportInputs(for: project)
             let fallbackRasterizer: HTMLMotionRasterizer? = (hasHTMLOverlays && htmlFrameRasterizer == nil)
                 ? HTMLMotionRasterizer()
                 : nil
@@ -2284,7 +2284,7 @@ final class EditorCoordinator {
                 project: project,
                 cursorTimeline: cursorTimeline,
                 zoomInterpolator: zoomInterpolator,
-                cursorImage: SendableCIImage(cursorCIImage),
+                cursorImage: cursorImage,
                 cursorOverlayProvider: overlayProvider,
                 applyTrimRegions: true,
                 destination: destination,
@@ -2318,7 +2318,7 @@ final class EditorCoordinator {
         }
     }
 
-    private func prepareCompositorExportInputs() async -> (
+    private func prepareCompositorExportInputs(for project: RecordingProject) async -> (
         cursorTimeline: SmoothedCursorTimeline?,
         overlayProvider: CursorOverlayProvider?,
         zoomInterpolator: ZoomInterpolator?
@@ -2348,11 +2348,14 @@ final class EditorCoordinator {
     }
 
     private func exportWithCompositor(
+        _ project: RecordingProject,
         quality: ExportQuality,
         codec: VideoCodec,
         destination: URL
     ) async throws -> URL {
-        let (cursorTimeline, overlayProvider, zoomInterpolator) = await prepareCompositorExportInputs()
+        let cursorImage = SendableCIImage(cursorCIImage)
+        let hasHTMLOverlays = project.effectSegments.contains { $0.kind == .htmlOverlay }
+        let (cursorTimeline, overlayProvider, zoomInterpolator) = await prepareCompositorExportInputs(for: project)
         let fallbackRasterizer: HTMLMotionRasterizer? = (hasHTMLOverlays && htmlFrameRasterizer == nil)
             ? HTMLMotionRasterizer()
             : nil
@@ -2370,7 +2373,7 @@ final class EditorCoordinator {
             project: project,
             cursorTimeline: cursorTimeline,
             zoomInterpolator: zoomInterpolator,
-            cursorImage: SendableCIImage(cursorCIImage),
+            cursorImage: cursorImage,
             cursorOverlayProvider: overlayProvider,
             applyTrimRegions: true,
             destination: destination,

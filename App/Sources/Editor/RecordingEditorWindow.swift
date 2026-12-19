@@ -135,7 +135,7 @@ final class RecordingEditorWindow: NSPanel, NSWindowDelegate {
         alert.alertStyle = .warning
         alert.messageText = String(localized: "Save this recording before closing?")
         alert.informativeText = String(localized: "Discarding will delete the original recording and any unsaved edits.")
-        alert.addButton(withTitle: String(localized: "Keep Editing"))
+        alert.addButton(withTitle: String(localized: "Keep Editing")).keyEquivalent = "\u{1b}"
         alert.addButton(withTitle: String(localized: "Save…"))
         alert.addButton(withTitle: String(localized: "Discard")).hasDestructiveAction = true
         alert.beginSheetModal(for: self) { [weak self] response in

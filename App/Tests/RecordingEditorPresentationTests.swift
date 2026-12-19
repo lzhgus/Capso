@@ -1,4 +1,6 @@
+import AVFoundation
 import EditorKit
+import EffectsKit
 import SwiftUI
 import XCTest
 @testable import Capso
@@ -72,11 +74,45 @@ final class RecordingEditorPresentationTests: XCTestCase {
         }
     }
 
+    func testExportAndCloseProtectionUseTheSameEditWhileTelemetryLoads() async throws {
+        let source = try EditorVideoFixture.make(frames: (0..<30).map { (Int64($0), 0x44) })
+        let output = source.deletingPathExtension().appendingPathExtension("mp4")
+        let gate = DispatchSemaphore(value: 0)
+        defer {
+            gate.signal()
+            try? FileManager.default.removeItem(at: source)
+            try? FileManager.default.removeItem(at: output)
+        }
+        let size = CGSize(width: 160, height: 120)
+        let project = RecordingProject(
+            sourceVideoURL: source, cursorTelemetryURL: source.appendingPathExtension("json"),
+            showsCursor: true, videoDuration: 2, videoSize: size,
+            recordingAreaSize: size, ownsSourceFile: true
+        )
+        let editor = EditorCoordinator(project: project, outputFormat: .mp4, telemetryLoader: { _ in
+            guard gate.wait(timeout: .now() + 5) == .success else { throw CancellationError() }
+            return CursorTelemetryData(recordingAreaWidth: 160, recordingAreaHeight: 120, events: [])
+        })
+        defer { editor.closeEditor() }
+        let export = Task { try await editor.exportVideo(format: .mp4, quality: .maximum, destination: output) }
+        for _ in 0..<100 where !editor.isExporting { await Task.yield() }
+        XCTAssertTrue(editor.isExporting)
+        editor.addCut(at: 0.5)
+        gate.signal()
+        let url = try await export.value
+        let duration = try await AVURLAsset(url: url).load(.duration)
+        XCTAssertEqual(duration.seconds, 2, accuracy: 0.1)
+        XCTAssertTrue(editor.needsRecordingSave)
+        editor.undo()
+        XCTAssertFalse(editor.needsRecordingSave)
+    }
+
     func testImportedVideoKeepsOriginalLabelsTimeAndCloseBehavior() throws {
         let source = try EditorVideoFixture.make()
         defer { try? FileManager.default.removeItem(at: source) }
         let editor = makeEditor(source: source, duration: 3900, recording: false)
-        defer { editor.closeEditor() }
+        let window = RecordingEditorWindow(coordinator: editor)
+        defer { window.close() }
         XCTAssertEqual(editor.recordingText("Frame"), "Frame")
         XCTAssertEqual(editor.formatTime(3900), "65:00.0")
         editor.addMarker(at: 4)
@@ -84,8 +120,6 @@ final class RecordingEditorPresentationTests: XCTestCase {
         editor.addCut(at: 3)
         XCTAssertEqual(editor.playbackDuration, editor.effectiveOutputDuration)
         XCTAssertFalse(editor.needsRecordingSave)
-        let window = RecordingEditorWindow(coordinator: editor)
-        defer { window.close() }
         XCTAssertTrue(window.windowShouldClose(window))
     }
 }

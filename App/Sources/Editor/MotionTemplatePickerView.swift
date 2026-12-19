@@ -125,7 +125,7 @@ struct MotionTemplatePickerView: EditorInspectorStyling {
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                sectionLabel(coordinator.recordingText("Selected: %@", templateName))
+                sectionLabel(Text(verbatim: coordinator.recordingText("Selected: %@", templateName)))
                 Spacer()
                 Button(role: .destructive) {
                     coordinator.removeEffectSegment(id: segment.id)

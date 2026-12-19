@@ -356,7 +356,7 @@ struct SubtitlePanelView: EditorInspectorStyling {
     private var cueEditorSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                sectionLabel(coordinator.recordingText("Cues (%lld)", coordinator.project.subtitleCues.count))
+                sectionLabel(Text(verbatim: coordinator.recordingText("Cues (%lld)", coordinator.project.subtitleCues.count)))
                 Spacer()
                 Button {
                     coordinator.addSubtitleCue(at: coordinator.currentTime)
