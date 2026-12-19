@@ -43,4 +43,21 @@ struct RecordingVideoGeometryTests {
 
         #expect(dims == RecordingVideoDimensions(w: 320, h: 242))
     }
+
+    @Test("Frame interval leaves room for VSync jitter without letting an extra refresh in",
+          arguments: [(30, 0.030), (60, 0.015)])
+    func minimumFrameInterval(fps: Int, expected: Double) {
+        let interval = RecordingVideoGeometry.minimumFrameInterval(forFPS: fps).seconds
+        let frame = 1 / Double(fps)
+        #expect(abs(interval - expected) < 1e-9)
+        #expect(interval > frame / 2)
+        #expect(interval < frame - 0.001)
+        // The refresh before the wanted one on a 120 Hz display is still skipped.
+        #expect(interval > frame - 1.0 / 120)
+    }
+
+    @Test("Frame interval stays valid for a zero frame rate")
+    func minimumFrameIntervalClampsFPS() {
+        #expect(RecordingVideoGeometry.minimumFrameInterval(forFPS: 0).seconds == 0.9)
+    }
 }

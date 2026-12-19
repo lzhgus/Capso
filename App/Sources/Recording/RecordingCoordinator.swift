@@ -61,6 +61,8 @@ final class RecordingCoordinator {
     private var editorCoordinator: EditorCoordinator?
     private var clickMonitor: ClickMonitor?
     private var cursorTelemetry: CursorTelemetry?
+    /// Copy of the cursor data kept up to date during a recording, for recovery after a crash.
+    private var inProgressTelemetryURL: URL?
     private var clickHighlightWindow: ClickHighlightWindow?
     private var keyPressMonitor: KeyPressMonitor?
     private var keyPressOverlayWindow: KeyPressOverlayWindow?
@@ -103,14 +105,30 @@ final class RecordingCoordinator {
         recorder.onAudioIssue = { [weak self] issue in
             self?.showAudioWarning(for: issue)
         }
+        recorder.onPauseChanged = { [weak self] isPaused, hostTime in
+            if isPaused {
+                self?.cursorTelemetry?.pause(at: hostTime)
+            } else {
+                self?.cursorTelemetry?.resume(at: hostTime)
+            }
+        }
     }
 
     // MARK: - Public API
 
+    /// Opening the setup UI would take the camera and selection away from a recording in progress.
+    private var canStartNewRecording: Bool {
+        guard !isRecording, countdownWindow == nil else {
+            NSSound.beep()
+            return false
+        }
+        return true
+    }
+
     /// Start the recording flow: show overlay for area selection.
     func startRecordingFlow() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            guard let self else { return }
+            guard let self, self.canStartNewRecording else { return }
             if self.showRememberedRecordingArea() {
                 return
             }
@@ -127,11 +145,13 @@ final class RecordingCoordinator {
     /// can confirm camera, microphone, system audio, format, and countdown.
     func startFullScreenRecordingFlow() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            self?.selectFullScreenForRecording()
+            guard let self, self.canStartNewRecording else { return }
+            self.selectFullScreenForRecording()
         }
     }
 
     func startRecordingFlow(withSelectedArea rect: CGRect, screen: NSScreen) {
+        guard canStartNewRecording else { return }
         dismissOverlay()
         dismissToolbarUI()
         handleAreaSelected(rect: rect, screen: screen)
@@ -369,6 +389,7 @@ final class RecordingCoordinator {
         Task {
             let windows = try? await ContentEnumerator.windows()
             guard let window = windows?.first(where: { $0.id == windowID }) else { return }
+            guard canStartNewRecording else { return }
 
             guard let screen = screenWithLargestIntersection(forGlobalTopLeftRect: window.frame)
                     ?? NSScreen.main ?? NSScreen.screens.first else {
@@ -432,7 +453,7 @@ final class RecordingCoordinator {
             screen: screen,
             settings: settings,
             onRecord: { [weak self] format, cameraEnabled, cameraDeviceID, micEnabled, systemAudioEnabled in
-                guard let self else { return }
+                guard let self, self.canStartNewRecording else { return }
                 let willShowCountdown = self.settings.showCountdown && self.selectedScreen != nil
                 self.dismissToolbarUI(keepCamera: cameraEnabled, removeEscapeMonitors: !willShowCountdown)
                 if let cameraDeviceID {
@@ -627,6 +648,10 @@ final class RecordingCoordinator {
         systemAudioEnabled: Bool,
         restoredCameraPiPState: CameraPiPRestorationState? = nil
     ) {
+        guard canStartNewRecording else { return }
+        // A selection left open from a second start would replace the area being recorded.
+        dismissOverlay()
+
         // Resolve Input Monitoring before creating any recording UI. Opening
         // System Settings cancels this attempt, as the alert instructs the user
         // to grant access and start recording again.
@@ -654,11 +679,15 @@ final class RecordingCoordinator {
         // flow still keeps the native hardware cursor in the captured file.
         var config = makeRecordingConfig(
             format: format == .gif ? .gif : .video,
-            fps: 30,
+            fps: format == .gif ? 30 : settings.recordingFPS,
             captureSystemAudio: systemAudioEnabled,
             captureMicrophone: micEnabled,
             showCursor: settings.openEditorAfterRecording ? false : settings.showCursor
         )
+        config.exportDirectoryURL = settings.exportLocation
+        config.showsCursorInEditor = settings.showCursor
+        config.cursorTelemetryURL = ScreenRecorder.recordingDirectory
+            .appendingPathComponent("capso_recording_\(UUID().uuidString).cursor.json")
         if micEnabled {
             // An unplugged device falls back to the system default, matching the toolbar.
             config.microphoneDeviceID = settings.recordingMicDeviceID
@@ -680,6 +709,8 @@ final class RecordingCoordinator {
         let actuallyStart: @MainActor () -> Void = { [weak self] in
             guard let self else { return }
             Task { @MainActor in
+                // Another recording may have started during the countdown; its UI and cursor data must survive.
+                guard !self.isRecording else { return }
                 do {
                     // Show the red border before starting the stream so its
                     // window ID can be passed to SCContentFilter — otherwise
@@ -692,15 +723,17 @@ final class RecordingCoordinator {
                     } else {
                         excludeIDs = []
                     }
+                    // Started first so that it is listening when the first frame sets its zero point.
+                    self.startCursorTelemetry(savingTo: config.cursorTelemetryURL)
                     try await self.recorder.startRecording(config: config, excludeWindowIDs: excludeIDs)
                     self.startClickHighlight()
                     if keyPressOverlayReady {
                         self.startKeyPressOverlay()
                     }
-                    self.startCursorTelemetry()
                     self.showRecordingControls()
                 } catch {
                     print("Recording failed to start: \(error)")
+                    self.discardCursorTelemetry()
                     self.desktopIconsCover?.setHiddenForRecording(false)
                     self.borderWindow?.hide()
                     self.borderWindow = nil
@@ -731,6 +764,8 @@ final class RecordingCoordinator {
     /// `afterStop` runs only once the recording was stopped and saved.
     func stopRecording(afterStop: (@MainActor () -> Void)? = nil) {
         Task {
+            // Another stop is already finishing this recording and still needs its cursor data.
+            guard recorder.state.isActive else { return }
             do {
                 let result = try await recorder.stopRecording()
                 let cursorTelemetryURL = stopCursorTelemetry()
@@ -837,7 +872,7 @@ final class RecordingCoordinator {
 
     private func confirmStartDespiteLowDiskSpace() -> Bool {
         guard settings.warnAboutLowDiskSpace,
-              let available = DiskSpace.availableBytes(at: ScreenRecorder.recordingDirectory),
+              let available = DiskSpace.availableBytesForRecording(exportingTo: settings.exportLocation),
               available < DiskSpace.recommendedToStartRecording else { return true }
 
         let alert = NSAlert()
@@ -861,6 +896,7 @@ final class RecordingCoordinator {
         let restoredCameraPiPState = currentCameraEnabled ? cameraPiPWindow?.restartRestorationState : nil
 
         Task {
+            guard recorder.state.isActive else { return }
             do {
                 let result = try await recorder.stopRecording()
                 // Discard temp file — restart should not show preview.
@@ -893,6 +929,7 @@ final class RecordingCoordinator {
         guard response == .alertFirstButtonReturn else { return }
 
         Task {
+            guard recorder.state.isActive else { return }
             do {
                 let result = try await recorder.stopRecording()
                 try? FileManager.default.removeItem(at: result.fileURL)
@@ -955,15 +992,36 @@ final class RecordingCoordinator {
     }
 
     func recoverInterruptedRecording() {
-        guard let url = InterruptedRecording.take() else { return }
+        guard let interrupted = InterruptedRecording.take() else {
+            ScreenRecorder.removeStaleRecordings()
+            return
+        }
+        let url = interrupted.videoURL
         Task {
             let duration = (try? await AVURLAsset(url: url).load(.duration).seconds) ?? 0
             guard duration > 0 else {
                 try? FileManager.default.removeItem(at: url)
+                if let telemetryURL = interrupted.cursorTelemetryURL {
+                    try? FileManager.default.removeItem(at: telemetryURL)
+                }
                 return
             }
             guard let savedURL = await exportRecording(url, format: .video) else { return }
-            saveRecordingToHistory(url: savedURL, format: .video, entryID: UUID())
+            let info: HistoryRecordingInfo? = interrupted.recordingAreaSize.map {
+                HistoryRecordingInfo(
+                    showsCursor: interrupted.showsCursor ?? true,
+                    recordingAreaWidth: $0.width,
+                    recordingAreaHeight: $0.height
+                )
+            }
+            saveRecordingToHistory(
+                url: savedURL,
+                format: .video,
+                entryID: UUID(),
+                // History copies it in the background, so it can't be deleted here.
+                cursorTelemetryURL: interrupted.cursorTelemetryURL.map(ScreenRecorder.moveToTemporaryDirectory),
+                info: info
+            )
             CaptureCoordinator.postNotification(
                 title: String(localized: "Recording recovered"),
                 body: String(localized: "Capso quit unexpectedly during a recording. What was captured has been saved to \(savedURL.deletingLastPathComponent().path).")
@@ -1357,7 +1415,7 @@ final class RecordingCoordinator {
         return decision
     }
 
-    private func startCursorTelemetry() {
+    private func startCursorTelemetry(savingTo inProgressURL: URL?) {
         // CursorTelemetry normalizes CGEvent positions, which are in global
         // TOP-LEFT origin. `selectedRect` is in display-local top-left origin
         // (see handleAreaSelected), so the correct global-top-left origin of
@@ -1376,14 +1434,26 @@ final class RecordingCoordinator {
             height: selectedRect.height
         )
         let telemetry = CursorTelemetry(recordingRect: globalRect)
-        telemetry.start()
+        recorder.onFirstVideoFrame = { [weak telemetry] hostTime in
+            telemetry?.alignOrigin(toHostTime: hostTime)
+        }
+        telemetry.start(incrementalSaveURL: inProgressURL)
         cursorTelemetry = telemetry
+        inProgressTelemetryURL = inProgressURL
+    }
+
+    private func discardCursorTelemetry() {
+        cursorTelemetry?.stop()
+        cursorTelemetry = nil
+        if let inProgressTelemetryURL {
+            try? FileManager.default.removeItem(at: inProgressTelemetryURL)
+        }
+        inProgressTelemetryURL = nil
     }
 
     private func stopCursorTelemetry() -> URL? {
         guard let telemetry = cursorTelemetry else { return nil }
-        telemetry.stop()
-        cursorTelemetry = nil
+        defer { discardCursorTelemetry() }
 
         let recordingsDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Capso/Recordings", isDirectory: true)
@@ -1466,8 +1536,7 @@ final class RecordingCoordinator {
     private func hideRecordingUI() {
         stopClickHighlight()
         stopKeyPressOverlay()
-        cursorTelemetry?.stop()
-        cursorTelemetry = nil
+        discardCursorTelemetry()
         controlsWindow?.close()
         controlsWindow = nil
         desktopIconsCover?.setHiddenForRecording(false)

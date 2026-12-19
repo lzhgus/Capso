@@ -93,11 +93,12 @@ public final class CameraManager {
               let device = AVCaptureDevice(uniqueID: deviceID) else { return }
 
         let session = AVCaptureSession()
-        session.sessionPreset = .medium
 
         let input = try AVCaptureDeviceInput(device: device)
         guard session.canAddInput(input) else { return }
         session.addInput(input)
+        // Checked after adding the input, since support depends on the camera.
+        session.sessionPreset = Self.preferredPreset(isSupported: session.canSetSessionPreset)
 
         let output = AVCaptureVideoDataOutput()
         output.videoSettings = [
@@ -119,6 +120,12 @@ public final class CameraManager {
         isRunning = true
     }
 
+    nonisolated static func preferredPreset(
+        isSupported: (AVCaptureSession.Preset) -> Bool
+    ) -> AVCaptureSession.Preset {
+        [.hd1280x720, .high].first(where: isSupported) ?? .medium
+    }
+
     public func stop() {
         captureSession?.stopRunning()
         captureSession = nil
@@ -131,6 +138,7 @@ public final class CameraManager {
 
 private final class CameraFrameDelegate: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
     private let onFrame: (CGImage) -> Void
+    private let context = CIContext()
 
     init(onFrame: @escaping (CGImage) -> Void) {
         self.onFrame = onFrame
@@ -139,7 +147,6 @@ private final class CameraFrameDelegate: NSObject, AVCaptureVideoDataOutputSampl
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let ciImage = CIImage(cvImageBuffer: imageBuffer)
-        let context = CIContext()
         guard let cgImage = context.createCGImage(ciImage, from: ciImage.extent) else { return }
         onFrame(cgImage)
     }

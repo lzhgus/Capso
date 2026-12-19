@@ -16,7 +16,7 @@ public enum CursorEventType: String, Codable, Sendable {
 /// A single cursor event captured during a recording session.
 /// Coordinates are normalized to [0, 1] relative to the recording area.
 public struct CursorEvent: Codable, Sendable {
-    /// Time in seconds since recording started, relative to `start()` being called.
+    /// Time in seconds since recording started, with paused time removed.
     public let timestamp: TimeInterval
     /// Normalized horizontal position (0 = left edge, 1 = right edge).
     public let x: Double
