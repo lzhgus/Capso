@@ -13,6 +13,27 @@ import TranslationKit
 
 private let logger = Logger(subsystem: "com.awesomemacapps.capso", category: "Translation")
 
+/// An in-flight capture keeps the provider and copy policy accepted before OCR.
+struct TranslationRequestOptions {
+    let connection: TranslationConnection
+    let config: TranslationProviderConfiguration
+    let autoCopy: Bool
+    var target: String
+
+    @MainActor
+    init(settings: AppSettings) {
+        let provider = settings.translationProvider
+        connection = TranslationConnection(provider, endpoint: settings.translationProviderEndpoint)
+        autoCopy = settings.translationAutoCopy
+        target = settings.translationTargetLanguage
+        config = TranslationProviderConfiguration(
+            apiKey: provider.requiresAPIKey ? settings.translationAPIKey() ?? "" : "",
+            endpoint: connection.endpoint,
+            model: settings.translationProviderModel
+        )
+    }
+}
+
 struct TranslationRequestGeneration {
     private var current: UUID?
 
@@ -36,9 +57,12 @@ struct TranslationRequestGeneration {
 final class TranslationCoordinator {
     private let settings: AppSettings
     private var overlayWindows: [CaptureOverlayWindow] = []
-    private var onboardingWindow: CaptureGuideWindow?
+    private(set) var onboardingWindow: CaptureGuideWindow?
     private var typedInputWindow: TypedTranslationInputWindow?
-    private var resultWindow: TranslationResultWindow?
+    private(set) var resultWindow: TranslationResultWindow?
+    @ObservationIgnored var recognizeText: (CGImage) async throws -> [TextRegion] = {
+        try await OCRProcessFallback.recognize(image: $0, detectURLs: false)
+    }
     private var toastWindow: ToastWindow?
     private var translationTask: Task<Void, Never>?
     private var translationGeneration = TranslationRequestGeneration()
@@ -50,19 +74,11 @@ final class TranslationCoordinator {
     // MARK: - Entry points
 
     func startCaptureAndTranslate() {
-        if !settings.translationOnboardingShown {
-            showOnboarding(.capture) { [weak self] in self?.beginCaptureFlow() }
-        } else {
-            beginCaptureFlow()
-        }
+        prepareTranslation(.capture) { [weak self] in self?.beginCaptureFlow(options: $0) }
     }
 
     func translateSelectedText() {
-        if !settings.translationOnboardingShown {
-            showOnboarding(.selection) { [weak self] in self?.beginSelectedTextFlow() }
-        } else {
-            beginSelectedTextFlow()
-        }
+        prepareTranslation(.selection) { [weak self] in self?.beginSelectedTextFlow(options: $0) }
     }
 
     func translateTypedText() {
@@ -88,18 +104,18 @@ final class TranslationCoordinator {
     ///   translating a screenshot taken on a secondary screen would bounce the
     ///   card back to the primary.
     func translate(image: CGImage, anchorScreen: NSScreen? = nil) {
-        if !settings.translationOnboardingShown {
-            showOnboarding(.image) { [weak self] in
-                self?.startImageTranslation(image: image, anchor: nil, anchorScreen: anchorScreen)
-            }
-        } else {
-            startImageTranslation(image: image, anchor: nil, anchorScreen: anchorScreen)
+        prepareTranslation(.image) { [weak self] options in
+            guard let self else { return }
+            let requestID = beginTranslationRequest()
+            performTranslation(
+                image: image, anchor: nil, anchorScreen: anchorScreen, requestID: requestID, options: options
+            )
         }
     }
 
     // MARK: - Capture flow
 
-    private func beginCaptureFlow() {
+    private func beginCaptureFlow(options: TranslationRequestOptions) {
         dismissOverlay()
         for screen in NSScreen.screens {
             let overlay = CaptureOverlayWindow(
@@ -110,7 +126,7 @@ final class TranslationCoordinator {
             )
             overlay.onAreaSelected = { [weak self] rect, screen in
                 self?.dismissOverlay()
-                self?.captureAndPerform(rect: rect, screen: screen)
+                self?.captureAndPerform(rect: rect, screen: screen, options: options)
             }
             overlay.onCancelled = { [weak self] in self?.dismissOverlay() }
             overlay.activate(mode: .area, makeKey: false)
@@ -119,7 +135,7 @@ final class TranslationCoordinator {
         CaptureOverlayWindow.focusOverlayUnderPointer(overlayWindows)
     }
 
-    private func captureAndPerform(rect: CGRect, screen: NSScreen) {
+    private func captureAndPerform(rect: CGRect, screen: NSScreen, options: TranslationRequestOptions) {
         let requestID = beginTranslationRequest()
         translationTask = Task { [weak self] in
             guard let self else { return }
@@ -148,7 +164,8 @@ final class TranslationCoordinator {
                     image: result.image,
                     anchor: screenAnchor,
                     anchorScreen: screen,
-                    requestID: requestID
+                    requestID: requestID,
+                    options: options
                 )
             } catch {
                 guard translationGeneration.isCurrent(requestID), !Task.isCancelled else { return }
@@ -161,21 +178,12 @@ final class TranslationCoordinator {
 
     // MARK: - Translation (OCR only; actual translation runs in the card)
 
-    private func startImageTranslation(image: CGImage, anchor: NSRect?, anchorScreen: NSScreen?) {
-        let requestID = beginTranslationRequest()
-        performTranslation(
-            image: image,
-            anchor: anchor,
-            anchorScreen: anchorScreen,
-            requestID: requestID
-        )
-    }
-
     private func performTranslation(
         image: CGImage,
         anchor: NSRect?,
         anchorScreen: NSScreen?,
-        requestID: UUID
+        requestID: UUID,
+        options: TranslationRequestOptions
     ) {
         guard translationGeneration.isCurrent(requestID) else { return }
         let window = makeResultWindow(anchor: anchor, anchorScreen: anchorScreen)
@@ -184,7 +192,7 @@ final class TranslationCoordinator {
         translationTask = Task { [weak self, weak window] in
             guard let self else { return }
             do {
-                let regions = try await OCRProcessFallback.recognize(image: image, detectURLs: false)
+                let regions = try await recognizeText(image)
                 guard let window,
                       translationGeneration.isCurrent(requestID),
                       resultWindow === window else { return }
@@ -198,11 +206,10 @@ final class TranslationCoordinator {
                     )
                     return
                 }
-                let target = settings.translationTargetLanguage
                 showTranslation(
                     in: window,
                     regions: regions,
-                    target: target,
+                    options: options,
                     anchor: anchor,
                     anchorScreen: anchorScreen
                 )
@@ -222,17 +229,6 @@ final class TranslationCoordinator {
                 logger.error("OCR error: \(error.localizedDescription, privacy: .public)")
             }
         }
-    }
-
-    private func showLoadingResult(regions: [TextRegion], target: String, anchor: NSRect?, anchorScreen: NSScreen?) {
-        let window = makeResultWindow(anchor: anchor, anchorScreen: anchorScreen)
-        showTranslation(
-            in: window,
-            regions: regions,
-            target: target,
-            anchor: anchor,
-            anchorScreen: anchorScreen
-        )
     }
 
     private func makeResultWindow(anchor: NSRect?, anchorScreen: NSScreen?) -> TranslationResultWindow {
@@ -259,12 +255,13 @@ final class TranslationCoordinator {
     }
 
     private func showTranslation(
-        in window: TranslationResultWindow,
+        in existingWindow: TranslationResultWindow? = nil,
         regions: [TextRegion],
-        target: String,
+        options: TranslationRequestOptions,
         anchor: NSRect?,
         anchorScreen: NSScreen?
     ) {
+        let window = existingWindow ?? makeResultWindow(anchor: anchor, anchorScreen: anchorScreen)
         window.onChangeLanguage = { [weak self, weak window] in
             guard let self, let window, self.resultWindow === window else { return }
             Task { @MainActor [weak self, weak window] in
@@ -273,13 +270,15 @@ final class TranslationCoordinator {
                 guard self.resultWindow === window else { return }
                 let popover = NSPopover()
                 let picker = TranslationLanguagePickerPopover(
-                    current: target,
+                    current: options.target,
                     available: supportedCodes
                 ) { [weak self, weak window] newCode in
                     popover.performClose(nil)
                     guard let self, let window, self.resultWindow === window else { return }
                     _ = self.beginTranslationRequest()
-                    self.showLoadingResult(regions: regions, target: newCode, anchor: anchor, anchorScreen: anchorScreen)
+                    var updated = options
+                    updated.target = newCode
+                    self.showTranslation(regions: regions, options: updated, anchor: anchor, anchorScreen: anchorScreen)
                 }
                 popover.contentViewController = NSHostingController(rootView: picker)
                 popover.behavior = .transient
@@ -292,12 +291,7 @@ final class TranslationCoordinator {
                 }
             }
         }
-        window.showTranslation(
-            regions: regions,
-            target: target,
-            provider: settings.translationProvider,
-            providerConfig: providerConfig()
-        )
+        window.showTranslation(regions: regions, options: options)
     }
 
     private func closeResultWindow(_ window: TranslationResultWindow) {
@@ -309,7 +303,7 @@ final class TranslationCoordinator {
         resultWindow = nil
     }
 
-    private func beginSelectedTextFlow() {
+    private func beginSelectedTextFlow(options: TranslationRequestOptions) {
         let requestID = beginTranslationRequest()
         translationTask = Task { [weak self] in
             guard let self else { return }
@@ -334,9 +328,9 @@ final class TranslationCoordinator {
             guard translationGeneration.isCurrent(requestID), !Task.isCancelled else { return }
             let region = TextRegion(text: text, boundingBox: .zero, confidence: 1)
             let (anchor, screen) = Self.mouseAnchor()
-            showLoadingResult(
+            showTranslation(
                 regions: [region],
-                target: settings.translationTargetLanguage,
+                options: options,
                 anchor: anchor,
                 anchorScreen: screen
             )
@@ -350,23 +344,15 @@ final class TranslationCoordinator {
             typedInputWindow?.close()
             typedInputWindow = nil
             _ = beginTranslationRequest()
-            showLoadingResult(
+            showTranslation(
                 regions: [region],
-                target: settings.translationTargetLanguage,
+                options: TranslationRequestOptions(settings: settings),
                 anchor: nil,
                 anchorScreen: NSScreen.main
             )
         } catch {
             showToast(error.localizedDescription, icon: "text.cursor", iconColor: .systemYellow)
         }
-    }
-
-    private func providerConfig() -> TranslationProviderConfiguration {
-        TranslationProviderConfiguration(
-            apiKey: settings.translationAPIKey() ?? "",
-            endpoint: settings.translationProviderEndpoint,
-            model: settings.translationProviderModel
-        )
     }
 
     @discardableResult
@@ -392,29 +378,39 @@ final class TranslationCoordinator {
 
     // MARK: - Onboarding
 
-    private func guide(for input: CaptureGuide.TextInput) -> CaptureGuide {
+    private func guide(
+        for input: CaptureGuide.TextInput
+    ) -> (connection: TranslationConnection, guide: CaptureGuide) {
         let shortcut: KeyboardShortcuts.Name? = switch input {
         case .capture: .captureAndTranslate
         case .selection: .translateSelectedText
         case .image: nil
         }
-        return .translation(
-            input, provider: settings.translationProvider, autoCopy: settings.translationAutoCopy,
+        let connection = TranslationConnection(settings.translationProvider, endpoint: settings.translationProviderEndpoint)
+        return (connection, .translation(
+            input, connection: connection, autoCopy: settings.translationAutoCopy,
             shortcut: shortcut.flatMap { KeyboardShortcuts.getShortcut(for: $0)?.description }
-        )
+        ))
     }
 
-    private func showOnboarding(_ input: CaptureGuide.TextInput, then action: @escaping () -> Void) {
+    private func prepareTranslation(
+        _ input: CaptureGuide.TextInput, then action: @escaping @MainActor (TranslationRequestOptions) -> Void
+    ) {
         onboardingWindow?.close()
+        if settings.translationOnboardingShown {
+            action(TranslationRequestOptions(settings: settings))
+            return
+        }
         let current = guide(for: input)
-        let window = CaptureGuideWindow(guide: current) { [weak self] in
+        let window = CaptureGuideWindow(guide: current.guide) { [weak self] in
             guard let self else { return }
             guard current == guide(for: input) else {
-                showOnboarding(input, then: action)
+                prepareTranslation(input, then: action)
                 return
             }
+            let options = TranslationRequestOptions(settings: settings)
             settings.translationOnboardingShown = true
-            DispatchQueue.main.async { action() }
+            DispatchQueue.main.async { action(options) }
         }
         window.onClose = { [weak self] in self?.onboardingWindow = nil }
         onboardingWindow = window

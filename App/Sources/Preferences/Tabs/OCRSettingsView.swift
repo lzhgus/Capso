@@ -42,7 +42,9 @@ struct TextAndTranslationSettingsView: View {
                     }
                     SettingRow(
                         label: "Provider",
-                        sublabel: LocalizedStringKey(viewModel.translationProvider.connectionSummary),
+                        sublabel: LocalizedStringKey(TranslationConnection(
+                            viewModel.translationProvider, endpoint: viewModel.translationProviderEndpoint
+                        ).summary),
                         showDivider: true
                     ) {
                         Picker("", selection: $viewModel.translationProvider) {

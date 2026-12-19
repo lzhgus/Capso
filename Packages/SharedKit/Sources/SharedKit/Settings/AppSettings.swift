@@ -172,6 +172,13 @@ public enum TranslationProviderKind: String, CaseIterable, Sendable {
         descriptor.defaultEndpoint
     }
 
+    /// DeepL uses an empty default until its API key determines the plan.
+    public func resolvedEndpoint(_ configured: String) -> String {
+        guard supportsEndpoint else { return "" }
+        let endpoint = configured.trimmingCharacters(in: .whitespacesAndNewlines)
+        return endpoint.isEmpty ? defaultEndpoint : endpoint
+    }
+
     public var defaultModel: String {
         descriptor.defaultModel
     }

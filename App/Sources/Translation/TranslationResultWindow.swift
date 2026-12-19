@@ -71,9 +71,7 @@ final class TranslationResultWindow: NSPanel {
 
     func showTranslation(
         regions: [TextRegion],
-        target: String,
-        provider: TranslationProviderKind,
-        providerConfig: TranslationProviderConfiguration
+        options: TranslationRequestOptions
     ) {
         translationCompleted = false
         disarmAutoDismiss()
@@ -84,10 +82,10 @@ final class TranslationResultWindow: NSPanel {
         resize(height: height)
         let view = TranslationResultView(
             regions: regions,
-            target: target,
-            provider: provider,
-            providerConfig: providerConfig,
-            autoCopy: settings.translationAutoCopy,
+            target: options.target,
+            provider: options.connection.provider,
+            providerConfig: options.config,
+            autoCopy: options.autoCopy,
             showOriginal: settings.translationShowOriginal,
             onClose:          { [weak self] in self?.onClose?() },
             onPinChanged:     { [weak self] isPinned in self?.onPinChanged?(isPinned) },

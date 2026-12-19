@@ -14,6 +14,7 @@ struct CaptureGuide: Equatable {
 
     let title: String
     let shortcut: String?
+    let menuItem: String?
     let steps: [Step]
 
     static func recognition(_ mode: RecognitionMode, shortcut: String? = nil) -> Self {
@@ -21,6 +22,7 @@ struct CaptureGuide: Equatable {
         return Self(
             title: String(localized: "How to use Text Recognition"),
             shortcut: instant ? shortcut : nil,
+            menuItem: instant && shortcut == nil ? String(localized: "Capture Text (OCR)") : nil,
             steps: [
                 instant ? selectArea : currentImage,
                 Step(symbol: "text.viewfinder", title: String(localized: "Scan & Recognize"),
@@ -34,7 +36,9 @@ struct CaptureGuide: Equatable {
         )
     }
 
-    static func translation(_ input: TextInput, provider: TranslationProviderKind, autoCopy: Bool, shortcut: String?) -> Self {
+    static func translation(
+        _ input: TextInput, connection: TranslationConnection, autoCopy: Bool, shortcut: String?
+    ) -> Self {
         let first: Step = switch input {
         case .capture: selectArea
         case .image: currentImage
@@ -42,20 +46,26 @@ struct CaptureGuide: Equatable {
             Step(symbol: "text.cursor", title: String(localized: "Translate Selected Text"),
                  detail: String(localized: "Capso reads the selected text with Accessibility permission."))
         }
-        let processing: Step = switch provider {
-        case .apple:
-            Step(symbol: "cpu", title: provider.captureDisplayName,
-                 detail: String(localized: "Translation runs on this Mac."))
-        case .custom:
-            Step(symbol: "network", title: provider.captureDisplayName,
-                 detail: String(localized: "Text is sent to the translation endpoint configured in Settings."))
-        default:
-            Step(symbol: "cloud", title: provider.captureDisplayName,
-                 detail: String(localized: "Text is sent to the selected translation service for processing."))
+        let processing: Step
+        if connection.provider == .apple {
+            processing = Step(symbol: "cpu", title: connection.displayName,
+                              detail: String(localized: "Translation runs on this Mac."))
+        } else if connection.usesCustomEndpoint {
+            processing = Step(symbol: "network", title: connection.displayName,
+                              detail: String(localized: "Text is sent to the translation endpoint configured in Settings."))
+        } else {
+            processing = Step(symbol: "cloud", title: connection.displayName,
+                              detail: String(localized: "Text is sent to the selected translation service for processing."))
+        }
+        let menuItem: String? = switch input {
+        case .capture: String(localized: "Capture & Translate")
+        case .selection: String(localized: "Translate Selected Text")
+        case .image: nil
         }
         return Self(
             title: String(localized: "How to use Translate"),
             shortcut: input == .image ? nil : shortcut,
+            menuItem: shortcut == nil ? menuItem : nil,
             steps: [
                 first,
                 processing,
@@ -88,6 +98,36 @@ extension TranslationProviderKind {
     }
 }
 
+/// Compare the full route when the guide is accepted. Only its host is safe to display.
+struct TranslationConnection: Equatable {
+    let provider: TranslationProviderKind
+    let endpoint: String
+
+    init(_ provider: TranslationProviderKind, endpoint: String) {
+        self.provider = provider
+        self.endpoint = provider.resolvedEndpoint(endpoint)
+    }
+
+    var usesCustomEndpoint: Bool {
+        provider == .custom || endpoint != provider.defaultEndpoint
+    }
+
+    var displayName: String {
+        guard usesCustomEndpoint else { return provider.captureDisplayName }
+        var parts = [provider.captureDisplayName]
+        if provider != .custom { parts.append(TranslationProviderKind.custom.captureDisplayName) }
+        if let url = URL(string: endpoint), let host = url.host, !host.isEmpty {
+            parts.append(host)
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    var summary: String {
+        guard usesCustomEndpoint else { return provider.connectionSummary }
+        return provider.supportsStreaming ? "Configured endpoint · Streaming" : TranslationProviderKind.custom.connectionSummary
+    }
+}
+
 struct CaptureGuideView: View {
     let guide: CaptureGuide
     let onCancel: () -> Void
@@ -113,6 +153,11 @@ struct CaptureGuideView: View {
                                     .foregroundStyle(.secondary)
                                     .fixedSize()
                             }
+                        }
+                        if index == 0, let item = guide.menuItem {
+                            Text(String(localized: "More Capture Tools") + " › " + item)
+                                .font(.callout.weight(.medium))
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         Text(step.detail)
                             .font(.callout)

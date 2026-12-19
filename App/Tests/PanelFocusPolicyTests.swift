@@ -4,6 +4,8 @@ import EffectsKit
 import OCRKit
 import RecordingKit
 import SharedKit
+import SwiftUI
+import TranslationKit
 import XCTest
 @testable import Capso
 
@@ -156,10 +158,14 @@ final class PanelFocusPolicyTests: XCTestCase {
 
     func testGuideMatchesInputProviderShortcutAndCopyPolicy() {
         for provider in TranslationProviderKind.allCases {
-            let manual = CaptureGuide.translation(.capture, provider: provider, autoCopy: false, shortcut: nil)
-            let auto = CaptureGuide.translation(.selection, provider: provider, autoCopy: true, shortcut: "⇧⌘7")
-            let image = CaptureGuide.translation(.image, provider: provider, autoCopy: false, shortcut: "⇧⌘7")
+            let connection = TranslationConnection(provider, endpoint: "")
+            let manual = CaptureGuide.translation(.capture, connection: connection, autoCopy: false, shortcut: nil)
+            let auto = CaptureGuide.translation(.selection, connection: connection, autoCopy: true, shortcut: "⇧⌘7")
+            let image = CaptureGuide.translation(.image, connection: connection, autoCopy: false, shortcut: "⇧⌘7")
             XCTAssertNil(manual.shortcut)
+            XCTAssertEqual(manual.menuItem, String(localized: "Capture & Translate"))
+            XCTAssertNil(auto.menuItem)
+            XCTAssertNil(image.menuItem)
             XCTAssertEqual(auto.shortcut, "⇧⌘7")
             XCTAssertNil(image.shortcut)
             XCTAssertNotEqual(manual.steps[0], image.steps[0])
@@ -175,9 +181,100 @@ final class PanelFocusPolicyTests: XCTestCase {
         let instant = CaptureGuide.recognition(.instant, shortcut: "⌘8")
         let visual = CaptureGuide.recognition(.visual, shortcut: "⌘8")
         XCTAssertEqual(instant.shortcut, "⌘8")
+        XCTAssertNil(instant.menuItem)
+        XCTAssertNil(visual.menuItem)
+        XCTAssertEqual(CaptureGuide.recognition(.instant).menuItem, String(localized: "Capture Text (OCR)"))
+        let selection = CaptureGuide.translation(
+            .selection, connection: TranslationConnection(.apple, endpoint: ""), autoCopy: false, shortcut: nil
+        )
+        XCTAssertEqual(selection.menuItem, String(localized: "Translate Selected Text"))
         XCTAssertNil(visual.shortcut)
         XCTAssertEqual(instant.steps[1], visual.steps[1])
         XCTAssertNotEqual(instant.steps[2], visual.steps[2])
+    }
+
+    func testOverriddenProviderRouteMatchesTheRequestWithoutRevealingCredentials() throws {
+        let endpoint = "  https://user:private@relay.example.test/hidden?token=not-for-display  "
+        XCTAssertFalse(TranslationConnection(.apple, endpoint: endpoint).usesCustomEndpoint)
+        for provider in TranslationProviderKind.allCases where provider.supportsEndpoint {
+            let standard = TranslationConnection(provider, endpoint: "   ")
+            XCTAssertEqual(standard.usesCustomEndpoint, provider == .custom)
+            XCTAssertEqual(standard, TranslationConnection(provider, endpoint: provider.defaultEndpoint))
+
+            let route = TranslationConnection(provider, endpoint: endpoint)
+            let request = try ProviderTranslationService.makeRequest(
+                text: "Sample", target: "fr", provider: provider,
+                config: .init(apiKey: "fixture", endpoint: endpoint, model: "")
+            )
+            let guide = CaptureGuide.translation(.image, connection: route, autoCopy: false, shortcut: nil)
+            XCTAssertEqual(guide.steps[1].symbol, "network")
+            XCTAssertEqual(guide.steps[1].title, route.displayName)
+            XCTAssertTrue(route.displayName.contains(try XCTUnwrap(request.url?.host)))
+            XCTAssertTrue(route.displayName.contains(TranslationProviderKind.custom.captureDisplayName))
+            XCTAssertTrue(route.summary.hasPrefix("Configured endpoint"))
+            for hidden in ["user", "private", "hidden", "not-for-display"] {
+                XCTAssertFalse(route.displayName.contains(hidden))
+            }
+        }
+    }
+
+    func testChangingTheConfiguredRouteRequiresAnotherGuideConfirmation() throws {
+        let context = try makeTestContext()
+        defer { context.cleanUp() }
+        let settings = context.settings
+        settings.translationOnboardingShown = false
+        settings.translationProvider = .openAICompatible
+        settings.translationProviderEndpoint = "https://one.example.test/path"
+        let coordinator = TranslationCoordinator(settings: settings)
+        defer { coordinator.onboardingWindow?.close() }
+        coordinator.translate(image: try makeCGImage())
+
+        func guide() throws -> CaptureGuideView {
+            try XCTUnwrap((coordinator.onboardingWindow?.contentView as? NSHostingView<CaptureGuideView>)?.rootView)
+        }
+        let first = try guide()
+        settings.translationProviderEndpoint = "https://two.example.test/path"
+        first.onContinue()
+        let second = try guide()
+        XCTAssertNotEqual(first.guide.steps[1], second.guide.steps[1])
+        let secondPanel = coordinator.onboardingWindow
+        settings.translationProviderEndpoint = "https://two.example.test/different-path"
+        second.onContinue()
+        XCTAssertNotNil(coordinator.onboardingWindow)
+        XCTAssertFalse(coordinator.onboardingWindow === secondPanel)
+        XCTAssertFalse(settings.translationOnboardingShown)
+        XCTAssertNil(coordinator.resultWindow)
+    }
+
+    func testImageTranslationKeepsTheAcceptedProviderAndCopyPolicyDuringOCR() async throws {
+        let context = try makeTestContext()
+        defer { context.cleanUp() }
+        let settings = context.settings
+        settings.translationOnboardingShown = true
+        settings.translationProvider = .apple
+        settings.translationTargetLanguage = "ja"
+        settings.translationAutoCopy = false
+        let coordinator = TranslationCoordinator(settings: settings)
+        defer { coordinator.resultWindow?.close() }
+        coordinator.recognizeText = { _ in
+            settings.translationProvider = .custom
+            settings.translationProviderEndpoint = "invalid"
+            settings.translationTargetLanguage = "fr"
+            settings.translationAutoCopy = true
+            return [TextRegion(text: "Sample", boundingBox: .zero, confidence: 1)]
+        }
+        coordinator.translate(image: try makeCGImage(), anchorScreen: context.screen)
+        for _ in 0..<100 {
+            if let host = coordinator.resultWindow?.contentView as? NSHostingView<TranslationResultView> {
+                XCTAssertEqual(settings.translationProvider, .custom)
+                XCTAssertEqual(host.rootView.provider, .apple)
+                XCTAssertEqual(host.rootView.target, "ja")
+                XCTAssertFalse(host.rootView.autoCopy)
+                return
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("Missing translation result")
     }
 
     // MARK: - Helpers

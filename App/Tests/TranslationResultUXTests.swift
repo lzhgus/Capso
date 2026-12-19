@@ -45,7 +45,12 @@ final class TranslationResultUXTests: XCTestCase {
     }
 
     func testShowTranslationDoesNotStealFocus() {
-        let window = makeWindow(autoDismissDelay: 1)
+        let suite = "TranslationFocus.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        settings.translationTargetLanguage = "ja"
+        let window = TranslationResultWindow(settings: settings, anchor: nil, anchorScreen: NSScreen.main)
         let hostWindow = NSWindow(
             contentRect: NSRect(x: 100, y: 100, width: 200, height: 120),
             styleMask: [.titled, .closable],
@@ -68,9 +73,7 @@ final class TranslationResultUXTests: XCTestCase {
         let region = TextRegion(text: "Hello world", boundingBox: .zero, confidence: 1)
         window.showTranslation(
             regions: [region],
-            target: "ja",
-            provider: .apple,
-            providerConfig: TranslationProviderConfiguration(apiKey: "", endpoint: "", model: "")
+            options: TranslationRequestOptions(settings: settings)
         )
 
         XCTAssertTrue(window.isVisible)

@@ -351,7 +351,7 @@ public enum ProviderTranslationService {
             throw ProviderTranslationError.missingAPIKey
         }
 
-        let endpoint = resolvedEndpoint(provider: provider, config: config)
+        let endpoint = provider.resolvedEndpoint(config.endpoint)
         guard let url = validatedURL(
             endpoint,
             allowsInsecureLoopback: provider == .custom
@@ -415,7 +415,7 @@ public enum ProviderTranslationService {
     ) throws -> URLRequest {
         let apiKey = config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !apiKey.isEmpty else { throw ProviderTranslationError.missingAPIKey }
-        let endpoint = resolvedEndpoint(provider: .googleCloud, config: config)
+        let endpoint = TranslationProviderKind.googleCloud.resolvedEndpoint(config.endpoint)
         guard let url = validatedURL(endpoint, allowsInsecureLoopback: false) else {
             throw ProviderTranslationError.badEndpoint
         }
@@ -509,14 +509,6 @@ public enum ProviderTranslationService {
         )
     }
 
-    private static func resolvedEndpoint(
-        provider: TranslationProviderKind,
-        config: TranslationProviderConfiguration
-    ) -> String {
-        let endpoint = config.endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
-        return endpoint.isEmpty ? provider.defaultEndpoint : endpoint
-    }
-
     private static func validatedURL(
         _ endpoint: String,
         allowsInsecureLoopback: Bool
@@ -551,7 +543,7 @@ public enum ProviderTranslationService {
     }
 
     private static func resolvedDeepLEndpoint(config: TranslationProviderConfiguration, apiKey: String) -> String {
-        let endpoint = config.endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        let endpoint = TranslationProviderKind.deepL.resolvedEndpoint(config.endpoint)
         if !endpoint.isEmpty { return endpoint }
         return apiKey.lowercased().hasSuffix(":fx")
             ? "https://api-free.deepl.com/v2/translate"
