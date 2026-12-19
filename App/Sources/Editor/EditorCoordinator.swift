@@ -90,7 +90,7 @@ final class EditorCoordinator {
             if oldValue.speedSegments != project.speedSegments || trimsChanged {
                 let mapper = TimelineMap(project: project)
                 syncLivePlaybackPitch(at: currentTime, mapper: mapper)
-                if isPlaying && !isHoldingFreezeFrame {
+                if isPlaying && !isHoldingFreezeFrame && !shouldResumePlaybackAfterSeek {
                     let targetRate = Float(mapper.playbackRate(at: currentTime))
                     if abs(player.rate - targetRate) > 0.01 {
                         player.rate = targetRate
@@ -324,6 +324,7 @@ final class EditorCoordinator {
     @ObservationIgnored private var seekCoalescer: SeekCoalescer?
     @ObservationIgnored private var playbackGeneration: UInt64 = 0
     @ObservationIgnored private var lastObservedPlaybackTime: TimeInterval = 0
+    @ObservationIgnored private var shouldResumePlaybackAfterSeek: Bool = false
     @ObservationIgnored nonisolated(unsafe) private var freezeHoldTask: Task<Void, Never>?
     @ObservationIgnored nonisolated(unsafe) private var mediaLoadTask: Task<Void, Never>?
     @ObservationIgnored nonisolated(unsafe) private var audioMixTask: Task<Void, Never>?
@@ -382,8 +383,39 @@ final class EditorCoordinator {
                     completionHandler: completion
                 )
             },
-            onSeekSettled: { [weak self] _, _ in
-                self?.seekRevision &+= 1
+            onSeekSettled: { [weak self] request, _ in
+                guard let self else { return }
+                self.seekRevision &+= 1
+                guard self.shouldResumePlaybackAfterSeek,
+                      self.isPlaying,
+                      self.seekCoalescer?.pendingRequest == nil else {
+                    return
+                }
+                self.shouldResumePlaybackAfterSeek = false
+                let targetTime = request.time
+                self.currentTime = targetTime
+                self.lastObservedPlaybackTime = targetTime
+                let mapper = TimelineMap(project: self.project)
+                self.syncLivePlaybackPitch(at: targetTime, mapper: mapper)
+                if targetTime >= self.effectiveEndTime - 0.03 {
+                    if self.triggerTerminalFreezeIfNeeded(mapper: mapper) {
+                        return
+                    }
+                    self.pause()
+                    self.currentTime = self.effectiveEndTime
+                    return
+                }
+                if let targetFreeze = mapper.freezeSegment(
+                    at: targetTime,
+                    excluding: self.triggeredFreezeIDs
+                ) {
+                    self.currentTime = targetFreeze.sourceTime
+                    self.lastObservedPlaybackTime = targetFreeze.sourceTime
+                    self.triggerFreezeHold(for: targetFreeze)
+                } else {
+                    let rate = Float(mapper.playbackRate(at: targetTime))
+                    self.player.playImmediately(atRate: rate)
+                }
             }
         )
 
@@ -530,6 +562,7 @@ final class EditorCoordinator {
     }
 
     func play(from time: TimeInterval? = nil) {
+        shouldResumePlaybackAfterSeek = false
         cancelFreezeHold()
         candidatePreviewTask?.cancel()
 
@@ -585,6 +618,7 @@ final class EditorCoordinator {
     }
 
     func pause() {
+        shouldResumePlaybackAfterSeek = false
         cancelFreezeHold()
         candidatePreviewTask?.cancel()
         playbackGeneration &+= 1
@@ -593,7 +627,11 @@ final class EditorCoordinator {
     }
 
     func seek(to time: TimeInterval, exact: Bool = true) {
+        let wasHoldingFreeze = isHoldingFreezeFrame
         cancelFreezeHold()
+        if isPlaying && (wasHoldingFreeze || shouldResumePlaybackAfterSeek) {
+            shouldResumePlaybackAfterSeek = true
+        }
         let clamped = max(0, min(duration, time))
         let adjusted = skipTrimRegions(from: clamped)
         playbackGeneration &+= 1
@@ -2336,7 +2374,7 @@ final class EditorCoordinator {
         ) { [weak self] cmTime in
             guard let self else { return }
             Task { @MainActor in
-                guard self.isPlaying, !self.isHoldingFreezeFrame else { return }
+                guard self.isPlaying, !self.isHoldingFreezeFrame, !self.shouldResumePlaybackAfterSeek else { return }
                 let time = cmTime.seconds
                 guard time.isFinite else { return }
 
@@ -2414,7 +2452,7 @@ final class EditorCoordinator {
         ) { [weak self] _ in
             guard let self else { return }
             Task { @MainActor in
-                guard self.isPlaying, !self.isHoldingFreezeFrame else { return }
+                guard self.isPlaying, !self.isHoldingFreezeFrame, !self.shouldResumePlaybackAfterSeek else { return }
                 let mapper = TimelineMap(project: self.project)
                 if self.triggerTerminalFreezeIfNeeded(mapper: mapper) {
                     return

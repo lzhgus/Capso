@@ -2260,6 +2260,187 @@ final class W8EditorUITests: XCTestCase {
         XCTAssertEqual(coordinator.player.rate, 0.0, accuracy: 1e-4)
     }
 
+    func testSeekCancelsFreezeHoldAndResumesPlayback() async throws {
+        let videoURL = try await makeAudioVideoFixture(duration: 3.0)
+        defer { try? FileManager.default.removeItem(at: videoURL) }
+
+        let project = RecordingProject(
+            sourceVideoURL: videoURL,
+            showsCursor: false,
+            videoDuration: 3.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120)
+        )
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            liveAudioMixBuilder: { _, _ in nil },
+            htmlFrameRasterizer: nil
+        )
+
+        let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+        defer { coordinator.pause() }
+
+        coordinator.addFreezeFrame(at: 0.0, duration: 2.0)
+
+        let initialSeekRevision = coordinator.seekRevision
+        coordinator.play()
+
+        try await waitUntil(timeout: 5.0) {
+            coordinator.isHoldingFreezeFrame
+                && coordinator.isPlaying
+                && coordinator.player.rate == 0
+                && coordinator.seekRevision > initialSeekRevision
+        }
+
+        // Simulate clicking a marker or subtitle timestamp directly during an active freeze hold.
+        let seekRevisionBeforeJump = coordinator.seekRevision
+        coordinator.seek(to: 1.0, exact: true)
+
+        try await waitUntil(timeout: 5.0) {
+            coordinator.seekRevision > seekRevisionBeforeJump
+                && !coordinator.isHoldingFreezeFrame
+                && coordinator.player.rate > 0
+        }
+
+        XCTAssertFalse(coordinator.isHoldingFreezeFrame)
+        XCTAssertTrue(coordinator.isPlaying)
+        XCTAssertGreaterThan(coordinator.player.rate, 0.0)
+        let resumedTime = coordinator.player.currentTime().seconds
+        XCTAssertLessThan(
+            abs(resumedTime - 1.0),
+            0.35,
+            "Playback must resume near seek target 1.0s after cancelling freeze hold, got \(resumedTime)s"
+        )
+
+        // Verify playback continues moving forward from 1.0s.
+        try await waitUntil(timeout: 5.0) {
+            coordinator.player.currentTime().seconds > resumedTime + 0.05
+        }
+        XCTAssertTrue(coordinator.isPlaying)
+        XCTAssertFalse(coordinator.isHoldingFreezeFrame)
+        XCTAssertGreaterThan(coordinator.player.rate, 0.0)
+    }
+
+    func testSeekDuringFreezeHoldOntoAnotherFreezeTimestampHoldsThenResumes() async throws {
+        let videoURL = try await makeAudioVideoFixture(duration: 3.0)
+        defer { try? FileManager.default.removeItem(at: videoURL) }
+
+        let project = RecordingProject(
+            sourceVideoURL: videoURL,
+            showsCursor: false,
+            videoDuration: 3.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120)
+        )
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            liveAudioMixBuilder: { _, _ in nil },
+            htmlFrameRasterizer: nil
+        )
+
+        let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+        defer { coordinator.pause() }
+
+        coordinator.addFreezeFrame(at: 0.0, duration: 2.0)
+        coordinator.addFreezeFrame(at: 1.5, duration: 0.3)
+
+        let initialSeekRevision = coordinator.seekRevision
+        coordinator.play()
+
+        try await waitUntil(timeout: 5.0) {
+            coordinator.isHoldingFreezeFrame
+                && coordinator.isPlaying
+                && coordinator.player.rate == 0
+                && coordinator.seekRevision > initialSeekRevision
+        }
+
+        // Seek directly from the 0.0s freeze hold onto the 1.5s freeze timestamp.
+        let seekRevisionBeforeJump = coordinator.seekRevision
+        coordinator.seek(to: 1.5, exact: true)
+
+        try await waitUntil(timeout: 5.0) {
+            coordinator.isHoldingFreezeFrame
+                && abs(coordinator.currentTime - 1.5) < 0.05
+                && coordinator.seekRevision >= seekRevisionBeforeJump + 2
+        }
+        let targetHoldEnteredAt = ContinuousClock.now
+        XCTAssertTrue(coordinator.isHoldingFreezeFrame)
+        XCTAssertTrue(coordinator.isPlaying)
+        XCTAssertEqual(coordinator.currentTime, 1.5, accuracy: 0.05)
+        XCTAssertEqual(coordinator.player.rate, 0.0, accuracy: 1e-4)
+        XCTAssertEqual(coordinator.player.currentTime().seconds, 1.5, accuracy: 0.1)
+
+        // After the 0.3s hold completes, playback resumes cleanly past 1.5s.
+        try await waitUntil(timeout: 5.0) {
+            !coordinator.isHoldingFreezeFrame && coordinator.player.rate > 0
+        }
+        let holdElapsed = targetHoldEnteredAt.duration(to: .now)
+        let holdSeconds = Double(holdElapsed.components.seconds)
+            + Double(holdElapsed.components.attoseconds) / 1e18
+        XCTAssertGreaterThanOrEqual(
+            holdSeconds,
+            0.25,
+            "Target freeze at 1.5s (0.3s) must hold before resuming, got \(holdSeconds)s"
+        )
+        XCTAssertFalse(coordinator.isHoldingFreezeFrame)
+        XCTAssertTrue(coordinator.isPlaying)
+        XCTAssertGreaterThan(coordinator.player.rate, 0.0)
+
+        try await waitUntil(timeout: 5.0) {
+            coordinator.player.currentTime().seconds > 1.55
+        }
+        XCTAssertFalse(coordinator.isHoldingFreezeFrame, "Target freeze at 1.5s must not re-trigger after resuming")
+        XCTAssertTrue(coordinator.isPlaying)
+    }
+
+    func testPauseBeforeSeekDuringFreezeHoldSettlesKeepsPlaybackPaused() async throws {
+        let videoURL = try await makeAudioVideoFixture(duration: 3.0)
+        defer { try? FileManager.default.removeItem(at: videoURL) }
+
+        let project = RecordingProject(
+            sourceVideoURL: videoURL,
+            showsCursor: false,
+            videoDuration: 3.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120)
+        )
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            liveAudioMixBuilder: { _, _ in nil },
+            htmlFrameRasterizer: nil
+        )
+
+        let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+        defer { coordinator.pause() }
+
+        coordinator.addFreezeFrame(at: 0.0, duration: 2.0)
+
+        let initialSeekRevision = coordinator.seekRevision
+        coordinator.play()
+
+        try await waitUntil(timeout: 5.0) {
+            coordinator.isHoldingFreezeFrame
+                && coordinator.isPlaying
+                && coordinator.player.rate == 0
+                && coordinator.seekRevision > initialSeekRevision
+        }
+
+        // Seek during freeze hold, then immediately pause before the seek settles.
+        let seekRevisionBeforeJump = coordinator.seekRevision
+        coordinator.seek(to: 1.0, exact: true)
+        coordinator.pause()
+
+        try await waitUntil(timeout: 5.0) {
+            coordinator.seekRevision > seekRevisionBeforeJump
+        }
+        try await Task.sleep(for: .milliseconds(150))
+
+        XCTAssertFalse(coordinator.isPlaying)
+        XCTAssertFalse(coordinator.isHoldingFreezeFrame)
+        XCTAssertEqual(coordinator.player.rate, 0.0, accuracy: 1e-4)
+        XCTAssertEqual(coordinator.player.currentTime().seconds, 1.0, accuracy: 0.1)
+    }
+
     func testAudioSliderDragCoalescesIntoSingleUndoStepAndClearsRedoHistory() {
         let project = RecordingProject(
             sourceVideoURL: URL(fileURLWithPath: "/tmp/audio-undo-drag.mov"),
