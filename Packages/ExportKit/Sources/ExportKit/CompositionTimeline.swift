@@ -38,10 +38,19 @@ public struct CompositionTimeline: Sendable, Equatable {
     /// A time exactly on a cut belongs to the segment after the cut, so the first
     /// frame following it samples effects from its own source moment.
     public func sourceTime(forCompositionTime t: TimeInterval) -> TimeInterval {
-        guard let first = segments.first else { return 0 }
-        guard t > 0 else { return first.sourceStart }
-        let segment = segments.last { $0.compositionStart <= t } ?? first
+        guard let segment = segment(at: t) else { return 0 }
         return segment.sourceStart + min(max(0, t - segment.compositionStart), segment.duration)
+    }
+
+    /// Source time one frame before `t`, held at the start of `t`'s segment so that
+    /// movement is never measured across a cut.
+    public func previousSourceTime(forCompositionTime t: TimeInterval, frameDuration: TimeInterval) -> TimeInterval {
+        guard let segment = segment(at: t) else { return 0 }
+        return sourceTime(forCompositionTime: max(segment.compositionStart, t - max(0, frameDuration)))
+    }
+
+    private func segment(at t: TimeInterval) -> Segment? {
+        segments.last { $0.compositionStart <= t } ?? segments.first
     }
 
     /// Whether the timeline plays the whole source untouched (within 10 ms).

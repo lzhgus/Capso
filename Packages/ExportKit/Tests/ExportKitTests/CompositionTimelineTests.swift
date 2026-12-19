@@ -71,6 +71,23 @@ struct CompositionTimelineTests {
         #expect(!empty.isFullUnmodified(sourceDuration: 10))
     }
 
+    @Test("The previous frame's source time never reaches across a cut")
+    func previousSourceTime() {
+        let t = timeline(cuts: [(0, 1), (4, 6)])
+        let frame = 0.25
+        func previous(_ time: Double) -> Double {
+            t.previousSourceTime(forCompositionTime: time, frameDuration: frame)
+        }
+        #expect(previous(2) == 2.75)
+        #expect(previous(0) == 1)
+        // The cut sits at 3 s: its first frame has no predecessor, the next one does.
+        #expect(previous(3) == 6)
+        #expect(previous(3.125) == 6)
+        #expect(previous(3.5) == 6.25)
+        #expect(t.previousSourceTime(forCompositionTime: 2, frameDuration: -1) == 3)
+        #expect(CompositionTimeline(keptRanges: []).previousSourceTime(forCompositionTime: 1, frameDuration: frame) == 0)
+    }
+
     @Test("isFullUnmodified only accepts an untouched source")
     func fullUnmodified() {
         #expect(timeline(cuts: []).isFullUnmodified(sourceDuration: 10))

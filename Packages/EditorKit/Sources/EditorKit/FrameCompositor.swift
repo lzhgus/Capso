@@ -54,9 +54,10 @@ public final class FrameCompositor: Sendable {
     /// The pipeline is:
     /// 1. Apply zoom transform (scale + translate) and crop back to source viewport.
     /// 2. Composite the cursor image at the given normalized position (if provided).
-    /// 3. Optionally apply rounded corners.
-    /// 4. Optionally add a drop shadow.
-    /// 5. Composite the frame onto the background canvas.
+    /// 3. Apply motion blur inside the viewport.
+    /// 4. Optionally apply rounded corners.
+    /// 5. Optionally add a drop shadow.
+    /// 6. Composite the frame onto the background canvas.
     ///
     /// - Parameters:
     ///   - frame: Raw video frame.  Its `extent` should match `sourceSize`.
@@ -66,6 +67,7 @@ public final class FrameCompositor: Sendable {
     ///     compositor flips to Core Image's bottom-left origin internally.
     ///   - cursorImage: The cursor image to overlay.  Its origin is placed at the
     ///     converted position.  Pass `nil` to skip cursor compositing.
+    ///   - motionBlur: Zoom and pan blur for this frame.
     /// - Returns: The fully composited `CIImage` with extent starting at `(0, 0)` and
     ///   having dimensions equal to `outputSize`.
     public func compose(
@@ -75,7 +77,8 @@ public final class FrameCompositor: Sendable {
         cursorImage: CIImage?,
         clickRipple: CIImage? = nil,
         blurEffects: [RecordingEffectSegment] = [],
-        time: TimeInterval = 0
+        time: TimeInterval = 0,
+        motionBlur: MotionBlurParameters = .none
     ) -> CIImage {
         // 1. Zoom
         var result = applyZoom(to: frame, transform: zoomTransform)
@@ -92,7 +95,10 @@ public final class FrameCompositor: Sendable {
             result = applyCursor(cursor, at: position, zoomTransform: zoomTransform, over: result)
         }
 
-        // 4. Background
+        // 4. Motion blur — before the background, so its edges and shadow stay sharp.
+        result = applyMotionBlur(motionBlur, to: result)
+
+        // 5. Background
         if backgroundStyle.enabled {
             result = applyBackground(to: result)
         }
@@ -162,6 +168,33 @@ public final class FrameCompositor: Sendable {
                 .cropped(to: image.extent)
         }
 
+        return result
+    }
+
+    // MARK: - Private: Motion Blur
+
+    private func applyMotionBlur(_ motionBlur: MotionBlurParameters, to image: CIImage) -> CIImage {
+        guard !motionBlur.isZero else { return image }
+        let viewport = CGRect(origin: .zero, size: sourceSize)
+        var result = image
+        if motionBlur.zoomAmount > 0 {
+            result = result
+                .clampedToExtent()
+                .applyingFilter("CIZoomBlur", parameters: [
+                    kCIInputCenterKey: CIVector(cgPoint: motionBlur.zoomCenter),
+                    kCIInputAmountKey: motionBlur.zoomAmount,
+                ])
+                .cropped(to: viewport)
+        }
+        if motionBlur.panRadius > 0 {
+            result = result
+                .clampedToExtent()
+                .applyingFilter("CIMotionBlur", parameters: [
+                    kCIInputRadiusKey: motionBlur.panRadius,
+                    kCIInputAngleKey: motionBlur.panAngle,
+                ])
+                .cropped(to: viewport)
+        }
         return result
     }
 

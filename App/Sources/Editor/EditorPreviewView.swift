@@ -99,6 +99,8 @@ struct EditorPreviewView: View {
                 cursorTimeline: coordinator.cursorTimeline,
                 cursorCIImage: coordinator.cursorCIImage,
                 cursorOverlayProvider: coordinator.cursorOverlayProvider,
+                motionBlur: coordinator.project.motionBlur,
+                sourceFPS: coordinator.sourceFPS,
                 cornerRadius: cornerRadius
             )
 

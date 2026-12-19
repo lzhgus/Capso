@@ -38,6 +38,8 @@ final class MetalPreviewRenderer: NSObject {
     private var cursorTimeline: SmoothedCursorTimeline?
     private var cursorCIImage: CIImage?
     private var cursorOverlayProvider: CursorOverlayProvider?
+    private var motionBlur: MotionBlurLevel = .off
+    private var sourceFPS: Double = 30
 
     /// Last raw (unprocessed) frame — kept so we can re-composite when settings change while paused.
     private var lastRawFrame: CIImage?
@@ -113,6 +115,13 @@ final class MetalPreviewRenderer: NSObject {
         needsRecomposite = true
     }
 
+    /// `sourceFPS` sets how far back the previous frame lies when measuring movement.
+    func updateMotionBlur(_ level: MotionBlurLevel, sourceFPS: Double) {
+        motionBlur = level
+        self.sourceFPS = sourceFPS
+        needsRecomposite = true
+    }
+
     // MARK: - Frame rendering
 
     /// Core rendering work — pulls a pixel buffer, composites it, and blits it to the drawable.
@@ -154,9 +163,20 @@ final class MetalPreviewRenderer: NSObject {
                 }
 
                 let zoomTransform: FrameTransform
+                var blurParams = MotionBlurParameters.none
                 if let interp = zoomInterpolator {
                     let cursorTuple = cursorPos.map { (x: Double($0.x), y: Double($0.y)) }
                     zoomTransform = interp.transform(at: time, cursorPosition: cursorTuple)
+                    if motionBlur != .off {
+                        let prevTime = max(0, time - 1.0 / max(1, sourceFPS))
+                        let prevCursor = cursorTimeline?.position(at: prevTime)
+                        blurParams = .compute(
+                            from: interp.transform(at: prevTime, cursorPosition: prevCursor.map { (x: $0.x, y: $0.y) }),
+                            to: zoomTransform,
+                            frameSize: zoomFrameSize,
+                            level: motionBlur
+                        )
+                    }
                 } else {
                     zoomTransform = .identity
                 }
@@ -173,7 +193,8 @@ final class MetalPreviewRenderer: NSObject {
                     cursorImage: scaledCursor,
                     clickRipple: cursorCIImage.flatMap { cursorOverlayProvider?.rippleImage(at: time, fullRadius: $0.extent.height * 1.3) },
                     blurEffects: blurEffects,
-                    time: time
+                    time: time,
+                    motionBlur: blurParams
                 )
             } else {
                 frameImage = raw

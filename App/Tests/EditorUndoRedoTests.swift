@@ -189,6 +189,23 @@ final class EditorUndoRedoTests: XCTestCase {
         XCTAssertFalse(coordinator.canUndo)
     }
 
+    func testMotionBlurLevelsUndoOneAtATime() {
+        let coordinator = makeCoordinator()
+        XCTAssertEqual(coordinator.project.motionBlur, .off)
+        coordinator.mutateProject { $0.motionBlur = .low }
+        coordinator.mutateProject { $0.motionBlur = .high }
+        coordinator.mutateProject { $0.motionBlur = .high }
+
+        coordinator.undo()
+        XCTAssertEqual(coordinator.project.motionBlur, .low)
+        coordinator.undo()
+        XCTAssertEqual(coordinator.project.motionBlur, .off)
+        XCTAssertFalse(coordinator.canUndo)
+        coordinator.redo()
+        coordinator.redo()
+        XCTAssertEqual(coordinator.project.motionBlur, .high)
+    }
+
     func testHistoryIsUnavailableWhileExporting() {
         let coordinator = makeCoordinator()
         coordinator.addCut(at: 5)
