@@ -83,12 +83,9 @@ final class OCRCoordinator {
                 )
 
 
-                let regions = try await OCRProcessFallback.recognize(
-                    image: result.image,
-                    detectURLs: false
-                )
+                let regions = try await OCRContent.recognize(image: result.image, detectURLs: false)
                 let separator = settings.ocrKeepLineBreaks ? "\n" : " "
-                let text = regions.map(\.text).joined(separator: separator)
+                let text = OCRContent.joinedText(regions, separator: separator)
 
 
                 if text.isEmpty {
@@ -97,7 +94,10 @@ final class OCRCoordinator {
                     let pasteboard = NSPasteboard.general
                     pasteboard.clearContents()
                     pasteboard.setString(text, forType: .string)
-                    showToast("Copied \(text.count) characters", screen: screen)
+                    let message = regions.allSatisfy(\.isQRCode)
+                        ? String(localized: "Copied QR code")
+                        : "Copied \(text.count) characters"
+                    showToast(message, screen: screen)
                 }
             } catch {
                 logger.error("Instant OCR failed: \(error.localizedDescription, privacy: .public)")
@@ -125,7 +125,7 @@ final class OCRCoordinator {
     private func beginVisualOCR(image: CGImage, anchorScreen: NSScreen?) {
         Task {
             do {
-                let regions = try await OCRProcessFallback.recognize(
+                let regions = try await OCRContent.recognize(
                     image: image,
                     detectURLs: settings.ocrDetectLinks
                 )

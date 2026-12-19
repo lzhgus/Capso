@@ -194,4 +194,47 @@ struct AnnotationDocumentTests {
         doc.replaceImage(size: CGSize(width: 600, height: 800))
         #expect(doc.hasUnsavedChanges == true)
     }
+
+    @Test("Adding several objects is one undo step")
+    @MainActor
+    func addObjectsUndoesAtOnce() {
+        let doc = AnnotationDocument(imageSize: CGSize(width: 800, height: 600))
+        let arrow = ArrowObject(start: .zero, end: CGPoint(x: 100, y: 100))
+        doc.addObject(arrow)
+        doc.addObjects((0..<3).map { PixelateObject(rect: CGRect(x: $0 * 100, y: 0, width: 80, height: 20)) })
+        #expect(doc.objects.count == 4)
+        #expect(doc.selectedObjectID == arrow.id)
+
+        doc.undo()
+        #expect(doc.objects.count == 1)
+        doc.redo()
+        #expect(doc.objects.count == 4)
+        doc.undo()
+        doc.undo()
+        #expect(doc.objects.isEmpty)
+        #expect(!doc.canUndo)
+    }
+
+    @Test("Adding no objects leaves the history alone")
+    @MainActor
+    func addNoObjects() {
+        let doc = AnnotationDocument(imageSize: CGSize(width: 800, height: 600))
+        doc.addObject(ArrowObject(start: .zero, end: CGPoint(x: 100, y: 100)))
+        doc.undo()
+        doc.addObjects([])
+        #expect(!doc.canUndo)
+        #expect(doc.canRedo)
+    }
+
+    @Test("Rects an existing redaction already covers are dropped")
+    @MainActor
+    func rectsNotYetRedacted() {
+        let doc = AnnotationDocument(imageSize: CGSize(width: 800, height: 600))
+        doc.addObject(PixelateObject(rect: CGRect(x: 0, y: 0, width: 100, height: 20)))
+        doc.addObject(RectangleObject(rect: CGRect(x: 0, y: 100, width: 100, height: 20)))
+        let nearlySame = CGRect(x: 5, y: 0, width: 100, height: 20)
+        let partlyCovered = CGRect(x: 50, y: 0, width: 100, height: 20)
+        let underAShape = CGRect(x: 0, y: 100, width: 100, height: 20)
+        #expect(doc.rectsNotYetRedacted([nearlySame, partlyCovered, underAShape]) == [partlyCovered, underAShape])
+    }
 }

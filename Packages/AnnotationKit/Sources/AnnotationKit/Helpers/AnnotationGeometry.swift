@@ -2,6 +2,14 @@ import CoreGraphics
 import Foundation
 
 enum AnnotationGeometry {
+    static func intersectionOverUnion(_ a: CGRect, _ b: CGRect) -> CGFloat {
+        let overlap = a.intersection(b)
+        guard !overlap.isNull else { return 0 }
+        let shared = overlap.width * overlap.height
+        let union = a.width * a.height + b.width * b.height - shared
+        return union > 0 ? shared / union : 0
+    }
+
     static func distanceToQuadraticCurve(
         point: CGPoint,
         start: CGPoint,

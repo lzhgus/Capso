@@ -136,11 +136,12 @@ struct AnnotationToolbarIconFace: View {
     var isActive = false
     var isPrimary = false
     var isEnabled = true
+    var isGlyphHidden = false
 
     var body: some View {
         Image(systemName: systemName)
             .font(.system(size: 14, weight: .semibold))
-            .foregroundStyle(.white)
+            .foregroundStyle(isGlyphHidden ? .clear : .white)
             .frame(width: 30, height: 28)
             .background(AnnotationToolbarChrome.buttonBackground(
                 isActive: isActive,
@@ -223,6 +224,57 @@ struct AnnotationToolbarRedactionModeControl: View {
                 .font(.system(size: 11, weight: .semibold))
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
+        }
+    }
+}
+
+struct AnnotationToolbarAutoRedactButton: View {
+    let isRunning: Bool
+    /// Without the label it is as compact as the other toolbar icon buttons, in every language.
+    var showsLabel = true
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            if showsLabel {
+                labeledFace
+            } else {
+                AnnotationToolbarIconFace(systemName: "wand.and.stars", isEnabled: !isRunning, isGlyphHidden: isRunning)
+                    .overlay { progress }
+            }
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .disabled(isRunning)
+        .accessibilityLabel(Text(showsLabel ? "Auto-Redact" : "Auto-Redact Sensitive Data"))
+        .floatingHelp(showsLabel
+            ? "Find and redact emails, phone numbers, card numbers, and keys"
+            : "Auto-Redact Sensitive Data")
+    }
+
+    private var labeledFace: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "wand.and.stars")
+                .font(.system(size: 12, weight: .semibold))
+                .opacity(isRunning ? 0 : 1)
+                .frame(width: 16)
+                .overlay { progress }
+            Text("Auto-Redact")
+                .font(.system(size: 11, weight: .semibold))
+                .lineLimit(1)
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 8)
+        .frame(height: 28)
+        .background(AnnotationToolbarChrome.buttonBackground(isEnabled: !isRunning))
+        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+    }
+
+    @ViewBuilder
+    private var progress: some View {
+        if isRunning {
+            ProgressView()
+                .controlSize(.mini)
         }
     }
 }
