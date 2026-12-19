@@ -74,6 +74,9 @@ final class EditorCoordinator {
 
     var project: RecordingProject {
         didSet {
+            if oldValue.subtitleCues != project.subtitleCues {
+                subtitleCuesRevision &+= 1
+            }
             handleProjectTelemetrySettingsChange(from: oldValue, to: project)
             if oldValue.audioMix != project.audioMix {
                 scheduleAudioMixUpdate()
@@ -280,6 +283,7 @@ final class EditorCoordinator {
     @ObservationIgnored nonisolated(unsafe) private var audioMixTask: Task<Void, Never>?
     @ObservationIgnored nonisolated(unsafe) private var candidatePreviewTask: Task<Void, Never>?
     @ObservationIgnored private var audioMixGeneration: UInt64 = 0
+    @ObservationIgnored private var subtitleCuesRevision: UInt64 = 0
     @ObservationIgnored private var appliedLiveAudioTimePitchAlgorithm: AVAudioTimePitchAlgorithm?
     @ObservationIgnored private var lastTriggeredFreezeID: UUID?
     let playerItem: AVPlayerItem
@@ -1291,6 +1295,7 @@ final class EditorCoordinator {
 
     func transcribeAudio() async {
         guard !isTranscribing else { return }
+        let initialSubtitleRevision = subtitleCuesRevision
         isTranscribing = true
         transcriptionError = nil
         transcriptionNeedsPermissionSettings = false
@@ -1310,6 +1315,7 @@ final class EditorCoordinator {
                 locale,
                 transcriptionSource
             )
+            guard subtitleCuesRevision == initialSubtitleRevision else { return }
             recordUndoSnapshot()
             project.subtitleCues = result.cues.sorted { $0.startTime < $1.startTime }
             project.subtitleStyle.enabled = true

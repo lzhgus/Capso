@@ -196,15 +196,17 @@ enum DefaultEditorServices {
         return await permissionManager.requestSpeechRecognitionPermission()
     }
 
-    /// Builds a live `AVAudioMix` applying per-track gain, mute, and W4 `AudioDuckingPlanner`
-    /// ramps via W3 `AudioMixHelper`, using metadata-resolved track roles so single-track
-    /// microphone / camera-only recordings match export behavior.
+    /// Builds a live `AVAudioMix` applying per-track gain, mute, W4 `AudioDuckingPlanner`
+    /// ramps, and optional loudness normalization via W3 `AudioMixHelper`, using
+    /// metadata-resolved track roles so single-track microphone / camera-only recordings
+    /// match export behavior.
     static func buildLiveAudioMix(asset: AVAsset, settings: AudioMixSettings) async -> AVAudioMix? {
         guard let tracks = try? await asset.loadTracks(withMediaType: .audio), !tracks.isEmpty else {
             return nil
         }
 
         let duration = (try? await asset.load(.duration).seconds) ?? 0
+        let totalDuration = duration > 0 ? duration : nil
         let trackRoles = await AudioMixHelper.resolveTrackRoles(for: tracks)
         let duckingRamps = await AudioMixHelper.resolveDuckingRamps(
             asset: asset,
@@ -213,12 +215,37 @@ enum DefaultEditorServices {
             settings: settings
         )
 
+        let loudnessGainDB: Double?
+        if settings.normalizeLoudness {
+            guard !Task.isCancelled else { return nil }
+            let prelim = AudioMixHelper.buildAudioMix(
+                for: tracks,
+                trackRoles: trackRoles,
+                settings: settings,
+                duckingRamps: duckingRamps,
+                loudnessGainDB: nil,
+                totalDuration: totalDuration,
+                applyPostMixGainTap: false
+            )
+            loudnessGainDB = await AudioMixHelper.measureLoudnessGainDB(
+                asset: asset,
+                audioTracks: tracks,
+                audioMix: prelim.audioMix,
+                targetDBFS: settings.targetLoudnessDBFS,
+                preGain: prelim.postMixGain
+            )
+            guard !Task.isCancelled else { return nil }
+        } else {
+            loudnessGainDB = nil
+        }
+
         return AudioMixHelper.buildLivePreviewAudioMix(
             for: tracks,
             trackRoles: trackRoles,
             settings: settings,
             duckingRamps: duckingRamps,
-            totalDuration: duration > 0 ? duration : nil
+            loudnessGainDB: loudnessGainDB,
+            totalDuration: totalDuration
         )
     }
 

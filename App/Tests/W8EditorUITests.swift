@@ -1441,6 +1441,346 @@ final class W8EditorUITests: XCTestCase {
         XCTAssertTrue(coordinator.isPlaying)
     }
 
+    // MARK: - 9. Live Preview Loudness Normalization & Stale Transcription Guard
+
+    func testLiveAudioMixAppliesLoudnessNormalizationBoostAndTargetLevel() async throws {
+        // 1. Quiet tone clip (amplitude 0.02, ~-37 dBFS): normalization boosts via MTAudioProcessingTap.
+        let quietURL = try await makeAudioVideoFixture(duration: 2.0, toneAmplitude: 0.02)
+        defer { try? FileManager.default.removeItem(at: quietURL) }
+        let quietAsset = AVURLAsset(url: quietURL)
+
+        let quietUnnormalized = AudioMixSettings(
+            systemVolume: 1.0,
+            normalizeLoudness: false,
+            targetLoudnessDBFS: -14.0
+        )
+        let quietUnnormalizedRaw = await DefaultEditorServices.buildLiveAudioMix(
+            asset: quietAsset,
+            settings: quietUnnormalized
+        )
+        let quietUnnormalizedMix = try XCTUnwrap(quietUnnormalizedRaw)
+        XCTAssertEqual(quietUnnormalizedMix.inputParameters.count, 1)
+        XCTAssertNil(
+            quietUnnormalizedMix.inputParameters[0].audioTapProcessor,
+            "Without loudness normalization, unity-gain live mix should not attach a boost tap"
+        )
+
+        let quietNormalized = AudioMixSettings(
+            systemVolume: 1.0,
+            normalizeLoudness: true,
+            targetLoudnessDBFS: -14.0
+        )
+        let quietNormalizedRaw = await DefaultEditorServices.buildLiveAudioMix(
+            asset: quietAsset,
+            settings: quietNormalized
+        )
+        let quietNormalizedMix = try XCTUnwrap(quietNormalizedRaw)
+        XCTAssertEqual(quietNormalizedMix.inputParameters.count, 1)
+        XCTAssertNotNil(
+            quietNormalizedMix.inputParameters[0].audioTapProcessor,
+            "Enabling loudness normalization on a quiet clip must attach MTAudioProcessingTap to boost live preview"
+        )
+
+        // 2. Loud tone clip (amplitude 0.5, ~-9 dBFS): normalization attenuates track volume and
+        //    lowering targetLoudnessDBFS lowers volume further.
+        let loudURL = try await makeAudioVideoFixture(duration: 2.0, toneAmplitude: 0.5)
+        defer { try? FileManager.default.removeItem(at: loudURL) }
+        let loudAsset = AVURLAsset(url: loudURL)
+
+        func volumeAtZero(of mix: AVAudioMix) throws -> Float {
+            let params = try XCTUnwrap(mix.inputParameters.first)
+            var startVol: Float = -1
+            var endVol: Float = -1
+            XCTAssertTrue(params.getVolumeRamp(for: .zero, startVolume: &startVol, endVolume: &endVol, timeRange: nil))
+            return startVol
+        }
+
+        let loudUnnormalizedRaw = await DefaultEditorServices.buildLiveAudioMix(
+            asset: loudAsset,
+            settings: AudioMixSettings(systemVolume: 1.0, normalizeLoudness: false, targetLoudnessDBFS: -18.0)
+        )
+        let loudUnnormalizedMix = try XCTUnwrap(loudUnnormalizedRaw)
+        let loudUnnormalizedVol = try volumeAtZero(of: loudUnnormalizedMix)
+        XCTAssertEqual(loudUnnormalizedVol, 1.0, accuracy: 0.01)
+        XCTAssertNil(loudUnnormalizedMix.inputParameters[0].audioTapProcessor)
+
+        let loudMinus18Raw = await DefaultEditorServices.buildLiveAudioMix(
+            asset: loudAsset,
+            settings: AudioMixSettings(systemVolume: 1.0, normalizeLoudness: true, targetLoudnessDBFS: -18.0)
+        )
+        let loudMinus18Mix = try XCTUnwrap(loudMinus18Raw)
+        let loudMinus18Vol = try volumeAtZero(of: loudMinus18Mix)
+        XCTAssertLessThan(
+            loudMinus18Vol,
+            0.6,
+            "Normalizing a ~-9 dBFS clip to -18 dBFS must significantly attenuate live preview volume"
+        )
+        XCTAssertNil(loudMinus18Mix.inputParameters[0].audioTapProcessor)
+
+        let loudMinus24Raw = await DefaultEditorServices.buildLiveAudioMix(
+            asset: loudAsset,
+            settings: AudioMixSettings(systemVolume: 1.0, normalizeLoudness: true, targetLoudnessDBFS: -24.0)
+        )
+        let loudMinus24Mix = try XCTUnwrap(loudMinus24Raw)
+        let loudMinus24Vol = try volumeAtZero(of: loudMinus24Mix)
+        XCTAssertLessThan(
+            loudMinus24Vol,
+            loudMinus18Vol,
+            "Lowering targetLoudnessDBFS from -18 to -24 must produce strictly lower live preview volume"
+        )
+        XCTAssertNil(loudMinus24Mix.inputParameters[0].audioTapProcessor)
+    }
+
+    func testTranscribeAudioRejectsStaleResultAfterSRTImport() async throws {
+        let initialCue = SubtitleCue(startTime: 0.0, endTime: 1.0, primaryText: "Initial cue")
+        let initialWords = [TranscriptWord(text: "initial", startTime: 0.0, endTime: 0.5)]
+
+        var project = RecordingProject(
+            sourceVideoURL: URL(fileURLWithPath: "/tmp/transcribe-srt-stale.mov"),
+            showsCursor: false,
+            videoDuration: 10.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120)
+        )
+        project.subtitleCues = [initialCue]
+        project.subtitleStyle.enabled = false
+
+        let srtURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-w8-transcribe-srt-\(UUID().uuidString).srt")
+        defer { try? FileManager.default.removeItem(at: srtURL) }
+        let srtText = """
+        1
+        00:00:01,000 --> 00:00:03,000
+        Imported subtitle
+        """
+        try srtText.write(to: srtURL, atomically: true, encoding: .utf8)
+
+        let gate = AsyncGate()
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            speechPermissionRequester: { true },
+            speechTranscriber: { _, locale, _ in
+                await gate.enterAndSuspend(callIndex: 0)
+                return SpeechTranscriptionResult(
+                    words: [TranscriptWord(text: "stale", startTime: 0.2, endTime: 0.8)],
+                    cues: [SubtitleCue(startTime: 0.2, endTime: 1.2, primaryText: "Stale transcript")],
+                    localeIdentifier: locale.identifier,
+                    formattedText: "Stale transcript"
+                )
+            },
+            liveAudioMixBuilder: { _, _ in nil },
+            htmlFrameRasterizer: nil
+        )
+
+        let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+        coordinator.transcriptWords = initialWords
+
+        let transcriptionTask = Task {
+            await coordinator.transcribeAudio()
+        }
+        await gate.waitUntilArrived(callIndex: 0)
+        XCTAssertTrue(coordinator.isTranscribing)
+
+        // Import an SRT while transcription is awaiting its result.
+        try coordinator.importSRT(from: srtURL)
+        let importedCues = coordinator.project.subtitleCues
+        XCTAssertEqual(importedCues.map(\.primaryText), ["Imported subtitle"])
+
+        await gate.release(callIndex: 0)
+        await transcriptionTask.value
+        XCTAssertFalse(coordinator.isTranscribing)
+
+        XCTAssertEqual(
+            coordinator.project.subtitleCues,
+            importedCues,
+            "Stale transcription must not overwrite cues imported while it was running"
+        )
+        XCTAssertEqual(
+            coordinator.transcriptWords,
+            initialWords,
+            "Rejected stale transcription must leave transcriptWords unchanged"
+        )
+
+        // Single undo reverts the SRT import directly (no extra undo snapshot from stale transcription).
+        coordinator.undo()
+        XCTAssertEqual(coordinator.project.subtitleCues, [initialCue])
+    }
+
+    func testTranscribeAudioRejectsStaleResultAfterCueEditAndTranslation() async throws {
+        // Case A: Editing an existing cue while transcribeAudio() is awaiting rejects the stale result.
+        do {
+            let existingCue = SubtitleCue(startTime: 0.5, endTime: 2.0, primaryText: "Original cue")
+            let existingWords = [TranscriptWord(text: "original", startTime: 0.5, endTime: 1.0)]
+
+            var project = RecordingProject(
+                sourceVideoURL: URL(fileURLWithPath: "/tmp/transcribe-edit-stale.mov"),
+                showsCursor: false,
+                videoDuration: 10.0,
+                videoSize: CGSize(width: 160, height: 120),
+                recordingAreaSize: CGSize(width: 160, height: 120)
+            )
+            project.subtitleCues = [existingCue]
+            project.subtitleStyle.enabled = false
+
+            let gate = AsyncGate()
+            let services = EditorServiceContainer(
+                mediaLoader: { _, _ in .empty },
+                speechPermissionRequester: { true },
+                speechTranscriber: { _, locale, _ in
+                    await gate.enterAndSuspend(callIndex: 0)
+                    return SpeechTranscriptionResult(
+                        words: [TranscriptWord(text: "stale", startTime: 0.0, endTime: 0.5)],
+                        cues: [SubtitleCue(startTime: 0.0, endTime: 1.5, primaryText: "Stale overwrite")],
+                        localeIdentifier: locale.identifier,
+                        formattedText: "Stale overwrite"
+                    )
+                },
+                liveAudioMixBuilder: { _, _ in nil },
+                htmlFrameRasterizer: nil
+            )
+
+            let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+            coordinator.transcriptWords = existingWords
+
+            let transcriptionTask = Task {
+                await coordinator.transcribeAudio()
+            }
+            await gate.waitUntilArrived(callIndex: 0)
+
+            var editedCue = existingCue
+            editedCue.primaryText = "User edited cue"
+            coordinator.updateSubtitleCue(editedCue)
+
+            await gate.release(callIndex: 0)
+            await transcriptionTask.value
+
+            XCTAssertEqual(coordinator.project.subtitleCues, [editedCue])
+            XCTAssertFalse(
+                coordinator.project.subtitleStyle.enabled,
+                "Rejected stale transcription must not mutate subtitleStyle.enabled"
+            )
+            XCTAssertEqual(coordinator.transcriptWords, existingWords)
+
+            coordinator.undo()
+            XCTAssertEqual(coordinator.project.subtitleCues, [existingCue])
+        }
+
+        // Case B: Completing translateSubtitles() while transcribeAudio() is awaiting rejects the stale result.
+        do {
+            let existingCue = SubtitleCue(startTime: 1.0, endTime: 3.0, primaryText: "Hello world")
+            let existingWords = [TranscriptWord(text: "hello", startTime: 1.0, endTime: 1.5)]
+
+            var project = RecordingProject(
+                sourceVideoURL: URL(fileURLWithPath: "/tmp/transcribe-translate-stale.mov"),
+                showsCursor: false,
+                videoDuration: 10.0,
+                videoSize: CGSize(width: 160, height: 120),
+                recordingAreaSize: CGSize(width: 160, height: 120)
+            )
+            project.subtitleCues = [existingCue]
+            project.subtitleStyle.enabled = true
+            project.subtitleStyle.showBilingual = false
+
+            let gate = AsyncGate()
+            let services = EditorServiceContainer(
+                mediaLoader: { _, _ in .empty },
+                speechPermissionRequester: { true },
+                speechTranscriber: { _, locale, _ in
+                    await gate.enterAndSuspend(callIndex: 0)
+                    return SpeechTranscriptionResult(
+                        words: [TranscriptWord(text: "stale", startTime: 0.0, endTime: 0.4)],
+                        cues: [SubtitleCue(startTime: 0.0, endTime: 1.0, primaryText: "Stale replacement")],
+                        localeIdentifier: locale.identifier,
+                        formattedText: "Stale replacement"
+                    )
+                },
+                bilingualTranslator: { cues, _, _ in
+                    cues.map { cue in
+                        var copy = cue
+                        copy.secondaryText = "你好世界"
+                        return copy
+                    }
+                },
+                liveAudioMixBuilder: { _, _ in nil },
+                htmlFrameRasterizer: nil
+            )
+
+            let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+            coordinator.transcriptWords = existingWords
+
+            let transcriptionTask = Task {
+                await coordinator.transcribeAudio()
+            }
+            await gate.waitUntilArrived(callIndex: 0)
+
+            await coordinator.translateSubtitles()
+            let translatedCues = coordinator.project.subtitleCues
+            XCTAssertEqual(translatedCues.first?.secondaryText, "你好世界")
+
+            await gate.release(callIndex: 0)
+            await transcriptionTask.value
+
+            XCTAssertEqual(
+                coordinator.project.subtitleCues,
+                translatedCues,
+                "Stale transcription must not overwrite translated cues"
+            )
+            XCTAssertEqual(coordinator.transcriptWords, existingWords)
+
+            coordinator.undo()
+            XCTAssertEqual(coordinator.project.subtitleCues, [existingCue])
+        }
+    }
+
+    func testTranscribeAudioAppliesResultWhenNoInterveningSubtitleEdits() async {
+        var project = RecordingProject(
+            sourceVideoURL: URL(fileURLWithPath: "/tmp/transcribe-clean.mov"),
+            showsCursor: false,
+            videoDuration: 10.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120)
+        )
+        project.subtitleStyle.enabled = false
+
+        let lateCue = SubtitleCue(startTime: 2.5, endTime: 4.0, primaryText: "Second cue")
+        let earlyCue = SubtitleCue(startTime: 0.5, endTime: 2.0, primaryText: "First cue")
+        let expectedWords = [
+            TranscriptWord(text: "First", startTime: 0.5, endTime: 0.9),
+            TranscriptWord(text: "Second", startTime: 2.5, endTime: 2.9),
+        ]
+
+        let gate = AsyncGate()
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            speechPermissionRequester: { true },
+            speechTranscriber: { _, locale, _ in
+                await gate.enterAndSuspend(callIndex: 0)
+                return SpeechTranscriptionResult(
+                    words: expectedWords,
+                    cues: [lateCue, earlyCue],
+                    localeIdentifier: locale.identifier,
+                    formattedText: "First cue Second cue"
+                )
+            },
+            liveAudioMixBuilder: { _, _ in nil },
+            htmlFrameRasterizer: nil
+        )
+
+        let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+        let transcriptionTask = Task {
+            await coordinator.transcribeAudio()
+        }
+        await gate.waitUntilArrived(callIndex: 0)
+        await gate.release(callIndex: 0)
+        await transcriptionTask.value
+
+        XCTAssertFalse(coordinator.isTranscribing)
+        XCTAssertNil(coordinator.transcriptionError)
+        XCTAssertEqual(coordinator.project.subtitleCues, [earlyCue, lateCue])
+        XCTAssertEqual(coordinator.transcriptWords, expectedWords)
+        XCTAssertTrue(coordinator.project.subtitleStyle.enabled)
+    }
+
     // MARK: - Helpers
 
     private func waitUntil(
@@ -1486,6 +1826,7 @@ final class W8EditorUITests: XCTestCase {
         let totalVideoFrames: Int
         let sampleRate: Int
         let totalAudioFrames: Int
+        let toneAmplitude: Double
         let continuation: CheckedContinuation<Void, Error>
 
         var videoIndex = 0
@@ -1506,6 +1847,7 @@ final class W8EditorUITests: XCTestCase {
             totalVideoFrames: Int,
             sampleRate: Int,
             totalAudioFrames: Int,
+            toneAmplitude: Double,
             continuation: CheckedContinuation<Void, Error>
         ) {
             self.writer = writer
@@ -1519,6 +1861,7 @@ final class W8EditorUITests: XCTestCase {
             self.totalVideoFrames = totalVideoFrames
             self.sampleRate = sampleRate
             self.totalAudioFrames = totalAudioFrames
+            self.toneAmplitude = toneAmplitude
             self.continuation = continuation
         }
 
@@ -1593,7 +1936,7 @@ final class W8EditorUITests: XCTestCase {
             let byteCount = frameCount * 8
             var samples = [Float](repeating: 0, count: frameCount * 2)
             for f in 0..<frameCount {
-                let sample = Float(0.25 * sin(2.0 * Double.pi * 440.0 * Double(startFrame + f) / Double(sampleRate)))
+                let sample = Float(toneAmplitude * sin(2.0 * Double.pi * 440.0 * Double(startFrame + f) / Double(sampleRate)))
                 samples[f * 2] = sample
                 samples[f * 2 + 1] = sample
             }
@@ -1663,7 +2006,7 @@ final class W8EditorUITests: XCTestCase {
         }
     }
 
-    private func makeAudioVideoFixture(duration: TimeInterval) async throws -> URL {
+    private func makeAudioVideoFixture(duration: TimeInterval, toneAmplitude: Double = 0.25) async throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("capso-w8-av-\(UUID().uuidString).mov")
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
@@ -1743,6 +2086,7 @@ final class W8EditorUITests: XCTestCase {
                 totalVideoFrames: totalVideoFrames,
                 sampleRate: sampleRate,
                 totalAudioFrames: totalAudioFrames,
+                toneAmplitude: toneAmplitude,
                 continuation: continuation
             )
             state.start()
