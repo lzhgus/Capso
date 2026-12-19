@@ -55,9 +55,10 @@ struct AudioSettingsSectionView: EditorInspectorStyling {
                     }
 
                     Slider(
-                        value: $coordinator.project.audioMix.systemVolume,
+                        value: coordinator.coalescedUndoBinding(\.audioMix.systemVolume),
                         in: 0...2.0,
-                        step: 0.05
+                        step: 0.05,
+                        onEditingChanged: coordinator.handleUndoableSliderEditingChanged
                     )
                     .controlSize(.small)
                     .disabled(coordinator.project.audioMix.systemMuted)
@@ -89,9 +90,10 @@ struct AudioSettingsSectionView: EditorInspectorStyling {
                     }
 
                     Slider(
-                        value: $coordinator.project.audioMix.microphoneVolume,
+                        value: coordinator.coalescedUndoBinding(\.audioMix.microphoneVolume),
                         in: 0...2.0,
-                        step: 0.05
+                        step: 0.05,
+                        onEditingChanged: coordinator.handleUndoableSliderEditingChanged
                     )
                     .controlSize(.small)
                     .disabled(coordinator.project.audioMix.microphoneMuted)
@@ -118,7 +120,7 @@ struct AudioSettingsSectionView: EditorInspectorStyling {
                             .foregroundStyle(.tertiary)
                     }
                     Spacer()
-                    Toggle("", isOn: $coordinator.project.audioMix.duckingEnabled)
+                    Toggle("", isOn: coordinator.undoableBinding(\.audioMix.duckingEnabled))
                         .toggleStyle(.switch)
                         .controlSize(.small)
                 }
@@ -139,9 +141,10 @@ struct AudioSettingsSectionView: EditorInspectorStyling {
                                 .foregroundStyle(.tertiary)
                         }
                         Slider(
-                            value: $coordinator.project.audioMix.duckingAttenuationDB,
+                            value: coordinator.coalescedUndoBinding(\.audioMix.duckingAttenuationDB),
                             in: -24 ... -3,
-                            step: 1
+                            step: 1,
+                            onEditingChanged: coordinator.handleUndoableSliderEditingChanged
                         )
                         .controlSize(.small)
                     }
@@ -189,7 +192,7 @@ struct AudioSettingsSectionView: EditorInspectorStyling {
                             .foregroundStyle(.tertiary)
                     }
                     Spacer()
-                    Toggle("", isOn: $coordinator.project.audioMix.normalizeLoudness)
+                    Toggle("", isOn: coordinator.undoableBinding(\.audioMix.normalizeLoudness))
                         .toggleStyle(.switch)
                         .controlSize(.small)
                 }
@@ -210,9 +213,10 @@ struct AudioSettingsSectionView: EditorInspectorStyling {
                                 .foregroundStyle(.tertiary)
                         }
                         Slider(
-                            value: $coordinator.project.audioMix.targetLoudnessDBFS,
+                            value: coordinator.coalescedUndoBinding(\.audioMix.targetLoudnessDBFS),
                             in: -24 ... -10,
-                            step: 1
+                            step: 1,
+                            onEditingChanged: coordinator.handleUndoableSliderEditingChanged
                         )
                         .controlSize(.small)
                     }

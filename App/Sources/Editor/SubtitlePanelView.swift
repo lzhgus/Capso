@@ -158,7 +158,7 @@ struct SubtitlePanelView: EditorInspectorStyling {
                             .foregroundStyle(.tertiary)
                     }
                     Spacer()
-                    Toggle("", isOn: $coordinator.project.subtitleStyle.showBilingual)
+                    Toggle("", isOn: coordinator.undoableBinding(\.subtitleStyle.showBilingual))
                         .toggleStyle(.switch)
                         .controlSize(.small)
                 }
@@ -271,7 +271,7 @@ struct SubtitlePanelView: EditorInspectorStyling {
                     Text("Burn / Preview Captions")
                         .font(.system(size: 12.5))
                     Spacer()
-                    Toggle("", isOn: $coordinator.project.subtitleStyle.enabled)
+                    Toggle("", isOn: coordinator.undoableBinding(\.subtitleStyle.enabled))
                         .toggleStyle(.switch)
                         .controlSize(.small)
                 }
@@ -285,7 +285,7 @@ struct SubtitlePanelView: EditorInspectorStyling {
                         Text("Position")
                             .font(.system(size: 12.5))
                         Spacer()
-                        Picker("", selection: $coordinator.project.subtitleStyle.position) {
+                        Picker("", selection: coordinator.undoableBinding(\.subtitleStyle.position)) {
                             Text("Top").tag(SubtitlePosition.top)
                             Text("Center").tag(SubtitlePosition.center)
                             Text("Bottom").tag(SubtitlePosition.bottom)
@@ -310,7 +310,12 @@ struct SubtitlePanelView: EditorInspectorStyling {
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundStyle(.tertiary)
                         }
-                        Slider(value: $coordinator.project.subtitleStyle.fontSize, in: 18...72, step: 2)
+                        Slider(
+                            value: coordinator.coalescedUndoBinding(\.subtitleStyle.fontSize),
+                            in: 18...72,
+                            step: 2,
+                            onEditingChanged: coordinator.handleUndoableSliderEditingChanged
+                        )
                             .controlSize(.small)
                     }
                     .padding(.horizontal, 14)
@@ -322,7 +327,7 @@ struct SubtitlePanelView: EditorInspectorStyling {
                         Text("Backdrop Pill")
                             .font(.system(size: 12.5))
                         Spacer()
-                        Toggle("", isOn: $coordinator.project.subtitleStyle.backgroundEnabled)
+                        Toggle("", isOn: coordinator.undoableBinding(\.subtitleStyle.backgroundEnabled))
                             .toggleStyle(.switch)
                             .controlSize(.small)
                     }
@@ -335,7 +340,7 @@ struct SubtitlePanelView: EditorInspectorStyling {
                         Text("Drop Shadow")
                             .font(.system(size: 12.5))
                         Spacer()
-                        Toggle("", isOn: $coordinator.project.subtitleStyle.shadowEnabled)
+                        Toggle("", isOn: coordinator.undoableBinding(\.subtitleStyle.shadowEnabled))
                             .toggleStyle(.switch)
                             .controlSize(.small)
                     }

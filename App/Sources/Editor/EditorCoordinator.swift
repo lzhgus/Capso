@@ -8,6 +8,7 @@ import ExportKit
 import MotionKit
 import SharedKit
 import SpeechKit
+import SwiftUI
 import TranslationKit
 
 @MainActor @Observable
@@ -128,6 +129,7 @@ final class EditorCoordinator {
     // MARK: - Undo / Redo
 
     private var undoStack = ProjectUndoStack(capacity: 60)
+    @ObservationIgnored private var undoGroupBaseline: RecordingProject?
 
     var canUndo: Bool { undoStack.canUndo }
     var canRedo: Bool { undoStack.canRedo }
@@ -137,20 +139,64 @@ final class EditorCoordinator {
     }
 
     func beginUndoGroup() {
+        if !undoStack.isCoalescing {
+            undoGroupBaseline = project
+        }
         undoStack.beginCoalescedEdit(project)
     }
 
-    func commitUndoGroup(changed: Bool = true) {
-        undoStack.commitCoalescedEdit(changed: changed)
+    func commitUndoGroup(changed: Bool? = nil) {
+        let didChange = changed ?? (undoGroupBaseline.map { $0 != project } ?? false)
+        undoGroupBaseline = nil
+        undoStack.commitCoalescedEdit(changed: didChange)
+    }
+
+    func undoableBinding<Value: Equatable>(
+        _ keyPath: WritableKeyPath<RecordingProject, Value>
+    ) -> Binding<Value> {
+        Binding(
+            get: { self.project[keyPath: keyPath] },
+            set: { newValue in
+                guard self.project[keyPath: keyPath] != newValue else { return }
+                self.recordUndoSnapshot()
+                self.project[keyPath: keyPath] = newValue
+            }
+        )
+    }
+
+    func coalescedUndoBinding<Value: Equatable>(
+        _ keyPath: WritableKeyPath<RecordingProject, Value>
+    ) -> Binding<Value> {
+        Binding(
+            get: { self.project[keyPath: keyPath] },
+            set: { newValue in
+                guard self.project[keyPath: keyPath] != newValue else { return }
+                if !self.undoStack.isCoalescing {
+                    self.recordUndoSnapshot()
+                }
+                self.project[keyPath: keyPath] = newValue
+            }
+        )
+    }
+
+    func handleUndoableSliderEditingChanged(_ editing: Bool) {
+        if editing {
+            beginUndoGroup()
+        } else {
+            let didChange = undoGroupBaseline.map { $0 != project } ?? false
+            commitUndoGroup(changed: didChange)
+        }
     }
 
     func undo() {
+        undoGroupBaseline = nil
         guard let previous = undoStack.undo(current: project) else { return }
         project = previous
         reconcileSelectionsAfterProjectRestore()
     }
 
     func redo() {
+        undoGroupBaseline = nil
         guard let next = undoStack.redo(current: project) else { return }
         project = next
         reconcileSelectionsAfterProjectRestore()
@@ -624,15 +670,49 @@ final class EditorCoordinator {
             guard !Task.isCancelled, let self, self.isPlaying, self.playbackGeneration == holdGeneration else {
                 return
             }
-            self.isHoldingFreezeFrame = false
-            if segment.sourceTime >= self.effectiveEndTime - 0.03 {
+            let mapper = TimelineMap(project: self.project)
+            let resumeTarget = self.skipTrimRegions(from: segment.sourceTime)
+            if resumeTarget >= self.effectiveEndTime - 0.03 {
                 self.pause()
                 self.currentTime = self.effectiveEndTime
                 return
             }
+            if resumeTarget - segment.sourceTime > 0.05 {
+                if let exitFreeze = mapper.freezeSegment(at: resumeTarget),
+                   self.lastTriggeredFreezeID != exitFreeze.id {
+                    self.currentTime = exitFreeze.sourceTime
+                    self.lastObservedPlaybackTime = exitFreeze.sourceTime
+                    self.triggerFreezeHold(for: exitFreeze)
+                    return
+                }
+                let resumeCMTime = CMTime(seconds: resumeTarget, preferredTimescale: 600)
+                if let player {
+                    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                        player.seek(
+                            to: resumeCMTime,
+                            toleranceBefore: .zero,
+                            toleranceAfter: .zero
+                        ) { _ in
+                            continuation.resume()
+                        }
+                    }
+                }
+                guard !Task.isCancelled, self.isPlaying, self.playbackGeneration == holdGeneration else {
+                    return
+                }
+                self.isHoldingFreezeFrame = false
+                self.currentTime = resumeTarget
+                self.lastObservedPlaybackTime = resumeTarget
+                self.seekRevision &+= 1
+                let resumeMapper = TimelineMap(project: self.project)
+                self.syncLivePlaybackPitch(at: resumeTarget, mapper: resumeMapper)
+                let targetRate = Float(resumeMapper.playbackRate(at: resumeTarget))
+                self.player.playImmediately(atRate: targetRate)
+                return
+            }
+            self.isHoldingFreezeFrame = false
             self.currentTime = segment.sourceTime
             self.lastObservedPlaybackTime = segment.sourceTime
-            let mapper = TimelineMap(project: self.project)
             self.syncLivePlaybackPitch(at: segment.sourceTime, mapper: mapper)
             let rate = Float(mapper.playbackRate(at: segment.sourceTime))
             self.player.playImmediately(atRate: rate)
@@ -2224,13 +2304,31 @@ final class EditorCoordinator {
                 let time = cmTime.seconds
                 guard time.isFinite else { return }
 
+                let mapper = TimelineMap(project: self.project)
                 let adjusted = self.skipTrimRegions(from: time)
                 if adjusted - time > 0.05 {
+                    if let entryFreeze = mapper.crossedFreezeSegment(from: self.lastObservedPlaybackTime, to: time),
+                       self.lastTriggeredFreezeID != entryFreeze.id {
+                        self.currentTime = entryFreeze.sourceTime
+                        self.lastObservedPlaybackTime = entryFreeze.sourceTime
+                        self.triggerFreezeHold(for: entryFreeze)
+                        return
+                    }
+                    if adjusted >= self.effectiveEndTime - 0.03 {
+                        self.pause()
+                        self.currentTime = self.effectiveEndTime
+                        return
+                    }
+                    if let exitFreeze = mapper.freezeSegment(at: adjusted),
+                       self.lastTriggeredFreezeID != exitFreeze.id {
+                        self.currentTime = exitFreeze.sourceTime
+                        self.lastObservedPlaybackTime = exitFreeze.sourceTime
+                        self.triggerFreezeHold(for: exitFreeze)
+                        return
+                    }
                     self.seek(to: adjusted, exact: true)
                     return
                 }
-
-                let mapper = TimelineMap(project: self.project)
 
                 // Check if playback crossed a FreezeFrameSegment
                 if let freeze = mapper.crossedFreezeSegment(from: self.lastObservedPlaybackTime, to: time),

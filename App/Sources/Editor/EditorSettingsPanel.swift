@@ -152,13 +152,13 @@ struct EditorSettingsPanel: EditorInspectorStyling {
             settingCard {
                 settingToggleRow(
                     "Enabled",
-                    isOn: $coordinator.project.backgroundStyle.enabled
+                    isOn: coordinator.undoableBinding(\.backgroundStyle.enabled)
                 )
 
                 if coordinator.project.backgroundStyle.enabled {
                     cardDivider
 
-                    settingPickerRow("Style", selection: $coordinator.project.backgroundStyle.colorType) {
+                    settingPickerRow("Style", selection: coordinator.undoableBinding(\.backgroundStyle.colorType)) {
                         Text("Solid").tag(BackgroundColorType.solid)
                         Text("Gradient").tag(BackgroundColorType.gradient)
                         Text("Liquid Glass").tag(BackgroundColorType.liquidGlass)
@@ -171,7 +171,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                         cardDivider
                         verticalSliderRow(
                             "Angle",
-                            value: $coordinator.project.backgroundStyle.gradientAngle,
+                            value: coordinator.coalescedUndoBinding(\.backgroundStyle.gradientAngle),
                             range: 0...360,
                             unit: "°",
                             step: 5
@@ -182,14 +182,14 @@ struct EditorSettingsPanel: EditorInspectorStyling {
 
                     verticalSliderRow(
                         "Padding",
-                        value: $coordinator.project.backgroundStyle.padding,
+                        value: coordinator.coalescedUndoBinding(\.backgroundStyle.padding),
                         range: 0...80,
                         unit: "px"
                     )
 
                     verticalSliderRow(
                         "Corner Radius",
-                        value: $coordinator.project.backgroundStyle.cornerRadius,
+                        value: coordinator.coalescedUndoBinding(\.backgroundStyle.cornerRadius),
                         range: 0...EditorKit.BackgroundStyle.maxCornerRadius,
                         unit: "px"
                     )
@@ -198,20 +198,20 @@ struct EditorSettingsPanel: EditorInspectorStyling {
 
                     settingToggleRow(
                         "Shadow",
-                        isOn: $coordinator.project.backgroundStyle.shadowEnabled
+                        isOn: coordinator.undoableBinding(\.backgroundStyle.shadowEnabled)
                     )
 
                     if coordinator.project.backgroundStyle.shadowEnabled {
                         verticalSliderRow(
                             "Shadow Radius",
-                            value: $coordinator.project.backgroundStyle.shadowRadius,
+                            value: coordinator.coalescedUndoBinding(\.backgroundStyle.shadowRadius),
                             range: 0...30,
                             unit: "px"
                         )
 
                         verticalSliderRow(
                             "Shadow Opacity",
-                            value: $coordinator.project.backgroundStyle.shadowOpacity,
+                            value: coordinator.coalescedUndoBinding(\.backgroundStyle.shadowOpacity),
                             range: 0...1,
                             unit: "",
                             precision: 2,
@@ -230,7 +230,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
             sectionLabel("Device Frame")
 
             settingCard {
-                settingPickerRow("Frame", selection: $coordinator.project.deviceFrame.kind) {
+                settingPickerRow("Frame", selection: coordinator.undoableBinding(\.deviceFrame.kind)) {
                     ForEach(DeviceFrameKind.allCases, id: \.self) { kind in
                         Text(kind.displayName).tag(kind)
                     }
@@ -239,7 +239,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                 if coordinator.project.deviceFrame.kind != .none {
                     cardDivider
 
-                    settingPickerRow("Appearance", selection: $coordinator.project.deviceFrame.appearance) {
+                    settingPickerRow("Appearance", selection: coordinator.undoableBinding(\.deviceFrame.appearance)) {
                         Text("Dark").tag(DeviceFrameAppearance.dark)
                         Text("Light").tag(DeviceFrameAppearance.light)
                     }
@@ -250,7 +250,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                             Text("Title")
                                 .font(.system(size: 12))
                                 .foregroundStyle(.secondary)
-                            TextField("Window title", text: $coordinator.project.deviceFrame.title)
+                            TextField("Window title", text: coordinator.undoableBinding(\.deviceFrame.title))
                                 .textFieldStyle(.roundedBorder)
                                 .font(.system(size: 11.5))
                         }
@@ -262,7 +262,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                             Text("URL")
                                 .font(.system(size: 12))
                                 .foregroundStyle(.secondary)
-                            TextField("https://example.com", text: $coordinator.project.deviceFrame.urlText)
+                            TextField("https://example.com", text: coordinator.undoableBinding(\.deviceFrame.urlText))
                                 .textFieldStyle(.roundedBorder)
                                 .font(.system(size: 11.5))
                         }
@@ -280,7 +280,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
             sectionLabel("Crop & Aspect Ratio")
 
             settingCard {
-                settingPickerRow("Aspect Ratio", selection: $coordinator.project.aspectRatio) {
+                settingPickerRow("Aspect Ratio", selection: coordinator.undoableBinding(\.aspectRatio)) {
                     ForEach(CanvasAspectRatio.presets, id: \.self) { ratio in
                         Text(ratio.displayName).tag(ratio)
                     }
@@ -441,7 +441,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
             settingCard {
                 settingToggleRow(
                     "Smoothing",
-                    isOn: $coordinator.project.cursorSmoothing.enabled
+                    isOn: coordinator.undoableBinding(\.cursorSmoothing.enabled)
                 )
 
                 if coordinator.project.cursorSmoothing.enabled {
@@ -458,12 +458,12 @@ struct EditorSettingsPanel: EditorInspectorStyling {
 
                 settingToggleRow(
                     "Hide when idle",
-                    isOn: $coordinator.project.hidesIdleCursor
+                    isOn: coordinator.undoableBinding(\.hidesIdleCursor)
                 )
 
                 cardDivider
 
-                settingPickerRow("Pointer", selection: $coordinator.project.cursorStyle.pointerStyle) {
+                settingPickerRow("Pointer", selection: coordinator.undoableBinding(\.cursorStyle.pointerStyle)) {
                     ForEach(CursorPointerStyle.allCases, id: \.self) { style in
                         Text(style.displayName).tag(style)
                     }
@@ -471,7 +471,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
 
                 verticalSliderRow(
                     "Cursor Scale",
-                    value: $coordinator.project.cursorStyle.scale,
+                    value: coordinator.coalescedUndoBinding(\.cursorStyle.scale),
                     range: CursorStyleConfig.minScale...CursorStyleConfig.maxScale,
                     unit: "x",
                     precision: 2,
@@ -482,13 +482,13 @@ struct EditorSettingsPanel: EditorInspectorStyling {
 
                 settingToggleRow(
                     "Click Ripple",
-                    isOn: $coordinator.project.cursorStyle.clickRippleEnabled
+                    isOn: coordinator.undoableBinding(\.cursorStyle.clickRippleEnabled)
                 )
 
                 if coordinator.project.cursorStyle.clickRippleEnabled {
                     verticalSliderRow(
                         "Ripple Intensity",
-                        value: $coordinator.project.cursorStyle.clickRippleIntensity,
+                        value: coordinator.coalescedUndoBinding(\.cursorStyle.clickRippleIntensity),
                         range: 0.05...1.0,
                         unit: "",
                         precision: 2,
@@ -1044,7 +1044,12 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                         .foregroundStyle(.tertiary)
                 }
             }
-            Slider(value: value, in: range, step: step)
+            Slider(
+                value: value,
+                in: range,
+                step: step,
+                onEditingChanged: coordinator.handleUndoableSliderEditingChanged
+            )
                 .controlSize(.small)
         }
         .padding(.horizontal, 14)
@@ -1084,10 +1089,13 @@ private final class ColorPanelBridge: NSObject {
     @objc func colorPanelColorChanged(_ sender: NSColorPanel) {
         guard let coordinator else { return }
         let ns = sender.color.usingColorSpace(.sRGB) ?? sender.color
-        coordinator.project.backgroundStyle.solidColor = CodableColor(
+        let newColor = CodableColor(
             red: Double(ns.redComponent),
             green: Double(ns.greenComponent),
             blue: Double(ns.blueComponent)
         )
+        guard coordinator.project.backgroundStyle.solidColor != newColor else { return }
+        coordinator.recordUndoSnapshot()
+        coordinator.project.backgroundStyle.solidColor = newColor
     }
 }

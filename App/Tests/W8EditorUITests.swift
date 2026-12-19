@@ -1781,6 +1781,344 @@ final class W8EditorUITests: XCTestCase {
         XCTAssertTrue(coordinator.project.subtitleStyle.enabled)
     }
 
+    // MARK: - 10. Cut-Boundary Freeze Holds & Undoable Audio/Inspector Bindings
+
+    func testLivePlaybackHoldsFreezeFrameAtCutEndBoundary() async throws {
+        let videoURL = try await makeAudioVideoFixture(duration: 4.0)
+        defer { try? FileManager.default.removeItem(at: videoURL) }
+
+        let project = RecordingProject(
+            sourceVideoURL: videoURL,
+            showsCursor: false,
+            videoDuration: 4.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120),
+            trimRegions: [
+                TrimRegion(startTime: 0.5, endTime: 1.5),
+            ],
+            freezeFrameSegments: [
+                FreezeFrameSegment(sourceTime: 1.5, duration: 0.3),
+            ]
+        )
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            liveAudioMixBuilder: { _, _ in nil },
+            htmlFrameRasterizer: nil
+        )
+
+        let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+        defer { coordinator.pause() }
+
+        let initialSeekRevision = coordinator.seekRevision
+        coordinator.play(from: 0.2)
+
+        try await waitUntil(timeout: 5.0) {
+            coordinator.isHoldingFreezeFrame && coordinator.seekRevision > initialSeekRevision
+        }
+        XCTAssertTrue(coordinator.isPlaying)
+        XCTAssertEqual(coordinator.currentTime, 1.5, accuracy: 1e-4)
+        let heldPlayerTime = coordinator.player.currentTime().seconds
+        XCTAssertTrue(heldPlayerTime.isFinite)
+        XCTAssertLessThan(
+            abs(heldPlayerTime - 1.5),
+            0.05,
+            "Player must hold at cut-end freeze timestamp 1.5s, got \(heldPlayerTime)s"
+        )
+        XCTAssertEqual(coordinator.player.rate, 0.0, accuracy: 1e-4)
+
+        try await waitUntil(timeout: 5.0) { !coordinator.isHoldingFreezeFrame }
+        XCTAssertFalse(coordinator.isHoldingFreezeFrame)
+        XCTAssertTrue(coordinator.isPlaying)
+        XCTAssertGreaterThan(coordinator.player.rate, 0.0)
+
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertFalse(coordinator.isHoldingFreezeFrame, "Cut-end freeze must not re-trigger after resuming")
+        XCTAssertTrue(coordinator.isPlaying)
+        XCTAssertGreaterThan(coordinator.player.currentTime().seconds, 1.5)
+    }
+
+    func testLivePlaybackHoldsFreezeFrameAtCutStartBoundaryThenSkipsCut() async throws {
+        let videoURL = try await makeAudioVideoFixture(duration: 4.0)
+        defer { try? FileManager.default.removeItem(at: videoURL) }
+
+        let project = RecordingProject(
+            sourceVideoURL: videoURL,
+            showsCursor: false,
+            videoDuration: 4.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120),
+            trimRegions: [
+                TrimRegion(startTime: 0.5, endTime: 1.5),
+            ],
+            freezeFrameSegments: [
+                FreezeFrameSegment(sourceTime: 0.5, duration: 0.25),
+            ]
+        )
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            liveAudioMixBuilder: { _, _ in nil },
+            htmlFrameRasterizer: nil
+        )
+
+        let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+        defer { coordinator.pause() }
+
+        let initialSeekRevision = coordinator.seekRevision
+        coordinator.play(from: 0.2)
+
+        try await waitUntil(timeout: 5.0) {
+            coordinator.isHoldingFreezeFrame && coordinator.seekRevision > initialSeekRevision
+        }
+        XCTAssertTrue(coordinator.isPlaying)
+        XCTAssertEqual(coordinator.currentTime, 0.5, accuracy: 1e-4)
+        let heldPlayerTime = coordinator.player.currentTime().seconds
+        XCTAssertTrue(heldPlayerTime.isFinite)
+        XCTAssertLessThan(
+            abs(heldPlayerTime - 0.5),
+            0.05,
+            "Player must hold at cut-start freeze timestamp 0.5s, got \(heldPlayerTime)s"
+        )
+        XCTAssertEqual(coordinator.player.rate, 0.0, accuracy: 1e-4)
+
+        try await waitUntil(timeout: 5.0) { !coordinator.isHoldingFreezeFrame }
+        XCTAssertFalse(coordinator.isHoldingFreezeFrame)
+        XCTAssertTrue(coordinator.isPlaying)
+        XCTAssertGreaterThan(coordinator.player.rate, 0.0)
+        XCTAssertGreaterThanOrEqual(coordinator.currentTime, 1.5 - 1e-4)
+        let resumedPlayerTime = coordinator.player.currentTime().seconds
+        XCTAssertTrue(resumedPlayerTime.isFinite)
+        XCTAssertGreaterThanOrEqual(
+            resumedPlayerTime,
+            1.45,
+            "Resuming from cut-start freeze must jump past [0.5, 1.5] cut, got \(resumedPlayerTime)s"
+        )
+
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertFalse(coordinator.isHoldingFreezeFrame)
+        XCTAssertTrue(coordinator.isPlaying)
+        XCTAssertGreaterThan(coordinator.player.currentTime().seconds, 1.5)
+    }
+
+    func testLivePlaybackHoldsFreezeFramesAtBothCutBoundariesInOrder() async throws {
+        let videoURL = try await makeAudioVideoFixture(duration: 4.0)
+        defer { try? FileManager.default.removeItem(at: videoURL) }
+
+        let project = RecordingProject(
+            sourceVideoURL: videoURL,
+            showsCursor: false,
+            videoDuration: 4.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120),
+            trimRegions: [
+                TrimRegion(startTime: 0.5, endTime: 1.5),
+            ],
+            freezeFrameSegments: [
+                FreezeFrameSegment(sourceTime: 0.5, duration: 0.2),
+                FreezeFrameSegment(sourceTime: 1.5, duration: 0.25),
+            ]
+        )
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            liveAudioMixBuilder: { _, _ in nil },
+            htmlFrameRasterizer: nil
+        )
+
+        let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+        defer { coordinator.pause() }
+
+        let initialSeekRevision = coordinator.seekRevision
+        coordinator.play(from: 0.2)
+
+        // First hold: cut-start boundary at 0.5s.
+        try await waitUntil(timeout: 5.0) {
+            coordinator.isHoldingFreezeFrame && coordinator.seekRevision > initialSeekRevision
+        }
+        XCTAssertTrue(coordinator.isPlaying)
+        XCTAssertEqual(coordinator.currentTime, 0.5, accuracy: 1e-4)
+        let firstHeldTime = coordinator.player.currentTime().seconds
+        XCTAssertTrue(firstHeldTime.isFinite)
+        XCTAssertLessThan(abs(firstHeldTime - 0.5), 0.05)
+        XCTAssertEqual(coordinator.player.rate, 0.0, accuracy: 1e-4)
+
+        // Second hold: transitions directly across cut [0.5, 1.5] to cut-end freeze at 1.5s.
+        let revisionAtFirstHold = coordinator.seekRevision
+        try await waitUntil(timeout: 5.0) {
+            coordinator.isHoldingFreezeFrame
+                && coordinator.seekRevision > revisionAtFirstHold
+                && abs(coordinator.currentTime - 1.5) < 1e-4
+        }
+        XCTAssertTrue(coordinator.isPlaying)
+        let secondHeldTime = coordinator.player.currentTime().seconds
+        XCTAssertTrue(secondHeldTime.isFinite)
+        XCTAssertLessThan(abs(secondHeldTime - 1.5), 0.05)
+        XCTAssertEqual(coordinator.player.rate, 0.0, accuracy: 1e-4)
+
+        // After second hold completes, playback resumes cleanly past 1.5s.
+        try await waitUntil(timeout: 5.0) { !coordinator.isHoldingFreezeFrame }
+        XCTAssertFalse(coordinator.isHoldingFreezeFrame)
+        XCTAssertTrue(coordinator.isPlaying)
+        XCTAssertGreaterThan(coordinator.player.rate, 0.0)
+        XCTAssertGreaterThanOrEqual(coordinator.player.currentTime().seconds, 1.45)
+
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertFalse(coordinator.isHoldingFreezeFrame)
+        XCTAssertTrue(coordinator.isPlaying)
+        XCTAssertGreaterThan(coordinator.player.currentTime().seconds, 1.5)
+    }
+
+    func testAudioSliderDragCoalescesIntoSingleUndoStepAndClearsRedoHistory() {
+        let project = RecordingProject(
+            sourceVideoURL: URL(fileURLWithPath: "/tmp/audio-undo-drag.mov"),
+            showsCursor: false,
+            videoDuration: 5.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120)
+        )
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            liveAudioMixBuilder: { _, _ in nil },
+            htmlFrameRasterizer: nil
+        )
+        let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+
+        // Seed redo history from an earlier undone edit.
+        coordinator.addMarker(at: 1.0, label: "Earlier")
+        XCTAssertTrue(coordinator.canUndo)
+        coordinator.undo()
+        XCTAssertFalse(coordinator.canUndo)
+        XCTAssertTrue(coordinator.canRedo)
+        XCTAssertEqual(coordinator.project.audioMix.systemVolume, 1.0, accuracy: 1e-6)
+
+        // Simulate continuous slider drag: 1.0 -> 0.5 -> 1.2 -> 1.6.
+        let volumeBinding = coordinator.coalescedUndoBinding(\.audioMix.systemVolume)
+        coordinator.handleUndoableSliderEditingChanged(true)
+        volumeBinding.wrappedValue = 0.5
+        volumeBinding.wrappedValue = 1.2
+        volumeBinding.wrappedValue = 1.6
+        coordinator.handleUndoableSliderEditingChanged(false)
+
+        XCTAssertEqual(coordinator.project.audioMix.systemVolume, 1.6, accuracy: 1e-6)
+        XCTAssertTrue(coordinator.canUndo)
+        XCTAssertFalse(coordinator.canRedo, "Committed slider drag must clear stale redo history")
+
+        // Single undo restores the pre-drag volume (1.0) directly.
+        coordinator.undo()
+        XCTAssertEqual(coordinator.project.audioMix.systemVolume, 1.0, accuracy: 1e-6)
+        XCTAssertFalse(coordinator.canUndo, "Entire drag must collapse into exactly one undo entry")
+        XCTAssertTrue(coordinator.canRedo)
+
+        // Redo restores the final dragged value (1.6).
+        coordinator.redo()
+        XCTAssertEqual(coordinator.project.audioMix.systemVolume, 1.6, accuracy: 1e-6)
+        XCTAssertTrue(coordinator.canUndo)
+        XCTAssertFalse(coordinator.canRedo)
+    }
+
+    func testNoOpSliderClickReleasePreservesUndoAndRedoStacks() {
+        let project = RecordingProject(
+            sourceVideoURL: URL(fileURLWithPath: "/tmp/audio-undo-noop.mov"),
+            showsCursor: false,
+            videoDuration: 5.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120)
+        )
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            liveAudioMixBuilder: { _, _ in nil },
+            htmlFrameRasterizer: nil
+        )
+        let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+
+        // Seed redo history so we can verify it is not discarded by a no-op click/release.
+        coordinator.addMarker(at: 2.0, label: "Keep redo")
+        coordinator.undo()
+        XCTAssertFalse(coordinator.canUndo)
+        XCTAssertTrue(coordinator.canRedo)
+
+        // Click and release without changing value.
+        coordinator.handleUndoableSliderEditingChanged(true)
+        coordinator.handleUndoableSliderEditingChanged(false)
+
+        XCTAssertFalse(coordinator.canUndo, "No-op slider click/release must not push an undo entry")
+        XCTAssertTrue(coordinator.canRedo, "No-op slider click/release must preserve existing redo history")
+
+        // Dragging away and returning to the exact baseline value before release is also a no-op.
+        let volumeBinding = coordinator.coalescedUndoBinding(\.audioMix.systemVolume)
+        coordinator.handleUndoableSliderEditingChanged(true)
+        volumeBinding.wrappedValue = 1.4
+        volumeBinding.wrappedValue = 1.0
+        coordinator.handleUndoableSliderEditingChanged(false)
+
+        XCTAssertFalse(coordinator.canUndo)
+        XCTAssertTrue(coordinator.canRedo)
+    }
+
+    func testDirectAudioBindingStepAndDiscreteTogglesRecordUndoAndClearRedo() {
+        let project = RecordingProject(
+            sourceVideoURL: URL(fileURLWithPath: "/tmp/audio-undo-discrete.mov"),
+            showsCursor: false,
+            videoDuration: 5.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120)
+        )
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            liveAudioMixBuilder: { _, _ in nil },
+            htmlFrameRasterizer: nil
+        )
+        let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+
+        // 1. Direct non-drag slider step (e.g. keyboard/accessibility) on microphoneVolume.
+        coordinator.addMarker(at: 1.0, label: "Redo seed 1")
+        coordinator.undo()
+        XCTAssertTrue(coordinator.canRedo)
+
+        let micBinding = coordinator.coalescedUndoBinding(\.audioMix.microphoneVolume)
+        micBinding.wrappedValue = 0.65
+        XCTAssertEqual(coordinator.project.audioMix.microphoneVolume, 0.65, accuracy: 1e-6)
+        XCTAssertTrue(coordinator.canUndo)
+        XCTAssertFalse(coordinator.canRedo, "Direct non-drag slider step must clear redo history")
+
+        coordinator.undo()
+        XCTAssertEqual(coordinator.project.audioMix.microphoneVolume, 1.0, accuracy: 1e-6)
+        coordinator.redo()
+        XCTAssertEqual(coordinator.project.audioMix.microphoneVolume, 0.65, accuracy: 1e-6)
+
+        // 2. Discrete toggle via undoableBinding for duckingEnabled.
+        coordinator.undo()
+        XCTAssertTrue(coordinator.canRedo)
+        let duckingBinding = coordinator.undoableBinding(\.audioMix.duckingEnabled)
+        duckingBinding.wrappedValue = true
+        XCTAssertTrue(coordinator.project.audioMix.duckingEnabled)
+        XCTAssertTrue(coordinator.canUndo)
+        XCTAssertFalse(coordinator.canRedo)
+
+        coordinator.undo()
+        XCTAssertFalse(coordinator.project.audioMix.duckingEnabled)
+        coordinator.redo()
+        XCTAssertTrue(coordinator.project.audioMix.duckingEnabled)
+
+        // 3. Discrete toggle via undoableBinding for normalizeLoudness.
+        coordinator.undo()
+        XCTAssertTrue(coordinator.canRedo)
+        let loudnessBinding = coordinator.undoableBinding(\.audioMix.normalizeLoudness)
+        loudnessBinding.wrappedValue = true
+        XCTAssertTrue(coordinator.project.audioMix.normalizeLoudness)
+        XCTAssertTrue(coordinator.canUndo)
+        XCTAssertFalse(coordinator.canRedo)
+
+        coordinator.undo()
+        XCTAssertFalse(coordinator.project.audioMix.normalizeLoudness)
+        coordinator.redo()
+        XCTAssertTrue(coordinator.project.audioMix.normalizeLoudness)
+
+        // 4. Assigning an unchanged value via undoableBinding is a no-op and preserves redo.
+        coordinator.undo()
+        XCTAssertTrue(coordinator.canRedo)
+        loudnessBinding.wrappedValue = false
+        XCTAssertTrue(coordinator.canRedo, "Assigning unchanged value must not clear redo history")
+    }
+
     // MARK: - Helpers
 
     private func waitUntil(
