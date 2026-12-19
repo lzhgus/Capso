@@ -28,8 +28,12 @@ final class EditorCoordinator {
     var isExporting: Bool = false
     var exportProgress: Double = 0
     var exportStatusMessage: String?
-    var exportQuality: ExportQuality
-    var videoCodec: VideoCodec
+    var exportQuality: ExportQuality {
+        didSet { if exportQuality != oldValue { scheduleAutoSave() } }
+    }
+    var videoCodec: VideoCodec {
+        didSet { if videoCodec != oldValue { scheduleAutoSave() } }
+    }
     private(set) var sourceFPS: Double = 30.0
     private(set) var hasAudio: Bool = true
     private var exportTask: Task<URL, Error>?
@@ -45,16 +49,53 @@ final class EditorCoordinator {
     private(set) var history = ProjectHistory<RecordingProject>()
     private var transactionSource: EditTransactionSource = .gesture
 
-    var canUndo: Bool { history.canUndo && !isExporting }
+    var canUndo: Bool { (history.canUndo || history.hasOpenTransaction) && !isExporting }
     var canRedo: Bool { history.canRedo && !isExporting }
+
+    // MARK: - Persistence state
+
+    enum ProjectPersistenceTarget: Equatable {
+        /// `project.json` next to a recording in history.
+        case historyManifest(URL)
+        /// A `.capso` package chosen by the user.
+        case projectBundle(URL)
+
+        var url: URL {
+            switch self {
+            case .historyManifest(let url), .projectBundle(let url): url
+            }
+        }
+    }
+
+    /// Where edits are saved automatically. `nil` when there is nowhere to keep them.
+    private(set) var persistenceTarget: ProjectPersistenceTarget?
+    private(set) var projectSaveStatusText: String?
+    /// Called after the project was saved as another package.
+    @ObservationIgnored var onProjectBundleChange: (() -> Void)?
+
+    @ObservationIgnored private var hasUnsavedChanges = false
+    @ObservationIgnored private var autoSaveTask: Task<Void, Never>?
+    @ObservationIgnored private var saveStatusTask: Task<Void, Never>?
+    /// The current package's own media. The player keeps using `project.sourceVideoURL`,
+    /// which still points at the original after saving as a new package.
+    @ObservationIgnored private var bundleMedia: (videoURL: URL, cursorURL: URL?)?
+
+    var projectBundleURL: URL? {
+        guard case .projectBundle(let url) = persistenceTarget else { return nil }
+        return url
+    }
 
     // MARK: - Window lifecycle
 
     /// Called when the editor should close itself (e.g. after a successful export).
     /// Set by the owner (RecordingCoordinator) to tear down the window.
     var onClose: (() -> Void)?
+    /// Brings the editor back to the front. AppKit may hand focus to another window,
+    /// such as History, when a save panel closes.
+    @ObservationIgnored var onRestoreFocus: (() -> Void)?
 
     func closeEditor() {
+        flushPendingProjectSave()
         onClose?()
     }
 
@@ -70,12 +111,17 @@ final class EditorCoordinator {
         project: RecordingProject,
         outputFormat: EditorOutputFormat,
         initialQuality: ExportQuality = .maximum,
-        initialCodec: VideoCodec = .h264
+        initialCodec: VideoCodec = .h264,
+        persistenceTarget: ProjectPersistenceTarget? = nil
     ) {
         self.project = project
         self.outputFormat = outputFormat
         self.exportQuality = initialQuality
         self.videoCodec = initialCodec
+        self.persistenceTarget = persistenceTarget
+        if case .projectBundle = persistenceTarget {
+            self.bundleMedia = (project.sourceVideoURL, project.cursorTelemetryURL)
+        }
         let asset = AVURLAsset(url: project.sourceVideoURL)
         self.playerItem = AVPlayerItem(asset: asset)
         self.player = AVPlayer(playerItem: playerItem)
@@ -197,6 +243,7 @@ final class EditorCoordinator {
         project = next
         if previous.cursorSmoothing != next.cursorSmoothing { _cursorTimelineBuilt = false }
         if previous.audioTracks != next.audioTracks { applyAudioMixToPlayer() }
+        scheduleAutoSave()
     }
 
     /// Live updates from the colour panel, collapsed into one undo step until it
@@ -206,6 +253,101 @@ final class EditorCoordinator {
         var next = project
         next.backgroundStyle.solidColor = color
         replaceProject(with: next)
+    }
+
+    // MARK: - Project Persistence
+
+    func currentManifest() -> CapsoProjectManifest {
+        var manifest = CapsoProjectManifest(
+            outputFormat: outputFormat.fileExtension,
+            exportQualityRawValue: exportQuality.rawValue,
+            videoCodecRawValue: videoCodec.rawValue,
+            project: project
+        )
+        if let bundleMedia {
+            manifest.mediaFileName = bundleMedia.videoURL.lastPathComponent
+            manifest.cursorTelemetryFileName = bundleMedia.cursorURL?.lastPathComponent
+            manifest.project.sourceVideoURL = bundleMedia.videoURL
+            manifest.project.cursorTelemetryURL = bundleMedia.cursorURL
+        }
+        return manifest
+    }
+
+    private func scheduleAutoSave() {
+        hasUnsavedChanges = true
+        guard persistenceTarget != nil else { return }
+        autoSaveTask?.cancel()
+        autoSaveTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            self?.flushPendingProjectSave()
+        }
+    }
+
+    /// Writes unsaved edits now. Returns `false` if they couldn't be written.
+    @discardableResult
+    func flushPendingProjectSave() -> Bool {
+        autoSaveTask?.cancel()
+        autoSaveTask = nil
+        guard hasUnsavedChanges, let persistenceTarget else { return true }
+        do {
+            switch persistenceTarget {
+            case .historyManifest(let url):
+                try CapsoProjectBundle.saveManifest(currentManifest(), to: url)
+            case .projectBundle(let url):
+                try CapsoProjectBundle.saveBundle(currentManifest(), to: url)
+            }
+            hasUnsavedChanges = false
+            if saveStatusTask == nil { projectSaveStatusText = nil }
+            return true
+        } catch {
+            NSLog("[Capso] Failed to save project: %@", String(describing: error))
+            saveStatusTask?.cancel()
+            saveStatusTask = nil
+            projectSaveStatusText = String(localized: "Failed to Save Project")
+            return false
+        }
+    }
+
+    /// Saves as a standalone package, which then receives all further edits.
+    func saveProjectBundle(to url: URL) throws {
+        endEditTransaction()
+        flushPendingProjectSave()
+
+        var manifest = currentManifest()
+        if !FileManager.default.fileExists(atPath: manifest.project.sourceVideoURL.path) {
+            // The current package was moved or deleted; the original may still be there.
+            manifest.project = project
+        }
+        try CapsoProjectBundle.saveBundle(manifest, to: url)
+        let saved = try CapsoProjectBundle.loadBundle(at: url)
+
+        bundleMedia = (saved.project.sourceVideoURL, saved.project.cursorTelemetryURL)
+        persistenceTarget = .projectBundle(url)
+        hasUnsavedChanges = false
+        showSavedStatus()
+        onProjectBundleChange?()
+    }
+
+    /// Returns `false` when the project still needs a package to be saved to.
+    func saveCurrentProjectInPlace() -> Bool {
+        guard projectBundleURL != nil else { return false }
+        endEditTransaction()
+        hasUnsavedChanges = true
+        guard flushPendingProjectSave() else { return false }
+        showSavedStatus()
+        return true
+    }
+
+    private func showSavedStatus() {
+        projectSaveStatusText = String(localized: "Saved")
+        saveStatusTask?.cancel()
+        saveStatusTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            self?.projectSaveStatusText = nil
+            self?.saveStatusTask = nil
+        }
     }
 
     // MARK: - Audio
@@ -300,6 +442,16 @@ final class EditorCoordinator {
             .filter { $0.endTime >= duration - 0.01 }
             .map(\.startTime)
             .min() ?? duration
+    }
+
+    /// `currentTime` on the edited timeline, so it never exceeds `project.effectiveDuration`.
+    var effectiveCurrentTime: TimeInterval {
+        var elapsed: TimeInterval = 0
+        for range in TrimRegion.keptRanges(duration: duration, removing: project.trimRegions) {
+            guard currentTime > range.start else { break }
+            elapsed += min(currentTime, range.end) - range.start
+        }
+        return elapsed
     }
 
     func setHeadTrim(to time: TimeInterval) {
@@ -751,6 +903,7 @@ final class EditorCoordinator {
         codec: VideoCodec = .h264,
         destination: URL
     ) async throws -> URL {
+        flushPendingProjectSave()
         isExporting = true
         exportProgress = 0
         exportStatusMessage = ExportStage.preparing.userDescription

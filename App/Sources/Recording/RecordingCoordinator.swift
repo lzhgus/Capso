@@ -797,7 +797,9 @@ final class RecordingCoordinator {
                         cursorTelemetryURL: cursorTelemetryURL,
                         showsCursor: settings.showCursor,
                         recordingAreaSize: result.size,
-                        outputFormat: EditorOutputFormat(recordingFormat: format)
+                        outputFormat: EditorOutputFormat(recordingFormat: format),
+                        persistenceTarget: historyCoordinator?.projectManifestURL(for: entryID)
+                            .map { .historyManifest($0) }
                     )
                 } else {
                     // Quick-preview flow: show thumbnail preview with Save/Copy/Discard
@@ -1062,7 +1064,8 @@ final class RecordingCoordinator {
         cursorTelemetryURL: URL?,
         showsCursor: Bool,
         recordingAreaSize: CGSize,
-        outputFormat: EditorOutputFormat
+        outputFormat: EditorOutputFormat,
+        persistenceTarget: EditorCoordinator.ProjectPersistenceTarget? = nil
     ) {
         Task {
             let asset = AVURLAsset(url: tempURL)
@@ -1079,22 +1082,64 @@ final class RecordingCoordinator {
                 recordingAreaSize: recordingAreaSize == .zero ? naturalSize : recordingAreaSize
             )
 
-            let coordinator = EditorCoordinator(
+            presentEditor(
                 project: project,
                 outputFormat: outputFormat,
-                initialQuality: settings.exportQuality,
-                initialCodec: settings.videoExportCodec
+                quality: settings.exportQuality,
+                codec: settings.videoExportCodec,
+                persistenceTarget: persistenceTarget
             )
-            coordinator.onClose = { [weak self] in
-                self?.editorWindow?.close()
-                self?.editorWindow = nil
-                self?.editorCoordinator = nil
-            }
-            let window = RecordingEditorWindow(coordinator: coordinator)
-            self.editorCoordinator = coordinator
-            self.editorWindow = window
-            window.showCentered()
         }
+    }
+
+    private func presentEditor(
+        project: RecordingProject,
+        outputFormat: EditorOutputFormat,
+        quality: ExportQuality,
+        codec: VideoCodec,
+        persistenceTarget: EditorCoordinator.ProjectPersistenceTarget?
+    ) {
+        let coordinator = EditorCoordinator(
+            project: project,
+            outputFormat: outputFormat,
+            initialQuality: quality,
+            initialCodec: codec,
+            persistenceTarget: persistenceTarget
+        )
+        coordinator.onClose = { [weak self] in
+            self?.editorWindow?.close()
+            self?.editorWindow = nil
+            self?.editorCoordinator = nil
+        }
+        // The replaced editor may go away before its delayed save runs.
+        editorCoordinator?.flushPendingProjectSave()
+        let window = RecordingEditorWindow(coordinator: coordinator)
+        editorCoordinator = coordinator
+        editorWindow = window
+        window.showCentered()
+    }
+
+    private func presentEditor(
+        restoring manifest: CapsoProjectManifest,
+        persistenceTarget: EditorCoordinator.ProjectPersistenceTarget
+    ) {
+        presentEditor(
+            project: manifest.project,
+            outputFormat: manifest.outputFormat == EditorOutputFormat.gif.fileExtension ? .gif : .mp4,
+            quality: manifest.exportQualityRawValue.flatMap(ExportQuality.init) ?? settings.exportQuality,
+            codec: manifest.videoCodecRawValue.flatMap(VideoCodec.init) ?? settings.videoExportCodec,
+            persistenceTarget: persistenceTarget
+        )
+    }
+
+    /// Two editors saving to the same place would overwrite each other's edits.
+    private func focusEditor(savingTo url: URL) -> Bool {
+        guard let editorWindow, editorWindow.isVisible || editorWindow.isMiniaturized,
+              editorCoordinator?.persistenceTarget?.url.standardizedFileURL.path == url.standardizedFileURL.path
+        else { return false }
+        NSApp.activate(ignoringOtherApps: true)
+        editorWindow.makeKeyAndOrderFront(nil)
+        return true
     }
 
     private func showRecordingPreview(thumbnail: NSImage?, duration: String, fileSize: String,
@@ -1574,15 +1619,59 @@ final class RecordingCoordinator {
         )
     }
 
-    /// Reopens a recording saved in history in the editor.
+    /// Reopens a recording saved in history in the editor, with its earlier edits.
     func openEditor(for source: HistoryRecordingSource) {
+        let manifestURL = source.projectManifestURL
+        guard !focusEditor(savingTo: manifestURL) else { return }
+
+        var persistenceTarget: EditorCoordinator.ProjectPersistenceTarget? = .historyManifest(manifestURL)
+        if source.hasSavedProject {
+            do {
+                let manifest = try CapsoProjectBundle.loadManifest(
+                    from: manifestURL,
+                    rebindingVideoURL: source.videoURL,
+                    cursorTelemetryURL: source.cursorTelemetryURL
+                )
+                presentEditor(restoring: manifest, persistenceTarget: .historyManifest(manifestURL))
+                return
+            } catch {
+                NSLog("[Capso] Couldn't restore saved project: %@", String(describing: error))
+                if !source.setAsideSavedProject() { persistenceTarget = nil }
+            }
+        }
+
         openEditor(
             tempURL: source.videoURL,
             cursorTelemetryURL: source.cursorTelemetryURL,
             showsCursor: source.info?.showsCursor ?? true,
             recordingAreaSize: source.info.map { CGSize(width: $0.recordingAreaWidth, height: $0.recordingAreaHeight) } ?? .zero,
-            outputFormat: source.mode == .gif ? .gif : .mp4
+            outputFormat: source.mode == .gif ? .gif : .mp4,
+            persistenceTarget: persistenceTarget
         )
+    }
+
+    func openProjectBundle(at url: URL) {
+        guard !focusEditor(savingTo: url) else { return }
+        do {
+            let manifest = try CapsoProjectBundle.loadBundle(at: url)
+            presentEditor(restoring: manifest, persistenceTarget: .projectBundle(url))
+        } catch {
+            NSLog("[Capso] Couldn't open project: %@", String(describing: error))
+            EditorCoordinator.showProjectAlert(String(localized: "Failed to Open Project"), error: error)
+        }
+    }
+
+    func openProjectBundleWithPanel() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.capsoProject]
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.treatsFilePackagesAsDirectories = false
+        panel.allowsMultipleSelection = false
+        SavePanelPresentation.presentOpenPanel(panel) { [weak self] urls in
+            guard let url = urls.first else { return }
+            self?.openProjectBundle(at: url)
+        }
     }
 
     private func startAutomaticUploadIfNeeded(

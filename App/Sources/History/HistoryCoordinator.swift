@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 import Observation
 import PDFKit
 import CaptureKit
+import EditorKit
 import ExportKit
 import HistoryKit
 import ShareKit
@@ -816,6 +817,14 @@ final class HistoryCoordinator {
         return entryID
     }
 
+    /// Where the editor keeps a recording's edits. `nil` when history is off.
+    func projectManifestURL(for entryID: UUID) -> URL? {
+        guard settings.historyEnabled, let store else { return nil }
+        return store.entriesDirectory
+            .appendingPathComponent(entryID.uuidString, isDirectory: true)
+            .appendingPathComponent(HistoryRecordingSource.projectFileName)
+    }
+
     private func finishPendingHistoryInsert(id: UUID) {
         _ = pendingCloudURLs.finish(id: id)
         loadEntries()
@@ -1456,11 +1465,24 @@ struct HistoryRecordingInfo: Codable, Equatable {
 struct HistoryRecordingSource {
     static let cursorFileName = "cursor.json"
     static let infoFileName = "recording.json"
+    static let projectFileName = CapsoProjectBundle.manifestFileName
 
     let videoURL: URL
     let mode: HistoryCaptureMode
     let cursorTelemetryURL: URL?
     let info: HistoryRecordingInfo?
+
+    var entryDirectory: URL { videoURL.deletingLastPathComponent() }
+    var projectManifestURL: URL { entryDirectory.appendingPathComponent(Self.projectFileName) }
+    var hasSavedProject: Bool { FileManager.default.fileExists(atPath: projectManifestURL.path) }
+
+    /// Keeps a project that can't be read, such as one from a newer version, from being
+    /// overwritten by the next autosave.
+    func setAsideSavedProject() -> Bool {
+        let backup = entryDirectory.appendingPathComponent("project-unreadable.json")
+        try? FileManager.default.removeItem(at: backup)
+        return (try? FileManager.default.moveItem(at: projectManifestURL, to: backup)) != nil
+    }
 
     init(entry: HistoryEntry, videoURL: URL) {
         let dir = videoURL.deletingLastPathComponent()

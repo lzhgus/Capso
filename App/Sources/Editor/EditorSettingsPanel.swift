@@ -421,6 +421,24 @@ struct EditorSettingsPanel: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
+
+                cardDivider
+
+                HStack {
+                    if let status = coordinator.projectSaveStatusText {
+                        Text(verbatim: status)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button(action: { coordinator.presentSaveProjectPanel() }) {
+                        Label("Save Project…", systemImage: "folder.badge.plus")
+                    }
+                    .controlSize(.small)
+                    .fixedSize()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
             }
             .disabled(coordinator.isExporting)
         }

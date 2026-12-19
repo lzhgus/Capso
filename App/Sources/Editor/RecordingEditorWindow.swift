@@ -1,5 +1,7 @@
 import AppKit
+import EditorKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 final class RecordingEditorWindow: NSPanel {
 
@@ -17,7 +19,6 @@ final class RecordingEditorWindow: NSPanel {
         )
 
         identifier = DockPresenceController.windowIdentifier
-        title = String(localized: "Recording Editor")
         minSize = NSSize(width: 930, height: 540)
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
@@ -39,9 +40,47 @@ final class RecordingEditorWindow: NSPanel {
             hostingView.leadingAnchor.constraint(equalTo: visualEffect.leadingAnchor),
             hostingView.trailingAnchor.constraint(equalTo: visualEffect.trailingAnchor),
         ])
+
+        updateTitle()
+        coordinator.onProjectBundleChange = { [weak self] in self?.updateTitle() }
+        coordinator.onRestoreFocus = { [weak self] in
+            NSApp.activate(ignoringOtherApps: true)
+            self?.makeKeyAndOrderFront(nil)
+        }
+        // Quitting doesn't close windows first.
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(applicationWillTerminate),
+            name: NSApplication.willTerminateNotification, object: nil
+        )
+    }
+
+    private func updateTitle() {
+        title = coordinator.projectBundleURL?.lastPathComponent ?? String(localized: "Recording Editor")
+    }
+
+    override func close() {
+        coordinator.flushPendingProjectSave()
+        super.close()
+    }
+
+    @objc private func applicationWillTerminate() {
+        coordinator.flushPendingProjectSave()
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if !coordinator.isExporting, event.charactersIgnoringModifiers?.lowercased() == "s" {
+            switch event.modifierFlags.intersection([.command, .shift, .option, .control]) {
+            case .command:
+                if !coordinator.saveCurrentProjectInPlace() { coordinator.presentSaveProjectPanel() }
+                return true
+            case [.command, .shift]:
+                coordinator.presentSaveProjectPanel()
+                return true
+            default:
+                break
+            }
+        }
+
         let isEditingText = (firstResponder as? NSTextView)?.isEditable == true
         if !coordinator.isExporting, !isEditingText,
            event.charactersIgnoringModifiers?.lowercased() == "z" {
@@ -67,5 +106,50 @@ final class RecordingEditorWindow: NSPanel {
         setFrameOrigin(NSPoint(x: x, y: y))
         NSApp.activate(ignoringOtherApps: true)
         makeKeyAndOrderFront(nil)
+    }
+}
+
+extension UTType {
+    static let capsoProject = UTType(exportedAs: CapsoProjectBundle.utiIdentifier)
+}
+
+extension EditorCoordinator {
+    func presentSaveProjectPanel(using presentation: SavePanelPresentation = .live) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.capsoProject]
+        panel.nameFieldStringValue = projectBundleURL?.lastPathComponent
+            ?? "Recording.\(CapsoProjectBundle.fileExtension)"
+        panel.canCreateDirectories = true
+
+        presentation.present(panel) { [weak self] url in
+            guard let self else { return }
+            // Last, so it also covers the failure alert.
+            defer { onRestoreFocus?() }
+            guard let url else { return }
+            do {
+                try saveProjectBundle(to: url)
+            } catch {
+                Self.showProjectAlert(String(localized: "Failed to Save Project"), error: error)
+            }
+        }
+    }
+
+    static func showProjectAlert(_ title: String, error: Error) {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = switch error as? CapsoProjectError {
+        case .unsupportedSchemaVersion:
+            String(localized: "This project was made with a newer version of Capso. Update Capso to open it.")
+        case .missingMedia:
+            String(localized: "The project's video file is missing.")
+        case .missingManifest, .invalidBundle:
+            String(localized: "The file is damaged or isn't a Capso project.")
+        case nil:
+            error.localizedDescription
+        }
+        alert.addButton(withTitle: String(localized: "OK"))
+        alert.runModal()
     }
 }

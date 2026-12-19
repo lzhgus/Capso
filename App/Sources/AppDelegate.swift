@@ -28,6 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var automationURLRequestBuffer = AutomationURLRequestBuffer()
     private var imageFileOpenBuffer = ImageFileOpenBuffer()
     private var pdfFileOpenBuffer = ImageFileOpenBuffer()
+    private var projectFileOpenBuffer = ImageFileOpenBuffer()
     let networkPolicy: NetworkPolicy = .process
     /// Sparkle update coordinator used by preferences and manual update checks.
     let updateManager = UpdateManager(isOffline: NetworkPolicy.process.isOffline)
@@ -97,6 +98,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         performPendingAutomationURLAction()
         performPendingImageFileOpen()
         performPendingPDFFileOpen()
+        performPendingProjectFileOpen()
         historyCoordinator?.runCleanup()
 
         NotificationCenter.default.addObserver(
@@ -231,9 +233,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func application(_ application: NSApplication, open urls: [URL]) {
         let (imageFiles, nonImageURLs) = ImageFileOpenRequest.partition(urls: urls)
-        let (pdfFiles, remainder) = ImageFileOpenRequest.partitionPDFs(urls: nonImageURLs)
+        let (pdfFiles, nonPDFURLs) = ImageFileOpenRequest.partitionPDFs(urls: nonImageURLs)
+        let (projectFiles, remainder) = ImageFileOpenRequest.partitionProjects(urls: nonPDFURLs)
 
-        // Opening image and PDF files is never gated by the Automation URLs toggle —
+        // Opening image, PDF and project files is never gated by the Automation URLs toggle —
         // that setting only governs the `capso://` automation scheme.
         if !imageFiles.isEmpty {
             imageFileOpenBuffer.enqueue(imageFiles)
@@ -243,6 +246,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !pdfFiles.isEmpty {
             pdfFileOpenBuffer.enqueue(pdfFiles)
             performPendingPDFFileOpen()
+        }
+
+        if !projectFiles.isEmpty {
+            projectFileOpenBuffer.enqueue(projectFiles)
+            performPendingProjectFileOpen()
         }
 
         guard !remainder.isEmpty else { return }
@@ -290,6 +298,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         historyCoordinator?.importPDFFiles(urls, openHistoryWindow: true)
+    }
+
+    private func performPendingProjectFileOpen() {
+        let urls = projectFileOpenBuffer.takeIfReady(coordinatorIsReady: recordingCoordinator != nil)
+        guard let url = urls?.first else { return }
+        recordingCoordinator?.openProjectBundle(at: url)
     }
 
     private func performPendingAutomationURLAction() {
