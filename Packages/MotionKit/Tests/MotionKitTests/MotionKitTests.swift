@@ -14,7 +14,6 @@ struct MotionKitTests {
 
     @Test("exposes 6 built-in offline templates with valid schemas")
     func builtInTemplatesSchemaParsing() throws {
-        #expect(MotionKitInfo.moduleName == "MotionKit")
         #expect(BuiltInMotionTemplates.all.count == 6)
 
         let expectedIDs = [
@@ -386,6 +385,199 @@ struct MotionKitTests {
             #expect(transparentPixels > 1000, "Template \(template.id) should preserve transparent backdrop")
             #expect(opaquePixels > 500, "Template \(template.id) should draw visible opaque pixels at t=1.2")
         }
+
+        await rasterizer.releaseWebViews()
+    }
+
+    @Test("rasterizer scales non-full-frame templates by payload.rect exactly once on a 1000x500 canvas")
+    func rasterizerNonFullFrameTemplateSizing() async throws {
+        let rasterizer = HTMLMotionRasterizer(maxCacheEntries: 16, quantizationFPS: 60.0, maxPoolSize: 2)
+        let canvasSize = CGSize(width: 1000, height: 500)
+
+        let templateIDs = [
+            BuiltInMotionTemplates.lowerThirdID,
+            BuiltInMotionTemplates.calloutBadgeID,
+        ]
+
+        for templateID in templateIDs {
+            let template = try #require(BuiltInMotionTemplates.template(id: templateID))
+            let payload = template.makeDefaultPayload()
+            #expect(payload.rect != .fullFrame, "Template \(templateID) should use a non-full-frame default rect")
+
+            let image = try await rasterizer.renderFrame(
+                payload: payload,
+                localTime: 1.2,
+                duration: template.defaultDuration,
+                canvasSize: canvasSize
+            )
+
+            let expectedWidth = canvasSize.width * payload.rect.width
+            let expectedHeight = canvasSize.height * payload.rect.height
+            #expect(
+                abs(image.extent.width - expectedWidth) <= 1.0,
+                "Template \(templateID) width \(image.extent.width) should match \(expectedWidth) ±1px"
+            )
+            #expect(
+                abs(image.extent.height - expectedHeight) <= 1.0,
+                "Template \(templateID) height \(image.extent.height) should match \(expectedHeight) ±1px"
+            )
+
+            let widthInt = Int(image.extent.width.rounded())
+            let heightInt = Int(image.extent.height.rounded())
+            let rgba = try renderToRGBABytes(image, width: widthInt, height: heightInt)
+            var opaquePixels = 0
+            var transparentPixels = 0
+            for index in stride(from: 3, to: rgba.count, by: 4) {
+                if rgba[index] == 0 {
+                    transparentPixels += 1
+                } else if rgba[index] > 180 {
+                    opaquePixels += 1
+                }
+            }
+            #expect(transparentPixels > 100, "Template \(templateID) should preserve transparent backdrop")
+            #expect(opaquePixels > 100, "Template \(templateID) should draw visible opaque pixels")
+        }
+
+        await rasterizer.releaseWebViews()
+    }
+
+    @Test("rasterizer fails closed when WKContentRuleList compilation fails")
+    func rasterizerFailsClosedWhenRuleListCompilationFails() async {
+        let expectedError = HTMLMotionValidationError.contentRuleListCompilationFailed(
+            "Simulated WKContentRuleList compilation failure"
+        )
+        let rasterizer = HTMLMotionRasterizer(
+            maxCacheEntries: 8,
+            quantizationFPS: 60.0,
+            maxPoolSize: 1,
+            offlineRuleListCompiler: {
+                throw expectedError
+            }
+        )
+
+        let payload = HTMLOverlayPayload(
+            templateID: BuiltInMotionTemplates.titleCardID,
+            rect: .fullFrame
+        )
+
+        await #expect(throws: expectedError) {
+            _ = try await rasterizer.renderFrame(
+                payload: payload,
+                localTime: 1.0,
+                duration: 3.5,
+                canvasSize: CGSize(width: 320, height: 180)
+            )
+        }
+
+        // Subsequent attempts must continue failing closed rather than caching a nil rule list.
+        await #expect(throws: expectedError) {
+            _ = try await rasterizer.renderFrame(
+                payload: payload,
+                localTime: 1.0,
+                duration: 3.5,
+                canvasSize: CGSize(width: 320, height: 180)
+            )
+        }
+
+        let stats = await rasterizer.stats()
+        #expect(stats.snapshotCount == 0)
+        #expect(stats.cachedFrameCount == 0)
+    }
+
+    @Test("concurrent releaseWebViews fails queued renderFrame waiter promptly without hanging")
+    func concurrentReleaseWebViewsFailsQueuedWaiterPromptly() async throws {
+        @MainActor
+        final class WaiterGate {
+            private var continuation: CheckedContinuation<Void, Never>?
+            private var signalled = false
+
+            func signal() {
+                signalled = true
+                continuation?.resume()
+                continuation = nil
+            }
+
+            func wait() async {
+                if signalled { return }
+                await withCheckedContinuation { continuation in
+                    self.continuation = continuation
+                }
+            }
+        }
+
+        let gate = await MainActor.run { WaiterGate() }
+        let precompiledRuleList = try await HTMLMotionValidator.compileOfflineContentRuleList()
+
+        let rasterizer = HTMLMotionRasterizer(
+            maxCacheEntries: 8,
+            quantizationFPS: 60.0,
+            maxPoolSize: 1,
+            offlineRuleListCompiler: {
+                precompiledRuleList
+            },
+            onSlotWaiterEnqueued: {
+                gate.signal()
+            }
+        )
+
+        let canvasSize = CGSize(width: 480, height: 270)
+        let firstPayload = HTMLOverlayPayload(
+            templateID: BuiltInMotionTemplates.titleCardID,
+            parameters: ["title": .string("First")],
+            rect: .fullFrame
+        )
+        let secondPayload = HTMLOverlayPayload(
+            templateID: BuiltInMotionTemplates.lowerThirdID,
+            parameters: ["name": .string("Second")],
+            rect: .fullFrame
+        )
+
+        let firstTask = Task {
+            try await rasterizer.renderFrame(
+                payload: firstPayload,
+                localTime: 0.5,
+                duration: 3.5,
+                canvasSize: canvasSize
+            )
+        }
+        let secondTask = Task {
+            try await rasterizer.renderFrame(
+                payload: secondPayload,
+                localTime: 1.0,
+                duration: 4.0,
+                canvasSize: canvasSize
+            )
+        }
+
+        // Wait until the second renderFrame is deterministically queued in slotWaiters.
+        await gate.wait()
+
+        let clock = ContinuousClock()
+        let start = clock.now
+        await rasterizer.releaseWebViews()
+
+        await #expect(throws: HTMLMotionRasterizerError.webViewReleased) {
+            _ = try await secondTask.value
+        }
+
+        do {
+            _ = try await firstTask.value
+        } catch let error as HTMLMotionRasterizerError {
+            #expect(error == .webViewReleased)
+        }
+
+        let elapsed = start.duration(to: clock.now)
+        #expect(elapsed < .seconds(2), "Queued waiter and in-flight render should complete promptly on releaseWebViews(), took \(elapsed)")
+
+        // Subsequent render after releaseWebViews() must allocate a fresh slot and succeed.
+        let recovered = try await rasterizer.renderFrame(
+            payload: firstPayload,
+            localTime: 1.2,
+            duration: 3.5,
+            canvasSize: canvasSize
+        )
+        #expect(recovered.extent.width == 480)
+        #expect(recovered.extent.height == 270)
 
         await rasterizer.releaseWebViews()
     }

@@ -1,7 +1,6 @@
 // Packages/MotionKit/Sources/MotionKit/HTMLMotionValidator.swift
 
 import Foundation
-import WebKit
 
 /// Category of offline-security violation detected in an HTML motion template.
 public enum HTMLMotionViolationKind: String, Sendable, Equatable, Hashable {
@@ -110,36 +109,6 @@ public enum HTMLMotionValidator: Sendable {
         return found
     }
 
-    /// Compiles (or loads from store) the runtime `WKContentRuleList` blocking all remote network traffic.
-    @MainActor
-    public static func compileOfflineContentRuleList(
-        store: WKContentRuleListStore? = nil
-    ) async throws -> WKContentRuleList {
-        let resolvedStore = store ?? makeDefaultStore()
-        return try await withCheckedThrowingContinuation { continuation in
-            resolvedStore.compileContentRuleList(
-                forIdentifier: offlineContentRuleListIdentifier,
-                encodedContentRuleList: offlineContentRuleListJSON
-            ) { ruleList, error in
-                if let error {
-                    continuation.resume(
-                        throwing: HTMLMotionValidationError.contentRuleListCompilationFailed(
-                            error.localizedDescription
-                        )
-                    )
-                } else if let ruleList {
-                    continuation.resume(returning: ruleList)
-                } else {
-                    continuation.resume(
-                        throwing: HTMLMotionValidationError.contentRuleListCompilationFailed(
-                            "WebKit returned neither a WKContentRuleList nor an error."
-                        )
-                    )
-                }
-            }
-        }
-    }
-
     /// Returns true if a URL is allowed for offline navigation inside the motion WebView.
     public static func isAllowedOfflineNavigationURL(_ url: URL?) -> Bool {
         guard let url else { return true }
@@ -150,19 +119,6 @@ public enum HTMLMotionValidator: Sendable {
         default:
             return false
         }
-    }
-
-    // MARK: - Private Rule Store Helper
-
-    @MainActor
-    private static func makeDefaultStore() -> WKContentRuleListStore {
-        let cacheDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("CapsoMotionKitRuleLists", isDirectory: true)
-        try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
-        if let customStore = WKContentRuleListStore(url: cacheDir) {
-            return customStore
-        }
-        return WKContentRuleListStore.default()
     }
 
     // MARK: - Private Static Scanners

@@ -13,6 +13,7 @@ public enum HTMLMotionRasterizerError: Error, LocalizedError, Sendable, Equatabl
     case invalidCanvasSize(CGSize)
     case webViewLoadFailed(String)
     case webViewLoadTimedOut
+    case webViewReleased
     case scriptEvaluationFailed(String)
     case snapshotFailed(String)
     case cgImageConversionFailed
@@ -25,6 +26,8 @@ public enum HTMLMotionRasterizerError: Error, LocalizedError, Sendable, Equatabl
             return "Offscreen WKWebView failed to load HTML motion template: \(reason)"
         case .webViewLoadTimedOut:
             return "Timed out waiting for offscreen WKWebView to finish loading HTML template."
+        case .webViewReleased:
+            return "Offscreen WKWebView pool was released during rasterization."
         case .scriptEvaluationFailed(let reason):
             return "Failed to evaluate HTML motion runtime script: \(reason)"
         case .snapshotFailed(let reason):
@@ -57,6 +60,8 @@ public struct HTMLMotionRasterizerStats: Sendable, Equatable {
 /// quantizes `localTime` to 1/60s buckets, and maintains an LRU cache of rendered frames.
 public final class HTMLMotionRasterizer: HTMLFrameRasterizing, Sendable {
 
+    typealias OfflineRuleListCompiler = @MainActor @Sendable () async throws -> WKContentRuleList
+
     private let engine: MainActorRasterEngine
 
     /// Creates an HTML motion rasterizer.
@@ -65,18 +70,42 @@ public final class HTMLMotionRasterizer: HTMLFrameRasterizing, Sendable {
     ///   - maxCacheEntries: Maximum number of quantized frames retained in the LRU cache.
     ///   - quantizationFPS: Frame-rate grid used to quantize `localTime` (default `60.0` = 1/60s buckets).
     ///   - maxPoolSize: Maximum number of offscreen `WKWebView` instances kept in the pool.
-    public init(
+    public convenience init(
         maxCacheEntries: Int = 128,
         quantizationFPS: Double = 60.0,
         maxPoolSize: Int = 2
     ) {
-        self.engine = MainActorRasterEngine(
-            maxCacheEntries: max(1, maxCacheEntries),
-            quantizationFPS: max(1.0, quantizationFPS),
-            maxPoolSize: max(1, maxPoolSize)
+        self.init(
+            maxCacheEntries: maxCacheEntries,
+            quantizationFPS: quantizationFPS,
+            maxPoolSize: maxPoolSize,
+            offlineRuleListCompiler: {
+                try await HTMLMotionValidator.compileOfflineContentRuleList()
+            },
+            onSlotWaiterEnqueued: nil
         )
     }
 
+    internal init(
+        maxCacheEntries: Int = 128,
+        quantizationFPS: Double = 60.0,
+        maxPoolSize: Int = 2,
+        offlineRuleListCompiler: @escaping OfflineRuleListCompiler,
+        onSlotWaiterEnqueued: (@MainActor @Sendable () -> Void)? = nil
+    ) {
+        self.engine = MainActorRasterEngine(
+            maxCacheEntries: max(1, maxCacheEntries),
+            quantizationFPS: max(1.0, quantizationFPS),
+            maxPoolSize: max(1, maxPoolSize),
+            offlineRuleListCompiler: offlineRuleListCompiler,
+            onSlotWaiterEnqueued: onSlotWaiterEnqueued
+        )
+    }
+
+    /// Renders a single frame of an HTML motion overlay.
+    ///
+    /// - Parameter canvasSize: Full composition canvas dimensions in pixels. The rasterizer
+    ///   multiplies `canvasSize` by `payload.rect` exactly once to derive the overlay's output size.
     public func renderFrame(
         payload: HTMLOverlayPayload,
         localTime: TimeInterval,
@@ -181,6 +210,7 @@ private final class MainActorRasterEngine {
     @MainActor
     private final class OffscreenNavigationDelegate: NSObject, WKNavigationDelegate {
         private var loadContinuation: CheckedContinuation<Void, Error>?
+        private var timeoutTask: Task<Void, Never>?
 
         func waitForLoad(action: () -> Void, timeoutSeconds: TimeInterval = 10.0) async throws {
             cancelPending(with: HTMLMotionRasterizerError.webViewLoadFailed("Superseded by a new load request."))
@@ -189,9 +219,9 @@ private final class MainActorRasterEngine {
                 self.loadContinuation = continuation
                 action()
 
-                Task { @MainActor [weak self] in
+                self.timeoutTask = Task { @MainActor [weak self] in
                     try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
-                    guard let self, self.loadContinuation != nil else { return }
+                    guard !Task.isCancelled, let self, self.loadContinuation != nil else { return }
                     self.complete(with: .failure(HTMLMotionRasterizerError.webViewLoadTimedOut))
                 }
             }
@@ -202,6 +232,8 @@ private final class MainActorRasterEngine {
         }
 
         private func complete(with result: Result<Void, Error>) {
+            timeoutTask?.cancel()
+            timeoutTask = nil
             guard let continuation = loadContinuation else { return }
             loadContinuation = nil
             continuation.resume(with: result)
@@ -245,17 +277,16 @@ private final class MainActorRasterEngine {
         var appliedParamsHash: String?
         var currentSize: CGSize
         var isBusy: Bool = false
+        var isTornDown: Bool = false
         var lastUsedSequence: UInt64 = 0
 
-        init(size: CGSize, contentRuleList: WKContentRuleList?) {
+        init(size: CGSize, contentRuleList: WKContentRuleList) {
             // Ensure AppKit window server connection exists in headless/CLI test hosts.
             _ = NSApplication.shared
 
             let contentController = WKUserContentController()
             contentController.addUserScript(HTMLMotionContract.runtimeUserScript())
-            if let contentRuleList {
-                contentController.add(contentRuleList)
-            }
+            contentController.add(contentRuleList)
 
             let config = WKWebViewConfiguration()
             config.websiteDataStore = .nonPersistent()
@@ -293,7 +324,7 @@ private final class MainActorRasterEngine {
         }
 
         func resizeIfNeeded(to targetSize: CGSize) {
-            guard currentSize != targetSize else { return }
+            guard !isTornDown, currentSize != targetSize else { return }
             currentSize = targetSize
             let rect = CGRect(origin: .zero, size: targetSize)
             window.setContentSize(targetSize)
@@ -302,7 +333,10 @@ private final class MainActorRasterEngine {
         }
 
         func tearDown() {
-            delegate.cancelPending(with: HTMLMotionRasterizerError.webViewLoadFailed("WebView slot released."))
+            guard !isTornDown else { return }
+            isTornDown = true
+            isBusy = false
+            delegate.cancelPending(with: HTMLMotionRasterizerError.webViewReleased)
             webView.navigationDelegate = nil
             webView.stopLoading()
             window.contentView = nil
@@ -313,19 +347,29 @@ private final class MainActorRasterEngine {
     private let maxCacheEntries: Int
     private let quantizationFPS: Double
     private let maxPoolSize: Int
+    private let offlineRuleListCompiler: HTMLMotionRasterizer.OfflineRuleListCompiler
+    private let onSlotWaiterEnqueued: (@MainActor @Sendable () -> Void)?
 
     private var cache: LRUFrameCache?
     private var slots: [WebViewSlot] = []
-    private var slotWaiters: [CheckedContinuation<WebViewSlot, Never>] = []
+    private var slotWaiters: [CheckedContinuation<WebViewSlot, Error>] = []
     private var usageSequence: UInt64 = 0
     private var snapshotCount: Int = 0
     private var compiledRuleList: WKContentRuleList?
-    private var hasAttemptedRuleCompilation = false
+    private var ruleCompilationTask: Task<WKContentRuleList, Error>?
 
-    nonisolated init(maxCacheEntries: Int, quantizationFPS: Double, maxPoolSize: Int) {
+    nonisolated init(
+        maxCacheEntries: Int,
+        quantizationFPS: Double,
+        maxPoolSize: Int,
+        offlineRuleListCompiler: @escaping HTMLMotionRasterizer.OfflineRuleListCompiler,
+        onSlotWaiterEnqueued: (@MainActor @Sendable () -> Void)?
+    ) {
         self.maxCacheEntries = maxCacheEntries
         self.quantizationFPS = quantizationFPS
         self.maxPoolSize = maxPoolSize
+        self.offlineRuleListCompiler = offlineRuleListCompiler
+        self.onSlotWaiterEnqueued = onSlotWaiterEnqueued
     }
 
     private func ensureCache() -> LRUFrameCache {
@@ -353,10 +397,17 @@ private final class MainActorRasterEngine {
     }
 
     func releaseWebViews() {
-        for slot in slots {
+        let activeSlots = slots
+        slots.removeAll()
+        for slot in activeSlots {
             slot.tearDown()
         }
-        slots.removeAll()
+
+        let pendingWaiters = slotWaiters
+        slotWaiters.removeAll()
+        for waiter in pendingWaiters {
+            waiter.resume(throwing: HTMLMotionRasterizerError.webViewReleased)
+        }
     }
 
     func renderCGImage(
@@ -406,13 +457,17 @@ private final class MainActorRasterEngine {
             return cached
         }
 
-        let ruleList = await resolveOfflineRuleList()
-        let slot = await acquireSlot(
+        let ruleList = try await resolveOfflineRuleList()
+        let slot = try await acquireSlot(
             preferredTemplateHash: templateHash,
             targetSize: targetSize,
             contentRuleList: ruleList
         )
         defer { releaseSlot(slot) }
+
+        guard !slot.isTornDown else {
+            throw HTMLMotionRasterizerError.webViewReleased
+        }
 
         // Check cache once more after waiting on a pooled slot in case an identical frame just landed.
         if let cached = frameCache.get(cacheKey) {
@@ -423,29 +478,80 @@ private final class MainActorRasterEngine {
         slot.resizeIfNeeded(to: targetSize)
 
         if slot.loadedTemplateHash != templateHash {
-            try await slot.delegate.waitForLoad {
-                slot.webView.loadHTMLString(html, baseURL: nil)
+            guard !slot.isTornDown else {
+                throw HTMLMotionRasterizerError.webViewReleased
+            }
+            do {
+                try await slot.delegate.waitForLoad {
+                    slot.webView.loadHTMLString(html, baseURL: nil)
+                }
+            } catch {
+                if slot.isTornDown {
+                    throw HTMLMotionRasterizerError.webViewReleased
+                }
+                throw error
+            }
+            guard !slot.isTornDown else {
+                throw HTMLMotionRasterizerError.webViewReleased
             }
             slot.loadedTemplateHash = templateHash
             slot.appliedParamsHash = nil
         }
 
         if slot.appliedParamsHash != paramsHash {
-            try await applyParameters(paramsJSON: paramsJSON, in: slot.webView)
+            guard !slot.isTornDown else {
+                throw HTMLMotionRasterizerError.webViewReleased
+            }
+            do {
+                try await applyParameters(paramsJSON: paramsJSON, in: slot.webView)
+            } catch {
+                if slot.isTornDown {
+                    throw HTMLMotionRasterizerError.webViewReleased
+                }
+                throw error
+            }
+            guard !slot.isTornDown else {
+                throw HTMLMotionRasterizerError.webViewReleased
+            }
             slot.appliedParamsHash = paramsHash
         }
 
-        try await seekAndSettle(
-            localTime: quantizedTime,
-            duration: sanitizedDuration,
-            in: slot.webView
-        )
+        guard !slot.isTornDown else {
+            throw HTMLMotionRasterizerError.webViewReleased
+        }
+        do {
+            try await seekAndSettle(
+                localTime: quantizedTime,
+                duration: sanitizedDuration,
+                in: slot.webView
+            )
+        } catch {
+            if slot.isTornDown {
+                throw HTMLMotionRasterizerError.webViewReleased
+            }
+            throw error
+        }
 
-        let snapshotImage = try await captureSnapshot(
-            from: slot.webView,
-            targetWidth: targetWidth,
-            targetHeight: targetHeight
-        )
+        guard !slot.isTornDown else {
+            throw HTMLMotionRasterizerError.webViewReleased
+        }
+        let snapshotImage: CGImage
+        do {
+            snapshotImage = try await captureSnapshot(
+                from: slot.webView,
+                targetWidth: targetWidth,
+                targetHeight: targetHeight
+            )
+        } catch {
+            if slot.isTornDown {
+                throw HTMLMotionRasterizerError.webViewReleased
+            }
+            throw error
+        }
+
+        guard !slot.isTornDown else {
+            throw HTMLMotionRasterizerError.webViewReleased
+        }
 
         snapshotCount += 1
         frameCache.set(snapshotImage, for: cacheKey)
@@ -454,24 +560,43 @@ private final class MainActorRasterEngine {
 
     // MARK: - Pool Management
 
-    private func resolveOfflineRuleList() async -> WKContentRuleList? {
-        if hasAttemptedRuleCompilation {
+    private func resolveOfflineRuleList() async throws -> WKContentRuleList {
+        if let compiledRuleList {
             return compiledRuleList
         }
-        hasAttemptedRuleCompilation = true
-        compiledRuleList = try? await HTMLMotionValidator.compileOfflineContentRuleList()
-        return compiledRuleList
+        if let existingTask = ruleCompilationTask {
+            return try await existingTask.value
+        }
+
+        let compiler = offlineRuleListCompiler
+        let task = Task<WKContentRuleList, Error> { @MainActor in
+            try await compiler()
+        }
+        ruleCompilationTask = task
+
+        do {
+            let ruleList = try await task.value
+            compiledRuleList = ruleList
+            ruleCompilationTask = nil
+            return ruleList
+        } catch {
+            ruleCompilationTask = nil
+            if let validationError = error as? HTMLMotionValidationError {
+                throw validationError
+            }
+            throw HTMLMotionValidationError.contentRuleListCompilationFailed(error.localizedDescription)
+        }
     }
 
     private func acquireSlot(
         preferredTemplateHash: String,
         targetSize: CGSize,
-        contentRuleList: WKContentRuleList?
-    ) async -> WebViewSlot {
+        contentRuleList: WKContentRuleList
+    ) async throws -> WebViewSlot {
         usageSequence &+= 1
 
-        // 1. Prefer an idle slot already loaded with the same template.
-        if let warmSlot = slots.first(where: { !$0.isBusy && $0.loadedTemplateHash == preferredTemplateHash }) {
+        // 1. Prefer an idle live slot already loaded with the same template.
+        if let warmSlot = slots.first(where: { !$0.isBusy && !$0.isTornDown && $0.loadedTemplateHash == preferredTemplateHash }) {
             warmSlot.isBusy = true
             warmSlot.lastUsedSequence = usageSequence
             return warmSlot
@@ -486,20 +611,27 @@ private final class MainActorRasterEngine {
             return slot
         }
 
-        // 3. Reuse least-recently-used idle slot.
-        if let lruSlot = slots.filter({ !$0.isBusy }).min(by: { $0.lastUsedSequence < $1.lastUsedSequence }) {
+        // 3. Reuse least-recently-used idle live slot.
+        if let lruSlot = slots.filter({ !$0.isBusy && !$0.isTornDown }).min(by: { $0.lastUsedSequence < $1.lastUsedSequence }) {
             lruSlot.isBusy = true
             lruSlot.lastUsedSequence = usageSequence
             return lruSlot
         }
 
-        // 4. All slots busy: suspend until one is released.
-        return await withCheckedContinuation { continuation in
+        // 4. All slots busy: suspend until one is released or pool teardown fails waiters.
+        return try await withCheckedThrowingContinuation { continuation in
             slotWaiters.append(continuation)
+            onSlotWaiterEnqueued?()
         }
     }
 
     private func releaseSlot(_ slot: WebViewSlot) {
+        if slot.isTornDown {
+            slot.isBusy = false
+            slots.removeAll { $0 === slot }
+            return
+        }
+
         usageSequence &+= 1
         slot.lastUsedSequence = usageSequence
 
@@ -621,5 +753,62 @@ private final class MainActorRasterEngine {
     private func sha256Hex(_ string: String) -> String {
         let digest = SHA256.hash(data: Data(string.utf8))
         return digest.map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+// MARK: - WebKit Integration Extensions
+
+public extension HTMLMotionContract {
+    /// Builds a `WKUserScript` that injects `capso-runtime.js` at document start.
+    @MainActor
+    static func runtimeUserScript() -> WKUserScript {
+        WKUserScript(
+            source: runtimeScript,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        )
+    }
+}
+
+public extension HTMLMotionValidator {
+    /// Compiles (or loads from store) the runtime `WKContentRuleList` blocking all remote network traffic.
+    @MainActor
+    static func compileOfflineContentRuleList(
+        store: WKContentRuleListStore? = nil
+    ) async throws -> WKContentRuleList {
+        let resolvedStore = store ?? makeDefaultRuleListStore()
+        return try await withCheckedThrowingContinuation { continuation in
+            resolvedStore.compileContentRuleList(
+                forIdentifier: offlineContentRuleListIdentifier,
+                encodedContentRuleList: offlineContentRuleListJSON
+            ) { ruleList, error in
+                if let error {
+                    continuation.resume(
+                        throwing: HTMLMotionValidationError.contentRuleListCompilationFailed(
+                            error.localizedDescription
+                        )
+                    )
+                } else if let ruleList {
+                    continuation.resume(returning: ruleList)
+                } else {
+                    continuation.resume(
+                        throwing: HTMLMotionValidationError.contentRuleListCompilationFailed(
+                            "WebKit returned neither a WKContentRuleList nor an error."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private static func makeDefaultRuleListStore() -> WKContentRuleListStore {
+        let cacheDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CapsoMotionKitRuleLists", isDirectory: true)
+        try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        if let customStore = WKContentRuleListStore(url: cacheDir) {
+            return customStore
+        }
+        return WKContentRuleListStore.default()
     }
 }
