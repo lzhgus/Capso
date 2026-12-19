@@ -491,7 +491,7 @@ public enum CompositorExporter {
                         let overlays = try await renderActiveHTMLOverlays(
                             segments: htmlSegments,
                             at: sourceTimeSec,
-                            canvasSize: compositor.outputSize,
+                            canvasSize: compositor.logicalOutputSize,
                             rasterizer: htmlRasterizer
                         )
 
@@ -705,7 +705,7 @@ public enum CompositorExporter {
                 let overlays = try await renderActiveHTMLOverlays(
                     segments: htmlSegments,
                     at: sourceTimeSec,
-                    canvasSize: compositor.outputSize,
+                    canvasSize: compositor.logicalOutputSize,
                     rasterizer: htmlRasterizer
                 )
 

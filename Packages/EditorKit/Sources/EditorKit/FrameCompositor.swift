@@ -131,6 +131,14 @@ public final class FrameCompositor: Sendable {
     /// video encoder.
     public let outputSize: CGSize
 
+    /// The full `1.0x` logical canvas pixel dimensions, invariant across `outputScale`
+    /// preview or export-quality downscales.
+    ///
+    /// Layout-sensitive overlays (such as HTML motion templates) render against this
+    /// consistent logical canvas size before being scaled into `outputSize`, keeping CSS
+    /// typography clamps and layout identical across preview resizes and export qualities.
+    public let logicalOutputSize: CGSize
+
     /// Normalized `[0, 1]` rectangle of the inner video content area inside `outputSize`,
     /// using top-left origin coordinates matching `NormalizedRect` and `RegionEffectOverlay`.
     ///
@@ -236,6 +244,25 @@ public final class FrameCompositor: Sendable {
             forceEven: resolvedCrop.isCropped || deviceFrame.kind != .none
         )
         self.outputSize = computedOutputSize
+
+        if abs(sanitizedScale - 1.0) <= 1e-6 {
+            self.logicalOutputSize = computedOutputSize
+        } else {
+            let logicalDeviceLayout = DeviceFrameRenderer.shared.layout(
+                for: croppedSourceSize,
+                style: deviceFrame,
+                scale: 1.0,
+                preferredCornerRadius: clampedSourceCorner
+            )
+            self.logicalOutputSize = Self.computeOutputSize(
+                framedSize: logicalDeviceLayout.outerSize,
+                backgroundStyle: backgroundStyle,
+                outputScale: 1.0,
+                roundPadding: false,
+                aspectRatio: aspectRatio,
+                forceEven: resolvedCrop.isCropped || deviceFrame.kind != .none
+            )
+        }
 
         let rawPadding = backgroundStyle.enabled ? CGFloat(backgroundStyle.padding) * sanitizedScale : 0
         let padding = (backgroundStyle.enabled && renderScale < 1.0) ? rawPadding.rounded() : rawPadding

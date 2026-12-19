@@ -1161,4 +1161,102 @@ struct FrameCompositorTests {
         let motion = RecordingEffectPayload.motion3d(Motion3DEffectPayload())
         #expect(motion.regionRect == nil)
     }
+
+    @Test("logicalOutputSize stays invariant across outputScale downscales for padding, crop, aspect ratio, and device frames")
+    func logicalOutputSizeInvariantAcrossOutputScales() {
+        let sourceSize = CGSize(width: 1920, height: 1080)
+        let scales: [CGFloat] = [0.25, 0.5, 1.0]
+
+        let paddedBackground = BackgroundStyle(
+            enabled: true,
+            colorType: .solid,
+            solidColor: CodableColor(red: 0.1, green: 0.2, blue: 0.3, alpha: 1.0),
+            padding: 60,
+            cornerRadius: 24,
+            shadowEnabled: false
+        )
+        let crop = NormalizedRect(x: 0.1, y: 0.05, width: 0.75, height: 0.8)
+
+        let configs: [(
+            label: String,
+            background: BackgroundStyle,
+            crop: NormalizedRect?,
+            aspect: CanvasAspectRatio,
+            device: DeviceFrameStyle
+        )] = [
+            ("plain", BackgroundStyle(enabled: false), nil, .auto, .none),
+            ("padded", paddedBackground, nil, .auto, .none),
+            ("padded+crop", paddedBackground, crop, .auto, .none),
+            ("padded+aspect9x16", paddedBackground, nil, .ratio9x16, .none),
+            ("padded+device", paddedBackground, nil, .auto, .macOSWindowDark),
+            ("padded+crop+aspect1x1+device", paddedBackground, crop, .ratio1x1, .browserBarLight),
+        ]
+
+        for config in configs {
+            let full = FrameCompositor(
+                sourceSize: sourceSize,
+                backgroundStyle: config.background,
+                outputScale: 1.0,
+                cropRect: config.crop,
+                aspectRatio: config.aspect,
+                deviceFrame: config.device
+            )
+            #expect(
+                full.logicalOutputSize == full.outputSize,
+                "1.0x logicalOutputSize must equal outputSize for \(config.label)"
+            )
+
+            for scale in scales {
+                let comp = FrameCompositor(
+                    sourceSize: sourceSize,
+                    backgroundStyle: config.background,
+                    outputScale: scale,
+                    cropRect: config.crop,
+                    aspectRatio: config.aspect,
+                    deviceFrame: config.device
+                )
+                #expect(
+                    comp.logicalOutputSize == full.outputSize,
+                    "logicalOutputSize at scale \(scale) must match 1.0x outputSize for \(config.label) (got \(comp.logicalOutputSize), expected \(full.outputSize))"
+                )
+                if scale < 1.0 {
+                    #expect(
+                        comp.outputSize.width < comp.logicalOutputSize.width,
+                        "outputSize should still be downscaled at scale \(scale) for \(config.label)"
+                    )
+                }
+            }
+        }
+
+        // Verify an HTML overlay rasterized at 1.0x logicalOutputSize scales accurately into a 0.5x output canvas.
+        let halfCompositor = FrameCompositor(
+            sourceSize: CGSize(width: 640, height: 360),
+            backgroundStyle: BackgroundStyle(enabled: false),
+            outputScale: 0.5
+        )
+        #expect(halfCompositor.outputSize == CGSize(width: 320, height: 180))
+        #expect(halfCompositor.logicalOutputSize == CGSize(width: 640, height: 360))
+
+        let overlayRect = NormalizedRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)
+        let logicalOverlayExtent = overlayRect.cgRect(in: halfCompositor.logicalOutputSize)
+        let greenLogicalOverlay = CIImage(color: .green).cropped(
+            to: CGRect(origin: .zero, size: logicalOverlayExtent.size)
+        )
+        let composed = halfCompositor.compose(
+            frame: makeTestImage(width: 640, height: 360, color: .black),
+            zoomTransform: .identity,
+            cursorPosition: nil,
+            cursorImage: nil,
+            htmlOverlays: [(image: greenLogicalOverlay, rect: overlayRect)]
+        )
+        let w = Int(halfCompositor.outputSize.width)
+        let h = Int(halfCompositor.outputSize.height)
+        let bytes = renderedBytes(composed, width: w, height: h)
+
+        let centerIdx = ((h / 2) * w + (w / 2)) * 4
+        #expect(bytes[centerIdx + 1] > 220 && bytes[centerIdx] < 30 && bytes[centerIdx + 2] < 30)
+
+        let cornerIdx = (4 * w + 4) * 4
+        #expect(bytes[cornerIdx] < 30 && bytes[cornerIdx + 1] < 30 && bytes[cornerIdx + 2] < 30)
+    }
 }

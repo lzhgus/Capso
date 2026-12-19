@@ -2516,4 +2516,115 @@ struct UnifiedExportEngineTests {
         }
         #expect(foundRedMiddleFrame, "GIF export must contain red HTML overlay frames between sparse source timestamps")
     }
+
+    @Test("Downscaled .web MP4 and GIF exports pass logicalOutputSize (1.0x) to HTMLFrameRasterizing", .timeLimit(.minutes(1)))
+    func downscaledWebExportPassesLogicalOutputSizeToHTMLRasterizer() async throws {
+        let sourceWidth = 1920
+        let sourceHeight = 1080
+        let source = try await ExportTestFixtures.makeToneVideo(
+            width: sourceWidth,
+            height: sourceHeight,
+            durationSeconds: 0.3,
+            fps: 10,
+            bgra: (b: 30, g: 30, r: 30, a: 255),
+            trackAmplitudes: []
+        )
+        defer { try? FileManager.default.removeItem(at: source) }
+
+        let paddedBackground = BackgroundStyle(
+            enabled: true,
+            colorType: .solid,
+            solidColor: CodableColor(red: 0.08, green: 0.1, blue: 0.14, alpha: 1.0),
+            padding: 40,
+            cornerRadius: 16,
+            shadowEnabled: false
+        )
+        var project = RecordingProject(
+            sourceVideoURL: source,
+            videoDuration: 0.3,
+            videoSize: CGSize(width: sourceWidth, height: sourceHeight),
+            recordingAreaSize: CGSize(width: sourceWidth, height: sourceHeight),
+            backgroundStyle: paddedBackground
+        )
+        project.effectSegments = [
+            RecordingEffectSegment(
+                startTime: 0.0,
+                endTime: 0.3,
+                payload: .htmlOverlay(
+                    HTMLOverlayPayload(
+                        templateID: "lower-third",
+                        parameters: ["title": .string("Web Export")],
+                        rect: NormalizedRect(x: 0.08, y: 0.72, width: 0.44, height: 0.2)
+                    )
+                )
+            )
+        ]
+
+        let expectedLogicalSize = FrameCompositor(project: project, outputScale: 1.0).outputSize
+        let expectedWebTargetSize = VideoCodecSettings.targetSize(for: expectedLogicalSize, quality: .web)
+        let webScale = expectedWebTargetSize.width / expectedLogicalSize.width
+        let expectedDownscaledOutputSize = FrameCompositor(project: project, outputScale: webScale).outputSize
+        #expect(expectedLogicalSize == CGSize(width: 2000, height: 1160))
+        #expect(expectedDownscaledOutputSize.width < expectedLogicalSize.width)
+        #expect(abs(expectedDownscaledOutputSize.width - 1280) <= 2)
+
+        // 1. Downscaled .web MP4 export must still lay out HTML at 1.0x logicalOutputSize.
+        let mp4Rasterizer = MockHTMLRasterizer()
+        let mp4Dest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("html-logical-web-\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: mp4Dest) }
+
+        _ = try await CompositorExporter.export(
+            source: source,
+            project: project,
+            cursorTimeline: nil,
+            zoomInterpolator: nil,
+            applyTrimRegions: true,
+            destination: mp4Dest,
+            quality: .web,
+            codec: .h264,
+            htmlRasterizer: mp4Rasterizer
+        )
+
+        let mp4Calls = mp4Rasterizer.recordedCalls()
+        #expect(!mp4Calls.isEmpty)
+        for call in mp4Calls {
+            #expect(
+                abs(call.size.width - expectedLogicalSize.width) < 1e-3 &&
+                abs(call.size.height - expectedLogicalSize.height) < 1e-3,
+                "Expected .web MP4 HTML canvasSize \(expectedLogicalSize), got \(call.size)"
+            )
+        }
+
+        let mp4Asset = AVURLAsset(url: mp4Dest)
+        let mp4Track = try #require(try await mp4Asset.loadTracks(withMediaType: .video).first)
+        let mp4NaturalSize = try await mp4Track.load(.naturalSize)
+        #expect(mp4NaturalSize == expectedDownscaledOutputSize)
+        #expect(mp4NaturalSize.width < expectedLogicalSize.width)
+
+        // 2. Downscaled .web GIF export must also lay out HTML at 1.0x logicalOutputSize.
+        let gifRasterizer = MockHTMLRasterizer()
+        let gifDest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("html-logical-web-\(UUID().uuidString).gif")
+        defer { try? FileManager.default.removeItem(at: gifDest) }
+
+        _ = try await CompositorExporter.exportGIF(
+            source: source,
+            project: project,
+            applyTrimRegions: true,
+            destination: gifDest,
+            quality: .web,
+            htmlRasterizer: gifRasterizer
+        )
+
+        let gifCalls = gifRasterizer.recordedCalls()
+        #expect(!gifCalls.isEmpty)
+        for call in gifCalls {
+            #expect(
+                abs(call.size.width - expectedLogicalSize.width) < 1e-3 &&
+                abs(call.size.height - expectedLogicalSize.height) < 1e-3,
+                "Expected .web GIF HTML canvasSize \(expectedLogicalSize), got \(call.size)"
+            )
+        }
+    }
 }

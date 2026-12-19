@@ -257,6 +257,7 @@ final class MetalPreviewRenderer: NSObject {
     private(set) var htmlOverlayRefreshCount = 0
     var currentOutputScale: CGFloat { lastOutputScale }
     var currentCompositorOutputSize: CGSize? { compositor?.outputSize }
+    var currentCompositorLogicalOutputSize: CGSize? { compositor?.logicalOutputSize }
     var debugLastFrameTime: TimeInterval { lastFrameTime }
     var debugCachedHTMLOverlayCount: Int { cachedHTMLOverlays.count }
 
@@ -595,7 +596,7 @@ final class MetalPreviewRenderer: NSObject {
     }
 
     private func currentHTMLCanvasSize(for view: MTKView) -> CGSize {
-        compositor?.outputSize ?? (lastSourceSize.width > 0 ? lastSourceSize : view.drawableSize)
+        compositor?.logicalOutputSize ?? (lastSourceSize.width > 0 ? lastSourceSize : view.drawableSize)
     }
 
     /// Schedules an asynchronous HTML overlay rasterization pass throttled to at most 30fps,

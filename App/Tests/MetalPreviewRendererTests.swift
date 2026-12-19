@@ -1110,6 +1110,119 @@ final class MetalPreviewRendererTests: XCTestCase {
         XCTAssertLessThan(leftEdge.r, 40, "Red marker must not be pushed to the left edge, got \(leftEdge)")
     }
 
+    func testHTMLOverlayCanvasSizeRemainsLogicalOutputSizeAcrossPreviewDrawableResizes() async throws {
+        let sourceSize = CGSize(width: 1920, height: 1080)
+        let paddedStyle = BackgroundStyle(
+            enabled: true,
+            colorType: .solid,
+            solidColor: CodableColor(red: 0.1, green: 0.12, blue: 0.16, alpha: 1.0),
+            padding: 60,
+            cornerRadius: 20,
+            shadowEnabled: false
+        )
+        let expectedLogicalSize = FrameCompositor(
+            sourceSize: sourceSize,
+            backgroundStyle: paddedStyle,
+            outputScale: 1.0
+        ).outputSize
+        XCTAssertEqual(expectedLogicalSize, CGSize(width: 2040, height: 1200))
+
+        let player = StubCurrentTimePlayer()
+        player.stubbedTime = CMTime(seconds: 0.5, preferredTimescale: 600)
+        let output = StubVideoOutput(pixelBufferAttributes: nil)
+        guard let renderer = MetalPreviewRenderer(player: player, videoOutput: output) else {
+            throw XCTSkip("Metal is unavailable")
+        }
+        defer { renderer.teardown() }
+
+        let view = CountingDrawableMTKView(
+            frame: CGRect(x: 0, y: 0, width: 480, height: 270),
+            device: renderer.device
+        )
+        let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = view
+        defer { window.contentView = nil }
+        view.autoResizeDrawable = false
+        view.framebufferOnly = false
+        view.drawableSize = CGSize(width: 480, height: 270)
+        view.isPaused = true
+        view.enableSetNeedsDisplay = true
+        view.delegate = renderer
+
+        let spy = CanvasSizeSpyHTMLRasterizer()
+        renderer.updateHTMLRasterizer(spy)
+        renderer.mtkView(view, drawableSizeWillChange: view.drawableSize)
+        XCTAssertTrue(renderer.updateCompositor(sourceSize: sourceSize, backgroundStyle: paddedStyle))
+
+        // Deliver initial frame at 0.5s first so lastFrameTime matches player.stubbedTime before adding the overlay.
+        output.enqueue(try makeTwoTonePixelBuffer(width: 64, height: 36))
+        view.draw()
+
+        renderer.updateEffects([
+            RecordingEffectSegment(
+                startTime: 0.0,
+                endTime: 5.0,
+                payload: .htmlOverlay(
+                    HTMLOverlayPayload(
+                        templateID: "lower-third",
+                        parameters: ["title": .string("Scale Independent")],
+                        rect: NormalizedRect(x: 0.05, y: 0.72, width: 0.45, height: 0.2)
+                    )
+                )
+            )
+        ])
+
+        // 1. Small downscaled preview (480x270 -> outputScale 0.25) renders HTML at logicalOutputSize (2040x1200).
+        XCTAssertEqual(renderer.currentOutputScale, 0.25, accuracy: 1e-6)
+        XCTAssertLessThan(renderer.currentCompositorOutputSize?.width ?? .greatestFiniteMagnitude, 600)
+        XCTAssertEqual(renderer.currentCompositorLogicalOutputSize, expectedLogicalSize)
+
+        view.draw()
+        try await waitUntil { renderer.htmlOverlayRefreshCount == 1 }
+
+        let callsAtSmall = spy.recordedCanvasSizes()
+        XCTAssertEqual(callsAtSmall, [expectedLogicalSize], "480x270 preview must lay out HTML at logicalOutputSize")
+
+        // 2. Resizing drawable to 960x540 (outputScale 0.5) rebuilds compositor at 0.5x
+        //    but keeps logicalOutputSize unchanged and avoids redundant HTML viewport reflow on the same timestamp.
+        view.drawableSize = CGSize(width: 960, height: 540)
+        renderer.mtkView(view, drawableSizeWillChange: view.drawableSize)
+        XCTAssertEqual(renderer.currentOutputScale, 0.5, accuracy: 1e-6)
+        XCTAssertEqual(renderer.currentCompositorLogicalOutputSize, expectedLogicalSize)
+        view.draw()
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertEqual(
+            renderer.htmlOverlayRefreshCount,
+            1,
+            "Resizing drawable must not reflow HTML overlay when logicalOutputSize and timestamp are unchanged"
+        )
+
+        // Seeking at 960x540 still passes exact logicalOutputSize.
+        player.stubbedTime = CMTime(seconds: 1.5, preferredTimescale: 600)
+        renderer.syncPlaybackState(isPlaying: false, didSeek: true, settingsChanged: false, in: view)
+        try await waitUntil { renderer.htmlOverlayRefreshCount == 2 }
+
+        // 3. Resizing drawable to 1920x1080 (outputScale 1.0) and seeking still passes exact logicalOutputSize.
+        view.drawableSize = CGSize(width: 1920, height: 1080)
+        renderer.mtkView(view, drawableSizeWillChange: view.drawableSize)
+        XCTAssertEqual(renderer.currentOutputScale, 1.0, accuracy: 1e-6)
+        XCTAssertEqual(renderer.currentCompositorLogicalOutputSize, expectedLogicalSize)
+        view.draw()
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertEqual(renderer.htmlOverlayRefreshCount, 2)
+
+        player.stubbedTime = CMTime(seconds: 2.5, preferredTimescale: 600)
+        renderer.syncPlaybackState(isPlaying: false, didSeek: true, settingsChanged: false, in: view)
+        try await waitUntil { renderer.htmlOverlayRefreshCount == 3 }
+
+        let allRecordedSizes = spy.recordedCanvasSizes()
+        XCTAssertEqual(
+            allRecordedSizes,
+            [expectedLogicalSize, expectedLogicalSize, expectedLogicalSize],
+            "Every preview drawable size (480x270, 960x540, 1920x1080) must pass logicalOutputSize \(expectedLogicalSize), got \(allRecordedSizes)"
+        )
+    }
+
     private func makeFourQuadrantPixelBuffer(width: Int, height: Int) throws -> CVPixelBuffer {
         var buffer: CVPixelBuffer?
         let status = CVPixelBufferCreate(
@@ -1271,5 +1384,27 @@ private final class TelemetryLoaderStats: Sendable {
                 $0.mainThreadCalls += 1
             }
         }
+    }
+}
+
+private final class CanvasSizeSpyHTMLRasterizer: HTMLFrameRasterizing, @unchecked Sendable {
+    private let recordedSizesLock = OSAllocatedUnfairLock(initialState: [CGSize]())
+
+    func recordedCanvasSizes() -> [CGSize] {
+        recordedSizesLock.withLock { $0 }
+    }
+
+    func renderFrame(
+        payload: HTMLOverlayPayload,
+        localTime: TimeInterval,
+        duration: TimeInterval,
+        canvasSize: CGSize
+    ) async throws -> CIImage {
+        recordedSizesLock.withLock { $0.append(canvasSize) }
+        let overlaySize = CGSize(
+            width: max(2, (canvasSize.width * CGFloat(payload.rect.width)).rounded()),
+            height: max(2, (canvasSize.height * CGFloat(payload.rect.height)).rounded())
+        )
+        return CIImage(color: .green).cropped(to: CGRect(origin: .zero, size: overlaySize))
     }
 }
