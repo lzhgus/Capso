@@ -21,7 +21,9 @@ struct MetalPreviewView: NSViewRepresentable {
     let effectSegments: [RecordingEffectSegment]
     let videoSize: CGSize
     let cursorTimeline: SmoothedCursorTimeline?
+    /// Drawn for every shape when there is no `cursorSpriteBank`.
     let cursorCIImage: CIImage?
+    var cursorSpriteBank: CursorSpriteBank?
     let cursorOverlayProvider: CursorOverlayProvider?
     var motionBlur: MotionBlurLevel = .off
     var sourceFPS: Double = 30
@@ -99,7 +101,7 @@ struct MetalPreviewView: NSViewRepresentable {
             renderer.updateZoom(segments: zoomSegments, frameSize: videoSize)
             renderer.updateEffects(effectSegments)
             renderer.updateCursorTimeline(cursorTimeline)
-            renderer.updateCursor(image: cursorCIImage, provider: cursorOverlayProvider)
+            renderer.updateCursor(image: cursorCIImage, sprites: cursorSpriteBank, provider: cursorOverlayProvider)
             renderer.updateMotionBlur(motionBlur, sourceFPS: sourceFPS)
             renderer.updateCameraOverlay(cameraOverlay)
             view.device = MTLCreateSystemDefaultDevice()
@@ -128,7 +130,7 @@ struct MetalPreviewView: NSViewRepresentable {
         renderer.updateZoom(segments: zoomSegments, frameSize: videoSize)
         renderer.updateEffects(effectSegments)
         renderer.updateCursorTimeline(cursorTimeline)
-        renderer.updateCursor(image: cursorCIImage, provider: cursorOverlayProvider)
+        renderer.updateCursor(image: cursorCIImage, sprites: cursorSpriteBank, provider: cursorOverlayProvider)
         renderer.updateMotionBlur(motionBlur, sourceFPS: sourceFPS)
         renderer.updateCameraOverlay(cameraOverlay)
         // Keep container-level rounding in sync with the slider value.

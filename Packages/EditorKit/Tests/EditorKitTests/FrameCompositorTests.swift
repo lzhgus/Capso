@@ -171,6 +171,25 @@ struct FrameCompositorTests {
         #expect(abs(centre.y - position.y * Double(height)) < 10, "y \(centre.y)")
     }
 
+    @Test("A centred hotspot puts the middle of the cursor on the position", arguments: [
+        (FrameTransform.identity, CGPoint(x: 100, y: 60)),
+        (FrameTransform(scale: 2, translateX: 0.25, translateY: 0.3), CGPoint(x: 200, y: 100)),
+    ])
+    func centredHotspot(zoom: FrameTransform, expected: CGPoint) throws {
+        let (width, height) = (400, 200)
+        let compositor = FrameCompositor(sourceSize: CGSize(width: width, height: height), backgroundStyle: BackgroundStyle(enabled: false), outputScale: 1)
+        let cursor = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 30, height: 20))
+        let result = compositor.compose(frame: makeTestImage(width: width, height: height, color: .black),
+                                        zoomTransform: zoom, cursorPosition: CGPoint(x: 0.25, y: 0.3),
+                                        cursorImage: cursor, cursorHotspot: CGPoint(x: 0.5, y: 0.5))
+        let bytes = renderedBytes(result, width: width, height: height)
+        var xs: [Int] = [], ys: [Int] = []
+        for row in 0..<height { for x in 0..<width where bytes[(row * width + x) * 4] > 200 { xs.append(x); ys.append(row) } }
+        try #require(!xs.isEmpty)
+        #expect(abs(Double(xs.min()! + xs.max()! + 1) / 2 - expected.x) < 0.6)
+        #expect(abs(Double(ys.min()! + ys.max()! + 1) / 2 - expected.y) < 0.6)
+    }
+
     @Test("The click ripple is drawn centred where the cursor is")
     func rippleUnderCursor() {
         let (width, height) = (400, 200)

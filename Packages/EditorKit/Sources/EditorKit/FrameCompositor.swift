@@ -13,8 +13,7 @@ public final class FrameCompositor: Sendable {
 
     // MARK: - Stored Properties
 
-    private static let cursorHotspotXRatio: CGFloat = 0.12
-    private static let cursorHotspotYRatio: CGFloat = 0.88
+    private static let defaultCursorHotspot = CGPoint(x: 0.12, y: 0.88)
 
     private let sourceSize: CGSize
     private let backgroundStyle: BackgroundStyle
@@ -68,6 +67,8 @@ public final class FrameCompositor: Sendable {
     ///     compositor flips to Core Image's bottom-left origin internally.
     ///   - cursorImage: The cursor image to overlay.  Its origin is placed at the
     ///     converted position.  Pass `nil` to skip cursor compositing.
+    ///   - cursorHotspot: The point of `cursorImage` placed at `cursorPosition`, as a
+    ///     fraction of its size from the bottom left.  `nil` means an arrow's tip.
     ///   - motionBlur: Zoom and pan blur for this frame.
     ///   - cameraFrame: The camera's picture at this moment, if there is one.
     ///   - cameraOverlay: Where and how the camera is drawn.
@@ -78,6 +79,7 @@ public final class FrameCompositor: Sendable {
         zoomTransform: FrameTransform,
         cursorPosition: CGPoint?,
         cursorImage: CIImage?,
+        cursorHotspot: CGPoint? = nil,
         clickRipple: CIImage? = nil,
         blurEffects: [RecordingEffectSegment] = [],
         time: TimeInterval = 0,
@@ -97,7 +99,10 @@ public final class FrameCompositor: Sendable {
             result = applyRipple(ripple, at: position, zoomTransform: zoomTransform, over: result)
         }
         if let position = cursorPosition, let cursor = cursorImage {
-            result = applyCursor(cursor, at: position, zoomTransform: zoomTransform, over: result)
+            result = applyCursor(
+                cursor, hotspot: cursorHotspot ?? Self.defaultCursorHotspot,
+                at: position, zoomTransform: zoomTransform, over: result
+            )
         }
 
         // 4. Motion blur — before the background, so its edges and shadow stay sharp.
@@ -236,6 +241,7 @@ public final class FrameCompositor: Sendable {
 
     private func applyCursor(
         _ cursor: CIImage,
+        hotspot: CGPoint,
         at position: CGPoint,
         zoomTransform: FrameTransform,
         over background: CIImage
@@ -250,8 +256,8 @@ public final class FrameCompositor: Sendable {
         // Align the cursor hotspot (tip), not the image centre, to the tracked
         // position — hotspot offsets scale along with the image.
         let scaledCursor = cursor.transformed(by: CGAffineTransform(scaleX: s, y: s))
-        let hotspotX = scaledCursor.extent.width * Self.cursorHotspotXRatio
-        let hotspotY = scaledCursor.extent.height * Self.cursorHotspotYRatio
+        let hotspotX = scaledCursor.extent.width * hotspot.x
+        let hotspotY = scaledCursor.extent.height * hotspot.y
         let placed = scaledCursor.transformed(
             by: CGAffineTransform(translationX: x - hotspotX, y: y - hotspotY)
         )

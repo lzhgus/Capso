@@ -819,7 +819,8 @@ final class RecordingCoordinator {
                         recordingAreaSize: result.size,
                         outputFormat: EditorOutputFormat(recordingFormat: format),
                         persistenceTarget: historyCoordinator?.projectManifestURL(for: entryID)
-                            .map { .historyManifest($0) }
+                            .map { .historyManifest($0) },
+                        on: selectedScreen
                     )
                 } else {
                     // Quick-preview flow: show thumbnail preview with Save/Copy/Discard
@@ -1094,7 +1095,8 @@ final class RecordingCoordinator {
         showsCursor: Bool,
         recordingAreaSize: CGSize,
         outputFormat: EditorOutputFormat,
-        persistenceTarget: EditorCoordinator.ProjectPersistenceTarget? = nil
+        persistenceTarget: EditorCoordinator.ProjectPersistenceTarget? = nil,
+        on screen: NSScreen? = nil
     ) {
         Task {
             let asset = AVURLAsset(url: tempURL)
@@ -1122,7 +1124,8 @@ final class RecordingCoordinator {
                 outputFormat: outputFormat,
                 quality: settings.exportQuality,
                 codec: settings.videoExportCodec,
-                persistenceTarget: persistenceTarget
+                persistenceTarget: persistenceTarget,
+                on: screen
             )
         }
     }
@@ -1132,7 +1135,8 @@ final class RecordingCoordinator {
         outputFormat: EditorOutputFormat,
         quality: ExportQuality,
         codec: VideoCodec,
-        persistenceTarget: EditorCoordinator.ProjectPersistenceTarget?
+        persistenceTarget: EditorCoordinator.ProjectPersistenceTarget?,
+        on screen: NSScreen? = nil
     ) {
         let coordinator = EditorCoordinator(
             project: project,
@@ -1151,7 +1155,7 @@ final class RecordingCoordinator {
         let window = RecordingEditorWindow(coordinator: coordinator)
         editorCoordinator = coordinator
         editorWindow = window
-        window.showCentered()
+        window.showCentered(on: screen)
     }
 
     private func presentEditor(

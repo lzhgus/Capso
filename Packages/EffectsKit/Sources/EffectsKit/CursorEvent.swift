@@ -13,6 +13,19 @@ public enum CursorEventType: String, Codable, Sendable {
     case mouseUp
 }
 
+/// What the cursor looks like.
+public enum CursorShape: String, Codable, CaseIterable, Sendable {
+    case arrow
+    case iBeam
+    case pointingHand
+    case openHand
+    case closedHand
+    case crosshair
+    case resizeLeftRight
+    case resizeUpDown
+    case operationNotAllowed
+}
+
 /// A single cursor event captured during a recording session.
 /// Coordinates are normalized to [0, 1] relative to the recording area.
 public struct CursorEvent: Codable, Sendable {
@@ -24,12 +37,15 @@ public struct CursorEvent: Codable, Sendable {
     public let y: Double
     /// The type of cursor interaction.
     public let type: CursorEventType
+    /// The cursor's shape from this event on, or `nil` if it hasn't changed (or wasn't recorded).
+    public let shape: CursorShape?
 
-    public init(timestamp: TimeInterval, x: Double, y: Double, type: CursorEventType) {
+    public init(timestamp: TimeInterval, x: Double, y: Double, type: CursorEventType, shape: CursorShape? = nil) {
         self.timestamp = timestamp
         self.x = x
         self.y = y
         self.type = type
+        self.shape = shape
     }
 }
 

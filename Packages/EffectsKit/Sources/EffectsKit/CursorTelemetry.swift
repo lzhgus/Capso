@@ -35,6 +35,9 @@ public final class CursorTelemetry: @unchecked Sendable {
     private static let tapActiveWindow: TimeInterval = 0.25
     private var lastTapEvents: [CursorEventType: CursorEvent] = [:]
     private var lastNSEvents: [CursorEventType: CursorEvent] = [:]
+    /// The shape last seen on the main thread; the tap's thread can't ask AppKit for it.
+    private var currentShape = CursorShape.arrow
+    private var lastRecordedShape: CursorShape?
     private var pauses: [(start: TimeInterval, end: TimeInterval?)] = []
     /// Host time the recording starts at; `exportData()` makes timestamps relative to it.
     private var origin: TimeInterval = 0
@@ -44,6 +47,13 @@ public final class CursorTelemetry: @unchecked Sendable {
     private var saveTimer: DispatchSourceTimer?
     /// -1 forces the next save, even with no events.
     private var lastSavedEventCount = -1
+
+    private static let shapeSampleInterval: TimeInterval = 0.05
+    /// Mouse events can arrive far more often than the cursor is worth checking.
+    private static let minimumShapeSampleGap: TimeInterval = 0.015
+    private var shapeTimer: DispatchSourceTimer?
+    /// Main thread only.
+    private var lastShapeSampleTime: TimeInterval = 0
 
     private var isStarted = false
     private var isStopping = false
@@ -145,14 +155,16 @@ public final class CursorTelemetry: @unchecked Sendable {
     /// Events without a source are always kept.
     func addEvent(timestamp: TimeInterval, globalPoint: CGPoint, type: CursorEventType, source: EventSource?) {
         let (nx, ny) = normalize(globalPoint: globalPoint)
-        let event = CursorEvent(timestamp: timestamp, x: nx, y: ny, type: type)
         lock.withLock {
+            let shape = type != .keyDown && currentShape != lastRecordedShape ? currentShape : nil
+            let event = CursorEvent(timestamp: timestamp, x: nx, y: ny, type: type, shape: shape)
             let isDuplicate = source.map { isMirrored(event, from: $0) } ?? false
             if source == .tap { lastTapEvents[type] = event }
             if isDuplicate { return }
             if let pause = pauses.last, pause.end == nil, timestamp >= pause.start { return }
             if source == .ns { lastNSEvents[type] = event }
             events.append(event)
+            if let shape { lastRecordedShape = shape }
         }
     }
 
@@ -170,6 +182,42 @@ public final class CursorTelemetry: @unchecked Sendable {
             && hypot(event.x - other.x, event.y - other.y) <= Self.mirrorDistance
     }
 
+    // MARK: - Cursor shape
+
+    private func startShapeSampling() {
+        sampleShape()
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(
+            deadline: .now(), repeating: Self.shapeSampleInterval, leeway: .milliseconds(10)
+        )
+        timer.setEventHandler { [weak self] in self?.sampleShape() }
+        timer.resume()
+        shapeTimer = timer
+    }
+
+    private func sampleShape() {
+        guard Thread.isMainThread, !lock.withLock({ isStopping }) else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastShapeSampleTime >= Self.minimumShapeSampleGap else { return }
+        lastShapeSampleTime = now
+        guard let shape = MainActor.assumeIsolated({ CursorShapeDetector.currentShape() }) else { return }
+        updateShape(
+            shape, at: ProcessInfo.processInfo.systemUptime, globalPoint: CGEvent(source: nil)?.location
+        )
+    }
+
+    /// A shape that isn't in the data yet gets its own event, so a change under a still cursor isn't lost.
+    func updateShape(_ shape: CursorShape, at hostTime: TimeInterval, globalPoint: CGPoint?) {
+        let isRecorded = lock.withLock {
+            currentShape = shape
+            return shape == lastRecordedShape
+        }
+        guard !isRecorded, let globalPoint, isInsideRecordingRect(globalPoint) else { return }
+        addEvent(timestamp: hostTime, globalPoint: globalPoint, type: .move)
+    }
+
+    var isSamplingShape: Bool { shapeTimer != nil }
+
     // MARK: - Recording clock
 
     /// Moves the zero point to the first video frame. Earlier events are left out of the export,
@@ -180,7 +228,8 @@ public final class CursorTelemetry: @unchecked Sendable {
             lastSavedEventCount = -1
             guard hasStartSample,
                   let index = events.lastIndex(where: { $0.timestamp < hostTime }) else { return }
-            events[index] = CursorEvent(timestamp: hostTime, x: events[index].x, y: events[index].y, type: .move)
+            let last = events[index]
+            events[index] = CursorEvent(timestamp: hostTime, x: last.x, y: last.y, type: .move, shape: last.shape)
         }
     }
 
@@ -241,6 +290,7 @@ public final class CursorTelemetry: @unchecked Sendable {
         if let location = CGEvent(source: nil)?.location {
             recordStartSample(at: now, globalPoint: location)
         }
+        startShapeSampling()
         receivedEventCount = 0
         if let incrementalSaveURL {
             startIncrementalSave(to: incrementalSaveURL)
@@ -431,6 +481,7 @@ public final class CursorTelemetry: @unchecked Sendable {
         default:              eventType = .move
         }
 
+        sampleShape()
         addEvent(timestamp: ProcessInfo.processInfo.systemUptime, globalPoint: cgPoint, type: eventType, source: .ns)
         nsEventCount &+= 1
     }
@@ -442,6 +493,8 @@ public final class CursorTelemetry: @unchecked Sendable {
         Self.debugLog("stop() called; tap_total=\(receivedEventCount) ns_total=\(nsEventCount)")
         watchdogTimer?.cancel()
         watchdogTimer = nil
+        shapeTimer?.cancel()
+        shapeTimer = nil
         saveTimer?.cancel()
         saveTimer = nil
         // Waits for a save in progress, so the file can be removed once this returns.
@@ -519,13 +572,19 @@ public final class CursorTelemetry: @unchecked Sendable {
             return hostTime - origin - paused
         }
 
+        // Shapes are only recorded when they change, so one on an event left out here moves to the next.
+        var skippedShape: CursorShape?
         return CursorTelemetryData(
             recordingAreaWidth: Double(recordingRect.width),
             recordingAreaHeight: Double(recordingRect.height),
             events: events.compactMap { event in
-                videoTime(event.timestamp).map {
-                    CursorEvent(timestamp: $0, x: event.x, y: event.y, type: event.type)
+                let shape = event.shape ?? skippedShape
+                guard let time = videoTime(event.timestamp) else {
+                    skippedShape = shape
+                    return nil
                 }
+                skippedShape = nil
+                return CursorEvent(timestamp: time, x: event.x, y: event.y, type: event.type, shape: shape)
             }
         )
     }
@@ -578,6 +637,7 @@ public final class CursorTelemetry: @unchecked Sendable {
     // MARK: - Deinit
 
     deinit {
+        shapeTimer?.cancel()
         if let tap = eventTap {
             CGEvent.tapEnable(tap: tap, enable: false)
         }

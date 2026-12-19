@@ -102,6 +102,23 @@ final class EditorUndoRedoTests: XCTestCase {
         XCTAssertEqual(coordinator.effectiveEndTime, 50)
     }
 
+    func testCursorSizeDragIsOneStep() {
+        let coordinator = makeCoordinator()
+        coordinator.beginEditTransaction()
+        for scale in stride(from: 1.1, through: 2.0, by: 0.1) {
+            coordinator.updateProject { $0.cursorScale = scale }
+        }
+        coordinator.updateProject { $0.cursorScale = 2 }
+        coordinator.endEditTransaction()
+
+        coordinator.undo()
+        XCTAssertEqual(coordinator.project.cursorScale, 1)
+        XCTAssertFalse(coordinator.canUndo)
+        coordinator.redo()
+        XCTAssertEqual(coordinator.project.cursorScale, 2)
+        XCTAssertFalse(coordinator.canRedo)
+    }
+
     func testUndoDuringADragRestoresItsStart() throws {
         let coordinator = makeCoordinator()
         coordinator.addCut(at: 5)

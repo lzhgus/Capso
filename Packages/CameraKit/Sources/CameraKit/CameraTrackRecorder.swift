@@ -177,7 +177,7 @@ public final class CameraTrackRecorder: @unchecked Sendable {
             try? FileManager.default.removeItem(at: url)
             return nil
         }
-        await writer.finishWriting()
+        if writer.status == .writing { await writer.finishWriting() }
         if writer.status == .completed { return url }
 
         NSLog("[Capso] Camera track didn't finish: %@", String(describing: writer.error))
