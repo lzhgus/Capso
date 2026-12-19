@@ -52,6 +52,9 @@ extension NormalizedRect {
 private extension FrameTransform {
     /// `.identity` carries a (0, 0) focus, although the view is centred without zoom.
     var scaleAndFocus: (scale: Double, focus: (x: Double, y: Double)) {
-        self == .identity ? (1, (0.5, 0.5)) : (scale, (translateX, translateY))
+        if self == .identity {
+            return (scale: 1.0, focus: (x: 0.5, y: 0.5))
+        }
+        return (scale: scale, focus: (x: translateX, y: translateY))
     }
 }
