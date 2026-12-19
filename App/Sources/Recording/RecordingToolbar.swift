@@ -58,7 +58,6 @@ extension RecordingResolution {
 }
 
 struct RecordingToolbarView: View {
-    let sourceSize: CGSize
     let displayScale: CGFloat
     let settings: AppSettings
     @Bindable var state: RecordingToolbarState
@@ -67,6 +66,7 @@ struct RecordingToolbarView: View {
     let onChangeArea: () -> Void
     let onCancel: () -> Void
     let onCameraSettingsChanged: () -> Void
+    let onToggleTeleprompter: () -> Void
 
     @State private var cameraMenuRevision = 0
     @State private var cameraToggleTask: Task<Void, Never>?
@@ -76,34 +76,41 @@ struct RecordingToolbarView: View {
     var body: some View {
         VStack(spacing: 11) {
             HStack(spacing: 8) {
-                let size = RecordingVideoGeometry.dimensions(
-                    for: CGRect(origin: .zero, size: sourceSize),
-                    pointPixelScale: displayScale, resolution: state.profile.resolution
-                )
                 Button(action: onChangeArea) {
-                    Label {
-                        Text(verbatim: "\(size.w) × \(size.h) px")
-                            .monospacedDigit()
-                    } icon: {
-                        Image(systemName: "viewfinder")
+                    if state.isCameraOnly {
+                        Label("Camera Only", systemImage: "video.fill")
+                    } else {
+                        let size = RecordingVideoGeometry.dimensions(
+                            for: CGRect(origin: .zero, size: state.sourceSize),
+                            pointPixelScale: displayScale, resolution: state.profile.resolution
+                        )
+                        Label {
+                            Text(verbatim: "\(size.w) × \(size.h) px")
+                                .monospacedDigit()
+                        } icon: {
+                            Image(systemName: "viewfinder")
+                        }
                     }
                 }
                 .buttonStyle(.plain)
                 .font(.system(size: 13, weight: .semibold))
-                .help("Change Area")
+                .help(state.isCameraOnly ? "Switch Recording Mode" : "Change Area")
                 Spacer()
                 if state.format == .mp4 {
                     micMenuButton
-                    toolbarToggle(
-                        icon: state.systemAudioEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill",
-                        isOn: $state.systemAudioEnabled, tooltip: "System Audio"
-                    )
+                    if !state.isCameraOnly {
+                        toolbarToggle(
+                            icon: state.systemAudioEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill",
+                            isOn: $state.systemAudioEnabled, tooltip: "System Audio"
+                        )
+                    }
                 } else {
                     Label("No audio", systemImage: "speaker.slash")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 cameraMenuButton
+                teleprompterButton
                 Divider().frame(height: 16)
                 Button(action: onCancel) {
                     Image(systemName: "xmark").frame(width: 24, height: 28)
@@ -111,13 +118,15 @@ struct RecordingToolbarView: View {
                 .buttonStyle(.plain)
                 .help("Cancel")
             }
-            HStack(spacing: 10) {
-                Picker("Format", selection: $state.format) {
-                    Text("MP4").tag(RecordingFormat.mp4)
-                    Text("GIF").tag(RecordingFormat.gif)
+            HStack(spacing: 8) {
+                if !state.isCameraOnly {
+                    Picker("Format", selection: $state.format) {
+                        Text("MP4").tag(RecordingFormat.mp4)
+                        Text("GIF").tag(RecordingFormat.gif)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 112)
                 }
-                .pickerStyle(.segmented)
-                .frame(width: 126)
                 Picker("Resolution", selection: $state.profile.resolution) {
                     ForEach(state.format.resolutions, id: \.self) { resolution in
                         Text(resolution.title).tag(resolution)
@@ -131,10 +140,20 @@ struct RecordingToolbarView: View {
                         Text(verbatim: "\(rate) fps").tag(rate)
                     }
                 }
-                .frame(width: 96)
+                .frame(width: 88)
                 .help(state.format == .gif
                       ? "Long GIFs may use fewer frames to stay within the 600-frame limit."
                       : "Maximum frames per second. Static content may use fewer frames.")
+                if state.format == .mp4 {
+                    Picker("Codec", selection: $state.codec) {
+                        Text("H.264").tag(VideoCodec.h264)
+                        if VideoCodec.hevc.isHardwareSupported {
+                            Text("HEVC").tag(VideoCodec.hevc)
+                        }
+                    }
+                    .frame(width: 82)
+                    .help("Video codec: H.264 for maximum compatibility, HEVC (H.265) for smaller files.")
+                }
             }
             .labelsHidden()
             .controlSize(.regular)
@@ -176,13 +195,14 @@ struct RecordingToolbarView: View {
         .foregroundStyle(.white)
         .padding(.horizontal, 15)
         .padding(.vertical, 12)
-        .frame(width: 444)
+        .frame(width: 506)
         .background(Color(white: 0.115).opacity(0.97), in: RoundedRectangle(cornerRadius: 15))
         .overlay(RoundedRectangle(cornerRadius: 15).stroke(.white.opacity(0.16), lineWidth: 1))
         .shadow(color: .black.opacity(0.34), radius: 10, y: 4)
         .padding(12)
         .environment(\.colorScheme, .dark)
         .onChange(of: state.cameraEnabled) { _, enabled in
+            guard !state.isCameraOnly else { return }
             updateCamera(enabled: enabled, deviceID: state.selectedCameraID)
         }
         .onChange(of: state.selectedCameraID) { _, deviceID in
@@ -334,14 +354,16 @@ struct RecordingToolbarView: View {
 
     @ViewBuilder
     private var cameraDeviceMenuItems: some View {
-        Button {
-            state.cameraEnabled = false
-            state.selectedCameraID = nil
-        } label: {
-            if !state.cameraEnabled || state.selectedCameraID == nil {
-                Label("None", systemImage: "checkmark")
-            } else {
-                Text("None")
+        if !state.isCameraOnly {
+            Button {
+                state.cameraEnabled = false
+                state.selectedCameraID = nil
+            } label: {
+                if !state.cameraEnabled || state.selectedCameraID == nil {
+                    Label("None", systemImage: "checkmark")
+                } else {
+                    Text("None")
+                }
             }
         }
 
@@ -357,6 +379,19 @@ struct RecordingToolbarView: View {
                 }
             }
         }
+    }
+
+    private var teleprompterButton: some View {
+        Button(action: onToggleTeleprompter) {
+            Image(systemName: "text.justify.left")
+                .font(.system(size: 14))
+                .foregroundStyle(state.teleprompterEnabled ? .white : .white.opacity(0.4))
+                .frame(width: 36, height: 30)
+                .background(state.teleprompterEnabled ? .white.opacity(0.15) : .clear)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+        }
+        .buttonStyle(.plain)
+        .help("Teleprompter")
     }
 
     @ViewBuilder
