@@ -3,7 +3,7 @@ import CoreMedia
 import Foundation
 
 /// Builds short `.mov` fixtures that mirror Capso's real recording pipeline:
-/// H.264 video + one or two AAC audio tracks in a QuickTime container.
+/// H.264 video + up to two AAC audio tracks in a QuickTime container.
 enum DualAudioFixture {
     enum FixtureError: Error {
         case writerSetupFailed
@@ -14,9 +14,22 @@ enum DualAudioFixture {
         case writerFinishFailed(Error?)
     }
 
+    /// - Parameters:
+    ///   - frameTimes: Presentation times; defaults to an even 30 fps. Sparse times mimic
+    ///     a static screen, where the recorder only writes frames that changed.
+    ///   - audioRange: The part of the recording covered by audio; defaults to all of it.
+    ///   - color: Solid frame colour (RGB, 0–1) at a given time.
+    ///   - audio: Sample value (-1...1) for a track index at a given time; silent by default.
     static func make(audioTrackCount: Int = 2,
-                     durationSeconds: Double = 0.5) throws -> URL {
-        precondition((1...2).contains(audioTrackCount))
+                     durationSeconds: Double = 0.5,
+                     width: Int = 160,
+                     height: Int = 120,
+                     transform: CGAffineTransform = .identity,
+                     frameTimes: [Double]? = nil,
+                     audioRange: ClosedRange<Double>? = nil,
+                     color: @escaping (Double) -> (r: Double, g: Double, b: Double) = { _ in (0, 0, 0) },
+                     audio: (Int, Double) -> Float = { _, _ in 0 }) async throws -> URL {
+        precondition((0...2).contains(audioTrackCount))
 
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("capso-fixture-\(UUID().uuidString).mov")
@@ -24,8 +37,6 @@ enum DualAudioFixture {
 
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
 
-        let width = 160
-        let height = 120
         let fps: Int32 = 30
 
         let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
@@ -34,6 +45,7 @@ enum DualAudioFixture {
             AVVideoHeightKey: height,
         ])
         videoInput.expectsMediaDataInRealTime = false
+        videoInput.transform = transform
         guard writer.canAdd(videoInput) else { throw FixtureError.writerSetupFailed }
         writer.add(videoInput)
 
@@ -64,28 +76,43 @@ enum DualAudioFixture {
         guard writer.startWriting() else { throw FixtureError.writerSetupFailed }
         writer.startSession(atSourceTime: .zero)
 
-        let frameDuration = CMTime(value: 1, timescale: fps)
         let frameCount = max(1, Int(Double(fps) * durationSeconds))
+        let times = frameTimes?.map { CMTime(seconds: $0, preferredTimescale: 600) }
+            ?? (0..<frameCount).map { CMTime(value: CMTimeValue($0), timescale: fps) }
 
-        for i in 0..<frameCount {
-            while !videoInput.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.001) }
-            let pb = try makeBlackPixelBuffer(width: width, height: height)
-            let pts = CMTimeMultiply(frameDuration, multiplier: Int32(i))
-            if !pbAdaptor.append(pb, withPresentationTime: pts) {
-                throw FixtureError.writerFinishFailed(writer.error)
+        // Feed every track in turn: a writer stalls one that runs too far ahead of the others.
+        typealias Append = () throws -> Bool
+        var lanes: [(input: AVAssetWriterInput, pending: ArraySlice<Append>)] = []
+        lanes.append((videoInput, times.map { pts in
+            {
+                let pb = try makePixelBuffer(width: width, height: height, color: color(pts.seconds))
+                return pbAdaptor.append(pb, withPresentationTime: pts)
+            }
+        }[...]))
+        for (track, input) in audioInputs.enumerated() {
+            let samples = try makeAudio(range: audioRange ?? 0...durationSeconds) { audio(track, $0) }
+            lanes.append((input, samples.map { sample in { input.append(sample) } }[...]))
+        }
+        while !lanes.isEmpty {
+            var idle = true
+            for index in lanes.indices.reversed() where lanes[index].input.isReadyForMoreMediaData {
+                idle = false
+                if let append = lanes[index].pending.popFirst() {
+                    guard try append() else { throw FixtureError.writerFinishFailed(writer.error) }
+                } else {
+                    lanes[index].input.markAsFinished()
+                    lanes.remove(at: index)
+                }
+            }
+            if idle {
+                guard writer.status == .writing else { throw FixtureError.writerFinishFailed(writer.error) }
+                try await Task.sleep(for: .milliseconds(1))
             }
         }
-        videoInput.markAsFinished()
+        writer.endSession(atSourceTime: CMTime(seconds: durationSeconds, preferredTimescale: 600))
 
-        for input in audioInputs {
-            try writeSilence(into: input, seconds: durationSeconds)
-            input.markAsFinished()
-        }
-
-        let done = DispatchGroup()
-        done.enter()
-        writer.finishWriting { done.leave() }
-        done.wait()
+        // Blocking here instead would starve the cooperative pool when tests run in parallel.
+        await writer.finishWriting()
         guard writer.status == .completed else {
             throw FixtureError.writerFinishFailed(writer.error)
         }
@@ -94,7 +121,9 @@ enum DualAudioFixture {
 
     // MARK: - Helpers
 
-    private static func makeBlackPixelBuffer(width: Int, height: Int) throws -> CVPixelBuffer {
+    private static func makePixelBuffer(
+        width: Int, height: Int, color: (r: Double, g: Double, b: Double)
+    ) throws -> CVPixelBuffer {
         var pb: CVPixelBuffer?
         let status = CVPixelBufferCreate(
             kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
@@ -108,11 +137,16 @@ enum DualAudioFixture {
         defer { CVPixelBufferUnlockBaseAddress(pb, []) }
         let base = CVPixelBufferGetBaseAddress(pb)!
         let bpr = CVPixelBufferGetBytesPerRow(pb)
-        memset(base, 0, bpr * height)
+        let bgra = [color.b, color.g, color.r, 1].map { UInt8($0 * 255) }
+        for row in 0..<height {
+            memset_pattern4(base + row * bpr, bgra, width * 4)
+        }
         return pb
     }
 
-    private static func writeSilence(into input: AVAssetWriterInput, seconds: Double) throws {
+    private static func makeAudio(
+        range: ClosedRange<Double>, value: (Double) -> Float
+    ) throws -> [CMSampleBuffer] {
         let sampleRate: Float64 = 48_000
         let channels: UInt32 = 2
         let bytesPerFrame: UInt32 = 4 * channels  // Float32 interleaved
@@ -139,9 +173,11 @@ enum DualAudioFixture {
             throw FixtureError.audioFormatCreateFailed
         }
 
-        let totalFrames = Int(sampleRate * seconds)
+        let firstFrame = Int(sampleRate * range.lowerBound)
+        let totalFrames = Int(sampleRate * range.upperBound) - firstFrame
         let chunkFrames = 1024
         var written = 0
+        var samples: [CMSampleBuffer] = []
         while written < totalFrames {
             let frames = min(chunkFrames, totalFrames - written)
             let dataSize = frames * Int(bytesPerFrame)
@@ -158,12 +194,19 @@ enum DualAudioFixture {
             guard blockStatus == kCMBlockBufferNoErr, let block else {
                 throw FixtureError.blockBufferCreateFailed
             }
-            CMBlockBufferFillDataBytes(with: 0, blockBuffer: block,
-                                       offsetIntoDestination: 0, dataLength: dataSize)
+            let pcm = (0..<frames).flatMap { frame -> [Float] in
+                let sample = value(Double(firstFrame + written + frame) / sampleRate)
+                return [sample, sample]
+            }
+            guard CMBlockBufferReplaceDataBytes(
+                with: pcm, blockBuffer: block, offsetIntoDestination: 0, dataLength: dataSize
+            ) == kCMBlockBufferNoErr else {
+                throw FixtureError.blockBufferCreateFailed
+            }
 
             var timing = CMSampleTimingInfo(
                 duration: CMTime(value: 1, timescale: CMTimeScale(sampleRate)),
-                presentationTimeStamp: CMTime(value: CMTimeValue(written),
+                presentationTimeStamp: CMTime(value: CMTimeValue(firstFrame + written),
                                               timescale: CMTimeScale(sampleRate)),
                 decodeTimeStamp: .invalid
             )
@@ -183,11 +226,9 @@ enum DualAudioFixture {
                 throw FixtureError.sampleBufferCreateFailed
             }
 
-            while !input.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.001) }
-            if !input.append(sample) {
-                throw FixtureError.sampleBufferCreateFailed
-            }
+            samples.append(sample)
             written += frames
         }
+        return samples
     }
 }

@@ -719,6 +719,17 @@ final class PreferencesViewModel {
             }
         }
     }
+    var videoExportCodec: VideoCodec {
+        get {
+            access(keyPath: \.videoExportCodec)
+            return settings.videoExportCodec
+        }
+        set {
+            withMutation(keyPath: \.videoExportCodec) {
+                settings.videoExportCodec = newValue
+            }
+        }
+    }
     var exportLocation: URL {
         access(keyPath: \.exportLocation)
         return settings.exportLocation

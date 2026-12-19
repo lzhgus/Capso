@@ -141,10 +141,10 @@ public struct RecordingProject: Codable, Sendable {
 
     /// The playback/export duration after all trim regions are removed.
     ///
-    /// Guaranteed to be non-negative.
+    /// Guaranteed to be non-negative. Overlapping regions are only counted once.
     public var effectiveDuration: TimeInterval {
-        let trimmed = trimRegions.reduce(0.0) { $0 + $1.duration }
-        return max(0, videoDuration - trimmed)
+        TrimRegion.keptRanges(duration: videoDuration, removing: trimRegions)
+            .reduce(0.0) { $0 + $1.duration }
     }
 
     // MARK: - Codable (manual — CGSize is not Codable)

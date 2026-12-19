@@ -24,6 +24,7 @@ struct EditorSettingsPanel: View {
                 backgroundSection
                 timelineEffectsSection
                 cursorSection
+                exportSection
             }
             .padding(16)
         }
@@ -288,6 +289,46 @@ struct EditorSettingsPanel: View {
                     isOn: $coordinator.project.hidesIdleCursor
                 )
             }
+        }
+    }
+
+    // MARK: - Export Section
+
+    private var exportSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionLabel("Export")
+
+            settingCard {
+                settingPickerRow("Quality", selection: $coordinator.exportQuality, width: 130) {
+                    Text("Maximum").tag(ExportQuality.maximum)
+                    Text("Social").tag(ExportQuality.social)
+                    Text("Web").tag(ExportQuality.web)
+                }
+
+                if coordinator.outputFormat == .mp4 {
+                    cardDivider
+
+                    settingPickerRow("Codec", selection: $coordinator.videoCodec, width: 130) {
+                        ForEach(VideoCodec.allCases, id: \.self) { codec in
+                            Text(verbatim: codec.displayName).tag(codec)
+                        }
+                    }
+                }
+
+                cardDivider
+
+                HStack {
+                    Text("Estimated Size")
+                        .font(.system(size: 13))
+                    Spacer()
+                    Text(verbatim: coordinator.estimatedExportSizeText)
+                        .font(.system(size: 12, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+            }
+            .disabled(coordinator.isExporting)
         }
     }
 
@@ -658,6 +699,7 @@ struct EditorSettingsPanel: View {
     private func settingPickerRow<SelectionValue: Hashable, Content: View>(
         _ label: LocalizedStringKey,
         selection: Binding<SelectionValue>,
+        width: CGFloat = 110,
         @ViewBuilder content: () -> Content
     ) -> some View {
         HStack {
@@ -667,7 +709,7 @@ struct EditorSettingsPanel: View {
             Picker("", selection: selection) {
                 content()
             }
-            .frame(width: 110)
+            .frame(width: width)
             .pickerStyle(.menu)
         }
         .padding(.horizontal, 14)

@@ -964,6 +964,7 @@ final class RecordingCoordinator {
         let options = ExportOptions(
             format: exportFormat,
             quality: settings.exportQuality,
+            codec: settings.videoExportCodec,
             destination: destURL
         )
 
@@ -1078,7 +1079,12 @@ final class RecordingCoordinator {
                 recordingAreaSize: recordingAreaSize == .zero ? naturalSize : recordingAreaSize
             )
 
-            let coordinator = EditorCoordinator(project: project, outputFormat: outputFormat)
+            let coordinator = EditorCoordinator(
+                project: project,
+                outputFormat: outputFormat,
+                initialQuality: settings.exportQuality,
+                initialCodec: settings.videoExportCodec
+            )
             coordinator.onClose = { [weak self] in
                 self?.editorWindow?.close()
                 self?.editorWindow = nil

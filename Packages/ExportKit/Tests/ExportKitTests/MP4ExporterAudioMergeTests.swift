@@ -14,7 +14,7 @@ import Testing
 struct MP4ExporterAudioMergeTests {
     @Test
     func exportMergesDualAudioTracksIntoOne() async throws {
-        let source = try DualAudioFixture.make()
+        let source = try await DualAudioFixture.make()
         defer { try? FileManager.default.removeItem(at: source) }
 
         let dest = FileManager.default.temporaryDirectory
@@ -36,7 +36,7 @@ struct MP4ExporterAudioMergeTests {
 
     @Test
     func exportPreservesSingleAudioTrack() async throws {
-        let source = try DualAudioFixture.make(audioTrackCount: 1)
+        let source = try await DualAudioFixture.make(audioTrackCount: 1)
         defer { try? FileManager.default.removeItem(at: source) }
 
         let dest = FileManager.default.temporaryDirectory

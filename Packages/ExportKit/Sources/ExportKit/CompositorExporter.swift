@@ -26,11 +26,7 @@ public struct SendableCIImage: @unchecked Sendable {
     public init(_ image: CIImage?) { self.image = image }
 }
 
-/// Exports a recording with visual effects baked in.
-///
-/// Uses `AVMutableVideoComposition` with a CIFilter handler for per-frame
-/// compositing via `FrameCompositor`. Audio is passed through automatically
-/// by `AVAssetExportSession`.
+/// Exports a recording with visual effects and cuts baked in, in a single pass.
 public enum CompositorExporter {
 
     public static func export(
@@ -44,126 +40,165 @@ public enum CompositorExporter {
         applyTrimRegions: Bool = true,
         destination: URL,
         quality: ExportQuality,
+        codec: VideoCodec = .h264,
         progress: (@Sendable (Double) -> Void)? = nil,
         status: (@Sendable (ExportStatus) -> Void)? = nil
     ) async throws -> URL {
-
-        let cursorImage = cursorImage.image
-        status?(ExportStatus(stage: .preparing, fractionCompleted: 0))
-
-        let asset = AVURLAsset(url: source)
-        let videoTracks = try await asset.loadTracks(withMediaType: .video)
-        guard let videoTrack = videoTracks.first else {
-            throw ExportError.frameExtractionFailed
-        }
-
-        let naturalSize = try await videoTrack.load(.naturalSize)
-        let nominalFPS = try await videoTrack.load(.nominalFrameRate)
-        let fps = nominalFPS > 0 ? nominalFPS : 30.0
-
-        let compositor = FrameCompositor(
-            sourceSize: naturalSize,
-            backgroundStyle: project.backgroundStyle,
-            outputScale: 1.0
+        let video = try await SourceVideo.load(from: AVURLAsset(url: source))
+        return try await SinglePassMP4Pipeline.export(
+            source: source,
+            trimRegions: applyTrimRegions ? project.trimRegions : [],
+            effects: FrameEffects(
+                sourceSize: video.displaySize,
+                backgroundStyle: project.backgroundStyle,
+                cursorTimeline: cursorTimeline,
+                zoomInterpolator: zoomInterpolator,
+                blurEffects: blurEffects,
+                cursorImage: cursorImage,
+                cursorOverlayProvider: cursorOverlayProvider
+            ),
+            quality: quality,
+            codec: codec,
+            destination: destination,
+            progress: progress,
+            status: status
         )
-        status?(ExportStatus(stage: .compositing, fractionCompleted: 0.08))
-        let outSize = compositor.outputSize
-        let ciContext = CIContext(options: [.useSoftwareRenderer: false])
-
-        // Build the video composition with per-frame CIFilter handler
-        let videoComposition = AVMutableVideoComposition()
-        videoComposition.renderSize = outSize
-        videoComposition.frameDuration = CMTime(value: 1, timescale: CMTimeScale(fps))
-
-        // Use the customVideoCompositorClass approach is complex; instead use
-        // the simpler CIFilter handler. But we must create it properly.
-        let filterComposition = try await AVMutableVideoComposition.videoComposition(
-            with: asset,
-            applyingCIFiltersWithHandler: { request in
-                let sourceImage = request.sourceImage
-                let timeSec = request.compositionTime.seconds
-                let sourceRect = CGRect(origin: .zero, size: naturalSize)
-
-                // Compute zoom
-                let cursorPos = cursorTimeline?.position(at: timeSec)
-                let zoomTransform: FrameTransform
-                if let interp = zoomInterpolator {
-                    let cp = cursorPos.map { (x: $0.x, y: $0.y) }
-                    zoomTransform = interp.transform(at: timeSec, cursorPosition: cp)
-                } else {
-                    zoomTransform = .identity
-                }
-
-                // Cursor image with click squeeze and idle fade applied
-                let scaledCursor: CIImage? = cursorImage.flatMap { cursorImg in
-                    cursorOverlayProvider.map { $0.styledCursor(cursorImg, at: timeSec) } ?? cursorImg
-                }
-
-                // Composite
-                let cgCursorPos = cursorPos.map { CGPoint(x: $0.x, y: $0.y) }
-                let composited = compositor.compose(
-                    frame: sourceImage.cropped(to: sourceRect),
-                    zoomTransform: zoomTransform,
-                    cursorPosition: cgCursorPos,
-                    cursorImage: scaledCursor,
-                    clickRipple: cursorImage.flatMap { cursorOverlayProvider?.rippleImage(at: timeSec, fullRadius: $0.extent.height * 1.3) },
-                    blurEffects: blurEffects,
-                    time: timeSec
-                )
-
-                // Ensure output extent starts at origin and matches renderSize
-                let outputRect = CGRect(origin: .zero, size: outSize)
-                let finalImage = composited.cropped(to: outputRect)
-
-                request.finish(with: finalImage, context: ciContext)
-            }
-        )
-
-        // Override renderSize and frameDuration on the composition returned by
-        // the convenience initializer (it defaults to naturalSize)
-        filterComposition.renderSize = outSize
-        filterComposition.frameDuration = CMTime(value: 1, timescale: CMTimeScale(fps))
-
-        // Export preset
-        let presetName = switch quality {
-        case .maximum: AVAssetExportPresetHighestQuality
-        case .social: AVAssetExportPreset1920x1080
-        case .web: AVAssetExportPreset1280x720
-        }
-
-        guard let session = AVAssetExportSession(asset: asset, presetName: presetName) else {
-            throw ExportError.exportSessionFailed("Could not create export session")
-        }
-
-        session.videoComposition = filterComposition
-        session.shouldOptimizeForNetworkUse = true
-
-        // Apply trim
-        let sortedTrims = project.trimRegions.sorted { $0.startTime < $1.startTime }
-        let effectiveStart = sortedTrims.filter { $0.startTime < 0.01 }.map(\.endTime).max() ?? 0
-        let duration = try await asset.load(.duration).seconds
-        let effectiveEnd = sortedTrims.filter { $0.endTime >= duration - 0.01 }.map(\.startTime).min() ?? duration
-
-        if applyTrimRegions && (effectiveStart > 0.01 || effectiveEnd < duration - 0.01) {
-            let cmStart = CMTime(seconds: effectiveStart, preferredTimescale: 600)
-            let cmDuration = CMTime(seconds: effectiveEnd - effectiveStart, preferredTimescale: 600)
-            session.timeRange = CMTimeRange(start: cmStart, duration: cmDuration)
-            status?(ExportStatus(stage: .trimming, fractionCompleted: 0.12))
-        }
-
-        try? FileManager.default.removeItem(at: destination)
-
-        do {
-            try await session.export(to: destination, as: .mp4)
-        } catch is CancellationError {
-            throw ExportError.cancelled
-        } catch {
-            throw ExportError.exportSessionFailed(error.localizedDescription)
-        }
-
-        status?(ExportStatus(stage: .finalizing, fractionCompleted: 1.0))
-        progress?(1.0)
-        return destination
     }
 
+    public static func exportGIF(
+        source: URL,
+        project: RecordingProject,
+        cursorTimeline: SmoothedCursorTimeline?,
+        zoomInterpolator: ZoomInterpolator?,
+        blurEffects: [RecordingEffectSegment] = [],
+        cursorImage: SendableCIImage = SendableCIImage(nil),
+        cursorOverlayProvider: CursorOverlayProvider? = nil,
+        applyTrimRegions: Bool = true,
+        destination: URL,
+        quality: ExportQuality,
+        progress: (@Sendable (Double) -> Void)? = nil,
+        status: (@Sendable (ExportStatus) -> Void)? = nil
+    ) async throws -> URL {
+        let video = try await SourceVideo.load(from: AVURLAsset(url: source))
+        return try await GIFExporter.export(
+            source: source,
+            trimRegions: applyTrimRegions ? project.trimRegions : [],
+            effects: FrameEffects(
+                sourceSize: video.displaySize,
+                backgroundStyle: project.backgroundStyle,
+                cursorTimeline: cursorTimeline,
+                zoomInterpolator: zoomInterpolator,
+                blurEffects: blurEffects,
+                cursorImage: cursorImage,
+                cursorOverlayProvider: cursorOverlayProvider
+            ),
+            quality: quality,
+            destination: destination,
+            progress: progress,
+            status: status
+        )
+    }
+}
+
+/// Everything needed to render one edited frame.
+struct FrameEffects: Sendable {
+    let sourceSize: CGSize
+    let compositor: FrameCompositor
+    let cursorTimeline: SmoothedCursorTimeline?
+    let zoomInterpolator: ZoomInterpolator?
+    let blurEffects: [RecordingEffectSegment]
+    let cursorImage: SendableCIImage
+    let cursorOverlayProvider: CursorOverlayProvider?
+
+    init(
+        sourceSize: CGSize,
+        backgroundStyle: BackgroundStyle,
+        cursorTimeline: SmoothedCursorTimeline?,
+        zoomInterpolator: ZoomInterpolator?,
+        blurEffects: [RecordingEffectSegment],
+        cursorImage: SendableCIImage,
+        cursorOverlayProvider: CursorOverlayProvider?
+    ) {
+        self.sourceSize = sourceSize
+        self.compositor = FrameCompositor(
+            sourceSize: sourceSize,
+            backgroundStyle: backgroundStyle,
+            outputScale: 1.0
+        )
+        self.cursorTimeline = cursorTimeline
+        self.zoomInterpolator = zoomInterpolator
+        self.blurEffects = blurEffects
+        self.cursorImage = cursorImage
+        self.cursorOverlayProvider = cursorOverlayProvider
+    }
+
+    /// Rendered frames are Rec. 709; the writer has to tag them the same way.
+    static var outputColorProperties: [String: Any] {
+        [
+            AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+            AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+            AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
+        ]
+    }
+
+    /// Effects are keyed to source time, so composition time goes through `timeline` first.
+    func makeVideoComposition(
+        for asset: AVAsset,
+        timeline: CompositionTimeline,
+        targetSize: CGSize,
+        fps: Double
+    ) async throws -> AVMutableVideoComposition {
+        let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+        let composition = try await AVMutableVideoComposition.videoComposition(
+            with: asset,
+            applyingCIFiltersWithHandler: { request in
+                let sourceTime = timeline.sourceTime(forCompositionTime: request.compositionTime.seconds)
+                let image = render(request.sourceImage, at: sourceTime, targetSize: targetSize)
+                request.finish(with: image, context: ciContext)
+            }
+        )
+        composition.renderSize = targetSize
+        composition.frameDuration = CMTime(value: 1, timescale: max(1, CMTimeScale(fps.rounded())))
+        composition.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
+        composition.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
+        composition.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
+        return composition
+    }
+
+    private func render(_ frame: CIImage, at time: TimeInterval, targetSize: CGSize) -> CIImage {
+        let cursorPosition = cursorTimeline?.position(at: time)
+        let zoomTransform = zoomInterpolator?.transform(
+            at: time,
+            cursorPosition: cursorPosition.map { (x: $0.x, y: $0.y) }
+        ) ?? .identity
+
+        // Click squeeze and idle fade are baked into the cursor image.
+        let cursor = cursorImage.image.map { image in
+            cursorOverlayProvider?.styledCursor(image, at: time) ?? image
+        }
+        let ripple = cursorImage.image.flatMap { image in
+            cursorOverlayProvider?.rippleImage(at: time, fullRadius: image.extent.height * 1.3)
+        }
+
+        var result = compositor.compose(
+            frame: frame.cropped(to: CGRect(origin: .zero, size: sourceSize)),
+            zoomTransform: zoomTransform,
+            cursorPosition: cursorPosition.map { CGPoint(x: $0.x, y: $0.y) },
+            cursorImage: cursor,
+            clickRipple: ripple,
+            blurEffects: blurEffects,
+            time: time
+        )
+
+        let outputSize = compositor.outputSize
+        if targetSize != outputSize {
+            // Fill rather than fit: rounding to even sizes would otherwise leave a hairline edge.
+            let scale = max(targetSize.width / outputSize.width, targetSize.height / outputSize.height)
+            result = result.transformed(
+                by: CGAffineTransform(scaleX: scale, y: scale),
+                highQualityDownsample: true
+            )
+        }
+        return result.cropped(to: CGRect(origin: .zero, size: targetSize))
+    }
 }

@@ -57,6 +57,12 @@ struct RecordingEditorView: View {
                 Text("The editor will close when the export is finished.")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
+
+                Button("Cancel") {
+                    coordinator.cancelExport()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 16)

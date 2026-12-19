@@ -653,6 +653,7 @@ final class HistoryCoordinator {
         }
 
         let quality = settings.exportQuality
+        let codec = settings.videoExportCodec
         let temporaryURL = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString)
             .appendingPathExtension(fileExtension)
@@ -661,7 +662,8 @@ final class HistoryCoordinator {
                 from: sourceURL,
                 to: temporaryURL,
                 format: format,
-                exportQuality: quality
+                exportQuality: quality,
+                codec: codec
             )
         }.value
         return PreparedUpload(
@@ -1266,13 +1268,15 @@ final class HistoryCoordinator {
         savePanelPresentation.present(panel) { destURL in
             guard let destURL else { return }
             let exportQuality = self.settings.exportQuality
+            let codec = self.settings.videoExportCodec
             Task.detached(priority: .utility) {
                 do {
                     try await Self.writeHistoryEntry(
                         from: sourceURL,
                         to: destURL,
                         as: fileFormat,
-                        exportQuality: exportQuality
+                        exportQuality: exportQuality,
+                        codec: codec
                     )
                 } catch {
                     print("Failed to save history entry to file: \(error)")
@@ -1370,20 +1374,21 @@ final class HistoryCoordinator {
         from sourceURL: URL,
         to destinationURL: URL,
         as fileFormat: FileFormat,
-        exportQuality: ExportQuality
+        exportQuality: ExportQuality,
+        codec: VideoCodec
     ) async throws {
         switch fileFormat {
         case .gif:
             if FileFormat(pathExtension: sourceURL.pathExtension) == .gif {
                 try copyItemReplacingExisting(from: sourceURL, to: destinationURL)
             } else {
-                try await exportVideo(from: sourceURL, to: destinationURL, format: .gif, exportQuality: exportQuality)
+                try await exportVideo(from: sourceURL, to: destinationURL, format: .gif, exportQuality: exportQuality, codec: codec)
             }
         case .mp4:
             if FileFormat(pathExtension: sourceURL.pathExtension) == .mp4 {
                 try copyItemReplacingExisting(from: sourceURL, to: destinationURL)
             } else {
-                try await exportVideo(from: sourceURL, to: destinationURL, format: .mp4, exportQuality: exportQuality)
+                try await exportVideo(from: sourceURL, to: destinationURL, format: .mp4, exportQuality: exportQuality, codec: codec)
             }
         case .png, .jpeg, .heic, .mov:
             try copyItemReplacingExisting(from: sourceURL, to: destinationURL)
@@ -1394,14 +1399,15 @@ final class HistoryCoordinator {
         from sourceURL: URL,
         to destinationURL: URL,
         format: ExportFormat,
-        exportQuality: ExportQuality
+        exportQuality: ExportQuality,
+        codec: VideoCodec
     ) async throws {
-        try removeExistingItemIfNeeded(at: destinationURL)
         _ = try await VideoExporter.export(
             source: sourceURL,
             options: ExportOptions(
                 format: format,
                 quality: exportQuality,
+                codec: codec,
                 destination: destinationURL
             )
         )
