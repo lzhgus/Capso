@@ -1,5 +1,6 @@
 import Testing
 import CoreGraphics
+import CoreImage
 @testable import EditorKit
 
 @Suite("ZoomInterpolator")
@@ -192,5 +193,149 @@ struct ZoomInterpolatorTests {
             #expect(abs(s - previous) < 0.02, "jumped at \(time) from \(previous) to \(s)")
             previous = s
         }
+    }
+
+    // MARK: - Cropped Follow-Cursor Zoom
+
+    @Test("Follow-cursor zoom maps focus and edge clamping into cropped coordinates")
+    func followCursorZoomMapsIntoCroppedCoordinates() {
+        let rightHalf = NormalizedRect(x: 0.5, y: 0.0, width: 0.5, height: 1.0)
+        let segment = ZoomSegment(startTime: 0.0, endTime: 10.0, zoomLevel: 2.0, focusMode: .followCursor)
+
+        // 1. Cursor at source (0.75, 0.5) is centered inside the right-half crop -> focus must be (0.5, 0.5).
+        let centeredTimeline = SmoothedCursorTimeline(
+            xs: Array(repeating: 0.75, count: 101),
+            ys: Array(repeating: 0.5, count: 101),
+            sampleInterval: 0.1,
+            duration: 10.0
+        )
+        let interpWithTimeline = ZoomInterpolator(
+            segments: [segment],
+            frameSize: Self.frameSize,
+            cursorTimeline: centeredTimeline,
+            cropRect: rightHalf
+        )
+        let tTimeline = interpWithTimeline.transform(at: 5.0, cursorPosition: (x: 0.75, y: 0.5))
+        #expect(abs(tTimeline.scale - 2.0) < 1e-9)
+        #expect(abs(tTimeline.translateX - 0.5) < 1e-9)
+        #expect(abs(tTimeline.translateY - 0.5) < 1e-9)
+
+        // Fallback path (no prebuilt cursorTimeline): must also remap cursorPosition into cropped space.
+        let interpFallback = ZoomInterpolator(
+            segments: [segment],
+            frameSize: Self.frameSize,
+            cursorTimeline: nil,
+            cropRect: rightHalf
+        )
+        let tFallback = interpFallback.transform(at: 5.0, cursorPosition: (x: 0.75, y: 0.5))
+        #expect(abs(tFallback.scale - 2.0) < 1e-9)
+        #expect(abs(tFallback.translateX - 0.5) < 1e-9)
+        #expect(abs(tFallback.translateY - 0.5) < 1e-9)
+
+        // Rebuilding an uncropped interpolator with `withCropRect` produces identical cropped focus.
+        let uncropped = ZoomInterpolator(
+            segments: [segment],
+            frameSize: Self.frameSize,
+            cursorTimeline: centeredTimeline
+        )
+        let remapped = uncropped.withCropRect(rightHalf, cursorTimeline: centeredTimeline)
+        let tRemapped = remapped.transform(at: 5.0, cursorPosition: (x: 0.75, y: 0.5))
+        #expect(abs(tRemapped.translateX - 0.5) < 1e-9)
+        #expect(abs(tRemapped.translateY - 0.5) < 1e-9)
+
+        // 2. Edge clamping in cropped space: source x = 0.55 maps to cropped x = 0.10 <= 0.25 -> snaps to 0.25.
+        let edgeTimeline = SmoothedCursorTimeline(
+            xs: Array(repeating: 0.55, count: 101),
+            ys: Array(repeating: 0.5, count: 101),
+            sampleInterval: 0.1,
+            duration: 10.0
+        )
+        let edgeInterpTimeline = ZoomInterpolator(
+            segments: [segment],
+            frameSize: Self.frameSize,
+            cursorTimeline: edgeTimeline,
+            cropRect: rightHalf
+        )
+        let tEdgeTimeline = edgeInterpTimeline.transform(at: 5.0, cursorPosition: (x: 0.55, y: 0.5))
+        #expect(abs(tEdgeTimeline.translateX - 0.25) < 1e-9)
+        #expect(abs(tEdgeTimeline.translateY - 0.5) < 1e-9)
+
+        let tEdgeFallback = interpFallback.transform(at: 5.0, cursorPosition: (x: 0.55, y: 0.5))
+        #expect(abs(tEdgeFallback.translateX - 0.25) < 1e-9)
+        #expect(abs(tEdgeFallback.translateY - 0.5) < 1e-9)
+
+        // 3. Manual focus remains in cropped coordinates untouched.
+        let manualSegment = ZoomSegment(startTime: 0.0, endTime: 10.0, zoomLevel: 2.0, focusMode: .manual(x: 0.5, y: 0.5))
+        let manualInterp = ZoomInterpolator(segments: [manualSegment], frameSize: Self.frameSize, cropRect: rightHalf)
+        let tManual = manualInterp.transform(at: 5.0, cursorPosition: nil)
+        #expect(abs(tManual.translateX - 0.5) < 1e-9)
+        #expect(abs(tManual.translateY - 0.5) < 1e-9)
+    }
+
+    @Test("FrameCompositor with right-half crop and 2x follow-cursor zoom centers marker at source (0.75, 0.5)")
+    func frameCompositorWithCroppedFollowCursorZoomCentersMarker() {
+        let sourceSize = CGSize(width: 200, height: 100)
+        let rightHalf = NormalizedRect(x: 0.5, y: 0.0, width: 0.5, height: 1.0)
+        let segment = ZoomSegment(startTime: 0.0, endTime: 10.0, zoomLevel: 2.0, focusMode: .followCursor)
+        let timeline = SmoothedCursorTimeline(
+            xs: Array(repeating: 0.75, count: 101),
+            ys: Array(repeating: 0.5, count: 101),
+            sampleInterval: 0.1,
+            duration: 10.0
+        )
+
+        let interpolator = ZoomInterpolator(
+            segments: [segment],
+            frameSize: sourceSize,
+            cursorTimeline: timeline,
+            cropRect: rightHalf
+        )
+        let compositor = FrameCompositor(
+            sourceSize: sourceSize,
+            backgroundStyle: BackgroundStyle(enabled: false),
+            outputScale: 1.0,
+            cropRect: rightHalf
+        )
+
+        // Build a 200x100 black image with a bright red 10x10 marker centered at source (0.75, 0.5) -> (150, 50).
+        let black = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 1))
+            .cropped(to: CGRect(origin: .zero, size: sourceSize))
+        let marker = CIImage(color: CIColor(red: 1, green: 0, blue: 0, alpha: 1))
+            .cropped(to: CGRect(x: 145, y: 45, width: 10, height: 10))
+        let sourceFrame = marker.composited(over: black).cropped(to: CGRect(origin: .zero, size: sourceSize))
+
+        let transform = interpolator.transform(at: 5.0, cursorPosition: (x: 0.75, y: 0.5))
+        let composed = compositor.compose(
+            frame: sourceFrame,
+            zoomTransform: transform,
+            cursorPosition: CGPoint(x: 0.75, y: 0.5),
+            cursorImage: nil
+        )
+
+        let outW = Int(compositor.outputSize.width)
+        let outH = Int(compositor.outputSize.height)
+        #expect(outW == 100)
+        #expect(outH == 100)
+
+        var rgba = [UInt8](repeating: 0, count: outW * outH * 4)
+        let ciContext = CIContext(options: [.workingColorSpace: CGColorSpaceCreateDeviceRGB()])
+        ciContext.render(
+            composed,
+            toBitmap: &rgba,
+            rowBytes: outW * 4,
+            bounds: CGRect(x: 0, y: 0, width: outW, height: outH),
+            format: .RGBA8,
+            colorSpace: CGColorSpaceCreateDeviceRGB()
+        )
+
+        func pixel(_ x: Int, _ y: Int) -> (r: UInt8, g: UInt8, b: UInt8) {
+            let off = (y * outW + x) * 4
+            return (rgba[off], rgba[off + 1], rgba[off + 2])
+        }
+
+        let center = pixel(outW / 2, outH / 2)
+        let leftEdge = pixel(2, outH / 2)
+        #expect(center.r > 220 && center.g < 30 && center.b < 30, "Expected red marker centered at output center, got \(center)")
+        #expect(leftEdge.r < 30 && leftEdge.g < 30 && leftEdge.b < 30, "Expected left edge to be black (not marker), got \(leftEdge)")
     }
 }

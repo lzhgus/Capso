@@ -2339,4 +2339,181 @@ struct UnifiedExportEngineTests {
         )
         try verifyUprightPortraitGIF(at: slicedGIFURL, label: "Sliced rotated GIF")
     }
+
+    @Test("Async HTML MP4 and GIF exports resample sparse unrotated videos independently of source timestamps", .timeLimit(.minutes(1)))
+    func sparseUnrotatedVideoResamplesHTMLOverlayBetweenSourceFrames() async throws {
+        final class RedSpyHTMLRasterizer: HTMLFrameRasterizing, @unchecked Sendable {
+            private let lock = NSLock()
+            private var localTimes: [TimeInterval] = []
+
+            func renderFrame(
+                payload: HTMLOverlayPayload,
+                localTime: TimeInterval,
+                duration: TimeInterval,
+                canvasSize: CGSize
+            ) async throws -> CIImage {
+                lock.withLock { localTimes.append(localTime) }
+                let rect = CGRect(origin: .zero, size: canvasSize)
+                return CIImage(color: CIColor(red: 1, green: 0, blue: 0, alpha: 1)).cropped(to: rect)
+            }
+
+            func recordedLocalTimes() -> [TimeInterval] {
+                lock.withLock { localTimes }
+            }
+        }
+
+        let width = 160
+        let height = 90
+        let sourceURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-sparse-html-source-\(UUID().uuidString).mov")
+        let mp4URL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-sparse-html-out-\(UUID().uuidString).mp4")
+        let gifURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-sparse-html-out-\(UUID().uuidString).gif")
+        defer {
+            try? FileManager.default.removeItem(at: sourceURL)
+            try? FileManager.default.removeItem(at: mp4URL)
+            try? FileManager.default.removeItem(at: gifURL)
+        }
+
+        // Write a real sparse unrotated 2-frame video: black frames ONLY at t = 0.0s and t = 1.8s, total duration 2.0s.
+        let writer = try AVAssetWriter(outputURL: sourceURL, fileType: .mov)
+        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: width,
+            AVVideoHeightKey: height,
+        ])
+        videoInput.expectsMediaDataInRealTime = false
+        writer.add(videoInput)
+
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: videoInput,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: width,
+                kCVPixelBufferHeightKey as String: height,
+            ]
+        )
+        #expect(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+
+        var pbOpt: CVPixelBuffer?
+        let pbStatus = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            width,
+            height,
+            kCVPixelFormatType_32BGRA,
+            [kCVPixelBufferCGImageCompatibilityKey: true,
+             kCVPixelBufferCGBitmapContextCompatibilityKey: true] as CFDictionary,
+            &pbOpt
+        )
+        #expect(pbStatus == kCVReturnSuccess)
+        let blackBuffer = try #require(pbOpt)
+        CVPixelBufferLockBaseAddress(blackBuffer, [])
+        if let base = CVPixelBufferGetBaseAddress(blackBuffer)?.assumingMemoryBound(to: UInt8.self) {
+            let bpr = CVPixelBufferGetBytesPerRow(blackBuffer)
+            for y in 0..<height {
+                let row = base.advanced(by: y * bpr)
+                for x in 0..<width {
+                    let off = x * 4
+                    row[off] = 0; row[off + 1] = 0; row[off + 2] = 0; row[off + 3] = 255
+                }
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(blackBuffer, [])
+
+        for ptsSeconds in [0.0, 1.8] {
+            while !videoInput.isReadyForMoreMediaData {
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            let pts = CMTime(seconds: ptsSeconds, preferredTimescale: 600)
+            #expect(adaptor.append(blackBuffer, withPresentationTime: pts))
+        }
+        videoInput.markAsFinished()
+        writer.endSession(atSourceTime: CMTime(seconds: 2.0, preferredTimescale: 600))
+        await writer.finishWriting()
+        #expect(writer.status == .completed)
+
+        // Verify fixture actually has 2 sparse source samples spanning ~2.0s.
+        let sourceAsset = AVURLAsset(url: sourceURL)
+        let sourceDuration = try await sourceAsset.load(.duration).seconds
+        #expect(sourceDuration >= 1.9 && sourceDuration <= 2.1, "Expected ~2.0s sparse fixture, got \(sourceDuration)s")
+
+        // HTML overlay active STRICTLY between the two source timestamps: [0.5, 1.2].
+        let htmlOverlay = RecordingEffectSegment(
+            startTime: 0.5,
+            endTime: 1.2,
+            payload: .htmlOverlay(HTMLOverlayPayload(
+                templateID: "sparse-test-red",
+                rect: .fullFrame
+            ))
+        )
+        var project = RecordingProject(
+            sourceVideoURL: sourceURL,
+            showsCursor: false,
+            videoDuration: sourceDuration,
+            videoSize: CGSize(width: width, height: height),
+            recordingAreaSize: CGSize(width: width, height: height),
+            backgroundStyle: BackgroundStyle(enabled: false)
+        )
+        project.effectSegments = [htmlOverlay]
+
+        // 1. MP4 export via async HTML pipeline
+        let mp4Spy = RedSpyHTMLRasterizer()
+        _ = try await CompositorExporter.export(
+            source: sourceURL,
+            project: project,
+            cursorTimeline: nil,
+            zoomInterpolator: nil,
+            destination: mp4URL,
+            quality: .maximum,
+            codec: .h264,
+            htmlRasterizer: mp4Spy
+        )
+
+        let mp4Times = mp4Spy.recordedLocalTimes()
+        #expect(mp4Times.count >= 10, "MP4 export must resample inside [0.5, 1.2] even with sparse source frames; got \(mp4Times.count) calls")
+        #expect(mp4Times.allSatisfy { $0 >= 0 && $0 <= 0.71 })
+
+        let mp4OverlayPixel = try await ExportTestFixtures.sampleFrameRGBA(url: mp4URL, at: 0.85)
+        let mp4PreOverlayPixel = try await ExportTestFixtures.sampleFrameRGBA(url: mp4URL, at: 0.2)
+        #expect(mp4OverlayPixel.r > 180 && mp4OverlayPixel.g < 60 && mp4OverlayPixel.b < 60, "MP4 frame at 0.85s must show red HTML overlay, got \(mp4OverlayPixel)")
+        #expect(mp4PreOverlayPixel.r < 40 && mp4PreOverlayPixel.g < 40 && mp4PreOverlayPixel.b < 40, "MP4 frame at 0.2s must remain black, got \(mp4PreOverlayPixel)")
+
+        // 2. GIF export via async HTML pipeline
+        let gifSpy = RedSpyHTMLRasterizer()
+        _ = try await CompositorExporter.exportGIF(
+            source: sourceURL,
+            project: project,
+            cursorTimeline: nil,
+            zoomInterpolator: nil,
+            destination: gifURL,
+            quality: .web,
+            htmlRasterizer: gifSpy
+        )
+
+        let gifTimes = gifSpy.recordedLocalTimes()
+        #expect(gifTimes.count >= 5, "GIF export must resample inside [0.5, 1.2] even with sparse source frames; got \(gifTimes.count) calls")
+        #expect(gifTimes.allSatisfy { $0 >= 0 && $0 <= 0.71 })
+
+        let gifSource = try #require(CGImageSourceCreateWithURL(gifURL as CFURL, nil))
+        let gifFrameCount = CGImageSourceGetCount(gifSource)
+        #expect(gifFrameCount >= 10, "Expected resampled GIF frames across 2.0s, got \(gifFrameCount)")
+
+        let firstGIFFrame = try #require(CGImageSourceCreateImageAtIndex(gifSource, 0, nil))
+        let firstPixel = ExportTestFixtures.sampleCenterRGBA(firstGIFFrame)
+        #expect(firstPixel.r < 40 && firstPixel.g < 40 && firstPixel.b < 40, "First GIF frame must be black, got \(firstPixel)")
+
+        var foundRedMiddleFrame = false
+        for idx in 1..<gifFrameCount {
+            if let frame = CGImageSourceCreateImageAtIndex(gifSource, idx, nil) {
+                let px = ExportTestFixtures.sampleCenterRGBA(frame)
+                if px.r > 180 && px.g < 60 && px.b < 60 {
+                    foundRedMiddleFrame = true
+                    break
+                }
+            }
+        }
+        #expect(foundRedMiddleFrame, "GIF export must contain red HTML overlay frames between sparse source timestamps")
+    }
 }

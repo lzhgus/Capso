@@ -343,9 +343,10 @@ final class MetalPreviewRenderer: NSObject {
         aspectRatio: CanvasAspectRatio = .auto,
         deviceFrame: DeviceFrameStyle = .none
     ) -> Bool {
+        let cropChanged = lastCropRect != cropRect
         let configChanged = lastSourceSize != sourceSize ||
             lastBackgroundStyle != backgroundStyle ||
-            lastCropRect != cropRect ||
+            cropChanged ||
             lastAspectRatio != aspectRatio ||
             lastDeviceFrame != deviceFrame
         lastSourceSize = sourceSize
@@ -353,6 +354,10 @@ final class MetalPreviewRenderer: NSObject {
         lastCropRect = cropRect
         lastAspectRatio = aspectRatio
         lastDeviceFrame = deviceFrame
+
+        if cropChanged {
+            rebuildZoomInterpolator()
+        }
 
         if let viewSize = idleView?.drawableSize, viewSize.width > 0, viewSize.height > 0 {
             currentDrawableSize = viewSize
@@ -440,7 +445,12 @@ final class MetalPreviewRenderer: NSObject {
     private func rebuildZoomInterpolator() {
         zoomInterpolator = zoomSegments.isEmpty
             ? nil
-            : ZoomInterpolator(segments: zoomSegments, frameSize: zoomFrameSize, cursorTimeline: cursorTimeline)
+            : ZoomInterpolator(
+                segments: zoomSegments,
+                frameSize: zoomFrameSize,
+                cursorTimeline: cursorTimeline,
+                cropRect: lastCropRect
+            )
         markCompositingDirty()
     }
 
@@ -488,6 +498,7 @@ final class MetalPreviewRenderer: NSObject {
     func updateCropRect(_ rect: NormalizedRect?) -> Bool {
         guard lastCropRect != rect else { return false }
         lastCropRect = rect
+        rebuildZoomInterpolator()
         if let backgroundStyle = lastBackgroundStyle,
            lastSourceSize.width > 0, lastSourceSize.height > 0,
            currentDrawableSize.width > 0, currentDrawableSize.height > 0 {

@@ -99,6 +99,10 @@ public enum CompositorExporter {
         }()
         let htmlSegments = project.effectSegments.filter { $0.kind == .htmlOverlay }
         let compositor = makeCompositor(for: built.orientedSize, project: project, quality: quality)
+        let effectiveZoomInterpolator = zoomInterpolator?.withCropRect(
+            project.cropRect,
+            cursorTimeline: cursorTimeline
+        )
         let effectiveCodec = VideoCodecSettings.resolvedCodec(for: codec)
 
         if let htmlRasterizer, !htmlSegments.isEmpty {
@@ -106,7 +110,7 @@ public enum CompositorExporter {
                 built: built,
                 compositor: compositor,
                 cursorTimeline: cursorTimeline,
-                zoomInterpolator: zoomInterpolator,
+                zoomInterpolator: effectiveZoomInterpolator,
                 effects: effectiveEffects,
                 subtitleCues: project.subtitleCues,
                 subtitleStyle: project.subtitleStyle,
@@ -125,7 +129,7 @@ public enum CompositorExporter {
             built: built,
             compositor: compositor,
             cursorTimeline: cursorTimeline,
-            zoomInterpolator: zoomInterpolator,
+            zoomInterpolator: effectiveZoomInterpolator,
             effects: effectiveEffects,
             subtitleCues: project.subtitleCues,
             subtitleStyle: project.subtitleStyle,
@@ -193,13 +197,17 @@ public enum CompositorExporter {
         }()
         let htmlSegments = project.effectSegments.filter { $0.kind == .htmlOverlay }
         let compositor = makeCompositor(for: built.orientedSize, project: project, quality: quality)
+        let effectiveZoomInterpolator = zoomInterpolator?.withCropRect(
+            project.cropRect,
+            cursorTimeline: cursorTimeline
+        )
 
         if let htmlRasterizer, !htmlSegments.isEmpty {
             return try await exportGIFWithAsyncHTMLPipeline(
                 built: built,
                 compositor: compositor,
                 cursorTimeline: cursorTimeline,
-                zoomInterpolator: zoomInterpolator,
+                zoomInterpolator: effectiveZoomInterpolator,
                 effects: effectiveEffects,
                 subtitleCues: project.subtitleCues,
                 subtitleStyle: project.subtitleStyle,
@@ -217,7 +225,7 @@ public enum CompositorExporter {
             built: built,
             compositor: compositor,
             cursorTimeline: cursorTimeline,
-            zoomInterpolator: zoomInterpolator,
+            zoomInterpolator: effectiveZoomInterpolator,
             effects: effectiveEffects,
             subtitleCues: project.subtitleCues,
             subtitleStyle: project.subtitleStyle,
@@ -351,7 +359,14 @@ public enum CompositorExporter {
         }
         writer.shouldOptimizeForNetworkUse = true
 
-        let videoOutput = try await makeUprightVideoReaderOutput(for: built, compVideo: compVideo)
+        let nominalFPS = built.nominalFrameRate.isFinite ? Double(built.nominalFrameRate) : 30.0
+        let effectiveFPS = max(30.0, min(60.0, nominalFPS))
+        let clampedFPS = max(1, Int32(effectiveFPS.rounded(.up)))
+        let videoOutput = try await makeUprightVideoReaderOutput(
+            for: built,
+            compVideo: compVideo,
+            targetFPS: effectiveFPS
+        )
         guard reader.canAdd(videoOutput) else {
             throw ExportError.exportSessionFailed("Could not add video reader output for HTML pipeline.")
         }
@@ -361,7 +376,7 @@ public enum CompositorExporter {
         let (videoInput, _) = try VideoCodecSettings.makeVideoWriterInput(
             for: writer,
             size: outSize,
-            fps: Double(built.nominalFrameRate),
+            fps: Double(clampedFPS),
             quality: quality,
             requestedCodec: codec
         )
@@ -424,6 +439,8 @@ public enum CompositorExporter {
         let timelineMap = built.timelineMap
         let postMixGain = built.postMixAudioGain
 
+        var frameSampler = VideoFrameSampler(output: videoOutput)
+        var frameIndex: Int64 = 0
         var videoDone = false
         var audioDone = (audioOutput == nil || audioInput == nil)
         var lastVideoPTS = CMTime.zero
@@ -459,19 +476,16 @@ public enum CompositorExporter {
                     continue
                 }
 
-                // Process next video frame (async HTML rasterization only on active HTML overlay timestamps).
+                // Sample video at constant output cadence (async HTML rasterization only on active overlay timestamps).
                 if !videoDone, videoInput.isReadyForMoreMediaData {
-                    if let sampleBuffer = videoOutput.copyNextSampleBuffer() {
-                        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-                        if pts.isValid { lastVideoPTS = pts }
-                        let outputTimeSec = pts.seconds.isFinite ? pts.seconds : 0
+                    let pts = CMTime(value: frameIndex, timescale: CMTimeScale(clampedFPS))
+                    let outputTimeSec = pts.seconds
+                    let withinDuration = frameIndex == 0 || outputTimeSec < totalDuration - 1e-4
+                    if withinDuration, let srcPixelBuffer = frameSampler.pixelBuffer(at: outputTimeSec) {
+                        lastVideoPTS = pts
+                        frameIndex += 1
                         let sourceTimeSec = timelineMap.sourceTime(forOutputTime: outputTimeSec)?.sourceTime
                             ?? max(0, outputTimeSec)
-
-                        guard let srcPixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
-                            madeProgress = true
-                            continue
-                        }
 
                         // Rasterize ONLY the HTML overlays active at `sourceTimeSec`.
                         let overlays = try await renderActiveHTMLOverlays(
@@ -577,6 +591,9 @@ public enum CompositorExporter {
             writer.cancelWriting()
             throw ExportError.exportSessionFailed(reader.error?.localizedDescription ?? "Reader failed.")
         }
+        if reader.status == .reading {
+            reader.cancelReading()
+        }
 
         tracker.report(stage: .finalizing, fraction: 0.97)
         await writer.finishWriting()
@@ -624,7 +641,12 @@ public enum CompositorExporter {
             throw ExportError.frameExtractionFailed
         }
 
-        let videoOutput = try await makeUprightVideoReaderOutput(for: built, compVideo: compVideo)
+        let targetFPS = max(1.0, config.targetFps)
+        let videoOutput = try await makeUprightVideoReaderOutput(
+            for: built,
+            compVideo: compVideo,
+            targetFPS: targetFPS
+        )
         guard reader.canAdd(videoOutput) else {
             throw ExportError.frameExtractionFailed
         }
@@ -645,7 +667,8 @@ public enum CompositorExporter {
         let outputRect = CGRect(origin: .zero, size: outSize)
         let timelineMap = built.timelineMap
 
-        var nextSampleTime: Double = 0
+        var frameSampler = VideoFrameSampler(output: videoOutput)
+        var sampleIndex = 0
         var pendingImage: CGImage?
         var writtenCentiseconds = 0
         var emittedCount = 0
@@ -659,17 +682,23 @@ public enum CompositorExporter {
         tracker.report(stage: .compositing, fraction: 0.08, forceEmit: true)
 
         do {
-            while reader.status == .reading {
+            while true {
                 if Task.isCancelled {
                     reader.cancelReading()
                     throw ExportError.cancelled
                 }
+                if reader.status == .failed {
+                    throw ExportError.frameExtractionFailed
+                }
 
-                guard let sampleBuffer = videoOutput.copyNextSampleBuffer() else { break }
-                let pts = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
-                guard pts.isFinite else { continue }
-                if pts < nextSampleTime { continue }
-                guard let srcPixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { continue }
+                let pts = Double(sampleIndex) / targetFPS
+                if sampleIndex > 0 && pts >= totalSeconds - 1e-4 {
+                    break
+                }
+                guard let srcPixelBuffer = frameSampler.pixelBuffer(at: pts) else {
+                    break
+                }
+                sampleIndex += 1
 
                 let sourceTimeSec = timelineMap.sourceTime(forOutputTime: pts)?.sourceTime
                     ?? max(0, pts)
@@ -708,7 +737,6 @@ public enum CompositorExporter {
                     emittedCount += 1
                 }
                 pendingImage = cgImage
-                nextSampleTime = Double(emittedCount + 1) / config.targetFps
 
                 tracker.reportPTS(
                     pts,
@@ -728,6 +756,9 @@ public enum CompositorExporter {
 
         if reader.status == .failed {
             throw ExportError.frameExtractionFailed
+        }
+        if reader.status == .reading {
+            reader.cancelReading()
         }
 
         if let last = pendingImage {
@@ -750,28 +781,82 @@ public enum CompositorExporter {
 
     // MARK: - Frame Composition Helpers
 
+    /// Independently samples frames from an `AVAssetReaderOutput` at arbitrary monotonically
+    /// increasing output timestamps, holding the active source frame across sparse timestamp
+    /// gaps (e.g. VFR or static-desktop recordings) and skipping intermediate frames when
+    /// downsampling (e.g. GIF exports).
+    private struct VideoFrameSampler {
+        private struct Sample {
+            let pts: Double
+            let sampleBuffer: CMSampleBuffer
+            let pixelBuffer: CVPixelBuffer
+        }
+
+        private let output: AVAssetReaderOutput
+        private var current: Sample?
+        private var next: Sample?
+        private var exhausted = false
+
+        init(output: AVAssetReaderOutput) {
+            self.output = output
+            self.next = Self.readNextValidSample(from: output)
+            if self.next == nil {
+                self.exhausted = true
+            }
+        }
+
+        mutating func pixelBuffer(at outputTime: Double) -> CVPixelBuffer? {
+            if current == nil {
+                guard let first = next else { return nil }
+                current = first
+                next = Self.readNextValidSample(from: output)
+                if next == nil { exhausted = true }
+            }
+
+            while !exhausted, let upcoming = next, upcoming.pts <= outputTime + 1e-4 {
+                current = upcoming
+                next = Self.readNextValidSample(from: output)
+                if next == nil { exhausted = true }
+            }
+
+            return current?.pixelBuffer
+        }
+
+        private static func readNextValidSample(from output: AVAssetReaderOutput) -> Sample? {
+            while let sampleBuffer = output.copyNextSampleBuffer() {
+                guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
+                    continue
+                }
+                let rawPTS = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
+                let pts = rawPTS.isFinite ? rawPTS : 0
+                return Sample(pts: pts, sampleBuffer: sampleBuffer, pixelBuffer: pixelBuffer)
+            }
+            return nil
+        }
+    }
+
     private static func makeUprightVideoReaderOutput(
         for built: BuiltExportComposition,
-        compVideo: AVMutableCompositionTrack
+        compVideo: AVMutableCompositionTrack,
+        targetFPS: Double
     ) async throws -> AVAssetReaderOutput {
         let pixelSettings: [String: Any] = [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
         ]
-        let isIdentityTransform = built.preferredTransform == .identity
-        if isIdentityTransform {
-            let trackOutput = AVAssetReaderTrackOutput(track: compVideo, outputSettings: pixelSettings)
-            trackOutput.alwaysCopiesSampleData = false
-            return trackOutput
-        } else {
-            let orientComp = try await AVMutableVideoComposition.videoComposition(withPropertiesOf: built.composition)
-            let compOutput = AVAssetReaderVideoCompositionOutput(
-                videoTracks: [compVideo],
-                videoSettings: pixelSettings
-            )
-            compOutput.videoComposition = orientComp
-            compOutput.alwaysCopiesSampleData = false
-            return compOutput
+        let videoComp = try await AVMutableVideoComposition.videoComposition(withPropertiesOf: built.composition)
+        let clampedFPS = max(1, Int32(targetFPS.rounded(.up)))
+        videoComp.frameDuration = CMTime(value: 1, timescale: CMTimeScale(clampedFPS))
+        if videoComp.renderSize.width <= 0 || videoComp.renderSize.height <= 0 {
+            videoComp.renderSize = built.orientedSize
         }
+
+        let compOutput = AVAssetReaderVideoCompositionOutput(
+            videoTracks: [compVideo],
+            videoSettings: pixelSettings
+        )
+        compOutput.videoComposition = videoComp
+        compOutput.alwaysCopiesSampleData = false
+        return compOutput
     }
 
     private static func composeBaseFrame(

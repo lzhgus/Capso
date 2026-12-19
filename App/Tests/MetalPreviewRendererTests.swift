@@ -974,6 +974,142 @@ final class MetalPreviewRendererTests: XCTestCase {
         XCTAssertEqual(renderer.recompositeCount, recompositesBefore + 1)
     }
 
+    func testUpdateCropRectRebuildsZoomInterpolatorAndCentersFollowCursorMarker() throws {
+        let sourceW = 200
+        let sourceH = 100
+        let sourceSize = CGSize(width: sourceW, height: sourceH)
+        let player = StubCurrentTimePlayer()
+        player.stubbedTime = CMTime(seconds: 2.0, preferredTimescale: 600)
+        let output = StubVideoOutput(pixelBufferAttributes: nil)
+
+        guard let renderer = MetalPreviewRenderer(player: player, videoOutput: output) else {
+            throw XCTSkip("Metal is unavailable")
+        }
+        let view = CountingDrawableMTKView(
+            frame: CGRect(x: 0, y: 0, width: 100, height: 100),
+            device: renderer.device
+        )
+        let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = view
+        defer { window.contentView = nil }
+        view.autoResizeDrawable = false
+        view.framebufferOnly = false
+        view.drawableSize = CGSize(width: 100, height: 100)
+        view.isPaused = true
+        view.enableSetNeedsDisplay = true
+        view.delegate = renderer
+
+        var latestTexture: MTLTexture?
+        renderer.onRenderedTextureForTesting = { sourceTexture, commandBuffer in
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: sourceTexture.pixelFormat,
+                width: sourceTexture.width,
+                height: sourceTexture.height,
+                mipmapped: false
+            )
+            descriptor.usage = [.shaderRead]
+            descriptor.storageMode = .shared
+            guard let copy = renderer.device.makeTexture(descriptor: descriptor),
+                  let blit = commandBuffer.makeBlitCommandEncoder() else { return }
+            blit.copy(
+                from: sourceTexture,
+                sourceSlice: 0,
+                sourceLevel: 0,
+                sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+                sourceSize: MTLSize(width: sourceTexture.width, height: sourceTexture.height, depth: 1),
+                to: copy,
+                destinationSlice: 0,
+                destinationLevel: 0,
+                destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0)
+            )
+            blit.endEncoding()
+            latestTexture = copy
+        }
+
+        // Build a 200x100 black pixel buffer with a bright red 12x12 marker at source (0.75, 0.5) -> (150, 50).
+        var bufferOpt: CVPixelBuffer?
+        let createStatus = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            sourceW,
+            sourceH,
+            kCVPixelFormatType_32BGRA,
+            [kCVPixelBufferMetalCompatibilityKey as String: true] as CFDictionary,
+            &bufferOpt
+        )
+        XCTAssertEqual(createStatus, kCVReturnSuccess)
+        let markerBuffer = try XCTUnwrap(bufferOpt)
+        CVPixelBufferLockBaseAddress(markerBuffer, [])
+        let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(markerBuffer)).assumingMemoryBound(to: UInt8.self)
+        let bpr = CVPixelBufferGetBytesPerRow(markerBuffer)
+        for y in 0..<sourceH {
+            for x in 0..<sourceW {
+                let off = y * bpr + x * 4
+                let inMarker = abs(x - 150) <= 5 && abs(y - 50) <= 5
+                base[off + 0] = 0
+                base[off + 1] = 0
+                base[off + 2] = inMarker ? 255 : 0
+                base[off + 3] = 255
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(markerBuffer, [])
+
+        // Start uncropped with a 2x follow-cursor zoom and cursor settled at source (0.75, 0.5).
+        let telemetry = CursorTelemetryData(
+            recordingAreaWidth: Double(sourceW),
+            recordingAreaHeight: Double(sourceH),
+            events: [
+                CursorEvent(timestamp: 0.0, x: 0.75, y: 0.5, type: .move),
+                CursorEvent(timestamp: 5.0, x: 0.75, y: 0.5, type: .move),
+            ]
+        )
+        let timeline = CursorSmoother(telemetry: telemetry, config: CursorSmoothingConfig())
+            .buildSmoothedTimeline(fps: 30, duration: 5.0)
+
+        renderer.updateCompositor(
+            sourceSize: sourceSize,
+            backgroundStyle: BackgroundStyle(enabled: false)
+        )
+        renderer.updateZoom(
+            segments: [ZoomSegment(startTime: 0.0, endTime: 5.0, zoomLevel: 2.0, focusMode: .followCursor)],
+            frameSize: sourceSize
+        )
+        renderer.updateCursorTimeline(timeline, revision: 1)
+
+        output.enqueue(markerBuffer)
+        view.draw()
+        renderer.waitUntilRenderedForTesting()
+
+        // Apply right-half crop via updateCropRect: must rebuild ZoomInterpolator so the marker centers.
+        let rightHalf = NormalizedRect(x: 0.5, y: 0.0, width: 0.5, height: 1.0)
+        XCTAssertTrue(renderer.updateCropRect(rightHalf))
+        XCTAssertFalse(renderer.updateCropRect(rightHalf))
+        view.draw()
+        renderer.waitUntilRenderedForTesting()
+
+        let texture = try XCTUnwrap(latestTexture)
+        let width = texture.width
+        let height = texture.height
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        texture.getBytes(
+            &bytes,
+            bytesPerRow: width * 4,
+            from: MTLRegionMake2D(0, 0, width, height),
+            mipmapLevel: 0
+        )
+
+        func pixel(x: Int, y: Int) -> (r: UInt8, g: UInt8, b: UInt8) {
+            let off = (y * width + x) * 4
+            return (bytes[off + 2], bytes[off + 1], bytes[off])
+        }
+
+        let center = pixel(x: width / 2, y: height / 2)
+        let leftEdge = pixel(x: 2, y: height / 2)
+        XCTAssertGreaterThan(center.r, 200, "Follow-cursor zoom after right-half crop must center red marker, got \(center)")
+        XCTAssertLessThan(center.g, 40)
+        XCTAssertLessThan(center.b, 40)
+        XCTAssertLessThan(leftEdge.r, 40, "Red marker must not be pushed to the left edge, got \(leftEdge)")
+    }
+
     private func makeFourQuadrantPixelBuffer(width: Int, height: Int) throws -> CVPixelBuffer {
         var buffer: CVPixelBuffer?
         let status = CVPixelBufferCreate(

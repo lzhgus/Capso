@@ -2256,13 +2256,15 @@ final class EditorCoordinator {
 
         let zoomSegments = project.zoomSegments
         let videoSize = project.videoSize
+        let cropRect = project.cropRect
         let zoomInterpolator: ZoomInterpolator?
         if !zoomSegments.isEmpty {
             zoomInterpolator = await Task.detached(priority: .userInitiated) {
                 ZoomInterpolator(
                     segments: zoomSegments,
                     frameSize: videoSize,
-                    cursorTimeline: cursorTimeline
+                    cursorTimeline: cursorTimeline,
+                    cropRect: cropRect
                 )
             }.value
         } else {

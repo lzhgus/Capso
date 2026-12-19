@@ -23,15 +23,47 @@ public struct CursorFollowPath: Sendable {
 
     let waypoints: [Waypoint]
 
-    public init(timeline: SmoothedCursorTimeline, from start: TimeInterval, to end: TimeInterval) {
+    /// Returns the clamped active crop rectangle, or `nil` when full-frame or degenerate.
+    public static func effectiveCropRect(_ cropRect: NormalizedRect?) -> NormalizedRect? {
+        guard let rawCrop = cropRect else { return nil }
+        let clamped = rawCrop.clamped()
+        guard clamped.width > 1e-6, clamped.height > 1e-6 else { return nil }
+        let isFull = abs(clamped.x) < 1e-6 &&
+            abs(clamped.y) < 1e-6 &&
+            abs(clamped.width - 1.0) < 1e-6 &&
+            abs(clamped.height - 1.0) < 1e-6
+        return isFull ? nil : clamped
+    }
+
+    /// Maps a full-source normalized point `[0, 1]²` into cropped `[0, 1]²` coordinates.
+    public static func mapToCroppedSpace(
+        _ point: (x: Double, y: Double),
+        cropRect: NormalizedRect?
+    ) -> (x: Double, y: Double) {
+        guard let crop = effectiveCropRect(cropRect) else {
+            return point
+        }
+        return (
+            x: min(1.0, max(0.0, (point.x - crop.x) / crop.width)),
+            y: min(1.0, max(0.0, (point.y - crop.y) / crop.height))
+        )
+    }
+
+    public init(
+        timeline: SmoothedCursorTimeline,
+        from start: TimeInterval,
+        to end: TimeInterval,
+        cropRect: NormalizedRect? = nil
+    ) {
         guard start <= end else {
             self.waypoints = []
             return
         }
+        let resolvedCrop = Self.effectiveCropRect(cropRect)
         var builder = WaypointBuilder()
         var t = start
         while t <= end {
-            let p = timeline.position(at: t)
+            let p = Self.mapToCroppedSpace(timeline.position(at: t), cropRect: resolvedCrop)
             builder.consume(Waypoint(time: t, x: p.x, y: p.y))
             t += Self.sampleInterval
         }
