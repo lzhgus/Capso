@@ -25,11 +25,12 @@ struct RecordingEditorView: View {
 
                 VStack(spacing: 8) {
                     EditorPlaybackControls(coordinator: coordinator)
+                        .frame(height: 32)
                     EditorTimelineView(coordinator: coordinator)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
-                .frame(height: 262)
+                .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 

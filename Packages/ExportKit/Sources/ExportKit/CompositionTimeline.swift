@@ -158,7 +158,7 @@ extension CompositionTimeline {
                 let start = at + scaled(part.start - range.start, rate: rate)
                 let end = at + scaled(part.end - range.start, rate: rate)
                 try track.insertTimeRange(part, of: sourceTrack, at: start)
-                if rate != 1 {
+                if rate != 1, end > start {
                     track.scaleTimeRange(CMTimeRange(start: start, duration: part.duration), toDuration: end - start)
                 }
                 isEmpty = false

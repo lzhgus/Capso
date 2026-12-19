@@ -32,7 +32,8 @@ struct EffectsTrackView: View {
                 effectLane(.blur, title: "Blur", trackWidth: trackWidth)
                 effectLane(.speed, title: "Speed", trackWidth: trackWidth)
             }
-            .padding(6)
+            // None at the sides: the lanes share their time scale with the track above.
+            .padding(.vertical, 6)
             .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
             .contentShape(Rectangle())
             .onTapGesture {
@@ -103,9 +104,7 @@ struct EffectsTrackView: View {
     }
 
     private func effectSegmentView(_ segment: RecordingEffectSegment, trackWidth: Double) -> some View {
-        let startX = timeToX(segment.startTime, in: trackWidth)
-        let endX = timeToX(segment.endTime, in: trackWidth)
-        let width = max(28, endX - startX)
+        let (x, width) = capsuleSpan(from: segment.startTime, to: segment.endTime, in: trackWidth)
         let isSelected = coordinator.selectedEffectSegmentID == segment.id
         let color = color(for: segment.kind)
 
@@ -141,7 +140,7 @@ struct EffectsTrackView: View {
             }
         }
         .frame(width: width, height: laneHeight - 4)
-        .offset(x: startX)
+        .offset(x: x)
         .gesture(dragToMoveGesture(segment: segment, trackWidth: trackWidth))
         .onTapGesture {
             coordinator.selectedEffectSegmentID = segment.id
@@ -164,9 +163,7 @@ struct EffectsTrackView: View {
     }
 
     private func cutSegmentView(_ cut: TrimRegion, trackWidth: Double) -> some View {
-        let startX = timeToX(cut.startTime, in: trackWidth)
-        let endX = timeToX(cut.endTime, in: trackWidth)
-        let width = max(28, endX - startX)
+        let (x, width) = capsuleSpan(from: cut.startTime, to: cut.endTime, in: trackWidth)
         let isSelected = coordinator.selectedCutRegionID == cut.id
 
         return ZStack {
@@ -197,7 +194,7 @@ struct EffectsTrackView: View {
             }
         }
         .frame(width: width, height: laneHeight - 4)
-        .offset(x: startX)
+        .offset(x: x)
         .gesture(cutDragGesture(cut: cut, trackWidth: trackWidth))
         .onTapGesture {
             coordinator.selectedCutRegionID = cut.id
@@ -356,6 +353,15 @@ struct EffectsTrackView: View {
         case .speed(let payload):
             payload.formattedRate
         }
+    }
+
+    /// Short segments are drawn wider than they last, without leaving the track.
+    private func capsuleSpan(
+        from start: TimeInterval, to end: TimeInterval, in trackWidth: Double
+    ) -> (x: Double, width: Double) {
+        let startX = timeToX(start, in: trackWidth)
+        let width = max(28, timeToX(end, in: trackWidth) - startX)
+        return (max(0, min(startX, trackWidth - width)), width)
     }
 
     private func timeToX(_ time: TimeInterval, in width: Double) -> Double {

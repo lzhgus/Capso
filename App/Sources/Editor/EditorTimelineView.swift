@@ -162,6 +162,8 @@ struct EditorTimelineView: View {
                     .foregroundStyle(.secondary)
             }
         }
+        // Reserved even when empty, so the tracks don't move when a text appears.
+        .frame(height: 14)
     }
 
     // MARK: - Time Markers
