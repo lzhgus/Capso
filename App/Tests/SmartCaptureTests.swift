@@ -1,5 +1,6 @@
 import AppKit
 @preconcurrency import AVFoundation
+import EffectsKit
 import ImageIO
 import Observation
 import os
@@ -779,6 +780,127 @@ final class SmartCaptureTests: XCTestCase {
         XCTAssertTrue(editor.needsRecordingSave, "A truncated export is no longer a recoverable copy")
         try FileManager.default.removeItem(at: destination)
         XCTAssertTrue(editor.needsRecordingSave)
+    }
+
+    func testCancelledRestartWithAnEditingTeleprompterRestoresTheTakeAfterOneEscape() async throws {
+        let suite = "RecordingCountdown.\(UUID().uuidString)"
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        settings.showCountdown = true
+        settings.teleprompterText = ""
+        settings.showKeyPressesWhileRecording = false
+        settings.hideDesktopIconsWhileRecording = false
+        let source = try EditorVideoFixture.make()
+        let recording = RecordingCoordinator(settings: settings)
+        defer {
+            recording.cancelPendingRecordingFlowForTesting()
+            recording.hideRecordingUIForTesting()
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: source)
+        }
+        recording.startRecordingFlow(
+            withSelectedArea: CGRect(x: 40, y: 40, width: 640, height: 360), screen: try XCTUnwrap(NSScreen.main)
+        )
+        let request = try XCTUnwrap(recording.toolbarWindowForTesting).toolbarState.request()
+        recording.startRecorderForTesting = { _, _ in
+            XCTFail("Escape should prevent the next recorder from starting")
+            throw CancellationError()
+        }
+        recording.startRecordingForTesting(request)
+        recording.cancelPendingRecordingFlowForTesting()
+        recording.toggleTeleprompter()
+        let result = RecordingResult(fileURL: source, duration: 0.4, format: .video, size: CGSize(width: 160, height: 120))
+        recording.restartAfterStop(result, request: request)
+        XCTAssertTrue(try XCTUnwrap(recording.teleprompterWindowForTesting).state.isEditing)
+        recording.cancelPendingRecordingFlowForTesting()
+        for _ in 0..<100 where recording.recordingPreviewWindow == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let preview = try XCTUnwrap(recording.recordingPreviewWindow)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+        preview.requestClose()
+        preview.onDiscard?()
+    }
+
+    func testFailedRestartRestoresAnEditorRecordingWithItsCursorPolicy() async throws {
+        let suite = "RecordingRestartEditor.\(UUID().uuidString)"
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        settings.showCountdown = false
+        settings.showCursor = true
+        settings.showKeyPressesWhileRecording = false
+        settings.hideDesktopIconsWhileRecording = false
+        let source = try EditorVideoFixture.make()
+        let telemetry = source.appendingPathExtension("cursor.json")
+        let track = CursorTelemetryData(
+            recordingAreaWidth: 160, recordingAreaHeight: 120,
+            events: [CursorEvent(timestamp: 0.1, x: 0.4, y: 0.5, type: .move)]
+        )
+        try JSONEncoder().encode(track).write(to: telemetry)
+        let recording = RecordingCoordinator(settings: settings)
+        defer {
+            recording.editorWindow?.close()
+            recording.hideRecordingUIForTesting()
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: telemetry)
+            try? FileManager.default.removeItem(at: source)
+        }
+        let request = RecordingRequest(
+            profile: settings.recordingProfile(for: .mp4), completion: .edit,
+            cameraEnabled: false, cameraDeviceID: nil, micEnabled: false,
+            microphoneDeviceID: nil, systemAudioEnabled: false
+        )
+        recording.startRecorderForTesting = { config, _ in
+            XCTAssertFalse(config.showCursor)
+            settings.showCursor = false
+            throw RecordingError.writerFailedToStart
+        }
+        let result = RecordingResult(fileURL: source, duration: 0.4, format: .video, size: CGSize(width: 160, height: 120))
+        recording.restartAfterStop(result, request: request, cursorTelemetryURL: telemetry)
+        await recording.recordingStartupTaskForTesting?.value
+        for _ in 0..<100 where recording.editorWindow == nil && recording.recordingPreviewWindow == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertNil(recording.recordingPreviewWindow)
+        let editor = try XCTUnwrap(recording.editorCoordinator)
+        XCTAssertEqual(editor.project.sourceVideoURL, source)
+        XCTAssertEqual(editor.project.cursorTelemetryURL, telemetry)
+        await editor.waitForTelemetryReady()
+        XCTAssertNotNil(editor.cursorOverlayProvider)
+        XCTAssertTrue(editor.shouldRenderCursorOverlay)
+        XCTAssertTrue(editor.needsRecordingSave)
+    }
+
+    func testRestoredPreviewKeepsItsDisplayWhenANewSelectionStarts() async throws {
+        let screens = NSScreen.screens
+        try XCTSkipUnless(screens.count >= 2, "Requires two displays.")
+        let suite = "RecordingPreviewDisplay.\(UUID().uuidString)"
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        settings.showCountdown = true
+        settings.quickAccessFollowsPointer = false
+        settings.showKeyPressesWhileRecording = false
+        settings.hideDesktopIconsWhileRecording = false
+        let source = try EditorVideoFixture.make()
+        let recording = RecordingCoordinator(settings: settings)
+        defer {
+            recording.cancelPendingRecordingFlowForTesting()
+            recording.hideRecordingUIForTesting()
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: source)
+        }
+        let rect = CGRect(x: 40, y: 40, width: 640, height: 360)
+        recording.startRecordingFlow(withSelectedArea: rect, screen: screens[0])
+        let request = try XCTUnwrap(recording.toolbarWindowForTesting).toolbarState.request()
+        recording.cancelPendingRecordingFlowForTesting()
+        let result = RecordingResult(fileURL: source, duration: 0.4, format: .video, size: CGSize(width: 160, height: 120))
+        recording.restartAfterStop(result, request: request)
+        recording.cancelPendingRecordingFlowForTesting()
+        recording.startRecordingFlow(withSelectedArea: rect, screen: screens[1])
+        for _ in 0..<100 where recording.recordingPreviewWindow == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let preview = try XCTUnwrap(recording.recordingPreviewWindow)
+        XCTAssertEqual(preview.targetScreen.displayID, screens[0].displayID)
+        preview.requestClose()
+        preview.onDiscard?()
     }
 
     func testRestartPreservesPreviousTakeUntilTheNewRecorderStarts() async throws {
