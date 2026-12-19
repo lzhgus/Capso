@@ -177,6 +177,11 @@ public struct ProjectUndoStack: Sendable {
         return next
     }
 
+    /// Replaces the active snapshot in-place without recording a new undo step.
+    public mutating func replaceCurrent(_ snapshot: RecordingProject) {
+        current = snapshot
+    }
+
     /// Replaces the current snapshot and clears all undo/redo history and coalescing state.
     public mutating func reset(to state: RecordingProject) {
         current = state

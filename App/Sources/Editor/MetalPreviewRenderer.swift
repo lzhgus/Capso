@@ -93,15 +93,18 @@ final class MetalPreviewRenderer: NSObject {
     private var compositor: FrameCompositor?
     private var lastSourceSize: CGSize = .zero
     private var lastBackgroundStyle: EditorKit.BackgroundStyle?
+    private var lastCropRect: NormalizedRect?
+    private var lastAspectRatio: CanvasAspectRatio = .auto
+    private var lastDeviceFrame: DeviceFrameStyle = .none
     private var lastOutputScale: CGFloat = 1.0
     private var currentDrawableSize: CGSize = .zero
     private var zoomInterpolator: ZoomInterpolator?
     private var zoomSegments: [ZoomSegment] = []
     private var zoomFrameSize: CGSize = .zero
-    private var blurEffects: [RecordingEffectSegment] = []
-    private var spotlightEffects: [RecordingEffectSegment] = []
+    private var allEffects: [RecordingEffectSegment] = []
     private var htmlOverlayEffects: [RecordingEffectSegment] = []
-    private var cropRect: NormalizedRect?
+    private var subtitleCues: [SubtitleCue] = []
+    private var subtitleStyle: SubtitleStyle = .default
     private var cursorTimeline: SmoothedCursorTimeline?
     private var cursorTimelineRevision: Int = -1
     private var cursorCIImage: CIImage?
@@ -161,9 +164,9 @@ final class MetalPreviewRenderer: NSObject {
     private var hasTimeVaryingOverlays: Bool {
         cursorTimeline != nil ||
             zoomInterpolator != nil ||
-            !blurEffects.isEmpty ||
-            !spotlightEffects.isEmpty ||
-            !htmlOverlayEffects.isEmpty
+            !allEffects.isEmpty ||
+            !htmlOverlayEffects.isEmpty ||
+            (subtitleStyle.enabled && !subtitleCues.isEmpty)
     }
 
     private static func resolvedTimeSeconds(_ primary: CMTime, fallback: CMTime?) -> TimeInterval? {
@@ -210,13 +213,26 @@ final class MetalPreviewRenderer: NSObject {
 
     // MARK: - Public API
 
-    /// Creates (or recreates) the `FrameCompositor` when source size, background, or
-    /// quantized drawable preview scale changes.
+    /// Creates (or recreates) the `FrameCompositor` when source size, background,
+    /// crop, aspect ratio, device frame, or quantized drawable preview scale changes.
     @discardableResult
-    func updateCompositor(sourceSize: CGSize, backgroundStyle: EditorKit.BackgroundStyle) -> Bool {
-        let sizeOrStyleChanged = lastSourceSize != sourceSize || lastBackgroundStyle != backgroundStyle
+    func updateCompositor(
+        sourceSize: CGSize,
+        backgroundStyle: EditorKit.BackgroundStyle,
+        cropRect: NormalizedRect? = nil,
+        aspectRatio: CanvasAspectRatio = .auto,
+        deviceFrame: DeviceFrameStyle = .none
+    ) -> Bool {
+        let configChanged = lastSourceSize != sourceSize ||
+            lastBackgroundStyle != backgroundStyle ||
+            lastCropRect != cropRect ||
+            lastAspectRatio != aspectRatio ||
+            lastDeviceFrame != deviceFrame
         lastSourceSize = sourceSize
         lastBackgroundStyle = backgroundStyle
+        lastCropRect = cropRect
+        lastAspectRatio = aspectRatio
+        lastDeviceFrame = deviceFrame
 
         if let viewSize = idleView?.drawableSize, viewSize.width > 0, viewSize.height > 0 {
             currentDrawableSize = viewSize
@@ -225,7 +241,7 @@ final class MetalPreviewRenderer: NSObject {
         // Wait until a real drawableSize is known before rasterizing masks/shadows,
         // avoiding a throwaway full-4K compositor during initial view construction.
         guard currentDrawableSize.width > 0, currentDrawableSize.height > 0 else {
-            if sizeOrStyleChanged {
+            if configChanged {
                 compositor = nil
                 markCompositingDirty()
                 return true
@@ -237,9 +253,9 @@ final class MetalPreviewRenderer: NSObject {
             sourceSize: sourceSize,
             drawableSize: currentDrawableSize,
             backgroundStyle: backgroundStyle,
-            currentScale: sizeOrStyleChanged ? nil : lastOutputScale
+            currentScale: configChanged ? nil : lastOutputScale
         )
-        if !sizeOrStyleChanged, compositor != nil, lastOutputScale == targetScale {
+        if !configChanged, compositor != nil, lastOutputScale == targetScale {
             return false
         }
         rebuildCompositor(sourceSize: sourceSize, backgroundStyle: backgroundStyle, outputScale: targetScale)
@@ -255,7 +271,10 @@ final class MetalPreviewRenderer: NSObject {
         compositor = FrameCompositor(
             sourceSize: sourceSize,
             backgroundStyle: backgroundStyle,
-            outputScale: outputScale
+            outputScale: outputScale,
+            cropRect: lastCropRect,
+            aspectRatio: lastAspectRatio,
+            deviceFrame: lastDeviceFrame
         )
         compositorRebuildCount += 1
         markCompositingDirty()
@@ -307,18 +326,20 @@ final class MetalPreviewRenderer: NSObject {
 
     @discardableResult
     func updateEffects(_ effects: [RecordingEffectSegment]) -> Bool {
-        let nextBlurEffects = effects.filter { $0.kind == .blur }
-        let nextSpotlightEffects = effects.filter { $0.kind == .spotlight }
+        let nextCompositorEffects = effects.filter {
+            switch $0.kind {
+            case .blur, .spotlight, .motion3d, .sticker: return true
+            case .zoom, .htmlOverlay: return false
+            }
+        }
         let nextHTMLEffects = effects.filter { $0.kind == .htmlOverlay }
 
-        let changed = blurEffects != nextBlurEffects ||
-            spotlightEffects != nextSpotlightEffects ||
+        let changed = allEffects != nextCompositorEffects ||
             htmlOverlayEffects != nextHTMLEffects
         guard changed else { return false }
 
         let htmlChanged = htmlOverlayEffects != nextHTMLEffects
-        blurEffects = nextBlurEffects
-        spotlightEffects = nextSpotlightEffects
+        allEffects = nextCompositorEffects
         htmlOverlayEffects = nextHTMLEffects
 
         if htmlChanged {
@@ -331,8 +352,28 @@ final class MetalPreviewRenderer: NSObject {
 
     @discardableResult
     func updateCropRect(_ rect: NormalizedRect?) -> Bool {
-        guard cropRect != rect else { return false }
-        cropRect = rect
+        guard lastCropRect != rect else { return false }
+        lastCropRect = rect
+        if let backgroundStyle = lastBackgroundStyle,
+           lastSourceSize.width > 0, lastSourceSize.height > 0,
+           currentDrawableSize.width > 0, currentDrawableSize.height > 0 {
+            rebuildCompositor(
+                sourceSize: lastSourceSize,
+                backgroundStyle: backgroundStyle,
+                outputScale: lastOutputScale
+            )
+        } else {
+            compositor = nil
+            markCompositingDirty()
+        }
+        return true
+    }
+
+    @discardableResult
+    func updateSubtitles(cues: [SubtitleCue], style: SubtitleStyle) -> Bool {
+        guard subtitleCues != cues || subtitleStyle != style else { return false }
+        subtitleCues = cues
+        subtitleStyle = style
         markCompositingDirty()
         return true
     }
@@ -406,10 +447,15 @@ final class MetalPreviewRenderer: NSObject {
             return
         }
 
-        let workItems: [(id: UUID, payload: HTMLOverlayPayload, localTime: TimeInterval, duration: TimeInterval)] = activeSegments.compactMap { seg in
+        let workItems: [(id: UUID, payload: HTMLOverlayPayload, localTime: TimeInterval, duration: TimeInterval, renderSize: CGSize)] = activeSegments.compactMap { seg in
             guard case .htmlOverlay(let payload) = seg.payload else { return nil }
             let localTime = max(0, time - seg.startTime)
-            return (seg.id, payload, localTime, max(0.01, seg.duration))
+            let targetRect = payload.rect.cgRect(in: canvasSize)
+            let renderSize = CGSize(
+                width: max(1, targetRect.width.rounded()),
+                height: max(1, targetRect.height.rounded())
+            )
+            return (seg.id, payload, localTime, max(0.01, seg.duration), renderSize)
         }
 
         htmlRefreshTask?.cancel()
@@ -421,7 +467,7 @@ final class MetalPreviewRenderer: NSObject {
                     payload: item.payload,
                     localTime: item.localTime,
                     duration: item.duration,
-                    canvasSize: canvasSize
+                    canvasSize: item.renderSize
                 ) {
                     rendered.append(CachedHTMLOverlayFrame(id: item.id, image: image, rect: item.payload.rect))
                 }
@@ -690,65 +736,32 @@ final class MetalPreviewRenderer: NSObject {
             cursorOverlayProvider.map { $0.styledCursor(cursorImg, at: time) } ?? cursorImg
         }
 
-        var composed = comp.compose(
+        let clickRipple: CIImage? = cursorCIImage.flatMap { cursorImg in
+            guard let provider = cursorOverlayProvider else { return nil }
+            if provider.styleConfig.clickRippleRadius > 0 {
+                return provider.rippleImage(at: time)
+            }
+            return provider.rippleImage(at: time, fullRadius: cursorImg.extent.height * 1.3)
+        }
+
+        let activeCue: SubtitleCue? = subtitleStyle.enabled
+            ? subtitleCues.first(where: { $0.contains(time) })
+            : nil
+
+        let overlays = cachedHTMLOverlays.map { (image: $0.image, rect: $0.rect) }
+
+        return comp.compose(
             frame: raw,
             zoomTransform: zoomTransform,
             cursorPosition: cursorPos,
             cursorImage: scaledCursor,
-            clickRipple: cursorCIImage.flatMap { cursorOverlayProvider?.rippleImage(at: time, fullRadius: $0.extent.height * 1.3) },
-            blurEffects: blurEffects,
-            time: time
+            clickRipple: clickRipple,
+            time: time,
+            effects: allEffects,
+            subtitleCue: activeCue,
+            subtitleStyle: subtitleStyle,
+            htmlOverlays: overlays
         )
-
-        // Live preview Spotlight dimming (until W5 FrameCompositor extension merges in W9)
-        if !spotlightEffects.isEmpty {
-            composed = applyPreviewSpotlight(to: composed, at: time)
-        }
-
-        // Composite any cached 30fps-refreshed HTML overlay frames
-        if !cachedHTMLOverlays.isEmpty {
-            composed = applyCachedHTMLOverlays(to: composed)
-        }
-
-        return composed
-    }
-
-    private func applyPreviewSpotlight(to image: CIImage, at time: TimeInterval) -> CIImage {
-        var result = image
-        let extent = image.extent
-        guard extent.width > 0, extent.height > 0 else { return result }
-
-        for effect in spotlightEffects where effect.contains(time) {
-            guard case .spotlight(let payload) = effect.payload else { continue }
-            let cutout = payload.rect.cgRect(in: extent.size)
-            let dimColor = CIColor(red: 0, green: 0, blue: 0, alpha: CGFloat(payload.dimOpacity))
-            let dimmed = CIImage(color: dimColor).cropped(to: extent).composited(over: result)
-            let highlight = result.cropped(to: cutout)
-            result = highlight.composited(over: dimmed).cropped(to: extent)
-        }
-        return result
-    }
-
-    private func applyCachedHTMLOverlays(to image: CIImage) -> CIImage {
-        var result = image
-        let extent = image.extent
-        guard extent.width > 0, extent.height > 0 else { return result }
-
-        for overlay in cachedHTMLOverlays {
-            let targetRect = overlay.rect.cgRect(in: extent.size)
-            let srcExtent = overlay.image.extent
-            guard srcExtent.width > 0, srcExtent.height > 0, targetRect.width > 0, targetRect.height > 0 else {
-                continue
-            }
-            let sx = targetRect.width / srcExtent.width
-            let sy = targetRect.height / srcExtent.height
-            let placed = overlay.image
-                .transformed(by: CGAffineTransform(translationX: -srcExtent.origin.x, y: -srcExtent.origin.y))
-                .transformed(by: CGAffineTransform(scaleX: sx, y: sy))
-                .transformed(by: CGAffineTransform(translationX: targetRect.origin.x, y: targetRect.origin.y))
-            result = placed.composited(over: result).cropped(to: extent)
-        }
-        return result
     }
 
     private func rasterizeToTexture(

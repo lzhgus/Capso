@@ -78,6 +78,140 @@ public enum AudioMixHelper {
         return false
     }
 
+    /// Resolves source-time relative ducking attenuation ramps (`[0, 1]` multipliers)
+    /// for `settings`. If `providedRamps` is non-empty, returns it directly; otherwise,
+    /// when `settings.duckingEnabled` is true and a microphone track (track index 1+) exists,
+    /// analyzes microphone RMS activity via `TimelineMediaAnalyzer` + `AudioDuckingPlanner`.
+    public static func resolveDuckingRamps(
+        asset: AVAsset,
+        audioTracks: [AVAssetTrack],
+        settings: AudioMixSettings,
+        providedRamps: [AudioVolumeRamp] = []
+    ) async -> [AudioVolumeRamp] {
+        guard settings.duckingEnabled, !settings.systemMuted, !settings.microphoneMuted else {
+            return []
+        }
+        if !providedRamps.isEmpty {
+            return providedRamps
+        }
+        guard audioTracks.count >= 2 else {
+            return []
+        }
+
+        if let urlAsset = asset as? AVURLAsset {
+            let analyzer = TimelineMediaAnalyzer()
+            if let waveforms = try? await analyzer.extractWaveforms(
+                url: urlAsset.url,
+                bucketCount: TimelineMediaAnalysisOptions.maxWaveformBucketCount
+            ), waveforms.count >= 2 {
+                let micTrack = waveforms[1]
+                let plan = AudioDuckingPlanner.planDucking(
+                    microphoneTrack: micTrack,
+                    settings: settings
+                )
+                return normalizedRelativeRamps(from: plan)
+            }
+        }
+
+        // Fallback for non-URL AVAssets (e.g., in-memory compositions): measure mic track directly.
+        let duration = (try? await asset.load(.duration).seconds) ?? 0
+        guard duration.isFinite, duration > 0 else { return [] }
+        let micBuckets = extractMicrophoneRMSBuckets(
+            asset: asset,
+            track: audioTracks[1],
+            duration: duration,
+            bucketCount: TimelineMediaAnalysisOptions.maxWaveformBucketCount
+        )
+        guard !micBuckets.isEmpty else { return [] }
+        let plan = AudioDuckingPlanner.planDucking(
+            microphoneBuckets: micBuckets,
+            duration: duration,
+            settings: settings
+        )
+        return normalizedRelativeRamps(from: plan)
+    }
+
+    /// Converts absolute `DuckingPlan.volumeRamps` (scaled by `plan.baseVolume`) into relative
+    /// `[0, 1]` multipliers so `AudioMixHelper.buildAudioMix` applies `settings.systemVolume` once.
+    public static func normalizedRelativeRamps(from plan: DuckingPlan) -> [AudioVolumeRamp] {
+        guard plan.baseVolume > 1e-6, !plan.volumeRamps.isEmpty else { return [] }
+        let invBase = 1.0 / plan.baseVolume
+        return plan.volumeRamps.map { ramp in
+            AudioVolumeRamp(
+                startTime: ramp.startTime,
+                endTime: ramp.endTime,
+                startVolume: min(1.0, max(0.0, ramp.startVolume * invBase)),
+                endVolume: min(1.0, max(0.0, ramp.endVolume * invBase))
+            )
+        }
+    }
+
+    private static func extractMicrophoneRMSBuckets(
+        asset: AVAsset,
+        track: AVAssetTrack,
+        duration: TimeInterval,
+        bucketCount: Int
+    ) -> [Float] {
+        guard bucketCount > 0, let reader = try? AVAssetReader(asset: asset) else { return [] }
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: 16_000.0,
+            AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 32,
+            AVLinearPCMIsFloatKey: true,
+            AVLinearPCMIsNonInterleaved: false,
+            AVLinearPCMIsBigEndianKey: false,
+        ]
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else { return [] }
+        reader.add(output)
+        guard reader.startReading() else { return [] }
+
+        var sumSquares = [Double](repeating: 0, count: bucketCount)
+        var counts = [Int](repeating: 0, count: bucketCount)
+        let bucketDuration = duration / Double(bucketCount)
+        guard bucketDuration > 0 else { return [] }
+
+        while reader.status == .reading {
+            let keepGoing: Bool = autoreleasepool {
+                guard let sampleBuffer = output.copyNextSampleBuffer() else { return false }
+                let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds
+                guard pts.isFinite, let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else {
+                    return true
+                }
+                var length = 0
+                var dataPointer: UnsafeMutablePointer<Int8>?
+                guard CMBlockBufferGetDataPointer(
+                    blockBuffer,
+                    atOffset: 0,
+                    lengthAtOffsetOut: nil,
+                    totalLengthOut: &length,
+                    dataPointerOut: &dataPointer
+                ) == kCMBlockBufferNoErr, let ptr = dataPointer, length >= MemoryLayout<Float>.size else {
+                    return true
+                }
+                let floatCount = length / MemoryLayout<Float>.size
+                ptr.withMemoryRebound(to: Float.self, capacity: floatCount) { floats in
+                    for i in 0..<floatCount {
+                        let t = pts + Double(i) / 16_000.0
+                        let idx = min(bucketCount - 1, max(0, Int(t / bucketDuration)))
+                        let v = Double(floats[i])
+                        sumSquares[idx] += v * v
+                        counts[idx] += 1
+                    }
+                }
+                return true
+            }
+            if !keepGoing { break }
+        }
+
+        return (0..<bucketCount).map { idx in
+            guard counts[idx] > 0 else { return 0 }
+            return Float(sqrt(sumSquares[idx] / Double(counts[idx])))
+        }
+    }
+
     /// Builds an `AVMutableAudioMix` and post-mix gain factor for the given audio tracks.
     ///
     /// Track convention matches Capso's recorder:

@@ -1,5 +1,6 @@
 import SwiftUI
 import EditorKit
+import Translation
 
 struct RecordingEditorView: View {
     @Bindable var coordinator: EditorCoordinator
@@ -47,6 +48,15 @@ struct RecordingEditorView: View {
         }
         .sheet(isPresented: $coordinator.showingAcousticTrimSheet) {
             AcousticTrimSheetView(coordinator: coordinator)
+        }
+        .translationTask(coordinator.translationBridge.configuration) { session in
+            await coordinator.translationBridge.handleTranslationTask(session: session)
+        }
+        .onAppear {
+            coordinator.translationBridge.markAttached(true)
+        }
+        .onDisappear {
+            coordinator.translationBridge.markAttached(false)
         }
     }
 

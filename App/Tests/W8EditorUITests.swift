@@ -2,7 +2,9 @@ import AVFoundation
 import CoreImage
 import EditorKit
 import ExportKit
+import MotionKit
 import SharedKit
+import SpeechKit
 import UniformTypeIdentifiers
 import XCTest
 @testable import Capso
@@ -133,11 +135,11 @@ final class W8EditorUITests: XCTestCase {
         XCTAssertEqual(moved.snappedTo, 50.0)
     }
 
-    // MARK: - 4. SRT Codec Seam Round-Trip (Single & Bilingual + BOM/CRLF)
+    // MARK: - 4. SRT Codec Seam Round-Trip (Backed by SpeechKit.SRTCodec)
 
     func testSRTCodecRoundTripsBilingualAndHandlesBOMAndCRLF() {
         let rawSRT = "\u{FEFF}1\r\n00:00:01,250 --> 00:00:03,500\r\nHello world\r\n你好世界\r\n\r\n2\r\n00:00:04,000 --> 00:00:06,200\r\nSecond cue\r\n"
-        let parsed = DefaultSRTCodec.parse(rawSRT)
+        let parsed = SRTCodecSeam.default.parse(rawSRT)
 
         XCTAssertEqual(parsed.count, 2)
         XCTAssertEqual(parsed[0].startTime, 1.25, accuracy: 1e-4)
@@ -147,18 +149,18 @@ final class W8EditorUITests: XCTestCase {
         XCTAssertEqual(parsed[1].primaryText, "Second cue")
         XCTAssertNil(parsed[1].secondaryText)
 
-        let bilingualOut = DefaultSRTCodec.serialize(cues: parsed, includeBilingual: true)
+        let bilingualOut = SRTCodecSeam.default.serialize(parsed, true)
         XCTAssertTrue(bilingualOut.contains("Hello world\n你好世界"))
 
-        let monoOut = DefaultSRTCodec.serialize(cues: parsed, includeBilingual: false)
+        let monoOut = SRTCodecSeam.default.serialize(parsed, false)
         XCTAssertFalse(monoOut.contains("你好世界"))
     }
 
-    // MARK: - 5. HTML Template Catalog & Custom HTML Validation
+    // MARK: - 5. MotionKit Built-In Templates & Custom HTML Validation
 
-    func testHTMLTemplateCatalogHasSixTemplatesAndParsesCustomParamsAndExternalURLs() {
-        XCTAssertEqual(HTMLTemplateCatalog.builtInTemplates.count, 6)
-        let ids = Set(HTMLTemplateCatalog.builtInTemplates.map(\.id))
+    func testMotionKitTemplatesHasSixTemplatesAndParsesCustomParamsAndExternalURLs() throws {
+        XCTAssertEqual(BuiltInMotionTemplates.all.count, 6)
+        let ids = Set(BuiltInMotionTemplates.all.map(\.id))
         XCTAssertEqual(ids, ["title-card", "lower-third", "callout-badge", "step-indicator", "command-banner", "end-card"])
 
         let customHTML = """
@@ -178,12 +180,14 @@ final class W8EditorUITests: XCTestCase {
         </html>
         """
 
-        let validation = HTMLTemplateCatalog.validateAndParseCustomHTML(customHTML)
-        XCTAssertFalse(validation.isOfflineSafe)
-        XCTAssertEqual(validation.externalURLs, ["https://cdn.example.com/font.css"])
-        XCTAssertEqual(validation.parsedSchema.count, 3)
-        XCTAssertEqual(validation.parsedSchema[0].key, "headline")
-        XCTAssertEqual(validation.parsedSchema[2].maxValue, 48)
+        let violations = HTMLMotionValidator.violations(in: customHTML)
+        XCTAssertFalse(violations.isEmpty)
+        XCTAssertTrue(violations.contains(where: { $0.matchedSnippet.contains("https://cdn.example.com/font.css") }))
+
+        let schema = try HTMLMotionContract.parseSchema(from: customHTML)
+        XCTAssertEqual(schema.count, 3)
+        XCTAssertEqual(schema[0].key, "headline")
+        XCTAssertEqual(schema[2].maxValue, 48)
     }
 
     // MARK: - 6. EditorCoordinator Undo/Redo, Unified Region Rect, Markers, Speed/Freeze, Smart Cut, Persistent Export
@@ -209,15 +213,16 @@ final class W8EditorUITests: XCTestCase {
             mediaLoader: { _, _ in .empty },
             speechTranscriber: { _, locale, _ in
                 SpeechTranscriptionResult(
-                    cues: [SubtitleCue(startTime: 0.5, endTime: 2.0, primaryText: "Hello Capso")],
                     words: [TranscriptWord(text: "um", startTime: 2.2, endTime: 2.5)],
-                    localeIdentifier: locale.identifier
+                    cues: [SubtitleCue(startTime: 0.5, endTime: 2.0, primaryText: "Hello Capso")],
+                    localeIdentifier: locale.identifier,
+                    formattedText: "Hello Capso"
                 )
             },
             acousticAnalyzer: { _, _, _ in
                 [
-                    AcousticCutCandidate(startTime: 3.0, endTime: 4.0, kind: .silencePause, reason: "1.0s pause", isSelected: true),
-                    AcousticCutCandidate(startTime: 5.0, endTime: 5.4, kind: .fillerWord, reason: "Filler", isSelected: false),
+                    AcousticCutCandidate(kind: .silencePause, startTime: 3.0, endTime: 4.0, label: "1.0s pause", isSelected: true),
+                    AcousticCutCandidate(kind: .fillerWord, startTime: 5.0, endTime: 5.4, label: "Filler", isSelected: false),
                 ]
             },
             bilingualTranslator: { cues, _, _ in
@@ -226,7 +231,8 @@ final class W8EditorUITests: XCTestCase {
                     copy.secondaryText = "你好 Capso"
                     return copy
                 }
-            }
+            },
+            htmlFrameRasterizer: nil
         )
 
         let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
@@ -263,7 +269,7 @@ final class W8EditorUITests: XCTestCase {
             XCTFail("Expected spotlight payload")
         }
 
-        let template = try XCTUnwrap(HTMLTemplateCatalog.template(for: "title-card"))
+        let template = try XCTUnwrap(BuiltInMotionTemplates.template(id: "title-card"))
         coordinator.addHTMLOverlay(template: template, at: 2.0)
         let htmlID = try XCTUnwrap(coordinator.selectedEffectSegmentID)
         coordinator.setHTMLOverlayParameter(id: htmlID, key: "title", value: .string("Custom Title"))

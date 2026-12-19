@@ -86,7 +86,7 @@ struct EditorSettingsPanel: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    ForEach(EditorScenePreset.builtInPresets) { preset in
+                    ForEach(ScenePreset.builtInPresets) { preset in
                         Button {
                             coordinator.applyScenePreset(preset)
                         } label: {
@@ -816,11 +816,13 @@ struct EditorSettingsPanel: View {
                     set: { coordinator.updateSticker(id: segment.id, assetIdentifier: $0) }
                 )
             ) {
-                Text("Star").tag("star.fill")
-                Text("Arrow").tag("arrow.up.right.circle.fill")
-                Text("Checkmark").tag("checkmark.seal.fill")
-                Text("Flame").tag("flame.fill")
-                Text("Sparkles").tag("sparkles")
+                Text("Star").tag("badge.star")
+                Text("Arrow").tag("badge.arrow")
+                Text("Checkmark").tag("badge.check")
+                Text("Sparkle").tag("badge.sparkle")
+                Text("Warning").tag("badge.warning")
+                Text("New").tag("badge.new")
+                Text("Tip").tag("badge.tip")
             }
 
             HStack {

@@ -90,11 +90,15 @@ public enum CompositorExporter {
             throw ExportError.frameExtractionFailed
         }
 
-        let effectiveBlurEffects = blurEffects.isEmpty
-            ? project.effectSegments.filter { $0.kind == .blur }
-            : blurEffects
+        let effectiveEffects: [RecordingEffectSegment] = {
+            if blurEffects.isEmpty {
+                return project.effectSegments
+            }
+            let nonBlur = project.effectSegments.filter { $0.kind != .blur }
+            return blurEffects + nonBlur
+        }()
         let htmlSegments = project.effectSegments.filter { $0.kind == .htmlOverlay }
-        let compositor = makeCompositor(for: built.orientedSize, backgroundStyle: project.backgroundStyle, quality: quality)
+        let compositor = makeCompositor(for: built.orientedSize, project: project, quality: quality)
         let effectiveCodec = VideoCodecSettings.resolvedCodec(for: codec)
 
         if let htmlRasterizer, !htmlSegments.isEmpty {
@@ -103,7 +107,9 @@ public enum CompositorExporter {
                 compositor: compositor,
                 cursorTimeline: cursorTimeline,
                 zoomInterpolator: zoomInterpolator,
-                blurEffects: effectiveBlurEffects,
+                effects: effectiveEffects,
+                subtitleCues: project.subtitleCues,
+                subtitleStyle: project.subtitleStyle,
                 htmlSegments: htmlSegments,
                 htmlRasterizer: htmlRasterizer,
                 cursorImage: cursorImage,
@@ -120,7 +126,9 @@ public enum CompositorExporter {
             compositor: compositor,
             cursorTimeline: cursorTimeline,
             zoomInterpolator: zoomInterpolator,
-            blurEffects: effectiveBlurEffects,
+            effects: effectiveEffects,
+            subtitleCues: project.subtitleCues,
+            subtitleStyle: project.subtitleStyle,
             cursorImage: cursorImage,
             cursorOverlayProvider: cursorOverlayProvider
         )
@@ -176,11 +184,15 @@ public enum CompositorExporter {
             throw ExportError.frameExtractionFailed
         }
 
-        let effectiveBlurEffects = blurEffects.isEmpty
-            ? project.effectSegments.filter { $0.kind == .blur }
-            : blurEffects
+        let effectiveEffects: [RecordingEffectSegment] = {
+            if blurEffects.isEmpty {
+                return project.effectSegments
+            }
+            let nonBlur = project.effectSegments.filter { $0.kind != .blur }
+            return blurEffects + nonBlur
+        }()
         let htmlSegments = project.effectSegments.filter { $0.kind == .htmlOverlay }
-        let compositor = makeCompositor(for: built.orientedSize, backgroundStyle: project.backgroundStyle, quality: quality)
+        let compositor = makeCompositor(for: built.orientedSize, project: project, quality: quality)
 
         if let htmlRasterizer, !htmlSegments.isEmpty {
             return try await exportGIFWithAsyncHTMLPipeline(
@@ -188,7 +200,9 @@ public enum CompositorExporter {
                 compositor: compositor,
                 cursorTimeline: cursorTimeline,
                 zoomInterpolator: zoomInterpolator,
-                blurEffects: effectiveBlurEffects,
+                effects: effectiveEffects,
+                subtitleCues: project.subtitleCues,
+                subtitleStyle: project.subtitleStyle,
                 htmlSegments: htmlSegments,
                 htmlRasterizer: htmlRasterizer,
                 cursorImage: cursorImage,
@@ -204,7 +218,9 @@ public enum CompositorExporter {
             compositor: compositor,
             cursorTimeline: cursorTimeline,
             zoomInterpolator: zoomInterpolator,
-            blurEffects: effectiveBlurEffects,
+            effects: effectiveEffects,
+            subtitleCues: project.subtitleCues,
+            subtitleStyle: project.subtitleStyle,
             cursorImage: cursorImage,
             cursorOverlayProvider: cursorOverlayProvider
         )
@@ -223,13 +239,16 @@ public enum CompositorExporter {
 
     private static func makeCompositor(
         for sourceSize: CGSize,
-        backgroundStyle: BackgroundStyle,
+        project: RecordingProject,
         quality: ExportQuality
     ) -> FrameCompositor {
         let fullCompositor = FrameCompositor(
             sourceSize: sourceSize,
-            backgroundStyle: backgroundStyle,
-            outputScale: 1.0
+            backgroundStyle: project.backgroundStyle,
+            outputScale: 1.0,
+            cropRect: project.cropRect,
+            aspectRatio: project.aspectRatio,
+            deviceFrame: project.deviceFrame
         )
         let targetSize = VideoCodecSettings.targetSize(for: fullCompositor.outputSize, quality: quality)
         guard fullCompositor.outputSize.width > 0, targetSize.width < fullCompositor.outputSize.width - 1.0 else {
@@ -238,8 +257,11 @@ public enum CompositorExporter {
         let scale = targetSize.width / fullCompositor.outputSize.width
         return FrameCompositor(
             sourceSize: sourceSize,
-            backgroundStyle: backgroundStyle,
-            outputScale: scale
+            backgroundStyle: project.backgroundStyle,
+            outputScale: scale,
+            cropRect: project.cropRect,
+            aspectRatio: project.aspectRatio,
+            deviceFrame: project.deviceFrame
         )
     }
 
@@ -248,7 +270,9 @@ public enum CompositorExporter {
         compositor: FrameCompositor,
         cursorTimeline: SmoothedCursorTimeline?,
         zoomInterpolator: ZoomInterpolator?,
-        blurEffects: [RecordingEffectSegment],
+        effects: [RecordingEffectSegment],
+        subtitleCues: [SubtitleCue],
+        subtitleStyle: SubtitleStyle,
         cursorImage: SendableCIImage,
         cursorOverlayProvider: CursorOverlayProvider?
     ) async throws -> AVMutableVideoComposition {
@@ -272,7 +296,10 @@ public enum CompositorExporter {
                     compositor: compositor,
                     cursorTimeline: cursorTimeline,
                     zoomInterpolator: zoomInterpolator,
-                    blurEffects: blurEffects,
+                    effects: effects,
+                    subtitleCues: subtitleCues,
+                    subtitleStyle: subtitleStyle,
+                    htmlOverlays: [],
                     cursorImage: cursorImage.image,
                     cursorOverlayProvider: cursorOverlayProvider
                 )
@@ -294,7 +321,9 @@ public enum CompositorExporter {
         compositor: FrameCompositor,
         cursorTimeline: SmoothedCursorTimeline?,
         zoomInterpolator: ZoomInterpolator?,
-        blurEffects: [RecordingEffectSegment],
+        effects: [RecordingEffectSegment],
+        subtitleCues: [SubtitleCue],
+        subtitleStyle: SubtitleStyle,
         htmlSegments: [RecordingEffectSegment],
         htmlRasterizer: any HTMLFrameRasterizing,
         cursorImage: SendableCIImage,
@@ -445,7 +474,7 @@ public enum CompositorExporter {
                         let overlays = try await renderActiveHTMLOverlays(
                             segments: htmlSegments,
                             at: sourceTimeSec,
-                            canvasSize: outSize,
+                            canvasSize: compositor.outputSize,
                             rasterizer: htmlRasterizer
                         )
 
@@ -458,14 +487,14 @@ public enum CompositorExporter {
                                 compositor: compositor,
                                 cursorTimeline: cursorTimeline,
                                 zoomInterpolator: zoomInterpolator,
-                                blurEffects: blurEffects,
+                                effects: effects,
+                                subtitleCues: subtitleCues,
+                                subtitleStyle: subtitleStyle,
+                                htmlOverlays: overlays.map { ($0.image, $0.rect) },
                                 cursorImage: cursorImage.image,
                                 cursorOverlayProvider: cursorOverlayProvider
                             )
-                            var finalCI = fitImage(baseComposed, to: outSize)
-                            if !overlays.isEmpty {
-                                finalCI = applyHTMLOverlays(overlays, over: finalCI, canvasSize: outSize)
-                            }
+                            let finalCI = fitImage(baseComposed, to: outSize)
                             let dstBuffer = try allocatePixelBuffer(
                                 from: pixelBufferAdaptor.pixelBufferPool,
                                 size: outSize
@@ -566,7 +595,9 @@ public enum CompositorExporter {
         compositor: FrameCompositor,
         cursorTimeline: SmoothedCursorTimeline?,
         zoomInterpolator: ZoomInterpolator?,
-        blurEffects: [RecordingEffectSegment],
+        effects: [RecordingEffectSegment],
+        subtitleCues: [SubtitleCue],
+        subtitleStyle: SubtitleStyle,
         htmlSegments: [RecordingEffectSegment],
         htmlRasterizer: any HTMLFrameRasterizing,
         cursorImage: SendableCIImage,
@@ -642,7 +673,7 @@ public enum CompositorExporter {
             let overlays = try await renderActiveHTMLOverlays(
                 segments: htmlSegments,
                 at: sourceTimeSec,
-                canvasSize: outSize,
+                canvasSize: compositor.outputSize,
                 rasterizer: htmlRasterizer
             )
 
@@ -655,14 +686,14 @@ public enum CompositorExporter {
                     compositor: compositor,
                     cursorTimeline: cursorTimeline,
                     zoomInterpolator: zoomInterpolator,
-                    blurEffects: blurEffects,
+                    effects: effects,
+                    subtitleCues: subtitleCues,
+                    subtitleStyle: subtitleStyle,
+                    htmlOverlays: overlays.map { ($0.image, $0.rect) },
                     cursorImage: cursorImage.image,
                     cursorOverlayProvider: cursorOverlayProvider
                 )
-                var finalCI = fitImage(baseComposed, to: outSize)
-                if !overlays.isEmpty {
-                    finalCI = applyHTMLOverlays(overlays, over: finalCI, canvasSize: outSize)
-                }
+                let finalCI = fitImage(baseComposed, to: outSize)
                 let dstBuffer = try allocatePixelBuffer(from: nil, size: outSize)
                 ciContext.render(finalCI, to: dstBuffer, bounds: outputRect, colorSpace: sRGB)
                 return GIFExporter.makeStandaloneCGImage(from: dstBuffer, maxWidth: config.maxWidth, colorSpace: sRGB)
@@ -741,7 +772,10 @@ public enum CompositorExporter {
         compositor: FrameCompositor,
         cursorTimeline: SmoothedCursorTimeline?,
         zoomInterpolator: ZoomInterpolator?,
-        blurEffects: [RecordingEffectSegment],
+        effects: [RecordingEffectSegment],
+        subtitleCues: [SubtitleCue],
+        subtitleStyle: SubtitleStyle,
+        htmlOverlays: [(image: CIImage, rect: NormalizedRect)],
         cursorImage: CIImage?,
         cursorOverlayProvider: CursorOverlayProvider?
     ) -> CIImage {
@@ -760,17 +794,30 @@ public enum CompositorExporter {
             cursorOverlayProvider.map { $0.styledCursor(cursorImg, at: sourceTime) } ?? cursorImg
         }
 
+        let clickRipple: CIImage? = cursorImage.flatMap { cursorImg in
+            guard let provider = cursorOverlayProvider else { return nil }
+            if provider.styleConfig.clickRippleRadius > 0 {
+                return provider.rippleImage(at: sourceTime)
+            }
+            return provider.rippleImage(at: sourceTime, fullRadius: cursorImg.extent.height * 1.3)
+        }
+
+        let activeCue: SubtitleCue? = subtitleStyle.enabled
+            ? subtitleCues.first(where: { $0.contains(sourceTime) })
+            : nil
+
         let cgCursorPos = cursorPos.map { CGPoint(x: $0.x, y: $0.y) }
         return compositor.compose(
             frame: sourceImage.cropped(to: sourceRect),
             zoomTransform: zoomTransform,
             cursorPosition: cgCursorPos,
             cursorImage: scaledCursor,
-            clickRipple: cursorImage.flatMap {
-                cursorOverlayProvider?.rippleImage(at: sourceTime, fullRadius: $0.extent.height * 1.3)
-            },
-            blurEffects: blurEffects,
-            time: sourceTime
+            clickRipple: clickRipple,
+            time: sourceTime,
+            effects: effects,
+            subtitleCue: activeCue,
+            subtitleStyle: subtitleStyle,
+            htmlOverlays: htmlOverlays
         )
     }
 
@@ -819,31 +866,6 @@ public enum CompositorExporter {
             rendered.append(RenderedHTMLOverlay(image: image, rect: payload.rect))
         }
         return rendered
-    }
-
-    private static func applyHTMLOverlays(
-        _ overlays: [RenderedHTMLOverlay],
-        over baseImage: CIImage,
-        canvasSize: CGSize
-    ) -> CIImage {
-        let canvasRect = CGRect(origin: .zero, size: canvasSize)
-        var result = baseImage
-        for overlay in overlays {
-            let targetRect = overlay.rect.cgRect(in: canvasSize)
-            let imgExtent = overlay.image.extent
-            guard targetRect.width > 0, targetRect.height > 0,
-                  imgExtent.width > 0, imgExtent.height > 0 else { continue }
-
-            let scaleX = targetRect.width / imgExtent.width
-            let scaleY = targetRect.height / imgExtent.height
-            let placed = overlay.image
-                .transformed(by: CGAffineTransform(translationX: -imgExtent.origin.x, y: -imgExtent.origin.y))
-                .transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
-                .transformed(by: CGAffineTransform(translationX: targetRect.origin.x, y: targetRect.origin.y))
-
-            result = placed.composited(over: result).cropped(to: canvasRect)
-        }
-        return result
     }
 
     private static func allocatePixelBuffer(

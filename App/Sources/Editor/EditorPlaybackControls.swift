@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
+import MotionKit
 import SharedKit
 import ExportKit
 
@@ -144,7 +145,7 @@ struct EditorPlaybackControls: View {
                     }
 
                     Button {
-                        if let first = HTMLTemplateCatalog.builtInTemplates.first {
+                        if let first = BuiltInMotionTemplates.all.first {
                             coordinator.addHTMLOverlay(template: first, at: coordinator.currentTime)
                         }
                     } label: {

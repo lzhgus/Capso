@@ -1,87 +1,84 @@
 import EditorKit
 import Foundation
 
-/// Value-snapshot undo/redo stack for `RecordingProject` edits.
+/// Value-snapshot undo/redo stack for `RecordingProject` edits, backed directly by
+/// `EditorKit.ProjectUndoStack`.
 ///
-/// Mirrors the W4 `ProjectUndoStack` contract so W9 can either keep this stack
-/// or forward directly to `EditorKit.ProjectUndoStack`. Supports up to `maxSteps`
-/// snapshots and coalescing continuous drag/slider gestures into a single undo entry.
+/// Supports up to `maxSteps` snapshots and coalescing continuous drag/slider gestures
+/// into a single undoable step.
 struct EditorUndoStack: Sendable {
+    private var core: ProjectUndoStack
+    private var isExplicitCoalescing = false
+
     let maxSteps: Int
 
-    private var undoSnapshots: [RecordingProject] = []
-    private var redoSnapshots: [RecordingProject] = []
-    private var coalescingBaseline: RecordingProject?
-
-    init(maxSteps: Int = 60) {
-        self.maxSteps = max(1, maxSteps)
+    init(maxSteps: Int = ProjectUndoStack.defaultCapacity) {
+        let capacity = max(1, maxSteps)
+        self.maxSteps = capacity
+        self.core = ProjectUndoStack(capacity: capacity)
     }
 
-    var canUndo: Bool { !undoSnapshots.isEmpty }
-    var canRedo: Bool { !redoSnapshots.isEmpty }
-    var undoCount: Int { undoSnapshots.count }
-    var redoCount: Int { redoSnapshots.count }
-    var isCoalescing: Bool { coalescingBaseline != nil }
+    var canUndo: Bool { core.undoCount > 0 }
+    var canRedo: Bool { core.canRedo }
+    var undoCount: Int { core.undoCount }
+    var redoCount: Int { core.redoCount }
+    var isCoalescing: Bool { isExplicitCoalescing }
 
     /// Records the state *before* a discrete edit mutates the project.
     mutating func recordBeforeMutation(_ previousProject: RecordingProject) {
-        guard coalescingBaseline == nil else { return }
-        pushUndoSnapshot(previousProject)
+        guard !isExplicitCoalescing else { return }
+        core.replaceCurrent(previousProject)
+        core.record(previousProject)
     }
 
     /// Starts a coalesced edit session (e.g., slider drag or timeline segment drag).
     /// Subsequent mutations will not create individual undo entries until `commitCoalescedEdit`.
     mutating func beginCoalescedEdit(_ baseline: RecordingProject) {
-        guard coalescingBaseline == nil else { return }
-        coalescingBaseline = baseline
+        guard !isExplicitCoalescing else { return }
+        isExplicitCoalescing = true
+        core.replaceCurrent(baseline)
+        core.beginCoalescedEdit()
     }
 
     /// Finalizes an active coalesced edit, pushing the captured baseline as a single undo entry.
     mutating func commitCoalescedEdit(changed: Bool = true) {
-        guard let baseline = coalescingBaseline else { return }
-        coalescingBaseline = nil
-        guard changed else { return }
-        pushUndoSnapshot(baseline)
+        guard isExplicitCoalescing else { return }
+        isExplicitCoalescing = false
+        if changed, let active = core.current {
+            core.commitCoalescedEdit(active)
+        } else {
+            _ = core.cancelCoalescedEdit()
+        }
     }
 
     /// Cancels an active coalesced edit without pushing an undo entry.
     mutating func cancelCoalescedEdit() {
-        coalescingBaseline = nil
+        isExplicitCoalescing = false
+        _ = core.cancelCoalescedEdit()
     }
 
     /// Pops the previous snapshot and pushes `current` onto the redo stack.
     mutating func undo(current: RecordingProject) -> RecordingProject? {
-        coalescingBaseline = nil
-        guard let previous = undoSnapshots.popLast() else { return nil }
-        redoSnapshots.append(current)
-        if redoSnapshots.count > maxSteps {
-            redoSnapshots.removeFirst(redoSnapshots.count - maxSteps)
+        if isExplicitCoalescing {
+            isExplicitCoalescing = false
+            _ = core.cancelCoalescedEdit()
         }
-        return previous
+        core.replaceCurrent(current)
+        return core.undo()
     }
 
     /// Pops the next redo snapshot and pushes `current` onto the undo stack.
     mutating func redo(current: RecordingProject) -> RecordingProject? {
-        coalescingBaseline = nil
-        guard let next = redoSnapshots.popLast() else { return nil }
-        undoSnapshots.append(current)
-        if undoSnapshots.count > maxSteps {
-            undoSnapshots.removeFirst(undoSnapshots.count - maxSteps)
+        if isExplicitCoalescing {
+            isExplicitCoalescing = false
+            _ = core.cancelCoalescedEdit()
         }
-        return next
+        core.replaceCurrent(current)
+        return core.redo()
     }
 
     mutating func clear() {
-        undoSnapshots.removeAll()
-        redoSnapshots.removeAll()
-        coalescingBaseline = nil
-    }
-
-    private mutating func pushUndoSnapshot(_ snapshot: RecordingProject) {
-        undoSnapshots.append(snapshot)
-        if undoSnapshots.count > maxSteps {
-            undoSnapshots.removeFirst(undoSnapshots.count - maxSteps)
-        }
-        redoSnapshots.removeAll()
+        isExplicitCoalescing = false
+        core.clear()
     }
 }

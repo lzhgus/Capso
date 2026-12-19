@@ -1,4 +1,5 @@
 import EditorKit
+import SpeechKit
 import SwiftUI
 
 struct AcousticTrimSheetView: View {
@@ -190,7 +191,7 @@ struct AcousticTrimSheetView: View {
                             VStack(alignment: .leading, spacing: 1) {
                                 Text("\(coordinator.formatTime(candidate.startTime)) → \(coordinator.formatTime(candidate.endTime))")
                                     .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                                Text(candidate.reason)
+                                Text(candidate.label)
                                     .font(.system(size: 10.5))
                                     .foregroundStyle(.secondary)
                             }

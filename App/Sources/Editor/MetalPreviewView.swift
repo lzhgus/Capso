@@ -28,6 +28,10 @@ struct MetalPreviewView: NSViewRepresentable {
     let seekRevision: Int
     var cornerRadius: CGFloat = 0
     var cropRect: NormalizedRect? = nil
+    var aspectRatio: CanvasAspectRatio = .auto
+    var deviceFrame: DeviceFrameStyle = .none
+    var subtitleCues: [SubtitleCue] = []
+    var subtitleStyle: SubtitleStyle = .default
     var htmlFrameRasterizer: (any HTMLFrameRasterizing)? = nil
 
     // MARK: - Coordinator
@@ -71,10 +75,16 @@ struct MetalPreviewView: NSViewRepresentable {
         context.coordinator.lastSeekRevision = seekRevision
 
         if let renderer = MetalPreviewRenderer(player: player, videoOutput: videoOutput) {
-            renderer.updateCompositor(sourceSize: videoSize, backgroundStyle: backgroundStyle)
+            renderer.updateCompositor(
+                sourceSize: videoSize,
+                backgroundStyle: backgroundStyle,
+                cropRect: cropRect,
+                aspectRatio: aspectRatio,
+                deviceFrame: deviceFrame
+            )
             renderer.updateZoom(segments: zoomSegments, frameSize: videoSize)
             renderer.updateEffects(effectSegments)
-            renderer.updateCropRect(cropRect)
+            renderer.updateSubtitles(cues: subtitleCues, style: subtitleStyle)
             renderer.updateHTMLRasterizer(htmlFrameRasterizer)
             renderer.updateCursorTimeline(cursorTimeline, revision: cursorTimelineRevision)
             renderer.updateCursor(image: cursorCIImage, provider: cursorOverlayProvider)
@@ -102,7 +112,13 @@ struct MetalPreviewView: NSViewRepresentable {
               let mtkView = context.coordinator.mtkView else { return }
 
         var settingsChanged = false
-        if renderer.updateCompositor(sourceSize: videoSize, backgroundStyle: backgroundStyle) {
+        if renderer.updateCompositor(
+            sourceSize: videoSize,
+            backgroundStyle: backgroundStyle,
+            cropRect: cropRect,
+            aspectRatio: aspectRatio,
+            deviceFrame: deviceFrame
+        ) {
             settingsChanged = true
         }
         if renderer.updateZoom(segments: zoomSegments, frameSize: videoSize) {
@@ -111,7 +127,7 @@ struct MetalPreviewView: NSViewRepresentable {
         if renderer.updateEffects(effectSegments) {
             settingsChanged = true
         }
-        if renderer.updateCropRect(cropRect) {
+        if renderer.updateSubtitles(cues: subtitleCues, style: subtitleStyle) {
             settingsChanged = true
         }
         renderer.updateHTMLRasterizer(htmlFrameRasterizer)

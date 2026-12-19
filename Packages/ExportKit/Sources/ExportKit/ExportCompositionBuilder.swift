@@ -93,7 +93,8 @@ public enum ExportCompositionBuilder {
     private static let epsilon: TimeInterval = 1e-4
 
     /// Computes ordered `CompositionTimelineSlice`s combining optional `timeRange`,
-    /// `trimRegions`, `speedSegments`, and `freezeFrameSegments`.
+    /// `trimRegions`, `speedSegments`, and `freezeFrameSegments` by delegating directly
+    /// to `EditorKit.TimelineMap` so editor preview and export share identical timing.
     public static func computeSlices(
         sourceDuration: TimeInterval,
         timeRange: CMTimeRange? = nil,
@@ -101,124 +102,28 @@ public enum ExportCompositionBuilder {
         speedSegments: [SpeedSegment] = [],
         freezeFrameSegments: [FreezeFrameSegment] = []
     ) -> [CompositionTimelineSlice] {
-        guard sourceDuration > epsilon else { return [] }
+        guard sourceDuration.isFinite, sourceDuration > epsilon else { return [] }
 
-        var keptRanges = TrimRegion.keptRanges(duration: sourceDuration, removing: trimRegions)
+        var effectiveTrims = trimRegions
         if let timeRange {
             let rangeStart = max(0, timeRange.start.seconds)
             let rangeEnd = min(sourceDuration, timeRange.end.seconds)
             guard rangeEnd > rangeStart + epsilon else { return [] }
-            keptRanges = keptRanges.compactMap { range in
-                let start = max(range.start, rangeStart)
-                let end = min(range.end, rangeEnd)
-                return end > start + epsilon ? TrimRegion.TimeRange(start: start, end: end) : nil
+            if rangeStart > epsilon {
+                effectiveTrims.append(TrimRegion(startTime: 0, endTime: rangeStart))
+            }
+            if rangeEnd < sourceDuration - epsilon {
+                effectiveTrims.append(TrimRegion(startTime: rangeEnd, endTime: sourceDuration))
             }
         }
 
-        guard !keptRanges.isEmpty else { return [] }
-
-        // Sanitize speed segments: clamp bounds & rate, resolve overlaps deterministically (earlier wins).
-        let sanitizedSpeeds = sanitizeSpeedSegments(speedSegments, duration: sourceDuration)
-
-        // Sanitize freeze frames: clamp sourceTime and keep positive durations.
-        let sanitizedFreezes = freezeFrameSegments
-            .filter { $0.duration > epsilon && $0.sourceTime.isFinite }
-            .map {
-                FreezeFrameSegment(
-                    id: $0.id,
-                    sourceTime: min(sourceDuration, max(0, $0.sourceTime)),
-                    duration: $0.duration
-                )
-            }
-            .sorted { $0.sourceTime < $1.sourceTime }
-
-        var slices: [CompositionTimelineSlice] = []
-        var outputCursor: TimeInterval = 0.0
-        var consumedFreezeIDs: Set<UUID> = []
-
-        for range in keptRanges {
-            var splitPoints: [TimeInterval] = [range.start, range.end]
-
-            for speed in sanitizedSpeeds {
-                if speed.startTime > range.start + epsilon && speed.startTime < range.end - epsilon {
-                    splitPoints.append(speed.startTime)
-                }
-                if speed.endTime > range.start + epsilon && speed.endTime < range.end - epsilon {
-                    splitPoints.append(speed.endTime)
-                }
-            }
-
-            let rangeFreezes = sanitizedFreezes.filter { freeze in
-                !consumedFreezeIDs.contains(freeze.id)
-                    && freeze.sourceTime >= range.start - epsilon
-                    && freeze.sourceTime <= range.end + epsilon
-            }
-            for freeze in rangeFreezes {
-                let clampedTime = min(range.end, max(range.start, freeze.sourceTime))
-                if clampedTime > range.start + epsilon && clampedTime < range.end - epsilon {
-                    splitPoints.append(clampedTime)
-                }
-            }
-
-            let uniquePoints = deduplicateSorted(splitPoints)
-
-            func emitFreezes(at point: TimeInterval) {
-                for freeze in rangeFreezes where !consumedFreezeIDs.contains(freeze.id) {
-                    let clampedTime = min(range.end, max(range.start, freeze.sourceTime))
-                    if abs(clampedTime - point) <= epsilon {
-                        consumedFreezeIDs.insert(freeze.id)
-                        let outEnd = outputCursor + freeze.duration
-                        slices.append(
-                            CompositionTimelineSlice(
-                                kind: .freezeFrame,
-                                sourceStart: clampedTime,
-                                sourceEnd: clampedTime,
-                                outputStart: outputCursor,
-                                outputEnd: outEnd,
-                                rate: 0,
-                                preservesPitch: false
-                            )
-                        )
-                        outputCursor = outEnd
-                    }
-                }
-            }
-
-            for idx in 0..<(uniquePoints.count - 1) {
-                let subStart = uniquePoints[idx]
-                let subEnd = uniquePoints[idx + 1]
-
-                emitFreezes(at: subStart)
-
-                guard subEnd > subStart + epsilon else { continue }
-                let mid = (subStart + subEnd) * 0.5
-                let activeSpeed = sanitizedSpeeds.first { mid >= $0.startTime && mid <= $0.endTime }
-                let rate = activeSpeed?.rate ?? 1.0
-                let preservesPitch = activeSpeed?.preservesPitch ?? true
-                let outDur = (subEnd - subStart) / rate
-                guard outDur > epsilon else { continue }
-
-                let outEnd = outputCursor + outDur
-                slices.append(
-                    CompositionTimelineSlice(
-                        kind: .video,
-                        sourceStart: subStart,
-                        sourceEnd: subEnd,
-                        outputStart: outputCursor,
-                        outputEnd: outEnd,
-                        rate: rate,
-                        preservesPitch: preservesPitch
-                    )
-                )
-                outputCursor = outEnd
-            }
-
-            if let lastPoint = uniquePoints.last {
-                emitFreezes(at: lastPoint)
-            }
-        }
-
-        return slices
+        let map = TimelineMap(
+            sourceDuration: sourceDuration,
+            trimRegions: effectiveTrims,
+            speedSegments: speedSegments,
+            freezeFrames: freezeFrameSegments
+        )
+        return map.slices
     }
 
     /// Builds a single `AVMutableComposition` + `AVMutableAudioMix` applying all
@@ -403,11 +308,18 @@ public enum ExportCompositionBuilder {
             composition.duration.seconds.isFinite ? composition.duration.seconds : 0
         )
 
+        let resolvedDuckingRamps = await AudioMixHelper.resolveDuckingRamps(
+            asset: asset,
+            audioTracks: sourceAudioTracks,
+            settings: audioMixSettings,
+            providedRamps: duckingRamps
+        )
+
         let effectiveRamps: [AudioVolumeRamp]
-        if duckingRampsInSourceTime {
-            effectiveRamps = AudioMixHelper.mapRampsToOutputTime(duckingRamps, slices: slices)
+        if duckingRampsInSourceTime || duckingRamps.isEmpty {
+            effectiveRamps = AudioMixHelper.mapRampsToOutputTime(resolvedDuckingRamps, slices: slices)
         } else {
-            effectiveRamps = duckingRamps
+            effectiveRamps = resolvedDuckingRamps
         }
 
         let preservesPitch = slices.allSatisfy { slice in
@@ -468,54 +380,5 @@ public enum ExportCompositionBuilder {
             nominalFrameRate: nominalFPS,
             isIdentityTimeline: isIdentityTimeline
         )
-    }
-
-    // MARK: - Private Helpers
-
-    private static func sanitizeSpeedSegments(
-        _ segments: [SpeedSegment],
-        duration: TimeInterval
-    ) -> [SpeedSegment] {
-        let sorted = segments
-            .map { seg in
-                SpeedSegment(
-                    id: seg.id,
-                    startTime: max(0, min(duration, seg.startTime)),
-                    endTime: max(0, min(duration, seg.endTime)),
-                    rate: min(SpeedSegment.maxRate, max(SpeedSegment.minRate, seg.rate)),
-                    preservesPitch: seg.preservesPitch
-                )
-            }
-            .filter { $0.endTime > $0.startTime + epsilon }
-            .sorted { lhs, rhs in
-                if lhs.startTime == rhs.startTime {
-                    return lhs.endTime < rhs.endTime
-                }
-                return lhs.startTime < rhs.startTime
-            }
-
-        var nonOverlapping: [SpeedSegment] = []
-        var cursor: TimeInterval = 0
-        for seg in sorted {
-            let start = max(cursor, seg.startTime)
-            guard seg.endTime > start + epsilon else { continue }
-            var trimmed = seg
-            trimmed.startTime = start
-            nonOverlapping.append(trimmed)
-            cursor = seg.endTime
-        }
-        return nonOverlapping
-    }
-
-    private static func deduplicateSorted(_ points: [TimeInterval]) -> [TimeInterval] {
-        let sorted = points.sorted()
-        var unique: [TimeInterval] = []
-        for point in sorted {
-            if let last = unique.last, abs(point - last) <= epsilon {
-                continue
-            }
-            unique.append(point)
-        }
-        return unique
     }
 }

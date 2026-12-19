@@ -1,5 +1,6 @@
 import AppKit
 import EditorKit
+import MotionKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -37,7 +38,7 @@ struct MotionTemplatePickerView: View {
             sectionLabel("HTML Motion Templates")
 
             LazyVGrid(columns: columns, spacing: 8) {
-                ForEach(HTMLTemplateCatalog.builtInTemplates) { template in
+                ForEach(BuiltInMotionTemplates.all) { template in
                     Button {
                         coordinator.addHTMLOverlay(template: template, at: coordinator.currentTime)
                     } label: {
@@ -57,7 +58,7 @@ struct MotionTemplatePickerView: View {
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
 
-                            Text(template.subtitle)
+                            Text(template.description)
                                 .font(.system(size: 9.5))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(2)
@@ -119,7 +120,7 @@ struct MotionTemplatePickerView: View {
         payload: HTMLOverlayPayload
     ) -> some View {
         let schema = coordinator.paramSchema(for: payload)
-        let templateName = HTMLTemplateCatalog.template(for: payload.templateID)?.name ?? payload.templateID
+        let templateName = BuiltInMotionTemplates.template(id: payload.templateID)?.name ?? payload.templateID
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -314,17 +315,14 @@ struct MotionTemplatePickerView: View {
         if panel.runModal() == .OK, let url = panel.url {
             do {
                 let html = try String(contentsOf: url, encoding: .utf8)
-                let validation = HTMLTemplateCatalog.validateAndParseCustomHTML(html)
-                if !validation.isOfflineSafe {
-                    importWarningMessage = "External URLs detected (\(validation.externalURLs.count)) — external network loads are blocked during offline rendering."
-                } else {
-                    importWarningMessage = nil
-                }
+                try HTMLMotionValidator.validate(html: html)
+                let schema = try HTMLMotionContract.parseSchema(from: html)
+                importWarningMessage = nil
                 let templateID = url.deletingPathExtension().lastPathComponent
                 coordinator.addCustomHTMLOverlay(
                     html: html,
                     templateID: templateID,
-                    schema: validation.parsedSchema,
+                    schema: schema,
                     at: coordinator.currentTime
                 )
             } catch {

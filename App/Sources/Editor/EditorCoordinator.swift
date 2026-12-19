@@ -5,7 +5,9 @@ import Observation
 import EditorKit
 import EffectsKit
 import ExportKit
+import MotionKit
 import SharedKit
+import SpeechKit
 import TranslationKit
 
 @MainActor @Observable
@@ -78,6 +80,7 @@ final class EditorCoordinator {
             }
             if Self.trimRegionsChanged(oldValue.trimRegions, project.trimRegions) {
                 rebuildTrimCache()
+                scheduleCursorTimelineRebuild()
             }
         }
     }
@@ -230,8 +233,9 @@ final class EditorCoordinator {
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
-    // MARK: - Services & HTML Rasterizer Seam
+    // MARK: - Services, Translation Bridge & HTML Rasterizer
 
+    let translationBridge = AppleTranslationSessionBridge()
     @ObservationIgnored let services: EditorServiceContainer
     var htmlFrameRasterizer: (any HTMLFrameRasterizing)?
 
@@ -242,6 +246,10 @@ final class EditorCoordinator {
     var onClose: (() -> Void)?
 
     func closeEditor() {
+        translationBridge.cancelPending()
+        if let rasterizer = htmlFrameRasterizer as? HTMLMotionRasterizer {
+            Task { await rasterizer.releaseWebViews() }
+        }
         onClose?()
     }
 
@@ -274,14 +282,15 @@ final class EditorCoordinator {
         autoZoomDetector: @escaping AutoZoomDetectorHandler = {
             AutoZoomDetector.detect(sortedTelemetry: $0, duration: $1)
         },
-        services: EditorServiceContainer = .default
+        services: EditorServiceContainer? = nil
     ) {
         self.project = project
         self.outputFormat = outputFormat
         self.telemetryLoader = telemetryLoader
         self.autoZoomDetector = autoZoomDetector
-        self.services = services
-        self.htmlFrameRasterizer = services.htmlFrameRasterizer
+        let resolvedServices = services ?? EditorServiceContainer.live(translationBridge: translationBridge)
+        self.services = resolvedServices
+        self.htmlFrameRasterizer = resolvedServices.htmlFrameRasterizer
 
         let asset = AVURLAsset(url: project.sourceVideoURL)
         self.playerItem = AVPlayerItem(asset: asset)
@@ -849,7 +858,7 @@ final class EditorCoordinator {
 
     func addStickerEffect(
         at time: TimeInterval,
-        assetIdentifier: String = "star.fill",
+        assetIdentifier: String = "badge.star",
         customImagePath: String? = nil
     ) {
         let dur = min(3.0, self.duration - time)
@@ -869,17 +878,12 @@ final class EditorCoordinator {
         selectEffect(segment.id)
     }
 
-    func addHTMLOverlay(template: HTMLMotionTemplateDescriptor, at time: TimeInterval) {
+    func addHTMLOverlay(template: BuiltInMotionTemplate, at time: TimeInterval) {
         let start = max(0, min(duration - 0.5, time))
         let dur = min(template.defaultDuration, duration - start)
         guard dur >= 0.5 else { return }
         recordUndoSnapshot()
-        let payload = HTMLOverlayPayload(
-            templateID: template.id,
-            customHTMLContent: nil,
-            parameters: template.defaultParameterValues(),
-            rect: template.defaultRect
-        )
+        let payload = template.makeDefaultPayload()
         let segment = RecordingEffectSegment(
             startTime: start,
             endTime: start + dur,
@@ -899,10 +903,7 @@ final class EditorCoordinator {
         let dur = min(3.5, duration - start)
         guard dur >= 0.5 else { return }
         recordUndoSnapshot()
-        var defaults: [String: HTMLParamValue] = [:]
-        for item in schema {
-            defaults[item.key] = item.defaultValue
-        }
+        let defaults = HTMLMotionContract.defaultParameters(from: schema)
         let payload = HTMLOverlayPayload(
             templateID: templateID,
             customHTMLContent: html,
@@ -919,14 +920,12 @@ final class EditorCoordinator {
     }
 
     func paramSchema(for payload: HTMLOverlayPayload) -> [HTMLParamSchema] {
-        if let customHTML = payload.customHTMLContent {
-            let parsed = HTMLTemplateCatalog.parseParamsSchema(from: customHTML)
-            if !parsed.isEmpty { return parsed }
+        if let customHTML = payload.customHTMLContent,
+           let parsed = try? HTMLMotionContract.parseSchema(from: customHTML),
+           !parsed.isEmpty {
+            return parsed
         }
-        if let builtIn = HTMLTemplateCatalog.template(for: payload.templateID) {
-            return builtIn.parameters
-        }
-        return []
+        return BuiltInMotionTemplates.schema(forTemplateID: payload.templateID)
     }
 
     // MARK: - Auto-zoom
@@ -1147,11 +1146,9 @@ final class EditorCoordinator {
         }
     }
 
-    func applyScenePreset(_ preset: EditorScenePreset) {
+    func applyScenePreset(_ preset: ScenePreset) {
         recordUndoSnapshot()
-        project.backgroundStyle = preset.backgroundStyle
-        project.deviceFrame = preset.deviceFrame
-        project.aspectRatio = preset.aspectRatio
+        preset.apply(to: &project)
     }
 
     // MARK: - Subtitles, Bilingual Translation, Smart Cut & SRT
@@ -1237,12 +1234,12 @@ final class EditorCoordinator {
         let selected = acousticCandidates.filter(\.isSelected)
         guard !selected.isEmpty else { return }
         recordUndoSnapshot()
-        for candidate in selected {
-            let clampedStart = max(0, min(duration, candidate.startTime))
-            let clampedEnd = max(clampedStart, min(duration, candidate.endTime))
-            guard clampedEnd - clampedStart >= 0.1 else { continue }
-            project.trimRegions.append(TrimRegion(startTime: clampedStart, endTime: clampedEnd))
-        }
+        let conversion = AcousticEditAnalyzer.makeTrimRegions(
+            from: selected,
+            existingRegions: project.trimRegions,
+            videoDuration: duration
+        )
+        project.trimRegions = conversion.trimRegions
         rebuildTrimCache()
         showingAcousticTrimSheet = false
     }
@@ -1377,7 +1374,8 @@ final class EditorCoordinator {
         let durationChanged = oldProject.videoDuration != newProject.videoDuration
         let smoothingChanged = !Self.smoothingConfigsEqual(oldSmoothing, newSmoothing)
         let overlayChanged = oldProject.showsCursor != newProject.showsCursor ||
-            oldProject.hidesIdleCursor != newProject.hidesIdleCursor
+            oldProject.hidesIdleCursor != newProject.hidesIdleCursor ||
+            oldProject.cursorStyle != newProject.cursorStyle
 
         guard urlChanged || durationChanged || smoothingChanged || overlayChanged else {
             return
@@ -1478,6 +1476,7 @@ final class EditorCoordinator {
         let loadTask = telemetryLoadTask
         let config = Self.effectiveSmoothingConfig(for: project)
         let videoDuration = project.videoDuration
+        let trimRegions = project.trimRegions
 
         let task = Task<SmoothedCursorTimeline?, Never> { [weak self] in
             let work = Task.detached(priority: .userInitiated) { () -> SmoothedCursorTimeline? in
@@ -1489,7 +1488,15 @@ final class EditorCoordinator {
                 }
                 guard !Task.isCancelled, let snapshot else { return nil }
                 let smoother = CursorSmoother(sortedTelemetry: snapshot, config: config)
-                return smoother.buildSmoothedTimeline(fps: 60, duration: videoDuration)
+                if trimRegions.isEmpty {
+                    return smoother.buildSmoothedTimeline(fps: 60, duration: videoDuration)
+                }
+                let keptRanges = TrimRegion.keptRanges(duration: videoDuration, removing: trimRegions)
+                return smoother.buildSmoothedTimeline(
+                    fps: 60,
+                    duration: videoDuration,
+                    keptRanges: keptRanges
+                )
             }
             let timeline = await withTaskCancellationHandler {
                 await work.value
@@ -1527,6 +1534,7 @@ final class EditorCoordinator {
         let cachedSnapshot = _telemetryLoadCompleted ? _telemetrySnapshot : nil
         let loadTask = telemetryLoadTask
         let hidesIdle = project.hidesIdleCursor
+        let styleConfig = project.cursorStyle
         let previousProvider = cursorOverlayProvider
 
         let task = Task<CursorOverlayProvider?, Never> { [weak self] in
@@ -1539,14 +1547,14 @@ final class EditorCoordinator {
                 }
                 guard !Task.isCancelled, let snapshot else { return nil }
                 if let previousProvider {
-                    return previousProvider.updatingHidesIdleCursor(
-                        hidesIdle,
-                        sortedEvents: snapshot.events
-                    )
+                    return previousProvider
+                        .updatingHidesIdleCursor(hidesIdle, sortedEvents: snapshot.events)
+                        .updatingStyleConfig(styleConfig)
                 }
                 return CursorOverlayProvider(
                     sortedTelemetry: snapshot,
-                    hidesIdleCursor: hidesIdle
+                    hidesIdleCursor: hidesIdle,
+                    styleConfig: styleConfig
                 )
             }
             let provider = await withTaskCancellationHandler {
@@ -1808,64 +1816,39 @@ final class EditorCoordinator {
         return exportedURL
     }
 
+    private var hasTimelineEdits: Bool {
+        !project.trimRegions.isEmpty ||
+            !project.speedSegments.isEmpty ||
+            !project.freezeFrameSegments.isEmpty
+    }
+
+    private var hasHTMLOverlays: Bool {
+        project.effectSegments.contains { $0.kind == .htmlOverlay }
+    }
+
     private func exportMP4(
         quality: ExportQuality,
         codec: VideoCodec,
         destination: URL
     ) async throws -> URL {
         if hasCompositingEffects {
-            let rendered = try await exportWithCompositor(quality: quality, destination: destination)
-            if !project.trimRegions.isEmpty {
-                let cutDestination = destination
-                let uncutDestination = rendered.deletingLastPathComponent()
-                    .appendingPathComponent("\(UUID().uuidString)-uncut.mp4")
-                try FileManager.default.moveItem(at: rendered, to: uncutDestination)
-                defer { try? FileManager.default.removeItem(at: uncutDestination) }
-                return try await CutExporter.exportMP4(
-                    source: uncutDestination,
-                    trimRegions: project.trimRegions,
-                    quality: quality,
-                    destination: cutDestination
-                ) { [weak self] progress in
-                    Task { @MainActor in
-                        self?.exportProgress = progress
-                    }
-                } status: { [weak self] status in
-                    Task { @MainActor in
-                        self?.exportProgress = status.fractionCompleted
-                        self?.exportStatusMessage = status.stage.userDescription
-                    }
-                }
-            }
-            return rendered
-        } else {
-            if !project.trimRegions.isEmpty {
-                return try await CutExporter.exportMP4(
-                    source: project.sourceVideoURL,
-                    trimRegions: project.trimRegions,
-                    quality: quality,
-                    destination: destination
-                ) { [weak self] progress in
-                    Task { @MainActor in
-                        self?.exportProgress = progress
-                    }
-                } status: { [weak self] status in
-                    Task { @MainActor in
-                        self?.exportProgress = status.fractionCompleted
-                        self?.exportStatusMessage = status.stage.userDescription
-                    }
-                }
-            }
+            return try await exportWithCompositor(
+                quality: quality,
+                codec: codec,
+                destination: destination
+            )
+        }
 
-            let options = ExportOptions(
-                format: .mp4,
+        if hasTimelineEdits {
+            return try await CutExporter.exportMP4(
+                source: project.sourceVideoURL,
+                trimRegions: project.trimRegions,
                 quality: quality,
                 destination: destination,
-                codec: codec
-            )
-            return try await VideoExporter.export(
-                source: project.sourceVideoURL,
-                options: options
+                codec: codec,
+                speedSegments: project.speedSegments,
+                freezeFrameSegments: project.freezeFrameSegments,
+                audioMix: project.audioMix
             ) { [weak self] progress in
                 Task { @MainActor in
                     self?.exportProgress = progress
@@ -1875,73 +1858,74 @@ final class EditorCoordinator {
                     self?.exportProgress = status.fractionCompleted
                     self?.exportStatusMessage = status.stage.userDescription
                 }
+            }
+        }
+
+        return try await MP4Exporter.export(
+            source: project.sourceVideoURL,
+            quality: quality,
+            destination: destination,
+            codec: codec,
+            audioMix: project.audioMix
+        ) { [weak self] progress in
+            Task { @MainActor in
+                self?.exportProgress = progress
+            }
+        } status: { [weak self] status in
+            Task { @MainActor in
+                self?.exportProgress = status.fractionCompleted
+                self?.exportStatusMessage = status.stage.userDescription
             }
         }
     }
 
     private func exportM4A(destination: URL) async throws -> URL {
-        let options = ExportOptions(format: .m4a, quality: .maximum, destination: destination)
-        do {
-            return try await VideoExporter.export(
-                source: project.sourceVideoURL,
-                options: options
-            ) { [weak self] progress in
-                Task { @MainActor in
-                    self?.exportProgress = progress
-                }
-            } status: { [weak self] status in
-                Task { @MainActor in
-                    self?.exportProgress = status.fractionCompleted
-                    self?.exportStatusMessage = status.stage.userDescription
-                }
+        try await M4AExporter.export(
+            source: project.sourceVideoURL,
+            quality: exportQuality,
+            destination: destination,
+            trimRegions: project.trimRegions,
+            speedSegments: project.speedSegments,
+            freezeFrameSegments: project.freezeFrameSegments,
+            audioMix: project.audioMix
+        ) { [weak self] progress in
+            Task { @MainActor in
+                self?.exportProgress = progress
             }
-        } catch {
-            // Fallback local M4A audio-only export using AVAssetExportSession until W3's M4AExporter merges.
-            exportStatusMessage = ExportStage.encoding.userDescription
-            let asset = AVURLAsset(url: project.sourceVideoURL)
-            guard let tracks = try? await asset.loadTracks(withMediaType: .audio), !tracks.isEmpty else {
-                throw ExportError.exportSessionFailed("No audio track found in this recording.")
+        } status: { [weak self] status in
+            Task { @MainActor in
+                self?.exportProgress = status.fractionCompleted
+                self?.exportStatusMessage = status.stage.userDescription
             }
-            if FileManager.default.fileExists(atPath: destination.path(percentEncoded: false)) {
-                try? FileManager.default.removeItem(at: destination)
-            }
-            guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
-                throw ExportError.exportSessionFailed("Unable to initialize M4A export session.")
-            }
-            session.audioMix = await services.liveAudioMixBuilder(asset, project.audioMix)
-            try await session.export(to: destination, as: .m4a)
-            exportProgress = 1.0
-            return destination
         }
     }
 
     private func exportGIF(quality: ExportQuality, destination: URL) async throws -> URL {
-        var source = project.sourceVideoURL
-        var temporaryFiles: [URL] = []
-        defer {
-            for url in temporaryFiles {
-                try? FileManager.default.removeItem(at: url)
+        if hasCompositingEffects || hasTimelineEdits {
+            let (cursorTimeline, overlayProvider, zoomInterpolator) = await prepareCompositorExportInputs()
+            let fallbackRasterizer: HTMLMotionRasterizer? = (hasHTMLOverlays && htmlFrameRasterizer == nil)
+                ? HTMLMotionRasterizer()
+                : nil
+            let activeRasterizer: (any HTMLFrameRasterizing)? = hasHTMLOverlays
+                ? (htmlFrameRasterizer ?? fallbackRasterizer)
+                : nil
+            defer {
+                if let fallbackRasterizer {
+                    Task { await fallbackRasterizer.releaseWebViews() }
+                }
             }
-        }
 
-        if hasCompositingEffects {
-            let compositedURL = FileManager.default.temporaryDirectory
-                .appendingPathComponent("\(UUID().uuidString)-composited")
-                .appendingPathExtension("mp4")
-            temporaryFiles.append(compositedURL)
-            source = try await exportWithCompositor(quality: quality, destination: compositedURL)
-        }
-
-        if !project.trimRegions.isEmpty {
-            let trimmedURL = FileManager.default.temporaryDirectory
-                .appendingPathComponent("\(UUID().uuidString)-trimmed")
-                .appendingPathExtension("mp4")
-            temporaryFiles.append(trimmedURL)
-            source = try await CutExporter.exportMP4(
-                source: source,
-                trimRegions: project.trimRegions,
+            return try await CompositorExporter.exportGIF(
+                source: project.sourceVideoURL,
+                project: project,
+                cursorTimeline: cursorTimeline,
+                zoomInterpolator: zoomInterpolator,
+                cursorImage: SendableCIImage(cursorCIImage),
+                cursorOverlayProvider: overlayProvider,
+                applyTrimRegions: true,
+                destination: destination,
                 quality: quality,
-                destination: trimmedURL
+                htmlRasterizer: activeRasterizer
             ) { [weak self] progress in
                 Task { @MainActor in
                     self?.exportProgress = progress
@@ -1956,7 +1940,7 @@ final class EditorCoordinator {
 
         let options = ExportOptions(format: .gif, quality: quality, destination: destination)
         return try await VideoExporter.export(
-            source: source,
+            source: project.sourceVideoURL,
             options: options
         ) { [weak self] progress in
             Task { @MainActor in
@@ -1970,10 +1954,11 @@ final class EditorCoordinator {
         }
     }
 
-    private func exportWithCompositor(
-        quality: ExportQuality,
-        destination: URL
-    ) async throws -> URL {
+    private func prepareCompositorExportInputs() async -> (
+        cursorTimeline: SmoothedCursorTimeline?,
+        overlayProvider: CursorOverlayProvider?,
+        zoomInterpolator: ZoomInterpolator?
+    ) {
         let telemetryInputs = await prepareTelemetryForExport()
         let cursorTimeline = telemetryInputs.cursorTimeline
         let overlayProvider = telemetryInputs.cursorOverlayProvider
@@ -1992,19 +1977,40 @@ final class EditorCoordinator {
         } else {
             zoomInterpolator = nil
         }
-        let blurEffects = project.effectSegments.filter { $0.kind == .blur }
+
+        return (cursorTimeline, overlayProvider, zoomInterpolator)
+    }
+
+    private func exportWithCompositor(
+        quality: ExportQuality,
+        codec: VideoCodec,
+        destination: URL
+    ) async throws -> URL {
+        let (cursorTimeline, overlayProvider, zoomInterpolator) = await prepareCompositorExportInputs()
+        let fallbackRasterizer: HTMLMotionRasterizer? = (hasHTMLOverlays && htmlFrameRasterizer == nil)
+            ? HTMLMotionRasterizer()
+            : nil
+        let activeRasterizer: (any HTMLFrameRasterizing)? = hasHTMLOverlays
+            ? (htmlFrameRasterizer ?? fallbackRasterizer)
+            : nil
+        defer {
+            if let fallbackRasterizer {
+                Task { await fallbackRasterizer.releaseWebViews() }
+            }
+        }
 
         return try await CompositorExporter.export(
             source: project.sourceVideoURL,
             project: project,
             cursorTimeline: cursorTimeline,
             zoomInterpolator: zoomInterpolator,
-            blurEffects: blurEffects,
             cursorImage: SendableCIImage(cursorCIImage),
             cursorOverlayProvider: overlayProvider,
-            applyTrimRegions: false,
+            applyTrimRegions: true,
             destination: destination,
-            quality: quality
+            quality: quality,
+            codec: codec,
+            htmlRasterizer: activeRasterizer
         ) { [weak self] progress in
             Task { @MainActor in
                 self?.exportProgress = progress

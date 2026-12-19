@@ -1,5 +1,6 @@
 import SwiftUI
 import EditorKit
+import MotionKit
 
 struct EffectsTrackView: View {
     @Bindable var coordinator: EditorCoordinator
@@ -134,7 +135,7 @@ struct EffectsTrackView: View {
             case .sticker:
                 coordinator.addStickerEffect(at: time)
             case .htmlOverlay:
-                if let first = HTMLTemplateCatalog.builtInTemplates.first {
+                if let first = BuiltInMotionTemplates.all.first {
                     coordinator.addHTMLOverlay(template: first, at: time)
                 }
             }
@@ -735,7 +736,7 @@ struct EffectsTrackView: View {
         case .sticker(let payload):
             payload.assetIdentifier.isEmpty ? "Sticker" : payload.assetIdentifier
         case .htmlOverlay(let payload):
-            HTMLTemplateCatalog.template(for: payload.templateID)?.name ?? payload.templateID
+            BuiltInMotionTemplates.template(id: payload.templateID)?.name ?? payload.templateID
         }
     }
 

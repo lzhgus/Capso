@@ -5,8 +5,8 @@ import EditorKit
 import Foundation
 import SharedKit
 
-enum MP4Exporter {
-    static func export(
+public enum MP4Exporter {
+    public static func export(
         source: URL,
         quality: ExportQuality,
         destination: URL,
@@ -299,6 +299,13 @@ enum MP4Exporter {
         let effectiveStart = timeRange?.start.seconds ?? 0.0
         let effectiveDuration = max(0.001, timeRange?.duration.seconds ?? totalAssetDuration)
 
+        let effectiveDuckingRamps = await AudioMixHelper.resolveDuckingRamps(
+            asset: asset,
+            audioTracks: audioTracks,
+            settings: audioMix,
+            providedRamps: duckingRamps
+        )
+
         let resolvedLoudnessDB: Double?
         if let loudnessGainDB {
             resolvedLoudnessDB = loudnessGainDB
@@ -306,7 +313,7 @@ enum MP4Exporter {
             let prelim = AudioMixHelper.buildAudioMix(
                 for: audioTracks,
                 settings: audioMix,
-                duckingRamps: duckingRamps,
+                duckingRamps: effectiveDuckingRamps,
                 totalDuration: totalAssetDuration
             )
             resolvedLoudnessDB = await AudioMixHelper.measureLoudnessGainDB(
@@ -322,7 +329,7 @@ enum MP4Exporter {
         let builtAudio = AudioMixHelper.buildAudioMix(
             for: audioTracks,
             settings: audioMix,
-            duckingRamps: duckingRamps,
+            duckingRamps: effectiveDuckingRamps,
             loudnessGainDB: resolvedLoudnessDB,
             totalDuration: totalAssetDuration
         )

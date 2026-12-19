@@ -124,104 +124,43 @@ enum TimelineSnapEngine {
     }
 }
 
-/// Lightweight local timeline mapper for live playback speed, freeze frames, and effective output duration.
-/// Mirrors W4 `TimelineMap` semantics so live playback preview works before W4/W9 integration.
+/// Thin playback query adapter backed directly by `EditorKit.TimelineMap`.
 struct EditorTimelineMapper: Sendable {
-    let duration: TimeInterval
-    let trimRegions: [TrimRegion]
-    let speedSegments: [SpeedSegment]
+    let timelineMap: TimelineMap
     let freezeFrameSegments: [FreezeFrameSegment]
 
     init(project: RecordingProject) {
-        self.duration = project.videoDuration
-        self.trimRegions = project.trimRegions
-        self.speedSegments = project.speedSegments
+        self.timelineMap = TimelineMap(project: project)
         self.freezeFrameSegments = project.freezeFrameSegments
     }
 
-    /// Playback speed multiplier active at a given source timestamp.
+    /// Playback speed multiplier active at a given source timestamp, resolved by `TimelineMap`.
     func playbackRate(at sourceTime: TimeInterval) -> Double {
-        for segment in speedSegments {
-            if sourceTime >= segment.startTime && sourceTime < segment.endTime {
-                return max(SpeedSegment.minRate, min(SpeedSegment.maxRate, segment.rate))
-            }
+        if let videoSlice = timelineMap.slices.first(where: { slice in
+            slice.kind == .video && sourceTime >= slice.sourceStart - 1e-6 && sourceTime < slice.sourceEnd
+        }) {
+            return videoSlice.rate
         }
         return 1.0
     }
 
-    /// Returns the first freeze frame segment whose `sourceTime` falls in `(previousTime, currentTime]`.
+    /// Returns the first non-trimmed freeze frame segment whose `sourceTime` falls in `(previousTime, currentTime]`.
     func crossedFreezeSegment(from previousTime: TimeInterval, to currentTime: TimeInterval) -> FreezeFrameSegment? {
         guard currentTime >= previousTime else { return nil }
         return freezeFrameSegments
             .sorted { $0.sourceTime < $1.sourceTime }
             .first { seg in
-                seg.duration > 0 && seg.sourceTime > previousTime && seg.sourceTime <= currentTime
+                guard seg.duration > 0,
+                      seg.sourceTime > previousTime,
+                      seg.sourceTime <= currentTime else {
+                    return false
+                }
+                return timelineMap.outputTime(forSourceTime: seg.sourceTime) != nil
             }
     }
 
-    /// Computes estimated output duration accounting for trims, speed segments, and freeze frames.
+    /// Effective output duration computed directly by `EditorKit.TimelineMap`.
     var effectiveOutputDuration: TimeInterval {
-        guard duration > 0 else { return 0 }
-
-        // Merge sorted trim regions
-        let sortedTrims = trimRegions
-            .map { (max(0, $0.startTime), min(duration, $0.endTime)) }
-            .filter { $0.1 > $0.0 }
-            .sorted { $0.0 < $1.0 }
-
-        var mergedTrims: [(TimeInterval, TimeInterval)] = []
-        for interval in sortedTrims {
-            if let last = mergedTrims.last, interval.0 <= last.1 {
-                mergedTrims[mergedTrims.count - 1].1 = max(last.1, interval.1)
-            } else {
-                mergedTrims.append(interval)
-            }
-        }
-
-        // Compute kept source intervals
-        var kept: [(TimeInterval, TimeInterval)] = []
-        var cursor: TimeInterval = 0
-        for trim in mergedTrims {
-            if trim.0 > cursor {
-                kept.append((cursor, trim.0))
-            }
-            cursor = max(cursor, trim.1)
-        }
-        if cursor < duration {
-            kept.append((cursor, duration))
-        }
-
-        // Apply speed scaling across kept intervals
-        let sortedSpeeds = speedSegments.sorted { $0.startTime < $1.startTime }
-        var totalOutput: TimeInterval = 0
-
-        for interval in kept {
-            var pos = interval.0
-            let end = interval.1
-            for speed in sortedSpeeds {
-                let sStart = max(pos, speed.startTime)
-                let sEnd = min(end, speed.endTime)
-                guard sEnd > sStart else { continue }
-                if sStart > pos {
-                    totalOutput += (sStart - pos)
-                }
-                let rate = max(SpeedSegment.minRate, min(SpeedSegment.maxRate, speed.rate))
-                totalOutput += (sEnd - sStart) / rate
-                pos = sEnd
-            }
-            if pos < end {
-                totalOutput += (end - pos)
-            }
-        }
-
-        // Add freeze frame durations that sit outside trimmed intervals
-        for freeze in freezeFrameSegments where freeze.duration > 0 {
-            let isTrimmed = mergedTrims.contains { freeze.sourceTime >= $0.0 && freeze.sourceTime < $0.1 }
-            if !isTrimmed {
-                totalOutput += freeze.duration
-            }
-        }
-
-        return max(0, totalOutput)
+        timelineMap.outputDuration
     }
 }

@@ -1133,7 +1133,7 @@ public final class FrameCompositor: Sendable {
             .replacingOccurrences(of: "badge.", with: "")
 
         switch normalized {
-        case "check", "checkmark":
+        case "check", "checkmark", "checkmark.seal.fill", "checkmark.circle.fill":
             let circleRect = rect.insetBy(dx: 16, dy: 16)
             ctx.setFillColor(red: 0.16, green: 0.72, blue: 0.36, alpha: 1.0)
             ctx.fillEllipse(in: circleRect)
@@ -1146,7 +1146,7 @@ public final class FrameCompositor: Sendable {
             ctx.addLine(to: CGPoint(x: 180, y: 166))
             ctx.strokePath()
 
-        case "arrow":
+        case "arrow", "arrow.up.right.circle.fill", "arrow.right.circle.fill":
             let circleRect = rect.insetBy(dx: 16, dy: 16)
             ctx.setFillColor(red: 0.24, green: 0.44, blue: 0.92, alpha: 1.0)
             ctx.fillEllipse(in: circleRect)
@@ -1161,7 +1161,7 @@ public final class FrameCompositor: Sendable {
             ctx.addLine(to: CGPoint(x: 136, y: 86))
             ctx.strokePath()
 
-        case "star":
+        case "star", "star.fill":
             let path = CGMutablePath()
             let cx: CGFloat = 128, cy: CGFloat = 128
             let outerR: CGFloat = 108, innerR: CGFloat = 46
@@ -1176,7 +1176,7 @@ public final class FrameCompositor: Sendable {
             ctx.addPath(path)
             ctx.fillPath()
 
-        case "sparkle":
+        case "sparkle", "sparkles", "flame.fill":
             let path = CGMutablePath()
             let cx: CGFloat = 128, cy: CGFloat = 128
             let outer: CGFloat = 108, inner: CGFloat = 28
@@ -1190,7 +1190,7 @@ public final class FrameCompositor: Sendable {
             ctx.addPath(path)
             ctx.fillPath()
 
-        case "warning":
+        case "warning", "exclamationmark.triangle.fill":
             let path = CGMutablePath()
             path.move(to: CGPoint(x: 128, y: 226))
             path.addLine(to: CGPoint(x: 228, y: 42))
