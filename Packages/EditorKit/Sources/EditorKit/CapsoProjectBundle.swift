@@ -20,6 +20,7 @@ public struct CapsoProjectManifest: Codable, Sendable, Equatable {
     /// File names inside a project bundle. `nil` when the media lives elsewhere.
     public var mediaFileName: String?
     public var cursorTelemetryFileName: String?
+    public var cameraFileName: String?
     public var project: RecordingProject
 
     public init(
@@ -29,6 +30,7 @@ public struct CapsoProjectManifest: Codable, Sendable, Equatable {
         videoCodecRawValue: String? = nil,
         mediaFileName: String? = nil,
         cursorTelemetryFileName: String? = nil,
+        cameraFileName: String? = nil,
         project: RecordingProject
     ) {
         self.schemaVersion = schemaVersion
@@ -37,6 +39,7 @@ public struct CapsoProjectManifest: Codable, Sendable, Equatable {
         self.videoCodecRawValue = videoCodecRawValue
         self.mediaFileName = mediaFileName
         self.cursorTelemetryFileName = cursorTelemetryFileName
+        self.cameraFileName = cameraFileName
         self.project = project
     }
 
@@ -52,6 +55,7 @@ public struct CapsoProjectManifest: Codable, Sendable, Equatable {
         videoCodecRawValue = try c.decodeIfPresent(String.self, forKey: .videoCodecRawValue)
         mediaFileName = try c.decodeIfPresent(String.self, forKey: .mediaFileName)
         cursorTelemetryFileName = try c.decodeIfPresent(String.self, forKey: .cursorTelemetryFileName)
+        cameraFileName = try c.decodeIfPresent(String.self, forKey: .cameraFileName)
         // A file written by `RecordingProject.save(to:)` is the project itself.
         project = try c.decodeIfPresent(RecordingProject.self, forKey: .project)
             ?? RecordingProject(from: decoder)
@@ -83,11 +87,13 @@ public enum CapsoProjectBundle {
     public static func loadManifest(
         from manifestURL: URL,
         rebindingVideoURL videoURL: URL,
-        cursorTelemetryURL: URL?
+        cursorTelemetryURL: URL?,
+        cameraVideoURL: URL? = nil
     ) throws -> CapsoProjectManifest {
         var manifest = try readManifest(at: manifestURL)
         manifest.project.sourceVideoURL = videoURL
         manifest.project.cursorTelemetryURL = cursorTelemetryURL
+        manifest.project.cameraVideoURL = cameraVideoURL
         return manifest
     }
 
@@ -148,13 +154,17 @@ public enum CapsoProjectBundle {
         guard fileExists(mediaURL) else { throw CapsoProjectError.missingMedia(mediaFileName) }
 
         manifest.project.sourceVideoURL = mediaURL
-        manifest.project.cursorTelemetryURL = manifest.cursorTelemetryFileName
-            .flatMap { isPlainFileName($0) ? bundleURL.appendingPathComponent($0) : nil }
-            .flatMap { fileExists($0) ? $0 : nil }
+        func existingFile(named name: String) -> URL? {
+            guard isPlainFileName(name) else { return nil }
+            let url = bundleURL.appendingPathComponent(name)
+            return fileExists(url) ? url : nil
+        }
+        manifest.project.cursorTelemetryURL = manifest.cursorTelemetryFileName.flatMap(existingFile)
+        manifest.project.cameraVideoURL = manifest.cameraFileName.flatMap(existingFile)
         return manifest
     }
 
-    /// Writes the cursor data and manifest for media already present in `directory`.
+    /// Writes the cursor data, camera video and manifest for media already present in `directory`.
     private static func writeContents(
         of manifest: CapsoProjectManifest,
         mediaFileName: String,
@@ -173,10 +183,34 @@ public enum CapsoProjectBundle {
                 stored.cursorTelemetryFileName = cursorFileName
             }
         }
+        stored.cameraFileName = nil
+        if let camera = manifest.project.cameraVideoURL,
+           FileManager.default.isReadableFile(atPath: camera.path) {
+            stored.cameraFileName = isFile(camera, directlyInside: directory)
+                ? camera.lastPathComponent
+                : try copyCamera(camera, into: directory)
+        }
         // The package may be shared, so it must not carry this Mac's paths.
         stored.project.sourceVideoURL = relativeURL(mediaFileName)
         stored.project.cursorTelemetryURL = stored.cursorTelemetryFileName.map(relativeURL)
+        stored.project.cameraVideoURL = stored.cameraFileName.map(relativeURL)
         try saveManifest(stored, to: directory.appendingPathComponent(manifestFileName))
+    }
+
+    /// Copies under a temporary name first, so a failed copy leaves an existing camera video intact.
+    private static func copyCamera(_ camera: URL, into directory: URL) throws -> String {
+        let fm = FileManager.default
+        let fileName = "camera.\(camera.pathExtension.isEmpty ? "mov" : camera.pathExtension)"
+        let destination = directory.appendingPathComponent(fileName)
+        let staged = directory.appendingPathComponent(".camera-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: staged) }
+        try fm.copyItem(at: camera.resolvingSymlinksInPath(), to: staged)
+        if fileExists(destination) {
+            _ = try fm.replaceItemAt(destination, withItemAt: staged)
+        } else {
+            try fm.moveItem(at: staged, to: destination)
+        }
+        return fileName
     }
 
     // MARK: - Files

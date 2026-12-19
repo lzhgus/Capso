@@ -57,7 +57,9 @@ public enum CompositorExporter {
                 blurEffects: blurEffects,
                 cursorImage: cursorImage,
                 cursorOverlayProvider: cursorOverlayProvider,
-                motionBlur: project.motionBlur
+                motionBlur: project.motionBlur,
+                camera: try await cameraSampler(for: project),
+                cameraOverlay: project.cameraOverlay
             ),
             quality: quality,
             codec: codec,
@@ -94,7 +96,9 @@ public enum CompositorExporter {
                 blurEffects: blurEffects,
                 cursorImage: cursorImage,
                 cursorOverlayProvider: cursorOverlayProvider,
-                motionBlur: project.motionBlur
+                motionBlur: project.motionBlur,
+                camera: try await cameraSampler(for: project),
+                cameraOverlay: project.cameraOverlay
             ),
             quality: quality,
             destination: destination,
@@ -102,6 +106,12 @@ public enum CompositorExporter {
             status: status
         )
     }
+}
+
+private func cameraSampler(for project: RecordingProject) async throws -> CameraFrameSampler? {
+    guard project.hasVisibleCameraOverlay, let url = project.cameraVideoURL,
+          FileManager.default.isReadableFile(atPath: url.path) else { return nil }
+    return try await CameraFrameSampler(url: url)
 }
 
 /// Everything needed to render one edited frame.
@@ -114,6 +124,8 @@ struct FrameEffects: Sendable {
     let cursorImage: SendableCIImage
     let cursorOverlayProvider: CursorOverlayProvider?
     let motionBlur: MotionBlurLevel
+    let camera: CameraFrameSampler?
+    let cameraOverlay: CameraOverlayStyle
 
     init(
         sourceSize: CGSize,
@@ -123,7 +135,9 @@ struct FrameEffects: Sendable {
         blurEffects: [RecordingEffectSegment],
         cursorImage: SendableCIImage,
         cursorOverlayProvider: CursorOverlayProvider?,
-        motionBlur: MotionBlurLevel
+        motionBlur: MotionBlurLevel,
+        camera: CameraFrameSampler?,
+        cameraOverlay: CameraOverlayStyle
     ) {
         self.sourceSize = sourceSize
         self.compositor = FrameCompositor(
@@ -137,6 +151,8 @@ struct FrameEffects: Sendable {
         self.cursorImage = cursorImage
         self.cursorOverlayProvider = cursorOverlayProvider
         self.motionBlur = motionBlur
+        self.camera = camera
+        self.cameraOverlay = cameraOverlay
     }
 
     /// Rendered frames are Rec. 709; the writer has to tag them the same way.
@@ -219,7 +235,9 @@ struct FrameEffects: Sendable {
             clickRipple: ripple,
             blurEffects: blurEffects,
             time: time,
-            motionBlur: blurParams
+            motionBlur: blurParams,
+            cameraFrame: camera?.frame(at: time),
+            cameraOverlay: cameraOverlay
         )
 
         let outputSize = compositor.outputSize

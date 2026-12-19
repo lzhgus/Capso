@@ -58,6 +58,7 @@ public final class FrameCompositor: Sendable {
     /// 4. Optionally apply rounded corners.
     /// 5. Optionally add a drop shadow.
     /// 6. Composite the frame onto the background canvas.
+    /// 7. Draw the camera on top, unaffected by zoom, motion blur and rounded corners.
     ///
     /// - Parameters:
     ///   - frame: Raw video frame.  Its `extent` should match `sourceSize`.
@@ -68,6 +69,8 @@ public final class FrameCompositor: Sendable {
     ///   - cursorImage: The cursor image to overlay.  Its origin is placed at the
     ///     converted position.  Pass `nil` to skip cursor compositing.
     ///   - motionBlur: Zoom and pan blur for this frame.
+    ///   - cameraFrame: The camera's picture at this moment, if there is one.
+    ///   - cameraOverlay: Where and how the camera is drawn.
     /// - Returns: The fully composited `CIImage` with extent starting at `(0, 0)` and
     ///   having dimensions equal to `outputSize`.
     public func compose(
@@ -78,7 +81,9 @@ public final class FrameCompositor: Sendable {
         clickRipple: CIImage? = nil,
         blurEffects: [RecordingEffectSegment] = [],
         time: TimeInterval = 0,
-        motionBlur: MotionBlurParameters = .none
+        motionBlur: MotionBlurParameters = .none,
+        cameraFrame: CIImage? = nil,
+        cameraOverlay: CameraOverlayStyle = .default
     ) -> CIImage {
         // 1. Zoom
         var result = applyZoom(to: frame, transform: zoomTransform)
@@ -101,6 +106,13 @@ public final class FrameCompositor: Sendable {
         // 5. Background
         if backgroundStyle.enabled {
             result = applyBackground(to: result)
+        }
+
+        // 6. Camera
+        if cameraOverlay.enabled, let cameraFrame {
+            result = applyCameraOverlay(
+                cameraFrame, style: cameraOverlay, zoomScale: CGFloat(zoomTransform.scale), over: result
+            )
         }
 
         return result
@@ -248,6 +260,62 @@ public final class FrameCompositor: Sendable {
         return placed.composited(over: background).cropped(to: background.extent)
     }
 
+    // MARK: - Private: Camera
+
+    private func applyCameraOverlay(
+        _ camera: CIImage,
+        style: CameraOverlayStyle,
+        zoomScale: CGFloat,
+        over background: CIImage
+    ) -> CIImage {
+        let source = camera.extent
+        guard source.width > 0, source.height > 0, !source.isInfinite else { return background }
+        let (rect, cornerRadius) = CameraOverlayLayout.compute(
+            canvasSize: outputSize,
+            cameraAspect: source.width / source.height,
+            style: style,
+            zoomScale: zoomScale
+        )
+        guard rect.width > 0, rect.height > 0 else { return background }
+
+        // Crop around the centre to the overlay's proportions.
+        let scale = max(rect.width / source.width, rect.height / source.height)
+        let crop = CGSize(width: rect.width / scale, height: rect.height / scale)
+        var overlay = camera
+            .cropped(to: CGRect(
+                x: source.midX - crop.width / 2, y: source.midY - crop.height / 2,
+                width: crop.width, height: crop.height
+            ))
+            .transformed(by: CGAffineTransform(translationX: -source.midX, y: -source.midY))
+            .transformed(
+                by: CGAffineTransform(scaleX: style.mirrored ? -scale : scale, y: scale),
+                highQualityDownsample: true
+            )
+            .transformed(by: CGAffineTransform(translationX: rect.midX, y: rect.midY))
+            .cropped(to: rect)
+
+        let localRect = CGRect(origin: .zero, size: rect.size)
+        let outline = style.shape == .circle
+            ? CGPath(ellipseIn: localRect, transform: nil)
+            : Self.continuousRoundedRectPath(rect: localRect, cornerRadius: cornerRadius)
+        let mask = cornerRadius > 0 ? makeMask(rect: rect, path: outline) : nil
+        if let mask { overlay = overlay.masked(by: mask) }
+
+        var result = background
+        if style.shadowEnabled {
+            let blur = min(rect.width, rect.height) * 0.06
+            var silhouette = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 0.35)).cropped(to: rect)
+            if let mask { silhouette = silhouette.masked(by: mask) }
+            let shadow = silhouette
+                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: blur])
+                .transformed(by: CGAffineTransform(translationX: 0, y: -blur * 0.4))
+            result = shadow.composited(over: result)
+        }
+        return overlay
+            .composited(over: result)
+            .cropped(to: CGRect(origin: .zero, size: outputSize))
+    }
+
     // MARK: - Private: Background
 
     private func applyBackground(to frame: CIImage) -> CIImage {
@@ -318,6 +386,12 @@ public final class FrameCompositor: Sendable {
     /// disagree at the same radius value. Draw the mask with a custom
     /// Bezier path instead so both paths converge.
     private func makeRoundedRectMask(rect: CGRect, radius: CGFloat) -> CIImage {
+        let localRect = CGRect(origin: .zero, size: rect.size)
+        return makeMask(rect: rect, path: Self.continuousRoundedRectPath(rect: localRect, cornerRadius: radius))
+    }
+
+    /// Fills `path`, given relative to `rect`'s origin, in white on black.
+    private func makeMask(rect: CGRect, path: CGPath) -> CIImage {
         let w = Int(rect.width.rounded())
         let h = Int(rect.height.rounded())
         guard w > 0, h > 0 else { return CIImage.empty() }
@@ -334,8 +408,6 @@ public final class FrameCompositor: Sendable {
         ) else { return CIImage.empty() }
 
         ctx.setFillColor(gray: 1.0, alpha: 1.0)
-        let localRect = CGRect(x: 0, y: 0, width: rect.width, height: rect.height)
-        let path = Self.continuousRoundedRectPath(rect: localRect, cornerRadius: radius)
         ctx.addPath(path)
         ctx.fillPath()
 
@@ -536,5 +608,15 @@ public final class FrameCompositor: Sendable {
     private static func roundUpToEven(_ value: CGFloat) -> Int {
         let i = Int(ceil(value))
         return i % 2 == 0 ? i : i + 1
+    }
+}
+
+private extension CIImage {
+    /// Keeps the image where `mask` is white and makes it transparent elsewhere.
+    func masked(by mask: CIImage) -> CIImage {
+        applyingFilter("CIBlendWithMask", parameters: [
+            kCIInputBackgroundImageKey: CIImage.empty(),
+            kCIInputMaskImageKey: mask,
+        ])
     }
 }

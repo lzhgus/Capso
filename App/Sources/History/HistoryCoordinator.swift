@@ -765,6 +765,7 @@ final class HistoryCoordinator {
         mode: HistoryCaptureMode,
         entryID: UUID = UUID(),
         cursorTelemetryURL: URL? = nil,
+        cameraVideoURL: URL? = nil,
         info: HistoryRecordingInfo? = nil
     ) -> UUID {
         guard settings.historyEnabled, let store else { return entryID }
@@ -784,6 +785,9 @@ final class HistoryCoordinator {
                 let fileSize = (try? fm.attributesOfItem(atPath: destURL.path)[.size] as? Int64) ?? 0
                 if let cursorTelemetryURL {
                     try? fm.copyItem(at: cursorTelemetryURL, to: entryDir.appendingPathComponent(HistoryRecordingSource.cursorFileName))
+                }
+                if let cameraVideoURL {
+                    try? fm.copyItem(at: cameraVideoURL, to: entryDir.appendingPathComponent(HistoryRecordingSource.cameraFileName))
                 }
                 if let info, let data = try? JSONEncoder().encode(info) {
                     try? data.write(to: entryDir.appendingPathComponent(HistoryRecordingSource.infoFileName))
@@ -1464,12 +1468,14 @@ struct HistoryRecordingInfo: Codable, Equatable {
 /// A recording in history, with whatever the editor needs that was saved alongside it.
 struct HistoryRecordingSource {
     static let cursorFileName = "cursor.json"
+    static let cameraFileName = "camera.mov"
     static let infoFileName = "recording.json"
     static let projectFileName = CapsoProjectBundle.manifestFileName
 
     let videoURL: URL
     let mode: HistoryCaptureMode
     let cursorTelemetryURL: URL?
+    let cameraVideoURL: URL?
     let info: HistoryRecordingInfo?
 
     var entryDirectory: URL { videoURL.deletingLastPathComponent() }
@@ -1486,10 +1492,14 @@ struct HistoryRecordingSource {
 
     init(entry: HistoryEntry, videoURL: URL) {
         let dir = videoURL.deletingLastPathComponent()
-        let cursorURL = dir.appendingPathComponent(Self.cursorFileName)
+        func existingFile(named name: String) -> URL? {
+            let url = dir.appendingPathComponent(name)
+            return FileManager.default.fileExists(atPath: url.path) ? url : nil
+        }
         self.videoURL = videoURL
         self.mode = entry.captureMode
-        self.cursorTelemetryURL = FileManager.default.fileExists(atPath: cursorURL.path) ? cursorURL : nil
+        self.cursorTelemetryURL = existingFile(named: Self.cursorFileName)
+        self.cameraVideoURL = existingFile(named: Self.cameraFileName)
         self.info = (try? Data(contentsOf: dir.appendingPathComponent(Self.infoFileName)))
             .flatMap { try? JSONDecoder().decode(HistoryRecordingInfo.self, from: $0) }
     }

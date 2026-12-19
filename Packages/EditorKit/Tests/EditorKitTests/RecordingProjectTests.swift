@@ -541,6 +541,53 @@ struct CursorSmoothingConfigTests {
     }
 }
 
+// MARK: - Camera Suite
+
+@Suite("RecordingProject camera")
+struct RecordingProjectCameraTests {
+    private let project = RecordingProject(
+        sourceVideoURL: URL(fileURLWithPath: "/tmp/video.mov"),
+        cameraVideoURL: URL(fileURLWithPath: "/tmp/camera.mov"),
+        videoDuration: 10,
+        videoSize: CGSize(width: 1920, height: 1080),
+        recordingAreaSize: CGSize(width: 960, height: 540),
+        cameraOverlay: CameraOverlayStyle(
+            position: .topRight, shape: .square, sizeFraction: 0.35, cornerRadius: 8,
+            mirrored: false, shadowEnabled: false, shrinkOnZoom: false
+        ),
+        createdAt: Date(timeIntervalSinceReferenceDate: 0)
+    )
+
+    @Test("The camera survives encoding")
+    func roundTrip() throws {
+        let data = try JSONEncoder().encode(project)
+        #expect(try JSONDecoder().decode(RecordingProject.self, from: data) == project)
+    }
+
+    @Test("Projects from before the camera track still open, without a camera")
+    func legacyProject() throws {
+        var json = try #require(
+            try JSONSerialization.jsonObject(with: JSONEncoder().encode(project)) as? [String: Any]
+        )
+        json["cameraVideoURL"] = nil
+        json["cameraOverlay"] = nil
+        let decoded = try JSONDecoder().decode(
+            RecordingProject.self, from: JSONSerialization.data(withJSONObject: json)
+        )
+        #expect(decoded.cameraVideoURL == nil)
+        #expect(decoded.cameraOverlay == .default)
+        #expect(!decoded.hasVisibleCameraOverlay)
+    }
+
+    @Test("The camera is visible when there is a video and it's switched on")
+    func visibility() {
+        var project = project
+        #expect(project.hasVisibleCameraOverlay)
+        project.cameraOverlay.enabled = false
+        #expect(!project.hasVisibleCameraOverlay)
+    }
+}
+
 // MARK: - FrameTransform Suite
 
 @Suite("FrameTransform")

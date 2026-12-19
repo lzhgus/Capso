@@ -19,6 +19,8 @@ final class EditorCoordinator {
     // MARK: - Playback
 
     let player: AVPlayer
+    /// Follows `player`. `nil` without a separately recorded camera.
+    let cameraPlayer: AVPlayer?
     private(set) var isPlaying: Bool = false
     private(set) var currentTime: TimeInterval = 0
     private(set) var duration: TimeInterval = 0
@@ -78,7 +80,7 @@ final class EditorCoordinator {
     @ObservationIgnored private var saveStatusTask: Task<Void, Never>?
     /// The current package's own media. The player keeps using `project.sourceVideoURL`,
     /// which still points at the original after saving as a new package.
-    @ObservationIgnored private var bundleMedia: (videoURL: URL, cursorURL: URL?)?
+    @ObservationIgnored private var bundleMedia: (videoURL: URL, cursorURL: URL?, cameraURL: URL?)?
 
     var projectBundleURL: URL? {
         guard case .projectBundle(let url) = persistenceTarget else { return nil }
@@ -104,6 +106,7 @@ final class EditorCoordinator {
     nonisolated(unsafe) private var timeObserver: Any?
     let playerItem: AVPlayerItem
     private var sourceAudioTracks: [AVAssetTrack] = []
+    @ObservationIgnored private var isCameraSeeking = false
 
     // MARK: - Init
 
@@ -120,11 +123,16 @@ final class EditorCoordinator {
         self.videoCodec = initialCodec
         self.persistenceTarget = persistenceTarget
         if case .projectBundle = persistenceTarget {
-            self.bundleMedia = (project.sourceVideoURL, project.cursorTelemetryURL)
+            self.bundleMedia = (project.sourceVideoURL, project.cursorTelemetryURL, project.cameraVideoURL)
         }
         let asset = AVURLAsset(url: project.sourceVideoURL)
         self.playerItem = AVPlayerItem(asset: asset)
         self.player = AVPlayer(playerItem: playerItem)
+        self.cameraPlayer = project.cameraVideoURL.map { url in
+            let player = AVPlayer(url: url)
+            player.isMuted = true
+            return player
+        }
         self.duration = project.videoDuration
 
         setupTimeObserver()
@@ -174,6 +182,7 @@ final class EditorCoordinator {
         if let timeObserver {
             player.removeTimeObserver(timeObserver)
         }
+        cameraPlayer?.replaceCurrentItem(with: nil)
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -269,6 +278,8 @@ final class EditorCoordinator {
             manifest.cursorTelemetryFileName = bundleMedia.cursorURL?.lastPathComponent
             manifest.project.sourceVideoURL = bundleMedia.videoURL
             manifest.project.cursorTelemetryURL = bundleMedia.cursorURL
+            manifest.cameraFileName = bundleMedia.cameraURL?.lastPathComponent
+            manifest.project.cameraVideoURL = bundleMedia.cameraURL
         }
         return manifest
     }
@@ -322,7 +333,7 @@ final class EditorCoordinator {
         try CapsoProjectBundle.saveBundle(manifest, to: url)
         let saved = try CapsoProjectBundle.loadBundle(at: url)
 
-        bundleMedia = (saved.project.sourceVideoURL, saved.project.cursorTelemetryURL)
+        bundleMedia = (saved.project.sourceVideoURL, saved.project.cursorTelemetryURL, saved.project.cameraVideoURL)
         persistenceTarget = .projectBundle(url)
         hasUnsavedChanges = false
         showSavedStatus()
@@ -405,11 +416,13 @@ final class EditorCoordinator {
 
         let cmTime = CMTime(seconds: playFrom, preferredTimescale: 600)
         let capturedTime = playFrom
+        seekCamera(to: playFrom)
         player.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             guard let self else { return }
             Task { @MainActor [capturedTime] in
                 self.currentTime = capturedTime
                 self.player.play()
+                self.cameraPlayer?.play()
                 self.isPlaying = true
             }
         }
@@ -417,6 +430,7 @@ final class EditorCoordinator {
 
     func pause() {
         player.pause()
+        cameraPlayer?.pause()
         isPlaying = false
     }
 
@@ -425,7 +439,36 @@ final class EditorCoordinator {
         let adjusted = skipTrimRegions(from: clamped)
         let cmTime = CMTime(seconds: adjusted, preferredTimescale: 600)
         player.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero)
+        seekCamera(to: adjusted)
         currentTime = adjusted
+    }
+
+    /// Past the end of a shorter camera video, its last frame stays.
+    private func cameraTime(for time: TimeInterval) -> TimeInterval {
+        guard let duration = cameraPlayer?.currentItem?.duration, duration.isNumeric else { return time }
+        return min(time, max(0, duration.seconds - 0.05))
+    }
+
+    private func seekCamera(to time: TimeInterval) {
+        guard let cameraPlayer else { return }
+        isCameraSeeking = true
+        cameraPlayer.seek(
+            to: CMTime(seconds: cameraTime(for: time), preferredTimescale: 600),
+            toleranceBefore: .zero, toleranceAfter: .zero
+        ) { [weak self] finished in
+            // A newer seek interrupts this one and is still running.
+            guard finished else { return }
+            Task { @MainActor in self?.isCameraSeeking = false }
+        }
+    }
+
+    private func correctCameraDrift(at time: TimeInterval) {
+        guard let cameraPlayer, !isCameraSeeking else { return }
+        let target = cameraTime(for: time)
+        guard abs(cameraPlayer.currentTime().seconds - target) > 0.08 else { return }
+        seekCamera(to: target)
+        // It stops by itself at its end, which may come before the recording's.
+        if target == time { cameraPlayer.play() }
     }
 
     // MARK: - Trim
@@ -873,6 +916,7 @@ final class EditorCoordinator {
     /// Use CompositorExporter when visual effects need to be baked into the export.
     var hasCompositingEffects: Bool {
         project.backgroundStyle.enabled || !project.effectSegments.isEmpty || shouldRenderCursorOverlay
+            || project.hasVisibleCameraOverlay
     }
 
     /// Frame size before the export quality's scaling.
@@ -1088,6 +1132,7 @@ final class EditorCoordinator {
                     return
                 }
                 self.currentTime = time
+                self.correctCameraDrift(at: time)
                 if time >= self.effectiveEndTime - 0.03 {
                     self.pause()
                     self.currentTime = self.effectiveEndTime

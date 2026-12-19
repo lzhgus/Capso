@@ -208,6 +208,91 @@ final class CapsoProjectBundleTests {
         #expect(try contents(of: root) == ["Demo.capso", "recording.mov", "telemetry.json"])
     }
 
+    // MARK: - Camera
+
+    private func makeCameraManifest() throws -> CapsoProjectManifest {
+        let camera = root.appendingPathComponent("face.mov")
+        try Data("camera".utf8).write(to: camera)
+        var manifest = makeManifest()
+        manifest.project.cameraVideoURL = camera
+        manifest.project.cameraOverlay = CameraOverlayStyle(position: .topLeft, shape: .circle, sizeFraction: 0.3)
+        return manifest
+    }
+
+    @Test("The camera video travels with a bundle, without its original path")
+    func cameraRoundTripAfterMove() throws {
+        let original = try makeCameraManifest()
+        try CapsoProjectBundle.saveBundle(original, to: bundle)
+        #expect(try contents(of: bundle) == ["camera.mov", "cursor.json", "media.mov", "project.json"])
+        let json = try String(contentsOf: bundle.appendingPathComponent("project.json"), encoding: .utf8)
+        #expect(!json.contains("file:") && !json.contains("face.mov") && !json.contains(root.lastPathComponent))
+
+        try FileManager.default.removeItem(at: try #require(original.project.cameraVideoURL))
+        let moved = root.appendingPathComponent("Renamed.capso", isDirectory: true)
+        try FileManager.default.moveItem(at: bundle, to: moved)
+
+        let loaded = try CapsoProjectBundle.loadBundle(at: moved)
+        #expect(loaded.schemaVersion == 1)
+        #expect(loaded.cameraFileName == "camera.mov")
+        #expect(loaded.project.cameraOverlay == original.project.cameraOverlay)
+        let camera = try #require(loaded.project.cameraVideoURL)
+        #expect(camera.path == moved.appendingPathComponent("camera.mov").path)
+        #expect(try Data(contentsOf: camera) == Data("camera".utf8))
+    }
+
+    @Test("Saving in place keeps the camera video, or takes in a new one")
+    func cameraSavesInPlace() throws {
+        try CapsoProjectBundle.saveBundle(try makeCameraManifest(), to: bundle)
+        var manifest = try CapsoProjectBundle.loadBundle(at: bundle)
+        manifest.project.cameraOverlay.enabled = false
+        try CapsoProjectBundle.saveBundle(manifest, to: bundle)
+        #expect(try CapsoProjectBundle.loadBundle(at: bundle) == manifest)
+
+        let other = root.appendingPathComponent("other.mov")
+        try Data("other".utf8).write(to: other)
+        manifest.project.cameraVideoURL = other
+        try CapsoProjectBundle.saveBundle(manifest, to: bundle)
+        let camera = try #require(try CapsoProjectBundle.loadBundle(at: bundle).project.cameraVideoURL)
+        #expect(try Data(contentsOf: camera) == Data("other".utf8))
+        #expect(try contents(of: bundle) == ["camera.mov", "cursor.json", "media.mov", "project.json"])
+    }
+
+    @Test("A missing camera video doesn't stop a project from being saved or opened")
+    func missingCamera() throws {
+        let manifest = try makeCameraManifest()
+        try CapsoProjectBundle.saveBundle(manifest, to: bundle)
+        try FileManager.default.removeItem(at: bundle.appendingPathComponent("camera.mov"))
+        #expect(try CapsoProjectBundle.loadBundle(at: bundle).project.cameraVideoURL == nil)
+
+        try FileManager.default.removeItem(at: try #require(manifest.project.cameraVideoURL))
+        try CapsoProjectBundle.saveBundle(manifest, to: bundle)
+        #expect(try CapsoProjectBundle.loadBundle(at: bundle).cameraFileName == nil)
+    }
+
+    @Test("Camera names outside the bundle are ignored", arguments: ["../face.mov", "..", "/tmp/face.mov", ""])
+    func cameraOutsideBundle(name: String) throws {
+        var manifest = try makeCameraManifest()
+        try CapsoProjectBundle.saveBundle(manifest, to: bundle)
+        manifest.mediaFileName = "media.mov"
+        manifest.cameraFileName = name
+        try CapsoProjectBundle.saveManifest(manifest, to: bundle.appendingPathComponent("project.json"))
+        #expect(try CapsoProjectBundle.loadBundle(at: bundle).project.cameraVideoURL == nil)
+    }
+
+    @Test("A manifest opens with the camera video found next to it")
+    func manifestRebindsCamera() throws {
+        let url = root.appendingPathComponent("project.json")
+        try CapsoProjectBundle.saveManifest(try makeCameraManifest(), to: url)
+        let moved = URL(fileURLWithPath: "/elsewhere/camera.mov")
+        func load(_ camera: URL?) throws -> URL? {
+            try CapsoProjectBundle.loadManifest(
+                from: url, rebindingVideoURL: video, cursorTelemetryURL: nil, cameraVideoURL: camera
+            ).project.cameraVideoURL
+        }
+        #expect(try load(moved) == moved)
+        #expect(try load(nil) == nil)
+    }
+
     // MARK: - Damaged bundles
 
     @Test("Missing files are reported")

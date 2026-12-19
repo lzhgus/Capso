@@ -10,6 +10,8 @@ import AVKit
 ///
 /// The FrameCompositor in the Metal renderer is configured with background DISABLED
 /// so it only applies timeline effects. Background styling is handled by the SwiftUI layer.
+/// A visible camera is the exception: it may sit on the background's padding, so the
+/// compositor then draws the whole canvas, exactly as the export does.
 struct EditorPreviewView: View {
     let coordinator: EditorCoordinator
 
@@ -87,12 +89,16 @@ struct EditorPreviewView: View {
     /// Metal-backed NSViewRepresentable can leave one or more edges
     /// un-clipped (users reported the top corners rounded but the right
     /// side rendered as a straight vertical line).
-    private func metalPreview(cornerRadius: CGFloat) -> some View {
+    private func metalPreview(
+        cornerRadius: CGFloat,
+        backgroundStyle: EditorKit.BackgroundStyle = EditorKit.BackgroundStyle(enabled: false),
+        blurRegionPadding: CGFloat = 0
+    ) -> some View {
         ZStack {
             MetalPreviewView(
                 player: coordinator.player,
                 playerItem: coordinator.playerItem,
-                backgroundStyle: EditorKit.BackgroundStyle(enabled: false),
+                backgroundStyle: backgroundStyle,
                 zoomSegments: coordinator.project.zoomSegments,
                 effectSegments: coordinator.project.effectSegments,
                 videoSize: coordinator.project.videoSize,
@@ -101,10 +107,13 @@ struct EditorPreviewView: View {
                 cursorOverlayProvider: coordinator.cursorOverlayProvider,
                 motionBlur: coordinator.project.motionBlur,
                 sourceFPS: coordinator.sourceFPS,
+                cameraPlayer: coordinator.cameraPlayer,
+                cameraOverlay: coordinator.project.cameraOverlay,
                 cornerRadius: cornerRadius
             )
 
             BlurRegionOverlay(coordinator: coordinator)
+                .padding(blurRegionPadding)
         }
     }
 
@@ -118,21 +127,29 @@ struct EditorPreviewView: View {
         let scaledCorner = frameCornerRadius * displayScale
         let scaledPadding = bg.padding * displayScale
         let scaledShadowRadius = bg.shadowRadius * displayScale
+        let drawsWholeCanvas = coordinator.project.hasVisibleCameraOverlay
+        let showsShadow = bg.shadowEnabled && !drawsWholeCanvas
 
         return ZStack {
             // Flat background rectangle — no corner clipping. Matches
             // Annotate's BeautifyBackground structure exactly.
-            backgroundFill
+            if !drawsWholeCanvas {
+                backgroundFill
+            }
 
-            metalPreview(cornerRadius: scaledCorner)
-                .shadow(
-                    color: bg.shadowEnabled
-                        ? .black.opacity(bg.shadowOpacity)
-                        : .clear,
-                    radius: bg.shadowEnabled ? scaledShadowRadius : 0,
-                    y: bg.shadowEnabled ? scaledShadowRadius * 0.3 : 0
-                )
-                .padding(scaledPadding)
+            // One view for both cases: a new one would stay empty until playback
+            // delivers its first frame.
+            metalPreview(
+                cornerRadius: drawsWholeCanvas ? 0 : scaledCorner,
+                backgroundStyle: drawsWholeCanvas ? bg : EditorKit.BackgroundStyle(enabled: false),
+                blurRegionPadding: drawsWholeCanvas ? scaledPadding : 0
+            )
+            .shadow(
+                color: showsShadow ? .black.opacity(bg.shadowOpacity) : .clear,
+                radius: showsShadow ? scaledShadowRadius : 0,
+                y: showsShadow ? scaledShadowRadius * 0.3 : 0
+            )
+            .padding(drawsWholeCanvas ? 0 : scaledPadding)
         }
     }
 

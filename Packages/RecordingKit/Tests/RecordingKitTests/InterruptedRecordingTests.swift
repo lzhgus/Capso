@@ -91,6 +91,37 @@ struct InterruptedRecordingTests {
         #expect(taken.showsCursor == true)
     }
 
+    @Test("A separate camera video comes back while its file exists")
+    func cameraVideo() throws {
+        let defaults = makeDefaults()
+        let video = try makeFile()
+        let camera = try makeFile()
+        defer { try? FileManager.default.removeItem(at: video) }
+
+        InterruptedRecording.mark(video, cameraVideoURL: camera, defaults: defaults)
+        #expect(InterruptedRecording.take(defaults: defaults)?.cameraVideoURL?.path == camera.path)
+
+        InterruptedRecording.mark(video, cameraVideoURL: camera, defaults: defaults)
+        try FileManager.default.removeItem(at: camera)
+        let taken = try #require(InterruptedRecording.take(defaults: defaults))
+        #expect(taken.cameraVideoURL == nil)
+    }
+
+    @Test("Details saved before the camera was recorded separately still decode")
+    func detailsWithoutCamera() throws {
+        let defaults = makeDefaults()
+        let video = try makeFile()
+        defer { try? FileManager.default.removeItem(at: video) }
+        defaults.set(video.path, forKey: InterruptedRecording.key)
+        defaults.set(try JSONSerialization.data(withJSONObject: [
+            "videoPath": video.path, "showsCursor": false, "recordingAreaWidth": 800, "recordingAreaHeight": 600,
+        ]), forKey: InterruptedRecording.detailsKey)
+
+        let taken = try #require(InterruptedRecording.take(defaults: defaults))
+        #expect(taken.showsCursor == false)
+        #expect(taken.cameraVideoURL == nil)
+    }
+
     @Test("A marker from an older version still recovers the video")
     func legacyMarker() throws {
         let defaults = makeDefaults()
