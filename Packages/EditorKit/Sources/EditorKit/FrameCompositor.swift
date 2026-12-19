@@ -52,13 +52,14 @@ public final class FrameCompositor: Sendable {
     /// Composites one video frame and returns the resulting `CIImage`.
     ///
     /// The pipeline is:
-    /// 1. Apply zoom transform (scale + translate) and crop back to source viewport.
-    /// 2. Composite the cursor image at the given normalized position (if provided).
-    /// 3. Apply motion blur inside the viewport.
-    /// 4. Optionally apply rounded corners.
-    /// 5. Optionally add a drop shadow.
-    /// 6. Composite the frame onto the background canvas.
-    /// 7. Draw the camera on top, unaffected by zoom, motion blur and rounded corners.
+    /// 1. Blur the regions hidden by `blurEffects`, in source coordinates.
+    /// 2. Apply zoom transform (scale + translate) and crop back to source viewport.
+    /// 3. Composite the cursor image at the given normalized position (if provided).
+    /// 4. Apply motion blur inside the viewport.
+    /// 5. Optionally apply rounded corners.
+    /// 6. Optionally add a drop shadow.
+    /// 7. Composite the frame onto the background canvas.
+    /// 8. Draw the camera on top, unaffected by zoom, motion blur and rounded corners.
     ///
     /// - Parameters:
     ///   - frame: Raw video frame.  Its `extent` should match `sourceSize`.
@@ -88,11 +89,11 @@ public final class FrameCompositor: Sendable {
         cameraFrame: CIImage? = nil,
         cameraOverlay: CameraOverlayStyle = .default
     ) -> CIImage {
-        // 1. Zoom
-        var result = applyZoom(to: frame, transform: zoomTransform)
+        // 1. Blur effects — before the zoom, so they stay on the content they hide.
+        var result = applyBlurEffects(blurEffects, at: time, to: frame)
 
-        // 2. Blur effects
-        result = applyBlurEffects(blurEffects, at: time, to: result)
+        // 2. Zoom
+        result = applyZoom(to: result, transform: zoomTransform)
 
         // 3. Cursor overlay — also passed the zoom transform so the cursor
         // lands on the zoomed content, not the original unzoomed position.
@@ -166,11 +167,14 @@ public final class FrameCompositor: Sendable {
         at time: TimeInterval,
         to image: CIImage
     ) -> CIImage {
+        let viewport = CGRect(origin: .zero, size: sourceSize)
         var result = image
+        var appliedAny = false
 
         for effect in effects where effect.contains(time) {
             guard case .blur(let payload) = effect.payload else { continue }
-            let rect = payload.rect.cgRect(in: sourceSize)
+            // Whole pixels, as a partly covered edge would let the content show through.
+            let rect = payload.rect.cgRect(in: sourceSize).integral
             guard rect.width > 0, rect.height > 0 else { continue }
 
             let radius = max(0, payload.radius)
@@ -183,10 +187,14 @@ public final class FrameCompositor: Sendable {
 
             result = blurred
                 .composited(over: result)
-                .cropped(to: image.extent)
+                .cropped(to: viewport)
+            appliedAny = true
         }
 
-        return result
+        // Materialize at 1:1 source pixels before downstream zoom or preview scaling;
+        // otherwise resampling across the crop edge produces fractional alpha and lets
+        // sharp pixels underneath bleed through along a ~2 px fringe.
+        return appliedAny ? result.insertingIntermediate(cache: false) : result
     }
 
     // MARK: - Private: Motion Blur

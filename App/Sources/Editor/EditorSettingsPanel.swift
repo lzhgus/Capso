@@ -7,6 +7,9 @@ struct EditorSettingsPanel: View {
 
     @State private var lastAutoZoomRun: AutoZoomRunResult = .idle
     @State private var autoZoomRevertTask: Task<Void, Never>?
+    /// How many silences the last run cut, shown for a few seconds.
+    @State private var lastSilenceCutCount: Int?
+    @State private var silenceCutRevertTask: Task<Void, Never>?
 
     private enum AutoZoomRunResult: Equatable {
         case idle
@@ -444,9 +447,80 @@ struct EditorSettingsPanel: View {
                     }
                     audioTrackRow(track)
                 }
+                if coordinator.hasAudio {
+                    cardDivider
+                    cutSilencesRow
+                }
             }
             .disabled(coordinator.isExporting)
         }
+    }
+
+    private var cutSilencesRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .center) {
+                Text("Cut Silences")
+                    .font(.system(size: 13))
+                Spacer()
+                cutSilencesButton
+            }
+
+            Text(cutSilencesSubtext)
+                .font(.system(size: 11))
+                .foregroundStyle(.tertiary)
+                .animation(.easeInOut(duration: 0.2), value: lastSilenceCutCount)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    private var cutSilencesSubtext: String {
+        switch lastSilenceCutCount {
+        case nil: String(localized: "Removes silences longer than 1 second.")
+        case 0?: String(localized: "No long silences found")
+        case let count?: String(localized: "Silences cut: \(count)")
+        }
+    }
+
+    private var cutSilencesButton: some View {
+        let isEnabled = !coordinator.isDetectingSilences && !coordinator.project.isAllAudioMuted
+        return Button {
+            silenceCutRevertTask?.cancel()
+            silenceCutRevertTask = Task {
+                lastSilenceCutCount = nil
+                let count = await coordinator.cutSilences()
+                guard !Task.isCancelled else { return }
+                lastSilenceCutCount = count
+                try? await Task.sleep(for: .seconds(3))
+                guard !Task.isCancelled else { return }
+                lastSilenceCutCount = nil
+            }
+        } label: {
+            HStack(spacing: 4) {
+                if coordinator.isDetectingSilences {
+                    ProgressView()
+                        .controlSize(.mini)
+                } else {
+                    Image(systemName: "waveform.badge.minus")
+                        .font(.system(size: 10))
+                }
+                Text("Cut")
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .foregroundStyle(Color.orange.opacity(0.9))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Color.orange.opacity(0.12))
+            .clipShape(RoundedRectangle(cornerRadius: 5))
+            .overlay(
+                RoundedRectangle(cornerRadius: 5)
+                    .strokeBorder(Color.orange.opacity(0.25), lineWidth: 0.5)
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("Cut Silences"))
+        .disabled(!isEnabled)
+        .opacity(isEnabled ? 1.0 : 0.4)
     }
 
     private func audioTrackRow(_ track: AudioTrackMix) -> some View {

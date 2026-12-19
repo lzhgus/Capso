@@ -108,6 +108,7 @@ targets:
     platform: macOS
     sources:
       - path: App/Tests
+      - path: Packages/ExportKit/Tests/ExportKitTests/DualAudioFixture.swift
     dependencies:
       - target: Capso
       - package: SharedKit

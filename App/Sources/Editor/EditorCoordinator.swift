@@ -251,7 +251,11 @@ final class EditorCoordinator {
         guard next != project else { return }
         let previous = project
         project = next
-        if previous.cursorSmoothing != next.cursorSmoothing { _cursorTimelineBuilt = false }
+        if previous.cursorSmoothing != next.cursorSmoothing {
+            _cursorTimelineBuilt = false
+            cachedZoomInterpolator = nil
+        }
+        if previous.zoomSegments != next.zoomSegments { cachedZoomInterpolator = nil }
         if previous.audioTracks != next.audioTracks { applyAudioMixToPlayer() }
         scheduleAutoSave()
     }
@@ -623,6 +627,67 @@ final class EditorCoordinator {
         return min(result, duration)
     }
 
+    // MARK: - Silences
+
+    private(set) var isDetectingSilences = false
+
+    /// Cuts out every long silence as one undo step.
+    /// Returns how many were cut, not counting those already trimmed.
+    @discardableResult
+    func cutSilences() async -> Int {
+        guard !isDetectingSilences, !isExporting else { return 0 }
+        isDetectingSilences = true
+        defer { isDetectingSilences = false }
+
+        let silences: [TrimRegion]
+        do {
+            silences = try await SilenceDetector.detectSilences(
+                in: project.sourceVideoURL, audioTracks: project.audioTracks
+            )
+        } catch {
+            NSLog("[Capso] Failed to detect silences: %@", String(describing: error))
+            return 0
+        }
+        // The project may have been edited or an export started in the meantime.
+        guard !isExporting else { return 0 }
+
+        let kept = TrimRegion.keptRanges(duration: duration, removing: project.trimRegions)
+        let added = silences.filter { silence in
+            kept.contains { min($0.end, silence.endTime) - max($0.start, silence.startTime) > 0.01 }
+        }
+        guard !added.isEmpty else { return 0 }
+        let merged = Self.mergingTrims(project.trimRegions, with: added, duration: duration)
+        let remaining = TrimRegion.keptRanges(duration: duration, removing: merged).reduce(0) { $0 + $1.duration }
+        guard remaining >= SilenceDetector.minimumRemainingDuration else { return 0 }
+
+        mutateProject { $0.trimRegions = merged }
+        if selectedCutRegion == nil { selectedCutRegionID = nil }
+        if skipTrimRegions(from: currentTime) != currentTime { seek(to: currentTime) }
+        return added.count
+    }
+
+    /// Joins regions that overlap or touch. A joined region keeps the id of an existing one.
+    private static func mergingTrims(
+        _ existing: [TrimRegion], with added: [TrimRegion], duration: TimeInterval
+    ) -> [TrimRegion] {
+        let existingIDs = Set(existing.map(\.id))
+        var merged: [TrimRegion] = []
+        for var region in (existing + added).sorted(by: { $0.startTime < $1.startTime }) {
+            region.endTime = min(region.endTime, duration)
+            guard region.endTime > region.startTime else { continue }
+            guard let last = merged.last, region.startTime <= last.endTime + 0.01 else {
+                merged.append(region)
+                continue
+            }
+            merged[merged.count - 1] = TrimRegion(
+                id: existingIDs.contains(last.id) ? last.id : region.id,
+                startTime: last.startTime,
+                endTime: max(last.endTime, region.endTime)
+            )
+        }
+        return merged
+    }
+
     // MARK: - Timeline Effects
 
     var selectedEffectSegmentID: UUID?
@@ -862,6 +927,30 @@ final class EditorCoordinator {
         return _cursorTimeline
     }
 
+    // MARK: - Zoom
+
+    /// Following the cursor takes a while to work out, so this lasts until the zooms or the
+    /// cursor timeline change.
+    @ObservationIgnored private var cachedZoomInterpolator: ZoomInterpolator?
+
+    private var zoomInterpolator: ZoomInterpolator? {
+        let segments = project.zoomSegments
+        guard !segments.isEmpty else { return nil }
+        if let cachedZoomInterpolator { return cachedZoomInterpolator }
+        let interpolator = ZoomInterpolator(
+            segments: segments, frameSize: project.videoSize, cursorTimeline: cursorTimeline
+        )
+        cachedZoomInterpolator = interpolator
+        return interpolator
+    }
+
+    /// The zoom of the frame at the playhead.
+    var currentZoomTransform: FrameTransform {
+        guard let zoomInterpolator else { return .identity }
+        let cursor = cursorTimeline?.position(at: currentTime)
+        return zoomInterpolator.transform(at: currentTime, cursorPosition: cursor.map { (x: $0.x, y: $0.y) })
+    }
+
     // MARK: - Cursor Overlay
 
     @ObservationIgnored private var _cursorSpriteBank: CursorSpriteBank?
@@ -1038,14 +1127,6 @@ final class EditorCoordinator {
             ? self.cursorTimeline
             : nil
 
-        var zoomInterpolator: ZoomInterpolator?
-        if !project.zoomSegments.isEmpty {
-            zoomInterpolator = ZoomInterpolator(
-                segments: project.zoomSegments,
-                frameSize: project.videoSize,
-                cursorTimeline: cursorTimeline
-            )
-        }
         let blurEffects = project.effectSegments.filter { $0.kind == .blur }
 
         let cursorSprites = cursorSpriteBank

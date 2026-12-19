@@ -13,13 +13,14 @@ struct BlurRegionOverlay: View {
             if let segment = coordinator.selectedEffectSegment,
                case .blur(let payload) = segment.payload {
                 let rect = payload.rect.clamped(minSize: minSide)
-                let frame = rectFrame(rect, in: proxy.size)
+                let zoom = coordinator.currentZoomTransform
+                let frame = viewFrame(of: rect.transformed(by: zoom), in: proxy.size)
 
                 ZStack {
                     Rectangle()
                         .fill(Color.clear)
                         .contentShape(Rectangle())
-                        .gesture(moveGesture(segmentID: segment.id, rect: rect, size: proxy.size))
+                        .gesture(moveGesture(segmentID: segment.id, rect: rect, zoom: zoom, size: proxy.size))
 
                     RoundedRectangle(cornerRadius: 4)
                         .strokeBorder(Color.accentColor, lineWidth: 2)
@@ -29,19 +30,22 @@ struct BlurRegionOverlay: View {
                         )
                         .allowsHitTesting(false)
 
-                    resizeHandle(.topLeading, segmentID: segment.id, rect: rect, size: proxy.size)
-                    resizeHandle(.topTrailing, segmentID: segment.id, rect: rect, size: proxy.size)
-                    resizeHandle(.bottomLeading, segmentID: segment.id, rect: rect, size: proxy.size)
-                    resizeHandle(.bottomTrailing, segmentID: segment.id, rect: rect, size: proxy.size)
+                    resizeHandle(.topLeading, segmentID: segment.id, rect: rect, zoom: zoom, frame: frame, size: proxy.size)
+                    resizeHandle(.topTrailing, segmentID: segment.id, rect: rect, zoom: zoom, frame: frame, size: proxy.size)
+                    resizeHandle(.bottomLeading, segmentID: segment.id, rect: rect, zoom: zoom, frame: frame, size: proxy.size)
+                    resizeHandle(.bottomTrailing, segmentID: segment.id, rect: rect, zoom: zoom, frame: frame, size: proxy.size)
                 }
                 .frame(width: frame.width, height: frame.height)
                 .position(x: frame.midX, y: frame.midY)
             }
         }
+        // The zoomed region may reach far beyond the video. Clipping alone only hides it.
+        .clipped()
+        .contentShape(Rectangle())
         .allowsHitTesting(coordinator.selectedEffectSegment?.kind == .blur)
     }
 
-    private func rectFrame(_ rect: NormalizedRect, in size: CGSize) -> CGRect {
+    private func viewFrame(of rect: NormalizedRect, in size: CGSize) -> CGRect {
         CGRect(
             x: rect.x * size.width,
             y: rect.y * size.height,
@@ -53,21 +57,19 @@ struct BlurRegionOverlay: View {
     private func moveGesture(
         segmentID: UUID,
         rect: NormalizedRect,
+        zoom: FrameTransform,
         size: CGSize
     ) -> some Gesture {
-        DragGesture(minimumDistance: 1)
+        DragGesture(minimumDistance: 1, coordinateSpace: .global)
             .onChanged { value in
                 guard size.width > 0, size.height > 0 else { return }
                 let startRect = activeGestureRect ?? rect
                 activeGestureRect = startRect
                 coordinator.beginEditTransaction()
-                let next = NormalizedRect(
-                    x: startRect.x + value.translation.width / size.width,
-                    y: startRect.y + value.translation.height / size.height,
-                    width: startRect.width,
-                    height: startRect.height
-                )
-                coordinator.setBlurRect(id: segmentID, rect: next)
+                var next = startRect.transformed(by: zoom)
+                next.x += value.translation.width / size.width
+                next.y += value.translation.height / size.height
+                coordinator.setBlurRect(id: segmentID, rect: next.untransformed(by: zoom))
             }
             .onEnded { _ in
                 activeGestureRect = nil
@@ -86,29 +88,31 @@ struct BlurRegionOverlay: View {
         _ corner: ResizeCorner,
         segmentID: UUID,
         rect: NormalizedRect,
+        zoom: FrameTransform,
+        frame: CGRect,
         size: CGSize
     ) -> some View {
         Circle()
             .fill(Color.white)
             .frame(width: handleSize, height: handleSize)
             .overlay(Circle().strokeBorder(Color.accentColor, lineWidth: 2))
-            .position(position(for: corner, rect: rect, size: size))
+            .position(position(for: corner, in: frame.size))
             .gesture(
-                DragGesture(minimumDistance: 1)
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
                     .onChanged { value in
                         guard size.width > 0, size.height > 0 else { return }
                         let startRect = activeGestureRect ?? rect
                         activeGestureRect = startRect
                         coordinator.beginEditTransaction()
                         let next = resizedRect(
-                            startRect,
+                            startRect.transformed(by: zoom),
                             corner: corner,
                             translation: CGSize(
                                 width: value.translation.width / size.width,
                                 height: value.translation.height / size.height
                             )
                         )
-                        coordinator.setBlurRect(id: segmentID, rect: next)
+                        coordinator.setBlurRect(id: segmentID, rect: next.untransformed(by: zoom))
                     }
                     .onEnded { _ in
                         activeGestureRect = nil
@@ -117,7 +121,7 @@ struct BlurRegionOverlay: View {
             )
     }
 
-    private func position(for corner: ResizeCorner, rect: NormalizedRect, size: CGSize) -> CGPoint {
+    private func position(for corner: ResizeCorner, in size: CGSize) -> CGPoint {
         let x: Double
         let y: Double
 
@@ -125,14 +129,14 @@ struct BlurRegionOverlay: View {
         case .topLeading, .bottomLeading:
             x = 0
         case .topTrailing, .bottomTrailing:
-            x = rect.width * size.width
+            x = size.width
         }
 
         switch corner {
         case .topLeading, .topTrailing:
             y = 0
         case .bottomLeading, .bottomTrailing:
-            y = rect.height * size.height
+            y = size.height
         }
 
         return CGPoint(x: x, y: y)

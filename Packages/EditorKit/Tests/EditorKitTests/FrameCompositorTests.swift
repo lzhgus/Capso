@@ -102,6 +102,132 @@ struct FrameCompositorTests {
         #expect(size.height == 1080)
     }
 
+    @Test("Blur stays on the content it hides while zoomed", arguments: [1, 2.5])
+    func blurFollowsZoom(scale: Double) {
+        let size = CGSize(width: 400, height: 200)
+        let checkerboard = CIImage(color: .white).applyingFilter("CICheckerboardGenerator", parameters: [
+            "inputColor0": CIColor.white, "inputColor1": CIColor.black, "inputWidth": 4, "inputSharpness": 1,
+        ]).cropped(to: CGRect(origin: .zero, size: size))
+        // Away from the centre, where the zoom then moves it.
+        let secret = NormalizedRect(x: 0.7, y: 0.25, width: 0.2, height: 0.2)
+        let zoom = scale == 1 ? .identity : FrameTransform(scale: scale, translateX: 0.8, translateY: 0.35)
+        let result = FrameCompositor(
+            sourceSize: size, backgroundStyle: BackgroundStyle(enabled: false), outputScale: 1
+        ).compose(
+            frame: checkerboard, zoomTransform: zoom, cursorPosition: nil, cursorImage: nil,
+            blurEffects: [RecordingEffectSegment(
+                startTime: 0, endTime: 1, payload: .blur(BlurEffectPayload(rect: secret, radius: 12))
+            )]
+        )
+        #expect(result.extent == CGRect(origin: .zero, size: size))
+        let bytes = renderedBytes(result, width: 400, height: 200)
+
+        func contrast(_ rect: CGRect) -> Int {
+            var levels: [Int] = []
+            for y in Int(rect.minY)..<Int(rect.maxY) {
+                for x in Int(rect.minX)..<Int(rect.maxX) { levels.append(Int(bytes[(y * 400 + x) * 4])) }
+            }
+            return levels.max()! - levels.min()!
+        }
+        // Rendered rows start at the top, like the normalized rect.
+        let shown = secret.transformed(by: zoom)
+        let blurred = CGRect(
+            x: shown.x * 400, y: shown.y * 200, width: shown.width * 400, height: shown.height * 200
+        )
+        if scale > 1 {
+            #expect(abs(blurred.midX - 200) < 1e-6 && abs(blurred.midY - 100) < 1e-6)
+        }
+        // Scaling mixes the pixels right at the border.
+        let margin = scale == 1 ? 0.0 : 3
+        #expect(contrast(blurred.insetBy(dx: margin, dy: margin)) < 20)
+        let strip = 12 * scale
+        for outside in [
+            CGRect(x: blurred.minX - strip - margin, y: blurred.minY, width: strip, height: blurred.height),
+            CGRect(x: blurred.maxX + margin, y: blurred.minY, width: strip, height: blurred.height),
+            CGRect(x: blurred.minX, y: blurred.minY - strip - margin, width: blurred.width, height: strip),
+            CGRect(x: blurred.minX, y: blurred.maxY + margin, width: blurred.width, height: strip),
+        ] {
+            #expect(contrast(outside) > 200)
+        }
+    }
+
+    @Test("Blur edges do not leak sharp perimeter stripes under zoom or downscale", arguments: [2.5, 0.6])
+    func blurEdgesDoNotLeak(displayScale: Double) {
+        let size = CGSize(width: 400, height: 200)
+        // High-contrast red/white 4 px checkerboard confined strictly inside `secret`,
+        // over a uniform dark gray background so any sharp stripe at the border must be a leak.
+        let secret = NormalizedRect(x: 0.25, y: 0.25, width: 0.3, height: 0.4)
+        let secretCI = secret.cgRect(in: size).integral
+        let stripes = CIImage(color: .white).applyingFilter("CICheckerboardGenerator", parameters: [
+            "inputColor0": CIColor(red: 1, green: 0, blue: 0, alpha: 1),
+            "inputColor1": CIColor(red: 1, green: 1, blue: 1, alpha: 1),
+            "inputWidth": 4,
+            "inputSharpness": 1,
+        ]).cropped(to: secretCI)
+        let background = CIImage(color: CIColor(red: 0.15, green: 0.15, blue: 0.15, alpha: 1))
+            .cropped(to: CGRect(origin: .zero, size: size))
+        let source = stripes.composited(over: background).cropped(to: CGRect(origin: .zero, size: size))
+
+        let zoom = displayScale > 1
+            ? FrameTransform(scale: displayScale, translateX: 0.4, translateY: 0.45)
+            : .identity
+        var result = FrameCompositor(
+            sourceSize: size, backgroundStyle: BackgroundStyle(enabled: false), outputScale: 1
+        ).compose(
+            frame: source, zoomTransform: zoom, cursorPosition: nil, cursorImage: nil,
+            blurEffects: [RecordingEffectSegment(
+                startTime: 0, endTime: 1, payload: .blur(BlurEffectPayload(rect: secret, radius: 20))
+            )]
+        )
+        let outW: Int
+        let outH: Int
+        let shown = secret.transformed(by: zoom)
+        if displayScale < 1 {
+            outW = Int((size.width * displayScale).rounded())
+            outH = Int((size.height * displayScale).rounded())
+            result = result.transformed(by: CGAffineTransform(scaleX: displayScale, y: displayScale))
+        } else {
+            outW = Int(size.width)
+            outH = Int(size.height)
+        }
+
+        let bytes = renderedBytes(result, width: outW, height: outH)
+        let blurred = CGRect(
+            x: shown.x * CGFloat(outW), y: shown.y * CGFloat(outH),
+            width: shown.width * CGFloat(outW), height: shown.height * CGFloat(outH)
+        )
+        let topEdge = CGRect(x: blurred.minX + 4, y: blurred.minY - 1, width: blurred.width - 8, height: 3)
+        let bottomEdge = CGRect(x: blurred.minX + 4, y: blurred.maxY - 2, width: blurred.width - 8, height: 3)
+        let leftEdge = CGRect(x: blurred.minX - 1, y: blurred.minY + 4, width: 3, height: blurred.height - 8)
+        let rightEdge = CGRect(x: blurred.maxX - 2, y: blurred.minY + 4, width: 3, height: blurred.height - 8)
+        // Check adjacent-pixel variation along each edge (sharp stripes jump >35; blurred stays <15).
+        for edge in [topEdge, bottomEdge, leftEdge, rightEdge] {
+            let minX = max(0, Int(edge.minX.rounded(.down)))
+            let maxX = min(outW - 1, Int(edge.maxX.rounded(.up)))
+            let minY = max(0, Int(edge.minY.rounded(.down)))
+            let maxY = min(outH - 1, Int(edge.maxY.rounded(.up)))
+            var maxStep = 0
+            if edge.width > edge.height {
+                for y in minY..<maxY {
+                    for x in minX..<(maxX - 1) {
+                        let a = Int(bytes[(y * outW + x) * 4 + 1])
+                        let b = Int(bytes[(y * outW + x + 1) * 4 + 1])
+                        maxStep = max(maxStep, abs(a - b))
+                    }
+                }
+            } else {
+                for x in minX..<maxX {
+                    for y in minY..<(maxY - 1) {
+                        let a = Int(bytes[(y * outW + x) * 4 + 1])
+                        let b = Int(bytes[((y + 1) * outW + x) * 4 + 1])
+                        maxStep = max(maxStep, abs(a - b))
+                    }
+                }
+            }
+            #expect(maxStep < 15, "Sharp stripe leaked along blur edge \(edge): maxStep=\(maxStep)")
+        }
+    }
+
     @Test("Blur effect changes only while active")
     func blurEffectChangesOnlyWhileActive() {
         let base = CIImage(color: .white)
