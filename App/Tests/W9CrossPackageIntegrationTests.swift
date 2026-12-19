@@ -444,7 +444,278 @@ final class W9CrossPackageIntegrationTests: XCTestCase {
         XCTAssertGreaterThan(stats.snapshotCount, 0, "HTMLMotionRasterizer should rasterize active HTML overlay frames")
     }
 
+    func testCompositorExporterNonFullFrameLowerThirdSizingWithRealHTMLMotionRasterizer() async throws {
+        actor ExportRecordingMotionRasterizer: HTMLFrameRasterizing {
+            let inner: HTMLMotionRasterizer
+            private(set) var receivedCanvasSizes: [CGSize] = []
+            private(set) var outputImageSizes: [CGSize] = []
+
+            init() {
+                self.inner = HTMLMotionRasterizer(maxCacheEntries: 16, quantizationFPS: 30, maxPoolSize: 1)
+            }
+
+            func renderFrame(
+                payload: HTMLOverlayPayload,
+                localTime: TimeInterval,
+                duration: TimeInterval,
+                canvasSize: CGSize
+            ) async throws -> CIImage {
+                receivedCanvasSizes.append(canvasSize)
+                let image = try await inner.renderFrame(
+                    payload: payload,
+                    localTime: localTime,
+                    duration: duration,
+                    canvasSize: canvasSize
+                )
+                outputImageSizes.append(image.extent.size)
+                return image
+            }
+
+            func release() async {
+                await inner.releaseWebViews()
+            }
+
+            func snapshotRecords() -> (canvasSizes: [CGSize], outputSizes: [CGSize]) {
+                (receivedCanvasSizes, outputImageSizes)
+            }
+        }
+
+        let sourceSize = CGSize(width: 640, height: 360)
+        let sourceURL = try EditorVideoFixture.make(
+            frames: (0..<6).map { (Int64($0), 0x20) },
+            timescale: 12,
+            width: Int(sourceSize.width),
+            height: Int(sourceSize.height)
+        )
+        let destinationURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-w9-lower-third-export-\(UUID().uuidString).mp4")
+        defer {
+            try? FileManager.default.removeItem(at: sourceURL)
+            try? FileManager.default.removeItem(at: destinationURL)
+        }
+
+        let template = try XCTUnwrap(BuiltInMotionTemplates.template(id: BuiltInMotionTemplates.lowerThirdID))
+        let payload = template.makeDefaultPayload()
+        XCTAssertNotEqual(payload.rect, .fullFrame, "lower-third must be a non-full-frame template")
+
+        var project = RecordingProject(
+            sourceVideoURL: sourceURL,
+            showsCursor: false,
+            videoDuration: 0.5,
+            videoSize: sourceSize,
+            recordingAreaSize: sourceSize
+        )
+        project.backgroundStyle = BackgroundStyle(enabled: false)
+        project.effectSegments = [
+            RecordingEffectSegment(
+                startTime: 0.0,
+                endTime: 0.4,
+                payload: .htmlOverlay(payload)
+            )
+        ]
+
+        let spy = ExportRecordingMotionRasterizer()
+        defer { Task { await spy.release() } }
+
+        let exported = try await CompositorExporter.export(
+            source: sourceURL,
+            project: project,
+            cursorTimeline: nil,
+            zoomInterpolator: nil,
+            applyTrimRegions: true,
+            destination: destinationURL,
+            quality: .maximum,
+            codec: .h264,
+            htmlRasterizer: spy
+        )
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: exported.path))
+        let records = await spy.snapshotRecords()
+        XCTAssertFalse(records.canvasSizes.isEmpty, "CompositorExporter should call HTMLMotionRasterizer for active lower-third frames")
+        XCTAssertFalse(records.outputSizes.isEmpty)
+
+        // Verify CompositorExporter passed the FULL compositor canvasSize (640x360), not pre-scaled by payload.rect.
+        let passedCanvas = try XCTUnwrap(records.canvasSizes.first)
+        XCTAssertEqual(passedCanvas.width, sourceSize.width, accuracy: 1.0)
+        XCTAssertEqual(passedCanvas.height, sourceSize.height, accuracy: 1.0)
+
+        // Verify real HTMLMotionRasterizer scaled canvasSize by payload.rect ONCE (~358x90), not twice (~200x22).
+        let renderedSize = try XCTUnwrap(records.outputSizes.first)
+        let expectedWidth = sourceSize.width * CGFloat(payload.rect.width)
+        let expectedHeight = sourceSize.height * CGFloat(payload.rect.height)
+        XCTAssertEqual(renderedSize.width, expectedWidth, accuracy: 2.0)
+        XCTAssertEqual(renderedSize.height, expectedHeight, accuracy: 2.0)
+
+        let outAsset = AVURLAsset(url: exported)
+        let outTracks = try await outAsset.loadTracks(withMediaType: .video)
+        let outTrack = try XCTUnwrap(outTracks.first)
+        let outSize = try await outTrack.load(.naturalSize)
+        XCTAssertEqual(outSize.width, sourceSize.width, accuracy: 1.0)
+        XCTAssertEqual(outSize.height, sourceSize.height, accuracy: 1.0)
+    }
+
+    // MARK: - 8. Single-Track "Microphone" Tagged Recording Role Parity (RecordingKit -> ExportKit + Live Preview)
+
+    func testSingleTrackMicrophoneTaggedRecordingMuteParityAcrossAudioMixHelperLiveMixAndExport() async throws {
+        let sourceURL = try makeSingleTrackTaggedMicrophoneFixture(duration: 1.0)
+        let micMutedOut = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-w9-mic-only-muted-\(UUID().uuidString).m4a")
+        let sysMutedOut = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-w9-mic-only-sysmuted-\(UUID().uuidString).m4a")
+        defer {
+            try? FileManager.default.removeItem(at: sourceURL)
+            try? FileManager.default.removeItem(at: micMutedOut)
+            try? FileManager.default.removeItem(at: sysMutedOut)
+        }
+
+        let asset = AVURLAsset(url: sourceURL)
+        let tracks = try await asset.loadTracks(withMediaType: .audio)
+        XCTAssertEqual(tracks.count, 1)
+
+        // 1. AudioMixHelper resolves the single track as .microphone via its "Microphone" title metadata.
+        let roles = await AudioMixHelper.resolveTrackRoles(for: tracks)
+        XCTAssertEqual(roles, [.microphone])
+
+        let micMutedSettings = AudioMixSettings(
+            systemVolume: 1.0,
+            systemMuted: false,
+            microphoneVolume: 1.0,
+            microphoneMuted: true
+        )
+        let sysMutedSettings = AudioMixSettings(
+            systemVolume: 1.0,
+            systemMuted: true,
+            microphoneVolume: 1.0,
+            microphoneMuted: false
+        )
+
+        // 2. Live preview audio mix matches export role resolution (mutes mic when microphoneMuted == true).
+        let rawLiveMicMutedMix = await DefaultEditorServices.buildLiveAudioMix(asset: asset, settings: micMutedSettings)
+        let liveMicMutedMix = try XCTUnwrap(rawLiveMicMutedMix)
+        let liveMicMutedParams = try XCTUnwrap(liveMicMutedMix.inputParameters.first)
+        var startVol: Float = -1
+        var endVol: Float = -1
+        XCTAssertTrue(
+            liveMicMutedParams.getVolumeRamp(for: .zero, startVolume: &startVol, endVolume: &endVol, timeRange: nil)
+        )
+        XCTAssertEqual(startVol, 0.0, accuracy: 1e-4)
+
+        let rawLiveSysMutedMix = await DefaultEditorServices.buildLiveAudioMix(asset: asset, settings: sysMutedSettings)
+        let liveSysMutedMix = try XCTUnwrap(rawLiveSysMutedMix)
+        let liveSysMutedParams = try XCTUnwrap(liveSysMutedMix.inputParameters.first)
+        startVol = -1
+        endVol = -1
+        XCTAssertTrue(
+            liveSysMutedParams.getVolumeRamp(for: .zero, startVolume: &startVol, endVolume: &endVol, timeRange: nil)
+        )
+        XCTAssertEqual(startVol, 1.0, accuracy: 1e-4)
+
+        // 3. End-to-end export via M4AExporter respects the "Microphone" role metadata.
+        _ = try await M4AExporter.export(
+            source: sourceURL,
+            quality: .maximum,
+            destination: micMutedOut,
+            audioMix: micMutedSettings
+        )
+        _ = try await M4AExporter.export(
+            source: sourceURL,
+            quality: .maximum,
+            destination: sysMutedOut,
+            audioMix: sysMutedSettings
+        )
+
+        let micMutedRMS = try await measureMonoRMS(url: micMutedOut, start: 0.1, end: 0.8)
+        let sysMutedRMS = try await measureMonoRMS(url: sysMutedOut, start: 0.1, end: 0.8)
+        XCTAssertLessThan(micMutedRMS, 0.005, "Muting microphone must silence a single-track Microphone recording")
+        XCTAssertGreaterThan(sysMutedRMS, 0.1, "Muting system audio must leave a single-track Microphone recording audible")
+    }
+
     // MARK: - Synthetic Dual-Track Audio+Video Fixture Helpers
+
+    private func makeSingleTrackTaggedMicrophoneFixture(duration: TimeInterval) throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-w9-mic-only-\(UUID().uuidString).mov")
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+
+        let width = 160
+        let height = 120
+        let fps = 15
+        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: width,
+            AVVideoHeightKey: height,
+        ])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: videoInput,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: width,
+                kCVPixelBufferHeightKey as String: height,
+            ]
+        )
+
+        let micAudioInput = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: 48_000,
+            AVNumberOfChannelsKey: 2,
+            AVEncoderBitRateKey: 128_000,
+        ])
+        let titleItem = AVMutableMetadataItem()
+        titleItem.identifier = .commonIdentifierTitle
+        titleItem.value = "Microphone" as NSString
+        titleItem.extendedLanguageTag = "und"
+        micAudioInput.metadata = [(titleItem.copy() as? AVMetadataItem) ?? titleItem]
+
+        writer.add(videoInput)
+        writer.add(micAudioInput)
+        guard writer.startWriting() else {
+            throw NSError(domain: "W9Test", code: 3)
+        }
+        writer.startSession(atSourceTime: .zero)
+
+        let totalFrames = Int((duration * Double(fps)).rounded())
+        for i in 0..<totalFrames {
+            while !videoInput.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.001) }
+            var pb: CVPixelBuffer?
+            CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, nil, &pb)
+            if let pb {
+                CVPixelBufferLockBaseAddress(pb, [])
+                if let ptr = CVPixelBufferGetBaseAddress(pb) {
+                    memset(ptr, 0x44, CVPixelBufferGetDataSize(pb))
+                }
+                CVPixelBufferUnlockBaseAddress(pb, [])
+                adaptor.append(pb, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: CMTimeScale(fps)))
+            }
+        }
+        videoInput.markAsFinished()
+
+        let sampleRate = 48_000
+        let chunkFrames = 4800
+        let totalChunks = Int((duration / 0.1).rounded())
+        for chunk in 0..<totalChunks {
+            let pts = CMTime(value: CMTimeValue(chunk * chunkFrames), timescale: CMTimeScale(sampleRate))
+            while !micAudioInput.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.001) }
+            if let micBuf = makeStereoSineBuffer(
+                frameCount: chunkFrames,
+                sampleRate: Double(sampleRate),
+                frequency: 660,
+                amplitude: 0.45,
+                pts: pts
+            ) {
+                micAudioInput.append(micBuf)
+            }
+        }
+        micAudioInput.markAsFinished()
+
+        let group = DispatchGroup()
+        group.enter()
+        writer.finishWriting { group.leave() }
+        group.wait()
+        guard writer.status == .completed else {
+            throw writer.error ?? NSError(domain: "W9Test", code: 4)
+        }
+        return url
+    }
 
     private func makeDualTrackAudioVideoFixture(duration: TimeInterval) throws -> URL {
         let url = FileManager.default.temporaryDirectory

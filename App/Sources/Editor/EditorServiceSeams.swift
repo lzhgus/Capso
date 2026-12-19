@@ -197,21 +197,25 @@ enum DefaultEditorServices {
     }
 
     /// Builds a live `AVAudioMix` applying per-track gain, mute, and W4 `AudioDuckingPlanner`
-    /// ramps via W3 `AudioMixHelper`.
+    /// ramps via W3 `AudioMixHelper`, using metadata-resolved track roles so single-track
+    /// microphone / camera-only recordings match export behavior.
     static func buildLiveAudioMix(asset: AVAsset, settings: AudioMixSettings) async -> AVAudioMix? {
         guard let tracks = try? await asset.loadTracks(withMediaType: .audio), !tracks.isEmpty else {
             return nil
         }
 
         let duration = (try? await asset.load(.duration).seconds) ?? 0
+        let trackRoles = await AudioMixHelper.resolveTrackRoles(for: tracks)
         let duckingRamps = await AudioMixHelper.resolveDuckingRamps(
             asset: asset,
             audioTracks: tracks,
+            trackRoles: trackRoles,
             settings: settings
         )
 
         let built = AudioMixHelper.buildAudioMix(
             for: tracks,
+            trackRoles: trackRoles,
             settings: settings,
             duckingRamps: duckingRamps,
             totalDuration: duration > 0 ? duration : nil
