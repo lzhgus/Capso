@@ -190,7 +190,7 @@ public final class CursorTelemetry: @unchecked Sendable {
     /// Records a key press happening now. Ignored unless telemetry is running and not paused.
     public func recordKeystroke(label: String, isCommand: Bool) {
         guard lock.withLock({ isStarted && !isStopping }) else { return }
-        addKeystroke(timestamp: CACurrentMediaTime(), label: label, isCommand: isCommand)
+        addKeystroke(timestamp: ProcessInfo.processInfo.systemUptime, label: label, isCommand: isCommand)
     }
 
     /// `timestamp` is a host time in seconds. Keys pressed during a pause are dropped.

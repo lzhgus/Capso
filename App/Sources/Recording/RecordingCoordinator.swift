@@ -676,23 +676,21 @@ final class RecordingCoordinator {
         currentMicEnabled = micEnabled
         currentSystemAudioEnabled = systemAudioEnabled
 
-        // Editor flow renders the cursor from telemetry, so avoid baking the
-        // hardware cursor into the source video in that path. The quick-preview
-        // flow still keeps the native hardware cursor in the captured file.
+        // Editor flow renders cursor, camera, and keystrokes non-destructively from sidecar data,
+        // so keep them out of the raw capture. Quick-preview records them directly into the video.
+        let rendersOverlaysInEditor = settings.openEditorAfterRecording
         var config = makeRecordingConfig(
             format: format == .gif ? .gif : .video,
             fps: format == .gif ? 30 : settings.recordingFPS,
             captureSystemAudio: systemAudioEnabled,
             captureMicrophone: micEnabled,
-            showCursor: settings.openEditorAfterRecording ? false : settings.showCursor
+            showCursor: rendersOverlaysInEditor ? false : settings.showCursor
         )
         config.exportDirectoryURL = settings.exportLocation
         config.showsCursorInEditor = settings.showCursor
         config.cursorTelemetryURL = ScreenRecorder.recordingDirectory
             .appendingPathComponent("capso_recording_\(UUID().uuidString).cursor.json")
-        // The editor draws the camera over the recording, so it's kept out of the picture
-        // and recorded on its own. The quick-preview flow records the floating window instead.
-        if cameraEnabled, settings.openEditorAfterRecording {
+        if cameraEnabled, rendersOverlaysInEditor {
             config.cameraVideoURL = ScreenRecorder.recordingDirectory
                 .appendingPathComponent("capso_recording_\(UUID().uuidString).camera.mov")
         }
@@ -727,13 +725,16 @@ final class RecordingCoordinator {
                     self.borderWindow?.displayIfNeeded()
                     // Started first so that they are listening when the first frame sets their zero point.
                     self.startCursorTelemetry(savingTo: config.cursorTelemetryURL)
+                    let keystrokePolicy = Self.keystrokeCapturePolicy(
+                        openEditorAfterRecording: rendersOverlaysInEditor
+                    )
                     if keyPressOverlayReady {
-                        self.startKeyPressOverlay()
+                        self.startKeyPressOverlay(recordTelemetry: keystrokePolicy.recordTelemetry)
                     }
                     // When opening the editor, keystrokes are rendered non-destructively from telemetry,
                     // so keep the live HUD out of the raw capture. Quick-preview records it directly.
                     var excludedWindows: [NSWindow?] = [self.borderWindow]
-                    if self.settings.openEditorAfterRecording {
+                    if keystrokePolicy.excludeHUDFromCapture {
                         excludedWindows.append(self.keyPressOverlayWindow)
                     }
                     if config.cameraVideoURL != nil {
@@ -1444,7 +1445,15 @@ final class RecordingCoordinator {
         return showInputMonitoringNeededAlert(permissions: permissions)
     }
 
-    private func startKeyPressOverlay() {
+    /// Keeps HUD exclusion and telemetry capture in lockstep so keystrokes are never both
+    /// burned into the raw video and recorded for editor re-rendering.
+    nonisolated static func keystrokeCapturePolicy(
+        openEditorAfterRecording: Bool
+    ) -> (excludeHUDFromCapture: Bool, recordTelemetry: Bool) {
+        (excludeHUDFromCapture: openEditorAfterRecording, recordTelemetry: openEditorAfterRecording)
+    }
+
+    private func startKeyPressOverlay(recordTelemetry: Bool) {
         guard settings.showKeyPressesWhileRecording else { return }
         if case .window = selectedTarget { return }
         guard let recordingFrame = appKitRecordingFrame() else { return }
@@ -1461,8 +1470,10 @@ final class RecordingCoordinator {
         keyPressOverlayWindow = window
 
         let monitor = KeyPressMonitor()
+        // Only record keystrokes to telemetry when the HUD is excluded from raw capture.
+        let telemetryToRecord = recordTelemetry ? cursorTelemetry : nil
         // Prefer detailed callback so command-ish keys (⌘/⌃) start a new bezel line (KeyCastr).
-        monitor.onKeyDisplayDetailed = { [weak self, weak telemetry = cursorTelemetry] label, isCommand in
+        monitor.onKeyDisplayDetailed = { [weak self, weak telemetry = telemetryToRecord] label, isCommand in
             telemetry?.recordKeystroke(label: label, isCommand: isCommand)
             Task { @MainActor in
                 self?.keyPressOverlayWindow?.appendChip(label, isCommand: isCommand)

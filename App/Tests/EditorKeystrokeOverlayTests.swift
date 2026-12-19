@@ -120,4 +120,17 @@ final class EditorKeystrokeOverlayTests: XCTestCase {
         ))
         XCTAssertEqual(reopened.keystrokeTimeline.events, [shortcut, typing])
     }
+
+    func testQuickPreviewNeverRecordsDuplicateKeystrokes() {
+        let quickPreview = RecordingCoordinator.keystrokeCapturePolicy(openEditorAfterRecording: false)
+        XCTAssertFalse(quickPreview.excludeHUDFromCapture)
+        XCTAssertFalse(quickPreview.recordTelemetry)
+
+        let editorFlow = RecordingCoordinator.keystrokeCapturePolicy(openEditorAfterRecording: true)
+        XCTAssertTrue(editorFlow.excludeHUDFromCapture)
+        XCTAssertTrue(editorFlow.recordTelemetry)
+
+        let telemetry = CursorTelemetry(recordingRect: CGRect(x: 0, y: 0, width: 1280, height: 720))
+        XCTAssertNil(telemetry.exportData().keystrokes)
+    }
 }
