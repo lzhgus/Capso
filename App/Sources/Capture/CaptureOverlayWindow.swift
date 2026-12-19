@@ -37,6 +37,7 @@ final class CaptureOverlayWindow: NSPanel {
     var onCancelled: (() -> Void)?
     var onSpaceToggle: (() -> Void)?
     var onShortcutAction: ((CaptureOverlayShortcutAction) -> Void)?
+    var onColorPicked: ((String, NSColor) -> Void)?
 
     private let settings: AppSettings
     private let handlesGlobalKeyEvents: Bool
@@ -108,6 +109,9 @@ final class CaptureOverlayWindow: NSPanel {
         overlayView.onSpaceToggle = { [weak self] in
             self?.onSpaceToggle?()
         }
+        overlayView.onColorPicked = { [weak self] value, color in
+            self?.onColorPicked?(value, color)
+        }
 
         self.contentView = overlayView
     }
@@ -148,9 +152,7 @@ final class CaptureOverlayWindow: NSPanel {
 
     func setFrozenBackground(_ image: CGImage) {
         overlayView.frozenBackground = image
-        // Pre-render the frozen image into the view's backing store
         overlayView.needsDisplay = true
-        overlayView.displayIfNeeded()
     }
 
     /// Feed the area overlay the windows it can hover and click to snap to.
@@ -242,6 +244,12 @@ final class CaptureOverlayWindow: NSPanel {
     /// Local monitors are app-wide. Leave events for other display overlays
     /// untouched so one key press is handled exactly once.
     func handleLocalKeyEvent(_ event: NSEvent) -> NSEvent? {
+        // The key overlay may be on another display than the pointer, so color
+        // keys go to the overlay that shows the magnifier.
+        if event.windowNumber == windowNumber || event.window is CaptureOverlayWindow,
+           overlayView.handleMagnifierKeyEvent(event) {
+            return nil
+        }
         guard event.windowNumber == windowNumber else { return event }
         if overlayView.handleCenterLockKeyEvent(event) {
             return nil

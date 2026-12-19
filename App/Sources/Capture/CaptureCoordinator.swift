@@ -719,7 +719,7 @@ final class CaptureCoordinator {
             uniqueKeysWithValues: frozenScreens.map { ($0.0.displayID, $0.1) }
         )
 
-        for (screen, _) in frozenScreens {
+        for (screen, frozenImage) in frozenScreens {
             let overlay = CaptureOverlayWindow(
                 screen: screen,
                 settings: settings,
@@ -748,6 +748,7 @@ final class CaptureCoordinator {
                 self?.pendingSourceApplication = nil
                 self?.dismissOverlay()
             }
+            enableMagnifier(on: overlay, screen: screen, frozenImage: frozenImage)
             overlay.activate(mode: .area)
             overlayWindows.append(overlay)
         }
@@ -1081,10 +1082,25 @@ final class CaptureCoordinator {
                 self?.pendingSourceApplication = nil
                 self?.dismissOverlay()
             }
+            enableMagnifier(on: overlay, screen: screen, frozenImage: frozenImage)
             overlay.activate(mode: mode)
             overlayWindows.append(overlay)
         }
         if areaSelected == nil { enableSpaceToggle() }
+    }
+
+    private func enableMagnifier(on overlay: CaptureOverlayWindow, screen: NSScreen, frozenImage: CGImage) {
+        overlay.setFrozenBackground(frozenImage)
+        overlay.onColorPicked = { [weak self] value, color in
+            self?.pendingSourceApplication = nil
+            self?.dismissOverlay()
+            self?.showToast(
+                String(localized: "Copied \(value)"),
+                icon: "circle.fill",
+                iconColor: color,
+                screen: screen
+            )
+        }
     }
 
     private func selectableWindows() async throws -> [WindowInfo] {

@@ -27,6 +27,33 @@ enum AllInOneEscapeAction: Equatable {
     }
 }
 
+/// Arrow keys move the selection by 1 pt, or 10 pt with Shift.
+enum AllInOneArrowNudge {
+    /// `nil` when the key belongs to something else: an annotation, text, or another window.
+    static func delta(
+        keyCode: UInt16,
+        modifiers: NSEvent.ModifierFlags,
+        isEditingText: Bool,
+        hasSelectedObject: Bool,
+        isColorPanelVisible: Bool,
+        isExternalWindowKey: Bool
+    ) -> CGPoint? {
+        let modifiers = modifiers.intersection([.command, .shift, .option, .control])
+        guard modifiers.isEmpty || modifiers == .shift,
+              !isEditingText, !hasSelectedObject, !isColorPanelVisible, !isExternalWindowKey else {
+            return nil
+        }
+        let step: CGFloat = modifiers == .shift ? 10 : 1
+        switch keyCode {
+        case 123: return CGPoint(x: -step, y: 0)
+        case 124: return CGPoint(x: step, y: 0)
+        case 125: return CGPoint(x: 0, y: -step)
+        case 126: return CGPoint(x: 0, y: step)
+        default: return nil
+        }
+    }
+}
+
 /// Coordinates the All-in-One windows: the selection layer, the annotation
 /// canvas (frozen captures only) and the single tool panel.
 @MainActor
@@ -274,6 +301,15 @@ final class CaptureAllInOneToolbarWindow {
         updateSelectionMouseHandling()
     }
 
+    private func nudgeSelection(by delta: CGPoint) {
+        let nudged = CaptureSelectionGeometry.nudge(screenLocalSelectionRect, delta: delta, in: screenLocalBounds)
+        guard nudged != screenLocalSelectionRect else { return }
+        selectionOverlayView?.setSelectionRect(nudged)
+        // No mouse-up follows to catch up a throttled canvas, so refresh it every time.
+        lastLiveAnnotationUpdateTime = 0
+        updateSelection(nudged, phase: .live)
+    }
+
     private func applyPreset(_ preset: CapturePreset) {
         activePreset = preset
         chromeState.activePreset = preset
@@ -318,15 +354,15 @@ final class CaptureAllInOneToolbarWindow {
     }
 
     private func showAnnotationOverlayIfPossible() {
-        guard let sourceImage = croppedFrozenImage(for: screenLocalSelectionRect) else { return }
+        guard let crop = croppedFrozenImage(for: screenLocalSelectionRect) else { return }
         let overlay = CaptureAllInOneAnnotationOverlay(screen: screen)
         annotationOverlay = overlay
-        overlay.show(sourceImage: sourceImage, selectionRect: screenLocalSelectionRect)
+        overlay.show(sourceImage: crop.image, cropOrigin: crop.origin, selectionRect: screenLocalSelectionRect)
     }
 
     private func updateAnnotationOverlayIfPossible() {
-        guard let sourceImage = croppedFrozenImage(for: screenLocalSelectionRect) else { return }
-        annotationOverlay?.update(sourceImage: sourceImage, selectionRect: screenLocalSelectionRect)
+        guard let crop = croppedFrozenImage(for: screenLocalSelectionRect) else { return }
+        annotationOverlay?.update(sourceImage: crop.image, cropOrigin: crop.origin, selectionRect: screenLocalSelectionRect)
     }
 
     private func shouldRefreshAnnotationOverlay(isLive: Bool) -> Bool {
@@ -343,15 +379,15 @@ final class CaptureAllInOneToolbarWindow {
         return true
     }
 
-    private func croppedFrozenImage(for selectionRect: CGRect) -> CGImage? {
+    private func croppedFrozenImage(for selectionRect: CGRect) -> (image: CGImage, origin: CGPoint)? {
         guard let frozenImage else { return nil }
         let cropRect = CaptureDisplayGeometry.frozenImageCropRect(
             screenLocalRect: selectionRect,
             screenSize: screen.frame.size,
             imageSize: CGSize(width: frozenImage.width, height: frozenImage.height)
         )
-        guard !cropRect.isEmpty else { return nil }
-        return frozenImage.cropping(to: cropRect)
+        guard !cropRect.isEmpty, let image = frozenImage.cropping(to: cropRect) else { return nil }
+        return (image, cropRect.origin)
     }
 
     private func fittedSelectionRect(for preset: CapturePreset) -> CGRect {
@@ -506,6 +542,18 @@ final class CaptureAllInOneToolbarWindow {
         }
         guard event.type == .keyDown else { return event }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+
+        if let delta = AllInOneArrowNudge.delta(
+            keyCode: event.keyCode,
+            modifiers: modifiers,
+            isEditingText: annotationOverlay?.isEditingText == true || annotationOverlay?.isTextViewFocused == true,
+            hasSelectedObject: annotationOverlay?.hasSelectedObject == true,
+            isColorPanelVisible: isColorPanelVisible,
+            isExternalWindowKey: externalKeyWindow != nil
+        ) {
+            nudgeSelection(by: delta)
+            return nil
+        }
 
         if modifiers.isEmpty, event.keyCode == 36 || event.keyCode == 76 {
             guard let annotationOverlay, !annotationOverlay.isEditingText else { return event }

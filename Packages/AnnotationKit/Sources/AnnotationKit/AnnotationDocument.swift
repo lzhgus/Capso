@@ -118,6 +118,17 @@ public final class AnnotationDocument {
                 object.move(by: objectOffset)
             }
         }
+        // Undo must not bring objects back at coordinates of the previous image.
+        undoStack = undoStack.map { shifted($0, by: objectOffset, imageSize: size) }
+        redoStack = redoStack.map { shifted($0, by: objectOffset, imageSize: size) }
+    }
+
+    /// Moves the snapshot's own object copies in place.
+    private func shifted(_ snapshot: Snapshot, by offset: CGSize, imageSize: CGSize) -> Snapshot {
+        if offset != .zero {
+            for object in snapshot.objects { object.move(by: offset) }
+        }
+        return Snapshot(objects: snapshot.objects, cropRect: nil, imageSize: imageSize)
     }
 
     private func currentSnapshot() -> Snapshot {
