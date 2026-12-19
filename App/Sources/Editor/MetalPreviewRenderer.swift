@@ -410,20 +410,37 @@ final class MetalPreviewRenderer: NSObject {
     }
 
     func updateHTMLRasterizer(_ rasterizer: (any HTMLFrameRasterizing)?) {
+        if htmlFrameRasterizer == nil && rasterizer == nil {
+            return
+        }
+        if let lhs = htmlFrameRasterizer,
+           let rhs = rasterizer,
+           (lhs as AnyObject) === (rhs as AnyObject) {
+            return
+        }
+
         htmlFrameRasterizer = rasterizer
+        htmlRefreshGeneration &+= 1
+        htmlThrottleTimerTask?.cancel()
+        htmlThrottleTimerTask = nil
         clearCommittedHTMLSnapshotKey()
+        lastHTMLRefreshUptime = 0
+
         if rasterizer == nil {
             htmlRefreshTask?.cancel()
             htmlRefreshTask = nil
-            htmlThrottleTimerTask?.cancel()
-            htmlThrottleTimerTask = nil
             isHTMLRefreshInFlight = false
             inFlightHTMLTime = .nan
             inFlightHTMLCanvasSize = .zero
             needsTrailingHTMLRefresh = false
             pendingHTMLRefreshTime = nil
-            htmlRefreshGeneration &+= 1
             cachedHTMLOverlays.removeAll()
+            markCompositingDirty()
+        } else if isHTMLRefreshInFlight {
+            needsTrailingHTMLRefresh = true
+            pendingHTMLRefreshTime = pendingHTMLRefreshTime ?? lastFrameTime
+        } else if !htmlOverlayEffects.isEmpty, let view = idleView {
+            scheduleHTMLOverlayRefreshIfNeeded(at: lastFrameTime, in: view)
         }
     }
 

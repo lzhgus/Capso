@@ -366,6 +366,207 @@ final class W8EditorUITests: XCTestCase {
         XCTAssertEqual(calls.count, 1, "No follow-up renderFrame should run while outside overlay range")
     }
 
+    func testMetalPreviewRendererRepeatedSameHTMLRasterizerSkipsRedundantRefresh() async throws {
+        let videoURL = try EditorVideoFixture.make(
+            frames: (0..<15).map { (Int64($0), 0x44) },
+            timescale: 5,
+            width: 320,
+            height: 180
+        )
+        defer { try? FileManager.default.removeItem(at: videoURL) }
+
+        let item = AVPlayerItem(url: videoURL)
+        let player = AVPlayer()
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferMetalCompatibilityKey as String: true,
+        ])
+        item.add(output)
+        defer { item.remove(output) }
+
+        guard let renderer = MetalPreviewRenderer(player: player, videoOutput: output) else {
+            throw XCTSkip("Metal is unavailable")
+        }
+        defer { renderer.teardown() }
+
+        let canvasSize = CGSize(width: 320, height: 180)
+        let view = MTKView(frame: CGRect(origin: .zero, size: canvasSize), device: renderer.device)
+        let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = view
+        defer { window.contentView = nil }
+        view.framebufferOnly = false
+        view.autoResizeDrawable = false
+        view.drawableSize = canvasSize
+        view.delegate = renderer
+        renderer.mtkView(view, drawableSizeWillChange: canvasSize)
+
+        var initialBackground = BackgroundStyle(enabled: true)
+        initialBackground.padding = 16
+        initialBackground.cornerRadius = 8
+        _ = renderer.updateCompositor(sourceSize: canvasSize, backgroundStyle: initialBackground)
+        renderer.syncPlaybackState(isPlaying: false, didSeek: false, settingsChanged: false, in: view)
+
+        player.replaceCurrentItem(with: item)
+        let primeDeadline = Date().addingTimeInterval(5.0)
+        while renderer.renderedFrameCount == 0 && Date() < primeDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertGreaterThan(renderer.renderedFrameCount, 0)
+
+        let mockRasterizer = SuspendingHTMLRasterizer(suspendCallIndices: [])
+        renderer.updateHTMLRasterizer(mockRasterizer)
+
+        let segment = RecordingEffectSegment(
+            startTime: 0.0,
+            endTime: 3.0,
+            payload: .htmlOverlay(
+                HTMLOverlayPayload(
+                    templateID: BuiltInMotionTemplates.lowerThirdID,
+                    parameters: ["title": .string("Stable")],
+                    rect: NormalizedRect(x: 0.03, y: 0.70, width: 0.56, height: 0.25)
+                )
+            )
+        )
+        _ = renderer.updateEffects([segment])
+
+        let settleDeadline = Date().addingTimeInterval(5.0)
+        while renderer.htmlOverlayRefreshCount == 0 && Date() < settleDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try await Task.sleep(for: .milliseconds(25))
+
+        let settledCalls = await mockRasterizer.recordedCalls().count
+        let settledRefreshCount = renderer.htmlOverlayRefreshCount
+        let settledRecompositeCount = renderer.recompositeCount
+        XCTAssertEqual(settledCalls, 1)
+        XCTAssertEqual(settledRefreshCount, 1)
+
+        // Simulate repeated SwiftUI MetalPreviewView.updateNSView passes during unrelated
+        // background cornerRadius / shadow and subtitle edits at unchanged canvas size.
+        for step in 1...5 {
+            var bg = initialBackground
+            bg.cornerRadius = Double(8 + step * 4)
+            bg.shadowRadius = Double(step * 6)
+            let compositorChanged = renderer.updateCompositor(sourceSize: canvasSize, backgroundStyle: bg)
+            let subtitlesChanged = renderer.updateSubtitles(
+                cues: [SubtitleCue(startTime: 0.0, endTime: 3.0, primaryText: "Line \(step)")],
+                style: .default
+            )
+            renderer.updateHTMLRasterizer(mockRasterizer)
+            renderer.syncPlaybackState(
+                isPlaying: false,
+                didSeek: false,
+                settingsChanged: compositorChanged || subtitlesChanged,
+                in: view
+            )
+            renderer.draw(in: view)
+        }
+
+        try await Task.sleep(for: .milliseconds(100))
+
+        let afterCalls = await mockRasterizer.recordedCalls().count
+        XCTAssertGreaterThan(
+            renderer.recompositeCount,
+            settledRecompositeCount,
+            "Unrelated background/subtitle edits must still trigger paused recomposites"
+        )
+        XCTAssertEqual(
+            afterCalls,
+            settledCalls,
+            "Repeated updateHTMLRasterizer(sameRasterizer) + paused redraw must produce zero additional renderFrame calls"
+        )
+        XCTAssertEqual(renderer.htmlOverlayRefreshCount, settledRefreshCount)
+        XCTAssertEqual(renderer.debugCachedHTMLOverlayCount, 1)
+    }
+
+    func testMetalPreviewRendererSwappingHTMLRasterizerInvalidatesInFlightSnapshot() async throws {
+        let videoURL = try EditorVideoFixture.make(
+            frames: (0..<15).map { (Int64($0), 0x44) },
+            timescale: 5,
+            width: 320,
+            height: 180
+        )
+        defer { try? FileManager.default.removeItem(at: videoURL) }
+
+        let item = AVPlayerItem(url: videoURL)
+        let player = AVPlayer(playerItem: item)
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferMetalCompatibilityKey as String: true,
+        ])
+        item.add(output)
+        defer { item.remove(output) }
+
+        guard let renderer = MetalPreviewRenderer(player: player, videoOutput: output) else {
+            throw XCTSkip("Metal is unavailable")
+        }
+        defer { renderer.teardown() }
+
+        let canvasSize = CGSize(width: 640, height: 360)
+        let view = MTKView(frame: CGRect(origin: .zero, size: canvasSize), device: renderer.device)
+        view.autoResizeDrawable = false
+        view.drawableSize = canvasSize
+        view.delegate = renderer
+        renderer.mtkView(view, drawableSizeWillChange: canvasSize)
+
+        _ = renderer.updateCompositor(
+            sourceSize: canvasSize,
+            backgroundStyle: BackgroundStyle(enabled: false)
+        )
+
+        let oldRasterizer = SuspendingHTMLRasterizer(suspendCallIndices: [0])
+        let newRasterizer = SuspendingHTMLRasterizer(suspendCallIndices: [])
+        renderer.updateHTMLRasterizer(oldRasterizer)
+
+        let segment = RecordingEffectSegment(
+            startTime: 0.0,
+            endTime: 3.0,
+            payload: .htmlOverlay(
+                HTMLOverlayPayload(
+                    templateID: BuiltInMotionTemplates.titleCardID,
+                    parameters: ["title": .string("Swap Test")],
+                    rect: .fullFrame
+                )
+            )
+        )
+        _ = renderer.updateEffects([segment])
+        renderer.draw(in: view)
+
+        // Old rasterizer call 0 is suspended in flight.
+        await oldRasterizer.waitForCall(index: 0)
+
+        // Swap to a different non-nil rasterizer while old snapshot is in flight.
+        renderer.updateHTMLRasterizer(newRasterizer)
+
+        // Release the invalidated old snapshot; it must be dropped and trigger the new rasterizer.
+        await oldRasterizer.resumeCall(index: 0)
+        await newRasterizer.waitForCall(index: 0)
+
+        let settleDeadline = Date().addingTimeInterval(5.0)
+        while renderer.htmlOverlayRefreshCount == 0 && Date() < settleDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try await Task.sleep(for: .milliseconds(25))
+
+        let oldCalls = await oldRasterizer.recordedCalls()
+        let newCalls = await newRasterizer.recordedCalls()
+        XCTAssertEqual(oldCalls.count, 1)
+        XCTAssertEqual(newCalls.count, 1)
+        XCTAssertEqual(newCalls[0].payload.parameters["title"], .string("Swap Test"))
+        XCTAssertEqual(
+            renderer.htmlOverlayRefreshCount,
+            1,
+            "Invalidated snapshot from old rasterizer must not commit; only new rasterizer snapshot should commit"
+        )
+        XCTAssertEqual(renderer.debugCachedHTMLOverlayCount, 1)
+
+        // Clearing rasterizer to nil removes cached overlays; redundant nil is a no-op.
+        renderer.updateHTMLRasterizer(nil)
+        XCTAssertEqual(renderer.debugCachedHTMLOverlayCount, 0)
+        renderer.updateHTMLRasterizer(nil)
+        XCTAssertEqual(renderer.debugCachedHTMLOverlayCount, 0)
+    }
+
     // MARK: - 3. Speech Recognition Permission Flow & Preferences Tracking (SPEC-2)
 
     func testTranscribeAudioDeniesWhenSpeechPermissionNotGranted() async {

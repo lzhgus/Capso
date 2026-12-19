@@ -174,7 +174,11 @@ public struct ProjectUndoStack: Sendable {
             coalescingBaseline = nil
             if let baseline {
                 if let active = current {
-                    redoEntries.append(active)
+                    if baseline != active {
+                        redoEntries = [active]
+                    } else {
+                        redoEntries.append(active)
+                    }
                 }
                 current = baseline
                 return baseline
@@ -195,8 +199,9 @@ public struct ProjectUndoStack: Sendable {
     /// pushing `current` onto the redo stack and returning the restored snapshot.
     ///
     /// When a coalesced edit is active, restores `coalescingBaseline` if `currentProject`
-    /// has diverged from it (clearing coalescing state); otherwise clears coalescing state
-    /// and falls back to popping from the undo stack.
+    /// has diverged from it (clearing coalescing state and replacing any stale pre-drag redo
+    /// history with `[currentProject]`); otherwise clears coalescing state and falls back to
+    /// popping from the undo stack.
     @discardableResult
     public mutating func undo(current currentProject: RecordingProject) -> RecordingProject? {
         if isCoalescingEdit {
@@ -204,7 +209,7 @@ public struct ProjectUndoStack: Sendable {
             let baseline = coalescingBaseline
             coalescingBaseline = nil
             if let baseline, baseline != currentProject {
-                redoEntries.append(currentProject)
+                redoEntries = [currentProject]
                 current = baseline
                 return baseline
             }

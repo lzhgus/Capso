@@ -293,5 +293,36 @@ struct ProjectUndoStackTests {
         #expect(!stack.isCoalescing)
         #expect(current.backgroundStyle.padding == 10)
         #expect(!stack.canUndo)
+        #expect(stack.redoCount == 1)
+
+        // 3. Diverged mid-drag undo(current:) replaces stale pre-drag redo history instead of appending.
+        stack.beginCoalescedEdit(current)
+        current.backgroundStyle.padding = 77
+        let restoredAfterStaleRedo = stack.undo(current: current)
+        current = try #require(restoredAfterStaleRedo)
+        #expect(current.backgroundStyle.padding == 10)
+        #expect(stack.redoCount == 1)
+
+        let redoneNewBranch = stack.redo(current: current)
+        current = try #require(redoneNewBranch)
+        #expect(current.backgroundStyle.padding == 77)
+        #expect(!stack.canRedo)
+
+        // 4. Diverged mid-drag undo() (internal-current API) also replaces stale pre-drag redo history.
+        var internalStack = ProjectUndoStack(initialState: makePadded(10, id: projectID))
+        internalStack.record(makePadded(20, id: projectID))
+        _ = internalStack.undo()
+        #expect(internalStack.redoCount == 1)
+
+        internalStack.beginCoalescedEdit()
+        internalStack.record(makePadded(88, id: projectID))
+        let rawInternalUndone = internalStack.undo()
+        let internalUndone = try #require(rawInternalUndone)
+        #expect(internalUndone.backgroundStyle.padding == 10)
+        #expect(internalStack.redoCount == 1)
+        let rawInternalRedone = internalStack.redo()
+        let internalRedone = try #require(rawInternalRedone)
+        #expect(internalRedone.backgroundStyle.padding == 88)
+        #expect(!internalStack.canRedo)
     }
 }
