@@ -280,14 +280,15 @@ public enum CompositorExporter {
         let outSize = VideoCodecSettings.targetSize(for: compositor.outputSize, quality: .maximum)
         let fps = max(1, Int32(built.nominalFrameRate.rounded()))
         let ciContextBox = UncheckedSendableBox(CIContext(options: [.useSoftwareRenderer: false]))
-        let timeMapper = built.timeMapper
+        let timelineMap = built.timelineMap
 
         let filterComposition = try await AVMutableVideoComposition.videoComposition(
             with: built.composition,
             applyingCIFiltersWithHandler: { request in
                 let sourceImage = request.sourceImage
                 let outputTimeSec = request.compositionTime.seconds
-                let sourceTimeSec = timeMapper.sourceTime(forOutputTime: outputTimeSec)
+                let sourceTimeSec = timelineMap.sourceTime(forOutputTime: outputTimeSec)?.sourceTime
+                    ?? max(0, outputTimeSec)
 
                 let composed = composeBaseFrame(
                     sourceImage: sourceImage,
@@ -419,7 +420,7 @@ public enum CompositorExporter {
         let sourceDisplaySize = built.orientedSize
         let outputRect = CGRect(origin: .zero, size: outSize)
         let totalDuration = max(0.001, built.outputDuration)
-        let timeMapper = built.timeMapper
+        let timelineMap = built.timelineMap
         let postMixGain = built.postMixAudioGain
 
         var videoDone = false
@@ -463,7 +464,8 @@ public enum CompositorExporter {
                         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
                         if pts.isValid { lastVideoPTS = pts }
                         let outputTimeSec = pts.seconds.isFinite ? pts.seconds : 0
-                        let sourceTimeSec = timeMapper.sourceTime(forOutputTime: outputTimeSec)
+                        let sourceTimeSec = timelineMap.sourceTime(forOutputTime: outputTimeSec)?.sourceTime
+                            ?? max(0, outputTimeSec)
 
                         guard let srcPixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
                             madeProgress = true
@@ -641,7 +643,7 @@ public enum CompositorExporter {
         let sourceDisplaySize = built.orientedSize
         let outSize = VideoCodecSettings.targetSize(for: compositor.outputSize, quality: .maximum)
         let outputRect = CGRect(origin: .zero, size: outSize)
-        let timeMapper = built.timeMapper
+        let timelineMap = built.timelineMap
 
         var nextSampleTime: Double = 0
         var pendingImage: CGImage?
@@ -669,7 +671,8 @@ public enum CompositorExporter {
             if pts < nextSampleTime { continue }
             guard let srcPixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { continue }
 
-            let sourceTimeSec = timeMapper.sourceTime(forOutputTime: pts)
+            let sourceTimeSec = timelineMap.sourceTime(forOutputTime: pts)?.sourceTime
+                ?? max(0, pts)
             let overlays = try await renderActiveHTMLOverlays(
                 segments: htmlSegments,
                 at: sourceTimeSec,
@@ -850,18 +853,13 @@ public enum CompositorExporter {
         var rendered: [RenderedHTMLOverlay] = []
         for segment in segments where segment.contains(sourceTime) {
             guard case .htmlOverlay(let payload) = segment.payload else { continue }
-            let targetRect = payload.rect.cgRect(in: canvasSize)
-            let renderSize = CGSize(
-                width: max(1, targetRect.width.rounded()),
-                height: max(1, targetRect.height.rounded())
-            )
             let localTime = max(0, sourceTime - segment.startTime)
             let duration = max(0, segment.duration)
             let image = try await rasterizer.renderFrame(
                 payload: payload,
                 localTime: localTime,
                 duration: duration,
-                canvasSize: renderSize
+                canvasSize: canvasSize
             )
             rendered.append(RenderedHTMLOverlay(image: image, rect: payload.rect))
         }

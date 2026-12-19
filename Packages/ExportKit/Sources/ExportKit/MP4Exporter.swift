@@ -75,8 +75,6 @@ public enum MP4Exporter {
                 audioTracks: audioTracks,
                 quality: quality,
                 destination: destination,
-                timeRange: nil,
-                codec: effectiveCodec,
                 audioMix: audioMix,
                 duckingRamps: duckingRamps,
                 loudnessGainDB: loudnessGainDB,
@@ -244,7 +242,7 @@ public enum MP4Exporter {
         writer.startSession(atSourceTime: .zero)
         tracker.report(stage: stage, fraction: 0.08, forceEmit: true)
 
-        try await runDrain(
+        try await AssetReaderWriterDrainer.drain(
             reader: reader,
             writer: writer,
             videoPair: videoPair,
@@ -253,7 +251,8 @@ public enum MP4Exporter {
             startSeconds: 0.0,
             totalDuration: max(0.001, built.outputDuration),
             stage: stage,
-            tracker: tracker
+            tracker: tracker,
+            queueLabel: "com.capso.mp4exporter.drain"
         )
 
         if Task.isCancelled {
@@ -280,14 +279,13 @@ public enum MP4Exporter {
     }
 
     /// Merge multiple source audio tracks into a single stereo AAC track while
-    /// passing compressed video through unchanged (when video codec & size already match).
+    /// passing compressed video through unchanged (caller guarantees video codec & size
+    /// already match and no `timeRange` trim is active).
     private static func exportWithMergedAudio(
         asset: AVURLAsset,
         audioTracks: [AVAssetTrack],
         quality: ExportQuality,
         destination: URL,
-        timeRange: CMTimeRange?,
-        codec: VideoCodec,
         audioMix: AudioMixSettings,
         duckingRamps: [AudioVolumeRamp],
         loudnessGainDB: Double?,
@@ -296,12 +294,13 @@ public enum MP4Exporter {
         try? FileManager.default.removeItem(at: destination)
 
         let totalAssetDuration = try await asset.load(.duration).seconds
-        let effectiveStart = timeRange?.start.seconds ?? 0.0
-        let effectiveDuration = max(0.001, timeRange?.duration.seconds ?? totalAssetDuration)
+        let effectiveDuration = max(0.001, totalAssetDuration)
+        let trackRoles = await AudioMixHelper.resolveTrackRoles(for: audioTracks)
 
         let effectiveDuckingRamps = await AudioMixHelper.resolveDuckingRamps(
             asset: asset,
             audioTracks: audioTracks,
+            trackRoles: trackRoles,
             settings: audioMix,
             providedRamps: duckingRamps
         )
@@ -312,6 +311,7 @@ public enum MP4Exporter {
         } else if audioMix.normalizeLoudness {
             let prelim = AudioMixHelper.buildAudioMix(
                 for: audioTracks,
+                trackRoles: trackRoles,
                 settings: audioMix,
                 duckingRamps: effectiveDuckingRamps,
                 totalDuration: totalAssetDuration
@@ -328,6 +328,7 @@ public enum MP4Exporter {
 
         let builtAudio = AudioMixHelper.buildAudioMix(
             for: audioTracks,
+            trackRoles: trackRoles,
             settings: audioMix,
             duckingRamps: effectiveDuckingRamps,
             loudnessGainDB: resolvedLoudnessDB,
@@ -343,70 +344,30 @@ public enum MP4Exporter {
             throw ExportError.exportSessionFailed(error.localizedDescription)
         }
         writer.shouldOptimizeForNetworkUse = true
-        if let timeRange {
-            reader.timeRange = timeRange
-        }
 
         var videoPair: (output: AVAssetReaderOutput, input: AVAssetWriterInput)?
         if let sourceVideo = try await asset.loadTracks(withMediaType: .video).first {
-            let naturalSize = try await sourceVideo.load(.naturalSize)
             let preferredTransform = try await sourceVideo.load(.preferredTransform)
-            let oriented = VideoCodecSettings.orientedSize(naturalSize: naturalSize, preferredTransform: preferredTransform)
-            let targetSize = VideoCodecSettings.targetSize(for: oriented, quality: quality)
-            let needsResize = abs(targetSize.width - oriented.width) > 1.5 || abs(targetSize.height - oriented.height) > 1.5
-            let codecMatches = await VideoCodecSettings.sourceTrack(sourceVideo, matches: codec)
-
-            if !needsResize && codecMatches && timeRange == nil {
-                // Zero-reencode video passthrough
-                let output = AVAssetReaderTrackOutput(track: sourceVideo, outputSettings: nil)
-                output.alwaysCopiesSampleData = false
-                guard reader.canAdd(output) else {
-                    throw ExportError.exportSessionFailed("Could not add video reader output.")
-                }
-                reader.add(output)
-
-                let formatDescriptions = try await sourceVideo.load(.formatDescriptions)
-                let input = AVAssetWriterInput(
-                    mediaType: .video,
-                    outputSettings: nil,
-                    sourceFormatHint: formatDescriptions.first
-                )
-                input.expectsMediaDataInRealTime = false
-                input.transform = preferredTransform
-                guard writer.canAdd(input) else {
-                    throw ExportError.exportSessionFailed("Could not add video writer input.")
-                }
-                writer.add(input)
-                videoPair = (output, input)
-            } else {
-                let nominalFPS = try await sourceVideo.load(.nominalFrameRate)
-                let output = AVAssetReaderTrackOutput(
-                    track: sourceVideo,
-                    outputSettings: [
-                        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-                        kCVPixelBufferWidthKey as String: Int(targetSize.width),
-                        kCVPixelBufferHeightKey as String: Int(targetSize.height),
-                    ]
-                )
-                output.alwaysCopiesSampleData = false
-                guard reader.canAdd(output) else {
-                    throw ExportError.exportSessionFailed("Could not add decoded video reader output.")
-                }
-                reader.add(output)
-
-                let (input, _) = try VideoCodecSettings.makeVideoWriterInput(
-                    for: writer,
-                    size: targetSize,
-                    fps: Double(nominalFPS > 0 ? nominalFPS : 30),
-                    quality: quality,
-                    requestedCodec: codec
-                )
-                guard writer.canAdd(input) else {
-                    throw ExportError.exportSessionFailed("Could not add encoded video writer input.")
-                }
-                writer.add(input)
-                videoPair = (output, input)
+            let output = AVAssetReaderTrackOutput(track: sourceVideo, outputSettings: nil)
+            output.alwaysCopiesSampleData = false
+            guard reader.canAdd(output) else {
+                throw ExportError.exportSessionFailed("Could not add video reader output.")
             }
+            reader.add(output)
+
+            let formatDescriptions = try await sourceVideo.load(.formatDescriptions)
+            let input = AVAssetWriterInput(
+                mediaType: .video,
+                outputSettings: nil,
+                sourceFormatHint: formatDescriptions.first
+            )
+            input.expectsMediaDataInRealTime = false
+            input.transform = preferredTransform
+            guard writer.canAdd(input) else {
+                throw ExportError.exportSessionFailed("Could not add video writer input.")
+            }
+            writer.add(input)
+            videoPair = (output, input)
         }
 
         let audioOutput = AVAssetReaderAudioMixOutput(
@@ -437,19 +398,20 @@ public enum MP4Exporter {
             reader.cancelReading()
             throw ExportError.exportSessionFailed(writer.error?.localizedDescription ?? "Writer failed to start.")
         }
-        writer.startSession(atSourceTime: timeRange?.start ?? .zero)
+        writer.startSession(atSourceTime: .zero)
         tracker.report(stage: .encoding, fraction: 0.08, forceEmit: true)
 
-        try await runDrain(
+        try await AssetReaderWriterDrainer.drain(
             reader: reader,
             writer: writer,
             videoPair: videoPair,
             audioPair: (audioOutput, audioInput),
             postMixAudioGain: builtAudio.postMixGain,
-            startSeconds: effectiveStart,
+            startSeconds: 0.0,
             totalDuration: effectiveDuration,
             stage: .encoding,
-            tracker: tracker
+            tracker: tracker,
+            queueLabel: "com.capso.mp4exporter.drain"
         )
 
         if Task.isCancelled {
@@ -473,200 +435,5 @@ public enum MP4Exporter {
 
         tracker.finish()
         return destination
-    }
-
-    // MARK: - Event-Driven Drain
-
-    private final class DrainState: @unchecked Sendable {
-        let queue = DispatchQueue(label: "com.capso.mp4exporter.drain")
-        let reader: AVAssetReader
-        let writer: AVAssetWriter
-        let videoPair: (output: AVAssetReaderOutput, input: AVAssetWriterInput)?
-        let audioPair: (output: AVAssetReaderOutput, input: AVAssetWriterInput)?
-        let postMixAudioGain: Float
-        let startSeconds: Double
-        let totalDuration: Double
-        let stage: ExportStage
-        let tracker: ExportProgressTracker
-        let continuation: CheckedContinuation<Void, Error>
-        var videoDone: Bool
-        var audioDone: Bool
-        var completed = false
-
-        init(
-            reader: AVAssetReader,
-            writer: AVAssetWriter,
-            videoPair: (output: AVAssetReaderOutput, input: AVAssetWriterInput)?,
-            audioPair: (output: AVAssetReaderOutput, input: AVAssetWriterInput)?,
-            postMixAudioGain: Float,
-            startSeconds: Double,
-            totalDuration: Double,
-            stage: ExportStage,
-            tracker: ExportProgressTracker,
-            continuation: CheckedContinuation<Void, Error>
-        ) {
-            self.reader = reader
-            self.writer = writer
-            self.videoPair = videoPair
-            self.audioPair = audioPair
-            self.postMixAudioGain = postMixAudioGain
-            self.startSeconds = startSeconds
-            self.totalDuration = totalDuration
-            self.stage = stage
-            self.tracker = tracker
-            self.continuation = continuation
-            self.videoDone = videoPair == nil
-            self.audioDone = audioPair == nil
-        }
-
-        func start() {
-            if let pair = videoPair {
-                pair.input.requestMediaDataWhenReady(on: queue) { [self] in
-                    guard !self.videoDone, let pair = self.videoPair else { return }
-                    self.drain(
-                        output: pair.output,
-                        input: pair.input,
-                        isAudio: false,
-                        failureMessage: "Failed to append video sample"
-                    ) {
-                        self.videoDone = true
-                    }
-                }
-            }
-            if let pair = audioPair {
-                pair.input.requestMediaDataWhenReady(on: queue) { [self] in
-                    guard !self.audioDone, let pair = self.audioPair else { return }
-                    self.drain(
-                        output: pair.output,
-                        input: pair.input,
-                        isAudio: true,
-                        failureMessage: "Failed to append audio sample"
-                    ) {
-                        self.audioDone = true
-                    }
-                }
-            }
-        }
-
-        func cancel() {
-            queue.async { [self] in
-                guard !completed else { return }
-                completed = true
-                if !videoDone {
-                    videoPair?.input.markAsFinished()
-                    videoDone = true
-                }
-                if !audioDone {
-                    audioPair?.input.markAsFinished()
-                    audioDone = true
-                }
-                reader.cancelReading()
-                writer.cancelWriting()
-                continuation.resume(throwing: ExportError.cancelled)
-            }
-        }
-
-        private func drain(
-            output: AVAssetReaderOutput,
-            input: AVAssetWriterInput,
-            isAudio: Bool,
-            failureMessage: String,
-            markDone: () -> Void
-        ) {
-            guard !completed else { return }
-            while input.isReadyForMoreMediaData {
-                guard writer.status == .writing else {
-                    fail(writer.error?.localizedDescription ?? failureMessage)
-                    return
-                }
-                let keepGoing: Bool = autoreleasepool {
-                    if let rawBuffer = output.copyNextSampleBuffer() {
-                        let pts = CMSampleBufferGetPresentationTimeStamp(rawBuffer).seconds
-                        let buffer = isAudio
-                            ? AudioMixHelper.applyPostMixGain(postMixAudioGain, to: rawBuffer)
-                            : rawBuffer
-                        if !input.append(buffer) {
-                            fail(writer.error?.localizedDescription ?? failureMessage)
-                            return false
-                        }
-                        // Prefer video PTS for progress when video is present; fall back to audio PTS.
-                        if (!isAudio || videoPair == nil), pts.isFinite {
-                            tracker.reportPTS(
-                                pts,
-                                startSeconds: startSeconds,
-                                totalDuration: totalDuration,
-                                stage: stage,
-                                startFraction: 0.08,
-                                endFraction: 0.96
-                            )
-                        }
-                        return true
-                    } else {
-                        input.markAsFinished()
-                        markDone()
-                        checkFinished()
-                        return false
-                    }
-                }
-                if !keepGoing { return }
-            }
-        }
-
-        private func fail(_ message: String) {
-            guard !completed else { return }
-            completed = true
-            if !videoDone {
-                videoPair?.input.markAsFinished()
-                videoDone = true
-            }
-            if !audioDone {
-                audioPair?.input.markAsFinished()
-                audioDone = true
-            }
-            continuation.resume(throwing: ExportError.exportSessionFailed(message))
-        }
-
-        private func checkFinished() {
-            guard !completed, videoDone, audioDone else { return }
-            completed = true
-            continuation.resume()
-        }
-    }
-
-    private static func runDrain(
-        reader: AVAssetReader,
-        writer: AVAssetWriter,
-        videoPair: (output: AVAssetReaderOutput, input: AVAssetWriterInput)?,
-        audioPair: (output: AVAssetReaderOutput, input: AVAssetWriterInput)?,
-        postMixAudioGain: Float,
-        startSeconds: Double,
-        totalDuration: Double,
-        stage: ExportStage,
-        tracker: ExportProgressTracker
-    ) async throws {
-        let slot = LockedSlot<DrainState>()
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-                let state = DrainState(
-                    reader: reader,
-                    writer: writer,
-                    videoPair: videoPair,
-                    audioPair: audioPair,
-                    postMixAudioGain: postMixAudioGain,
-                    startSeconds: startSeconds,
-                    totalDuration: totalDuration,
-                    stage: stage,
-                    tracker: tracker,
-                    continuation: cont
-                )
-                if slot.store(state) {
-                    state.cancel()
-                } else {
-                    state.start()
-                }
-            }
-        } onCancel: {
-            slot.markCancelledAndTake()?.cancel()
-        }
     }
 }

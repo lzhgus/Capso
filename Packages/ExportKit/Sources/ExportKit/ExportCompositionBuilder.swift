@@ -5,65 +5,6 @@ import CoreMedia
 import EditorKit
 import Foundation
 
-/// Pure-value bidirectional time mapper derived from compiled `CompositionTimelineSlice`s.
-///
-/// Maps output composition timestamps back to original source timestamps so visual
-/// effects (cursor, zoom, blur, subtitles, HTML overlays) remain synchronized across
-/// trim cuts, speed segments, and freeze frames in a single-pass export.
-public struct TimelineTimeMapper: Sendable, Equatable {
-    public let slices: [CompositionTimelineSlice]
-    public let outputDuration: TimeInterval
-
-    public init(slices: [CompositionTimelineSlice]) {
-        self.slices = slices
-        self.outputDuration = slices.last?.outputEnd ?? 0
-    }
-
-    /// Maps an output composition timestamp to the corresponding source recording timestamp.
-    public func sourceTime(forOutputTime outputTime: TimeInterval) -> TimeInterval {
-        guard let first = slices.first, let last = slices.last else {
-            return max(0, outputTime)
-        }
-        if outputTime <= first.outputStart {
-            return first.sourceStart
-        }
-        if outputTime >= last.outputEnd {
-            return last.sourceEnd
-        }
-
-        for slice in slices {
-            if outputTime >= slice.outputStart && outputTime <= slice.outputEnd {
-                switch slice.kind {
-                case .freezeFrame:
-                    return slice.sourceStart
-                case .video:
-                    let localOffset = outputTime - slice.outputStart
-                    let mapped = slice.sourceStart + localOffset * max(0, slice.rate)
-                    return min(slice.sourceEnd, max(slice.sourceStart, mapped))
-                }
-            }
-        }
-
-        return last.sourceEnd
-    }
-
-    /// Maps a source recording timestamp to output composition time, or `nil` if trimmed out.
-    public func outputTime(forSourceTime sourceTime: TimeInterval) -> TimeInterval? {
-        for slice in slices where slice.kind == .video && slice.rate > 0 {
-            if sourceTime >= slice.sourceStart - 1e-6 && sourceTime <= slice.sourceEnd + 1e-6 {
-                let clamped = min(slice.sourceEnd, max(slice.sourceStart, sourceTime))
-                return slice.outputStart + (clamped - slice.sourceStart) / slice.rate
-            }
-        }
-        for slice in slices where slice.kind == .freezeFrame {
-            if abs(sourceTime - slice.sourceStart) <= 1e-6 {
-                return slice.outputStart
-            }
-        }
-        return nil
-    }
-}
-
 /// Output of `ExportCompositionBuilder.build(...)`: a single `AVMutableComposition`
 /// with trims, speed segments, freeze frames, and a unified `AVAudioMix` applied.
 public struct BuiltExportComposition {
@@ -74,7 +15,7 @@ public struct BuiltExportComposition {
     public let postMixAudioGain: Float
     public let appliedLoudnessGainDB: Double
     public let slices: [CompositionTimelineSlice]
-    public let timeMapper: TimelineTimeMapper
+    public let timelineMap: TimelineMap
     public let outputDuration: TimeInterval
     public let naturalSize: CGSize
     public let preferredTransform: CGAffineTransform
@@ -92,6 +33,52 @@ public struct BuiltExportComposition {
 public enum ExportCompositionBuilder {
     private static let epsilon: TimeInterval = 1e-4
 
+    private struct AudioTrackChannel {
+        let sourceTrack: AVAssetTrack
+        let sourceTimeRange: CMTimeRange
+        let role: AudioTrackRole
+        let primaryTrack: AVMutableCompositionTrack
+        let primaryPreservesPitch: Bool
+        let varispeedTrack: AVMutableCompositionTrack?
+    }
+
+    /// Builds an `EditorKit.TimelineMap` combining optional `timeRange`, `trimRegions`,
+    /// `speedSegments`, and `freezeFrameSegments` so editor preview and export share
+    /// identical timing and lookup semantics.
+    public static func buildTimelineMap(
+        sourceDuration: TimeInterval,
+        timeRange: CMTimeRange? = nil,
+        trimRegions: [TrimRegion] = [],
+        speedSegments: [SpeedSegment] = [],
+        freezeFrameSegments: [FreezeFrameSegment] = []
+    ) -> TimelineMap {
+        guard sourceDuration.isFinite, sourceDuration > epsilon else {
+            return TimelineMap(sourceDuration: 0)
+        }
+
+        var effectiveTrims = trimRegions
+        if let timeRange {
+            let rangeStart = max(0, timeRange.start.seconds)
+            let rangeEnd = min(sourceDuration, timeRange.end.seconds)
+            guard rangeEnd > rangeStart + epsilon else {
+                return TimelineMap(sourceDuration: 0)
+            }
+            if rangeStart > epsilon {
+                effectiveTrims.append(TrimRegion(startTime: 0, endTime: rangeStart))
+            }
+            if rangeEnd < sourceDuration - epsilon {
+                effectiveTrims.append(TrimRegion(startTime: rangeEnd, endTime: sourceDuration))
+            }
+        }
+
+        return TimelineMap(
+            sourceDuration: sourceDuration,
+            trimRegions: effectiveTrims,
+            speedSegments: speedSegments,
+            freezeFrames: freezeFrameSegments
+        )
+    }
+
     /// Computes ordered `CompositionTimelineSlice`s combining optional `timeRange`,
     /// `trimRegions`, `speedSegments`, and `freezeFrameSegments` by delegating directly
     /// to `EditorKit.TimelineMap` so editor preview and export share identical timing.
@@ -102,28 +89,13 @@ public enum ExportCompositionBuilder {
         speedSegments: [SpeedSegment] = [],
         freezeFrameSegments: [FreezeFrameSegment] = []
     ) -> [CompositionTimelineSlice] {
-        guard sourceDuration.isFinite, sourceDuration > epsilon else { return [] }
-
-        var effectiveTrims = trimRegions
-        if let timeRange {
-            let rangeStart = max(0, timeRange.start.seconds)
-            let rangeEnd = min(sourceDuration, timeRange.end.seconds)
-            guard rangeEnd > rangeStart + epsilon else { return [] }
-            if rangeStart > epsilon {
-                effectiveTrims.append(TrimRegion(startTime: 0, endTime: rangeStart))
-            }
-            if rangeEnd < sourceDuration - epsilon {
-                effectiveTrims.append(TrimRegion(startTime: rangeEnd, endTime: sourceDuration))
-            }
-        }
-
-        let map = TimelineMap(
+        buildTimelineMap(
             sourceDuration: sourceDuration,
-            trimRegions: effectiveTrims,
+            timeRange: timeRange,
+            trimRegions: trimRegions,
             speedSegments: speedSegments,
-            freezeFrames: freezeFrameSegments
-        )
-        return map.slices
+            freezeFrameSegments: freezeFrameSegments
+        ).slices
     }
 
     /// Builds a single `AVMutableComposition` + `AVMutableAudioMix` applying all
@@ -134,7 +106,7 @@ public enum ExportCompositionBuilder {
         trimRegions: [TrimRegion] = [],
         speedSegments: [SpeedSegment] = [],
         freezeFrameSegments: [FreezeFrameSegment] = [],
-        precomputedSlices: [CompositionTimelineSlice]? = nil,
+        precomputedTimelineMap: TimelineMap? = nil,
         audioMixSettings: AudioMixSettings = .default,
         duckingRamps: [AudioVolumeRamp] = [],
         duckingRampsInSourceTime: Bool = true,
@@ -145,18 +117,14 @@ public enum ExportCompositionBuilder {
             throw ExportError.exportSessionFailed("Source asset has zero or invalid duration.")
         }
 
-        let slices: [CompositionTimelineSlice]
-        if let precomputedSlices, !precomputedSlices.isEmpty {
-            slices = precomputedSlices
-        } else {
-            slices = computeSlices(
-                sourceDuration: sourceDuration,
-                timeRange: timeRange,
-                trimRegions: trimRegions,
-                speedSegments: speedSegments,
-                freezeFrameSegments: freezeFrameSegments
-            )
-        }
+        let timelineMap = precomputedTimelineMap ?? buildTimelineMap(
+            sourceDuration: sourceDuration,
+            timeRange: timeRange,
+            trimRegions: trimRegions,
+            speedSegments: speedSegments,
+            freezeFrameSegments: freezeFrameSegments
+        )
+        let slices = timelineMap.slices
 
         guard !slices.isEmpty else {
             throw ExportError.exportSessionFailed("No media remains after applying trim regions.")
@@ -164,6 +132,7 @@ public enum ExportCompositionBuilder {
 
         let sourceVideoTracks = try await asset.loadTracks(withMediaType: .video)
         let sourceAudioTracks = try await asset.loadTracks(withMediaType: .audio)
+        let sourceAudioRoles = await AudioMixHelper.resolveTrackRoles(for: sourceAudioTracks)
 
         let composition = AVMutableComposition()
         let timescale: CMTimeScale = 600
@@ -173,6 +142,7 @@ public enum ExportCompositionBuilder {
         let nominalFPS: Float
         let sourceVideoTimeRange: CMTimeRange?
         let compVideoTrack: AVMutableCompositionTrack?
+        let frameStepSeconds: TimeInterval
 
         if let sourceVideo = sourceVideoTracks.first {
             naturalSize = try await sourceVideo.load(.naturalSize)
@@ -180,6 +150,16 @@ public enum ExportCompositionBuilder {
             let loadedFPS = try await sourceVideo.load(.nominalFrameRate)
             nominalFPS = loadedFPS > 0 ? loadedFPS : 30.0
             sourceVideoTimeRange = try await sourceVideo.load(.timeRange)
+
+            let minFrameDuration = try await sourceVideo.load(.minFrameDuration)
+            if minFrameDuration.isValid,
+               !minFrameDuration.isIndefinite,
+               minFrameDuration.seconds.isFinite,
+               minFrameDuration.seconds > 0 {
+                frameStepSeconds = minFrameDuration.seconds
+            } else {
+                frameStepSeconds = 1.0 / max(Double(nominalFPS), 1.0)
+            }
 
             let track = composition.addMutableTrack(
                 withMediaType: .video,
@@ -193,22 +173,53 @@ public enum ExportCompositionBuilder {
             nominalFPS = 30.0
             sourceVideoTimeRange = nil
             compVideoTrack = nil
+            frameStepSeconds = 1.0 / 30.0
         }
 
-        var compAudioTracks: [AVMutableCompositionTrack] = []
-        var sourceAudioTimeRanges: [CMTimeRange] = []
-        for sourceAudio in sourceAudioTracks {
+        // Determine whether slices require separate pitch-preserved (.timeDomain) and
+        // varispeed (.varispeed) composition tracks so each speed segment honors its own
+        // `preservesPitch` setting independently.
+        let hasPitchPreservedSpeedSlice = slices.contains { slice in
+            slice.kind == .video && abs(slice.rate - 1.0) > 0.001 && slice.preservesPitch
+        }
+        let hasVarispeedSpeedSlice = slices.contains { slice in
+            slice.kind == .video && abs(slice.rate - 1.0) > 0.001 && !slice.preservesPitch
+        }
+        let hasMixedPitchModes = hasPitchPreservedSpeedSlice && hasVarispeedSpeedSlice
+        let singleTrackPreservesPitch = !hasVarispeedSpeedSlice
+
+        var audioChannels: [AudioTrackChannel] = []
+        audioChannels.reserveCapacity(sourceAudioTracks.count)
+        for (idx, sourceAudio) in sourceAudioTracks.enumerated() {
             let audioRange = try await sourceAudio.load(.timeRange)
-            if let track = composition.addMutableTrack(
+            let role = idx < sourceAudioRoles.count ? sourceAudioRoles[idx] : (idx == 0 ? .system : .microphone)
+            guard let primaryTrack = composition.addMutableTrack(
                 withMediaType: .audio,
                 preferredTrackID: kCMPersistentTrackID_Invalid
-            ) {
-                compAudioTracks.append(track)
-                sourceAudioTimeRanges.append(audioRange)
+            ) else {
+                continue
             }
+            let varispeedTrack: AVMutableCompositionTrack?
+            if hasMixedPitchModes {
+                varispeedTrack = composition.addMutableTrack(
+                    withMediaType: .audio,
+                    preferredTrackID: kCMPersistentTrackID_Invalid
+                )
+            } else {
+                varispeedTrack = nil
+            }
+            audioChannels.append(
+                AudioTrackChannel(
+                    sourceTrack: sourceAudio,
+                    sourceTimeRange: audioRange,
+                    role: role,
+                    primaryTrack: primaryTrack,
+                    primaryPreservesPitch: hasMixedPitchModes ? true : singleTrackPreservesPitch,
+                    varispeedTrack: varispeedTrack
+                )
+            )
         }
 
-        let frameStepSeconds = max(1.0 / Double(nominalFPS), 1.0 / 30.0)
         var cursor = CMTime.zero
 
         for slice in slices {
@@ -242,29 +253,42 @@ public enum ExportCompositionBuilder {
                     }
                 }
 
-                for (idx, sourceAudio) in sourceAudioTracks.enumerated() where idx < compAudioTracks.count {
-                    let compAudio = compAudioTracks[idx]
-                    let audioBounds = sourceAudioTimeRanges[idx]
-                    let clampedAudio = requestedRange.intersection(audioBounds)
+                let useVarispeedTrack = hasMixedPitchModes
+                    && abs(slice.rate - 1.0) > 0.001
+                    && !slice.preservesPitch
+
+                for channel in audioChannels {
+                    let targetCompAudio = (useVarispeedTrack ? channel.varispeedTrack : nil) ?? channel.primaryTrack
+                    let inactiveCompAudio: AVMutableCompositionTrack? = hasMixedPitchModes
+                        ? (useVarispeedTrack ? channel.primaryTrack : channel.varispeedTrack)
+                        : nil
+                    let clampedAudio = requestedRange.intersection(channel.sourceTimeRange)
                     if !clampedAudio.isEmpty, clampedAudio.duration > .zero {
                         let leadingOffsetSeconds = max(0, clampedAudio.start.seconds - requestedRange.start.seconds)
                         let insertAt = cursor + CMTime(
                             seconds: leadingOffsetSeconds / max(0.01, slice.rate),
                             preferredTimescale: timescale
                         )
-                        try compAudio.insertTimeRange(clampedAudio, of: sourceAudio, at: insertAt)
+                        try targetCompAudio.insertTimeRange(clampedAudio, of: channel.sourceTrack, at: insertAt)
                         if abs(slice.rate - 1.0) > 0.001 {
-                            let scaledDur = CMTime(
+                            let rawScaledDur = CMTime(
                                 seconds: clampedAudio.duration.seconds / slice.rate,
                                 preferredTimescale: timescale
                             )
+                            let maxRemaining = (cursor + targetOutputCM) - insertAt
+                            let scaledDur = maxRemaining > .zero ? min(rawScaledDur, maxRemaining) : rawScaledDur
                             if scaledDur > .zero {
-                                compAudio.scaleTimeRange(
+                                targetCompAudio.scaleTimeRange(
                                     CMTimeRange(start: insertAt, duration: clampedAudio.duration),
                                     toDuration: scaledDur
                                 )
                             }
                         }
+                    }
+                    if let inactiveCompAudio, CMTimeCompare(cursor, inactiveCompAudio.timeRange.end) >= 0 {
+                        inactiveCompAudio.insertEmptyTimeRange(
+                            CMTimeRange(start: cursor, duration: targetOutputCM)
+                        )
                     }
                 }
 
@@ -274,32 +298,87 @@ public enum ExportCompositionBuilder {
                 if let sourceVideo = sourceVideoTracks.first,
                    let compVideo = compVideoTrack,
                    let videoBounds = sourceVideoTimeRange {
-                    let boundsStart = videoBounds.start.seconds
-                    let boundsEnd = videoBounds.end.seconds
-                    let available = max(0, boundsEnd - boundsStart)
+                    let available = max(0, videoBounds.end.seconds - videoBounds.start.seconds)
                     if available > epsilon {
-                        let sampleDurSec = min(frameStepSeconds, available)
-                        let clampedStartSec = min(
-                            max(boundsStart, slice.sourceStart),
-                            max(boundsStart, boundsEnd - sampleDurSec)
+                        let sampleRange = singleFrameRange(
+                            in: sourceVideo,
+                            at: slice.sourceStart,
+                            videoBounds: videoBounds,
+                            frameStepSeconds: frameStepSeconds,
+                            preferredTimescale: timescale
                         )
-                        let sampleRange = CMTimeRange(
-                            start: CMTime(seconds: clampedStartSec, preferredTimescale: timescale),
-                            duration: CMTime(seconds: max(epsilon, sampleDurSec), preferredTimescale: timescale)
+                        if !sampleRange.isEmpty, sampleRange.duration > .zero {
+                            try compVideo.insertTimeRange(sampleRange, of: sourceVideo, at: cursor)
+                            compVideo.scaleTimeRange(
+                                CMTimeRange(start: cursor, duration: sampleRange.duration),
+                                toDuration: targetOutputCM
+                            )
+                        }
+                    }
+                }
+
+                for channel in audioChannels {
+                    if CMTimeCompare(cursor, channel.primaryTrack.timeRange.end) >= 0 {
+                        channel.primaryTrack.insertEmptyTimeRange(
+                            CMTimeRange(start: cursor, duration: targetOutputCM)
                         )
-                        try compVideo.insertTimeRange(sampleRange, of: sourceVideo, at: cursor)
-                        compVideo.scaleTimeRange(
-                            CMTimeRange(start: cursor, duration: sampleRange.duration),
-                            toDuration: targetOutputCM
+                    }
+                    if let varispeedTrack = channel.varispeedTrack,
+                       CMTimeCompare(cursor, varispeedTrack.timeRange.end) >= 0 {
+                        varispeedTrack.insertEmptyTimeRange(
+                            CMTimeRange(start: cursor, duration: targetOutputCM)
                         )
                     }
                 }
 
-                for compAudio in compAudioTracks {
-                    compAudio.insertEmptyTimeRange(CMTimeRange(start: cursor, duration: targetOutputCM))
-                }
-
                 cursor = cursor + targetOutputCM
+            }
+        }
+
+        // Remove any auxiliary split track that received no audio media (e.g., if source
+        // audio ended before a varispeed slice) so AVAssetReaderAudioMixOutput never sees
+        // an empty zero-duration auxiliary track.
+        var compAudioTracks: [AVMutableCompositionTrack] = []
+        var audioDescriptors: [AudioMixTrackDescriptor] = []
+        for channel in audioChannels {
+            let primaryHasMedia = channel.primaryTrack.segments.contains { !$0.isEmpty }
+            let varispeedHasMedia = channel.varispeedTrack?.segments.contains { !$0.isEmpty } ?? false
+
+            if let varispeedTrack = channel.varispeedTrack {
+                if !varispeedHasMedia {
+                    composition.removeTrack(varispeedTrack)
+                }
+                if primaryHasMedia || !varispeedHasMedia {
+                    compAudioTracks.append(channel.primaryTrack)
+                    audioDescriptors.append(
+                        AudioMixTrackDescriptor(
+                            track: channel.primaryTrack,
+                            role: channel.role,
+                            preservesPitch: channel.primaryPreservesPitch
+                        )
+                    )
+                } else {
+                    composition.removeTrack(channel.primaryTrack)
+                }
+                if varispeedHasMedia {
+                    compAudioTracks.append(varispeedTrack)
+                    audioDescriptors.append(
+                        AudioMixTrackDescriptor(
+                            track: varispeedTrack,
+                            role: channel.role,
+                            preservesPitch: false
+                        )
+                    )
+                }
+            } else {
+                compAudioTracks.append(channel.primaryTrack)
+                audioDescriptors.append(
+                    AudioMixTrackDescriptor(
+                        track: channel.primaryTrack,
+                        role: channel.role,
+                        preservesPitch: channel.primaryPreservesPitch
+                    )
+                )
             }
         }
 
@@ -311,6 +390,7 @@ public enum ExportCompositionBuilder {
         let resolvedDuckingRamps = await AudioMixHelper.resolveDuckingRamps(
             asset: asset,
             audioTracks: sourceAudioTracks,
+            trackRoles: sourceAudioRoles,
             settings: audioMixSettings,
             providedRamps: duckingRamps
         )
@@ -322,20 +402,15 @@ public enum ExportCompositionBuilder {
             effectiveRamps = resolvedDuckingRamps
         }
 
-        let preservesPitch = slices.allSatisfy { slice in
-            slice.kind == .freezeFrame || abs(slice.rate - 1.0) <= 0.001 || slice.preservesPitch
-        }
-
         let resolvedLoudnessDB: Double?
         if let loudnessGainDB {
             resolvedLoudnessDB = loudnessGainDB
         } else if audioMixSettings.normalizeLoudness, !compAudioTracks.isEmpty {
             let prelim = AudioMixHelper.buildAudioMix(
-                for: compAudioTracks,
+                for: audioDescriptors,
                 settings: audioMixSettings,
                 duckingRamps: effectiveRamps,
                 loudnessGainDB: nil,
-                preservesPitch: preservesPitch,
                 totalDuration: finalDuration
             )
             resolvedLoudnessDB = await AudioMixHelper.measureLoudnessGainDB(
@@ -349,21 +424,12 @@ public enum ExportCompositionBuilder {
         }
 
         let builtAudio = AudioMixHelper.buildAudioMix(
-            for: compAudioTracks,
+            for: audioDescriptors,
             settings: audioMixSettings,
             duckingRamps: effectiveRamps,
             loudnessGainDB: resolvedLoudnessDB,
-            preservesPitch: preservesPitch,
             totalDuration: finalDuration
         )
-
-        let isIdentityTimeline: Bool = {
-            guard slices.count == 1, let only = slices.first else { return false }
-            return only.kind == .video
-                && abs(only.rate - 1.0) <= 0.001
-                && abs(only.sourceStart) < 0.01
-                && abs(only.sourceEnd - sourceDuration) < 0.01
-        }()
 
         return BuiltExportComposition(
             composition: composition,
@@ -373,12 +439,52 @@ public enum ExportCompositionBuilder {
             postMixAudioGain: builtAudio.postMixGain,
             appliedLoudnessGainDB: builtAudio.appliedLoudnessGainDB,
             slices: slices,
-            timeMapper: TimelineTimeMapper(slices: slices),
+            timelineMap: timelineMap,
             outputDuration: finalDuration,
             naturalSize: naturalSize,
             preferredTransform: preferredTransform,
             nominalFrameRate: nominalFPS,
-            isIdentityTimeline: isIdentityTimeline
+            isIdentityTimeline: timelineMap.isIdentity
+        )
+    }
+
+    // MARK: - Single-Frame Freeze Range
+
+    private static func singleFrameRange(
+        in sourceVideo: AVAssetTrack,
+        at sourceTime: TimeInterval,
+        videoBounds: CMTimeRange,
+        frameStepSeconds: TimeInterval,
+        preferredTimescale: CMTimeScale
+    ) -> CMTimeRange {
+        let boundsStart = videoBounds.start.seconds
+        let boundsEnd = videoBounds.end.seconds
+        let available = max(0, boundsEnd - boundsStart)
+        let clampedTargetSec = min(max(boundsStart, sourceTime), boundsEnd)
+
+        let targetCM = CMTime(seconds: clampedTargetSec, preferredTimescale: preferredTimescale)
+        if let sampleCursor = sourceVideo.makeSampleCursor(presentationTimeStamp: targetCM) {
+            let sampleStart = sampleCursor.presentationTimeStamp
+            let sampleDuration = sampleCursor.currentSampleDuration
+            if sampleStart.isValid, !sampleStart.isIndefinite,
+               sampleDuration.isValid, !sampleDuration.isIndefinite,
+               sampleDuration > .zero {
+                let exactRange = CMTimeRange(start: sampleStart, duration: sampleDuration)
+                    .intersection(videoBounds)
+                if !exactRange.isEmpty, exactRange.duration > .zero {
+                    return exactRange
+                }
+            }
+        }
+
+        let sampleDurSec = min(frameStepSeconds, available)
+        let clampedStartSec = min(
+            max(boundsStart, sourceTime),
+            max(boundsStart, boundsEnd - sampleDurSec)
+        )
+        return CMTimeRange(
+            start: CMTime(seconds: clampedStartSec, preferredTimescale: preferredTimescale),
+            duration: CMTime(seconds: max(epsilon, sampleDurSec), preferredTimescale: preferredTimescale)
         )
     }
 }

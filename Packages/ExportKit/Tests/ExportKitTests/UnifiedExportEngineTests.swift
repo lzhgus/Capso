@@ -26,8 +26,10 @@ private enum ExportTestFixtures {
         durationSeconds: Double = 1.0,
         fps: Int32 = 30,
         bgra: (b: UInt8, g: UInt8, r: UInt8, a: UInt8) = (b: 40, g: 80, r: 200, a: 255),
+        frameColor: (@Sendable (Int) -> (b: UInt8, g: UInt8, r: UInt8, a: UInt8))? = nil,
         trackAmplitudes: [Float] = [0.25, 0.25],
-        trackFrequencies: [Float] = [440, 880]
+        trackFrequencies: [Float] = [440, 880],
+        trackTitles: [String?] = []
     ) async throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("capso-w3-fixture-\(UUID().uuidString).mov")
@@ -59,9 +61,15 @@ private enum ExportTestFixtures {
             AVEncoderBitRateKey: 128_000,
         ]
         var audioInputs: [AVAssetWriterInput] = []
-        for _ in trackAmplitudes.indices {
+        for idx in trackAmplitudes.indices {
             let input = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
             input.expectsMediaDataInRealTime = false
+            if idx < trackTitles.count, let title = trackTitles[idx] {
+                let item = AVMutableMetadataItem()
+                item.identifier = .commonIdentifierTitle
+                item.value = title as NSString
+                input.metadata = [item]
+            }
             guard writer.canAdd(input) else { throw FixtureError.setupFailed }
             writer.add(input)
             audioInputs.append(input)
@@ -83,6 +91,7 @@ private enum ExportTestFixtures {
             let width: Int
             let height: Int
             let bgra: (b: UInt8, g: UInt8, r: UInt8, a: UInt8)
+            let frameColor: (@Sendable (Int) -> (b: UInt8, g: UInt8, r: UInt8, a: UInt8))?
             let frameDuration: CMTime
             let frameCount: Int
             let audioInputs: [AVAssetWriterInput]
@@ -104,6 +113,7 @@ private enum ExportTestFixtures {
                 width: Int,
                 height: Int,
                 bgra: (b: UInt8, g: UInt8, r: UInt8, a: UInt8),
+                frameColor: (@Sendable (Int) -> (b: UInt8, g: UInt8, r: UInt8, a: UInt8))?,
                 frameDuration: CMTime,
                 frameCount: Int,
                 audioInputs: [AVAssetWriterInput],
@@ -119,6 +129,7 @@ private enum ExportTestFixtures {
                 self.width = width
                 self.height = height
                 self.bgra = bgra
+                self.frameColor = frameColor
                 self.frameDuration = frameDuration
                 self.frameCount = frameCount
                 self.audioInputs = audioInputs
@@ -146,8 +157,9 @@ private enum ExportTestFixtures {
                             return
                         }
                         do {
+                            let color = frameColor?(videoIndex) ?? bgra
                             let pb = try ExportTestFixtures.makeSolidPixelBuffer(
-                                width: width, height: height, bgra: bgra
+                                width: width, height: height, bgra: color
                             )
                             let pts = CMTimeMultiply(frameDuration, multiplier: Int32(videoIndex))
                             guard adaptor.append(pb, withPresentationTime: pts) else {
@@ -229,6 +241,7 @@ private enum ExportTestFixtures {
                 width: width,
                 height: height,
                 bgra: bgra,
+                frameColor: frameColor,
                 frameDuration: frameDuration,
                 frameCount: frameCount,
                 audioInputs: audioInputs,
@@ -515,28 +528,28 @@ struct UnifiedExportEngineTests {
         //   [6, 8] @ 1x = 2.0s  -> out [3.0, 5.0]
         //   freeze @ 8  = 1.5s  -> out [5.0, 6.5]
         //   [8, 10]@ 1x = 2.0s  -> out [6.5, 8.5]
-        let slices = ExportCompositionBuilder.computeSlices(
+        let timelineMap = ExportCompositionBuilder.buildTimelineMap(
             sourceDuration: 10.0,
             trimRegions: [TrimRegion(startTime: 1.0, endTime: 2.0)],
             speedSegments: [SpeedSegment(startTime: 2.0, endTime: 6.0, rate: 2.0)],
             freezeFrameSegments: [FreezeFrameSegment(sourceTime: 8.0, duration: 1.5)]
         )
+        let slices = timelineMap.slices
 
         #expect(slices.count == 5)
-        let mapper = TimelineTimeMapper(slices: slices)
-        #expect(abs(mapper.outputDuration - 8.5) < 1e-4)
+        #expect(abs(timelineMap.outputDuration - 8.5) < 1e-4)
 
         // Check output -> source mapping across every region
-        #expect(abs(mapper.sourceTime(forOutputTime: 0.5) - 0.5) < 1e-4)
-        #expect(abs(mapper.sourceTime(forOutputTime: 2.0) - 4.0) < 1e-4) // mid of 2x segment
-        #expect(abs(mapper.sourceTime(forOutputTime: 4.0) - 7.0) < 1e-4)
-        #expect(abs(mapper.sourceTime(forOutputTime: 5.75) - 8.0) < 1e-4) // inside freeze frame
-        #expect(abs(mapper.sourceTime(forOutputTime: 7.5) - 9.0) < 1e-4)
+        #expect(abs((timelineMap.sourceTime(forOutputTime: 0.5)?.sourceTime ?? -1) - 0.5) < 1e-4)
+        #expect(abs((timelineMap.sourceTime(forOutputTime: 2.0)?.sourceTime ?? -1) - 4.0) < 1e-4) // mid of 2x segment
+        #expect(abs((timelineMap.sourceTime(forOutputTime: 4.0)?.sourceTime ?? -1) - 7.0) < 1e-4)
+        #expect(abs((timelineMap.sourceTime(forOutputTime: 5.75)?.sourceTime ?? -1) - 8.0) < 1e-4) // inside freeze frame
+        #expect(abs((timelineMap.sourceTime(forOutputTime: 7.5)?.sourceTime ?? -1) - 9.0) < 1e-4)
 
         // Check source -> output mapping
-        #expect(mapper.outputTime(forSourceTime: 1.5) == nil) // trimmed out
-        #expect(abs((mapper.outputTime(forSourceTime: 4.0) ?? -1) - 2.0) < 1e-4)
-        #expect(abs((mapper.outputTime(forSourceTime: 9.0) ?? -1) - 7.5) < 1e-4)
+        #expect(timelineMap.outputTime(forSourceTime: 1.5) == nil) // trimmed out
+        #expect(abs((timelineMap.outputTime(forSourceTime: 4.0) ?? -1) - 2.0) < 1e-4)
+        #expect(abs((timelineMap.outputTime(forSourceTime: 9.0) ?? -1) - 7.5) < 1e-4)
     }
 
     @Test("Single-pass CutExporter applies trim + speed + freeze and mixes dual audio into 1 track", .timeLimit(.minutes(1)))
@@ -1068,5 +1081,299 @@ struct UnifiedExportEngineTests {
         tracker.finish()
 
         recorder.assertMonotonic(minimumUpdates: 3)
+    }
+
+    // MARK: 8. Regression Tests (HTML Canvas Sizing, Audio Track Role Metadata, Per-Segment Pitch, 60fps Freeze)
+
+    @Test("CompositorExporter passes full canvasSize (not pre-scaled by overlay rect) to HTMLFrameRasterizing", .timeLimit(.minutes(1)))
+    func compositorHTMLOverlayPassesFullCanvasSizeNotPreScaled() async throws {
+        let canvasWidth = 200
+        let canvasHeight = 120
+        let source = try await ExportTestFixtures.makeToneVideo(
+            width: canvasWidth,
+            height: canvasHeight,
+            durationSeconds: 0.6,
+            fps: 15,
+            bgra: (b: 40, g: 40, r: 40, a: 255),
+            trackAmplitudes: [0.1]
+        )
+        defer { try? FileManager.default.removeItem(at: source) }
+
+        var project = RecordingProject(
+            sourceVideoURL: source,
+            videoDuration: 0.6,
+            videoSize: CGSize(width: canvasWidth, height: canvasHeight),
+            recordingAreaSize: CGSize(width: canvasWidth, height: canvasHeight),
+            backgroundStyle: BackgroundStyle(enabled: false)
+        )
+        let subRect = NormalizedRect(x: 0.1, y: 0.1, width: 0.42, height: 0.22)
+        project.effectSegments = [
+            RecordingEffectSegment(
+                startTime: 0.1,
+                endTime: 0.5,
+                payload: .htmlOverlay(
+                    HTMLOverlayPayload(
+                        templateID: "lower-third",
+                        parameters: ["title": .string("Sub-rect")],
+                        rect: subRect
+                    )
+                )
+            )
+        ]
+
+        // Verify MP4 pipeline
+        let mp4Rasterizer = MockHTMLRasterizer()
+        let mp4Dest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("html-canvas-size-\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: mp4Dest) }
+
+        _ = try await CompositorExporter.export(
+            source: source,
+            project: project,
+            cursorTimeline: nil,
+            zoomInterpolator: nil,
+            applyTrimRegions: true,
+            destination: mp4Dest,
+            quality: .maximum,
+            codec: .h264,
+            htmlRasterizer: mp4Rasterizer
+        )
+
+        let mp4Calls = mp4Rasterizer.recordedCalls()
+        #expect(!mp4Calls.isEmpty)
+        for call in mp4Calls {
+            #expect(abs(call.size.width - CGFloat(canvasWidth)) < 1e-3, "Expected full canvas width \(canvasWidth), got \(call.size.width)")
+            #expect(abs(call.size.height - CGFloat(canvasHeight)) < 1e-3, "Expected full canvas height \(canvasHeight), got \(call.size.height)")
+        }
+
+        // Verify GIF pipeline too
+        let gifRasterizer = MockHTMLRasterizer()
+        let gifDest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("html-canvas-size-\(UUID().uuidString).gif")
+        defer { try? FileManager.default.removeItem(at: gifDest) }
+
+        _ = try await CompositorExporter.exportGIF(
+            source: source,
+            project: project,
+            applyTrimRegions: true,
+            destination: gifDest,
+            quality: .maximum,
+            htmlRasterizer: gifRasterizer
+        )
+
+        let gifCalls = gifRasterizer.recordedCalls()
+        #expect(!gifCalls.isEmpty)
+        for call in gifCalls {
+            #expect(abs(call.size.width - CGFloat(canvasWidth)) < 1e-3, "Expected full canvas width \(canvasWidth) in GIF export, got \(call.size.width)")
+            #expect(abs(call.size.height - CGFloat(canvasHeight)) < 1e-3, "Expected full canvas height \(canvasHeight) in GIF export, got \(call.size.height)")
+        }
+    }
+
+    @Test("Single-track Microphone-tagged asset maps to microphoneMuted rather than systemMuted", .timeLimit(.minutes(1)))
+    func singleTrackMicrophoneMetadataRoleMapping() async throws {
+        // Single-track .mov tagged with commonIdentifierTitle = "Microphone" (e.g., mic-only / camera-only recording).
+        let source = try await ExportTestFixtures.makeToneVideo(
+            durationSeconds: 1.0,
+            trackAmplitudes: [0.35],
+            trackFrequencies: [660],
+            trackTitles: ["Microphone"]
+        )
+        defer { try? FileManager.default.removeItem(at: source) }
+
+        let asset = AVURLAsset(url: source)
+        let tracks = try await asset.loadTracks(withMediaType: .audio)
+        let roles = await AudioMixHelper.resolveTrackRoles(for: tracks)
+        #expect(roles == [.microphone], "Track tagged 'Microphone' at index 0 must resolve to .microphone")
+
+        // 1. M4AExporter: microphoneMuted = true -> silence; systemMuted = true -> audio preserved
+        let m4aMicMuted = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mic-role-muted-\(UUID().uuidString).m4a")
+        let m4aSysMuted = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mic-role-sysmuted-\(UUID().uuidString).m4a")
+        defer {
+            try? FileManager.default.removeItem(at: m4aMicMuted)
+            try? FileManager.default.removeItem(at: m4aSysMuted)
+        }
+
+        _ = try await M4AExporter.export(
+            source: source,
+            destination: m4aMicMuted,
+            audioMix: AudioMixSettings(systemMuted: false, microphoneMuted: true)
+        )
+        _ = try await M4AExporter.export(
+            source: source,
+            destination: m4aSysMuted,
+            audioMix: AudioMixSettings(systemMuted: true, microphoneMuted: false)
+        )
+
+        let m4aMicMutedRMS = try await ExportTestFixtures.measureAudioRMS(url: m4aMicMuted)
+        let m4aSysMutedRMS = try await ExportTestFixtures.measureAudioRMS(url: m4aSysMuted)
+        #expect(m4aMicMutedRMS < 0.005, "Muting microphone must silence a Microphone-tagged track, got RMS \(m4aMicMutedRMS)")
+        #expect(m4aSysMutedRMS > 0.05, "Muting system audio must preserve a Microphone-tagged track, got RMS \(m4aSysMutedRMS)")
+
+        // 2. MP4Exporter (video passthrough + audio merge path): same metadata role semantics
+        let mp4MicMuted = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mic-role-muted-\(UUID().uuidString).mp4")
+        let mp4SysMuted = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mic-role-sysmuted-\(UUID().uuidString).mp4")
+        defer {
+            try? FileManager.default.removeItem(at: mp4MicMuted)
+            try? FileManager.default.removeItem(at: mp4SysMuted)
+        }
+
+        _ = try await MP4Exporter.export(
+            source: source,
+            quality: .maximum,
+            destination: mp4MicMuted,
+            audioMix: AudioMixSettings(systemMuted: false, microphoneMuted: true)
+        )
+        _ = try await MP4Exporter.export(
+            source: source,
+            quality: .maximum,
+            destination: mp4SysMuted,
+            audioMix: AudioMixSettings(systemMuted: true, microphoneMuted: false)
+        )
+
+        let mp4MicMutedRMS = try await ExportTestFixtures.measureAudioRMS(url: mp4MicMuted)
+        let mp4SysMutedRMS = try await ExportTestFixtures.measureAudioRMS(url: mp4SysMuted)
+        #expect(mp4MicMutedRMS < 0.005, "MP4Exporter muting microphone must silence Microphone-tagged track, got RMS \(mp4MicMutedRMS)")
+        #expect(mp4SysMutedRMS > 0.05, "MP4Exporter muting system audio must preserve Microphone-tagged track, got RMS \(mp4SysMutedRMS)")
+    }
+
+    @Test("ExportCompositionBuilder honors preservesPitch independently per speed segment on separate audio tracks", .timeLimit(.minutes(1)))
+    func mixedPreservesPitchUsesSeparateCompositionTracks() async throws {
+        // 4.0s single-audio-track source:
+        //   [0.0, 2.0] @ 2x preservesPitch: true  -> output [0.0, 1.0]
+        //   [2.0, 4.0] @ 2x preservesPitch: false -> output [1.0, 2.0]
+        let source = try await ExportTestFixtures.makeToneVideo(
+            durationSeconds: 4.0,
+            trackAmplitudes: [0.3],
+            trackFrequencies: [440]
+        )
+        defer { try? FileManager.default.removeItem(at: source) }
+
+        let speedSegments = [
+            SpeedSegment(startTime: 0.0, endTime: 2.0, rate: 2.0, preservesPitch: true),
+            SpeedSegment(startTime: 2.0, endTime: 4.0, rate: 2.0, preservesPitch: false),
+        ]
+
+        let built = try await ExportCompositionBuilder.build(
+            asset: AVURLAsset(url: source),
+            speedSegments: speedSegments
+        )
+
+        #expect(built.audioTracks.count == 2, "Mixed preservesPitch speed segments must allocate 2 separate audio composition tracks")
+        let audioMix = try #require(built.audioMix)
+        #expect(audioMix.inputParameters.count == 2)
+
+        let paramsByTrackID = Dictionary(uniqueKeysWithValues: audioMix.inputParameters.map { ($0.trackID, $0) })
+
+        var pitchPreservedRanges: [CMTimeRange] = []
+        var varispeedRanges: [CMTimeRange] = []
+
+        for track in built.audioTracks {
+            let params = try #require(paramsByTrackID[track.trackID])
+            let nonEmptyTargets = track.segments.filter { !$0.isEmpty }.map(\.timeMapping.target)
+            if params.audioTimePitchAlgorithm == .timeDomain || params.audioTimePitchAlgorithm == .spectral {
+                pitchPreservedRanges.append(contentsOf: nonEmptyTargets)
+            } else if params.audioTimePitchAlgorithm == .varispeed {
+                varispeedRanges.append(contentsOf: nonEmptyTargets)
+            }
+        }
+
+        #expect(pitchPreservedRanges.count == 1, "Expected 1 pitch-preserved audio segment")
+        #expect(varispeedRanges.count == 1, "Expected 1 varispeed audio segment")
+
+        if let preservedRange = pitchPreservedRanges.first {
+            #expect(abs(preservedRange.start.seconds - 0.0) < 0.02, "Pitch-preserved track must start at 0.0s, got \(preservedRange.start.seconds)")
+            #expect(abs(preservedRange.end.seconds - 1.0) < 0.02, "Pitch-preserved track must end at 1.0s, got \(preservedRange.end.seconds)")
+        }
+        if let varispeedRange = varispeedRanges.first {
+            #expect(abs(varispeedRange.start.seconds - 1.0) < 0.02, "Varispeed track must start at 1.0s, got \(varispeedRange.start.seconds)")
+            #expect(abs(varispeedRange.end.seconds - 2.0) < 0.02, "Varispeed track must end at 2.0s, got \(varispeedRange.end.seconds)")
+        }
+
+        // Also verify real M4A export mixes both tracks cleanly with audio in both halves.
+        let dest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mixed-pitch-\(UUID().uuidString).m4a")
+        defer { try? FileManager.default.removeItem(at: dest) }
+
+        _ = try await M4AExporter.export(
+            source: source,
+            destination: dest,
+            speedSegments: speedSegments
+        )
+
+        let firstHalfRMS = try await ExportTestFixtures.measureAudioRMS(
+            url: dest,
+            timeRange: CMTimeRange(start: CMTime(seconds: 0.1, preferredTimescale: 600), duration: CMTime(seconds: 0.8, preferredTimescale: 600))
+        )
+        let secondHalfRMS = try await ExportTestFixtures.measureAudioRMS(
+            url: dest,
+            timeRange: CMTimeRange(start: CMTime(seconds: 1.1, preferredTimescale: 600), duration: CMTime(seconds: 0.8, preferredTimescale: 600))
+        )
+        #expect(firstHalfRMS > 0.05, "Pitch-preserved half must be audible, got RMS \(firstHalfRMS)")
+        #expect(secondHalfRMS > 0.05, "Varispeed half must be audible, got RMS \(secondHalfRMS)")
+    }
+
+    @Test("60fps freeze frame holds a single exact frame across a 2.0s hold without jumping", .timeLimit(.minutes(1)))
+    func freezeFrameAt60FPSHoldsSingleFrame() async throws {
+        // 60fps fixture (1.0s = 60 frames) where every consecutive frame has a maximally distinct color.
+        let palette: [(b: UInt8, g: UInt8, r: UInt8, a: UInt8)] = [
+            (b: 0, g: 0, r: 255, a: 255),     // red
+            (b: 0, g: 255, r: 0, a: 255),     // green
+            (b: 255, g: 0, r: 0, a: 255),     // blue
+            (b: 0, g: 255, r: 255, a: 255),   // yellow
+        ]
+        let source = try await ExportTestFixtures.makeToneVideo(
+            width: 160,
+            height: 120,
+            durationSeconds: 1.0,
+            fps: 60,
+            frameColor: { index in palette[index % palette.count] },
+            trackAmplitudes: [0.1]
+        )
+        defer { try? FileManager.default.removeItem(at: source) }
+
+        let dest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("freeze-60fps-\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: dest) }
+
+        // Freeze at source 0.5s (frame 30: palette[30 % 4 == 2] = pure blue) for 2.0s -> output hold is [0.5, 2.5].
+        let exported = try await CutExporter.exportMP4(
+            source: source,
+            trimRegions: [],
+            quality: .maximum,
+            destination: dest,
+            codec: .h264,
+            freezeFrameSegments: [FreezeFrameSegment(sourceTime: 0.5, duration: 2.0)]
+        )
+
+        let outAsset = AVURLAsset(url: exported)
+        let generator = AVAssetImageGenerator(asset: outAsset)
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+
+        func exactPixel(at seconds: Double) async throws -> (r: UInt8, g: UInt8, b: UInt8, a: UInt8) {
+            let result = try await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600))
+            return ExportTestFixtures.sampleCenterRGBA(result.image)
+        }
+
+        let startPx = try await exactPixel(at: 0.60)
+        let midPx = try await exactPixel(at: 1.50)
+        let endPx = try await exactPixel(at: 2.40)
+
+        // Frame 30 is pure blue (r ~ 0, g ~ 0, b ~ 255). Adjacent frame 31 is yellow (r ~ 255, g ~ 255, b ~ 0).
+        func maxChannelDiff(
+            _ a: (r: UInt8, g: UInt8, b: UInt8, a: UInt8),
+            _ b: (r: UInt8, g: UInt8, b: UInt8, a: UInt8)
+        ) -> Int {
+            max(abs(Int(a.r) - Int(b.r)), max(abs(Int(a.g) - Int(b.g)), abs(Int(a.b) - Int(b.b))))
+        }
+
+        #expect(startPx.b > 180 && startPx.r < 60 && startPx.g < 60, "Start of hold should be frame 30 (blue), got \(startPx)")
+        #expect(maxChannelDiff(startPx, midPx) <= 15, "Midpoint pixel \(midPx) must match start pixel \(startPx)")
+        #expect(maxChannelDiff(startPx, endPx) <= 15, "End pixel \(endPx) must match start pixel \(startPx) without jumping to frame 31")
     }
 }
