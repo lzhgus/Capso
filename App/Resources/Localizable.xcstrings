@@ -25905,72 +25905,72 @@
         }
       }
     },
-    "Height (px)" : {
+    "Height (pt)" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Höhe (px)"
+            "value" : "Höhe (pt)"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Altura (px)"
+            "value" : "Altura (pt)"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Hauteur (px)"
+            "value" : "Hauteur (pt)"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Altezza (px)"
+            "value" : "Altezza (pt)"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "高さ (px)"
+            "value" : "高さ (pt)"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "높이 (px)"
+            "value" : "높이 (pt)"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Altura (px)"
+            "value" : "Altura (pt)"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Высота (пикс.)"
+            "value" : "Высота (pt)"
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Yükseklik (px)"
+            "value" : "Yükseklik (pt)"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "高度 (px)"
+            "value" : "高度 (pt)"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "高度（px）"
+            "value" : "高度（pt）"
           }
         }
       }
@@ -60093,72 +60093,72 @@
         }
       }
     },
-    "Width (px)" : {
+    "Width (pt)" : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Breite (px)"
+            "value" : "Breite (pt)"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Anchura (px)"
+            "value" : "Anchura (pt)"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Largeur (px)"
+            "value" : "Largeur (pt)"
           }
         },
         "it" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Larghezza (px)"
+            "value" : "Larghezza (pt)"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "幅 (px)"
+            "value" : "幅 (pt)"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "너비 (px)"
+            "value" : "너비 (pt)"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Largura (px)"
+            "value" : "Largura (pt)"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ширина (пикс.)"
+            "value" : "Ширина (pt)"
           }
         },
         "tr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Genişlik (px)"
+            "value" : "Genişlik (pt)"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "宽度 (px)"
+            "value" : "宽度 (pt)"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "寬度（px）"
+            "value" : "寬度（pt）"
           }
         }
       }

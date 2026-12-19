@@ -65,11 +65,11 @@ struct CapturePresetTests {
         #expect(CapturePreset.fixedSize(width: 1920, height: 1080, name: nil).ratio == CGFloat(1920) / CGFloat(1080))
     }
 
-    @Test("Fixed pixel size extraction")
-    func fixedPixelSize() {
-        #expect(CapturePreset.freeform.fixedPixelSize == nil)
-        #expect(CapturePreset.aspectRatio(width: 4, height: 3, name: nil).fixedPixelSize == nil)
-        let size = CapturePreset.fixedSize(width: 512, height: 512, name: nil).fixedPixelSize
+    @Test("Fixed selection size in screen points")
+    func fixedPointSize() {
+        #expect(CapturePreset.freeform.fixedPointSize == nil)
+        #expect(CapturePreset.aspectRatio(width: 4, height: 3, name: nil).fixedPointSize == nil)
+        let size = CapturePreset.fixedSize(width: 512, height: 512, name: nil).fixedPointSize
         #expect(size?.width == 512)
         #expect(size?.height == 512)
     }
@@ -139,6 +139,10 @@ struct CapturePresetTests {
         #expect(settings.capturePresetChoice.isBuiltIn)
         settings.hiddenBuiltinPresets = [square]
         #expect(!settings.capturePresetChoice.isBuiltIn)
+        settings.capturePresetChoice = try #require(settings.visiblePresetChoices.last)
+        settings.removeCustomCapturePreset(at: 0, matching: square)
+        #expect(AppSettings(defaults: defaults).capturePresetChoice == .freeform)
+        #expect(settings.customCapturePresets.isEmpty)
     }
 
     @Test("visiblePresets excludes hidden built-ins")

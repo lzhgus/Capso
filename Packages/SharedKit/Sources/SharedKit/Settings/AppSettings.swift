@@ -967,6 +967,21 @@ public final class AppSettings: @unchecked Sendable {
         set { setCodable(newValue, forKey: "customCapturePresets") }
     }
 
+    public func removeCustomCapturePreset(at index: Int, matching preset: CapturePreset) {
+        var presets = customCapturePresets
+        guard presets.indices.contains(index), presets[index] == preset else { return }
+        let selected = capturePresetChoice
+        presets.remove(at: index)
+        customCapturePresets = presets
+
+        guard let selectedIndex = selected.customIndex, selectedIndex >= index else { return }
+        if selectedIndex == index {
+            capturePresetChoice = visiblePresetChoices.first { $0.preset == preset } ?? .freeform
+        } else {
+            capturePresetChoice = .init(preset: selected.preset, customIndex: selectedIndex - 1)
+        }
+    }
+
     public var hiddenBuiltinPresets: Set<CapturePreset> {
         get { codable(Set<CapturePreset>.self, forKey: "hiddenBuiltinPresets") ?? [] }
         set { setCodable(newValue, forKey: "hiddenBuiltinPresets") }

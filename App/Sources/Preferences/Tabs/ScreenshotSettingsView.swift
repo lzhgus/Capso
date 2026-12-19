@@ -265,15 +265,13 @@ struct ScreenshotSettingsView: View {
                     }
 
                     // Custom presets
-                    ForEach(Array(viewModel.customCapturePresets.enumerated()), id: \.offset) { _, preset in
+                    ForEach(Array(viewModel.customCapturePresets.enumerated()), id: \.offset) { index, preset in
                         SettingRow(
                             label: "\(preset.localizedDisplayName(isBuiltIn: false))",
                             showDivider: true
                         ) {
                             Button {
-                                if let index = viewModel.customCapturePresets.firstIndex(of: preset) {
-                                    viewModel.customCapturePresets.remove(at: index)
-                                }
+                                viewModel.removeCustomCapturePreset(at: index, matching: preset)
                             } label: {
                                 Image(systemName: "minus.circle.fill")
                                     .foregroundStyle(.red)
@@ -325,7 +323,7 @@ struct ScreenshotSettingsView: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(newPresetType == 0 ? LocalizedStringKey("Width ratio") : LocalizedStringKey("Width (px)"))
+                        Text(newPresetType == 0 ? LocalizedStringKey("Width ratio") : LocalizedStringKey("Width (pt)"))
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
                         TextField("e.g. 16", text: $newWidth)
@@ -333,7 +331,7 @@ struct ScreenshotSettingsView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(newPresetType == 0 ? LocalizedStringKey("Height ratio") : LocalizedStringKey("Height (px)"))
+                        Text(newPresetType == 0 ? LocalizedStringKey("Height ratio") : LocalizedStringKey("Height (pt)"))
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
                         TextField("e.g. 9", text: $newHeight)

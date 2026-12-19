@@ -765,7 +765,7 @@ final class CaptureOverlayView: NSView {
         }
 
         // Before dragging: fixed-size rectangle preview or crosshair / window snap hover
-        if let fixedSize = activePreset.fixedPixelSize {
+        if let fixedSize = activePreset.fixedPointSize {
             updateWindowHighlights(rects: [], scale: scale)
             hideWindowLabel()
             hideReticle()
@@ -1621,7 +1621,7 @@ final class CaptureOverlayView: NSView {
         guard case .area = mode else { return }
         guard !windowSnapCandidates.isEmpty,
               !isDragging,
-              activePreset.fixedPixelSize == nil,
+              activePreset.fixedPointSize == nil,
               let currentMouseLocation,
               let window = windowAtViewPoint(currentMouseLocation) else {
             hoveredWindowID = nil
@@ -1698,7 +1698,7 @@ final class CaptureOverlayView: NSView {
             }
 
             // Fixed-size: no drag — capture immediately centered on cursor (clamped to bounds)
-            if let fixedSize = activePreset.fixedPixelSize {
+            if let fixedSize = activePreset.fixedPointSize {
                 let fixedRect = fixedSizeSelectionRect(fixedSize, centeredAt: loc, scale: currentBackingScale)
                 restoreCursorIfNeeded()
                 if let onSelectionComplete {

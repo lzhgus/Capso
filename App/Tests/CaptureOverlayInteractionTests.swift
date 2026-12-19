@@ -936,6 +936,7 @@ final class CaptureOverlayInteractionTests: XCTestCase {
         XCTAssertFalse(view.bottomHintBadgeLayer.isHidden)
         let initialPresetRenders = view.presetBadgeRenderCount
         let initialBottomHintRenders = view.bottomHintBadgeRenderCount
+        defer { view.restoreCursorIfNeeded() }
         XCTAssertEqual(initialPresetRenders, 1)
         XCTAssertEqual(initialBottomHintRenders, 1)
 
@@ -967,7 +968,7 @@ final class CaptureOverlayInteractionTests: XCTestCase {
         settings.hiddenBuiltinPresets = [builtIn]
         settings.customCapturePresets = [customRatio, customSize, builtIn]
         XCTAssertEqual(settings.visiblePresetChoices.suffix(3).map(\.localizedDisplayName), [
-            "7:3 (Square)", "800 × 450 px (Square)", "1:1 (Square)"
+            "7:3 (Square)", "800 × 450 pt (Square)", "1:1 (Square)"
         ])
         XCTAssertEqual(settings.capturePresetChoice.localizedDisplayName, "1:1 (Square)")
 
@@ -979,6 +980,7 @@ final class CaptureOverlayInteractionTests: XCTestCase {
 
         settings.capturePresetChoice = try XCTUnwrap(choices.first)
         let view = makeAreaOverlayView(settings: settings)
+        defer { view.restoreCursorIfNeeded() }
         let initialRenders = view.presetBadgeRenderCount
         view.keyDown(with: try makeKeyEvent(keyCode: 15, characters: "r", modifierFlags: []))
         XCTAssertEqual(settings.capturePresetChoice, choices.last)
@@ -987,6 +989,48 @@ final class CaptureOverlayInteractionTests: XCTestCase {
         view.keyDown(with: try makeKeyEvent(keyCode: 15, characters: "r", modifierFlags: [.shift]))
         XCTAssertEqual(settings.capturePresetChoice, choices.first)
         XCTAssertEqual(view.presetBadgeRenderCount, initialRenders + 2)
+    }
+
+    func testRemovingADuplicatePresetKeepsMenuOrderAndTheSelectedOccurrence() throws {
+        let (settings, suite) = makeSettings()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let preferences = PreferencesViewModel(settings: settings, permissionManager: PermissionManager())
+        let first = CapturePreset.aspectRatio(width: 3, height: 4, name: "Portrait")
+        let middle = CapturePreset.aspectRatio(width: 2, height: 1, name: "Wide")
+        let next = CapturePreset.aspectRatio(width: 7, height: 3, name: "Cinema")
+        preferences.customCapturePresets = [first, middle, first]
+        preferences.removeCustomCapturePreset(at: 2, matching: first)
+        XCTAssertEqual(preferences.customCapturePresets, [first, middle])
+
+        preferences.customCapturePresets = [next, first, middle, first, next]
+        settings.capturePresetChoice = try XCTUnwrap(settings.visiblePresetChoices.dropLast().last)
+        preferences.removeCustomCapturePreset(at: 0, matching: next)
+        let restored = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        XCTAssertEqual(restored.capturePresetChoice, restored.visiblePresetChoices.dropLast().last)
+        let view = makeAreaOverlayView(settings: restored)
+        defer { view.restoreCursorIfNeeded() }
+        view.keyDown(with: try makeKeyEvent(keyCode: 15, characters: "r", modifierFlags: []))
+        XCTAssertEqual(restored.capturePreset, next)
+        preferences.removeCustomCapturePreset(at: 3, matching: next)
+        XCTAssertEqual(restored.capturePreset, .freeform)
+    }
+
+    func testFixedPresetUsesPointsWhileTheCropUsesDisplayPixels() throws {
+        let size = CapturePreset.fixedSize(width: 201, height: 101, name: nil)
+        let (view, previews) = makeAllInOneOverlayView(activePreset: size)
+        let point = NSPoint(x: 650.5, y: 475.5)
+        view.mouseDown(with: try makeMouseEvent(.leftMouseDown, at: point))
+        view.mouseUp(with: try makeMouseEvent(.leftMouseUp, at: point))
+        let rect = try XCTUnwrap(previews.last)
+        XCTAssertEqual(rect.size, CGSize(width: 201, height: 101))
+        XCTAssertEqual(size.localizedDisplayName(isBuiltIn: false), "201 × 101 pt")
+        for scale in [1, 2] {
+            let crop = CaptureDisplayGeometry.frozenImageCropRect(
+                screenLocalRect: rect, screenSize: view.bounds.size,
+                imageSize: CGSize(width: view.bounds.width * CGFloat(scale), height: view.bounds.height * CGFloat(scale))
+            )
+            XCTAssertEqual(crop.size, CGSize(width: 201 * scale, height: 101 * scale))
+        }
     }
 
     func testFixedSizePresetPreviewReusesDimensionLabelCacheAcrossMouseMoves() throws {

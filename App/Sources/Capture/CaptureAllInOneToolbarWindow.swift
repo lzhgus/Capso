@@ -517,7 +517,7 @@ final class CaptureAllInOneToolbarWindow {
     }
 
     private func fittedSelectionRect(for preset: CapturePreset) -> CGRect {
-        if let fixedSize = preset.fixedPixelSize {
+        if let fixedSize = preset.fixedPointSize {
             return CaptureSelectionGeometry.fixedSize(
                 CGSize(width: fixedSize.width, height: fixedSize.height),
                 centeredAt: CGPoint(x: screenLocalSelectionRect.midX, y: screenLocalSelectionRect.midY),
@@ -796,7 +796,7 @@ extension CapturePreset {
         case .aspectRatio:
             return displayName
         case .fixedSize(let width, let height, let name):
-            let size = "\(width) × \(height) px"
+            let size = "\(width) × \(height) pt"
             if let name { return "\(size) (\(name))" }
             return size
         }
@@ -1357,7 +1357,7 @@ final class AllInOneSelectionOverlayView: NSView {
             shortcut: squareCenterLockShortcut
         )
 
-        if let fixedSize = activePreset.fixedPixelSize {
+        if let fixedSize = activePreset.fixedPointSize {
             if hitTarget(at: point) != nil {
                 dragOperation = .move(startRect: selectionRect, startPoint: point)
                 NSCursor.closedHand.set()
