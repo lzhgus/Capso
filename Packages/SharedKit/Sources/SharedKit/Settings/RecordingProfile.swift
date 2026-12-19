@@ -1,4 +1,48 @@
 import CoreGraphics
+import VideoToolbox
+
+/// Video codec used for recording and MP4 export.
+public enum VideoCodec: String, CaseIterable, Codable, Sendable {
+    case h264
+    case hevc
+
+    public var displayName: String {
+        switch self {
+        case .h264: "H.264"
+        case .hevc: "HEVC (H.265)"
+        }
+    }
+
+    /// Whether this Mac has a hardware-accelerated encoder for this codec.
+    public var isHardwareSupported: Bool {
+        switch self {
+        case .h264:
+            return Self.hasHardwareEncoder(for: kCMVideoCodecType_H264)
+        case .hevc:
+            return Self.isHardwareHEVCSupported
+        }
+    }
+
+    /// Whether this Mac supports hardware-accelerated HEVC (H.265) encoding.
+    public static var isHardwareHEVCSupported: Bool {
+        hasHardwareEncoder(for: kCMVideoCodecType_HEVC)
+    }
+
+    private static func hasHardwareEncoder(for codecType: CMVideoCodecType) -> Bool {
+        var encoderList: CFArray?
+        let status = VTCopyVideoEncoderList(nil, &encoderList)
+        guard status == noErr, let entries = encoderList as? [[String: Any]] else {
+            return codecType == kCMVideoCodecType_H264
+        }
+        let codecKey = kVTVideoEncoderList_CodecType as String
+        let hardwareKey = kVTVideoEncoderList_IsHardwareAccelerated as String
+        return entries.contains { entry in
+            guard let entryCodec = entry[codecKey] as? NSNumber else { return false }
+            let isHardware = (entry[hardwareKey] as? NSNumber)?.boolValue ?? false
+            return CMVideoCodecType(entryCodec.uint32Value) == codecType && isHardware
+        }
+    }
+}
 
 /// Video fits a landscape or portrait frame. GIF choices limit the longer edge.
 public enum RecordingResolution: String, Sendable {

@@ -438,6 +438,8 @@ final class PreferencesViewModel {
             await permissionManager.requestCameraPermission()
         case .microphone:
             await permissionManager.requestMicrophonePermission()
+        case .speechRecognition:
+            await permissionManager.requestSpeechRecognitionPermission()
         }
         updatePermissionSnapshot()
     }

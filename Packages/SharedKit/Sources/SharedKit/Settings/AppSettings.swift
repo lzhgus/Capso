@@ -542,6 +542,31 @@ public final class AppSettings: @unchecked Sendable {
         set { defaults.set(newValue.rawValue, forKey: "recordingFormat") }
     }
 
+    public var recordingVideoCodec: VideoCodec {
+        get { enumValue("recordingVideoCodec", default: .h264) }
+        set { defaults.set(newValue.rawValue, forKey: "recordingVideoCodec") }
+    }
+
+    public var teleprompterText: String {
+        get { defaults.string(forKey: "teleprompterText") ?? "" }
+        set { defaults.set(newValue, forKey: "teleprompterText") }
+    }
+
+    public var teleprompterFontSize: Double {
+        get { defaults.object(forKey: "teleprompterFontSize") as? Double ?? 24.0 }
+        set { defaults.set(newValue, forKey: "teleprompterFontSize") }
+    }
+
+    public var teleprompterSpeed: Double {
+        get { defaults.object(forKey: "teleprompterSpeed") as? Double ?? 40.0 }
+        set { defaults.set(newValue, forKey: "teleprompterSpeed") }
+    }
+
+    public var customScenePresets: [Data] {
+        get { defaults.array(forKey: "customScenePresets") as? [Data] ?? [] }
+        set { defaults.set(newValue, forKey: "customScenePresets") }
+    }
+
     public func recordingProfile(for format: RecordingFormat) -> RecordingProfile {
         let initial: RecordingResolution = switch (format, exportQuality) {
         case (.mp4, .maximum): .original

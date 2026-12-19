@@ -475,6 +475,8 @@ struct EditorSettingsPanel: View {
                 precision: 0,
                 step: 1
             )
+        case .spotlight, .motion3d, .sticker, .htmlOverlay:
+            EmptyView()
         }
     }
 

@@ -313,6 +313,9 @@ public final class ScreenRecorder {
                 dimensions: dimensions,
                 sourceSize: sourceSize
             )
+
+        case .cameraOnly:
+            throw RecordingError.writerSetupFailed("Camera-only recording is not implemented yet.")
         }
     }
 

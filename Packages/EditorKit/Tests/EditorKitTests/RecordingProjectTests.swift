@@ -197,6 +197,72 @@ struct RecordingProjectTests {
         let project = makeProject(duration: 120.0)
         #expect(project.effectiveDuration == 120.0)
     }
+
+    @Test("W0 new fields and effect payloads round-trip and ownsSourceFile is not serialized")
+    func w0ContractsRoundTrip() throws {
+        var project = makeProject(duration: 30.0)
+        project.ownsSourceFile = false
+        project.markers = [RecordingMarker(time: 4.2, label: "Chapter 1", colorHex: "#FFCC00")]
+        project.speedSegments = [SpeedSegment(startTime: 5, endTime: 10, rate: 2.0, preservesPitch: true)]
+        project.freezeFrameSegments = [FreezeFrameSegment(sourceTime: 12, duration: 1.5)]
+        project.cropRect = NormalizedRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8)
+        project.aspectRatio = .ratio9x16
+        project.deviceFrame = DeviceFrameStyle(kind: .macOSWindow, appearance: .dark, title: "Demo")
+        project.cursorStyle = CursorStyleConfig(scale: 1.5, pointerStyle: .modern, clickRippleIntensity: 0.6)
+        project.audioMix = AudioMixSettings(systemVolume: 0.8, microphoneVolume: 1.2, duckingEnabled: true, normalizeLoudness: true)
+        project.subtitleCues = [
+            SubtitleCue(
+                startTime: 1.0,
+                endTime: 3.0,
+                primaryText: "Hello",
+                secondaryText: "你好",
+                words: [TranscriptWord(text: "Hello", startTime: 1.0, endTime: 1.6, confidence: 0.98)]
+            )
+        ]
+        project.subtitleStyle = SubtitleStyle(enabled: true, showBilingual: true, fontSize: 40)
+        project.effectSegments = [
+            RecordingEffectSegment(startTime: 1, endTime: 3, payload: .spotlight(SpotlightEffectPayload(dimOpacity: 0.7))),
+            RecordingEffectSegment(startTime: 4, endTime: 6, payload: .motion3d(Motion3DEffectPayload(tiltX: 5, tiltY: -10, pushScale: 1.1))),
+            RecordingEffectSegment(startTime: 7, endTime: 9, payload: .sticker(StickerEffectPayload(assetIdentifier: "arrow", opacity: 0.9))),
+            RecordingEffectSegment(
+                startTime: 10,
+                endTime: 14,
+                payload: .htmlOverlay(
+                    HTMLOverlayPayload(
+                        templateID: "title-card",
+                        parameters: [
+                            "title": .string("Intro"),
+                            "speed": .number(1.25),
+                            "showAccent": .bool(true),
+                        ]
+                    )
+                )
+            ),
+        ]
+
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(project)
+        let jsonString = String(decoding: data, as: UTF8.self)
+        #expect(!jsonString.contains("ownsSourceFile"))
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decoded = try decoder.decode(RecordingProject.self, from: data)
+
+        #expect(decoded.ownsSourceFile == true)
+        #expect(decoded.markers == project.markers)
+        #expect(decoded.speedSegments == project.speedSegments)
+        #expect(decoded.freezeFrameSegments == project.freezeFrameSegments)
+        #expect(decoded.cropRect == project.cropRect)
+        #expect(decoded.aspectRatio == .ratio9x16)
+        #expect(decoded.deviceFrame == project.deviceFrame)
+        #expect(decoded.cursorStyle == project.cursorStyle)
+        #expect(decoded.audioMix == project.audioMix)
+        #expect(decoded.subtitleCues == project.subtitleCues)
+        #expect(decoded.subtitleStyle == project.subtitleStyle)
+        #expect(decoded.effectSegments == project.effectSegments)
+    }
 }
 
 // MARK: - TrimRegion Suite

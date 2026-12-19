@@ -11,5 +11,6 @@ struct PermissionKindTests {
         #expect(PermissionKind.inputMonitoring.settingsURL.absoluteString.contains("Privacy_ListenEvent"))
         #expect(PermissionKind.camera.settingsURL.absoluteString.contains("Privacy_Camera"))
         #expect(PermissionKind.microphone.settingsURL.absoluteString.contains("Privacy_Microphone"))
+        #expect(PermissionKind.speechRecognition.settingsURL.absoluteString.contains("Privacy_SpeechRecognition"))
     }
 }

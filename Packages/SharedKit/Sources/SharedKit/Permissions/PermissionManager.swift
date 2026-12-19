@@ -3,6 +3,7 @@ import AVFoundation
 import CoreGraphics
 import Observation
 @preconcurrency import ScreenCaptureKit
+import Speech
 
 public enum PermissionKind: String, CaseIterable, Sendable {
     case screenRecording
@@ -10,6 +11,7 @@ public enum PermissionKind: String, CaseIterable, Sendable {
     case inputMonitoring
     case camera
     case microphone
+    case speechRecognition
 
     public var settingsURL: URL {
         switch self {
@@ -24,6 +26,8 @@ public enum PermissionKind: String, CaseIterable, Sendable {
             return URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera")!
         case .microphone:
             return URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!
+        case .speechRecognition:
+            return URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition")!
         }
     }
 }
@@ -36,6 +40,7 @@ public final class PermissionManager {
     public private(set) var microphoneGranted: Bool = false
     public private(set) var accessibilityGranted: Bool = false
     public private(set) var inputMonitoringGranted: Bool = false
+    public private(set) var speechRecognitionGranted: Bool = false
 
     public init() {}
 
@@ -45,6 +50,7 @@ public final class PermissionManager {
         checkInputMonitoringPermission()
         checkCameraPermission()
         checkMicrophonePermission()
+        checkSpeechRecognitionPermission()
     }
 
     // MARK: - Screen Recording
@@ -127,6 +133,33 @@ public final class PermissionManager {
         return granted
     }
 
+    // MARK: - Speech Recognition
+
+    public func checkSpeechRecognitionPermission() {
+        speechRecognitionGranted = SFSpeechRecognizer.authorizationStatus() == .authorized
+    }
+
+    @discardableResult
+    public func requestSpeechRecognitionPermission() async -> Bool {
+        let status = SFSpeechRecognizer.authorizationStatus()
+        switch status {
+        case .authorized:
+            speechRecognitionGranted = true
+            return true
+        case .notDetermined:
+            let granted = await withCheckedContinuation { continuation in
+                SFSpeechRecognizer.requestAuthorization { newStatus in
+                    continuation.resume(returning: newStatus == .authorized)
+                }
+            }
+            speechRecognitionGranted = granted
+            return granted
+        default:
+            speechRecognitionGranted = false
+            return false
+        }
+    }
+
     // MARK: - Open System Settings
 
     public func openScreenRecordingSettings() {
@@ -147,6 +180,10 @@ public final class PermissionManager {
 
     public func openInputMonitoringSettings() {
         openSettings(for: .inputMonitoring)
+    }
+
+    public func openSpeechRecognitionSettings() {
+        openSettings(for: .speechRecognition)
     }
 
     public func openSettings(for kind: PermissionKind) {

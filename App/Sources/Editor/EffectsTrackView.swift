@@ -95,6 +95,8 @@ struct EffectsTrackView: View {
                 coordinator.addZoomSegment(at: time)
             case .blur:
                 coordinator.addBlurEffect(at: time)
+            case .spotlight, .motion3d, .sticker, .htmlOverlay:
+                break
             }
         }
     }
@@ -339,6 +341,10 @@ struct EffectsTrackView: View {
         switch kind {
         case .zoom: .blue
         case .blur: .red
+        case .spotlight: .yellow
+        case .motion3d: .purple
+        case .sticker: .orange
+        case .htmlOverlay: .teal
         }
     }
 
@@ -348,6 +354,14 @@ struct EffectsTrackView: View {
             payload.zoomLevel > 1.6 ? "wand.and.stars" : "magnifyingglass"
         case .blur:
             "drop.fill"
+        case .spotlight:
+            "light.max"
+        case .motion3d:
+            "cube"
+        case .sticker:
+            "face.smiling"
+        case .htmlOverlay:
+            "sparkles.rectangle.stack"
         }
     }
 
@@ -357,6 +371,14 @@ struct EffectsTrackView: View {
             String(format: "%.1fx", payload.zoomLevel)
         case .blur:
             "Blur"
+        case .spotlight:
+            "Spotlight"
+        case .motion3d:
+            "3D Motion"
+        case .sticker:
+            "Sticker"
+        case .htmlOverlay:
+            "HTML Motion"
         }
     }
 

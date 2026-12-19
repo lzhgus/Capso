@@ -107,7 +107,30 @@ public struct RecordingProject: Codable, Sendable {
     public var cursorSmoothing: CursorSmoothingConfig
     /// Fade the rendered cursor out while the mouse is still (or the user is typing).
     public var hidesIdleCursor: Bool
+    /// Editorial markers dropped during recording or in the timeline.
+    public var markers: [RecordingMarker]
+    /// Source-time intervals with scaled playback speed.
+    public var speedSegments: [SpeedSegment]
+    /// Still frames held for a fixed output duration.
+    public var freezeFrameSegments: [FreezeFrameSegment]
+    /// Optional normalized crop rectangle applied to the source video frame.
+    public var cropRect: NormalizedRect?
+    /// Output canvas aspect ratio.
+    public var aspectRatio: CanvasAspectRatio
+    /// Decorative device or window frame style.
+    public var deviceFrame: DeviceFrameStyle
+    /// Cursor pointer and click-ripple styling.
+    public var cursorStyle: CursorStyleConfig
+    /// Multi-track audio mixing, ducking, and loudness settings.
+    public var audioMix: AudioMixSettings
+    /// Timed subtitle cues (single or bilingual).
+    public var subtitleCues: [SubtitleCue]
+    /// Visual styling for rendered subtitles.
+    public var subtitleStyle: SubtitleStyle
     public var createdAt: Date
+    /// Runtime-only flag (not serialized to JSON): `false` when editing an externally
+    /// opened local video so closing the editor never deletes the user's file.
+    public var ownsSourceFile: Bool
 
     public init(
         id: UUID = UUID(),
@@ -122,7 +145,18 @@ public struct RecordingProject: Codable, Sendable {
         backgroundStyle: BackgroundStyle = .default,
         cursorSmoothing: CursorSmoothingConfig = .smooth,
         hidesIdleCursor: Bool = true,
-        createdAt: Date = Date()
+        markers: [RecordingMarker] = [],
+        speedSegments: [SpeedSegment] = [],
+        freezeFrameSegments: [FreezeFrameSegment] = [],
+        cropRect: NormalizedRect? = nil,
+        aspectRatio: CanvasAspectRatio = .auto,
+        deviceFrame: DeviceFrameStyle = .none,
+        cursorStyle: CursorStyleConfig = .default,
+        audioMix: AudioMixSettings = .default,
+        subtitleCues: [SubtitleCue] = [],
+        subtitleStyle: SubtitleStyle = .default,
+        createdAt: Date = Date(),
+        ownsSourceFile: Bool = true
     ) {
         self.id = id
         self.sourceVideoURL = sourceVideoURL
@@ -136,7 +170,18 @@ public struct RecordingProject: Codable, Sendable {
         self.backgroundStyle = backgroundStyle
         self.cursorSmoothing = cursorSmoothing
         self.hidesIdleCursor = hidesIdleCursor
+        self.markers = markers
+        self.speedSegments = speedSegments
+        self.freezeFrameSegments = freezeFrameSegments
+        self.cropRect = cropRect
+        self.aspectRatio = aspectRatio
+        self.deviceFrame = deviceFrame
+        self.cursorStyle = cursorStyle
+        self.audioMix = audioMix
+        self.subtitleCues = subtitleCues
+        self.subtitleStyle = subtitleStyle
         self.createdAt = createdAt
+        self.ownsSourceFile = ownsSourceFile
     }
 
     /// The playback/export duration after all trim regions are removed.
@@ -153,7 +198,10 @@ public struct RecordingProject: Codable, Sendable {
         case id, sourceVideoURL, cursorTelemetryURL, showsCursor, videoDuration
         case videoSizeWidth, videoSizeHeight
         case recordingAreaWidth, recordingAreaHeight
-        case trimRegions, zoomSegments, effectSegments, backgroundStyle, cursorSmoothing, hidesIdleCursor, createdAt
+        case trimRegions, zoomSegments, effectSegments, backgroundStyle, cursorSmoothing, hidesIdleCursor
+        case markers, speedSegments, freezeFrameSegments, cropRect, aspectRatio
+        case deviceFrame, cursorStyle, audioMix, subtitleCues, subtitleStyle
+        case createdAt
     }
 
     public init(from decoder: any Decoder) throws {
@@ -179,7 +227,18 @@ public struct RecordingProject: Codable, Sendable {
         backgroundStyle = try c.decode(BackgroundStyle.self, forKey: .backgroundStyle)
         cursorSmoothing = try c.decode(CursorSmoothingConfig.self, forKey: .cursorSmoothing)
         hidesIdleCursor = try c.decodeIfPresent(Bool.self, forKey: .hidesIdleCursor) ?? true
+        markers = try c.decodeIfPresent([RecordingMarker].self, forKey: .markers) ?? []
+        speedSegments = try c.decodeIfPresent([SpeedSegment].self, forKey: .speedSegments) ?? []
+        freezeFrameSegments = try c.decodeIfPresent([FreezeFrameSegment].self, forKey: .freezeFrameSegments) ?? []
+        cropRect = try c.decodeIfPresent(NormalizedRect.self, forKey: .cropRect)
+        aspectRatio = try c.decodeIfPresent(CanvasAspectRatio.self, forKey: .aspectRatio) ?? .auto
+        deviceFrame = try c.decodeIfPresent(DeviceFrameStyle.self, forKey: .deviceFrame) ?? .none
+        cursorStyle = try c.decodeIfPresent(CursorStyleConfig.self, forKey: .cursorStyle) ?? .default
+        audioMix = try c.decodeIfPresent(AudioMixSettings.self, forKey: .audioMix) ?? .default
+        subtitleCues = try c.decodeIfPresent([SubtitleCue].self, forKey: .subtitleCues) ?? []
+        subtitleStyle = try c.decodeIfPresent(SubtitleStyle.self, forKey: .subtitleStyle) ?? .default
         createdAt = try c.decode(Date.self, forKey: .createdAt)
+        ownsSourceFile = true
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -199,6 +258,16 @@ public struct RecordingProject: Codable, Sendable {
         try c.encode(backgroundStyle, forKey: .backgroundStyle)
         try c.encode(cursorSmoothing, forKey: .cursorSmoothing)
         try c.encode(hidesIdleCursor, forKey: .hidesIdleCursor)
+        try c.encode(markers, forKey: .markers)
+        try c.encode(speedSegments, forKey: .speedSegments)
+        try c.encode(freezeFrameSegments, forKey: .freezeFrameSegments)
+        try c.encodeIfPresent(cropRect, forKey: .cropRect)
+        try c.encode(aspectRatio, forKey: .aspectRatio)
+        try c.encode(deviceFrame, forKey: .deviceFrame)
+        try c.encode(cursorStyle, forKey: .cursorStyle)
+        try c.encode(audioMix, forKey: .audioMix)
+        try c.encode(subtitleCues, forKey: .subtitleCues)
+        try c.encode(subtitleStyle, forKey: .subtitleStyle)
         try c.encode(createdAt, forKey: .createdAt)
     }
 

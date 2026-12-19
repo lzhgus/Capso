@@ -32,6 +32,8 @@ public enum VideoExporter {
                 progress: progress,
                 status: status
             )
+        case .m4a:
+            throw ExportError.exportSessionFailed("M4A export is not implemented yet.")
         }
     }
 }
