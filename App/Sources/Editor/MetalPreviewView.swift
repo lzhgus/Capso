@@ -8,8 +8,6 @@ import MetalKit
 /// Unlike `AVPlayerView`, this view runs every frame through `FrameCompositor`, which
 /// applies timeline effects, background styles, and cursor overlays in real time via
 /// Core Image and Metal.
-///
-/// Usage: swap `EditorPreviewView` for `MetalPreviewView` in `RecordingEditorView`.
 struct MetalPreviewView: NSViewRepresentable {
 
     // MARK: - Properties
@@ -20,6 +18,7 @@ struct MetalPreviewView: NSViewRepresentable {
     let zoomSegments: [ZoomSegment]
     let effectSegments: [RecordingEffectSegment]
     let videoSize: CGSize
+    var videoPreferredTransform: CGAffineTransform = .identity
     let cursorTimeline: SmoothedCursorTimeline?
     let cursorTimelineRevision: Int
     let cursorCIImage: CIImage?
@@ -28,12 +27,13 @@ struct MetalPreviewView: NSViewRepresentable {
     /// Monotonic token incremented when an explicit seek settles, avoiding
     /// 30Hz SwiftUI/updateNSView churn from `currentTime` during playback.
     let seekRevision: Int
-    /// Corner radius applied directly to the MTKView's CALayer so the
-    /// Metal texture itself is clipped evenly on all four sides. SwiftUI's
-    /// `.clipShape` on an `NSViewRepresentable` backed by `CAMetalLayer`
-    /// can leave one or two edges un-clipped — the layer-level fix uses
-    /// `cornerCurve = .continuous` to keep the squircle shape.
     var cornerRadius: CGFloat = 0
+    var cropRect: NormalizedRect? = nil
+    var aspectRatio: CanvasAspectRatio = .auto
+    var deviceFrame: DeviceFrameStyle = .none
+    var subtitleCues: [SubtitleCue] = []
+    var subtitleStyle: SubtitleStyle = .default
+    var htmlFrameRasterizer: (any HTMLFrameRasterizing)? = nil
 
     // MARK: - Coordinator
 
@@ -51,11 +51,6 @@ struct MetalPreviewView: NSViewRepresentable {
     // MARK: - NSViewRepresentable
 
     func makeNSView(context: Context) -> NSView {
-        // Container NSView holds the rounded-corner mask. SwiftUI's
-        // `.clipShape` on a Metal-backed view leaks on some edges, so we
-        // clip on the container's vanilla CALayer instead. Classic circular
-        // corners (the default cornerCurve) match the Annotate tool's
-        // look — that's the reference the user settled on.
         let container = NSView()
         container.wantsLayer = true
         container.layer?.cornerRadius = cornerRadius
@@ -63,25 +58,14 @@ struct MetalPreviewView: NSViewRepresentable {
         container.layer?.isOpaque = false
 
         let view = MTKView()
-
-        // Pixel format must match what CIContext expects when rendering to the texture.
         view.colorPixelFormat = .bgra8Unorm
-
-        // CIContext.render(_:to:commandBuffer:...) requires write access to the texture,
-        // which is blocked when framebufferOnly == true.
         view.framebufferOnly = false
-
-        // Transparent background so letterbox areas show the window material, not black
         view.layer?.isOpaque = false
         view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
-
-        // Start unpaused briefly so the initial frame renders once AVPlayerItem is ready;
-        // MetalPreviewRenderer automatically pauses into event-driven mode when idle.
         view.isPaused = false
         view.enableSetNeedsDisplay = false
         view.preferredFramesPerSecond = 30
 
-        // Build the AVPlayerItemVideoOutput that the renderer will poll each frame.
         let videoOutput = AVPlayerItemVideoOutput(pixelBufferAttributes: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
             kCVPixelBufferMetalCompatibilityKey as String: true,
@@ -91,11 +75,22 @@ struct MetalPreviewView: NSViewRepresentable {
         context.coordinator.playerItem = playerItem
         context.coordinator.lastSeekRevision = seekRevision
 
-        // Create the renderer; if Metal is unavailable, leave delegate nil (black view).
-        if let renderer = MetalPreviewRenderer(player: player, videoOutput: videoOutput) {
-            renderer.updateCompositor(sourceSize: videoSize, backgroundStyle: backgroundStyle)
+        if let renderer = MetalPreviewRenderer(
+            player: player,
+            videoOutput: videoOutput,
+            videoPreferredTransform: videoPreferredTransform
+        ) {
+            renderer.updateCompositor(
+                sourceSize: videoSize,
+                backgroundStyle: backgroundStyle,
+                cropRect: cropRect,
+                aspectRatio: aspectRatio,
+                deviceFrame: deviceFrame
+            )
             renderer.updateZoom(segments: zoomSegments, frameSize: videoSize)
             renderer.updateEffects(effectSegments)
+            renderer.updateSubtitles(cues: subtitleCues, style: subtitleStyle)
+            renderer.updateHTMLRasterizer(htmlFrameRasterizer)
             renderer.updateCursorTimeline(cursorTimeline, revision: cursorTimelineRevision)
             renderer.updateCursor(image: cursorCIImage, provider: cursorOverlayProvider)
             renderer.syncPlaybackState(isPlaying: isPlaying, didSeek: false, settingsChanged: false, in: view)
@@ -104,8 +99,6 @@ struct MetalPreviewView: NSViewRepresentable {
             context.coordinator.renderer = renderer
         }
 
-        // Fill the container with the MTKView. The container's masksToBounds
-        // handles the squircle clipping for us.
         view.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(view)
         NSLayoutConstraint.activate([
@@ -124,7 +117,16 @@ struct MetalPreviewView: NSViewRepresentable {
               let mtkView = context.coordinator.mtkView else { return }
 
         var settingsChanged = false
-        if renderer.updateCompositor(sourceSize: videoSize, backgroundStyle: backgroundStyle) {
+        if renderer.updateVideoPreferredTransform(videoPreferredTransform) {
+            settingsChanged = true
+        }
+        if renderer.updateCompositor(
+            sourceSize: videoSize,
+            backgroundStyle: backgroundStyle,
+            cropRect: cropRect,
+            aspectRatio: aspectRatio,
+            deviceFrame: deviceFrame
+        ) {
             settingsChanged = true
         }
         if renderer.updateZoom(segments: zoomSegments, frameSize: videoSize) {
@@ -133,6 +135,10 @@ struct MetalPreviewView: NSViewRepresentable {
         if renderer.updateEffects(effectSegments) {
             settingsChanged = true
         }
+        if renderer.updateSubtitles(cues: subtitleCues, style: subtitleStyle) {
+            settingsChanged = true
+        }
+        renderer.updateHTMLRasterizer(htmlFrameRasterizer)
         if renderer.updateCursorTimeline(cursorTimeline, revision: cursorTimelineRevision) {
             settingsChanged = true
         }
@@ -149,7 +155,6 @@ struct MetalPreviewView: NSViewRepresentable {
             in: mtkView
         )
 
-        // Keep container-level rounding in sync with the slider value.
         if nsView.layer?.cornerRadius != cornerRadius {
             nsView.layer?.cornerRadius = cornerRadius
         }
@@ -161,6 +166,7 @@ struct MetalPreviewView: NSViewRepresentable {
     static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
         coordinator.mtkView?.isPaused = true
         coordinator.mtkView?.delegate = nil
+        coordinator.renderer?.teardown()
         if let videoOutput = coordinator.videoOutput {
             videoOutput.setDelegate(nil, queue: nil)
             coordinator.playerItem?.remove(videoOutput)

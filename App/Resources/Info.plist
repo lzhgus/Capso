@@ -58,6 +58,8 @@
     <string>Capso needs camera access to show your webcam during screen recordings.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Capso needs microphone access to record audio during screen recordings.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Capso uses on-device speech recognition to generate subtitles and detect pauses in your recordings.</string>
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>SUFeedURL</key>

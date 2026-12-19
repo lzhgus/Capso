@@ -5,8 +5,23 @@ import RecordingKit
 
 @MainActor
 final class RecordingControlsWindow: NSPanel {
-    init(recordingFrame: CGRect, screen: NSScreen, recorder: ScreenRecorder, onStop: @escaping () -> Void, onRestart: @escaping () -> Void, onDelete: @escaping () -> Void) {
-        let width: CGFloat = 250
+    let onPauseForTesting: () -> Void
+    let onResumeForTesting: () -> Void
+
+    init(
+        recordingFrame: CGRect,
+        screen: NSScreen,
+        recorder: ScreenRecorder,
+        onStop: @escaping () -> Void,
+        onRestart: @escaping () -> Void,
+        onDelete: @escaping () -> Void,
+        onAddMarker: @escaping () -> Void = {},
+        onPause: @escaping () -> Void = {},
+        onResume: @escaping () -> Void = {}
+    ) {
+        self.onPauseForTesting = onPause
+        self.onResumeForTesting = onResume
+        let width: CGFloat = 292
         let height: CGFloat = 52
 
         let screenFrame = screen.visibleFrame
@@ -38,18 +53,134 @@ final class RecordingControlsWindow: NSPanel {
         self.sharingType = .none
         self.hidesOnDeactivate = false
 
-        let view = RecordingControlsView(recorder: recorder, onStop: onStop, onRestart: onRestart, onDelete: onDelete)
+        let view = RecordingControlsView(
+            recorder: recorder,
+            onStop: onStop,
+            onPause: onPause,
+            onResume: onResume,
+            onRestart: onRestart,
+            onDelete: onDelete,
+            onAddMarker: onAddMarker
+        )
         self.contentView = NSHostingView(rootView: view)
     }
 
     func show() { orderFrontRegardless() }
 }
 
+/// Non-captured transient HUD pill flashed whenever a recording marker is dropped.
+@MainActor
+final class RecordingMarkerHUDWindow: NSPanel {
+    private var dismissTask: Task<Void, Never>?
+
+    init(markerIndex: Int, timestamp: TimeInterval, anchorFrame: CGRect?, screen: NSScreen) {
+        let size = NSSize(width: 176, height: 34)
+        let visible = screen.visibleFrame
+        let x: CGFloat
+        let y: CGFloat
+        if let anchor = anchorFrame {
+            x = max(visible.minX + 8, min(anchor.midX - size.width / 2, visible.maxX - size.width - 8))
+            let above = anchor.maxY + 10
+            let below = anchor.minY - size.height - 10
+            y = above + size.height <= visible.maxY - 8 ? above : max(visible.minY + 8, below)
+        } else {
+            x = visible.midX - size.width / 2
+            y = visible.minY + 84
+        }
+
+        super.init(
+            contentRect: NSRect(x: x, y: y, width: size.width, height: size.height),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+
+        level = .floating + 1
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        ignoresMouseEvents = true
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        hidesOnDeactivate = false
+        isReleasedWhenClosed = false
+        // Never capture the marker flash HUD in recordings.
+        sharingType = .none
+
+        update(markerIndex: markerIndex, timestamp: timestamp)
+    }
+
+    func update(markerIndex: Int, timestamp: TimeInterval) {
+        let view = RecordingMarkerHUDView(markerIndex: markerIndex, timestamp: timestamp)
+        contentView = NSHostingView(rootView: view)
+    }
+
+    func flash(duration: TimeInterval = 1.2) {
+        dismissTask?.cancel()
+        alphaValue = 0
+        orderFrontRegardless()
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.14
+            animator().alphaValue = 1
+        }
+        dismissTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(Int(duration * 1000)))
+            guard let self, !Task.isCancelled else { return }
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.25
+                self.animator().alphaValue = 0
+            }, completionHandler: { [weak self] in
+                Task { @MainActor [weak self] in
+                    self?.orderOut(nil)
+                }
+            })
+        }
+    }
+
+    override func close() {
+        dismissTask?.cancel()
+        dismissTask = nil
+        super.close()
+    }
+}
+
+private struct RecordingMarkerHUDView: View {
+    let markerIndex: Int
+    let timestamp: TimeInterval
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "flag.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.yellow)
+            Text("Marker #\(markerIndex)")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white)
+            Text(formatTimestamp(timestamp))
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .foregroundStyle(.white.opacity(0.75))
+                .monospacedDigit()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(.black.opacity(0.82), in: Capsule())
+        .overlay(Capsule().stroke(.white.opacity(0.14), lineWidth: 0.75))
+        .shadow(color: .black.opacity(0.28), radius: 8, y: 3)
+    }
+
+    private func formatTimestamp(_ seconds: TimeInterval) -> String {
+        let clamped = max(0, Int(seconds))
+        return String(format: "%02d:%02d", clamped / 60, clamped % 60)
+    }
+}
+
 private struct RecordingControlsView: View {
     let recorder: ScreenRecorder
     let onStop: () -> Void
+    let onPause: () -> Void
+    let onResume: () -> Void
     let onRestart: () -> Void
     let onDelete: () -> Void
+    let onAddMarker: () -> Void
 
     var body: some View {
         HStack(spacing: 12) {
@@ -73,9 +204,9 @@ private struct RecordingControlsView: View {
 
             Button(action: {
                 if recorder.state == .recording {
-                    recorder.pause()
+                    onPause()
                 } else if recorder.state == .paused {
-                    recorder.resume()
+                    onResume()
                 }
             }) {
                 Image(systemName: recorder.state == .paused ? "play.fill" : "pause.fill")
@@ -87,6 +218,17 @@ private struct RecordingControlsView: View {
             }
             .buttonStyle(.plain)
             .help(recorder.state == .paused ? "Resume recording" : "Pause recording")
+
+            Button(action: onAddMarker) {
+                Image(systemName: "flag.fill")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.yellow.opacity(0.92))
+                    .frame(width: 28, height: 28)
+                    .background(.white.opacity(0.08))
+                    .clipShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help("Add marker (⌃⌥M)")
 
             Button(action: onRestart) {
                 Image(systemName: "arrow.counterclockwise")

@@ -1,6 +1,9 @@
+// Packages/EditorKit/Sources/EditorKit/CursorOverlayProvider.swift
+
+import CoreGraphics
 import CoreImage
-import Foundation
 import EffectsKit
+import Foundation
 
 public final class CursorOverlayProvider: Sendable {
     private static let clickDuration: TimeInterval = 0.13
@@ -20,28 +23,55 @@ public final class CursorOverlayProvider: Sendable {
     /// Used when a recording has no release events (older telemetry).
     static let assumedPressLength: TimeInterval = 0.1
 
+    /// Reference raster resolution for pre-rendered themed vector cursors.
+    private static let themedCursorRenderSize: CGFloat = 128
+
+    /// Visual style configuration for cursor scale, pointer theme, and click ripple.
+    public let styleConfig: CursorStyleConfig
+
     private let clicks: [CursorEvent]
     /// Release time for each click, aligned with `clicks`.
     private let releases: [TimeInterval]
     /// Pauses in pointer activity long enough to hide the cursor, as (last activity, next activity).
     private let idleGaps: [(start: TimeInterval, end: TimeInterval)]
+    /// Pre-rendered high-resolution CGImage when `styleConfig.pointerStyle != .classic`.
+    private let themedCursorCGImage: CGImage?
 
-    /// - Parameter hidesIdleCursor: Fade the cursor out while the mouse is still
-    ///   (including while typing) and back in just before it moves again.
-    public convenience init(events: [CursorEvent], hidesIdleCursor: Bool = false) {
+    /// - Parameters:
+    ///   - events: Raw cursor telemetry events (sorted if needed).
+    ///   - hidesIdleCursor: Fade the cursor out while the mouse is still
+    ///     (including while typing) and back in just before it moves again.
+    ///   - styleConfig: Cursor pointer theme, scale multiplier (1.0x–2.5x), and click ripple styling.
+    public convenience init(
+        events: [CursorEvent],
+        hidesIdleCursor: Bool = false,
+        styleConfig: CursorStyleConfig = .default
+    ) {
         let sorted = SortedCursorTelemetry.isSortedByTimestamp(events)
             ? events
             : events.sorted { $0.timestamp < $1.timestamp }
-        self.init(sortedEvents: sorted, hidesIdleCursor: hidesIdleCursor)
+        self.init(sortedEvents: sorted, hidesIdleCursor: hidesIdleCursor, styleConfig: styleConfig)
     }
 
     /// Initializes from an already timestamp-sorted telemetry snapshot without re-sorting.
-    public convenience init(sortedTelemetry: SortedCursorTelemetry, hidesIdleCursor: Bool = false) {
-        self.init(sortedEvents: sortedTelemetry.events, hidesIdleCursor: hidesIdleCursor)
+    public convenience init(
+        sortedTelemetry: SortedCursorTelemetry,
+        hidesIdleCursor: Bool = false,
+        styleConfig: CursorStyleConfig = .default
+    ) {
+        self.init(
+            sortedEvents: sortedTelemetry.events,
+            hidesIdleCursor: hidesIdleCursor,
+            styleConfig: styleConfig
+        )
     }
 
     /// Initializes from an already timestamp-sorted event stream in a single linear pass.
-    public init(sortedEvents: [CursorEvent], hidesIdleCursor: Bool = false) {
+    public init(
+        sortedEvents: [CursorEvent],
+        hidesIdleCursor: Bool = false,
+        styleConfig: CursorStyleConfig = .default
+    ) {
         var clicks: [CursorEvent] = []
         var ups: [TimeInterval] = []
         var gaps: [(start: TimeInterval, end: TimeInterval)] = []
@@ -65,6 +95,7 @@ public final class CursorOverlayProvider: Sendable {
             }
         }
 
+        self.styleConfig = styleConfig
         self.clicks = clicks
         self.releases = Self.matchReleases(for: clicks, ups: ups)
 
@@ -76,16 +107,28 @@ public final class CursorOverlayProvider: Sendable {
         } else {
             self.idleGaps = []
         }
+
+        self.themedCursorCGImage = styleConfig.pointerStyle == .classic
+            ? nil
+            : Self.renderPointerCGImage(
+                style: styleConfig.pointerStyle,
+                pixelSize: Int(Self.themedCursorRenderSize),
+                accentColor: styleConfig.clickRippleColor
+            )
     }
 
     private init(
         clicks: [CursorEvent],
         releases: [TimeInterval],
-        idleGaps: [(start: TimeInterval, end: TimeInterval)]
+        idleGaps: [(start: TimeInterval, end: TimeInterval)],
+        styleConfig: CursorStyleConfig,
+        themedCursorCGImage: CGImage?
     ) {
         self.clicks = clicks
         self.releases = releases
         self.idleGaps = idleGaps
+        self.styleConfig = styleConfig
+        self.themedCursorCGImage = themedCursorCGImage
     }
 
     /// Returns a provider with updated `hidesIdleCursor`, reusing previously extracted
@@ -95,13 +138,57 @@ public final class CursorOverlayProvider: Sendable {
         sortedEvents: [CursorEvent]
     ) -> CursorOverlayProvider {
         guard hidesIdleCursor else {
-            return CursorOverlayProvider(clicks: clicks, releases: releases, idleGaps: [])
+            return CursorOverlayProvider(
+                clicks: clicks,
+                releases: releases,
+                idleGaps: [],
+                styleConfig: styleConfig,
+                themedCursorCGImage: themedCursorCGImage
+            )
         }
         return CursorOverlayProvider(
             clicks: clicks,
             releases: releases,
-            idleGaps: Self.computeIdleGaps(fromSortedEvents: sortedEvents)
+            idleGaps: Self.computeIdleGaps(fromSortedEvents: sortedEvents),
+            styleConfig: styleConfig,
+            themedCursorCGImage: themedCursorCGImage
         )
+    }
+
+    /// Returns a provider with updated `styleConfig`, reusing all click, release, and idle timelines.
+    public func updatingStyleConfig(_ newStyleConfig: CursorStyleConfig) -> CursorOverlayProvider {
+        let nextCGImage: CGImage?
+        if newStyleConfig.pointerStyle == .classic {
+            nextCGImage = nil
+        } else if newStyleConfig.pointerStyle == styleConfig.pointerStyle
+                    && newStyleConfig.clickRippleColor == styleConfig.clickRippleColor,
+                  let existing = themedCursorCGImage {
+            nextCGImage = existing
+        } else {
+            nextCGImage = Self.renderPointerCGImage(
+                style: newStyleConfig.pointerStyle,
+                pixelSize: Int(Self.themedCursorRenderSize),
+                accentColor: newStyleConfig.clickRippleColor
+            )
+        }
+        return CursorOverlayProvider(
+            clicks: clicks,
+            releases: releases,
+            idleGaps: idleGaps,
+            styleConfig: newStyleConfig,
+            themedCursorCGImage: nextCGImage
+        )
+    }
+
+    /// Clamped cursor scale multiplier in `[CursorStyleConfig.minScale, CursorStyleConfig.maxScale]` (`1.0 ... 2.5`).
+    public var clampedCursorScale: Double {
+        let raw = styleConfig.scale.isFinite ? styleConfig.scale : CursorStyleConfig.minScale
+        return min(max(raw, CursorStyleConfig.minScale), CursorStyleConfig.maxScale)
+    }
+
+    /// Combined cursor scale multiplier (`clampedCursorScale * clickScale(at: time)`).
+    public func effectiveScale(at time: TimeInterval) -> Double {
+        clampedCursorScale * clickScale(at: time)
     }
 
     private static func matchReleases(
@@ -151,6 +238,7 @@ public final class CursorOverlayProvider: Sendable {
 
     /// The ripple at `time` as a radius (fraction of the full radius) and opacity, or `nil`.
     public func ripple(at time: TimeInterval) -> (radius: Double, opacity: Double)? {
+        guard styleConfig.clickRippleEnabled else { return nil }
         guard let index = lastIndex(in: clicks, atOrBefore: time, timestamp: \.timestamp) else { return nil }
         let down = clicks[index].timestamp
         let pressed = down + Self.ripplePressDuration
@@ -164,18 +252,36 @@ public final class CursorOverlayProvider: Sendable {
         return (1 + 0.5 * smoothstep(fade), 1 - smoothstep(fade))
     }
 
+    /// A soft disc for the ripple using `styleConfig.clickRippleRadius`, centred on the origin,
+    /// or `nil` when there is none or ripples are disabled.
+    public func rippleImage(at time: TimeInterval) -> CIImage? {
+        let baseRadius = styleConfig.clickRippleRadius.isFinite ? styleConfig.clickRippleRadius : 28.0
+        return rippleImage(at: time, fullRadius: CGFloat(max(0, baseRadius)))
+    }
+
     /// A soft disc for the ripple, centred on the origin, or `nil` when there is none.
     /// - Parameter fullRadius: Radius in source pixels at the ripple's full size.
     public func rippleImage(at time: TimeInterval, fullRadius: CGFloat) -> CIImage? {
+        guard styleConfig.clickRippleEnabled, fullRadius > 0 else { return nil }
         guard let ripple = ripple(at: time) else { return nil }
+
+        let intensity = min(max(styleConfig.clickRippleIntensity.isFinite ? styleConfig.clickRippleIntensity : 0.35, 0.0), 1.0)
+        let color = styleConfig.clickRippleColor
+        let colorAlpha = min(max(color.alpha.isFinite ? color.alpha : 1.0, 0.0), 1.0)
+        let alpha = CGFloat(intensity * colorAlpha * ripple.opacity)
+        guard alpha > 1e-4 else { return nil }
+
+        let r = CGFloat(min(max(color.red, 0.0), 1.0))
+        let g = CGFloat(min(max(color.green, 0.0), 1.0))
+        let b = CGFloat(min(max(color.blue, 0.0), 1.0))
         let radius = fullRadius * CGFloat(ripple.radius)
-        let alpha = 0.35 * CGFloat(ripple.opacity)
+
         let gradient = CIFilter(name: "CIRadialGradient", parameters: [
             "inputCenter": CIVector(x: 0, y: 0),
             "inputRadius0": radius * 0.82,
             "inputRadius1": radius,
-            "inputColor0": CIColor(red: 0.25, green: 0.55, blue: 1, alpha: alpha),
-            "inputColor1": CIColor(red: 0.25, green: 0.55, blue: 1, alpha: 0),
+            "inputColor0": CIColor(red: r, green: g, blue: b, alpha: alpha),
+            "inputColor1": CIColor(red: r, green: g, blue: b, alpha: 0),
         ])
         return gradient?.outputImage?.cropped(to: CGRect(x: -radius, y: -radius, width: radius * 2, height: radius * 2))
     }
@@ -189,6 +295,37 @@ public final class CursorOverlayProvider: Sendable {
         let fadeOut = (time - fadeOutStart) / Self.idleFadeDuration
         let fadeIn = (gap.end - time) / Self.idleFadeDuration
         return 1 - smoothstep(min(fadeOut, fadeIn))
+    }
+
+    /// Renders a vector pointer `CIImage` for any `CursorPointerStyle` at the requested size.
+    public static func renderPointerImage(
+        style: CursorPointerStyle,
+        pointSize: CGFloat = 32,
+        accentColor: CodableColor = CursorStyleConfig.default.clickRippleColor
+    ) -> CIImage {
+        let clampedSize = max(8, pointSize)
+        let pixelSize = max(16, Int((clampedSize * 2).rounded(.up)))
+        guard let cgImage = renderPointerCGImage(style: style, pixelSize: pixelSize, accentColor: accentColor) else {
+            return CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: clampedSize, height: clampedSize))
+        }
+        let scale = clampedSize / CGFloat(pixelSize)
+        return CIImage(cgImage: cgImage)
+            .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+    }
+
+    /// Renders a pointer `CIImage` matching this provider's `styleConfig.pointerStyle`.
+    public func pointerImage(pointSize: CGFloat = 32) -> CIImage {
+        if let cgImage = themedCursorCGImage {
+            let clampedSize = max(8, pointSize)
+            let scale = clampedSize / CGFloat(cgImage.width)
+            return CIImage(cgImage: cgImage)
+                .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        }
+        return Self.renderPointerImage(
+            style: styleConfig.pointerStyle,
+            pointSize: pointSize,
+            accentColor: styleConfig.clickRippleColor
+        )
     }
 
     private func lastIndex<T>(
@@ -210,13 +347,26 @@ public final class CursorOverlayProvider: Sendable {
         return lo
     }
 
-    /// The cursor image as it should be drawn at `time` (click squeeze and idle fade
-    /// applied), or `nil` when it is fully hidden.
+    /// The cursor image as it should be drawn at `time` (configured pointer theme,
+    /// configured cursor scale `1.0x–2.5x`, click squeeze, and idle fade applied),
+    /// or `nil` when it is fully hidden.
     public func styledCursor(_ cursor: CIImage, at time: TimeInterval) -> CIImage? {
         let alpha = CGFloat(opacity(at: time))
         guard alpha > 0 else { return nil }
-        let scale = CGFloat(clickScale(at: time))
-        var image = scale < 1 ? cursor.transformed(by: CGAffineTransform(scaleX: scale, y: scale)) : cursor
+
+        var image: CIImage
+        if styleConfig.pointerStyle == .classic {
+            image = cursor
+        } else {
+            let baseSize = max(16, max(cursor.extent.width, cursor.extent.height))
+            image = pointerImage(pointSize: baseSize)
+        }
+
+        let scale = CGFloat(effectiveScale(at: time))
+        if abs(scale - 1.0) > 1e-6 {
+            image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        }
+
         if alpha < 1 {
             let vector = { (i: Int) in CIVector(values: (0..<4).map { $0 == i ? alpha : 0 }, count: 4) }
             image = image.applyingFilter("CIColorMatrix", parameters: [
@@ -230,5 +380,116 @@ public final class CursorOverlayProvider: Sendable {
     private func smoothstep(_ t: Double) -> Double {
         let c = max(0, min(1, t))
         return c * c * (3 - 2 * c)
+    }
+
+    // MARK: - Vector pointer rendering
+
+    private static func renderPointerCGImage(
+        style: CursorPointerStyle,
+        pixelSize: Int,
+        accentColor: CodableColor
+    ) -> CGImage? {
+        let size = max(16, pixelSize)
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(
+                data: nil,
+                width: size,
+                height: size,
+                bitsPerComponent: 8,
+                bytesPerRow: size * 4,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else {
+            return nil
+        }
+
+        let s = CGFloat(size)
+        ctx.setAllowsAntialiasing(true)
+        ctx.setShouldAntialias(true)
+
+        // CoreGraphics context has bottom-left origin matching CoreImage.
+        // Tip / hotspot sits near top-left for arrow pointers, centered for circular styles.
+        switch style {
+        case .classic:
+            let path = CGMutablePath()
+            path.move(to: CGPoint(x: s * 0.16, y: s * 0.88))
+            path.addLine(to: CGPoint(x: s * 0.16, y: s * 0.20))
+            path.addLine(to: CGPoint(x: s * 0.34, y: s * 0.36))
+            path.addLine(to: CGPoint(x: s * 0.48, y: s * 0.12))
+            path.addLine(to: CGPoint(x: s * 0.59, y: s * 0.18))
+            path.addLine(to: CGPoint(x: s * 0.45, y: s * 0.42))
+            path.addLine(to: CGPoint(x: s * 0.68, y: s * 0.42))
+            path.closeSubpath()
+
+            ctx.setShadow(
+                offset: CGSize(width: 0, height: -s * 0.03),
+                blur: s * 0.06,
+                color: CGColor(red: 0, green: 0, blue: 0, alpha: 0.35)
+            )
+            ctx.addPath(path)
+            ctx.setFillColor(CGColor(red: 0.08, green: 0.08, blue: 0.09, alpha: 1.0))
+            ctx.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1.0))
+            ctx.setLineWidth(s * 0.055)
+            ctx.setLineJoin(.round)
+            ctx.drawPath(using: .fillStroke)
+
+        case .modern:
+            let path = CGMutablePath()
+            path.move(to: CGPoint(x: s * 0.16, y: s * 0.88))
+            path.addLine(to: CGPoint(x: s * 0.24, y: s * 0.22))
+            path.addLine(to: CGPoint(x: s * 0.45, y: s * 0.42))
+            path.addLine(to: CGPoint(x: s * 0.78, y: s * 0.48))
+            path.closeSubpath()
+
+            ctx.setShadow(
+                offset: CGSize(width: 0, height: -s * 0.03),
+                blur: s * 0.07,
+                color: CGColor(red: 0, green: 0, blue: 0, alpha: 0.32)
+            )
+            ctx.addPath(path)
+            ctx.setFillColor(CGColor(red: 0.12, green: 0.14, blue: 0.18, alpha: 0.96))
+            ctx.setStrokeColor(CGColor(red: 0.98, green: 0.98, blue: 1.0, alpha: 0.98))
+            ctx.setLineWidth(s * 0.06)
+            ctx.setLineJoin(.round)
+            ctx.drawPath(using: .fillStroke)
+
+        case .circle:
+            let inset = s * 0.16
+            let rect = CGRect(x: inset, y: inset, width: s - inset * 2, height: s - inset * 2)
+            let r = CGFloat(min(max(accentColor.red, 0), 1))
+            let g = CGFloat(min(max(accentColor.green, 0), 1))
+            let b = CGFloat(min(max(accentColor.blue, 0), 1))
+
+            ctx.setShadow(
+                offset: CGSize(width: 0, height: -s * 0.02),
+                blur: s * 0.05,
+                color: CGColor(red: 0, green: 0, blue: 0, alpha: 0.28)
+            )
+            ctx.setFillColor(CGColor(red: r, green: g, blue: b, alpha: 0.28))
+            ctx.fillEllipse(in: rect)
+            ctx.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.95))
+            ctx.setLineWidth(s * 0.075)
+            ctx.strokeEllipse(in: rect)
+
+        case .dot:
+            let inset = s * 0.22
+            let rect = CGRect(x: inset, y: inset, width: s - inset * 2, height: s - inset * 2)
+            let r = CGFloat(min(max(accentColor.red, 0), 1))
+            let g = CGFloat(min(max(accentColor.green, 0), 1))
+            let b = CGFloat(min(max(accentColor.blue, 0), 1))
+
+            ctx.setShadow(
+                offset: CGSize(width: 0, height: -s * 0.02),
+                blur: s * 0.06,
+                color: CGColor(red: 0, green: 0, blue: 0, alpha: 0.35)
+            )
+            ctx.setFillColor(CGColor(red: r, green: g, blue: b, alpha: 0.96))
+            ctx.fillEllipse(in: rect)
+            ctx.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.98))
+            ctx.setLineWidth(s * 0.07)
+            ctx.strokeEllipse(in: rect)
+        }
+
+        return ctx.makeImage()
     }
 }

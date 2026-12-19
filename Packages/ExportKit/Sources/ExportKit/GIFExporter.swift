@@ -1,175 +1,210 @@
 // Packages/ExportKit/Sources/ExportKit/GIFExporter.swift
 import Accelerate
-import Foundation
 import AVFoundation
-import CoreVideo
-import ImageIO
-import UniformTypeIdentifiers
 import CoreGraphics
+import CoreMedia
+import CoreVideo
+import Foundation
+import ImageIO
 import SharedKit
+import UniformTypeIdentifiers
 
-enum GIFExporter {
-    /// Encode a source `.mov` recording to an animated GIF.
-    ///
-    /// Decodes the source video sequentially via `AVAssetReader`, samples
-    /// the decoded stream down to a target frame rate, and writes each
-    /// kept frame to a `CGImageDestination`. Per-frame delays are computed
-    /// from the actual presentation-time gap between consecutive emitted
-    /// frames, so the resulting GIF's total duration always matches the
-    /// source — even when the source has uneven frame timing or content
-    /// gaps (e.g. screen recordings of mostly-static text where the
-    /// screen-capture stream emits frames only when something changes).
-    ///
-    /// Each emitted frame is rendered into a *standalone*, CPU-backed
-    /// CGImage whose memory we malloc/free explicitly. The GIF encoder's
-    /// finalize step (`ColorQuantization::hist3d`) walks the pixel data of
-    /// every frame at the very end; if any frame's backing memory has
-    /// been freed or evicted from a GPU/CIContext cache by then, the
-    /// encoder crashes with EXC_BAD_ACCESS deep inside ImageIO. We avoid
-    /// that entirely by owning the bytes ourselves.
-    static func export(
+/// Single-pass animated GIF exporter supporting raw URLs as well as pre-built
+/// `AVComposition` + optional `AVVideoComposition` (via `AVAssetReaderVideoCompositionOutput`)
+/// with zero intermediate MP4 files.
+public enum GIFExporter {
+    /// Export a source video URL to an animated GIF.
+    public static func export(
         source: URL,
         quality: ExportQuality,
         destination: URL,
-        progress: (@Sendable (Double) -> Void)?,
-        status: (@Sendable (ExportStatus) -> Void)?
+        timeRange: CMTimeRange? = nil,
+        progress: (@Sendable (Double) -> Void)? = nil,
+        status: (@Sendable (ExportStatus) -> Void)? = nil
     ) async throws -> URL {
         let asset = AVURLAsset(url: source)
-        status?(ExportStatus(stage: .preparing, fractionCompleted: 0))
+        return try await export(
+            asset: asset,
+            videoComposition: nil,
+            quality: quality,
+            destination: destination,
+            timeRange: timeRange,
+            progress: progress,
+            status: status
+        )
+    }
 
-        let duration: CMTime
+    /// Encode an `AVAsset` (including `AVComposition`) with an optional `AVVideoComposition`
+    /// to an animated GIF in a single decode pass.
+    ///
+    /// Decodes video sequentially via `AVAssetReader` (using `AVAssetReaderVideoCompositionOutput`
+    /// when `videoComposition` is supplied, or `AVAssetReaderTrackOutput` otherwise), samples
+    /// down to the target frame rate, and writes each kept frame as a standalone CPU-backed
+    /// `CGImage` into `CGImageDestination` so ImageIO's final color quantization pass never
+    /// dereferences evicted GPU/pixel-buffer memory.
+    public static func export(
+        asset: AVAsset,
+        videoComposition: AVVideoComposition? = nil,
+        quality: ExportQuality,
+        destination: URL,
+        timeRange: CMTimeRange? = nil,
+        progress: (@Sendable (Double) -> Void)? = nil,
+        status: (@Sendable (ExportStatus) -> Void)? = nil
+    ) async throws -> URL {
+        let tracker = ExportProgressTracker(progress: progress, status: status)
+        tracker.report(stage: .preparing, fraction: 0.0, forceEmit: true)
+
+        let assetDuration: CMTime
         do {
-            duration = try await asset.load(.duration)
+            assetDuration = try await asset.load(.duration)
         } catch {
             throw ExportError.frameExtractionFailed
         }
-        let totalSeconds = CMTimeGetSeconds(duration)
-        guard totalSeconds > 0 else { throw ExportError.frameExtractionFailed }
 
-        // Quality presets — we keep both per-frame area AND total frame
-        // count bounded so the GIF encoder's colour-quantisation pass
-        // (which scans every emitted frame at the end) doesn't blow up
-        // on long high-resolution recordings.
-        let baseFps: Double
-        let maxWidth: CGFloat
-        switch quality {
-        case .maximum:
-            baseFps = 25
-            maxWidth = 1920
-        case .social:
-            baseFps = 20
-            maxWidth = 1080
-        case .web:
-            baseFps = 15
-            maxWidth = 720
-        }
-
-        // Hard cap on total emitted frames. Beyond this, drop fps
-        // proportionally so very long recordings still encode. The cap
-        // is empirical: ImageIO's GIF encoder gets unstable above a few
-        // thousand frames at typical Retina resolutions.
-        let maxTotalFrames = 600
-        let estimatedRawFrameCount = max(1, Int(ceil(totalSeconds * baseFps)))
-        let targetFps: Double
-        if estimatedRawFrameCount > maxTotalFrames {
-            targetFps = Double(maxTotalFrames) / totalSeconds
+        let startOffset: Double
+        let totalSeconds: Double
+        if let timeRange {
+            startOffset = max(0, CMTimeGetSeconds(timeRange.start))
+            totalSeconds = CMTimeGetSeconds(timeRange.duration)
         } else {
-            targetFps = baseFps
+            startOffset = 0
+            totalSeconds = CMTimeGetSeconds(assetDuration)
         }
-        let estimatedFrameCount = max(1, Int(ceil(totalSeconds * targetFps)))
-        status?(ExportStatus(stage: .encoding, fractionCompleted: 0.08))
-
-        // Load the video track.
-        let videoTracks = try await asset.loadTracks(withMediaType: .video)
-        guard let videoTrack = videoTracks.first else {
+        guard totalSeconds.isFinite, totalSeconds > 0 else {
             throw ExportError.frameExtractionFailed
         }
 
-        // AVAssetReader for sequential decoding into BGRA pixel buffers.
+        let config = samplingConfig(for: quality, totalSeconds: totalSeconds)
+        tracker.report(stage: .encoding, fraction: 0.06, forceEmit: true)
+
+        let videoTracks = try await asset.loadTracks(withMediaType: .video)
+        guard let primaryTrack = videoTracks.first else {
+            throw ExportError.frameExtractionFailed
+        }
+
         let reader: AVAssetReader
         do {
             reader = try AVAssetReader(asset: asset)
         } catch {
             throw ExportError.frameExtractionFailed
         }
+        if let timeRange {
+            reader.timeRange = timeRange
+        }
 
         let outputSettings: [String: Any] = [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
         ]
-        let trackOutput = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: outputSettings)
-        // Safe without extra copies: dropped frames are never read, and kept frames
-        // are copied synchronously into standalone malloc'd buffers while locked.
-        trackOutput.alwaysCopiesSampleData = false
-        guard reader.canAdd(trackOutput) else {
+        let effectiveVideoComposition: AVVideoComposition?
+        let compositionTracks: [AVAssetTrack]
+        if let videoComposition {
+            effectiveVideoComposition = videoComposition
+            compositionTracks = videoTracks
+        } else {
+            let preferredTransform = try await primaryTrack.load(.preferredTransform)
+            if isIdentityTransform(preferredTransform) {
+                effectiveVideoComposition = nil
+                compositionTracks = []
+            } else {
+                let naturalSize = try await primaryTrack.load(.naturalSize)
+                let nominalFrameRate = try await primaryTrack.load(.nominalFrameRate)
+                let instructionEnd: CMTime
+                if let timeRange, CMTimeCompare(timeRange.end, assetDuration) > 0 {
+                    instructionEnd = timeRange.end
+                } else {
+                    instructionEnd = assetDuration
+                }
+                effectiveVideoComposition = makeOrientedVideoComposition(
+                    for: primaryTrack,
+                    naturalSize: naturalSize,
+                    preferredTransform: preferredTransform,
+                    nominalFrameRate: nominalFrameRate,
+                    duration: instructionEnd
+                )
+                compositionTracks = [primaryTrack]
+            }
+        }
+
+        let readerOutput: AVAssetReaderOutput
+        if let effectiveVideoComposition {
+            let compOutput = AVAssetReaderVideoCompositionOutput(
+                videoTracks: compositionTracks,
+                videoSettings: outputSettings
+            )
+            compOutput.videoComposition = effectiveVideoComposition
+            compOutput.alwaysCopiesSampleData = false
+            readerOutput = compOutput
+        } else {
+            let trackOutput = AVAssetReaderTrackOutput(
+                track: primaryTrack,
+                outputSettings: outputSettings
+            )
+            trackOutput.alwaysCopiesSampleData = false
+            readerOutput = trackOutput
+        }
+
+        guard reader.canAdd(readerOutput) else {
             throw ExportError.frameExtractionFailed
         }
-        reader.add(trackOutput)
+        reader.add(readerOutput)
 
         guard reader.startReading() else {
             throw ExportError.frameExtractionFailed
         }
 
-        // Open the GIF destination.
-        let fileProperties: [String: Any] = [
-            kCGImagePropertyGIFDictionary as String: [
-                kCGImagePropertyGIFLoopCount as String: 0,    // infinite loop
-            ]
-        ]
-        guard let dest = CGImageDestinationCreateWithURL(
-            destination as CFURL,
-            UTType.gif.identifier as CFString,
-            estimatedFrameCount,
-            nil
-        ) else {
-            throw ExportError.gifCreationFailed
-        }
-        CGImageDestinationSetProperties(dest, fileProperties as CFDictionary)
+        let staging = try ExportStagingFile.prepare(for: destination, fallbackExtension: "gif")
+        defer { staging.cleanup() }
+        let dest = try createGIFDestination(url: staging.stagingURL, estimatedFrameCount: config.estimatedFrameCount)
 
-        // Subsample to target fps and emit frames with their actual
-        // presentation-time gaps as the GIF delay (so the GIF's total
-        // duration always matches the source).
         var nextSampleTime: Double = 0
         var pendingImage: CGImage?
-        // GIF stores whole centiseconds. Round the timeline rather than each
-        // delay independently so rates like 15 fps stay in sync.
         var writtenCentiseconds = 0
+        var emittedCount = 0
+        let sRGB = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+
         func writeFrame(_ image: CGImage, until end: Double) {
             let delay = max(2, Int((end * 100).rounded()) - writtenCentiseconds)
             addGifFrame(dest: dest, image: image, delay: Double(delay) / 100)
             writtenCentiseconds += delay
         }
-        var emittedCount = 0
-        let sRGB = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
         while reader.status == .reading {
-            let hasMore: Bool = autoreleasepool {
-                guard let sampleBuffer = trackOutput.copyNextSampleBuffer() else { return false }
+            if Task.isCancelled {
+                reader.cancelReading()
+                throw ExportError.cancelled
+            }
 
-                let pts = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
-                guard pts.isFinite else { return true }
+            let hasMore: Bool = autoreleasepool {
+                guard let sampleBuffer = readerOutput.copyNextSampleBuffer() else { return false }
+
+                let rawPTS = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
+                guard rawPTS.isFinite else { return true }
+                let pts = max(0, rawPTS - startOffset)
 
                 if pts < nextSampleTime { return true }
 
                 guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return true }
                 guard let cgImage = makeStandaloneCGImage(
                     from: pixelBuffer,
-                    maxWidth: maxWidth,
+                    maxWidth: config.maxWidth,
                     colorSpace: sRGB
                 ) else { return true }
 
-                // Flush the previously-held frame with its true on-screen delay.
                 if let prev = pendingImage {
                     writeFrame(prev, until: pts)
                     emittedCount += 1
                 }
 
                 pendingImage = cgImage
-                // Derive each deadline from its index. Adding 0.04 repeatedly
-                // can move the deadline just beyond a valid 25 fps timestamp.
-                nextSampleTime = Double(emittedCount + 1) / targetFps
+                nextSampleTime = Double(emittedCount + 1) / config.targetFps
 
-                progress?(min(0.99, pts / totalSeconds))
-                status?(ExportStatus(stage: .encoding, fractionCompleted: min(0.99, pts / totalSeconds)))
+                tracker.reportPTS(
+                    pts,
+                    totalDuration: totalSeconds,
+                    stage: .encoding,
+                    startFraction: 0.06,
+                    endFraction: 0.96
+                )
                 return true
             }
             if !hasMore { break }
@@ -184,33 +219,136 @@ enum GIFExporter {
             emittedCount += 1
         }
 
-        guard emittedCount > 0 else { throw ExportError.frameExtractionFailed }
+        guard emittedCount > 0 else {
+            throw ExportError.frameExtractionFailed
+        }
 
+        tracker.report(stage: .finalizing, fraction: 0.98)
         guard CGImageDestinationFinalize(dest) else {
             throw ExportError.gifCreationFailed
         }
 
-        status?(ExportStatus(stage: .finalizing, fractionCompleted: 1.0))
-        progress?(1.0)
+        try staging.commit()
+        tracker.finish()
         return destination
     }
 
-    /// Convert a `CVPixelBuffer` (BGRA from AVAssetReader) into a fully
-    /// self-contained CGImage with its own malloc'd RGBA8 sRGB pixel
-    /// buffer.
-    ///
-    /// The returned CGImage:
-    /// - has its own backing bytes in normal heap memory
-    /// - does NOT reference the source `CVPixelBuffer` after this
-    ///   function returns (the buffer is unlocked via `defer`)
-    /// - does NOT depend on a `CIContext` cache, Metal heap, or any
-    ///   GPU resource — pure Quartz 2D copy
-    ///
-    /// Lifetime chain: returned CGImage → CGDataProvider → malloc'd
-    /// buffer. The transient CGContext used to perform the draw is
-    /// released right after this function returns; that's harmless
-    /// because it never owned the bytes.
-    private static func makeStandaloneCGImage(
+    // MARK: - Orientation Helper
+
+    private static func isIdentityTransform(_ transform: CGAffineTransform) -> Bool {
+        let eps: CGFloat = 1e-4
+        return abs(transform.a - 1) <= eps
+            && abs(transform.b) <= eps
+            && abs(transform.c) <= eps
+            && abs(transform.d - 1) <= eps
+            && abs(transform.tx) <= eps
+            && abs(transform.ty) <= eps
+    }
+
+    private static func makeOrientedVideoComposition(
+        for track: AVAssetTrack,
+        naturalSize: CGSize,
+        preferredTransform: CGAffineTransform,
+        nominalFrameRate: Float,
+        duration: CMTime
+    ) -> AVMutableVideoComposition {
+        let displayRect = CGRect(origin: .zero, size: naturalSize)
+            .applying(preferredTransform)
+            .standardized
+        let renderSize = CGSize(
+            width: max(2, Int(displayRect.width.rounded())),
+            height: max(2, Int(displayRect.height.rounded()))
+        )
+        let fps = (nominalFrameRate.isFinite && nominalFrameRate > 0) ? nominalFrameRate : 30.0
+        let frameDuration = CMTime(value: 1, timescale: CMTimeScale(max(1, Int32(fps.rounded()))))
+
+        let finalTransform = preferredTransform.concatenating(
+            CGAffineTransform(translationX: -displayRect.origin.x, y: -displayRect.origin.y)
+        )
+        let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
+        layerInstruction.setTransform(finalTransform, at: .zero)
+
+        let instruction = AVMutableVideoCompositionInstruction()
+        instruction.timeRange = CMTimeRange(start: .zero, duration: duration)
+        instruction.layerInstructions = [layerInstruction]
+
+        let composition = AVMutableVideoComposition()
+        composition.renderSize = renderSize
+        composition.frameDuration = frameDuration
+        composition.instructions = [instruction]
+        return composition
+    }
+
+    // MARK: - Shared Internal Helpers (also used by async HTML GIF pipeline)
+
+    struct SamplingConfig: Sendable {
+        let targetFps: Double
+        let maxWidth: CGFloat
+        let estimatedFrameCount: Int
+    }
+
+    static func samplingConfig(for quality: ExportQuality, totalSeconds: Double) -> SamplingConfig {
+        let baseFps: Double
+        let maxWidth: CGFloat
+        switch quality {
+        case .maximum:
+            baseFps = 25
+            maxWidth = 1920
+        case .social:
+            baseFps = 20
+            maxWidth = 1080
+        case .web:
+            baseFps = 15
+            maxWidth = 720
+        }
+
+        let maxTotalFrames = 600
+        let estimatedRawFrameCount = max(1, Int(ceil(totalSeconds * baseFps)))
+        let targetFps: Double
+        if estimatedRawFrameCount > maxTotalFrames {
+            targetFps = Double(maxTotalFrames) / totalSeconds
+        } else {
+            targetFps = baseFps
+        }
+        let estimatedFrameCount = max(1, Int(ceil(totalSeconds * targetFps)))
+        return SamplingConfig(
+            targetFps: targetFps,
+            maxWidth: maxWidth,
+            estimatedFrameCount: estimatedFrameCount
+        )
+    }
+
+    static func createGIFDestination(url: URL, estimatedFrameCount: Int) throws -> CGImageDestination {
+        let fileProperties: [String: Any] = [
+            kCGImagePropertyGIFDictionary as String: [
+                kCGImagePropertyGIFLoopCount as String: 0,
+            ]
+        ]
+        guard let dest = CGImageDestinationCreateWithURL(
+            url as CFURL,
+            UTType.gif.identifier as CFString,
+            estimatedFrameCount,
+            nil
+        ) else {
+            throw ExportError.gifCreationFailed
+        }
+        CGImageDestinationSetProperties(dest, fileProperties as CFDictionary)
+        return dest
+    }
+
+    static func addGifFrame(dest: CGImageDestination, image: CGImage, delay: Double) {
+        let frameProperties: [String: Any] = [
+            kCGImagePropertyGIFDictionary as String: [
+                kCGImagePropertyGIFDelayTime as String: delay,
+                kCGImagePropertyGIFUnclampedDelayTime as String: delay,
+            ]
+        ]
+        CGImageDestinationAddImage(dest, image, frameProperties as CFDictionary)
+    }
+
+    /// Convert a `CVPixelBuffer` (BGRA from AVAssetReader or CIContext) into a fully
+    /// self-contained `CGImage` with its own malloc'd RGBA8 sRGB pixel buffer.
+    static func makeStandaloneCGImage(
         from pixelBuffer: CVPixelBuffer,
         maxWidth: CGFloat,
         colorSpace: CGColorSpace
@@ -219,7 +357,6 @@ enum GIFExporter {
         let srcHeight = CVPixelBufferGetHeight(pixelBuffer)
         guard srcWidth > 0, srcHeight > 0 else { return nil }
 
-        // Compute destination dimensions (downscale only — never upscale).
         let scaleFactor: CGFloat
         if maxWidth > 0 && CGFloat(srcWidth) > maxWidth {
             scaleFactor = maxWidth / CGFloat(srcWidth)
@@ -229,16 +366,12 @@ enum GIFExporter {
         let dstWidth = max(1, Int(round(CGFloat(srcWidth) * scaleFactor)))
         let dstHeight = max(1, Int(round(CGFloat(srcHeight) * scaleFactor)))
 
-        // Lock the pixel buffer for read so vImage can read its bytes directly.
         CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
 
         guard let baseAddress = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
         let srcBytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
 
-        // Allocate the destination buffer ourselves. Lifetime is then
-        // bound to the CGDataProvider we build below — no shared data
-        // with any CGContext, no GPU references.
         let dstBytesPerRow = dstWidth * 4
         let dstByteCount = dstBytesPerRow * dstHeight
         guard let dstBuffer = malloc(dstByteCount) else { return nil }
@@ -293,9 +426,6 @@ enum GIFExporter {
             CGBitmapInfo.byteOrder32Big.rawValue |
             CGImageAlphaInfo.premultipliedLast.rawValue
 
-        // Wrap the buffer in a data provider that frees it when the
-        // CGImage is finally released. From this point on the buffer is
-        // OWNED by the provider — we must not call free() ourselves.
         guard let dstProvider = CGDataProvider(
             dataInfo: nil,
             data: dstBuffer,
@@ -321,15 +451,5 @@ enum GIFExporter {
             shouldInterpolate: false,
             intent: .defaultIntent
         )
-    }
-
-    private static func addGifFrame(dest: CGImageDestination, image: CGImage, delay: Double) {
-        let frameProperties: [String: Any] = [
-            kCGImagePropertyGIFDictionary as String: [
-                kCGImagePropertyGIFDelayTime as String: delay,
-                kCGImagePropertyGIFUnclampedDelayTime as String: delay,
-            ]
-        ]
-        CGImageDestinationAddImage(dest, image, frameProperties as CFDictionary)
     }
 }

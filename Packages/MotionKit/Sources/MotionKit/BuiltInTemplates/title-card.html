@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Chapter Title Card</title>
+<script id="capso-params" type="application/json">
+[
+  {
+    "key": "title",
+    "label": "Title",
+    "kind": "text",
+    "defaultValue": "Chapter 01"
+  },
+  {
+    "key": "subtitle",
+    "label": "Subtitle",
+    "kind": "text",
+    "defaultValue": "Getting Started with Capso"
+  },
+  {
+    "key": "accentColor",
+    "label": "Accent Color",
+    "kind": "color",
+    "defaultValue": "#3B82F6"
+  },
+  {
+    "key": "alignment",
+    "label": "Alignment",
+    "kind": "select",
+    "defaultValue": "left",
+    "options": ["left", "center", "right"]
+  }
+]
+</script>
+<style>
+  :root {
+    --capso-accentColor: #3B82F6;
+    --capso-alignment: left;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html, body {
+    width: 100%;
+    height: 100%;
+    background: transparent !important;
+    overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Helvetica Neue", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .stage {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    padding: 6vmin 8vmin;
+  }
+
+  :root[data-capso-alignment="center"] .stage {
+    justify-content: center;
+  }
+
+  :root[data-capso-alignment="right"] .stage {
+    justify-content: flex-end;
+  }
+
+  .card {
+    position: relative;
+    max-width: min(82vw, 960px);
+    padding: clamp(20px, 3.6vmin, 44px) clamp(26px, 4.8vmin, 56px);
+    border-radius: clamp(16px, 2.4vmin, 28px);
+    background: linear-gradient(145deg, rgba(15, 23, 42, 0.88), rgba(15, 23, 42, 0.72));
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    text-align: left;
+    animation: cardEnter 700ms cubic-bezier(0.22, 1, 0.36, 1) 0ms both paused;
+    transform-origin: left center;
+  }
+
+  :root[data-capso-alignment="center"] .card {
+    text-align: center;
+    transform-origin: center center;
+  }
+
+  :root[data-capso-alignment="right"] .card {
+    text-align: right;
+    transform-origin: right center;
+  }
+
+  .accent-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: clamp(12px, 2vmin, 20px);
+  }
+
+  :root[data-capso-alignment="center"] .accent-row {
+    justify-content: center;
+  }
+
+  :root[data-capso-alignment="right"] .accent-row {
+    justify-content: flex-end;
+  }
+
+  .accent-bar {
+    height: clamp(4px, 0.7vmin, 6px);
+    width: clamp(56px, 9vmin, 112px);
+    border-radius: 999px;
+    background: var(--capso-accentColor);
+    box-shadow: 0 0 20px var(--capso-accentColor);
+    transform-origin: left center;
+    animation: barReveal 620ms cubic-bezier(0.22, 1, 0.36, 1) 140ms both paused;
+  }
+
+  :root[data-capso-alignment="center"] .accent-bar {
+    transform-origin: center center;
+  }
+
+  :root[data-capso-alignment="right"] .accent-bar {
+    transform-origin: right center;
+  }
+
+  .title-mask,
+  .subtitle-mask {
+    overflow: hidden;
+  }
+
+  .title {
+    font-size: clamp(28px, 6.4vmin, 72px);
+    font-weight: 700;
+    letter-spacing: -0.03em;
+    line-height: 1.08;
+    color: #F8FAFC;
+    animation: textRise 680ms cubic-bezier(0.16, 1, 0.3, 1) 180ms both paused;
+  }
+
+  .subtitle {
+    margin-top: clamp(8px, 1.5vmin, 16px);
+    font-size: clamp(15px, 2.6vmin, 28px);
+    font-weight: 500;
+    letter-spacing: -0.01em;
+    line-height: 1.35;
+    color: rgba(226, 232, 240, 0.84);
+    animation: textRise 680ms cubic-bezier(0.16, 1, 0.3, 1) 300ms both paused;
+  }
+
+  @keyframes cardEnter {
+    0% {
+      opacity: 0;
+      transform: translate3d(0, 26px, 0) scale(0.96);
+    }
+    100% {
+      opacity: 1;
+      transform: translate3d(0, 0, 0) scale(1);
+    }
+  }
+
+  @keyframes barReveal {
+    0% {
+      opacity: 0;
+      transform: scaleX(0);
+    }
+    100% {
+      opacity: 1;
+      transform: scaleX(1);
+    }
+  }
+
+  @keyframes textRise {
+    0% {
+      opacity: 0;
+      transform: translate3d(0, 100%, 0);
+    }
+    100% {
+      opacity: 1;
+      transform: translate3d(0, 0, 0);
+    }
+  }
+</style>
+</head>
+<body>
+  <div class="stage" id="stage">
+    <div class="card" id="card">
+      <div class="accent-row">
+        <div class="accent-bar"></div>
+      </div>
+      <div class="title-mask">
+        <div class="title" data-var-text="title">Chapter 01</div>
+      </div>
+      <div class="subtitle-mask">
+        <div class="subtitle" data-var-text="subtitle">Getting Started with Capso</div>
+      </div>
+    </div>
+  </div>
+  <script>
+    window.capsoOnSeek = function (t, d) {
+      var stage = document.getElementById('stage');
+      if (!stage) return;
+      var fadeOutDuration = Math.min(0.4, d * 0.25);
+      if (d > 0.8 && fadeOutDuration > 0 && t > d - fadeOutDuration) {
+        var progress = Math.max(0, Math.min(1, (t - (d - fadeOutDuration)) / fadeOutDuration));
+        var eased = 1 - Math.pow(progress, 2);
+        stage.style.opacity = String(eased);
+        stage.style.transform = 'translate3d(0, ' + (-14 * progress).toFixed(2) + 'px, 0)';
+      } else {
+        stage.style.opacity = '1';
+        stage.style.transform = 'translate3d(0, 0, 0)';
+      }
+    };
+  </script>
+</body>
+</html>

@@ -3,7 +3,7 @@
 import Foundation
 
 /// Represents a region of the video timeline that has been trimmed (removed).
-public struct TrimRegion: Codable, Sendable, Identifiable {
+public struct TrimRegion: Codable, Sendable, Identifiable, Equatable {
     public struct TimeRange: Sendable, Equatable {
         public var start: TimeInterval
         public var end: TimeInterval

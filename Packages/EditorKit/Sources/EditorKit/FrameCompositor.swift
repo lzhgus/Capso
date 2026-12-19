@@ -1,14 +1,44 @@
 // Packages/EditorKit/Sources/EditorKit/FrameCompositor.swift
 
-import CoreImage
 import CoreGraphics
+import CoreImage
+import CoreText
 import Foundation
+import ImageIO
 
-/// Composites a single video frame with optional zoom transform, cursor overlay,
-/// and decorative background canvas.
+/// Four-corner perspective projection quad in Core Image (bottom-left origin) coordinates.
+public struct PerspectiveQuad: Equatable, Sendable {
+    public let topLeft: CGPoint
+    public let topRight: CGPoint
+    public let bottomRight: CGPoint
+    public let bottomLeft: CGPoint
+
+    public init(topLeft: CGPoint, topRight: CGPoint, bottomRight: CGPoint, bottomLeft: CGPoint) {
+        self.topLeft = topLeft
+        self.topRight = topRight
+        self.bottomRight = bottomRight
+        self.bottomLeft = bottomLeft
+    }
+
+    /// Axis-aligned bounding box enclosing all four corners.
+    public var boundingBox: CGRect {
+        let minX = min(min(topLeft.x, topRight.x), min(bottomRight.x, bottomLeft.x))
+        let maxX = max(max(topLeft.x, topRight.x), max(bottomRight.x, bottomLeft.x))
+        let minY = min(min(topLeft.y, topRight.y), min(bottomRight.y, bottomLeft.y))
+        let maxY = max(max(topLeft.y, topRight.y), max(bottomRight.y, bottomLeft.y))
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+}
+
+/// Composites a single video frame through the unified Capso visual pipeline:
 ///
-/// `FrameCompositor` is a pure value-oriented pipeline — it holds no mutable state
-/// and can safely be called from any actor or thread (hence `Sendable`).
+/// `Raw Frame → Crop (cropRect) → Zoom → Motion 3D (CIPerspectiveTransform) →
+/// Blur & Spotlight → Cursor Overlay → Device Frame + Rounded Corner + Shadow +
+/// Background (fitting CanvasAspectRatio with even pixel dimensions) →
+/// Stickers → Subtitles → HTML Overlays`
+///
+/// `FrameCompositor` is a pure value-oriented pipeline — it holds no mutable instance
+/// state and can safely be called from any actor or thread (`Sendable`).
 public final class FrameCompositor: Sendable {
 
     // MARK: - Stored Properties
@@ -17,12 +47,18 @@ public final class FrameCompositor: Sendable {
     private static let cursorHotspotYRatio: CGFloat = 0.88
 
     private let sourceSize: CGSize
+    private let normalizedCrop: NormalizedRect
+    private let croppedSourceRect: CGRect
+    private let hasCrop: Bool
     private let renderSize: CGSize
     private let frameScaleX: CGFloat
     private let frameScaleY: CGFloat
     private let effectiveScale: CGFloat
     private let needsDownscale: Bool
     private let backgroundStyle: BackgroundStyle
+    private let aspectRatio: CanvasAspectRatio
+    private let deviceFrame: DeviceFrameStyle
+    private let deviceLayout: DeviceFrameLayout
     private let scale: CGFloat
     private let frameRect: CGRect
     private let cachedRoundedRectMask: CIImage?
@@ -31,8 +67,10 @@ public final class FrameCompositor: Sendable {
 
     /// Exposes the pre-rasterized shadow image for unit tests.
     var debugCachedShadow: CIImage? { cachedShadow }
-    /// Exposes the scaled video frame rect inside `outputSize` for unit tests.
+    /// Exposes the scaled video/framed rect inside `outputSize` for unit tests.
     var debugFrameRect: CGRect { frameRect }
+    /// Exposes the resolved cropped source rect in Core Image coordinates for unit tests.
+    var debugCroppedSourceRect: CGRect { croppedSourceRect }
 
     // MARK: - Static Raster Caches
 
@@ -40,6 +78,16 @@ public final class FrameCompositor: Sendable {
         let width: Int
         let height: Int
         let radiusTenths: Int
+    }
+
+    private struct SpotlightMaskCacheKey: Hashable, Sendable {
+        let canvasWidth: Int
+        let canvasHeight: Int
+        let rectX: Int
+        let rectY: Int
+        let rectW: Int
+        let rectH: Int
+        let cornerRadiusTenths: Int
     }
 
     private struct ShadowCacheKey: Hashable, Sendable {
@@ -55,68 +103,15 @@ public final class FrameCompositor: Sendable {
         let expansion: CGFloat
     }
 
-    private final class RasterCache<Key: Hashable & Sendable, Value: Sendable>: @unchecked Sendable {
-        private let lock = NSLock()
-        private let maxEntries: Int
-        private var entries: [Key: Value] = [:]
-        private var insertionOrder: [Key] = []
-        private var hits = 0
-        private var misses = 0
-
-        init(maxEntries: Int) {
-            self.maxEntries = maxEntries
-        }
-
-        func value(for key: Key, create: () -> Value?) -> Value? {
-            lock.lock()
-            if let existing = entries[key] {
-                hits += 1
-                lock.unlock()
-                return existing
-            }
-            lock.unlock()
-
-            guard let created = create() else { return nil }
-
-            lock.lock()
-            if let existing = entries[key] {
-                hits += 1
-                lock.unlock()
-                return existing
-            }
-            misses += 1
-            entries[key] = created
-            insertionOrder.append(key)
-            if insertionOrder.count > maxEntries {
-                let evicted = insertionOrder.removeFirst()
-                entries.removeValue(forKey: evicted)
-            }
-            lock.unlock()
-            return created
-        }
-
-        func stats() -> (hits: Int, misses: Int, count: Int) {
-            lock.lock()
-            defer { lock.unlock() }
-            return (hits, misses, entries.count)
-        }
-
-        func clear() {
-            lock.lock()
-            entries.removeAll()
-            insertionOrder.removeAll()
-            hits = 0
-            misses = 0
-            lock.unlock()
-        }
-    }
-
-    private static let maskCache = RasterCache<MaskCacheKey, CGImage>(maxEntries: 8)
-    private static let shadowCache = RasterCache<ShadowCacheKey, CachedShadowEntry>(maxEntries: 16)
+    private static let maskCache = BoundedCache<MaskCacheKey, CGImage>(maxEntries: 8)
+    private static let spotlightMaskCache = BoundedCache<SpotlightMaskCacheKey, CGImage>(maxEntries: 16)
+    private static let stickerCache = BoundedCache<String, CGImage>(maxEntries: 32)
+    private static let shadowCache = BoundedCache<ShadowCacheKey, CachedShadowEntry>(maxEntries: 16)
     private static let shadowRasterContext = CIContext(
         options: [.cacheIntermediates: false]
     )
     private static let deviceRGBColorSpace = CGColorSpaceCreateDeviceRGB()
+    private static let deviceGrayColorSpace = CGColorSpaceCreateDeviceGray()
 
     static func shadowCacheStats() -> (hits: Int, misses: Int, count: Int) {
         shadowCache.stats()
@@ -130,10 +125,52 @@ public final class FrameCompositor: Sendable {
 
     /// The pixel dimensions of the composited output image.
     ///
-    /// When `backgroundStyle.enabled` is `true` the canvas adds `2 × padding` to
-    /// both axes (scaled by `outputScale`).  Dimensions are always rounded up to the
-    /// nearest even integer so the result can be fed directly into a video encoder.
+    /// Honors `backgroundStyle`, `cropRect`, `deviceFrame`, and `aspectRatio`.
+    /// Whenever any canvas/aspect/crop/device framing is active, dimensions are
+    /// guaranteed to be even integers so the result can be fed directly into a
+    /// video encoder.
     public let outputSize: CGSize
+
+    /// The full `1.0x` logical canvas pixel dimensions, invariant across `outputScale`
+    /// preview or export-quality downscales.
+    ///
+    /// Layout-sensitive overlays (such as HTML motion templates) render against this
+    /// consistent logical canvas size before being scaled into `outputSize`, keeping CSS
+    /// typography clamps and layout identical across preview resizes and export qualities.
+    public let logicalOutputSize: CGSize
+
+    /// Normalized `[0, 1]` rectangle of the inner video content area inside `outputSize`,
+    /// using top-left origin coordinates matching `NormalizedRect` and `RegionEffectOverlay`.
+    ///
+    /// Accounts for background padding, aspect-ratio letterbox/pillarbox placement (`frameRect`),
+    /// and device/window chrome (`deviceLayout.contentRect`).
+    public var normalizedVideoContentRect: NormalizedRect {
+        guard outputSize.width > 0, outputSize.height > 0 else {
+            return .fullFrame
+        }
+
+        let contentInOutputCI: CGRect
+        let outerSize = deviceLayout.outerSize
+        if deviceFrame.kind != .none, outerSize.width > 0, outerSize.height > 0 {
+            let sx = frameRect.width / outerSize.width
+            let sy = frameRect.height / outerSize.height
+            contentInOutputCI = CGRect(
+                x: frameRect.origin.x + deviceLayout.contentRect.origin.x * sx,
+                y: frameRect.origin.y + deviceLayout.contentRect.origin.y * sy,
+                width: deviceLayout.contentRect.width * sx,
+                height: deviceLayout.contentRect.height * sy
+            )
+        } else {
+            contentInOutputCI = frameRect
+        }
+
+        let normX = max(0.0, min(1.0, Double(contentInOutputCI.origin.x / outputSize.width)))
+        let normW = max(0.0, min(1.0 - normX, Double(contentInOutputCI.width / outputSize.width)))
+        let normH = max(0.0, min(1.0, Double(contentInOutputCI.height / outputSize.height)))
+        let topOffset = outputSize.height - contentInOutputCI.maxY
+        let normY = max(0.0, min(1.0 - normH, Double(topOffset / outputSize.height)))
+        return NormalizedRect(x: normX, y: normY, width: normW, height: normH)
+    }
 
     // MARK: - Init
 
@@ -143,57 +180,146 @@ public final class FrameCompositor: Sendable {
     ///   - outputScale: Output scale factor (`<= 1.0` downscales both the video frame
     ///     and all effects/decorations for lower-resolution preview compositing; `1.0`
     ///     preserves full source resolution for export).
-    public init(sourceSize: CGSize, backgroundStyle: BackgroundStyle, outputScale: CGFloat) {
+    ///   - cropRect: Optional normalized crop rectangle applied before zoom.
+    ///   - aspectRatio: Target output canvas aspect ratio (`.auto` preserves source ratio).
+    ///   - deviceFrame: Decorative vector device/window frame style.
+    public init(
+        sourceSize: CGSize,
+        backgroundStyle: BackgroundStyle,
+        outputScale: CGFloat,
+        cropRect: NormalizedRect? = nil,
+        aspectRatio: CanvasAspectRatio = .auto,
+        deviceFrame: DeviceFrameStyle = .none
+    ) {
         let sanitizedScale: CGFloat = (outputScale.isFinite && outputScale > 0) ? outputScale : 1.0
         let renderScale = min(sanitizedScale, 1.0)
+
+        let resolvedCrop = Self.resolveCrop(cropRect, in: sourceSize)
+        let croppedSourceSize = resolvedCrop.pixelRect.size
+
         let resolvedRenderSize: CGSize
-        if renderScale < 1.0, sourceSize.width > 0, sourceSize.height > 0 {
+        if renderScale < 1.0, croppedSourceSize.width > 0, croppedSourceSize.height > 0 {
             resolvedRenderSize = CGSize(
-                width: max(1, (sourceSize.width * renderScale).rounded()),
-                height: max(1, (sourceSize.height * renderScale).rounded())
+                width: max(1, (croppedSourceSize.width * renderScale).rounded()),
+                height: max(1, (croppedSourceSize.height * renderScale).rounded())
             )
         } else {
-            resolvedRenderSize = sourceSize
+            resolvedRenderSize = croppedSourceSize
         }
 
-        let scaleX = sourceSize.width > 0 ? resolvedRenderSize.width / sourceSize.width : renderScale
-        let scaleY = sourceSize.height > 0 ? resolvedRenderSize.height / sourceSize.height : renderScale
+        let scaleX = croppedSourceSize.width > 0 ? resolvedRenderSize.width / croppedSourceSize.width : renderScale
+        let scaleY = croppedSourceSize.height > 0 ? resolvedRenderSize.height / croppedSourceSize.height : renderScale
         let resolvedEffectiveScale = renderScale < 1.0 ? min(scaleX, scaleY) : sanitizedScale
 
+        let clampedSourceCorner = CGFloat(backgroundStyle.clampedCornerRadius(for: croppedSourceSize))
+        let scaledCornerRadius = clampedSourceCorner * resolvedEffectiveScale
+        let resolvedDeviceLayout = DeviceFrameRenderer.shared.layout(
+            for: resolvedRenderSize,
+            style: deviceFrame,
+            scale: resolvedEffectiveScale,
+            preferredCornerRadius: scaledCornerRadius
+        )
+
         self.sourceSize = sourceSize
+        self.normalizedCrop = resolvedCrop.normalized
+        self.croppedSourceRect = resolvedCrop.pixelRect
+        self.hasCrop = resolvedCrop.isCropped
         self.renderSize = resolvedRenderSize
         self.frameScaleX = scaleX
         self.frameScaleY = scaleY
         self.effectiveScale = resolvedEffectiveScale
-        self.needsDownscale = resolvedRenderSize != sourceSize
+        self.needsDownscale = resolvedRenderSize != croppedSourceSize
         self.backgroundStyle = backgroundStyle
+        self.aspectRatio = aspectRatio
+        self.deviceFrame = deviceFrame
+        self.deviceLayout = resolvedDeviceLayout
         self.scale = sanitizedScale
 
         let computedOutputSize = Self.computeOutputSize(
-            renderSize: resolvedRenderSize,
+            framedSize: resolvedDeviceLayout.outerSize,
             backgroundStyle: backgroundStyle,
             outputScale: sanitizedScale,
-            roundPadding: renderScale < 1.0
+            roundPadding: renderScale < 1.0,
+            aspectRatio: aspectRatio,
+            forceEven: resolvedCrop.isCropped || deviceFrame.kind != .none
         )
         self.outputSize = computedOutputSize
 
-        if backgroundStyle.enabled {
-            let rawPadding = CGFloat(backgroundStyle.padding) * sanitizedScale
-            let padding = renderScale < 1.0 ? rawPadding.rounded() : rawPadding
-            let frameRect = CGRect(origin: CGPoint(x: padding, y: padding), size: resolvedRenderSize)
-            let canvasRect = CGRect(origin: .zero, size: computedOutputSize)
-            self.frameRect = frameRect
+        if abs(sanitizedScale - 1.0) <= 1e-6 {
+            self.logicalOutputSize = computedOutputSize
+        } else {
+            let logicalDeviceLayout = DeviceFrameRenderer.shared.layout(
+                for: croppedSourceSize,
+                style: deviceFrame,
+                scale: 1.0,
+                preferredCornerRadius: clampedSourceCorner
+            )
+            self.logicalOutputSize = Self.computeOutputSize(
+                framedSize: logicalDeviceLayout.outerSize,
+                backgroundStyle: backgroundStyle,
+                outputScale: 1.0,
+                roundPadding: false,
+                aspectRatio: aspectRatio,
+                forceEven: resolvedCrop.isCropped || deviceFrame.kind != .none
+            )
+        }
 
-            let clampedRadius = backgroundStyle.clampedCornerRadius(for: sourceSize)
-            let radius = CGFloat(clampedRadius) * resolvedEffectiveScale
-            self.cachedRoundedRectMask = radius > 0
-                ? Self.makeRoundedRectMask(rect: frameRect, radius: radius)
-                : nil
+        let rawPadding = backgroundStyle.enabled ? CGFloat(backgroundStyle.padding) * sanitizedScale : 0
+        let padding = (backgroundStyle.enabled && renderScale < 1.0) ? rawPadding.rounded() : rawPadding
+        let framedSize = resolvedDeviceLayout.outerSize
+        let computedFrameRect: CGRect
+
+        if aspectRatio.aspectValue == nil && deviceFrame.kind == .none {
+            if backgroundStyle.enabled {
+                computedFrameRect = CGRect(origin: CGPoint(x: padding, y: padding), size: resolvedRenderSize)
+            } else {
+                computedFrameRect = CGRect(
+                    x: ((computedOutputSize.width - resolvedRenderSize.width) / 2.0).rounded(),
+                    y: ((computedOutputSize.height - resolvedRenderSize.height) / 2.0).rounded(),
+                    width: resolvedRenderSize.width,
+                    height: resolvedRenderSize.height
+                )
+            }
+        } else {
+            let innerW = max(2, computedOutputSize.width - 2 * padding)
+            let innerH = max(2, computedOutputSize.height - 2 * padding)
+            let fitScale: CGFloat
+            if framedSize.width > 0, framedSize.height > 0 {
+                fitScale = min(1.0, min(innerW / framedSize.width, innerH / framedSize.height))
+            } else {
+                fitScale = 1.0
+            }
+            let placedW = max(1, (framedSize.width * fitScale).rounded())
+            let placedH = max(1, (framedSize.height * fitScale).rounded())
+            computedFrameRect = CGRect(
+                x: ((computedOutputSize.width - placedW) / 2.0).rounded(),
+                y: ((computedOutputSize.height - placedH) / 2.0).rounded(),
+                width: placedW,
+                height: placedH
+            )
+        }
+        self.frameRect = computedFrameRect
+
+        let canvasRect = CGRect(origin: .zero, size: computedOutputSize)
+        if backgroundStyle.enabled {
+            let placedScale = framedSize.width > 0 ? (computedFrameRect.width / framedSize.width) : 1.0
+            let effectiveCornerRadius = deviceFrame.kind != .none
+                ? resolvedDeviceLayout.outerCornerRadius * placedScale
+                : scaledCornerRadius * placedScale
+
+            if deviceFrame.kind == .none && effectiveCornerRadius > 0 {
+                self.cachedRoundedRectMask = Self.makeRoundedRectMask(
+                    rect: computedFrameRect,
+                    radius: effectiveCornerRadius
+                )
+            } else {
+                self.cachedRoundedRectMask = nil
+            }
 
             if backgroundStyle.shadowEnabled && backgroundStyle.shadowOpacity > 0 {
                 self.cachedShadow = Self.buildShadow(
-                    frameRect: frameRect,
-                    cornerRadius: radius,
+                    frameRect: computedFrameRect,
+                    cornerRadius: effectiveCornerRadius,
                     shadowRadius: CGFloat(backgroundStyle.shadowRadius) * resolvedEffectiveScale,
                     shadowOpacity: CGFloat(backgroundStyle.shadowOpacity)
                 )
@@ -212,34 +338,40 @@ public final class FrameCompositor: Sendable {
                 self.cachedStaticCanvas = nil
             }
         } else {
-            self.frameRect = CGRect(origin: .zero, size: resolvedRenderSize)
             self.cachedRoundedRectMask = nil
             self.cachedShadow = nil
             self.cachedStaticCanvas = nil
         }
     }
 
+    /// Convenience initializer pulling visual compositing configuration directly from a `RecordingProject`.
+    public convenience init(project: RecordingProject, outputScale: CGFloat = 1.0) {
+        self.init(
+            sourceSize: project.videoSize,
+            backgroundStyle: project.backgroundStyle,
+            outputScale: outputScale,
+            cropRect: project.cropRect,
+            aspectRatio: project.aspectRatio,
+            deviceFrame: project.deviceFrame
+        )
+    }
+
     // MARK: - Public API
 
-    /// Composites one video frame and returns the resulting `CIImage`.
+    /// Composites one video frame through the full visual pipeline and returns the resulting `CIImage`.
     ///
-    /// The pipeline is:
-    /// 1. Apply zoom transform (scale + translate) and crop back to source viewport.
-    /// 2. Composite the cursor image at the given normalized position (if provided).
-    /// 3. Optionally apply rounded corners.
-    /// 4. Optionally add a drop shadow.
-    /// 5. Composite the frame onto the background canvas.
+    /// Pipeline order:
+    /// 1. Crop (`cropRect`)
+    /// 2. Zoom (`zoomTransform`)
+    /// 3. Motion 3D (`CIPerspectiveTransform`)
+    /// 4. Blur & Spotlight
+    /// 5. Cursor Overlay (click ripple + pointer)
+    /// 6. Device Frame + Rounded Corner + Shadow + Background (fitting `CanvasAspectRatio`)
+    /// 7. Stickers
+    /// 8. Subtitles (`SubtitleRenderer`)
+    /// 9. HTML Overlays
     ///
-    /// - Parameters:
-    ///   - frame: Raw video frame.  Its `extent` should match `sourceSize`.
-    ///   - zoomTransform: Scale + translation to apply before compositing.
-    ///   - cursorPosition: Normalized (0–1, 0–1) position of the cursor in the source
-    ///     frame.  Y=0 is the *top* of the frame (screen coordinate space); the
-    ///     compositor flips to Core Image's bottom-left origin internally.
-    ///   - cursorImage: The cursor image to overlay.  Its origin is placed at the
-    ///     converted position.  Pass `nil` to skip cursor compositing.
-    /// - Returns: The fully composited `CIImage` with extent starting at `(0, 0)` and
-    ///   having dimensions equal to `outputSize`.
+    /// All parameters added in W5 carry defaults so existing callers remain 100% source-compatible.
     public func compose(
         frame: CIImage,
         zoomTransform: FrameTransform,
@@ -247,44 +379,234 @@ public final class FrameCompositor: Sendable {
         cursorImage: CIImage?,
         clickRipple: CIImage? = nil,
         blurEffects: [RecordingEffectSegment] = [],
-        time: TimeInterval = 0
+        time: TimeInterval = 0,
+        effects: [RecordingEffectSegment] = [],
+        subtitleCue: SubtitleCue? = nil,
+        subtitleStyle: SubtitleStyle = .default,
+        htmlOverlays: [(image: CIImage, rect: NormalizedRect)] = []
     ) -> CIImage {
-        // 1. Zoom
-        var result = applyZoom(to: frame, transform: zoomTransform)
-
-        // 2. Blur effects
-        result = applyBlurEffects(blurEffects, at: time, to: result)
-
-        // 3. Cursor overlay — also passed the zoom transform so the cursor
-        // lands on the zoomed content, not the original unzoomed position.
-        if let position = cursorPosition, let ripple = clickRipple {
-            result = applyRipple(ripple, at: position, zoomTransform: zoomTransform, over: result)
-        }
-        if let position = cursorPosition, let cursor = cursorImage {
-            result = applyCursor(cursor, at: position, zoomTransform: zoomTransform, over: result)
+        let allEffects: [RecordingEffectSegment]
+        if effects.isEmpty {
+            allEffects = blurEffects
+        } else if blurEffects.isEmpty {
+            allEffects = effects
+        } else {
+            allEffects = blurEffects + effects
         }
 
-        // 4. Background
-        if backgroundStyle.enabled {
-            result = applyBackground(to: result)
+        // 1. Crop
+        var result = applyCrop(to: frame)
+
+        // 2. Zoom
+        result = applyZoom(to: result, transform: zoomTransform)
+
+        // 3. Motion 3D (CIPerspectiveTransform)
+        result = applyMotion3DEffects(allEffects, at: time, to: result)
+
+        // 4. Blur & Spotlight (coexisting cleanly)
+        result = applyBlurEffects(allEffects, at: time, to: result)
+        result = applySpotlightEffects(allEffects, at: time, to: result)
+
+        // 5. Cursor overlay — mapped into cropped frame space and zoom transform.
+        if let rawPos = cursorPosition {
+            let mappedPos = mapCursorToCroppedSpace(rawPos)
+            if let ripple = clickRipple {
+                result = applyRipple(ripple, at: mappedPos, zoomTransform: zoomTransform, over: result)
+            }
+            if let cursor = cursorImage {
+                result = applyCursor(cursor, at: mappedPos, zoomTransform: zoomTransform, over: result)
+            }
         }
 
-        return result
+        // 6. Device Frame + Rounded Corner + Shadow + Background (fitting CanvasAspectRatio)
+        result = applyDeviceFrameAndBackground(to: result)
+
+        // 7. Stickers
+        result = applyStickerEffects(allEffects, at: time, to: result)
+
+        // 8. Subtitles
+        if let cue = subtitleCue, subtitleStyle.enabled {
+            result = applySubtitle(cue: cue, style: subtitleStyle, over: result)
+        }
+
+        // 9. HTML Overlays
+        if !htmlOverlays.isEmpty {
+            result = applyHTMLOverlays(htmlOverlays, over: result)
+        }
+
+        let canvasRect = CGRect(origin: .zero, size: outputSize)
+        return result.cropped(to: canvasRect)
+    }
+
+    // MARK: - Public Math Helpers (Motion 3D & Stickers)
+
+    /// Computes the smooth ease-in / ease-out envelope weight in `[0, 1]` for a Motion 3D segment.
+    public static func motion3DProgress(
+        at time: TimeInterval,
+        in segment: RecordingEffectSegment,
+        payload: Motion3DEffectPayload
+    ) -> Double {
+        guard segment.contains(time) else { return 0 }
+        let duration = segment.duration
+        guard duration > 0 else { return 1 }
+
+        let rawIn = max(0, payload.easeIn)
+        let rawOut = max(0, payload.easeOut)
+        let totalEase = rawIn + rawOut
+        let scale = (totalEase > duration && totalEase > 0) ? (duration / totalEase) : 1.0
+        let easeIn = rawIn * scale
+        let easeOut = rawOut * scale
+
+        let elapsed = time - segment.startTime
+        let remaining = segment.endTime - time
+
+        let inWeight = easeIn > 0 ? smoothstep(min(1, max(0, elapsed / easeIn))) : 1.0
+        let outWeight = easeOut > 0 ? smoothstep(min(1, max(0, remaining / easeOut))) : 1.0
+        return min(inWeight, outWeight)
+    }
+
+    /// Projects the four corners of a `size` rectangle under a 3D tilt and push-scale transform
+    /// into Core Image bottom-left pixel coordinates.
+    public static func perspectiveQuad(
+        for size: CGSize,
+        payload: Motion3DEffectPayload,
+        progress: Double
+    ) -> PerspectiveQuad {
+        let w = size.width
+        let h = size.height
+        let p = min(max(progress, 0), 1)
+        let clampedTiltX = min(max(payload.tiltX, -45), 45) * p
+        let clampedTiltY = min(max(payload.tiltY, -45), 45) * p
+        let clampedPush = min(max(payload.pushScale, 0.5), 2.0)
+        let effectiveScale = CGFloat(1.0 + (clampedPush - 1.0) * p)
+
+        let rx = CGFloat(clampedTiltX * .pi / 180.0)
+        let ry = CGFloat(clampedTiltY * .pi / 180.0)
+        let cosX = cos(rx), sinX = sin(rx)
+        let cosY = cos(ry), sinY = sin(ry)
+
+        let halfW = w / 2.0
+        let halfH = h / 2.0
+        let focalDistance = max(1.0, max(w, h) * 2.2)
+
+        func project(x: CGFloat, y: CGFloat) -> CGPoint {
+            let sx = x * effectiveScale
+            let sy = y * effectiveScale
+
+            // Yaw around Y axis (positive tiltY pushes right side away / recedes into screen).
+            let x1 = sx * cosY
+            let z1 = -sx * sinY
+
+            // Pitch around X axis (positive tiltX pushes top edge away).
+            let y2 = sy * cosX - z1 * sinX
+            let z2 = sy * sinX + z1 * cosX
+
+            let denominator = max(focalDistance * 0.25, focalDistance - z2)
+            let factor = focalDistance / denominator
+            return CGPoint(
+                x: halfW + x1 * factor,
+                y: halfH + y2 * factor
+            )
+        }
+
+        return PerspectiveQuad(
+            topLeft: project(x: -halfW, y: halfH),
+            topRight: project(x: halfW, y: halfH),
+            bottomRight: project(x: halfW, y: -halfH),
+            bottomLeft: project(x: -halfW, y: -halfH)
+        )
+    }
+
+    /// Computes linear fade-in/out multiplier in `[0, 1]` for a sticker segment.
+    public static func stickerFadeFactor(
+        at time: TimeInterval,
+        in segment: RecordingEffectSegment,
+        fadeDuration: TimeInterval
+    ) -> Double {
+        guard segment.contains(time) else { return 0 }
+        let duration = segment.duration
+        guard duration > 0 else { return 1 }
+
+        let fade = max(0, min(fadeDuration, duration * 0.5))
+        guard fade > 0 else { return 1 }
+
+        let elapsed = time - segment.startTime
+        let remaining = segment.endTime - time
+        return min(min(1, max(0, elapsed / fade)), min(1, max(0, remaining / fade)))
+    }
+
+    private static func smoothstep(_ t: Double) -> Double {
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    // MARK: - Private: Crop
+
+    private static func resolveCrop(
+        _ cropRect: NormalizedRect?,
+        in sourceSize: CGSize
+    ) -> (normalized: NormalizedRect, pixelRect: CGRect, isCropped: Bool) {
+        let full = CGRect(origin: .zero, size: sourceSize)
+        guard let rawCrop = cropRect, sourceSize.width > 0, sourceSize.height > 0 else {
+            return (.fullFrame, full, false)
+        }
+
+        let clamped = rawCrop.clamped(minSize: 0.04)
+        let isFull = abs(clamped.x) < 1e-6 &&
+            abs(clamped.y) < 1e-6 &&
+            abs(clamped.width - 1.0) < 1e-6 &&
+            abs(clamped.height - 1.0) < 1e-6
+        if isFull {
+            return (.fullFrame, full, false)
+        }
+
+        let rawPixels = clamped.cgRect(in: sourceSize)
+        let maxW = max(1, sourceSize.width)
+        let maxH = max(1, sourceSize.height)
+        let minDimW = min(2, maxW)
+        let minDimH = min(2, maxH)
+
+        let x = max(0, min(maxW - minDimW, rawPixels.origin.x.rounded()))
+        let y = max(0, min(maxH - minDimH, rawPixels.origin.y.rounded()))
+        let w = max(minDimW, min(maxW - x, rawPixels.width.rounded()))
+        let h = max(minDimH, min(maxH - y, rawPixels.height.rounded()))
+        return (clamped, CGRect(x: x, y: y, width: w, height: h), true)
+    }
+
+    private func applyCrop(to image: CIImage) -> CIImage {
+        guard hasCrop else { return image }
+        return image
+            .cropped(to: croppedSourceRect)
+            .transformed(
+                by: CGAffineTransform(
+                    translationX: -croppedSourceRect.origin.x,
+                    y: -croppedSourceRect.origin.y
+                )
+            )
+    }
+
+    private func mapCursorToCroppedSpace(_ position: CGPoint) -> CGPoint {
+        guard hasCrop, normalizedCrop.width > 0, normalizedCrop.height > 0 else {
+            return position
+        }
+        return CGPoint(
+            x: (position.x - CGFloat(normalizedCrop.x)) / CGFloat(normalizedCrop.width),
+            y: (position.y - CGFloat(normalizedCrop.y)) / CGFloat(normalizedCrop.height)
+        )
     }
 
     // MARK: - Private: Zoom
 
     private func applyZoom(to image: CIImage, transform: FrameTransform) -> CIImage {
+        let viewport = CGRect(origin: .zero, size: renderSize)
         if transform == .identity {
             guard needsDownscale else { return image }
-            let viewport = CGRect(origin: .zero, size: renderSize)
             return image
                 .transformed(by: CGAffineTransform(scaleX: frameScaleX, y: frameScaleY))
                 .cropped(to: viewport)
         }
 
-        let w = sourceSize.width
-        let h = sourceSize.height
+        let w = croppedSourceRect.width
+        let h = croppedSourceRect.height
         let s = CGFloat(transform.scale)
 
         // translateX/Y carry the normalized focus point (0-1) in screen coordinates
@@ -303,10 +625,52 @@ public final class FrameCompositor: Sendable {
             .translatedBy(x: -focusX, y: -focusY)
 
         let zoomed = image.transformed(by: affine)
-
-        // Crop back to the render viewport so the output size stays fixed.
-        let viewport = CGRect(origin: .zero, size: renderSize)
         return zoomed.cropped(to: viewport)
+    }
+
+    // MARK: - Private: Motion 3D
+
+    private func applyMotion3DEffects(
+        _ effects: [RecordingEffectSegment],
+        at time: TimeInterval,
+        to image: CIImage
+    ) -> CIImage {
+        var result = image
+        let viewport = CGRect(origin: .zero, size: renderSize)
+        let needsOpaqueBackdrop = !backgroundStyle.enabled || deviceFrame.kind != .none
+
+        for effect in effects where effect.contains(time) {
+            guard case .motion3d(let payload) = effect.payload else { continue }
+            let progress = Self.motion3DProgress(at: time, in: effect, payload: payload)
+            guard progress > 1e-5 else { continue }
+
+            let effTiltX = payload.tiltX * progress
+            let effTiltY = payload.tiltY * progress
+            let effScale = 1.0 + (payload.pushScale - 1.0) * progress
+            if abs(effTiltX) < 1e-4 && abs(effTiltY) < 1e-4 && abs(effScale - 1.0) < 1e-4 {
+                continue
+            }
+
+            let quad = Self.perspectiveQuad(for: renderSize, payload: payload, progress: progress)
+            let bounded = result.cropped(to: viewport)
+            guard let filter = CIFilter(name: "CIPerspectiveTransform") else { continue }
+            filter.setValue(bounded, forKey: kCIInputImageKey)
+            filter.setValue(CIVector(cgPoint: quad.topLeft), forKey: "inputTopLeft")
+            filter.setValue(CIVector(cgPoint: quad.topRight), forKey: "inputTopRight")
+            filter.setValue(CIVector(cgPoint: quad.bottomRight), forKey: "inputBottomRight")
+            filter.setValue(CIVector(cgPoint: quad.bottomLeft), forKey: "inputBottomLeft")
+
+            if let transformed = filter.outputImage {
+                if needsOpaqueBackdrop {
+                    let backdrop = CIImage(color: .black).cropped(to: viewport)
+                    result = transformed.composited(over: backdrop).cropped(to: viewport)
+                } else {
+                    result = transformed.cropped(to: viewport)
+                }
+            }
+        }
+
+        return result
     }
 
     // MARK: - Private: Blur
@@ -376,8 +740,6 @@ public final class FrameCompositor: Sendable {
         let margin = ceil(CGFloat(radius) * 3.0)
         let expanded = blurRect.insetBy(dx: -margin, dy: -margin)
 
-        // Snap the expanded ROI outward to exact multiples of `step` so the
-        // downsampled grid has exact integer origin and dimensions (zero sub-pixel drift).
         let snappedMinX = floor(expanded.minX / step) * step
         let snappedMinY = floor(expanded.minY / step) * step
         let snappedMaxX = ceil(expanded.maxX / step) * step
@@ -389,8 +751,6 @@ public final class FrameCompositor: Sendable {
             height: snappedMaxY - snappedMinY
         )
 
-        // Clamp the source frame BEFORE cropping to the expanded ROI so blur rects
-        // touching the frame boundary extend edge pixels rather than sampling black/alpha.
         let localROI = source
             .clampedToExtent()
             .cropped(to: snappedROI)
@@ -403,8 +763,6 @@ public final class FrameCompositor: Sendable {
             height: snappedROI.height * downsampleScale
         )
 
-        // Multi-tap Lanczos downsampling preserves thin high-frequency details (such as
-        // 1px text/borders) inside the ROI before Gaussian convolution.
         let downsampled: CIImage
         if let lanczos = CIFilter(name: "CILanczosScaleTransform", parameters: [
             kCIInputImageKey: localROI,
@@ -424,14 +782,140 @@ public final class FrameCompositor: Sendable {
             .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: scaledRadius])
             .cropped(to: smallExtent)
 
-        // Linear upscaling on a strictly low-pass Gaussian-blurred signal avoids Lanczos
-        // ringing while clamping protects the outer ROI border from transparent bleed.
         return blurredSmall
             .clampedToExtent()
             .samplingLinear()
             .transformed(by: CGAffineTransform(scaleX: step, y: step))
             .transformed(by: CGAffineTransform(translationX: snappedROI.minX, y: snappedROI.minY))
             .cropped(to: blurRect)
+    }
+
+    // MARK: - Private: Spotlight
+
+    private func applySpotlightEffects(
+        _ effects: [RecordingEffectSegment],
+        at time: TimeInterval,
+        to image: CIImage
+    ) -> CIImage {
+        let activeSpotlights: [SpotlightEffectPayload] = effects.compactMap { effect in
+            guard effect.contains(time), case .spotlight(let payload) = effect.payload else { return nil }
+            guard payload.dimOpacity > 0 else { return nil }
+            return payload
+        }
+        guard !activeSpotlights.isEmpty else { return image }
+
+        let viewport = CGRect(origin: .zero, size: renderSize)
+        var combinedMask: CIImage?
+        var maxDimOpacity: Double = 0
+
+        for payload in activeSpotlights {
+            let cutoutRect = payload.rect.cgRect(in: renderSize).intersection(viewport)
+            guard cutoutRect.width > 0, cutoutRect.height > 0 else { continue }
+
+            let scaledCorner = max(0, CGFloat(payload.cornerRadius) * effectiveScale)
+            let scaledFeather = max(0, CGFloat(payload.feather) * effectiveScale)
+            guard let mask = Self.makeSpotlightOuterMask(
+                canvasSize: renderSize,
+                cutoutRect: cutoutRect,
+                cornerRadius: scaledCorner,
+                feather: scaledFeather
+            ) else {
+                continue
+            }
+
+            maxDimOpacity = max(maxDimOpacity, min(max(payload.dimOpacity, 0), 1))
+            if let existing = combinedMask {
+                combinedMask = mask
+                    .applyingFilter("CIMultiplyCompositing", parameters: [kCIInputBackgroundImageKey: existing])
+                    .cropped(to: viewport)
+            } else {
+                combinedMask = mask
+            }
+        }
+
+        guard let outerMask = combinedMask, maxDimOpacity > 0 else {
+            return image
+        }
+
+        let dimOverlay = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: maxDimOpacity))
+            .cropped(to: viewport)
+
+        // Use source-atop compositing so transparent areas outside a 3D-tilted frame stay transparent
+        // while opaque video pixels dim accurately by `maxDimOpacity`.
+        let dimmed: CIImage
+        if let atop = CIFilter(name: "CISourceAtopCompositing", parameters: [
+            kCIInputImageKey: dimOverlay,
+            kCIInputBackgroundImageKey: image,
+        ]), let out = atop.outputImage {
+            dimmed = out.cropped(to: viewport)
+        } else {
+            dimmed = dimOverlay.composited(over: image).cropped(to: viewport)
+        }
+
+        guard let blend = CIFilter(name: "CIBlendWithMask") else {
+            return image
+        }
+        blend.setValue(dimmed, forKey: kCIInputImageKey)
+        blend.setValue(image, forKey: kCIInputBackgroundImageKey)
+        blend.setValue(outerMask, forKey: kCIInputMaskImageKey)
+        return (blend.outputImage ?? image).cropped(to: viewport)
+    }
+
+    /// Builds a grayscale outer-dimming mask (white = outside cutout / dimmed, black = inside cutout / bright)
+    /// with continuous rounded corners and optional Gaussian feathering.
+    private static func makeSpotlightOuterMask(
+        canvasSize: CGSize,
+        cutoutRect: CGRect,
+        cornerRadius: CGFloat,
+        feather: CGFloat
+    ) -> CIImage? {
+        let w = Int(canvasSize.width.rounded())
+        let h = Int(canvasSize.height.rounded())
+        guard w > 0, h > 0 else { return nil }
+
+        let key = SpotlightMaskCacheKey(
+            canvasWidth: w,
+            canvasHeight: h,
+            rectX: Int(cutoutRect.origin.x.rounded()),
+            rectY: Int(cutoutRect.origin.y.rounded()),
+            rectW: Int(cutoutRect.width.rounded()),
+            rectH: Int(cutoutRect.height.rounded()),
+            cornerRadiusTenths: Int((cornerRadius * 10).rounded())
+        )
+
+        guard let baseCG = spotlightMaskCache.value(for: key, create: {
+            guard let ctx = CGContext(
+                data: nil,
+                width: w,
+                height: h,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: deviceGrayColorSpace,
+                bitmapInfo: CGImageAlphaInfo.none.rawValue
+            ) else { return nil }
+
+            let fullRect = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
+            ctx.setFillColor(gray: 1.0, alpha: 1.0)
+            ctx.fill(fullRect)
+
+            ctx.setFillColor(gray: 0.0, alpha: 1.0)
+            let path = continuousRoundedRectPath(rect: cutoutRect, cornerRadius: cornerRadius)
+            ctx.addPath(path)
+            ctx.fillPath()
+            return ctx.makeImage()
+        }) else {
+            return nil
+        }
+
+        let viewport = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
+        var mask = CIImage(cgImage: baseCG)
+        if feather > 0.1 {
+            mask = mask
+                .clampedToExtent()
+                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: feather])
+                .cropped(to: viewport)
+        }
+        return mask
     }
 
     // MARK: - Private: Cursor
@@ -441,7 +925,6 @@ public final class FrameCompositor: Sendable {
     private func placement(of position: CGPoint, zoomTransform: FrameTransform) -> (point: CGPoint, scale: CGFloat) {
         let w = renderSize.width
         let h = renderSize.height
-        // `.identity` (no zoom) carries a (0, 0) focus; without zoom the view is centred.
         let focus = zoomTransform == .identity
             ? CGPoint(x: 0.5, y: 0.5)
             : CGPoint(x: zoomTransform.translateX, y: zoomTransform.translateY)
@@ -465,15 +948,10 @@ public final class FrameCompositor: Sendable {
         zoomTransform: FrameTransform,
         over background: CIImage
     ) -> CIImage {
-        // Zoom transforms the scene with: p_out = (p_in - focus) * s + center.
-        // The cursor follows the same transform so it stays on the content it
-        // points at, and is scaled by `s` to match the zoomed scene.
         let (point, s) = placement(of: position, zoomTransform: zoomTransform)
         let x = point.x
         let y = point.y
 
-        // Align the cursor hotspot (tip), not the image centre, to the tracked
-        // position — hotspot offsets scale along with the image.
         let scaledCursor = cursor.transformed(by: CGAffineTransform(scaleX: s, y: s))
         let hotspotX = scaledCursor.extent.width * Self.cursorHotspotXRatio
         let hotspotY = scaledCursor.extent.height * Self.cursorHotspotYRatio
@@ -481,32 +959,72 @@ public final class FrameCompositor: Sendable {
             by: CGAffineTransform(translationX: x - hotspotX, y: y - hotspotY)
         )
 
-        // Composite cursor over frame, clamped to source bounds.
         return placed.composited(over: background).cropped(to: background.extent)
     }
 
-    // MARK: - Private: Background
+    // MARK: - Private: Device Frame + Background
 
-    private func applyBackground(to frame: CIImage) -> CIImage {
+    private func applyDeviceFrameAndBackground(to frame: CIImage) -> CIImage {
         let canvasRect = CGRect(origin: .zero, size: outputSize)
 
-        // 1. Optionally apply rounded corners to the frame image using cached mask.
-        let roundedFrame = applyRoundedCorners(to: frame, frameRect: frameRect)
-
-        // 2. Reuse cached static canvas (.solid/.gradient) or render dynamic .liquidGlass.
-        let canvas = cachedStaticCanvas ?? buildLiquidGlassCanvas(in: canvasRect, sourceFrame: frame)
-
-        // 3. Composite frame (+ optional cached drop shadow) onto canvas.
-        let composite: CIImage
-        if let shadow = cachedShadow {
-            composite = roundedFrame
-                .composited(over: shadow)
-                .composited(over: canvas)
+        // 1. Wrap frame in vector device/window chrome when configured.
+        var framed: CIImage
+        if deviceFrame.kind != .none {
+            let scaledCorner = CGFloat(backgroundStyle.clampedCornerRadius(for: croppedSourceRect.size)) * effectiveScale
+            framed = DeviceFrameRenderer.shared.composite(
+                content: frame,
+                style: deviceFrame,
+                scale: effectiveScale,
+                preferredCornerRadius: scaledCorner
+            )
         } else {
-            composite = roundedFrame.composited(over: canvas)
+            framed = frame
         }
 
-        return composite.cropped(to: canvasRect)
+        // 2. Fit framed image into `frameRect.size` (e.g. when aspect ratio constrains size).
+        if framed.extent.width > 0, framed.extent.height > 0,
+           abs(framed.extent.width - frameRect.width) > 0.5 || abs(framed.extent.height - frameRect.height) > 0.5 {
+            let sx = frameRect.width / framed.extent.width
+            let sy = frameRect.height / framed.extent.height
+            if framed.extent.origin != .zero {
+                framed = framed.transformed(
+                    by: CGAffineTransform(translationX: -framed.extent.origin.x, y: -framed.extent.origin.y)
+                )
+            }
+            framed = framed.transformed(by: CGAffineTransform(scaleX: sx, y: sy))
+        }
+
+        // 3. Apply background canvas or letterbox/pillarbox framing.
+        if backgroundStyle.enabled {
+            let positioned: CIImage
+            if deviceFrame.kind == .none {
+                positioned = applyRoundedCorners(to: framed, frameRect: frameRect)
+            } else {
+                positioned = framed.transformed(
+                    by: CGAffineTransform(translationX: frameRect.origin.x, y: frameRect.origin.y)
+                )
+            }
+
+            let canvas = cachedStaticCanvas ?? buildLiquidGlassCanvas(in: canvasRect, sourceFrame: frame)
+            let composite: CIImage
+            if let shadow = cachedShadow {
+                composite = positioned
+                    .composited(over: shadow)
+                    .composited(over: canvas)
+            } else {
+                composite = positioned.composited(over: canvas)
+            }
+            return composite.cropped(to: canvasRect)
+        } else {
+            if deviceFrame.kind == .none && aspectRatio.aspectValue == nil && frameRect == canvasRect {
+                return framed.cropped(to: canvasRect)
+            }
+            let positioned = framed.transformed(
+                by: CGAffineTransform(translationX: frameRect.origin.x, y: frameRect.origin.y)
+            )
+            let blackBackdrop = CIImage(color: .black).cropped(to: canvasRect)
+            return positioned.composited(over: blackBackdrop).cropped(to: canvasRect)
+        }
     }
 
     /// Applies rounded corners to the frame using the precomputed continuous-corner mask.
@@ -516,8 +1034,6 @@ public final class FrameCompositor: Sendable {
             return positioned
         }
 
-        // CIBlendWithMask: composites `inputImage` over `inputBackgroundImage` using `inputMaskImage`.
-        // We want: `positioned` where mask is white, transparent elsewhere.
         let transparent = CIImage.empty()
         guard let blendFilter = CIFilter(name: "CIBlendWithMask") else {
             return positioned
@@ -528,14 +1044,277 @@ public final class FrameCompositor: Sendable {
         return blendFilter.outputImage ?? positioned
     }
 
+    // MARK: - Private: Stickers
+
+    private func applyStickerEffects(
+        _ effects: [RecordingEffectSegment],
+        at time: TimeInterval,
+        to image: CIImage
+    ) -> CIImage {
+        var result = image
+        let canvasRect = CGRect(origin: .zero, size: outputSize)
+
+        for effect in effects where effect.contains(time) {
+            guard case .sticker(let payload) = effect.payload else { continue }
+
+            let fade = Self.stickerFadeFactor(at: time, in: effect, fadeDuration: payload.fadeDuration)
+            let effectiveOpacity = min(max(payload.opacity, 0), 1) * fade
+            guard effectiveOpacity > 1e-4 else { continue }
+
+            let targetRect = payload.rect.cgRect(in: outputSize)
+            guard targetRect.width > 0, targetRect.height > 0 else { continue }
+
+            guard let stickerCG = Self.loadStickerImage(payload: payload) else { continue }
+            var sticker = CIImage(cgImage: stickerCG)
+            let srcSize = sticker.extent.size
+            guard srcSize.width > 0, srcSize.height > 0 else { continue }
+
+            // Aspect-fit sticker inside targetRect, centered.
+            let fitScale = min(targetRect.width / srcSize.width, targetRect.height / srcSize.height)
+            let fittedW = srcSize.width * fitScale
+            let fittedH = srcSize.height * fitScale
+            let drawX = targetRect.origin.x + (targetRect.width - fittedW) / 2.0
+            let drawY = targetRect.origin.y + (targetRect.height - fittedH) / 2.0
+
+            sticker = sticker
+                .transformed(by: CGAffineTransform(scaleX: fitScale, y: fitScale))
+                .transformed(by: CGAffineTransform(translationX: drawX, y: drawY))
+
+            if effectiveOpacity < 0.999,
+               let alphaFilter = CIFilter(name: "CIColorMatrix", parameters: [
+                   kCIInputImageKey: sticker,
+                   "inputAVector": CIVector(x: 0, y: 0, z: 0, w: CGFloat(effectiveOpacity)),
+               ]),
+               let faded = alphaFilter.outputImage {
+                sticker = faded
+            }
+
+            result = sticker.composited(over: result).cropped(to: canvasRect)
+        }
+
+        return result
+    }
+
+    private static func loadStickerImage(payload: StickerEffectPayload) -> CGImage? {
+        if let customPath = payload.customImagePath?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !customPath.isEmpty {
+            let key = "file:\(customPath)"
+            return stickerCache.value(for: key) {
+                let url = URL(fileURLWithPath: customPath)
+                guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+                return CGImageSourceCreateImageAtIndex(source, 0, nil)
+            }
+        }
+
+        let identifier = payload.assetIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !identifier.isEmpty else { return nil }
+
+        let key = "badge:\(identifier.lowercased())"
+        return stickerCache.value(for: key) {
+            Self.renderBuiltInBadge(identifier: identifier)
+        }
+    }
+
+    private static func renderBuiltInBadge(identifier: String) -> CGImage? {
+        let size = 256
+        guard let ctx = CGContext(
+            data: nil,
+            width: size,
+            height: size,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: deviceRGBColorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return nil
+        }
+
+        let rect = CGRect(x: 0, y: 0, width: CGFloat(size), height: CGFloat(size))
+        ctx.clear(rect)
+        ctx.setShouldAntialias(true)
+
+        let normalized = identifier.lowercased()
+            .replacingOccurrences(of: "badge.", with: "")
+
+        switch normalized {
+        case "check", "checkmark", "checkmark.seal.fill", "checkmark.circle.fill":
+            let circleRect = rect.insetBy(dx: 16, dy: 16)
+            ctx.setFillColor(red: 0.16, green: 0.72, blue: 0.36, alpha: 1.0)
+            ctx.fillEllipse(in: circleRect)
+            ctx.setStrokeColor(red: 1, green: 1, blue: 1, alpha: 1)
+            ctx.setLineWidth(24)
+            ctx.setLineCap(.round)
+            ctx.setLineJoin(.round)
+            ctx.move(to: CGPoint(x: 78, y: 128))
+            ctx.addLine(to: CGPoint(x: 112, y: 92))
+            ctx.addLine(to: CGPoint(x: 180, y: 166))
+            ctx.strokePath()
+
+        case "arrow", "arrow.up.right.circle.fill", "arrow.right.circle.fill":
+            let circleRect = rect.insetBy(dx: 16, dy: 16)
+            ctx.setFillColor(red: 0.24, green: 0.44, blue: 0.92, alpha: 1.0)
+            ctx.fillEllipse(in: circleRect)
+            ctx.setStrokeColor(red: 1, green: 1, blue: 1, alpha: 1)
+            ctx.setLineWidth(22)
+            ctx.setLineCap(.round)
+            ctx.setLineJoin(.round)
+            ctx.move(to: CGPoint(x: 74, y: 128))
+            ctx.addLine(to: CGPoint(x: 176, y: 128))
+            ctx.move(to: CGPoint(x: 136, y: 170))
+            ctx.addLine(to: CGPoint(x: 178, y: 128))
+            ctx.addLine(to: CGPoint(x: 136, y: 86))
+            ctx.strokePath()
+
+        case "star", "star.fill":
+            let path = CGMutablePath()
+            let cx: CGFloat = 128, cy: CGFloat = 128
+            let outerR: CGFloat = 108, innerR: CGFloat = 46
+            for i in 0..<10 {
+                let angle = CGFloat(i) * .pi / 5.0 + .pi / 2.0
+                let r = (i % 2 == 0) ? outerR : innerR
+                let pt = CGPoint(x: cx + cos(angle) * r, y: cy + sin(angle) * r)
+                if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+            }
+            path.closeSubpath()
+            ctx.setFillColor(red: 0.98, green: 0.74, blue: 0.16, alpha: 1.0)
+            ctx.addPath(path)
+            ctx.fillPath()
+
+        case "sparkle", "sparkles", "flame.fill":
+            let path = CGMutablePath()
+            let cx: CGFloat = 128, cy: CGFloat = 128
+            let outer: CGFloat = 108, inner: CGFloat = 28
+            path.move(to: CGPoint(x: cx, y: cy + outer))
+            path.addQuadCurve(to: CGPoint(x: cx + outer, y: cy), control: CGPoint(x: cx + inner, y: cy + inner))
+            path.addQuadCurve(to: CGPoint(x: cx, y: cy - outer), control: CGPoint(x: cx + inner, y: cy - inner))
+            path.addQuadCurve(to: CGPoint(x: cx - outer, y: cy), control: CGPoint(x: cx - inner, y: cy - inner))
+            path.addQuadCurve(to: CGPoint(x: cx, y: cy + outer), control: CGPoint(x: cx - inner, y: cy + inner))
+            path.closeSubpath()
+            ctx.setFillColor(red: 0.99, green: 0.82, blue: 0.25, alpha: 1.0)
+            ctx.addPath(path)
+            ctx.fillPath()
+
+        case "warning", "exclamationmark.triangle.fill":
+            let path = CGMutablePath()
+            path.move(to: CGPoint(x: 128, y: 226))
+            path.addLine(to: CGPoint(x: 228, y: 42))
+            path.addLine(to: CGPoint(x: 28, y: 42))
+            path.closeSubpath()
+            ctx.setFillColor(red: 0.95, green: 0.62, blue: 0.12, alpha: 1.0)
+            ctx.addPath(path)
+            ctx.fillPath()
+            ctx.setFillColor(red: 0.12, green: 0.10, blue: 0.08, alpha: 1.0)
+            ctx.fill(CGRect(x: 118, y: 98, width: 20, height: 74))
+            ctx.fillEllipse(in: CGRect(x: 116, y: 62, width: 24, height: 24))
+
+        case "new", "tip":
+            let pillRect = CGRect(x: 16, y: 66, width: 224, height: 124)
+            let pillPath = continuousRoundedRectPath(rect: pillRect, cornerRadius: 48)
+            if normalized == "new" {
+                ctx.setFillColor(red: 0.90, green: 0.30, blue: 0.24, alpha: 1.0)
+            } else {
+                ctx.setFillColor(red: 0.14, green: 0.58, blue: 0.56, alpha: 1.0)
+            }
+            ctx.addPath(pillPath)
+            ctx.fillPath()
+            drawBadgeText(normalized.uppercased(), in: ctx, bounds: pillRect, fontSize: 64)
+
+        default:
+            let circleRect = rect.insetBy(dx: 16, dy: 16)
+            ctx.setFillColor(red: 0.18, green: 0.20, blue: 0.25, alpha: 0.95)
+            ctx.fillEllipse(in: circleRect)
+            ctx.setStrokeColor(red: 1, green: 1, blue: 1, alpha: 0.25)
+            ctx.setLineWidth(8)
+            ctx.strokeEllipse(in: circleRect)
+            let label = String(
+                normalized
+                    .replacingOccurrences(of: "number.", with: "")
+                    .replacingOccurrences(of: "step.", with: "")
+                    .uppercased()
+                    .prefix(4)
+            )
+            drawBadgeText(label, in: ctx, bounds: circleRect, fontSize: label.count <= 2 ? 104 : 56)
+        }
+
+        return ctx.makeImage()
+    }
+
+    private static func drawBadgeText(_ text: String, in ctx: CGContext, bounds: CGRect, fontSize: CGFloat) {
+        let baseFont = CTFontCreateUIFontForLanguage(.system, fontSize, nil)
+            ?? CTFontCreateWithName("Helvetica-Bold" as CFString, fontSize, nil)
+        let font = CTFontCreateCopyWithSymbolicTraits(baseFont, fontSize, nil, .boldTrait, .boldTrait) ?? baseFont
+        let attrs: [NSAttributedString.Key: Any] = [
+            NSAttributedString.Key(kCTFontAttributeName as String): font,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(red: 1, green: 1, blue: 1, alpha: 1),
+        ]
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attrs))
+        var ascent: CGFloat = 0
+        var descent: CGFloat = 0
+        var leading: CGFloat = 0
+        let width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
+        ctx.textMatrix = .identity
+        ctx.textPosition = CGPoint(
+            x: bounds.midX - width / 2.0,
+            y: bounds.midY - (ascent - descent) / 2.0
+        )
+        CTLineDraw(line, ctx)
+    }
+
+    // MARK: - Private: Subtitles & HTML Overlays
+
+    private func applySubtitle(
+        cue: SubtitleCue,
+        style: SubtitleStyle,
+        over background: CIImage
+    ) -> CIImage {
+        guard let subtitleImage = SubtitleRenderer.shared.render(
+            cue: cue,
+            style: style,
+            canvasSize: outputSize,
+            scale: effectiveScale
+        ) else {
+            return background
+        }
+        let canvasRect = CGRect(origin: .zero, size: outputSize)
+        return subtitleImage.composited(over: background).cropped(to: canvasRect)
+    }
+
+    private func applyHTMLOverlays(
+        _ overlays: [(image: CIImage, rect: NormalizedRect)],
+        over background: CIImage
+    ) -> CIImage {
+        var result = background
+        let canvasRect = CGRect(origin: .zero, size: outputSize)
+
+        for overlay in overlays {
+            let srcExtent = overlay.image.extent
+            guard srcExtent.width > 0, srcExtent.height > 0, !srcExtent.isInfinite else { continue }
+            let targetRect = overlay.rect.cgRect(in: outputSize)
+            guard targetRect.width > 0, targetRect.height > 0 else { continue }
+
+            var placed = overlay.image
+            if srcExtent.origin != .zero {
+                placed = placed.transformed(
+                    by: CGAffineTransform(translationX: -srcExtent.origin.x, y: -srcExtent.origin.y)
+                )
+            }
+            let sx = targetRect.width / srcExtent.width
+            let sy = targetRect.height / srcExtent.height
+            if abs(sx - 1.0) > 1e-4 || abs(sy - 1.0) > 1e-4 {
+                placed = placed.transformed(by: CGAffineTransform(scaleX: sx, y: sy))
+            }
+            placed = placed.transformed(
+                by: CGAffineTransform(translationX: targetRect.origin.x, y: targetRect.origin.y)
+            )
+            result = placed.composited(over: result).cropped(to: canvasRect)
+        }
+
+        return result
+    }
+
+    // MARK: - Private: Rounded Rect Mask & Continuous Path
+
     /// Creates a white "squircle" (continuous-corner) `CIImage` alpha mask.
-    ///
-    /// The editor preview uses SwiftUI's `RoundedRectangle(style: .continuous)`
-    /// which renders iOS-style squircle corners. `CIRoundedRectangleGenerator`
-    /// and the stock `CGPath(roundedRect:cornerWidth:cornerHeight:)` path both
-    /// produce classic 90° circular arcs, so preview and export used to
-    /// disagree at the same radius value. Draw the mask with a custom
-    /// Bezier path instead so both paths converge.
     private static func makeRoundedRectMask(rect: CGRect, radius: CGFloat) -> CIImage {
         let w = Int(rect.width.rounded())
         let h = Int(rect.height.rounded())
@@ -547,14 +1326,13 @@ public final class FrameCompositor: Sendable {
             radiusTenths: Int((radius * 10).rounded())
         )
         guard let cgImage = maskCache.value(for: key, create: {
-            let colorSpace = CGColorSpaceCreateDeviceGray()
             guard let ctx = CGContext(
                 data: nil,
                 width: w,
                 height: h,
                 bitsPerComponent: 8,
                 bytesPerRow: 0,
-                space: colorSpace,
+                space: deviceGrayColorSpace,
                 bitmapInfo: CGImageAlphaInfo.none.rawValue
             ) else { return nil }
 
@@ -572,12 +1350,7 @@ public final class FrameCompositor: Sendable {
         return ci.transformed(by: CGAffineTransform(translationX: rect.origin.x, y: rect.origin.y))
     }
 
-    /// Approximates iOS's `.continuous` corner style (a squircle) using
-    /// cubic Beziers. Each corner eases out ~1.528r before the vertex and
-    /// eases back in ~1.528r after — a widely-cited reconstruction of
-    /// Apple's continuous-corner curve. Falls back to a classic rounded
-    /// rect when the radius is zero or the rect is too small to hold the
-    /// full transition.
+    /// Approximates iOS's `.continuous` corner style (a squircle) using cubic Beziers.
     static func continuousRoundedRectPath(rect: CGRect, cornerRadius: CGFloat) -> CGPath {
         let path = CGMutablePath()
         let maxR = min(rect.width, rect.height) / 2.0
@@ -588,44 +1361,32 @@ public final class FrameCompositor: Sendable {
             return path
         }
 
-        // Transition length along each edge. Clamped so corners from two
-        // adjacent edges can't overlap on very small rects.
         let t = min(r * 1.528, min(rect.width, rect.height) / 2.0)
-        // Bezier handle length — places control points near the vertex so
-        // the curve tucks in more tightly than a quarter-circle would.
         let k = r * 0.67
 
         let minX = rect.minX, maxX = rect.maxX
         let minY = rect.minY, maxY = rect.maxY
 
-        // Top edge, moving right. Start after the top-left transition.
         path.move(to: CGPoint(x: minX + t, y: minY))
         path.addLine(to: CGPoint(x: maxX - t, y: minY))
-        // Top-right corner.
         path.addCurve(
             to: CGPoint(x: maxX, y: minY + t),
             control1: CGPoint(x: maxX - k, y: minY),
             control2: CGPoint(x: maxX, y: minY + k)
         )
-        // Right edge.
         path.addLine(to: CGPoint(x: maxX, y: maxY - t))
-        // Bottom-right corner.
         path.addCurve(
             to: CGPoint(x: maxX - t, y: maxY),
             control1: CGPoint(x: maxX, y: maxY - k),
             control2: CGPoint(x: maxX - k, y: maxY)
         )
-        // Bottom edge.
         path.addLine(to: CGPoint(x: minX + t, y: maxY))
-        // Bottom-left corner.
         path.addCurve(
             to: CGPoint(x: minX, y: maxY - t),
             control1: CGPoint(x: minX + k, y: maxY),
             control2: CGPoint(x: minX, y: maxY - k)
         )
-        // Left edge.
         path.addLine(to: CGPoint(x: minX, y: minY + t))
-        // Top-left corner.
         path.addCurve(
             to: CGPoint(x: minX + t, y: minY),
             control1: CGPoint(x: minX, y: minY + k),
@@ -638,11 +1399,6 @@ public final class FrameCompositor: Sendable {
     // MARK: - Private: Shadow
 
     /// Builds a feathered, pre-rasterized drop shadow for `frameRect`.
-    ///
-    /// Blurs a finite black shape surrounded by transparent pixels (never
-    /// `.clampedToExtent()`, which turns a solid rectangle into an infinite
-    /// constant field with zero feathering) and rasterizes the result into a
-    /// cached `CGImage` so compositing frames does not re-run `CIGaussianBlur`.
     static func buildShadow(
         frameRect: CGRect,
         cornerRadius: CGFloat = 0,
@@ -707,9 +1463,6 @@ public final class FrameCompositor: Sendable {
         let fullWidth = size.width + 2 * expansion
         let fullHeight = size.height + 2 * expansion
 
-        // Large Gaussian blurs are strictly low-frequency; rasterizing on a
-        // reduced grid (down to 0.25x) preserves smooth feathering while cutting
-        // blur time and memory up to 16x.
         let maxDimension = max(fullWidth, fullHeight)
         let downsample: CGFloat = (blurRadius >= 4 && maxDimension > 512)
             ? min(1.0, max(0.25, 4.0 / blurRadius))
@@ -755,8 +1508,6 @@ public final class FrameCompositor: Sendable {
 
         let outputCI: CIImage
         if blurRadius > 0, let blurFilter = CIFilter(name: "CIGaussianBlur") {
-            // Do NOT call clampedToExtent(): pixels outside `shapeImage.extent`
-            // are transparent, which produces a true feathered drop shadow.
             blurFilter.setValue(shapeImage, forKey: kCIInputImageKey)
             blurFilter.setValue(blurRadius * effectiveScale, forKey: kCIInputRadiusKey)
             outputCI = (blurFilter.outputImage ?? shapeImage).cropped(to: scaledCropRect)
@@ -778,9 +1529,6 @@ public final class FrameCompositor: Sendable {
 
     // MARK: - Private: Canvas
 
-    /// Blurred, saturation-boosted copy of the source frame scaled to fill the canvas.
-    /// Downsamples 4x before the radius-120 Gaussian blur (radius / 4 = 30) and scales
-    /// back up — visually identical to full-res blur at ~16x lower GPU cost.
     private func buildLiquidGlassCanvas(in rect: CGRect, sourceFrame: CIImage) -> CIImage {
         let srcExtent = sourceFrame.extent
         guard srcExtent.width > 0, srcExtent.height > 0 else {
@@ -793,7 +1541,6 @@ public final class FrameCompositor: Sendable {
 
         var ci = sourceFrame.transformed(by: CGAffineTransform(scaleX: preBlurScale, y: preBlurScale))
 
-        // Boost saturation for richer glass-like colour bloom
         if let f = CIFilter(name: "CIColorControls", parameters: [
             kCIInputImageKey: ci,
             kCIInputSaturationKey: 1.9,
@@ -803,7 +1550,6 @@ public final class FrameCompositor: Sendable {
             ci = out
         }
 
-        // Clamp before blur to prevent edge fade; radius scales with effective output scale & downsample factor.
         let smallExtent = ci.extent
         let clamped = ci.clampedToExtent()
         if let f = CIFilter(name: "CIGaussianBlur", parameters: [
@@ -813,7 +1559,6 @@ public final class FrameCompositor: Sendable {
             ci = out.cropped(to: smallExtent)
         }
 
-        // Upscale back to cover size and centre on canvas
         let upscale = 1.0 / downsampleFactor
         ci = ci.transformed(by: CGAffineTransform(scaleX: upscale, y: upscale))
         let tx = rect.midX - ci.extent.midX
@@ -824,18 +1569,16 @@ public final class FrameCompositor: Sendable {
     }
 
     private static func buildGradientCanvas(in rect: CGRect, backgroundStyle: BackgroundStyle) -> CIImage {
-        // Unit points are y-down like the SwiftUI preview; Core Image is y-up.
         let (start, end) = backgroundStyle.gradientUnitPoints
         let point0 = CIVector(x: rect.minX + start.x * rect.width, y: rect.maxY - start.y * rect.height)
         let point1 = CIVector(x: rect.minX + end.x * rect.width, y: rect.maxY - end.y * rect.height)
 
         let from = backgroundStyle.gradientFrom
-        let to   = backgroundStyle.gradientTo
+        let to = backgroundStyle.gradientTo
         let color0 = CIColor(red: from.red, green: from.green, blue: from.blue, alpha: from.alpha)
-        let color1 = CIColor(red: to.red,   green: to.green,   blue: to.blue,   alpha: to.alpha)
+        let color1 = CIColor(red: to.red, green: to.green, blue: to.blue, alpha: to.alpha)
 
         guard let gradFilter = CIFilter(name: "CILinearGradient") else {
-            // Fallback: solid color using gradientFrom.
             return CIImage(color: color0).cropped(to: rect)
         }
         gradFilter.setValue(point0, forKey: "inputPoint0")
@@ -847,24 +1590,36 @@ public final class FrameCompositor: Sendable {
         return gradient.cropped(to: rect)
     }
 
-    // MARK: - Private: Output size computation
+    // MARK: - Private: Output Size Computation
 
     private static func computeOutputSize(
-        renderSize: CGSize,
+        framedSize: CGSize,
         backgroundStyle: BackgroundStyle,
         outputScale: CGFloat,
-        roundPadding: Bool
+        roundPadding: Bool,
+        aspectRatio: CanvasAspectRatio,
+        forceEven: Bool
     ) -> CGSize {
-        guard backgroundStyle.enabled else { return renderSize }
+        let rawPadding = backgroundStyle.enabled ? CGFloat(backgroundStyle.padding) * outputScale : 0
+        let padding = (backgroundStyle.enabled && roundPadding) ? rawPadding.rounded() : rawPadding
+        let minCanvasW = framedSize.width + 2 * padding
+        let minCanvasH = framedSize.height + 2 * padding
 
-        let rawPadding = CGFloat(backgroundStyle.padding) * outputScale
-        let padding = roundPadding ? rawPadding.rounded() : rawPadding
-        let rawWidth  = renderSize.width  + 2 * padding
-        let rawHeight = renderSize.height + 2 * padding
+        if let targetRatio = aspectRatio.aspectValue {
+            let longEdge = max(minCanvasW, minCanvasH)
+            let rawW = targetRatio >= 1.0 ? longEdge : longEdge * CGFloat(targetRatio)
+            let rawH = targetRatio >= 1.0 ? longEdge / CGFloat(targetRatio) : longEdge
+            let w = CGFloat(max(2, roundToNearestEven(rawW)))
+            let h = CGFloat(max(2, roundToNearestEven(rawH)))
+            return CGSize(width: w, height: h)
+        }
 
-        // Round up to even numbers (required by most video codecs).
-        let w = CGFloat(Self.roundUpToEven(rawWidth))
-        let h = CGFloat(Self.roundUpToEven(rawHeight))
+        guard backgroundStyle.enabled || forceEven else {
+            return framedSize
+        }
+
+        let w = CGFloat(max(2, roundUpToEven(minCanvasW)))
+        let h = CGFloat(max(2, roundUpToEven(minCanvasH)))
         return CGSize(width: w, height: h)
     }
 
@@ -872,5 +1627,11 @@ public final class FrameCompositor: Sendable {
     private static func roundUpToEven(_ value: CGFloat) -> Int {
         let i = Int(ceil(value))
         return i % 2 == 0 ? i : i + 1
+    }
+
+    /// Rounds a floating-point value to the nearest even integer.
+    private static func roundToNearestEven(_ value: CGFloat) -> Int {
+        let even = Int((value / 2.0).rounded()) * 2
+        return max(2, even)
     }
 }

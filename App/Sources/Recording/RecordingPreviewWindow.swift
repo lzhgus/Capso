@@ -6,21 +6,21 @@ import SharedKit
 final class RecordingPreviewWindow: NSPanel {
     var onCopy: (() -> Void)?
     var onSave: (() -> Void)?
+    var onEdit: (() -> Void)?
     var onClose: (() -> Void)?
 
-    /// Reactive state for the in-place "Saving…" progress indicator. The
-    /// coordinator mutates `state.isSaving` / `state.saveProgress` during
-    /// export and the SwiftUI view re-renders automatically.
+    /// Reactive state for the in-place "Saving…" progress indicator and inline playback.
     let state: RecordingPreviewState
 
     private var autoDismissTimer: Timer?
     private let settings: AppSettings
     private let allowsAutoDismiss: Bool
     private static let windowWidth: CGFloat = 340
-    private static let windowHeight: CGFloat = 140
+    private static let windowHeight: CGFloat = 148
 
     init(
         thumbnail: NSImage?,
+        videoURL: URL? = nil,
         duration: String,
         fileSize: String,
         state: RecordingPreviewState,
@@ -61,11 +61,13 @@ final class RecordingPreviewWindow: NSPanel {
 
         let view = RecordingPreviewView(
             thumbnail: thumbnail,
+            videoURL: videoURL,
             duration: duration,
             fileSize: fileSize,
             state: state,
             onCopy: { [weak self] in self?.onCopy?() },
             onSave: { [weak self] in self?.onSave?() },
+            onEdit: { [weak self] in self?.onEdit?() },
             onClose: { [weak self] in self?.onClose?() }
         )
 
@@ -131,6 +133,7 @@ final class RecordingPreviewWindow: NSPanel {
     }
 
     override func close() {
+        state.stopPlayback()
         autoDismissTimer?.invalidate()
         autoDismissTimer = nil
         NSAnimationContext.runAnimationGroup({ ctx in

@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Lower Third</title>
+<script id="capso-params" type="application/json">
+[
+  {
+    "key": "name",
+    "label": "Name",
+    "kind": "text",
+    "defaultValue": "Alex Morgan"
+  },
+  {
+    "key": "role",
+    "label": "Role / Subtitle",
+    "kind": "text",
+    "defaultValue": "Product Engineering"
+  },
+  {
+    "key": "accentColor",
+    "label": "Accent Color",
+    "kind": "color",
+    "defaultValue": "#0EA5E9"
+  }
+]
+</script>
+<style>
+  :root {
+    --capso-accentColor: #0EA5E9;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html, body {
+    width: 100%;
+    height: 100%;
+    background: transparent !important;
+    overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Helvetica Neue", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .stage {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: flex-end;
+    justify-content: flex-start;
+    padding: clamp(14px, 5vmin, 56px);
+  }
+
+  .plate {
+    display: inline-flex;
+    align-items: stretch;
+    border-radius: clamp(12px, 2vmin, 18px);
+    overflow: hidden;
+    background: rgba(15, 23, 42, 0.88);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 18px 42px rgba(0, 0, 0, 0.34);
+    animation: plateSlide 620ms cubic-bezier(0.22, 1, 0.36, 1) 0ms both paused;
+  }
+
+  .accent-strip {
+    width: clamp(6px, 1.2vmin, 10px);
+    background: var(--capso-accentColor);
+    transform-origin: bottom center;
+    animation: stripGrow 500ms cubic-bezier(0.22, 1, 0.36, 1) 80ms both paused;
+  }
+
+  .content {
+    padding: clamp(12px, 2.4vmin, 22px) clamp(18px, 3.6vmin, 32px);
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: clamp(3px, 0.6vmin, 6px);
+  }
+
+  .name-wrap,
+  .role-wrap {
+    overflow: hidden;
+  }
+
+  .name {
+    font-size: clamp(20px, 4.4vmin, 40px);
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    line-height: 1.12;
+    color: #FFFFFF;
+    white-space: nowrap;
+    animation: revealText 560ms cubic-bezier(0.16, 1, 0.3, 1) 180ms both paused;
+  }
+
+  .role {
+    font-size: clamp(12px, 2.2vmin, 20px);
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--capso-accentColor);
+    white-space: nowrap;
+    animation: revealText 560ms cubic-bezier(0.16, 1, 0.3, 1) 290ms both paused;
+  }
+
+  @keyframes plateSlide {
+    0% {
+      opacity: 0;
+      transform: translate3d(-44px, 0, 0);
+    }
+    100% {
+      opacity: 1;
+      transform: translate3d(0, 0, 0);
+    }
+  }
+
+  @keyframes stripGrow {
+    0% {
+      transform: scaleY(0);
+    }
+    100% {
+      transform: scaleY(1);
+    }
+  }
+
+  @keyframes revealText {
+    0% {
+      opacity: 0;
+      transform: translate3d(-18px, 0, 0);
+    }
+    100% {
+      opacity: 1;
+      transform: translate3d(0, 0, 0);
+    }
+  }
+</style>
+</head>
+<body>
+  <div class="stage" id="stage">
+    <div class="plate">
+      <div class="accent-strip"></div>
+      <div class="content">
+        <div class="name-wrap">
+          <div class="name" data-var-text="name">Alex Morgan</div>
+        </div>
+        <div class="role-wrap">
+          <div class="role" data-var-text="role">Product Engineering</div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script>
+    window.capsoOnSeek = function (t, d) {
+      var stage = document.getElementById('stage');
+      if (!stage) return;
+      var fadeOutDuration = Math.min(0.35, d * 0.25);
+      if (d > 0.8 && fadeOutDuration > 0 && t > d - fadeOutDuration) {
+        var progress = Math.max(0, Math.min(1, (t - (d - fadeOutDuration)) / fadeOutDuration));
+        stage.style.opacity = String(1 - progress);
+        stage.style.transform = 'translate3d(' + (-24 * progress).toFixed(2) + 'px, 0, 0)';
+      } else {
+        stage.style.opacity = '1';
+        stage.style.transform = 'translate3d(0, 0, 0)';
+      }
+    };
+  </script>
+</body>
+</html>

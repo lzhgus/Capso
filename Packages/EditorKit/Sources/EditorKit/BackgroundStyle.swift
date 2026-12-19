@@ -3,7 +3,7 @@
 import Foundation
 
 /// Background fill type for the area behind the video frame.
-public enum BackgroundColorType: String, Codable, Sendable {
+public enum BackgroundColorType: String, Codable, Sendable, CaseIterable, Hashable {
     case solid
     case gradient
     /// Blurred, saturation-boosted copy of the video frame as backdrop.
@@ -11,7 +11,7 @@ public enum BackgroundColorType: String, Codable, Sendable {
 }
 
 /// A Codable, platform-agnostic color representation using normalized RGBA components.
-public struct CodableColor: Codable, Sendable, Equatable {
+public struct CodableColor: Codable, Sendable, Equatable, Hashable {
     public var red: Double
     public var green: Double
     public var blue: Double
@@ -49,7 +49,7 @@ public struct CodableColor: Codable, Sendable, Equatable {
 }
 
 /// Describes the decorative background rendered behind the video in the editor output.
-public struct BackgroundStyle: Codable, Sendable, Equatable {
+public struct BackgroundStyle: Codable, Sendable, Equatable, Hashable {
     /// Maximum corner radius exposed to the slider, expressed in SOURCE
     /// (video) pixels — the same space the export compositor works in
     /// (`FrameCompositor.applyRoundedCorners` multiplies by canvas/source

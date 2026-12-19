@@ -849,6 +849,421 @@ final class MetalPreviewRendererTests: XCTestCase {
         XCTAssertGreaterThan(renderer.recompositeCount, recompositesAfterFirstResize)
     }
 
+    func testPreferredTransformOrients90_180_270AndMirroredFramesAccurately() throws {
+        // 64x36 landscape pixel buffer with 4 distinct corner quadrants (top-left Red,
+        // top-right Green, bottom-left Blue, bottom-right Yellow).
+        let naturalW = 64
+        let naturalH = 36
+        let naturalSize = CGSize(width: naturalW, height: naturalH)
+        let rawPB = try makeFourQuadrantPixelBuffer(width: naturalW, height: naturalH)
+        let rawCI = CIImage(cvPixelBuffer: rawPB)
+        let ciContext = CIContext(options: [.workingColorSpace: CGColorSpaceCreateDeviceRGB()])
+
+        func cornerRGB(
+            of image: CIImage
+        ) throws -> (tl: (r: UInt8, g: UInt8, b: UInt8), tr: (r: UInt8, g: UInt8, b: UInt8), br: (r: UInt8, g: UInt8, b: UInt8), bl: (r: UInt8, g: UInt8, b: UInt8)) {
+            let w = Int(image.extent.width)
+            let h = Int(image.extent.height)
+            XCTAssertEqual(image.extent.origin, .zero)
+            var rgba = [UInt8](repeating: 0, count: w * h * 4)
+            ciContext.render(
+                image,
+                toBitmap: &rgba,
+                rowBytes: w * 4,
+                bounds: CGRect(x: 0, y: 0, width: w, height: h),
+                format: .RGBA8,
+                colorSpace: CGColorSpaceCreateDeviceRGB()
+            )
+            // CIContext.render(..., toBitmap:) writes row 0 at TOP (y_av = 0).
+            func px(_ x: Int, _ y: Int) -> (r: UInt8, g: UInt8, b: UInt8) {
+                let off = (y * w + x) * 4
+                return (rgba[off], rgba[off + 1], rgba[off + 2])
+            }
+            let ix = max(2, w / 6)
+            let iy = max(2, h / 6)
+            return (
+                tl: px(ix, iy),
+                tr: px(w - 1 - ix, iy),
+                br: px(w - 1 - ix, h - 1 - iy),
+                bl: px(ix, h - 1 - iy)
+            )
+        }
+
+        func assertRed(_ c: (r: UInt8, g: UInt8, b: UInt8), _ label: String) {
+            XCTAssertTrue(c.r > 200 && c.g < 40 && c.b < 40, "\(label) expected Red, got \(c)")
+        }
+        func assertGreen(_ c: (r: UInt8, g: UInt8, b: UInt8), _ label: String) {
+            XCTAssertTrue(c.g > 200 && c.r < 40 && c.b < 40, "\(label) expected Green, got \(c)")
+        }
+        func assertBlue(_ c: (r: UInt8, g: UInt8, b: UInt8), _ label: String) {
+            XCTAssertTrue(c.b > 200 && c.r < 40 && c.g < 40, "\(label) expected Blue, got \(c)")
+        }
+        func assertYellow(_ c: (r: UInt8, g: UInt8, b: UInt8), _ label: String) {
+            XCTAssertTrue(c.r > 200 && c.g > 200 && c.b < 40, "\(label) expected Yellow, got \(c)")
+        }
+
+        // 1. 90° clockwise: 64x36 -> 36x64 portrait (TL=Blue, TR=Red, BR=Green, BL=Yellow)
+        let rot90 = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: CGFloat(naturalH), ty: 0)
+        XCTAssertEqual(MetalPreviewRenderer.orientedVideoSize(naturalSize: naturalSize, preferredTransform: rot90), CGSize(width: 36, height: 64))
+        let img90 = MetalPreviewRenderer.orientRawFrame(rawCI, preferredTransform: rot90)
+        XCTAssertEqual(img90.extent, CGRect(x: 0, y: 0, width: 36, height: 64))
+        let c90 = try cornerRGB(of: img90)
+        assertBlue(c90.tl, "90° TL")
+        assertRed(c90.tr, "90° TR")
+        assertGreen(c90.br, "90° BR")
+        assertYellow(c90.bl, "90° BL")
+
+        // 2. 180° rotation: 64x36 -> 64x36 (TL=Yellow, TR=Blue, BR=Red, BL=Green)
+        let rot180 = CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: CGFloat(naturalW), ty: CGFloat(naturalH))
+        XCTAssertEqual(MetalPreviewRenderer.orientedVideoSize(naturalSize: naturalSize, preferredTransform: rot180), naturalSize)
+        let img180 = MetalPreviewRenderer.orientRawFrame(rawCI, preferredTransform: rot180)
+        XCTAssertEqual(img180.extent, CGRect(x: 0, y: 0, width: 64, height: 36))
+        let c180 = try cornerRGB(of: img180)
+        assertYellow(c180.tl, "180° TL")
+        assertBlue(c180.tr, "180° TR")
+        assertRed(c180.br, "180° BR")
+        assertGreen(c180.bl, "180° BL")
+
+        // 3. 270° clockwise (90° CCW): 64x36 -> 36x64 portrait (TL=Green, TR=Yellow, BR=Blue, BL=Red)
+        let rot270 = CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: CGFloat(naturalW))
+        XCTAssertEqual(MetalPreviewRenderer.orientedVideoSize(naturalSize: naturalSize, preferredTransform: rot270), CGSize(width: 36, height: 64))
+        let img270 = MetalPreviewRenderer.orientRawFrame(rawCI, preferredTransform: rot270)
+        XCTAssertEqual(img270.extent, CGRect(x: 0, y: 0, width: 36, height: 64))
+        let c270 = try cornerRGB(of: img270)
+        assertGreen(c270.tl, "270° TL")
+        assertYellow(c270.tr, "270° TR")
+        assertBlue(c270.br, "270° BR")
+        assertRed(c270.bl, "270° BL")
+
+        // 4. Horizontal mirror: 64x36 -> 64x36 (TL=Green, TR=Red, BR=Blue, BL=Yellow)
+        let mirrorH = CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: CGFloat(naturalW), ty: 0)
+        let imgMirror = MetalPreviewRenderer.orientRawFrame(rawCI, preferredTransform: mirrorH)
+        XCTAssertEqual(imgMirror.extent, CGRect(x: 0, y: 0, width: 64, height: 36))
+        let cMirror = try cornerRGB(of: imgMirror)
+        assertGreen(cMirror.tl, "MirrorH TL")
+        assertRed(cMirror.tr, "MirrorH TR")
+        assertBlue(cMirror.br, "MirrorH BR")
+        assertYellow(cMirror.bl, "MirrorH BL")
+
+        // 5. Updating preferredTransform on a paused renderer re-orients the cached raw frame immediately.
+        let output = StubVideoOutput(pixelBufferAttributes: nil)
+        guard let renderer = MetalPreviewRenderer(player: AVPlayer(), videoOutput: output) else {
+            throw XCTSkip("Metal is unavailable")
+        }
+        let view = CountingDrawableMTKView(
+            frame: CGRect(x: 0, y: 0, width: 36, height: 64),
+            device: renderer.device
+        )
+        let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = view
+        defer { window.contentView = nil }
+        view.autoResizeDrawable = false
+        view.framebufferOnly = false
+        view.drawableSize = CGSize(width: 36, height: 64)
+        view.isPaused = true
+        view.enableSetNeedsDisplay = true
+        view.delegate = renderer
+
+        output.enqueue(rawPB)
+        renderer.draw(in: view)
+        let recompositesBefore = renderer.recompositeCount
+
+        XCTAssertTrue(renderer.updateVideoPreferredTransform(rot90))
+        XCTAssertFalse(renderer.updateVideoPreferredTransform(rot90))
+        renderer.draw(in: view)
+        XCTAssertEqual(renderer.recompositeCount, recompositesBefore + 1)
+    }
+
+    func testUpdateCropRectRebuildsZoomInterpolatorAndCentersFollowCursorMarker() throws {
+        let sourceW = 200
+        let sourceH = 100
+        let sourceSize = CGSize(width: sourceW, height: sourceH)
+        let player = StubCurrentTimePlayer()
+        player.stubbedTime = CMTime(seconds: 2.0, preferredTimescale: 600)
+        let output = StubVideoOutput(pixelBufferAttributes: nil)
+
+        guard let renderer = MetalPreviewRenderer(player: player, videoOutput: output) else {
+            throw XCTSkip("Metal is unavailable")
+        }
+        let view = CountingDrawableMTKView(
+            frame: CGRect(x: 0, y: 0, width: 100, height: 100),
+            device: renderer.device
+        )
+        let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = view
+        defer { window.contentView = nil }
+        view.autoResizeDrawable = false
+        view.framebufferOnly = false
+        view.drawableSize = CGSize(width: 100, height: 100)
+        view.isPaused = true
+        view.enableSetNeedsDisplay = true
+        view.delegate = renderer
+
+        var latestTexture: MTLTexture?
+        renderer.onRenderedTextureForTesting = { sourceTexture, commandBuffer in
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: sourceTexture.pixelFormat,
+                width: sourceTexture.width,
+                height: sourceTexture.height,
+                mipmapped: false
+            )
+            descriptor.usage = [.shaderRead]
+            descriptor.storageMode = .shared
+            guard let copy = renderer.device.makeTexture(descriptor: descriptor),
+                  let blit = commandBuffer.makeBlitCommandEncoder() else { return }
+            blit.copy(
+                from: sourceTexture,
+                sourceSlice: 0,
+                sourceLevel: 0,
+                sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+                sourceSize: MTLSize(width: sourceTexture.width, height: sourceTexture.height, depth: 1),
+                to: copy,
+                destinationSlice: 0,
+                destinationLevel: 0,
+                destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0)
+            )
+            blit.endEncoding()
+            latestTexture = copy
+        }
+
+        // Build a 200x100 black pixel buffer with a bright red 12x12 marker at source (0.75, 0.5) -> (150, 50).
+        var bufferOpt: CVPixelBuffer?
+        let createStatus = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            sourceW,
+            sourceH,
+            kCVPixelFormatType_32BGRA,
+            [kCVPixelBufferMetalCompatibilityKey as String: true] as CFDictionary,
+            &bufferOpt
+        )
+        XCTAssertEqual(createStatus, kCVReturnSuccess)
+        let markerBuffer = try XCTUnwrap(bufferOpt)
+        CVPixelBufferLockBaseAddress(markerBuffer, [])
+        let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(markerBuffer)).assumingMemoryBound(to: UInt8.self)
+        let bpr = CVPixelBufferGetBytesPerRow(markerBuffer)
+        for y in 0..<sourceH {
+            for x in 0..<sourceW {
+                let off = y * bpr + x * 4
+                let inMarker = abs(x - 150) <= 5 && abs(y - 50) <= 5
+                base[off + 0] = 0
+                base[off + 1] = 0
+                base[off + 2] = inMarker ? 255 : 0
+                base[off + 3] = 255
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(markerBuffer, [])
+
+        // Start uncropped with a 2x follow-cursor zoom and cursor settled at source (0.75, 0.5).
+        let telemetry = CursorTelemetryData(
+            recordingAreaWidth: Double(sourceW),
+            recordingAreaHeight: Double(sourceH),
+            events: [
+                CursorEvent(timestamp: 0.0, x: 0.75, y: 0.5, type: .move),
+                CursorEvent(timestamp: 5.0, x: 0.75, y: 0.5, type: .move),
+            ]
+        )
+        let timeline = CursorSmoother(telemetry: telemetry, config: CursorSmoothingConfig())
+            .buildSmoothedTimeline(fps: 30, duration: 5.0)
+
+        renderer.updateCompositor(
+            sourceSize: sourceSize,
+            backgroundStyle: BackgroundStyle(enabled: false)
+        )
+        renderer.updateZoom(
+            segments: [ZoomSegment(startTime: 0.0, endTime: 5.0, zoomLevel: 2.0, focusMode: .followCursor)],
+            frameSize: sourceSize
+        )
+        renderer.updateCursorTimeline(timeline, revision: 1)
+
+        output.enqueue(markerBuffer)
+        view.draw()
+        renderer.waitUntilRenderedForTesting()
+
+        // Apply right-half crop via updateCropRect: must rebuild ZoomInterpolator so the marker centers.
+        let rightHalf = NormalizedRect(x: 0.5, y: 0.0, width: 0.5, height: 1.0)
+        XCTAssertTrue(renderer.updateCropRect(rightHalf))
+        XCTAssertFalse(renderer.updateCropRect(rightHalf))
+        view.draw()
+        renderer.waitUntilRenderedForTesting()
+
+        let texture = try XCTUnwrap(latestTexture)
+        let width = texture.width
+        let height = texture.height
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        texture.getBytes(
+            &bytes,
+            bytesPerRow: width * 4,
+            from: MTLRegionMake2D(0, 0, width, height),
+            mipmapLevel: 0
+        )
+
+        func pixel(x: Int, y: Int) -> (r: UInt8, g: UInt8, b: UInt8) {
+            let off = (y * width + x) * 4
+            return (bytes[off + 2], bytes[off + 1], bytes[off])
+        }
+
+        let center = pixel(x: width / 2, y: height / 2)
+        let leftEdge = pixel(x: 2, y: height / 2)
+        XCTAssertGreaterThan(center.r, 200, "Follow-cursor zoom after right-half crop must center red marker, got \(center)")
+        XCTAssertLessThan(center.g, 40)
+        XCTAssertLessThan(center.b, 40)
+        XCTAssertLessThan(leftEdge.r, 40, "Red marker must not be pushed to the left edge, got \(leftEdge)")
+    }
+
+    func testHTMLOverlayCanvasSizeRemainsLogicalOutputSizeAcrossPreviewDrawableResizes() async throws {
+        let sourceSize = CGSize(width: 1920, height: 1080)
+        let paddedStyle = BackgroundStyle(
+            enabled: true,
+            colorType: .solid,
+            solidColor: CodableColor(red: 0.1, green: 0.12, blue: 0.16, alpha: 1.0),
+            padding: 60,
+            cornerRadius: 20,
+            shadowEnabled: false
+        )
+        let expectedLogicalSize = FrameCompositor(
+            sourceSize: sourceSize,
+            backgroundStyle: paddedStyle,
+            outputScale: 1.0
+        ).outputSize
+        XCTAssertEqual(expectedLogicalSize, CGSize(width: 2040, height: 1200))
+
+        let player = StubCurrentTimePlayer()
+        player.stubbedTime = CMTime(seconds: 0.5, preferredTimescale: 600)
+        let output = StubVideoOutput(pixelBufferAttributes: nil)
+        guard let renderer = MetalPreviewRenderer(player: player, videoOutput: output) else {
+            throw XCTSkip("Metal is unavailable")
+        }
+        defer { renderer.teardown() }
+
+        let view = CountingDrawableMTKView(
+            frame: CGRect(x: 0, y: 0, width: 480, height: 270),
+            device: renderer.device
+        )
+        let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = view
+        defer { window.contentView = nil }
+        view.autoResizeDrawable = false
+        view.framebufferOnly = false
+        view.drawableSize = CGSize(width: 480, height: 270)
+        view.isPaused = true
+        view.enableSetNeedsDisplay = true
+        view.delegate = renderer
+
+        let spy = CanvasSizeSpyHTMLRasterizer()
+        renderer.updateHTMLRasterizer(spy)
+        renderer.mtkView(view, drawableSizeWillChange: view.drawableSize)
+        XCTAssertTrue(renderer.updateCompositor(sourceSize: sourceSize, backgroundStyle: paddedStyle))
+
+        // Deliver initial frame at 0.5s first so lastFrameTime matches player.stubbedTime before adding the overlay.
+        output.enqueue(try makeTwoTonePixelBuffer(width: 64, height: 36))
+        view.draw()
+
+        renderer.updateEffects([
+            RecordingEffectSegment(
+                startTime: 0.0,
+                endTime: 5.0,
+                payload: .htmlOverlay(
+                    HTMLOverlayPayload(
+                        templateID: "lower-third",
+                        parameters: ["title": .string("Scale Independent")],
+                        rect: NormalizedRect(x: 0.05, y: 0.72, width: 0.45, height: 0.2)
+                    )
+                )
+            )
+        ])
+
+        // 1. Small downscaled preview (480x270 -> outputScale 0.25) renders HTML at logicalOutputSize (2040x1200).
+        XCTAssertEqual(renderer.currentOutputScale, 0.25, accuracy: 1e-6)
+        XCTAssertLessThan(renderer.currentCompositorOutputSize?.width ?? .greatestFiniteMagnitude, 600)
+        XCTAssertEqual(renderer.currentCompositorLogicalOutputSize, expectedLogicalSize)
+
+        view.draw()
+        try await waitUntil { renderer.htmlOverlayRefreshCount == 1 }
+
+        let callsAtSmall = spy.recordedCanvasSizes()
+        XCTAssertEqual(callsAtSmall, [expectedLogicalSize], "480x270 preview must lay out HTML at logicalOutputSize")
+
+        // 2. Resizing drawable to 960x540 (outputScale 0.5) rebuilds compositor at 0.5x
+        //    but keeps logicalOutputSize unchanged and avoids redundant HTML viewport reflow on the same timestamp.
+        view.drawableSize = CGSize(width: 960, height: 540)
+        renderer.mtkView(view, drawableSizeWillChange: view.drawableSize)
+        XCTAssertEqual(renderer.currentOutputScale, 0.5, accuracy: 1e-6)
+        XCTAssertEqual(renderer.currentCompositorLogicalOutputSize, expectedLogicalSize)
+        view.draw()
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertEqual(
+            renderer.htmlOverlayRefreshCount,
+            1,
+            "Resizing drawable must not reflow HTML overlay when logicalOutputSize and timestamp are unchanged"
+        )
+
+        // Seeking at 960x540 still passes exact logicalOutputSize.
+        player.stubbedTime = CMTime(seconds: 1.5, preferredTimescale: 600)
+        renderer.syncPlaybackState(isPlaying: false, didSeek: true, settingsChanged: false, in: view)
+        try await waitUntil { renderer.htmlOverlayRefreshCount == 2 }
+
+        // 3. Resizing drawable to 1920x1080 (outputScale 1.0) and seeking still passes exact logicalOutputSize.
+        view.drawableSize = CGSize(width: 1920, height: 1080)
+        renderer.mtkView(view, drawableSizeWillChange: view.drawableSize)
+        XCTAssertEqual(renderer.currentOutputScale, 1.0, accuracy: 1e-6)
+        XCTAssertEqual(renderer.currentCompositorLogicalOutputSize, expectedLogicalSize)
+        view.draw()
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertEqual(renderer.htmlOverlayRefreshCount, 2)
+
+        player.stubbedTime = CMTime(seconds: 2.5, preferredTimescale: 600)
+        renderer.syncPlaybackState(isPlaying: false, didSeek: true, settingsChanged: false, in: view)
+        try await waitUntil { renderer.htmlOverlayRefreshCount == 3 }
+
+        let allRecordedSizes = spy.recordedCanvasSizes()
+        XCTAssertEqual(
+            allRecordedSizes,
+            [expectedLogicalSize, expectedLogicalSize, expectedLogicalSize],
+            "Every preview drawable size (480x270, 960x540, 1920x1080) must pass logicalOutputSize \(expectedLogicalSize), got \(allRecordedSizes)"
+        )
+    }
+
+    private func makeFourQuadrantPixelBuffer(width: Int, height: Int) throws -> CVPixelBuffer {
+        var buffer: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            width,
+            height,
+            kCVPixelFormatType_32BGRA,
+            [kCVPixelBufferMetalCompatibilityKey as String: true] as CFDictionary,
+            &buffer
+        )
+        XCTAssertEqual(status, kCVReturnSuccess)
+        let pixelBuffer = try XCTUnwrap(buffer)
+        CVPixelBufferLockBaseAddress(pixelBuffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, []) }
+
+        let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(pixelBuffer))
+            .assumingMemoryBound(to: UInt8.self)
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+        for y in 0..<height {
+            let isTop = y < height / 2
+            for x in 0..<width {
+                let isLeft = x < width / 2
+                let offset = y * bytesPerRow + x * 4
+                if isTop && isLeft {
+                    // Red (BGRA)
+                    base[offset] = 0; base[offset + 1] = 0; base[offset + 2] = 255; base[offset + 3] = 255
+                } else if isTop && !isLeft {
+                    // Green (BGRA)
+                    base[offset] = 0; base[offset + 1] = 255; base[offset + 2] = 0; base[offset + 3] = 255
+                } else if !isTop && isLeft {
+                    // Blue (BGRA)
+                    base[offset] = 255; base[offset + 1] = 0; base[offset + 2] = 0; base[offset + 3] = 255
+                } else {
+                    // Yellow (BGRA)
+                    base[offset] = 0; base[offset + 1] = 255; base[offset + 2] = 255; base[offset + 3] = 255
+                }
+            }
+        }
+        return pixelBuffer
+    }
+
     private func makeTwoTonePixelBuffer(width: Int, height: Int) throws -> CVPixelBuffer {
         var buffer: CVPixelBuffer?
         let status = CVPixelBufferCreate(
@@ -969,5 +1384,27 @@ private final class TelemetryLoaderStats: Sendable {
                 $0.mainThreadCalls += 1
             }
         }
+    }
+}
+
+private final class CanvasSizeSpyHTMLRasterizer: HTMLFrameRasterizing, @unchecked Sendable {
+    private let recordedSizesLock = OSAllocatedUnfairLock(initialState: [CGSize]())
+
+    func recordedCanvasSizes() -> [CGSize] {
+        recordedSizesLock.withLock { $0 }
+    }
+
+    func renderFrame(
+        payload: HTMLOverlayPayload,
+        localTime: TimeInterval,
+        duration: TimeInterval,
+        canvasSize: CGSize
+    ) async throws -> CIImage {
+        recordedSizesLock.withLock { $0.append(canvasSize) }
+        let overlaySize = CGSize(
+            width: max(2, (canvasSize.width * CGFloat(payload.rect.width)).rounded()),
+            height: max(2, (canvasSize.height * CGFloat(payload.rect.height)).rounded())
+        )
+        return CIImage(color: .green).cropped(to: CGRect(origin: .zero, size: overlaySize))
     }
 }

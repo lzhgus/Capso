@@ -4,21 +4,34 @@ import Testing
 
 @Suite("Recording writer")
 struct RecordingWriterTests {
-    @Test("Consecutive microphone buffers produce a microphone track")
+    @Test("Consecutive microphone buffers produce a microphone track with Microphone title metadata")
     func microphoneOnly() async throws {
-        try await checkRecording(systemAudioFirst: false)
+        let titles = try await checkRecording(
+            config: RecordingConfig(windowID: 0, captureSystemAudio: false, captureMicrophone: true)
+        )
+        #expect(titles == [RecordingWriter.microphoneTrackTitle])
     }
 
-    @Test("System audio before the first microphone buffer preserves both tracks")
+    @Test("Camera-only microphone recording tags its single audio track as Microphone")
+    func cameraOnlyMicrophoneMetadata() async throws {
+        let titles = try await checkRecording(
+            config: RecordingConfig(cameraDeviceID: "cam-meta-test", captureMicrophone: true)
+        )
+        #expect(titles == [RecordingWriter.microphoneTrackTitle])
+    }
+
+    @Test("System audio before the first microphone buffer preserves both tracks with role metadata")
     func systemAudioFirst() async throws {
-        try await checkRecording(systemAudioFirst: true)
+        let titles = try await checkRecording(
+            config: RecordingConfig(windowID: 0, captureSystemAudio: true, captureMicrophone: true)
+        )
+        #expect(titles == [RecordingWriter.systemAudioTrackTitle, RecordingWriter.microphoneTrackTitle])
     }
 
     @MainActor
-    private func checkRecording(systemAudioFirst: Bool) async throws {
+    private func checkRecording(config: RecordingConfig) async throws -> [String] {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mov")
         defer { try? FileManager.default.removeItem(at: url) }
-        let config = RecordingConfig(windowID: 0, captureSystemAudio: systemAudioFirst, captureMicrophone: true)
         let writer = RecordingWriter()
         try writer.setup(outputURL: url, config: config, videoWidth: 160, videoHeight: 120)
         writer.activate()
@@ -43,8 +56,8 @@ struct RecordingWriterTests {
                 dataBuffer: silence, formatDescription: format.formatDescription,
                 numSamples: framesPerBuffer, sampleTimings: [timing], sampleSizes: [bytesPerFrame]
             )
-            if systemAudioFirst { writer.appendSystemAudio(sample) }
-            writer.appendMicAudio(sample)
+            if config.captureSystemAudio { writer.appendSystemAudio(sample) }
+            if config.captureMicrophone { writer.appendMicAudio(sample) }
             // Real-time writer inputs can drop buffers if fed faster than the encoder.
             try await Task.sleep(for: .seconds(bufferDuration.seconds))
         }
@@ -54,11 +67,21 @@ struct RecordingWriterTests {
 
         let asset = AVURLAsset(url: url)
         let tracks = try await asset.loadTracks(withMediaType: .audio)
-        #expect(tracks.count == (systemAudioFirst ? 2 : 1))
+        let expectedCount = (config.captureSystemAudio ? 1 : 0) + (config.captureMicrophone ? 1 : 0)
+        #expect(tracks.count == expectedCount)
+        var titles: [String] = []
         for track in tracks {
             let range = try await track.load(.timeRange)
             #expect(range.duration > bufferDuration)
+            let commonMetadata = try await track.load(.commonMetadata)
+            let titleItems = AVMetadataItem.metadataItems(
+                from: commonMetadata,
+                filteredByIdentifier: .commonIdentifierTitle
+            )
+            let title = try await titleItems.first?.load(.stringValue)
+            titles.append(try #require(title))
         }
+        return titles
     }
 
     private func makeVideoFrame() throws -> CMSampleBuffer {

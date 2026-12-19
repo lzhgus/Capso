@@ -2,7 +2,7 @@
 import Foundation
 
 public enum VideoExporter {
-    /// Export a source .mov recording to the specified format with quality preset.
+    /// Export a source recording to the specified format with quality preset and codec.
     /// Returns the URL of the exported file.
     public static func export(
         source: URL,
@@ -21,6 +21,7 @@ public enum VideoExporter {
                 quality: options.quality,
                 destination: options.destination,
                 timeRange: options.timeRange,
+                codec: options.codec,
                 progress: progress,
                 status: status
             )
@@ -29,6 +30,16 @@ public enum VideoExporter {
                 source: source,
                 quality: options.quality,
                 destination: options.destination,
+                timeRange: options.timeRange,
+                progress: progress,
+                status: status
+            )
+        case .m4a:
+            return try await M4AExporter.export(
+                source: source,
+                quality: options.quality,
+                destination: options.destination,
+                timeRange: options.timeRange,
                 progress: progress,
                 status: status
             )

@@ -202,4 +202,128 @@ struct CursorOverlayProviderTests {
             #expect(toggledShown.ripple(at: t)?.radius == baselineShown.ripple(at: t)?.radius)
         }
     }
+
+    // MARK: - CursorStyleConfig tests
+
+    @Test("CursorStyleConfig clamps scale to 1.0x..2.5x and scales styledCursor extent proportionally")
+    func cursorStyleScaleClamping() throws {
+        let baseCursor = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 20, height: 20))
+
+        let tooSmall = CursorOverlayProvider(
+            events: [],
+            styleConfig: CursorStyleConfig(scale: 0.4)
+        )
+        #expect(abs(tooSmall.clampedCursorScale - 1.0) < 1e-9)
+
+        let tooLarge = CursorOverlayProvider(
+            events: [],
+            styleConfig: CursorStyleConfig(scale: 5.0)
+        )
+        #expect(abs(tooLarge.clampedCursorScale - 2.5) < 1e-9)
+
+        let midStyle = CursorOverlayProvider(
+            events: [CursorEvent(timestamp: 1.0, x: 0.5, y: 0.5, type: .leftClick)],
+            styleConfig: CursorStyleConfig(scale: 2.0)
+        )
+        let normalStyled = try #require(midStyle.styledCursor(baseCursor, at: 0.0))
+        #expect(abs(normalStyled.extent.width - 40.0) < 0.5)
+        #expect(abs(normalStyled.extent.height - 40.0) < 0.5)
+
+        // During click squeeze at t=1.0, effectiveScale = 2.0 * 0.8 = 1.6
+        #expect(abs(midStyle.effectiveScale(at: 1.0) - 1.6) < 1e-6)
+        let clickedStyled = try #require(midStyle.styledCursor(baseCursor, at: 1.0))
+        #expect(abs(clickedStyled.extent.width - 32.0) < 0.5)
+    }
+
+    @Test("All CursorPointerStyle themes render visible non-empty cursor graphics")
+    func pointerThemesRenderVisibly() throws {
+        let context = CIContext()
+        let placeholder = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 32, height: 32))
+
+        for style in CursorPointerStyle.allCases {
+            let config = CursorStyleConfig(scale: 1.5, pointerStyle: style)
+            let provider = CursorOverlayProvider(events: [], styleConfig: config)
+
+            let rendered = CursorOverlayProvider.renderPointerImage(style: style, pointSize: 32)
+            #expect(rendered.extent.width >= 31 && rendered.extent.height >= 31)
+
+            let styled = try #require(provider.styledCursor(placeholder, at: 0.0))
+            #expect(styled.extent.width >= 47 && styled.extent.height >= 47)
+
+            let width = Int(rendered.extent.width.rounded(.up))
+            let height = Int(rendered.extent.height.rounded(.up))
+            var bitmap = [UInt8](repeating: 0, count: width * height * 4)
+            context.render(
+                rendered,
+                toBitmap: &bitmap,
+                rowBytes: width * 4,
+                bounds: CGRect(x: 0, y: 0, width: width, height: height),
+                format: .RGBA8,
+                colorSpace: nil
+            )
+            let opaquePixels = stride(from: 3, to: bitmap.count, by: 4).filter { bitmap[$0] > 32 }.count
+            #expect(opaquePixels > 20, "Pointer style \(style.rawValue) produced too few visible pixels")
+        }
+    }
+
+    @Test("CursorStyleConfig controls click ripple enablement, color, intensity, and default radius")
+    func clickRippleStyleConfig() throws {
+        let clicks = clickHold(down: 1.0, up: 2.0)
+
+        // Disabled ripple
+        let disabled = CursorOverlayProvider(
+            events: clicks,
+            styleConfig: CursorStyleConfig(clickRippleEnabled: false)
+        )
+        #expect(disabled.ripple(at: 1.5) == nil)
+        #expect(disabled.rippleImage(at: 1.5, fullRadius: 20) == nil)
+        #expect(disabled.rippleImage(at: 1.5) == nil)
+
+        // Custom red ripple with high intensity and custom radius
+        let redStyle = CursorStyleConfig(
+            clickRippleEnabled: true,
+            clickRippleColor: CodableColor(red: 1.0, green: 0.0, blue: 0.0, alpha: 1.0),
+            clickRippleIntensity: 0.8,
+            clickRippleRadius: 36.0
+        )
+        let redProvider = disabled.updatingStyleConfig(redStyle)
+
+        let defaultRadiusImg = try #require(redProvider.rippleImage(at: 1.5))
+        #expect(abs(defaultRadiusImg.extent.width - 72.0) < 0.5)
+
+        // Sample center pixel to verify red channel dominates and alpha reflects 0.8 intensity (~204)
+        var redPixel = [UInt8](repeating: 0, count: 4)
+        CIContext().render(
+            defaultRadiusImg,
+            toBitmap: &redPixel,
+            rowBytes: 4,
+            bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+            format: .RGBA8,
+            colorSpace: nil
+        )
+        #expect(redPixel[0] > 180)
+        #expect(redPixel[2] < 20)
+        #expect(redPixel[3] > 180 && redPixel[3] < 225)
+
+        // Lower intensity (0.2) produces visibly lower alpha
+        let faintProvider = redProvider.updatingStyleConfig(
+            CursorStyleConfig(
+                clickRippleEnabled: true,
+                clickRippleColor: CodableColor(red: 1.0, green: 0.0, blue: 0.0, alpha: 1.0),
+                clickRippleIntensity: 0.2,
+                clickRippleRadius: 36.0
+            )
+        )
+        let faintImg = try #require(faintProvider.rippleImage(at: 1.5))
+        var faintPixel = [UInt8](repeating: 0, count: 4)
+        CIContext().render(
+            faintImg,
+            toBitmap: &faintPixel,
+            rowBytes: 4,
+            bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+            format: .RGBA8,
+            colorSpace: nil
+        )
+        #expect(faintPixel[3] < redPixel[3] / 2)
+    }
 }

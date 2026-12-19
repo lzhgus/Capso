@@ -429,4 +429,158 @@ struct CursorTelemetryHotpathTests {
         #expect(finalData.events.filter { $0.type == .leftClick }.count == 20)
         telemetry.stop()
     }
+
+    @Test("pause drops mid-pause events and resume shifts subsequent timestamps backward by pause duration")
+    func pauseDropsEventsAndShiftsPostResumeTimestamps() {
+        let (telemetry, _) = makeHookedTelemetry(throttleInterval: 0.0)
+        telemetry.applyTapHealthUpdate(isHealthy: true)
+
+        // Pre-pause events at relative t = 0.5s and t = 2.0s (startTime = 100.0)
+        #expect(telemetry.recordCapturedEvent(
+            uptime: 100.5,
+            globalPoint: CGPoint(x: 100, y: 100),
+            type: .move,
+            throttleMove: true,
+            source: .eventTap
+        ))
+        #expect(telemetry.recordCapturedEvent(
+            uptime: 102.0,
+            globalPoint: CGPoint(x: 200, y: 200),
+            type: .leftClick,
+            throttleMove: false,
+            source: .eventTap
+        ))
+
+        // Pause at t = 2.0s for 3.0s (until t = 5.0s). Calling pause twice is idempotent.
+        telemetry.pause(at: 102.0)
+        telemetry.pause(at: 103.5)
+        #expect(telemetry.isPaused)
+
+        // Events during pause (mouse moves, clicks, mouseUp, keyDown) must all be dropped.
+        #expect(!telemetry.recordCapturedEvent(
+            uptime: 102.5,
+            globalPoint: CGPoint(x: 300, y: 300),
+            type: .move,
+            throttleMove: true,
+            source: .eventTap
+        ))
+        #expect(!telemetry.recordCapturedEvent(
+            uptime: 103.5,
+            globalPoint: CGPoint(x: 400, y: 400),
+            type: .leftClick,
+            throttleMove: false,
+            source: .eventTap
+        ))
+        #expect(!telemetry.recordCapturedEvent(
+            uptime: 104.0,
+            globalPoint: CGPoint(x: 400, y: 400),
+            type: .rightClick,
+            throttleMove: false,
+            source: .eventTap
+        ))
+        #expect(!telemetry.recordCapturedEvent(
+            uptime: 104.5,
+            globalPoint: CGPoint(x: 400, y: 400),
+            type: .keyDown,
+            throttleMove: false,
+            source: .eventTap
+        ))
+
+        // Resume at t = 5.0s (accumulatedPauseDuration = 3.0s). Extra resume is a no-op.
+        telemetry.resume(at: 105.0)
+        telemetry.resume(at: 105.5)
+        #expect(!telemetry.isPaused)
+        #expect(abs(telemetry.debugAccumulatedPauseDuration - 3.0) < 1e-9)
+
+        // Post-resume event at uptime 105.5 should be recorded at relative t = 2.5s (within 1 frame).
+        #expect(telemetry.recordCapturedEvent(
+            uptime: 105.5,
+            globalPoint: CGPoint(x: 600, y: 600),
+            type: .leftClick,
+            throttleMove: false,
+            source: .eventTap
+        ))
+
+        // Second pause cycle: pause 1.5s from 106.0 to 107.5 (total pause = 4.5s).
+        telemetry.pause(at: 106.0)
+        #expect(!telemetry.recordCapturedEvent(
+            uptime: 106.8,
+            globalPoint: CGPoint(x: 700, y: 700),
+            type: .leftClick,
+            throttleMove: false,
+            source: .eventTap
+        ))
+        telemetry.resume(at: 107.5)
+        #expect(abs(telemetry.debugAccumulatedPauseDuration - 4.5) < 1e-9)
+
+        // Post-second-resume event at uptime 108.0 -> relative t = 108.0 - 100.0 - 4.5 = 3.5s.
+        #expect(telemetry.recordCapturedEvent(
+            uptime: 108.0,
+            globalPoint: CGPoint(x: 800, y: 800),
+            type: .rightClick,
+            throttleMove: false,
+            source: .eventTap
+        ))
+
+        let events = telemetry.exportData().events
+        #expect(events.count == 4)
+        #expect(abs(events[0].timestamp - 0.5) < 1e-6)
+        #expect(abs(events[1].timestamp - 2.0) < 1e-6)
+        #expect(abs(events[2].timestamp - 2.5) < 1.0 / 60.0)
+        #expect(abs(events[3].timestamp - 3.5) < 1.0 / 60.0)
+        #expect(events[2].type == .leftClick)
+        #expect(events[3].type == .rightClick)
+    }
+
+    @Test("Public pause() and resume() compensate real-clock timestamps within 1 frame")
+    func publicPauseAndResumeRealClock() async throws {
+        let startUptime = ProcessInfo.processInfo.systemUptime
+        let telemetry = CursorTelemetry(
+            recordingRect: CGRect(x: 0, y: 0, width: 1000, height: 1000),
+            moveThrottleInterval: 0,
+            fallbackHooks: nil,
+            initialStartTime: startUptime
+        )
+        telemetry.applyTapHealthUpdate(isHealthy: true)
+
+        let beforePauseUptime = ProcessInfo.processInfo.systemUptime
+        #expect(telemetry.recordCapturedEvent(
+            uptime: beforePauseUptime,
+            globalPoint: CGPoint(x: 100, y: 100),
+            type: .leftClick,
+            throttleMove: false,
+            source: .eventTap
+        ))
+
+        let pauseAt = ProcessInfo.processInfo.systemUptime
+        telemetry.pause()
+        try await Task.sleep(for: .milliseconds(80))
+        // Mid-pause event must be dropped
+        #expect(!telemetry.recordCapturedEvent(
+            uptime: ProcessInfo.processInfo.systemUptime,
+            globalPoint: CGPoint(x: 200, y: 200),
+            type: .leftClick,
+            throttleMove: false,
+            source: .eventTap
+        ))
+        let resumeAt = ProcessInfo.processInfo.systemUptime
+        telemetry.resume()
+        let measuredPause = resumeAt - pauseAt
+
+        let afterResumeUptime = ProcessInfo.processInfo.systemUptime
+        #expect(telemetry.recordCapturedEvent(
+            uptime: afterResumeUptime,
+            globalPoint: CGPoint(x: 300, y: 300),
+            type: .rightClick,
+            throttleMove: false,
+            source: .eventTap
+        ))
+
+        let events = telemetry.exportData().events
+        #expect(events.count == 2)
+        let expectedPostResume = max(0, afterResumeUptime - startUptime - measuredPause)
+        // Within 1 frame at 60fps (~16.7ms)
+        #expect(abs(events[1].timestamp - expectedPostResume) < 1.0 / 60.0)
+        #expect(telemetry.debugAccumulatedPauseDuration >= 0.05)
+    }
 }

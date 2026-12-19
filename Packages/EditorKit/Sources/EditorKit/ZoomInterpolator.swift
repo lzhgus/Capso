@@ -21,20 +21,60 @@ public struct ZoomInterpolator: Sendable {
 
     /// Zoom segments sorted by startTime (ascending).
     private let segments: [ZoomSegment]
+    /// Source frame size used to initialize the interpolator.
+    private let frameSize: CGSize
+    /// Active normalized crop rectangle in which follow-cursor coordinates are evaluated.
+    public let cropRect: NormalizedRect?
     /// Camera paths for follow-cursor segments, aligned with `segments`.
     private let followPaths: [CursorFollowPath?]
 
     // MARK: - Init
 
-    /// - Parameter cursorTimeline: When given, follow-cursor segments hold on
-    ///   places where the cursor settles instead of chasing it every frame.
-    public init(segments: [ZoomSegment], frameSize: CGSize, cursorTimeline: SmoothedCursorTimeline? = nil) {
+    /// - Parameters:
+    ///   - segments: Zoom segments to interpolate.
+    ///   - frameSize: Source video dimensions.
+    ///   - cursorTimeline: When given, follow-cursor segments hold on
+    ///     places where the cursor settles instead of chasing it every frame.
+    ///   - cropRect: Optional normalized crop rectangle; when active, follow-cursor
+    ///     focus coordinates are mapped into cropped `[0, 1]²` space before clamping.
+    public init(
+        segments: [ZoomSegment],
+        frameSize: CGSize,
+        cursorTimeline: SmoothedCursorTimeline? = nil,
+        cropRect: NormalizedRect? = nil
+    ) {
         let resolved = Self.resolvingOverlaps(segments)
+        let resolvedCrop = CursorFollowPath.effectiveCropRect(cropRect)
         self.segments = resolved
+        self.frameSize = frameSize
+        self.cropRect = resolvedCrop
         self.followPaths = resolved.map { segment in
             guard case .followCursor = segment.focusMode, let cursorTimeline else { return nil }
-            return CursorFollowPath(timeline: cursorTimeline, from: segment.startTime, to: segment.endTime)
+            return CursorFollowPath(
+                timeline: cursorTimeline,
+                from: segment.startTime,
+                to: segment.endTime,
+                cropRect: resolvedCrop
+            )
         }
+    }
+
+    /// Returns a `ZoomInterpolator` configured for `cropRect`, reusing `self` when the
+    /// effective crop rectangle already matches.
+    public func withCropRect(
+        _ cropRect: NormalizedRect?,
+        cursorTimeline: SmoothedCursorTimeline? = nil
+    ) -> ZoomInterpolator {
+        let resolvedCrop = CursorFollowPath.effectiveCropRect(cropRect)
+        if self.cropRect == resolvedCrop {
+            return self
+        }
+        return ZoomInterpolator(
+            segments: segments,
+            frameSize: frameSize,
+            cursorTimeline: cursorTimeline,
+            cropRect: resolvedCrop
+        )
     }
 
     // MARK: - Public API
@@ -146,7 +186,13 @@ public struct ZoomInterpolator: Sendable {
         let rawFocus: (x: Double, y: Double)
         switch segment.focusMode {
         case .followCursor:
-            rawFocus = followPaths[index]?.position(at: time) ?? cursorPosition ?? (x: 0.5, y: 0.5)
+            if let path = followPaths[index] {
+                rawFocus = path.position(at: time)
+            } else if let cursorPosition {
+                rawFocus = CursorFollowPath.mapToCroppedSpace(cursorPosition, cropRect: cropRect)
+            } else {
+                rawFocus = (x: 0.5, y: 0.5)
+            }
         case .manual(let x, let y):
             rawFocus = (x: x, y: y)
         }

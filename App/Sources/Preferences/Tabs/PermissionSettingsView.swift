@@ -52,6 +52,13 @@ struct PermissionSettingsView: View {
                         isGranted: viewModel.microphoneGranted,
                         showDivider: true
                     )
+                    permissionRow(
+                        kind: .speechRecognition,
+                        title: "Speech Recognition",
+                        subtitle: "Required for on-device subtitle transcription",
+                        isGranted: viewModel.speechRecognitionGranted,
+                        showDivider: true
+                    )
                 }
             }
         }
@@ -98,7 +105,7 @@ struct PermissionSettingsView: View {
     private func actionTitle(for kind: PermissionKind, isGranted: Bool) -> LocalizedStringKey {
         if isGranted { return "Open" }
         switch kind {
-        case .camera, .microphone:
+        case .camera, .microphone, .speechRecognition:
             return "Request"
         case .screenRecording, .accessibility, .inputMonitoring:
             return "Open"
@@ -108,7 +115,7 @@ struct PermissionSettingsView: View {
     private func actionIcon(for kind: PermissionKind, isGranted: Bool) -> String {
         if isGranted { return "gearshape" }
         switch kind {
-        case .camera, .microphone:
+        case .camera, .microphone, .speechRecognition:
             return "hand.tap"
         case .screenRecording, .accessibility, .inputMonitoring:
             return "gearshape"

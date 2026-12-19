@@ -1,14 +1,72 @@
 import AppKit
-import AVFoundation
+@preconcurrency import AVFoundation
 import AVKit
 import Observation
 import EditorKit
 import EffectsKit
 import ExportKit
+import MotionKit
 import SharedKit
+import SpeechKit
+import SwiftUI
+import TranslationKit
 
 @MainActor @Observable
 final class EditorCoordinator {
+
+    // MARK: - Inspector Tabs & Banners
+
+    enum InspectorTab: String, CaseIterable, Identifiable, Sendable {
+        case frameStyle
+        case effects
+        case audio
+        case subtitles
+        case motion
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .frameStyle: "Frame"
+            case .effects: "Effects"
+            case .audio: "Audio"
+            case .subtitles: "Subtitles"
+            case .motion: "Motion"
+            }
+        }
+
+        var systemImage: String {
+            switch self {
+            case .frameStyle: "rectangle.inset.filled"
+            case .effects: "sparkles"
+            case .audio: "speaker.wave.2"
+            case .subtitles: "captions.bubble"
+            case .motion: "wand.and.rays"
+            }
+        }
+    }
+
+    struct ExportCompletionBanner: Equatable, Identifiable, Sendable {
+        let id: UUID
+        let url: URL
+        let format: EditorOutputFormat
+        let copiedToClipboard: Bool
+        let completedAt: Date
+
+        init(
+            id: UUID = UUID(),
+            url: URL,
+            format: EditorOutputFormat,
+            copiedToClipboard: Bool,
+            completedAt: Date = Date()
+        ) {
+            self.id = id
+            self.url = url
+            self.format = format
+            self.copiedToClipboard = copiedToClipboard
+            self.completedAt = completedAt
+        }
+    }
 
     // MARK: - Project
 
@@ -17,34 +75,245 @@ final class EditorCoordinator {
 
     var project: RecordingProject {
         didSet {
+            if oldValue.subtitleCues != project.subtitleCues {
+                subtitleCuesRevision &+= 1
+            }
             handleProjectTelemetrySettingsChange(from: oldValue, to: project)
+            if oldValue.audioMix != project.audioMix {
+                scheduleAudioMixUpdate()
+            }
+            let trimsChanged = Self.trimRegionsChanged(oldValue.trimRegions, project.trimRegions)
+            if trimsChanged {
+                rebuildTrimCache()
+                scheduleCursorTimelineRebuild()
+            }
+            if oldValue.speedSegments != project.speedSegments || trimsChanged {
+                let mapper = TimelineMap(project: project)
+                syncLivePlaybackPitch(at: currentTime, mapper: mapper)
+                if isPlaying && !isHoldingFreezeFrame && !shouldResumePlaybackAfterSeek {
+                    let targetRate = Float(mapper.playbackRate(at: currentTime))
+                    if abs(player.rate - targetRate) > 0.01 {
+                        player.rate = targetRate
+                    }
+                }
+            }
         }
     }
-    let outputFormat: EditorOutputFormat
+
+    private static func trimRegionsChanged(_ lhs: [TrimRegion], _ rhs: [TrimRegion]) -> Bool {
+        lhs.count != rhs.count || zip(lhs, rhs).contains {
+            $0.id != $1.id || $0.startTime != $1.startTime || $0.endTime != $1.endTime
+        }
+    }
+    var outputFormat: EditorOutputFormat
+    var exportCodec: VideoCodec
+    var exportQuality: ExportQuality = .maximum
+    var selectedInspectorTab: InspectorTab = .frameStyle
 
     // MARK: - Playback
 
     let player: AVPlayer
     private(set) var isPlaying: Bool = false
+    private(set) var isHoldingFreezeFrame: Bool = false
     private(set) var currentTime: TimeInterval = 0
     private(set) var duration: TimeInterval = 0
+    private(set) var nominalFrameRate: Double = 30.0
+    /// Source video track's display orientation transform (e.g., 90°/180°/270° rotated
+    /// imported phone videos) applied in `MetalPreviewRenderer` before compositing.
+    private(set) var videoPreferredTransform: CGAffineTransform
+    @ObservationIgnored private let shouldResolveVideoPreferredTransform: Bool
     /// Incremented when a seek settles so Metal preview wakes on demand
     /// without observing 30Hz `currentTime` updates during playback.
     private(set) var seekRevision: Int = 0
 
-    // MARK: - Export state
+    // MARK: - Undo / Redo
+
+    private var undoStack = ProjectUndoStack(capacity: 60)
+    @ObservationIgnored private var undoGroupBaseline: RecordingProject?
+
+    var canUndo: Bool { undoStack.canUndo }
+    var canRedo: Bool { undoStack.canRedo }
+
+    func recordUndoSnapshot() {
+        undoStack.recordBeforeMutation(project)
+    }
+
+    func beginUndoGroup() {
+        if !undoStack.isCoalescing {
+            undoGroupBaseline = project
+        }
+        undoStack.beginCoalescedEdit(project)
+    }
+
+    func commitUndoGroup(changed: Bool? = nil) {
+        let didChange = changed ?? (undoGroupBaseline.map { $0 != project } ?? false)
+        undoGroupBaseline = nil
+        undoStack.commitCoalescedEdit(changed: didChange)
+    }
+
+    func undoableBinding<Value: Equatable>(
+        _ keyPath: WritableKeyPath<RecordingProject, Value>
+    ) -> Binding<Value> {
+        Binding(
+            get: { self.project[keyPath: keyPath] },
+            set: { newValue in
+                guard self.project[keyPath: keyPath] != newValue else { return }
+                self.recordUndoSnapshot()
+                self.project[keyPath: keyPath] = newValue
+            }
+        )
+    }
+
+    func coalescedUndoBinding<Value: Equatable>(
+        _ keyPath: WritableKeyPath<RecordingProject, Value>
+    ) -> Binding<Value> {
+        Binding(
+            get: { self.project[keyPath: keyPath] },
+            set: { newValue in
+                guard self.project[keyPath: keyPath] != newValue else { return }
+                if !self.undoStack.isCoalescing {
+                    self.recordUndoSnapshot()
+                }
+                self.project[keyPath: keyPath] = newValue
+            }
+        )
+    }
+
+    func handleUndoableSliderEditingChanged(_ editing: Bool) {
+        if editing {
+            beginUndoGroup()
+        } else {
+            let didChange = undoGroupBaseline.map { $0 != project } ?? false
+            commitUndoGroup(changed: didChange)
+        }
+    }
+
+    func undo() {
+        undoGroupBaseline = nil
+        guard let previous = undoStack.undo(current: project) else { return }
+        project = previous
+        reconcileSelectionsAfterProjectRestore()
+    }
+
+    func redo() {
+        undoGroupBaseline = nil
+        guard let next = undoStack.redo(current: project) else { return }
+        project = next
+        reconcileSelectionsAfterProjectRestore()
+    }
+
+    private func reconcileSelectionsAfterProjectRestore() {
+        if let id = selectedCutRegionID, !project.trimRegions.contains(where: { $0.id == id }) {
+            selectedCutRegionID = nil
+        }
+        if let id = selectedEffectSegmentID, !project.effectSegments.contains(where: { $0.id == id }) {
+            selectedEffectSegmentID = nil
+        }
+        if let id = selectedSpeedSegmentID, !project.speedSegments.contains(where: { $0.id == id }) {
+            selectedSpeedSegmentID = nil
+        }
+        if let id = selectedFreezeSegmentID, !project.freezeFrameSegments.contains(where: { $0.id == id }) {
+            selectedFreezeSegmentID = nil
+        }
+        if let id = selectedSubtitleCueID, !project.subtitleCues.contains(where: { $0.id == id }) {
+            selectedSubtitleCueID = nil
+        }
+        seekRevision &+= 1
+    }
+
+    // MARK: - Timeline Media (Thumbnails & Waveform) & Snapping
+
+    private(set) var timelineThumbnails: [TimelineThumbnailItem] = []
+    private(set) var audioWaveformPeaks: [Float] = []
+    private(set) var audioTrackCount: Int = 0
+    var showsAudioWaveform: Bool = true
+    var activeSnapGuideTime: TimeInterval?
+
+    func snapTime(
+        _ candidate: TimeInterval,
+        trackWidth: Double,
+        excludingID: UUID? = nil
+    ) -> TimeInterval {
+        let targets = TimelineSnapEngine.collectTargets(
+            project: project,
+            playheadTime: currentTime,
+            excludingID: excludingID
+        )
+        let result = TimelineSnapEngine.snap(
+            time: candidate,
+            targets: targets,
+            duration: duration,
+            trackWidth: trackWidth
+        )
+        activeSnapGuideTime = result.snappedTo
+        return max(0, min(duration, result.time))
+    }
+
+    func snapMovingSegmentStart(
+        _ proposedStart: TimeInterval,
+        segmentDuration: TimeInterval,
+        trackWidth: Double,
+        excludingID: UUID? = nil
+    ) -> TimeInterval {
+        let targets = TimelineSnapEngine.collectTargets(
+            project: project,
+            playheadTime: currentTime,
+            excludingID: excludingID
+        )
+        let result = TimelineSnapEngine.snapMovingSegment(
+            proposedStart: proposedStart,
+            segmentDuration: segmentDuration,
+            targets: targets,
+            timelineDuration: duration,
+            trackWidth: trackWidth
+        )
+        activeSnapGuideTime = result.snappedTo
+        return result.time
+    }
+
+    func clearSnapGuide() {
+        if activeSnapGuideTime != nil {
+            activeSnapGuideTime = nil
+        }
+    }
+
+    var effectiveOutputDuration: TimeInterval {
+        TimelineMap(project: project).outputDuration
+    }
+
+    // MARK: - Export State & Completion Banner
 
     var isExporting: Bool = false
     var exportProgress: Double = 0
     var exportStatusMessage: String?
+    var lastExportBanner: ExportCompletionBanner?
+
+    func dismissExportBanner() {
+        lastExportBanner = nil
+    }
+
+    func revealLastExportInFinder() {
+        guard let url = lastExportBanner?.url else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    // MARK: - Services, Translation Bridge & HTML Rasterizer
+
+    let translationBridge = AppleTranslationSessionBridge()
+    @ObservationIgnored let services: EditorServiceContainer
+    var htmlFrameRasterizer: (any HTMLFrameRasterizing)?
 
     // MARK: - Window lifecycle
 
-    /// Called when the editor should close itself (e.g. after a successful export).
+    /// Called when the editor should close itself (e.g. when the user closes the window).
     /// Set by the owner (RecordingCoordinator) to tear down the window.
     var onClose: (() -> Void)?
 
     func closeEditor() {
+        translationBridge.cancelPending()
+        if let rasterizer = htmlFrameRasterizer as? HTMLMotionRasterizer {
+            Task { await rasterizer.releaseWebViews() }
+        }
         onClose?()
     }
 
@@ -54,6 +323,16 @@ final class EditorCoordinator {
     @ObservationIgnored nonisolated(unsafe) private var endObserverToken: NSObjectProtocol?
     @ObservationIgnored private var seekCoalescer: SeekCoalescer?
     @ObservationIgnored private var playbackGeneration: UInt64 = 0
+    @ObservationIgnored private var lastObservedPlaybackTime: TimeInterval = 0
+    @ObservationIgnored private var shouldResumePlaybackAfterSeek: Bool = false
+    @ObservationIgnored nonisolated(unsafe) private var freezeHoldTask: Task<Void, Never>?
+    @ObservationIgnored nonisolated(unsafe) private var mediaLoadTask: Task<Void, Never>?
+    @ObservationIgnored nonisolated(unsafe) private var audioMixTask: Task<Void, Never>?
+    @ObservationIgnored nonisolated(unsafe) private var candidatePreviewTask: Task<Void, Never>?
+    @ObservationIgnored private var audioMixGeneration: UInt64 = 0
+    @ObservationIgnored private var subtitleCuesRevision: UInt64 = 0
+    @ObservationIgnored private var appliedLiveAudioTimePitchAlgorithm: AVAudioTimePitchAlgorithm?
+    @ObservationIgnored private var triggeredFreezeIDs: Set<UUID> = []
     let playerItem: AVPlayerItem
 
     @ObservationIgnored private var sortedTrimRegions: [TrimRegion] = []
@@ -66,15 +345,25 @@ final class EditorCoordinator {
     init(
         project: RecordingProject,
         outputFormat: EditorOutputFormat,
+        exportCodec: VideoCodec = AppSettings().recordingVideoCodec,
+        videoPreferredTransform: CGAffineTransform? = nil,
         telemetryLoader: @escaping TelemetryLoader = { try CursorTelemetry.load(from: $0) },
         autoZoomDetector: @escaping AutoZoomDetectorHandler = {
             AutoZoomDetector.detect(sortedTelemetry: $0, duration: $1)
-        }
+        },
+        services: EditorServiceContainer? = nil
     ) {
         self.project = project
         self.outputFormat = outputFormat
+        self.exportCodec = exportCodec
+        self.videoPreferredTransform = videoPreferredTransform ?? .identity
+        self.shouldResolveVideoPreferredTransform = (videoPreferredTransform == nil)
         self.telemetryLoader = telemetryLoader
         self.autoZoomDetector = autoZoomDetector
+        let resolvedServices = services ?? EditorServiceContainer.live(translationBridge: translationBridge)
+        self.services = resolvedServices
+        self.htmlFrameRasterizer = resolvedServices.htmlFrameRasterizer
+
         let asset = AVURLAsset(url: project.sourceVideoURL)
         self.playerItem = AVPlayerItem(asset: asset)
         self.player = AVPlayer(playerItem: playerItem)
@@ -94,21 +383,59 @@ final class EditorCoordinator {
                     completionHandler: completion
                 )
             },
-            onSeekSettled: { [weak self] _, _ in
-                self?.seekRevision &+= 1
+            onSeekSettled: { [weak self] request, _ in
+                guard let self else { return }
+                self.seekRevision &+= 1
+                guard self.shouldResumePlaybackAfterSeek,
+                      self.isPlaying,
+                      self.seekCoalescer?.pendingRequest == nil else {
+                    return
+                }
+                self.shouldResumePlaybackAfterSeek = false
+                let targetTime = request.time
+                self.currentTime = targetTime
+                self.lastObservedPlaybackTime = targetTime
+                let mapper = TimelineMap(project: self.project)
+                self.syncLivePlaybackPitch(at: targetTime, mapper: mapper)
+                if targetTime >= self.effectiveEndTime - 0.03 {
+                    if self.triggerTerminalFreezeIfNeeded(mapper: mapper) {
+                        return
+                    }
+                    self.pause()
+                    self.currentTime = self.effectiveEndTime
+                    return
+                }
+                if let targetFreeze = mapper.freezeSegment(
+                    at: targetTime,
+                    excluding: self.triggeredFreezeIDs
+                ) {
+                    self.currentTime = targetFreeze.sourceTime
+                    self.lastObservedPlaybackTime = targetFreeze.sourceTime
+                    self.triggerFreezeHold(for: targetFreeze)
+                } else {
+                    let rate = Float(mapper.playbackRate(at: targetTime))
+                    self.player.playImmediately(atRate: rate)
+                }
             }
         )
 
         rebuildTrimCache()
+        syncLivePlaybackPitch(at: currentTime)
         setupTimeObserver()
         setupEndObserver()
         startInitialTelemetryPipeline()
+        startTimelineMediaLoad()
+        scheduleAudioMixUpdate()
     }
 
     deinit {
         telemetryLoadTask?.cancel()
         cursorTimelineTask?.cancel()
         cursorOverlayProviderTask?.cancel()
+        mediaLoadTask?.cancel()
+        audioMixTask?.cancel()
+        freezeHoldTask?.cancel()
+        candidatePreviewTask?.cancel()
         if let timeObserver {
             player.removeTimeObserver(timeObserver)
         }
@@ -117,13 +444,128 @@ final class EditorCoordinator {
         }
     }
 
-    // MARK: - Playback Controls
+    private func startTimelineMediaLoad() {
+        mediaLoadTask?.cancel()
+        let url = project.sourceVideoURL
+        let videoDuration = duration
+        let loader = services.mediaLoader
+        let resolveTransform = shouldResolveVideoPreferredTransform
+
+        mediaLoadTask = Task { [weak self] in
+            let asset = AVURLAsset(url: url)
+            let videoTrack = try? await asset.loadTracks(withMediaType: .video).first
+            let fps: Double
+            if let videoTrack,
+               let nominal = try? await videoTrack.load(.nominalFrameRate),
+               nominal > 1 {
+                fps = Double(nominal)
+            } else {
+                fps = 30.0
+            }
+
+            if resolveTransform, let videoTrack {
+                let loadedTransform = (try? await videoTrack.load(.preferredTransform)) ?? .identity
+                let loadedNaturalSize = (try? await videoTrack.load(.naturalSize)) ?? .zero
+                if !Task.isCancelled, let self {
+                    self.nominalFrameRate = fps
+                    self.videoPreferredTransform = loadedTransform
+                    let orientedSize = MetalPreviewRenderer.orientedVideoSize(
+                        naturalSize: loadedNaturalSize,
+                        preferredTransform: loadedTransform
+                    )
+                    if orientedSize.width > 0, orientedSize.height > 0,
+                       self.project.videoSize == loadedNaturalSize,
+                       self.project.videoSize != orientedSize {
+                        self.project.videoSize = orientedSize
+                        if self.project.recordingAreaSize == loadedNaturalSize {
+                            self.project.recordingAreaSize = orientedSize
+                        }
+                    }
+                }
+            }
+
+            let media = await loader(url, videoDuration)
+            guard !Task.isCancelled, let self else { return }
+            self.nominalFrameRate = fps
+            self.timelineThumbnails = media.thumbnails
+            self.audioWaveformPeaks = media.waveformPeaks
+            self.audioTrackCount = media.audioTrackCount
+        }
+    }
+
+    private func syncLivePlaybackPitch(
+        at sourceTime: TimeInterval,
+        mapper: TimelineMap? = nil,
+        forceAudioMixUpdate: Bool = false
+    ) {
+        let resolvedMapper = mapper ?? TimelineMap(project: project)
+        let preservesPitch = resolvedMapper.preservesPitch(at: sourceTime)
+        let targetAlgorithm: AVAudioTimePitchAlgorithm = preservesPitch ? .timeDomain : .varispeed
+
+        if playerItem.audioTimePitchAlgorithm != targetAlgorithm {
+            playerItem.audioTimePitchAlgorithm = targetAlgorithm
+        }
+
+        if appliedLiveAudioTimePitchAlgorithm != targetAlgorithm || forceAudioMixUpdate {
+            appliedLiveAudioTimePitchAlgorithm = targetAlgorithm
+            if let currentMix = playerItem.audioMix {
+                playerItem.audioMix = AudioMixHelper.applyingAudioTimePitchAlgorithm(
+                    targetAlgorithm,
+                    to: currentMix
+                )
+            }
+        }
+    }
+
+    func scheduleAudioMixUpdate() {
+        audioMixTask?.cancel()
+        audioMixGeneration &+= 1
+        let generation = audioMixGeneration
+        let asset = playerItem.asset
+        let settings = project.audioMix
+        let builder = services.liveAudioMixBuilder
+
+        audioMixTask = Task { [weak self] in
+            let mix = await builder(asset, settings)
+            guard !Task.isCancelled, let self, self.audioMixGeneration == generation else { return }
+            let targetAlgorithm: AVAudioTimePitchAlgorithm = TimelineMap(project: self.project)
+                .preservesPitch(at: self.currentTime) ? .timeDomain : .varispeed
+            if self.playerItem.audioTimePitchAlgorithm != targetAlgorithm {
+                self.playerItem.audioTimePitchAlgorithm = targetAlgorithm
+            }
+            self.appliedLiveAudioTimePitchAlgorithm = targetAlgorithm
+            if let mix {
+                self.playerItem.audioMix = AudioMixHelper.applyingAudioTimePitchAlgorithm(
+                    targetAlgorithm,
+                    to: mix
+                )
+            } else {
+                self.playerItem.audioMix = nil
+            }
+        }
+    }
+
+    /// Awaits any in-flight live audio-mix rebuild task (used by unit tests).
+    func waitForAudioMixReady() async {
+        while true {
+            let gen = audioMixGeneration
+            guard let task = audioMixTask else { break }
+            await task.value
+            if audioMixGeneration == gen { break }
+        }
+    }
+
+    // MARK: - Playback Controls & Keyboard Navigation
 
     func togglePlayback() {
         if isPlaying { pause() } else { play() }
     }
 
     func play(from time: TimeInterval? = nil) {
+        shouldResumePlaybackAfterSeek = false
+        cancelFreezeHold()
+        candidatePreviewTask?.cancel()
+
         if let time {
             let clamped = max(0, min(duration, time))
             currentTime = skipTrimRegions(from: clamped)
@@ -135,18 +577,19 @@ final class EditorCoordinator {
         // Determine where to begin playback
         var playFrom = currentTime
 
-        // If at or past effective end, restart from beginning
+        // If at or past effective end, restart from effectiveStartTime
         if playFrom >= end - 0.05 {
-            playFrom = start + 0.1
+            playFrom = start
         }
-        // If at or before effective start (inside head trim), jump past it
-        else if playFrom <= start + 0.05 {
-            playFrom = start + 0.1
+        // If before effective start (inside head trim), jump to effectiveStartTime
+        else if playFrom < start {
+            playFrom = start
         }
 
         seekCoalescer?.cancelPending()
         playbackGeneration &+= 1
         let expectedGeneration = playbackGeneration
+        triggeredFreezeIDs.removeAll()
 
         let cmTime = CMTime(seconds: playFrom, preferredTimescale: 600)
         let capturedTime = playFrom
@@ -155,29 +598,69 @@ final class EditorCoordinator {
             Task { @MainActor [capturedTime, expectedGeneration] in
                 guard self.playbackGeneration == expectedGeneration else { return }
                 self.currentTime = capturedTime
-                self.player.play()
+                self.lastObservedPlaybackTime = capturedTime
+                let mapper = TimelineMap(project: self.project)
+                self.syncLivePlaybackPitch(at: capturedTime, mapper: mapper)
                 self.isPlaying = true
+                if let initialFreeze = mapper.freezeSegment(
+                    at: capturedTime,
+                    excluding: self.triggeredFreezeIDs
+                ) {
+                    self.currentTime = initialFreeze.sourceTime
+                    self.lastObservedPlaybackTime = initialFreeze.sourceTime
+                    self.triggerFreezeHold(for: initialFreeze)
+                } else {
+                    let rate = Float(mapper.playbackRate(at: capturedTime))
+                    self.player.playImmediately(atRate: rate)
+                }
             }
         }
     }
 
     func pause() {
+        shouldResumePlaybackAfterSeek = false
+        cancelFreezeHold()
+        candidatePreviewTask?.cancel()
         playbackGeneration &+= 1
         player.pause()
         isPlaying = false
     }
 
     func seek(to time: TimeInterval, exact: Bool = true) {
+        let wasHoldingFreeze = isHoldingFreezeFrame
+        cancelFreezeHold()
+        if isPlaying && (wasHoldingFreeze || shouldResumePlaybackAfterSeek) {
+            shouldResumePlaybackAfterSeek = true
+        }
         let clamped = max(0, min(duration, time))
         let adjusted = skipTrimRegions(from: clamped)
         playbackGeneration &+= 1
         currentTime = adjusted
+        lastObservedPlaybackTime = adjusted
+        triggeredFreezeIDs.removeAll()
+        syncLivePlaybackPitch(at: adjusted)
         seekCoalescer?.requestSeek(to: adjusted, exact: exact)
     }
 
     /// Coalesced approximate seek for interactive scrubbing/dragging.
     func scrub(to time: TimeInterval) {
         seek(to: time, exact: false)
+    }
+
+    /// Steps backward or forward by a single video frame (`←` / `→`).
+    func stepFrame(forward: Bool) {
+        if isPlaying { pause() }
+        let frameDuration = 1.0 / max(1.0, nominalFrameRate)
+        let delta = forward ? frameDuration : -frameDuration
+        let target = max(0, min(duration, currentTime + delta))
+        seek(to: target, exact: true)
+    }
+
+    /// Jumps backward or forward by `delta` seconds (`⇧←` / `⇧→`).
+    func jumpSeconds(_ delta: TimeInterval) {
+        if isPlaying { pause() }
+        let target = max(0, min(duration, currentTime + delta))
+        seek(to: target, exact: true)
     }
 
     /// Issues a final frame-accurate seek at `currentTime` if the most recent
@@ -187,7 +670,224 @@ final class EditorCoordinator {
         seek(to: currentTime, exact: true)
     }
 
-    // MARK: - Trim
+    private func cancelFreezeHold() {
+        freezeHoldTask?.cancel()
+        freezeHoldTask = nil
+        isHoldingFreezeFrame = false
+    }
+
+    private func triggerTerminalFreezeIfNeeded(mapper: TimelineMap) -> Bool {
+        let pendingFreeze = mapper.crossedFreezeSegment(
+            from: lastObservedPlaybackTime,
+            to: effectiveEndTime,
+            excluding: triggeredFreezeIDs
+        ) ?? mapper.freezeSegment(
+            at: effectiveEndTime,
+            excluding: triggeredFreezeIDs
+        )
+        guard let pendingFreeze else { return false }
+        currentTime = pendingFreeze.sourceTime
+        lastObservedPlaybackTime = pendingFreeze.sourceTime
+        triggerFreezeHold(for: pendingFreeze)
+        return true
+    }
+
+    private func triggerFreezeHold(for segment: FreezeFrameSegment) {
+        freezeHoldTask?.cancel()
+        freezeHoldTask = nil
+        seekCoalescer?.cancelPending()
+        triggeredFreezeIDs.insert(segment.id)
+        isHoldingFreezeFrame = true
+        player.pause()
+        let holdGeneration = playbackGeneration
+        let holdDuration = max(0.05, segment.duration)
+        let targetCMTime = CMTime(seconds: segment.sourceTime, preferredTimescale: 600)
+
+        freezeHoldTask = Task { [weak self, weak player = self.player] in
+            if let player {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    player.seek(
+                        to: targetCMTime,
+                        toleranceBefore: .zero,
+                        toleranceAfter: .zero
+                    ) { _ in
+                        continuation.resume()
+                    }
+                }
+            }
+            do {
+                guard !Task.isCancelled, let self, self.isPlaying, self.playbackGeneration == holdGeneration else {
+                    return
+                }
+                self.currentTime = segment.sourceTime
+                self.lastObservedPlaybackTime = segment.sourceTime
+                self.seekRevision &+= 1
+            }
+
+            try? await Task.sleep(for: .seconds(holdDuration))
+            guard !Task.isCancelled, let self, self.isPlaying, self.playbackGeneration == holdGeneration else {
+                return
+            }
+            let mapper = TimelineMap(project: self.project)
+            if let nextSameTimeFreeze = mapper.freezeSegment(
+                at: segment.sourceTime,
+                excluding: self.triggeredFreezeIDs
+            ) {
+                self.currentTime = nextSameTimeFreeze.sourceTime
+                self.lastObservedPlaybackTime = nextSameTimeFreeze.sourceTime
+                self.triggerFreezeHold(for: nextSameTimeFreeze)
+                return
+            }
+            let resumeTarget = self.skipTrimRegions(from: segment.sourceTime)
+            if resumeTarget >= self.effectiveEndTime - 0.03 {
+                if self.triggerTerminalFreezeIfNeeded(mapper: mapper) {
+                    return
+                }
+                self.pause()
+                self.currentTime = self.effectiveEndTime
+                return
+            }
+            if resumeTarget - segment.sourceTime > 0.05 {
+                if let exitFreeze = mapper.freezeSegment(
+                    at: resumeTarget,
+                    excluding: self.triggeredFreezeIDs
+                ) {
+                    self.currentTime = exitFreeze.sourceTime
+                    self.lastObservedPlaybackTime = exitFreeze.sourceTime
+                    self.triggerFreezeHold(for: exitFreeze)
+                    return
+                }
+                let resumeCMTime = CMTime(seconds: resumeTarget, preferredTimescale: 600)
+                if let player {
+                    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                        player.seek(
+                            to: resumeCMTime,
+                            toleranceBefore: .zero,
+                            toleranceAfter: .zero
+                        ) { _ in
+                            continuation.resume()
+                        }
+                    }
+                }
+                guard !Task.isCancelled, self.isPlaying, self.playbackGeneration == holdGeneration else {
+                    return
+                }
+                self.isHoldingFreezeFrame = false
+                self.currentTime = resumeTarget
+                self.lastObservedPlaybackTime = resumeTarget
+                self.seekRevision &+= 1
+                let resumeMapper = TimelineMap(project: self.project)
+                self.syncLivePlaybackPitch(at: resumeTarget, mapper: resumeMapper)
+                let targetRate = Float(resumeMapper.playbackRate(at: resumeTarget))
+                self.player.playImmediately(atRate: targetRate)
+                return
+            }
+            self.isHoldingFreezeFrame = false
+            self.currentTime = segment.sourceTime
+            self.lastObservedPlaybackTime = segment.sourceTime
+            self.syncLivePlaybackPitch(at: segment.sourceTime, mapper: mapper)
+            let rate = Float(mapper.playbackRate(at: segment.sourceTime))
+            self.player.playImmediately(atRate: rate)
+        }
+    }
+
+    // MARK: - Selection Management
+
+    var selectedCutRegionID: UUID?
+    var selectedEffectSegmentID: UUID?
+    var selectedSpeedSegmentID: UUID?
+    var selectedFreezeSegmentID: UUID?
+    var selectedSubtitleCueID: UUID?
+    var isCropModeActive: Bool = false
+
+    var selectedCutRegion: TrimRegion? {
+        guard let id = selectedCutRegionID else { return nil }
+        return project.trimRegions.first { $0.id == id }
+    }
+
+    var selectedEffectSegment: RecordingEffectSegment? {
+        guard let id = selectedEffectSegmentID else { return nil }
+        return project.effectSegments.first { $0.id == id }
+    }
+
+    var selectedSpeedSegment: SpeedSegment? {
+        guard let id = selectedSpeedSegmentID else { return nil }
+        return project.speedSegments.first { $0.id == id }
+    }
+
+    var selectedFreezeSegment: FreezeFrameSegment? {
+        guard let id = selectedFreezeSegmentID else { return nil }
+        return project.freezeFrameSegments.first { $0.id == id }
+    }
+
+    var selectedSubtitleCue: SubtitleCue? {
+        guard let id = selectedSubtitleCueID else { return nil }
+        return project.subtitleCues.first { $0.id == id }
+    }
+
+    func clearSelection() {
+        selectedCutRegionID = nil
+        selectedEffectSegmentID = nil
+        selectedSpeedSegmentID = nil
+        selectedFreezeSegmentID = nil
+        selectedSubtitleCueID = nil
+    }
+
+    func selectCut(_ id: UUID?) {
+        clearSelection()
+        selectedCutRegionID = id
+        if id != nil { selectedInspectorTab = .effects }
+    }
+
+    func selectEffect(_ id: UUID?) {
+        clearSelection()
+        selectedEffectSegmentID = id
+        if let id, let segment = project.effectSegments.first(where: { $0.id == id }) {
+            isCropModeActive = false
+            selectedInspectorTab = segment.kind == .htmlOverlay ? .motion : .effects
+        }
+    }
+
+    func selectSpeed(_ id: UUID?) {
+        clearSelection()
+        selectedSpeedSegmentID = id
+        if id != nil { selectedInspectorTab = .effects }
+    }
+
+    func selectFreeze(_ id: UUID?) {
+        clearSelection()
+        selectedFreezeSegmentID = id
+        if id != nil { selectedInspectorTab = .effects }
+    }
+
+    func selectSubtitleCue(_ id: UUID?) {
+        clearSelection()
+        selectedSubtitleCueID = id
+        if id != nil { selectedInspectorTab = .subtitles }
+    }
+
+    // MARK: - Markers
+
+    func addMarker(at time: TimeInterval, label: String = "") {
+        recordUndoSnapshot()
+        let clamped = max(0, min(duration, time))
+        let marker = RecordingMarker(time: clamped, label: label)
+        project.markers.append(marker)
+        project.markers.sort { $0.time < $1.time }
+    }
+
+    func removeMarker(id: UUID) {
+        recordUndoSnapshot()
+        project.markers.removeAll { $0.id == id }
+    }
+
+    func updateMarker(id: UUID, label: String) {
+        guard let idx = project.markers.firstIndex(where: { $0.id == id }) else { return }
+        recordUndoSnapshot()
+        project.markers[idx].label = label
+    }
+
+    // MARK: - Trim & Cut
 
     private func rebuildTrimCache() {
         let sorted = project.trimRegions.sorted { $0.startTime < $1.startTime }
@@ -219,6 +919,7 @@ final class EditorCoordinator {
     }
 
     func setHeadTrim(to time: TimeInterval, exact: Bool = true) {
+        recordUndoSnapshot()
         project.trimRegions.removeAll { $0.startTime < 0.01 }
         if time > 0.01 {
             project.trimRegions.append(
@@ -232,6 +933,7 @@ final class EditorCoordinator {
     }
 
     func setTailTrim(to time: TimeInterval, exact: Bool = true) {
+        recordUndoSnapshot()
         project.trimRegions.removeAll { $0.endTime >= duration - 0.01 }
         if time < duration - 0.01 {
             project.trimRegions.append(
@@ -245,6 +947,7 @@ final class EditorCoordinator {
     }
 
     func removeTrimRegion(id: UUID) {
+        recordUndoSnapshot()
         project.trimRegions.removeAll { $0.id == id }
         rebuildTrimCache()
         if selectedCutRegionID == id { selectedCutRegionID = nil }
@@ -253,25 +956,19 @@ final class EditorCoordinator {
     func addCut(at time: TimeInterval) {
         let dur = min(1.0, duration - time)
         guard dur > 0.2 else { return }
+        recordUndoSnapshot()
         let region = TrimRegion(startTime: time, endTime: time + dur)
         project.trimRegions.append(region)
         rebuildTrimCache()
-        selectedCutRegionID = region.id
-        selectedEffectSegmentID = nil
+        selectCut(region.id)
         if currentTime >= region.startTime && currentTime < region.endTime {
             seek(to: region.endTime)
         }
     }
 
-    var selectedCutRegionID: UUID?
-
-    var selectedCutRegion: TrimRegion? {
-        guard let id = selectedCutRegionID else { return nil }
-        return project.trimRegions.first { $0.id == id }
-    }
-
     func moveCutRegion(id: UUID, to newStart: TimeInterval, exact: Bool = true) {
         guard let index = project.trimRegions.firstIndex(where: { $0.id == id }) else { return }
+        recordUndoSnapshot()
         let dur = project.trimRegions[index].duration
         let clamped = max(0, min(duration - dur, newStart))
         project.trimRegions[index].startTime = clamped
@@ -284,6 +981,7 @@ final class EditorCoordinator {
 
     func resizeCutRegion(id: UUID, newStart: TimeInterval? = nil, newEnd: TimeInterval? = nil) {
         guard let index = project.trimRegions.firstIndex(where: { $0.id == id }) else { return }
+        recordUndoSnapshot()
         if let newStart {
             project.trimRegions[index].startTime = max(0, min(project.trimRegions[index].endTime - 0.2, newStart))
         }
@@ -304,39 +1002,215 @@ final class EditorCoordinator {
         return min(result, duration)
     }
 
-    // MARK: - Timeline Effects
+    // MARK: - Speed & Freeze Frame Segments
 
-    var selectedEffectSegmentID: UUID?
-
-    var selectedEffectSegment: RecordingEffectSegment? {
-        guard let id = selectedEffectSegmentID else { return nil }
-        return project.effectSegments.first { $0.id == id }
+    func addSpeedSegment(at time: TimeInterval, rate: Double = 2.0) {
+        let clampedStart = max(0, min(duration - 0.3, time))
+        let dur = min(3.0, duration - clampedStart)
+        guard dur >= 0.3 else { return }
+        recordUndoSnapshot()
+        let clampedRate = max(SpeedSegment.minRate, min(SpeedSegment.maxRate, rate))
+        let segment = SpeedSegment(
+            startTime: clampedStart,
+            endTime: clampedStart + dur,
+            rate: clampedRate,
+            preservesPitch: true
+        )
+        project.speedSegments.append(segment)
+        project.speedSegments.sort { $0.startTime < $1.startTime }
+        selectSpeed(segment.id)
     }
+
+    func moveSpeedSegment(id: UUID, to newStart: TimeInterval) {
+        guard let idx = project.speedSegments.firstIndex(where: { $0.id == id }) else { return }
+        recordUndoSnapshot()
+        let dur = project.speedSegments[idx].sourceDuration
+        let clamped = max(0, min(duration - dur, newStart))
+        project.speedSegments[idx].startTime = clamped
+        project.speedSegments[idx].endTime = clamped + dur
+    }
+
+    func resizeSpeedSegment(id: UUID, newStart: TimeInterval? = nil, newEnd: TimeInterval? = nil) {
+        guard let idx = project.speedSegments.firstIndex(where: { $0.id == id }) else { return }
+        recordUndoSnapshot()
+        if let newStart {
+            project.speedSegments[idx].startTime = max(0, min(project.speedSegments[idx].endTime - 0.25, newStart))
+        }
+        if let newEnd {
+            project.speedSegments[idx].endTime = min(duration, max(project.speedSegments[idx].startTime + 0.25, newEnd))
+        }
+    }
+
+    func setSpeedRate(id: UUID, rate: Double) {
+        guard let idx = project.speedSegments.firstIndex(where: { $0.id == id }) else { return }
+        recordUndoSnapshot()
+        project.speedSegments[idx].rate = max(SpeedSegment.minRate, min(SpeedSegment.maxRate, rate))
+    }
+
+    func setSpeedPreservesPitch(id: UUID, preservesPitch: Bool) {
+        guard let idx = project.speedSegments.firstIndex(where: { $0.id == id }) else { return }
+        recordUndoSnapshot()
+        project.speedSegments[idx].preservesPitch = preservesPitch
+    }
+
+    func removeSpeedSegment(id: UUID) {
+        recordUndoSnapshot()
+        project.speedSegments.removeAll { $0.id == id }
+        if selectedSpeedSegmentID == id { selectedSpeedSegmentID = nil }
+    }
+
+    func addFreezeFrame(at time: TimeInterval, duration holdDuration: TimeInterval = 2.0) {
+        guard duration > 0 else { return }
+        recordUndoSnapshot()
+        let clamped = max(0, min(duration, time))
+        let segment = FreezeFrameSegment(sourceTime: clamped, duration: max(0.25, min(10.0, holdDuration)))
+        project.freezeFrameSegments.append(segment)
+        project.freezeFrameSegments.sort { $0.sourceTime < $1.sourceTime }
+        selectFreeze(segment.id)
+    }
+
+    func moveFreezeFrame(id: UUID, to newSourceTime: TimeInterval) {
+        guard let idx = project.freezeFrameSegments.firstIndex(where: { $0.id == id }) else { return }
+        recordUndoSnapshot()
+        project.freezeFrameSegments[idx].sourceTime = max(0, min(duration, newSourceTime))
+    }
+
+    func setFreezeDuration(id: UUID, duration holdDuration: TimeInterval) {
+        guard let idx = project.freezeFrameSegments.firstIndex(where: { $0.id == id }) else { return }
+        recordUndoSnapshot()
+        project.freezeFrameSegments[idx].duration = max(0.25, min(10.0, holdDuration))
+    }
+
+    func removeFreezeFrame(id: UUID) {
+        recordUndoSnapshot()
+        project.freezeFrameSegments.removeAll { $0.id == id }
+        if selectedFreezeSegmentID == id { selectedFreezeSegmentID = nil }
+    }
+
+    // MARK: - Timeline Effects
 
     func addZoomSegment(at time: TimeInterval) {
         let dur = min(3.0, self.duration - time)
         guard dur > 0.5 else { return }
+        recordUndoSnapshot()
         let segment = RecordingEffectSegment(
             startTime: time,
             endTime: time + dur,
             payload: .zoom(ZoomEffectPayload(zoomLevel: 1.5, focusMode: .followCursor))
         )
         project.effectSegments.append(segment)
-        selectedEffectSegmentID = segment.id
-        selectedCutRegionID = nil
+        selectEffect(segment.id)
     }
 
     func addBlurEffect(at time: TimeInterval) {
         let dur = min(3.0, self.duration - time)
         guard dur > 0.5 else { return }
+        recordUndoSnapshot()
         let segment = RecordingEffectSegment(
             startTime: time,
             endTime: time + dur,
             payload: .blur(BlurEffectPayload())
         )
         project.effectSegments.append(segment)
-        selectedEffectSegmentID = segment.id
-        selectedCutRegionID = nil
+        selectEffect(segment.id)
+    }
+
+    func addSpotlightEffect(at time: TimeInterval) {
+        let dur = min(3.0, self.duration - time)
+        guard dur > 0.5 else { return }
+        recordUndoSnapshot()
+        let segment = RecordingEffectSegment(
+            startTime: time,
+            endTime: time + dur,
+            payload: .spotlight(SpotlightEffectPayload())
+        )
+        project.effectSegments.append(segment)
+        selectEffect(segment.id)
+    }
+
+    func addMotion3DEffect(at time: TimeInterval) {
+        let dur = min(3.0, self.duration - time)
+        guard dur > 0.5 else { return }
+        recordUndoSnapshot()
+        let segment = RecordingEffectSegment(
+            startTime: time,
+            endTime: time + dur,
+            payload: .motion3d(Motion3DEffectPayload())
+        )
+        project.effectSegments.append(segment)
+        selectEffect(segment.id)
+    }
+
+    func addStickerEffect(
+        at time: TimeInterval,
+        assetIdentifier: String = "badge.star",
+        customImagePath: String? = nil
+    ) {
+        let dur = min(3.0, self.duration - time)
+        guard dur > 0.5 else { return }
+        recordUndoSnapshot()
+        let segment = RecordingEffectSegment(
+            startTime: time,
+            endTime: time + dur,
+            payload: .sticker(
+                StickerEffectPayload(
+                    assetIdentifier: assetIdentifier,
+                    customImagePath: customImagePath
+                )
+            )
+        )
+        project.effectSegments.append(segment)
+        selectEffect(segment.id)
+    }
+
+    func addHTMLOverlay(template: BuiltInMotionTemplate, at time: TimeInterval) {
+        let start = max(0, min(duration - 0.5, time))
+        let dur = min(template.defaultDuration, duration - start)
+        guard dur >= 0.5 else { return }
+        recordUndoSnapshot()
+        let payload = template.makeDefaultPayload()
+        let segment = RecordingEffectSegment(
+            startTime: start,
+            endTime: start + dur,
+            payload: .htmlOverlay(payload)
+        )
+        project.effectSegments.append(segment)
+        selectEffect(segment.id)
+    }
+
+    func addCustomHTMLOverlay(
+        html: String,
+        templateID: String,
+        schema: [HTMLParamSchema],
+        at time: TimeInterval
+    ) {
+        let start = max(0, min(duration - 0.5, time))
+        let dur = min(3.5, duration - start)
+        guard dur >= 0.5 else { return }
+        recordUndoSnapshot()
+        let defaults = HTMLMotionContract.defaultParameters(from: schema)
+        let payload = HTMLOverlayPayload(
+            templateID: templateID,
+            customHTMLContent: html,
+            parameters: defaults,
+            rect: NormalizedRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8)
+        )
+        let segment = RecordingEffectSegment(
+            startTime: start,
+            endTime: start + dur,
+            payload: .htmlOverlay(payload)
+        )
+        project.effectSegments.append(segment)
+        selectEffect(segment.id)
+    }
+
+    func paramSchema(for payload: HTMLOverlayPayload) -> [HTMLParamSchema] {
+        if let customHTML = payload.customHTMLContent,
+           let parsed = try? HTMLMotionContract.parseSchema(from: customHTML),
+           !parsed.isEmpty {
+            return parsed
+        }
+        return BuiltInMotionTemplates.schema(forTemplateID: payload.templateID)
     }
 
     // MARK: - Auto-zoom
@@ -384,16 +1258,14 @@ final class EditorCoordinator {
     }
 
     private func applyAutoZoomSegments(_ suggested: [ZoomSegment]) -> Int {
-        // Build the final segment list locally and assign once so `@Observable`
-        // fires a single notification, avoiding visible intermediate-state
-        // diffs in the timeline.
+        recordUndoSnapshot()
         var updated = project.zoomSegments.filter { $0.source != .auto }
         updated.append(contentsOf: suggested)
         updated.sort { $0.startTime < $1.startTime }
         project.zoomSegments = updated
 
         if let selID = selectedEffectSegmentID,
-           !updated.contains(where: { $0.id == selID }) {
+           !project.effectSegments.contains(where: { $0.id == selID }) {
             selectedEffectSegmentID = nil
         }
 
@@ -401,12 +1273,14 @@ final class EditorCoordinator {
     }
 
     func removeEffectSegment(id: UUID) {
+        recordUndoSnapshot()
         project.effectSegments.removeAll { $0.id == id }
         if selectedEffectSegmentID == id { selectedEffectSegmentID = nil }
     }
 
     func moveEffectSegment(id: UUID, to newStart: TimeInterval) {
         guard let index = project.effectSegments.firstIndex(where: { $0.id == id }) else { return }
+        recordUndoSnapshot()
         let dur = project.effectSegments[index].duration
         let clamped = max(0, min(duration - dur, newStart))
         project.effectSegments[index].startTime = clamped
@@ -415,6 +1289,7 @@ final class EditorCoordinator {
 
     func resizeEffectSegment(id: UUID, newStart: TimeInterval? = nil, newEnd: TimeInterval? = nil) {
         guard let index = project.effectSegments.firstIndex(where: { $0.id == id }) else { return }
+        recordUndoSnapshot()
         if let newStart {
             project.effectSegments[index].startTime = max(0, min(project.effectSegments[index].endTime - 0.5, newStart))
         }
@@ -426,6 +1301,7 @@ final class EditorCoordinator {
     func setZoomLevel(id: UUID, level: Double) {
         guard let index = project.effectSegments.firstIndex(where: { $0.id == id }),
               case .zoom(var payload) = project.effectSegments[index].payload else { return }
+        recordUndoSnapshot()
         payload.zoomLevel = max(1.25, min(5.0, level))
         project.effectSegments[index].payload = .zoom(payload)
     }
@@ -433,6 +1309,7 @@ final class EditorCoordinator {
     func setZoomFocusMode(id: UUID, mode: ZoomFocusMode) {
         guard let index = project.effectSegments.firstIndex(where: { $0.id == id }),
               case .zoom(var payload) = project.effectSegments[index].payload else { return }
+        recordUndoSnapshot()
         payload.focusMode = mode
         project.effectSegments[index].payload = .zoom(payload)
     }
@@ -440,15 +1317,339 @@ final class EditorCoordinator {
     func setBlurRadius(id: UUID, radius: Double) {
         guard let index = project.effectSegments.firstIndex(where: { $0.id == id }),
               case .blur(var payload) = project.effectSegments[index].payload else { return }
+        recordUndoSnapshot()
         payload.radius = max(2, min(48, radius))
         project.effectSegments[index].payload = .blur(payload)
     }
 
     func setBlurRect(id: UUID, rect: NormalizedRect) {
+        setEffectRect(id: id, rect: rect)
+    }
+
+    /// Unified rect updater serving Blur, Spotlight, Sticker, and HTML Overlay regions.
+    func setEffectRect(id: UUID, rect: NormalizedRect) {
         guard let index = project.effectSegments.firstIndex(where: { $0.id == id }),
-              case .blur(var payload) = project.effectSegments[index].payload else { return }
-        payload.rect = rect.clamped(minSize: 0.04)
-        project.effectSegments[index].payload = .blur(payload)
+              project.effectSegments[index].payload.regionRect != nil else { return }
+        let clamped = rect.clamped(minSize: 0.04)
+        recordUndoSnapshot()
+        project.effectSegments[index].payload.regionRect = clamped
+    }
+
+    func updateSpotlight(
+        id: UUID,
+        dimOpacity: Double? = nil,
+        cornerRadius: Double? = nil,
+        feather: Double? = nil
+    ) {
+        guard let index = project.effectSegments.firstIndex(where: { $0.id == id }),
+              case .spotlight(var payload) = project.effectSegments[index].payload else { return }
+        recordUndoSnapshot()
+        if let dimOpacity { payload.dimOpacity = max(0, min(0.95, dimOpacity)) }
+        if let cornerRadius { payload.cornerRadius = max(0, min(80, cornerRadius)) }
+        if let feather { payload.feather = max(0, min(60, feather)) }
+        project.effectSegments[index].payload = .spotlight(payload)
+    }
+
+    func updateMotion3D(
+        id: UUID,
+        tiltX: Double? = nil,
+        tiltY: Double? = nil,
+        pushScale: Double? = nil,
+        easeIn: TimeInterval? = nil,
+        easeOut: TimeInterval? = nil
+    ) {
+        guard let index = project.effectSegments.firstIndex(where: { $0.id == id }),
+              case .motion3d(var payload) = project.effectSegments[index].payload else { return }
+        recordUndoSnapshot()
+        if let tiltX { payload.tiltX = max(-25, min(25, tiltX)) }
+        if let tiltY { payload.tiltY = max(-25, min(25, tiltY)) }
+        if let pushScale { payload.pushScale = max(0.85, min(1.35, pushScale)) }
+        if let easeIn { payload.easeIn = max(0.05, min(1.5, easeIn)) }
+        if let easeOut { payload.easeOut = max(0.05, min(1.5, easeOut)) }
+        project.effectSegments[index].payload = .motion3d(payload)
+    }
+
+    func updateSticker(
+        id: UUID,
+        assetIdentifier: String? = nil,
+        customImagePath: String?? = nil,
+        opacity: Double? = nil,
+        fadeDuration: TimeInterval? = nil
+    ) {
+        guard let index = project.effectSegments.firstIndex(where: { $0.id == id }),
+              case .sticker(var payload) = project.effectSegments[index].payload else { return }
+        recordUndoSnapshot()
+        if let assetIdentifier { payload.assetIdentifier = assetIdentifier }
+        if let customImagePath { payload.customImagePath = customImagePath }
+        if let opacity { payload.opacity = max(0, min(1, opacity)) }
+        if let fadeDuration { payload.fadeDuration = max(0, min(1.5, fadeDuration)) }
+        project.effectSegments[index].payload = .sticker(payload)
+    }
+
+    func setHTMLOverlayParameter(id: UUID, key: String, value: HTMLParamValue) {
+        guard let index = project.effectSegments.firstIndex(where: { $0.id == id }),
+              case .htmlOverlay(var payload) = project.effectSegments[index].payload else { return }
+        recordUndoSnapshot()
+        payload.parameters[key] = value
+        project.effectSegments[index].payload = .htmlOverlay(payload)
+    }
+
+    // MARK: - Crop & Scene Presets
+
+    func setCropRect(_ rect: NormalizedRect) {
+        recordUndoSnapshot()
+        project.cropRect = rect.clamped(minSize: 0.08)
+    }
+
+    func resetCrop() {
+        recordUndoSnapshot()
+        project.cropRect = nil
+        isCropModeActive = false
+    }
+
+    func toggleCropMode() {
+        isCropModeActive.toggle()
+        if isCropModeActive {
+            if project.cropRect == nil {
+                project.cropRect = NormalizedRect(x: 0.08, y: 0.08, width: 0.84, height: 0.84)
+            }
+            selectedEffectSegmentID = nil
+        }
+    }
+
+    func applyScenePreset(_ preset: ScenePreset) {
+        recordUndoSnapshot()
+        preset.apply(to: &project)
+    }
+
+    // MARK: - Subtitles, Bilingual Translation, Smart Cut & SRT
+
+    var isTranscribing: Bool = false
+    var transcriptionError: String?
+    var transcriptionNeedsPermissionSettings: Bool = false
+    var transcriptionLocaleID: String = LocalSpeechTranscriber.normalizedSpeechLocaleID(Locale.current.identifier)
+    var transcriptionSource: SpeechTranscriptionSource = .auto
+    var transcriptWords: [TranscriptWord] = []
+
+    var isTranslatingSubtitles: Bool = false
+    var translationError: String?
+    var translationTargetLanguage: String = LanguagePreference.defaultTarget()
+
+    var acousticCandidates: [AcousticCutCandidate] = []
+    var isAnalyzingAcoustics: Bool = false
+    var acousticAnalysisError: String?
+    var acousticOptions = AcousticAnalysisOptions()
+    var showingAcousticTrimSheet: Bool = false
+
+    func openSpeechRecognitionSettings() {
+        NSWorkspace.shared.open(PermissionKind.speechRecognition.settingsURL)
+    }
+
+    func transcribeAudio() async {
+        guard !isTranscribing else { return }
+        let initialSubtitleRevision = subtitleCuesRevision
+        isTranscribing = true
+        transcriptionError = nil
+        transcriptionNeedsPermissionSettings = false
+        defer { isTranscribing = false }
+
+        let granted = await services.speechPermissionRequester()
+        guard granted else {
+            transcriptionError = EditorServiceError.speechPermissionDenied.localizedDescription
+            transcriptionNeedsPermissionSettings = true
+            return
+        }
+
+        let locale = Locale(identifier: transcriptionLocaleID)
+        do {
+            let result = try await services.speechTranscriber(
+                project.sourceVideoURL,
+                locale,
+                transcriptionSource
+            )
+            guard subtitleCuesRevision == initialSubtitleRevision else { return }
+            recordUndoSnapshot()
+            project.subtitleCues = result.cues.sorted { $0.startTime < $1.startTime }
+            project.subtitleStyle.enabled = true
+            transcriptWords = result.words
+        } catch {
+            transcriptionError = error.localizedDescription
+        }
+    }
+
+    func translateSubtitles() async {
+        guard !isTranslatingSubtitles, !project.subtitleCues.isEmpty else { return }
+        isTranslatingSubtitles = true
+        translationError = nil
+        defer { isTranslatingSubtitles = false }
+
+        let snapshotCues = project.subtitleCues
+        let targetLanguage = translationTargetLanguage
+        let snapshotTextByID: [UUID: (primaryText: String, secondaryText: String?)] = Dictionary(
+            snapshotCues.map { ($0.id, (primaryText: $0.primaryText, secondaryText: $0.secondaryText)) },
+            uniquingKeysWith: { _, latest in latest }
+        )
+
+        do {
+            // Pass `sourceLanguage: nil` so `SubtitleTranslator` auto-detects the actual cue
+            // language via `NLLanguageRecognizer` (including imported foreign `.srt` cues).
+            let translated = try await services.bilingualTranslator(
+                snapshotCues,
+                targetLanguage,
+                nil
+            )
+
+            let translatedSecondaryByID: [UUID: String] = Dictionary(
+                translated.compactMap { cue in
+                    guard let secondaryText = cue.secondaryText else { return nil }
+                    return (cue.id, secondaryText)
+                },
+                uniquingKeysWith: { _, latest in latest }
+            )
+
+            var matchedCount = 0
+            let mergedCues: [SubtitleCue] = project.subtitleCues.map { currentCue in
+                guard let snap = snapshotTextByID[currentCue.id],
+                      currentCue.primaryText == snap.primaryText,
+                      currentCue.secondaryText == snap.secondaryText,
+                      let translatedSecondary = translatedSecondaryByID[currentCue.id] else {
+                    return currentCue
+                }
+                matchedCount += 1
+                var updated = currentCue
+                updated.secondaryText = translatedSecondary
+                return updated
+            }
+
+            guard matchedCount > 0 else { return }
+
+            let hasStateChange = mergedCues != project.subtitleCues
+                || !project.subtitleStyle.showBilingual
+                || !project.subtitleStyle.enabled
+            if hasStateChange {
+                recordUndoSnapshot()
+                project.subtitleCues = mergedCues
+                project.subtitleStyle.showBilingual = true
+                project.subtitleStyle.enabled = true
+            }
+        } catch {
+            translationError = error.localizedDescription
+        }
+    }
+
+    func analyzeAcousticCuts() async {
+        guard !isAnalyzingAcoustics else { return }
+        isAnalyzingAcoustics = true
+        acousticAnalysisError = nil
+        defer { isAnalyzingAcoustics = false }
+
+        do {
+            let candidates = try await services.acousticAnalyzer(
+                project.sourceVideoURL,
+                transcriptWords,
+                acousticOptions
+            )
+            acousticCandidates = candidates
+        } catch {
+            acousticAnalysisError = error.localizedDescription
+        }
+    }
+
+    func applySelectedAcousticCuts() {
+        let selected = acousticCandidates.filter(\.isSelected)
+        guard !selected.isEmpty else { return }
+        recordUndoSnapshot()
+        let conversion = AcousticEditAnalyzer.makeTrimRegions(
+            from: selected,
+            existingRegions: project.trimRegions,
+            videoDuration: duration
+        )
+        project.trimRegions = conversion.trimRegions
+        rebuildTrimCache()
+        showingAcousticTrimSheet = false
+    }
+
+    func previewAcousticCandidate(_ candidate: AcousticCutCandidate) {
+        candidatePreviewTask?.cancel()
+        let leadIn = max(0, candidate.startTime - 0.35)
+        let previewEnd = min(duration, candidate.endTime + 0.35)
+        play(from: leadIn)
+        let holdDuration = max(0.3, previewEnd - leadIn)
+        candidatePreviewTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(holdDuration))
+            guard !Task.isCancelled, let self else { return }
+            self.pause()
+        }
+    }
+
+    func addSubtitleCue(at time: TimeInterval, text: String = "New subtitle") {
+        let start = max(0, min(duration - 0.3, time))
+        let end = min(duration, start + 2.5)
+        guard end > start else { return }
+        recordUndoSnapshot()
+        let cue = SubtitleCue(startTime: start, endTime: end, primaryText: text)
+        project.subtitleCues.append(cue)
+        project.subtitleCues.sort { $0.startTime < $1.startTime }
+        project.subtitleStyle.enabled = true
+        selectSubtitleCue(cue.id)
+    }
+
+    func updateSubtitleCue(_ updated: SubtitleCue) {
+        guard let idx = project.subtitleCues.firstIndex(where: { $0.id == updated.id }) else { return }
+        recordUndoSnapshot()
+        project.subtitleCues[idx] = updated
+        project.subtitleCues.sort { $0.startTime < $1.startTime }
+    }
+
+    func moveSubtitleCue(id: UUID, to newStart: TimeInterval) {
+        guard let idx = project.subtitleCues.firstIndex(where: { $0.id == id }) else { return }
+        recordUndoSnapshot()
+        let dur = project.subtitleCues[idx].duration
+        let clamped = max(0, min(duration - dur, newStart))
+        project.subtitleCues[idx].startTime = clamped
+        project.subtitleCues[idx].endTime = clamped + dur
+    }
+
+    func resizeSubtitleCue(id: UUID, newStart: TimeInterval? = nil, newEnd: TimeInterval? = nil) {
+        guard let idx = project.subtitleCues.firstIndex(where: { $0.id == id }) else { return }
+        recordUndoSnapshot()
+        if let newStart {
+            project.subtitleCues[idx].startTime = max(0, min(project.subtitleCues[idx].endTime - 0.2, newStart))
+        }
+        if let newEnd {
+            project.subtitleCues[idx].endTime = min(duration, max(project.subtitleCues[idx].startTime + 0.2, newEnd))
+        }
+    }
+
+    func removeSubtitleCue(id: UUID) {
+        recordUndoSnapshot()
+        project.subtitleCues.removeAll { $0.id == id }
+        if selectedSubtitleCueID == id { selectedSubtitleCueID = nil }
+    }
+
+    func importSRT(from url: URL) throws {
+        let content = try String(contentsOf: url, encoding: .utf8)
+        let parsed = SRTCodec.parse(content, options: SRTImportOptions(parseBilingualLines: true))
+        guard !parsed.isEmpty else {
+            throw EditorServiceError.invalidInput("No valid subtitle cues found in SRT file.")
+        }
+        recordUndoSnapshot()
+        project.subtitleCues = parsed
+        project.subtitleStyle.enabled = true
+        if parsed.contains(where: { $0.secondaryText != nil }) {
+            project.subtitleStyle.showBilingual = true
+        }
+    }
+
+    func exportSRT(to url: URL) throws {
+        let cuesToExport = project.videoDuration > 0
+            ? TimelineMap(project: project).remapSubtitleCues(project.subtitleCues)
+            : project.subtitleCues
+        let serialized = SRTCodec.serialize(
+            cuesToExport,
+            options: SRTExportOptions(mode: project.subtitleStyle.showBilingual ? .bilingualStacked : .primaryOnly)
+        )
+        try serialized.write(to: url, atomically: true, encoding: .utf8)
     }
 
     // MARK: - Cursor Telemetry Cache & Background Pipeline
@@ -501,7 +1702,8 @@ final class EditorCoordinator {
         let durationChanged = oldProject.videoDuration != newProject.videoDuration
         let smoothingChanged = !Self.smoothingConfigsEqual(oldSmoothing, newSmoothing)
         let overlayChanged = oldProject.showsCursor != newProject.showsCursor ||
-            oldProject.hidesIdleCursor != newProject.hidesIdleCursor
+            oldProject.hidesIdleCursor != newProject.hidesIdleCursor ||
+            oldProject.cursorStyle != newProject.cursorStyle
 
         guard urlChanged || durationChanged || smoothingChanged || overlayChanged else {
             return
@@ -550,8 +1752,6 @@ final class EditorCoordinator {
             return
         }
 
-        // Reset derived overlay provider when switching telemetry URL so we never
-        // reuse clicks/releases from a different recording.
         cursorOverlayProvider = nil
 
         let loader = telemetryLoader
@@ -604,6 +1804,7 @@ final class EditorCoordinator {
         let loadTask = telemetryLoadTask
         let config = Self.effectiveSmoothingConfig(for: project)
         let videoDuration = project.videoDuration
+        let trimRegions = project.trimRegions
 
         let task = Task<SmoothedCursorTimeline?, Never> { [weak self] in
             let work = Task.detached(priority: .userInitiated) { () -> SmoothedCursorTimeline? in
@@ -615,7 +1816,15 @@ final class EditorCoordinator {
                 }
                 guard !Task.isCancelled, let snapshot else { return nil }
                 let smoother = CursorSmoother(sortedTelemetry: snapshot, config: config)
-                return smoother.buildSmoothedTimeline(fps: 60, duration: videoDuration)
+                if trimRegions.isEmpty {
+                    return smoother.buildSmoothedTimeline(fps: 60, duration: videoDuration)
+                }
+                let keptRanges = TrimRegion.keptRanges(duration: videoDuration, removing: trimRegions)
+                return smoother.buildSmoothedTimeline(
+                    fps: 60,
+                    duration: videoDuration,
+                    keptRanges: keptRanges
+                )
             }
             let timeline = await withTaskCancellationHandler {
                 await work.value
@@ -653,6 +1862,7 @@ final class EditorCoordinator {
         let cachedSnapshot = _telemetryLoadCompleted ? _telemetrySnapshot : nil
         let loadTask = telemetryLoadTask
         let hidesIdle = project.hidesIdleCursor
+        let styleConfig = project.cursorStyle
         let previousProvider = cursorOverlayProvider
 
         let task = Task<CursorOverlayProvider?, Never> { [weak self] in
@@ -665,14 +1875,14 @@ final class EditorCoordinator {
                 }
                 guard !Task.isCancelled, let snapshot else { return nil }
                 if let previousProvider {
-                    return previousProvider.updatingHidesIdleCursor(
-                        hidesIdle,
-                        sortedEvents: snapshot.events
-                    )
+                    return previousProvider
+                        .updatingHidesIdleCursor(hidesIdle, sortedEvents: snapshot.events)
+                        .updatingStyleConfig(styleConfig)
                 }
                 return CursorOverlayProvider(
                     sortedTelemetry: snapshot,
-                    hidesIdleCursor: hidesIdle
+                    hidesIdleCursor: hidesIdle,
+                    styleConfig: styleConfig
                 )
             }
             let provider = await withTaskCancellationHandler {
@@ -886,10 +2096,22 @@ final class EditorCoordinator {
 
     /// Use CompositorExporter when visual effects need to be baked into the export.
     var hasCompositingEffects: Bool {
-        project.backgroundStyle.enabled || !project.effectSegments.isEmpty || shouldRenderCursorOverlay
+        project.backgroundStyle.enabled ||
+            !project.effectSegments.isEmpty ||
+            shouldRenderCursorOverlay ||
+            project.cropRect != nil ||
+            project.aspectRatio != .auto ||
+            project.deviceFrame.kind != .none ||
+            (project.subtitleStyle.enabled && !project.subtitleCues.isEmpty)
     }
 
-    func exportVideo(format: ExportFormat, quality: ExportQuality, destination: URL) async throws -> URL {
+    func exportVideo(
+        format: ExportFormat,
+        quality: ExportQuality,
+        codec: VideoCodec? = nil,
+        destination: URL,
+        copiedToClipboard: Bool = false
+    ) async throws -> URL {
         isExporting = true
         exportProgress = 0
         exportStatusMessage = ExportStage.preparing.userDescription
@@ -898,58 +2120,64 @@ final class EditorCoordinator {
             exportStatusMessage = nil
         }
 
-        if format == .gif {
-            return try await exportGIF(quality: quality, destination: destination)
+        let effectiveCodec = codec ?? exportCodec
+        let exportedURL: URL
+        switch format {
+        case .gif:
+            exportedURL = try await exportGIF(quality: quality, destination: destination)
+        case .m4a:
+            exportedURL = try await exportM4A(quality: quality, destination: destination)
+        case .mp4:
+            exportedURL = try await exportMP4(quality: quality, codec: effectiveCodec, destination: destination)
         }
 
-        if hasCompositingEffects {
-            let rendered = try await exportWithCompositor(quality: quality, destination: destination)
-            if !project.trimRegions.isEmpty {
-                let cutDestination = destination
-                let uncutDestination = rendered.deletingLastPathComponent()
-                    .appendingPathComponent("\(UUID().uuidString)-uncut.mp4")
-                try FileManager.default.moveItem(at: rendered, to: uncutDestination)
-                defer { try? FileManager.default.removeItem(at: uncutDestination) }
-                return try await CutExporter.exportMP4(
-                    source: uncutDestination,
-                    trimRegions: project.trimRegions,
-                    quality: quality,
-                    destination: cutDestination
-                ) { [weak self] progress in
-                    Task { @MainActor in
-                        self?.exportProgress = progress
-                    }
-                } status: { [weak self] status in
-                    Task { @MainActor in
-                        self?.exportProgress = status.fractionCompleted
-                        self?.exportStatusMessage = status.stage.userDescription
-                    }
-                }
-            }
-            return rendered
-        } else {
-            if !project.trimRegions.isEmpty {
-                return try await CutExporter.exportMP4(
-                    source: project.sourceVideoURL,
-                    trimRegions: project.trimRegions,
-                    quality: quality,
-                    destination: destination
-                ) { [weak self] progress in
-                    Task { @MainActor in
-                        self?.exportProgress = progress
-                    }
-                } status: { [weak self] status in
-                    Task { @MainActor in
-                        self?.exportProgress = status.fractionCompleted
-                        self?.exportStatusMessage = status.stage.userDescription
-                    }
-                }
-            }
+        let resolvedFormat: EditorOutputFormat
+        switch format {
+        case .mp4: resolvedFormat = .mp4
+        case .gif: resolvedFormat = .gif
+        case .m4a: resolvedFormat = .m4a
+        }
+        lastExportBanner = ExportCompletionBanner(
+            url: exportedURL,
+            format: resolvedFormat,
+            copiedToClipboard: copiedToClipboard
+        )
+        return exportedURL
+    }
 
-            let options = ExportOptions(format: .mp4, quality: quality, destination: destination)
-            return try await VideoExporter.export(
+    private var hasTimelineEdits: Bool {
+        !project.trimRegions.isEmpty ||
+            !project.speedSegments.isEmpty ||
+            !project.freezeFrameSegments.isEmpty
+    }
+
+    private var hasHTMLOverlays: Bool {
+        project.effectSegments.contains { $0.kind == .htmlOverlay }
+    }
+
+    private func exportMP4(
+        quality: ExportQuality,
+        codec: VideoCodec,
+        destination: URL
+    ) async throws -> URL {
+        if hasCompositingEffects {
+            return try await exportWithCompositor(
+                quality: quality,
+                codec: codec,
+                destination: destination
+            )
+        }
+
+        if hasTimelineEdits {
+            return try await CutExporter.exportMP4(
                 source: project.sourceVideoURL,
-                options: options
+                trimRegions: project.trimRegions,
+                quality: quality,
+                destination: destination,
+                codec: codec,
+                speedSegments: project.speedSegments,
+                freezeFrameSegments: project.freezeFrameSegments,
+                audioMix: project.audioMix
             ) { [weak self] progress in
                 Task { @MainActor in
                     self?.exportProgress = progress
@@ -961,35 +2189,72 @@ final class EditorCoordinator {
                 }
             }
         }
+
+        return try await MP4Exporter.export(
+            source: project.sourceVideoURL,
+            quality: quality,
+            destination: destination,
+            codec: codec,
+            audioMix: project.audioMix
+        ) { [weak self] progress in
+            Task { @MainActor in
+                self?.exportProgress = progress
+            }
+        } status: { [weak self] status in
+            Task { @MainActor in
+                self?.exportProgress = status.fractionCompleted
+                self?.exportStatusMessage = status.stage.userDescription
+            }
+        }
+    }
+
+    private func exportM4A(quality: ExportQuality, destination: URL) async throws -> URL {
+        try await M4AExporter.export(
+            source: project.sourceVideoURL,
+            quality: quality,
+            destination: destination,
+            trimRegions: project.trimRegions,
+            speedSegments: project.speedSegments,
+            freezeFrameSegments: project.freezeFrameSegments,
+            audioMix: project.audioMix
+        ) { [weak self] progress in
+            Task { @MainActor in
+                self?.exportProgress = progress
+            }
+        } status: { [weak self] status in
+            Task { @MainActor in
+                self?.exportProgress = status.fractionCompleted
+                self?.exportStatusMessage = status.stage.userDescription
+            }
+        }
     }
 
     private func exportGIF(quality: ExportQuality, destination: URL) async throws -> URL {
-        var source = project.sourceVideoURL
-        var temporaryFiles: [URL] = []
-        defer {
-            for url in temporaryFiles {
-                try? FileManager.default.removeItem(at: url)
+        if hasCompositingEffects || hasTimelineEdits {
+            let (cursorTimeline, overlayProvider, zoomInterpolator) = await prepareCompositorExportInputs()
+            let fallbackRasterizer: HTMLMotionRasterizer? = (hasHTMLOverlays && htmlFrameRasterizer == nil)
+                ? HTMLMotionRasterizer()
+                : nil
+            let activeRasterizer: (any HTMLFrameRasterizing)? = hasHTMLOverlays
+                ? (htmlFrameRasterizer ?? fallbackRasterizer)
+                : nil
+            defer {
+                if let fallbackRasterizer {
+                    Task { await fallbackRasterizer.releaseWebViews() }
+                }
             }
-        }
 
-        if hasCompositingEffects {
-            let compositedURL = FileManager.default.temporaryDirectory
-                .appendingPathComponent("\(UUID().uuidString)-composited")
-                .appendingPathExtension("mp4")
-            temporaryFiles.append(compositedURL)
-            source = try await exportWithCompositor(quality: quality, destination: compositedURL)
-        }
-
-        if !project.trimRegions.isEmpty {
-            let trimmedURL = FileManager.default.temporaryDirectory
-                .appendingPathComponent("\(UUID().uuidString)-trimmed")
-                .appendingPathExtension("mp4")
-            temporaryFiles.append(trimmedURL)
-            source = try await CutExporter.exportMP4(
-                source: source,
-                trimRegions: project.trimRegions,
+            return try await CompositorExporter.exportGIF(
+                source: project.sourceVideoURL,
+                project: project,
+                cursorTimeline: cursorTimeline,
+                zoomInterpolator: zoomInterpolator,
+                cursorImage: SendableCIImage(cursorCIImage),
+                cursorOverlayProvider: overlayProvider,
+                applyTrimRegions: true,
+                destination: destination,
                 quality: quality,
-                destination: trimmedURL
+                htmlRasterizer: activeRasterizer
             ) { [weak self] progress in
                 Task { @MainActor in
                     self?.exportProgress = progress
@@ -1004,7 +2269,7 @@ final class EditorCoordinator {
 
         let options = ExportOptions(format: .gif, quality: quality, destination: destination)
         return try await VideoExporter.export(
-            source: source,
+            source: project.sourceVideoURL,
             options: options
         ) { [weak self] progress in
             Task { @MainActor in
@@ -1018,48 +2283,65 @@ final class EditorCoordinator {
         }
     }
 
-    private func exportWithCompositor(
-        quality: ExportQuality,
-        destination: URL
-    ) async throws -> URL {
-        // Await any in-flight background telemetry load / smoothing / overlay build
-        // so exporting right after opening the editor never drops cursor or zoom overlays.
+    private func prepareCompositorExportInputs() async -> (
+        cursorTimeline: SmoothedCursorTimeline?,
+        overlayProvider: CursorOverlayProvider?,
+        zoomInterpolator: ZoomInterpolator?
+    ) {
         let telemetryInputs = await prepareTelemetryForExport()
         let cursorTimeline = telemetryInputs.cursorTimeline
         let overlayProvider = telemetryInputs.cursorOverlayProvider
 
         let zoomSegments = project.zoomSegments
         let videoSize = project.videoSize
+        let cropRect = project.cropRect
         let zoomInterpolator: ZoomInterpolator?
         if !zoomSegments.isEmpty {
             zoomInterpolator = await Task.detached(priority: .userInitiated) {
                 ZoomInterpolator(
                     segments: zoomSegments,
                     frameSize: videoSize,
-                    cursorTimeline: cursorTimeline
+                    cursorTimeline: cursorTimeline,
+                    cropRect: cropRect
                 )
             }.value
         } else {
             zoomInterpolator = nil
         }
-        let blurEffects = project.effectSegments.filter { $0.kind == .blur }
 
-        // Wrap `cursorCIImage` (MainActor-isolated, non-Sendable CIImage) in
-        // a Sendable box so Swift 6.0's region analysis lets us cross into
-        // the nonisolated `CompositorExporter.export`. See `SendableCIImage`
-        // in ExportKit for why a plain `sending CIImage?` parameter isn't
-        // enough on CI's older toolchain.
+        return (cursorTimeline, overlayProvider, zoomInterpolator)
+    }
+
+    private func exportWithCompositor(
+        quality: ExportQuality,
+        codec: VideoCodec,
+        destination: URL
+    ) async throws -> URL {
+        let (cursorTimeline, overlayProvider, zoomInterpolator) = await prepareCompositorExportInputs()
+        let fallbackRasterizer: HTMLMotionRasterizer? = (hasHTMLOverlays && htmlFrameRasterizer == nil)
+            ? HTMLMotionRasterizer()
+            : nil
+        let activeRasterizer: (any HTMLFrameRasterizing)? = hasHTMLOverlays
+            ? (htmlFrameRasterizer ?? fallbackRasterizer)
+            : nil
+        defer {
+            if let fallbackRasterizer {
+                Task { await fallbackRasterizer.releaseWebViews() }
+            }
+        }
+
         return try await CompositorExporter.export(
             source: project.sourceVideoURL,
             project: project,
             cursorTimeline: cursorTimeline,
             zoomInterpolator: zoomInterpolator,
-            blurEffects: blurEffects,
             cursorImage: SendableCIImage(cursorCIImage),
             cursorOverlayProvider: overlayProvider,
-            applyTrimRegions: false,
+            applyTrimRegions: true,
             destination: destination,
-            quality: quality
+            quality: quality,
+            codec: codec,
+            htmlRasterizer: activeRasterizer
         ) { [weak self] progress in
             Task { @MainActor in
                 self?.exportProgress = progress
@@ -1075,9 +2357,10 @@ final class EditorCoordinator {
     // MARK: - Time Formatting
 
     func formatTime(_ seconds: TimeInterval) -> String {
-        let mins = Int(seconds) / 60
-        let secs = Int(seconds) % 60
-        let frac = Int((seconds - Double(Int(seconds))) * 10)
+        let clamped = max(0, seconds)
+        let mins = Int(clamped) / 60
+        let secs = Int(clamped) % 60
+        let frac = Int((clamped - Double(Int(clamped))) * 10)
         return String(format: "%d:%02d.%d", mins, secs, frac)
     }
 
@@ -1091,17 +2374,69 @@ final class EditorCoordinator {
         ) { [weak self] cmTime in
             guard let self else { return }
             Task { @MainActor in
-                guard self.isPlaying else { return }
+                guard self.isPlaying, !self.isHoldingFreezeFrame, !self.shouldResumePlaybackAfterSeek else { return }
                 let time = cmTime.seconds
+                guard time.isFinite else { return }
+
+                let mapper = TimelineMap(project: self.project)
                 let adjusted = self.skipTrimRegions(from: time)
-                // Only seek if we're meaningfully inside a trim region (>0.05s difference).
-                // Small differences are floating-point noise at boundaries.
                 if adjusted - time > 0.05 {
+                    if let entryFreeze = mapper.crossedFreezeSegment(
+                        from: self.lastObservedPlaybackTime,
+                        to: time,
+                        excluding: self.triggeredFreezeIDs
+                    ) {
+                        self.currentTime = entryFreeze.sourceTime
+                        self.lastObservedPlaybackTime = entryFreeze.sourceTime
+                        self.triggerFreezeHold(for: entryFreeze)
+                        return
+                    }
+                    if adjusted >= self.effectiveEndTime - 0.03 {
+                        if self.triggerTerminalFreezeIfNeeded(mapper: mapper) {
+                            return
+                        }
+                        self.pause()
+                        self.currentTime = self.effectiveEndTime
+                        return
+                    }
+                    if let exitFreeze = mapper.freezeSegment(
+                        at: adjusted,
+                        excluding: self.triggeredFreezeIDs
+                    ) {
+                        self.currentTime = exitFreeze.sourceTime
+                        self.lastObservedPlaybackTime = exitFreeze.sourceTime
+                        self.triggerFreezeHold(for: exitFreeze)
+                        return
+                    }
                     self.seek(to: adjusted, exact: true)
                     return
                 }
+
+                // Check if playback crossed a FreezeFrameSegment
+                if let freeze = mapper.crossedFreezeSegment(
+                    from: self.lastObservedPlaybackTime,
+                    to: time,
+                    excluding: self.triggeredFreezeIDs
+                ) {
+                    self.currentTime = freeze.sourceTime
+                    self.lastObservedPlaybackTime = freeze.sourceTime
+                    self.triggerFreezeHold(for: freeze)
+                    return
+                }
+
+                // Dynamically apply SpeedSegment pitch mode and playback rate during live playback
+                self.syncLivePlaybackPitch(at: time, mapper: mapper)
+                let targetRate = Float(mapper.playbackRate(at: time))
+                if abs(self.player.rate - targetRate) > 0.01 {
+                    self.player.rate = targetRate
+                }
+
+                self.lastObservedPlaybackTime = time
                 self.currentTime = time
                 if time >= self.effectiveEndTime - 0.03 {
+                    if self.triggerTerminalFreezeIfNeeded(mapper: mapper) {
+                        return
+                    }
                     self.pause()
                     self.currentTime = self.effectiveEndTime
                 }
@@ -1117,7 +2452,13 @@ final class EditorCoordinator {
         ) { [weak self] _ in
             guard let self else { return }
             Task { @MainActor in
+                guard self.isPlaying, !self.isHoldingFreezeFrame, !self.shouldResumePlaybackAfterSeek else { return }
+                let mapper = TimelineMap(project: self.project)
+                if self.triggerTerminalFreezeIfNeeded(mapper: mapper) {
+                    return
+                }
                 self.pause()
+                self.currentTime = self.effectiveEndTime
             }
         }
     }

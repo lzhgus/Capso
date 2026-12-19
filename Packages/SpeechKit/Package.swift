@@ -1,0 +1,24 @@
+// swift-tools-version: 6.0
+import PackageDescription
+
+let package = Package(
+    name: "SpeechKit",
+    platforms: [.macOS(.v15)],
+    products: [
+        .library(name: "SpeechKit", targets: ["SpeechKit"]),
+    ],
+    dependencies: [
+        .package(path: "../EditorKit"),
+        .package(path: "../TranslationKit"),
+    ],
+    targets: [
+        .target(
+            name: "SpeechKit",
+            dependencies: ["EditorKit", "TranslationKit"]
+        ),
+        .testTarget(
+            name: "SpeechKitTests",
+            dependencies: ["SpeechKit", "EditorKit", "TranslationKit"]
+        ),
+    ]
+)

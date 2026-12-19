@@ -65,11 +65,19 @@ public struct RecordingEffectSegment: Codable, Sendable, Identifiable, Equatable
 public enum RecordingEffectKind: String, Codable, Sendable, CaseIterable {
     case zoom
     case blur
+    case spotlight
+    case motion3d
+    case sticker
+    case htmlOverlay
 
     public var displayName: String {
         switch self {
         case .zoom: "Zoom"
         case .blur: "Blur"
+        case .spotlight: "Spotlight"
+        case .motion3d: "3D Motion"
+        case .sticker: "Sticker"
+        case .htmlOverlay: "HTML Motion"
         }
     }
 }
@@ -77,11 +85,52 @@ public enum RecordingEffectKind: String, Codable, Sendable, CaseIterable {
 public enum RecordingEffectPayload: Codable, Sendable, Equatable {
     case zoom(ZoomEffectPayload)
     case blur(BlurEffectPayload)
+    case spotlight(SpotlightEffectPayload)
+    case motion3d(Motion3DEffectPayload)
+    case sticker(StickerEffectPayload)
+    case htmlOverlay(HTMLOverlayPayload)
 
     public var kind: RecordingEffectKind {
         switch self {
         case .zoom: .zoom
         case .blur: .blur
+        case .spotlight: .spotlight
+        case .motion3d: .motion3d
+        case .sticker: .sticker
+        case .htmlOverlay: .htmlOverlay
+        }
+    }
+
+    /// Normalized region rectangle for region-based effects (`blur`, `spotlight`, `sticker`,
+    /// `htmlOverlay`), or `nil` for non-region effects (`zoom`, `motion3d`).
+    public var regionRect: NormalizedRect? {
+        get {
+            switch self {
+            case .blur(let payload): payload.rect
+            case .spotlight(let payload): payload.rect
+            case .sticker(let payload): payload.rect
+            case .htmlOverlay(let payload): payload.rect
+            case .zoom, .motion3d: nil
+            }
+        }
+        set {
+            guard let rect = newValue else { return }
+            switch self {
+            case .blur(var payload):
+                payload.rect = rect
+                self = .blur(payload)
+            case .spotlight(var payload):
+                payload.rect = rect
+                self = .spotlight(payload)
+            case .sticker(var payload):
+                payload.rect = rect
+                self = .sticker(payload)
+            case .htmlOverlay(var payload):
+                payload.rect = rect
+                self = .htmlOverlay(payload)
+            case .zoom, .motion3d:
+                break
+            }
         }
     }
 
@@ -99,6 +148,14 @@ public enum RecordingEffectPayload: Codable, Sendable, Equatable {
             self = .zoom(try container.decode(ZoomEffectPayload.self, forKey: .payload))
         case .blur:
             self = .blur(try container.decode(BlurEffectPayload.self, forKey: .payload))
+        case .spotlight:
+            self = .spotlight(try container.decode(SpotlightEffectPayload.self, forKey: .payload))
+        case .motion3d:
+            self = .motion3d(try container.decode(Motion3DEffectPayload.self, forKey: .payload))
+        case .sticker:
+            self = .sticker(try container.decode(StickerEffectPayload.self, forKey: .payload))
+        case .htmlOverlay:
+            self = .htmlOverlay(try container.decode(HTMLOverlayPayload.self, forKey: .payload))
         }
     }
 
@@ -110,6 +167,14 @@ public enum RecordingEffectPayload: Codable, Sendable, Equatable {
         case .zoom(let payload):
             try container.encode(payload, forKey: .payload)
         case .blur(let payload):
+            try container.encode(payload, forKey: .payload)
+        case .spotlight(let payload):
+            try container.encode(payload, forKey: .payload)
+        case .motion3d(let payload):
+            try container.encode(payload, forKey: .payload)
+        case .sticker(let payload):
+            try container.encode(payload, forKey: .payload)
+        case .htmlOverlay(let payload):
             try container.encode(payload, forKey: .payload)
         }
     }
@@ -139,6 +204,7 @@ public struct NormalizedRect: Codable, Sendable, Equatable {
     }
 
     public static let centeredRedaction = NormalizedRect(x: 0.2, y: 0.35, width: 0.6, height: 0.3)
+    public static let fullFrame = NormalizedRect(x: 0.0, y: 0.0, width: 1.0, height: 1.0)
 
     public func clamped(minSize: Double = 0.04) -> NormalizedRect {
         let minimum = max(0, min(1, minSize))
@@ -171,6 +237,69 @@ public struct BlurEffectPayload: Codable, Sendable, Equatable {
     public init(rect: NormalizedRect = .centeredRedaction, radius: Double = 18) {
         self.rect = rect
         self.radius = radius
+    }
+}
+
+public struct SpotlightEffectPayload: Codable, Sendable, Equatable {
+    public var rect: NormalizedRect
+    public var dimOpacity: Double
+    public var cornerRadius: Double
+    public var feather: Double
+
+    public init(
+        rect: NormalizedRect = .centeredRedaction,
+        dimOpacity: Double = 0.65,
+        cornerRadius: Double = 16,
+        feather: Double = 12
+    ) {
+        self.rect = rect
+        self.dimOpacity = dimOpacity
+        self.cornerRadius = cornerRadius
+        self.feather = feather
+    }
+}
+
+public struct Motion3DEffectPayload: Codable, Sendable, Equatable {
+    public var tiltX: Double
+    public var tiltY: Double
+    public var pushScale: Double
+    public var easeIn: TimeInterval
+    public var easeOut: TimeInterval
+
+    public init(
+        tiltX: Double = 0,
+        tiltY: Double = 8,
+        pushScale: Double = 1.05,
+        easeIn: TimeInterval = 0.35,
+        easeOut: TimeInterval = 0.35
+    ) {
+        self.tiltX = tiltX
+        self.tiltY = tiltY
+        self.pushScale = pushScale
+        self.easeIn = easeIn
+        self.easeOut = easeOut
+    }
+}
+
+public struct StickerEffectPayload: Codable, Sendable, Equatable {
+    public var assetIdentifier: String
+    public var customImagePath: String?
+    public var rect: NormalizedRect
+    public var opacity: Double
+    public var fadeDuration: TimeInterval
+
+    public init(
+        assetIdentifier: String = "",
+        customImagePath: String? = nil,
+        rect: NormalizedRect = NormalizedRect(x: 0.72, y: 0.08, width: 0.2, height: 0.2),
+        opacity: Double = 1.0,
+        fadeDuration: TimeInterval = 0.2
+    ) {
+        self.assetIdentifier = assetIdentifier
+        self.customImagePath = customImagePath
+        self.rect = rect
+        self.opacity = opacity
+        self.fadeDuration = fadeDuration
     }
 }
 

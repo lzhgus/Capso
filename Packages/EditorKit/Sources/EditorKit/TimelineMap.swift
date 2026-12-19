@@ -1,0 +1,553 @@
+// Packages/EditorKit/Sources/EditorKit/TimelineMap.swift
+
+import Foundation
+
+/// Pure-value bidirectional time-remapping engine unifying trim cuts, speed changes,
+/// and freeze-frame holds into a single contiguous list of `CompositionTimelineSlice`s.
+///
+/// Source time refers to timestamps in the original recorded media (`0 ... sourceDuration`).
+/// Output time refers to timestamps in the rendered/exported timeline (`0 ... outputDuration`).
+public struct TimelineMap: Sendable, Equatable {
+    private static let epsilon: TimeInterval = 1e-9
+
+    /// Total duration of the original source media in seconds.
+    public let sourceDuration: TimeInterval
+
+    /// Total playback/export duration after applying cuts, speed segments, and freeze frames.
+    public let outputDuration: TimeInterval
+
+    /// Kept source ranges after clamping and merging `trimRegions`.
+    public let keptSourceRanges: [TrimRegion.TimeRange]
+
+    /// Ordered, contiguous composition slices covering `0 ... outputDuration`.
+    public let slices: [CompositionTimelineSlice]
+
+    /// Interior cut seams expressed in output time — each value marks a point where
+    /// playback transitions across a removed `TrimRegion` from one kept range to the next.
+    public let cutBoundariesInOutputTime: [TimeInterval]
+
+    /// Sorted source freeze-frame segments retained for live playback crossing queries.
+    private let freezeFrameSegments: [FreezeFrameSegment]
+
+    public static func == (lhs: TimelineMap, rhs: TimelineMap) -> Bool {
+        lhs.sourceDuration == rhs.sourceDuration
+            && lhs.outputDuration == rhs.outputDuration
+            && lhs.keptSourceRanges == rhs.keptSourceRanges
+            && lhs.slices == rhs.slices
+            && lhs.cutBoundariesInOutputTime == rhs.cutBoundariesInOutputTime
+    }
+
+    /// Creates a `TimelineMap` from raw timeline primitives.
+    ///
+    /// Overlaps and out-of-bounds inputs are resolved deterministically:
+    /// - `trimRegions` are clamped to `[0, sourceDuration]` and merged via `TrimRegion.keptRanges`.
+    /// - `speedSegments` are clamped to `[0, sourceDuration]`; rates are clamped to
+    ///   `[SpeedSegment.minRate, SpeedSegment.maxRate]`. Where speed segments overlap,
+    ///   the segment with the later `startTime` (breaking ties by later array index) wins.
+    /// - `freezeFrames` are clamped to `[0, sourceDuration]` and included only if their
+    ///   clamped `sourceTime` lies within a kept source range. Multiple freeze frames at
+    ///   the same timestamp are emitted sequentially in input order.
+    public init(
+        sourceDuration: TimeInterval,
+        trimRegions: [TrimRegion] = [],
+        speedSegments: [SpeedSegment] = [],
+        freezeFrames: [FreezeFrameSegment] = []
+    ) {
+        guard sourceDuration.isFinite, sourceDuration > 0 else {
+            self.sourceDuration = max(0, sourceDuration.isFinite ? sourceDuration : 0)
+            self.outputDuration = 0
+            self.keptSourceRanges = []
+            self.slices = []
+            self.cutBoundariesInOutputTime = []
+            self.freezeFrameSegments = []
+            return
+        }
+
+        self.sourceDuration = sourceDuration
+        let keptRanges = TrimRegion.keptRanges(duration: sourceDuration, removing: trimRegions)
+        self.keptSourceRanges = keptRanges
+
+        guard !keptRanges.isEmpty else {
+            self.outputDuration = 0
+            self.slices = []
+            self.cutBoundariesInOutputTime = []
+            self.freezeFrameSegments = []
+            return
+        }
+
+        // Normalize speed segments deterministically.
+        struct NormalizedSpeed {
+            let index: Int
+            let start: TimeInterval
+            let end: TimeInterval
+            let rate: Double
+            let preservesPitch: Bool
+        }
+
+        let normalizedSpeeds: [NormalizedSpeed] = speedSegments.enumerated().compactMap { index, seg in
+            guard seg.startTime.isFinite, seg.endTime.isFinite, seg.rate.isFinite, seg.rate > 0 else {
+                return nil
+            }
+            let start = max(0, min(sourceDuration, seg.startTime))
+            let end = max(0, min(sourceDuration, seg.endTime))
+            guard end - start > Self.epsilon else { return nil }
+            let clampedRate = min(max(seg.rate, SpeedSegment.minRate), SpeedSegment.maxRate)
+            return NormalizedSpeed(
+                index: index,
+                start: start,
+                end: end,
+                rate: clampedRate,
+                preservesPitch: seg.preservesPitch
+            )
+        }
+
+        // Normalize freeze frames deterministically (preserve order for identical timestamps).
+        struct NormalizedFreeze {
+            let index: Int
+            let sourceTime: TimeInterval
+            let duration: TimeInterval
+        }
+
+        let normalizedFreezes: [NormalizedFreeze] = freezeFrames.enumerated().compactMap { index, freeze in
+            guard freeze.sourceTime.isFinite, freeze.duration.isFinite, freeze.duration > Self.epsilon else {
+                return nil
+            }
+            let clampedTime = max(0, min(sourceDuration, freeze.sourceTime))
+            return NormalizedFreeze(index: index, sourceTime: clampedTime, duration: freeze.duration)
+        }.sorted { lhs, rhs in
+            if abs(lhs.sourceTime - rhs.sourceTime) > Self.epsilon {
+                return lhs.sourceTime < rhs.sourceTime
+            }
+            return lhs.index < rhs.index
+        }
+
+        func activeSpeed(at midpoint: TimeInterval) -> (rate: Double, preservesPitch: Bool) {
+            var winner: NormalizedSpeed?
+            for seg in normalizedSpeeds {
+                if seg.start <= midpoint + Self.epsilon && seg.end >= midpoint - Self.epsilon {
+                    if let current = winner {
+                        if seg.start > current.start + Self.epsilon
+                            || (abs(seg.start - current.start) <= Self.epsilon && seg.index > current.index) {
+                            winner = seg
+                        }
+                    } else {
+                        winner = seg
+                    }
+                }
+            }
+            if let winner {
+                return (winner.rate, winner.preservesPitch)
+            }
+            return (1.0, true)
+        }
+
+        var compiledSlices: [CompositionTimelineSlice] = []
+        var cutBoundaries: [TimeInterval] = []
+        var outputCursor: TimeInterval = 0
+
+        for (rangeIndex, range) in keptRanges.enumerated() {
+            if rangeIndex > 0 {
+                // Record the interior cut seam in output time where the previous kept
+                // range ended and this kept range begins.
+                cutBoundaries.append(outputCursor)
+            }
+
+            // Collect freeze frames that belong to this kept range.
+            let rangeFreezes = normalizedFreezes.filter { freeze in
+                freeze.sourceTime >= range.start - Self.epsilon && freeze.sourceTime <= range.end + Self.epsilon
+            }
+
+            // Build sorted unique split points inside [range.start, range.end].
+            var splitPoints: [TimeInterval] = [range.start, range.end]
+            for seg in normalizedSpeeds {
+                if seg.start > range.start + Self.epsilon && seg.start < range.end - Self.epsilon {
+                    splitPoints.append(seg.start)
+                }
+                if seg.end > range.start + Self.epsilon && seg.end < range.end - Self.epsilon {
+                    splitPoints.append(seg.end)
+                }
+            }
+            for freeze in rangeFreezes {
+                let t = max(range.start, min(range.end, freeze.sourceTime))
+                splitPoints.append(t)
+            }
+            splitPoints.sort()
+
+            var uniqueSplits: [TimeInterval] = []
+            uniqueSplits.reserveCapacity(splitPoints.count)
+            for point in splitPoints {
+                if let last = uniqueSplits.last, abs(point - last) <= Self.epsilon {
+                    continue
+                }
+                uniqueSplits.append(point)
+            }
+
+            // Helper to append video slice, merging adjacent video slices inside the same
+            // uninterrupted kept run when rate and pitch preservation match.
+            var lastEmittedWasFreeze = false
+            var emittedInThisRange = false
+
+            func appendVideoSlice(sourceStart: TimeInterval, sourceEnd: TimeInterval, rate: Double, preservesPitch: Bool) {
+                let srcDur = sourceEnd - sourceStart
+                guard srcDur > Self.epsilon else { return }
+                let outDur = srcDur / rate
+                guard outDur > Self.epsilon else { return }
+
+                if emittedInThisRange,
+                   !lastEmittedWasFreeze,
+                   var prev = compiledSlices.last,
+                   prev.kind == .video,
+                   abs(prev.sourceEnd - sourceStart) <= Self.epsilon,
+                   abs(prev.rate - rate) <= Self.epsilon,
+                   prev.preservesPitch == preservesPitch {
+                    prev.sourceEnd = sourceEnd
+                    prev.outputEnd = outputCursor + outDur
+                    compiledSlices[compiledSlices.count - 1] = prev
+                    outputCursor = prev.outputEnd
+                    return
+                }
+
+                let slice = CompositionTimelineSlice(
+                    kind: .video,
+                    sourceStart: sourceStart,
+                    sourceEnd: sourceEnd,
+                    outputStart: outputCursor,
+                    outputEnd: outputCursor + outDur,
+                    rate: rate,
+                    preservesPitch: preservesPitch
+                )
+                compiledSlices.append(slice)
+                outputCursor = slice.outputEnd
+                lastEmittedWasFreeze = false
+                emittedInThisRange = true
+            }
+
+            func emitFreezes(at sourcePoint: TimeInterval, consumed: inout Int) {
+                while consumed < rangeFreezes.count {
+                    let freeze = rangeFreezes[consumed]
+                    let clampedFreezeTime = max(range.start, min(range.end, freeze.sourceTime))
+                    if clampedFreezeTime > sourcePoint + Self.epsilon {
+                        break
+                    }
+                    let slice = CompositionTimelineSlice(
+                        kind: .freezeFrame,
+                        sourceStart: clampedFreezeTime,
+                        sourceEnd: clampedFreezeTime,
+                        outputStart: outputCursor,
+                        outputEnd: outputCursor + freeze.duration,
+                        rate: 0.0,
+                        preservesPitch: true
+                    )
+                    compiledSlices.append(slice)
+                    outputCursor = slice.outputEnd
+                    lastEmittedWasFreeze = true
+                    emittedInThisRange = true
+                    consumed += 1
+                }
+            }
+
+            var freezeCursor = 0
+
+            // Emit any freeze frames pinned at the very start of this kept range.
+            if let firstPoint = uniqueSplits.first {
+                emitFreezes(at: firstPoint, consumed: &freezeCursor)
+            }
+
+            if uniqueSplits.count >= 2 {
+                for i in 0..<(uniqueSplits.count - 1) {
+                    let segStart = uniqueSplits[i]
+                    let segEnd = uniqueSplits[i + 1]
+                    if segEnd - segStart > Self.epsilon {
+                        let midpoint = (segStart + segEnd) * 0.5
+                        let (rate, preservesPitch) = activeSpeed(at: midpoint)
+                        appendVideoSlice(
+                            sourceStart: segStart,
+                            sourceEnd: segEnd,
+                            rate: rate,
+                            preservesPitch: preservesPitch
+                        )
+                    }
+                    emitFreezes(at: segEnd, consumed: &freezeCursor)
+                }
+            } else if let onlyPoint = uniqueSplits.first {
+                emitFreezes(at: onlyPoint, consumed: &freezeCursor)
+            }
+        }
+
+        self.slices = compiledSlices
+        self.outputDuration = outputCursor
+        self.cutBoundariesInOutputTime = cutBoundaries
+        self.freezeFrameSegments = freezeFrames.enumerated().compactMap { index, seg -> (Int, FreezeFrameSegment)? in
+            guard seg.sourceTime.isFinite, seg.duration.isFinite, seg.duration > Self.epsilon else {
+                return nil
+            }
+            return (index, seg)
+        }.sorted { lhs, rhs in
+            if lhs.1.sourceTime != rhs.1.sourceTime {
+                return lhs.1.sourceTime < rhs.1.sourceTime
+            }
+            return lhs.0 < rhs.0
+        }.map(\.1)
+    }
+
+    /// Convenience initializer extracting timeline inputs from a `RecordingProject`.
+    public init(project: RecordingProject) {
+        self.init(
+            sourceDuration: project.videoDuration,
+            trimRegions: project.trimRegions,
+            speedSegments: project.speedSegments,
+            freezeFrames: project.freezeFrameSegments
+        )
+    }
+
+    /// Returns `true` when the timeline represents an unmodified 1:1 mapping of `[0, sourceDuration]`.
+    public var isIdentity: Bool {
+        guard slices.count == 1, let only = slices.first else { return false }
+        return only.kind == .video
+            && abs(only.sourceStart) <= Self.epsilon
+            && abs(only.sourceEnd - sourceDuration) <= Self.epsilon
+            && abs(only.rate - 1.0) <= Self.epsilon
+    }
+
+    /// Returns the compiled composition slices in output order.
+    public func compositionSlices() -> [CompositionTimelineSlice] {
+        slices
+    }
+
+    /// Returns the composition slice covering `outputTime` (clamped to `[0, outputDuration]`),
+    /// or `nil` when the timeline has no slices.
+    public func slice(atOutputTime outputTime: TimeInterval) -> CompositionTimelineSlice? {
+        guard !slices.isEmpty, outputTime.isFinite else { return nil }
+        let clamped = min(max(outputTime, 0), outputDuration)
+
+        if clamped >= outputDuration {
+            return slices[slices.count - 1]
+        }
+
+        // Binary search for the largest index with outputStart <= clamped.
+        var lo = 0
+        var hi = slices.count - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if slices[mid].outputStart <= clamped {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        return slices[lo]
+    }
+
+    /// Maps an output timestamp to the corresponding source timestamp, freeze state, and playback rate.
+    ///
+    /// Out-of-bounds finite timestamps are clamped to `[0, outputDuration]`.
+    /// Returns `nil` when the timeline is empty or `outputTime` is non-finite.
+    public func sourceTime(
+        forOutputTime outputTime: TimeInterval
+    ) -> (sourceTime: TimeInterval, isFrozen: Bool, rate: Double)? {
+        guard let slice = slice(atOutputTime: outputTime) else { return nil }
+        let clamped = min(max(outputTime, 0), outputDuration)
+
+        switch slice.kind {
+        case .freezeFrame:
+            return (sourceTime: slice.sourceStart, isFrozen: true, rate: 0.0)
+        case .video:
+            if clamped >= outputDuration {
+                return (sourceTime: slice.sourceEnd, isFrozen: false, rate: slice.rate)
+            }
+            let localOutput = max(0, clamped - slice.outputStart)
+            let mapped = min(slice.sourceEnd, slice.sourceStart + localOutput * slice.rate)
+            return (sourceTime: mapped, isFrozen: false, rate: slice.rate)
+        }
+    }
+
+    /// Maps a source timestamp to its corresponding output timestamp, or `nil` if that
+    /// source timestamp falls inside a trimmed (removed) region or outside `[0, sourceDuration]`.
+    ///
+    /// When a freeze frame holds `sourceTime`, returns the earliest output timestamp at
+    /// which `sourceTime` appears (the start of the freeze hold).
+    public func outputTime(forSourceTime sourceTime: TimeInterval) -> TimeInterval? {
+        guard !slices.isEmpty, sourceTime.isFinite else { return nil }
+        guard sourceTime >= -Self.epsilon && sourceTime <= sourceDuration + Self.epsilon else {
+            return nil
+        }
+
+        // Binary search for the smallest index with sourceEnd >= sourceTime - epsilon.
+        var lo = 0
+        var hi = slices.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if slices[mid].sourceEnd >= sourceTime - Self.epsilon {
+                hi = mid
+            } else {
+                lo = mid + 1
+            }
+        }
+
+        guard lo < slices.count else { return nil }
+        let slice = slices[lo]
+
+        guard sourceTime >= slice.sourceStart - Self.epsilon && sourceTime <= slice.sourceEnd + Self.epsilon else {
+            return nil
+        }
+
+        switch slice.kind {
+        case .freezeFrame:
+            return slice.outputStart
+        case .video:
+            guard slice.sourceDuration > Self.epsilon else {
+                return slice.outputStart
+            }
+            let clampedSource = min(max(sourceTime, slice.sourceStart), slice.sourceEnd)
+            let output = slice.outputStart + (clampedSource - slice.sourceStart) / slice.rate
+            return min(slice.outputEnd, max(slice.outputStart, output))
+        }
+    }
+
+    private func activeVideoSlice(at sourceTime: TimeInterval) -> CompositionTimelineSlice? {
+        slices.first { slice in
+            slice.kind == .video && sourceTime >= slice.sourceStart - 1e-6 && sourceTime < slice.sourceEnd
+        }
+    }
+
+    /// Playback speed multiplier active at a given source timestamp, resolved by `slices`.
+    public func playbackRate(at sourceTime: TimeInterval) -> Double {
+        activeVideoSlice(at: sourceTime)?.rate ?? 1.0
+    }
+
+    /// Whether pitch preservation is enabled at a given source timestamp, resolved by `slices`.
+    /// Defaults to `true` outside any speed segment or when no video slice covers `sourceTime`.
+    public func preservesPitch(at sourceTime: TimeInterval) -> Bool {
+        activeVideoSlice(at: sourceTime)?.preservesPitch ?? true
+    }
+
+    /// Returns the first non-trimmed freeze frame segment whose `sourceTime` matches `sourceTime`
+    /// within `tolerance`, skipping any segment whose `id` is in `excludedIDs`.
+    public func freezeSegment(
+        at sourceTime: TimeInterval,
+        tolerance: TimeInterval = 1e-4,
+        excluding excludedIDs: Set<UUID> = []
+    ) -> FreezeFrameSegment? {
+        guard sourceTime.isFinite, tolerance.isFinite, tolerance >= 0 else { return nil }
+        return freezeFrameSegments.first { seg in
+            guard !excludedIDs.contains(seg.id),
+                  seg.duration > 0,
+                  abs(seg.sourceTime - sourceTime) <= tolerance else {
+                return false
+            }
+            return outputTime(forSourceTime: seg.sourceTime) != nil
+        }
+    }
+
+    /// Returns the first non-trimmed freeze frame segment whose `sourceTime` falls in `(previousTime, currentTime]`,
+    /// skipping any segment whose `id` is in `excludedIDs`.
+    public func crossedFreezeSegment(
+        from previousTime: TimeInterval,
+        to currentTime: TimeInterval,
+        excluding excludedIDs: Set<UUID> = []
+    ) -> FreezeFrameSegment? {
+        guard currentTime >= previousTime else { return nil }
+        return freezeFrameSegments.first { seg in
+            guard !excludedIDs.contains(seg.id),
+                  seg.duration > 0,
+                  seg.sourceTime > previousTime,
+                  seg.sourceTime <= currentTime else {
+                return false
+            }
+            return outputTime(forSourceTime: seg.sourceTime) != nil
+        }
+    }
+
+    /// Remaps source-time `SubtitleCue`s through this timeline's cuts, speed segments,
+    /// and freeze frames into output-timeline timestamps.
+    ///
+    /// - Cues completely inside trimmed/cut regions (or outside `[0, sourceDuration]`) are dropped.
+    /// - Cues partially overlapping a cut are clipped to their kept portion(s).
+    /// - Cues inside or spanning speed segments are scaled proportionally.
+    /// - Cues spanning a freeze frame are extended by the freeze-frame hold duration.
+    public func remapSubtitleCues(_ cues: [SubtitleCue]) -> [SubtitleCue] {
+        guard !slices.isEmpty, !cues.isEmpty else { return [] }
+
+        var remapped: [SubtitleCue] = []
+        remapped.reserveCapacity(cues.count)
+
+        for cue in cues {
+            guard let mappedInterval = remapSourceInterval(start: cue.startTime, end: cue.endTime) else {
+                continue
+            }
+
+            let remappedWords: [TranscriptWord] = cue.words.compactMap { word in
+                guard let wordRange = remapSourceInterval(start: word.startTime, end: word.endTime) else {
+                    return nil
+                }
+                return TranscriptWord(
+                    id: word.id,
+                    text: word.text,
+                    startTime: wordRange.start,
+                    endTime: wordRange.end,
+                    confidence: word.confidence
+                )
+            }
+
+            remapped.append(
+                SubtitleCue(
+                    id: cue.id,
+                    startTime: mappedInterval.start,
+                    endTime: mappedInterval.end,
+                    primaryText: cue.primaryText,
+                    secondaryText: cue.secondaryText,
+                    words: remappedWords
+                )
+            )
+        }
+
+        return remapped
+    }
+
+    private func remapSourceInterval(
+        start: TimeInterval,
+        end: TimeInterval
+    ) -> (start: TimeInterval, end: TimeInterval)? {
+        guard start.isFinite, end.isFinite, end > start + Self.epsilon else { return nil }
+
+        var minOut: TimeInterval?
+        var maxOut: TimeInterval?
+        var hasVideoOverlap = false
+
+        for slice in slices {
+            switch slice.kind {
+            case .video:
+                guard slice.rate > Self.epsilon else { continue }
+                let overlapStart = max(start, slice.sourceStart)
+                let overlapEnd = min(end, slice.sourceEnd)
+                guard overlapEnd > overlapStart + Self.epsilon else { continue }
+
+                let outStart = slice.outputStart + (overlapStart - slice.sourceStart) / slice.rate
+                let outEnd = slice.outputStart + (overlapEnd - slice.sourceStart) / slice.rate
+                guard outEnd > outStart + Self.epsilon else { continue }
+
+                hasVideoOverlap = true
+                minOut = minOut.map { min($0, outStart) } ?? outStart
+                maxOut = maxOut.map { max($0, outEnd) } ?? outEnd
+
+            case .freezeFrame:
+                let freezeTime = slice.sourceStart
+                let containsFreeze =
+                    (start <= freezeTime + Self.epsilon && freezeTime < end - Self.epsilon)
+                    || (abs(freezeTime - end) <= Self.epsilon && freezeTime >= sourceDuration - Self.epsilon)
+                guard containsFreeze else { continue }
+
+                minOut = minOut.map { min($0, slice.outputStart) } ?? slice.outputStart
+                maxOut = maxOut.map { max($0, slice.outputEnd) } ?? slice.outputEnd
+            }
+        }
+
+        guard hasVideoOverlap,
+              let outStart = minOut,
+              let outEnd = maxOut,
+              outEnd > outStart + Self.epsilon else {
+            return nil
+        }
+        return (start: outStart, end: outEnd)
+    }
+}

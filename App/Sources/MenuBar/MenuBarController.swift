@@ -160,6 +160,10 @@ final class MenuBarController: NSObject {
         openImageFile.toolTip = String(localized: "Open an image file in Annotate")
         menu.addItem(openImageFile)
 
+        let openVideoFile = menuItem(String(localized: "Open Video..."), action: #selector(openVideoFile))
+        openVideoFile.toolTip = String(localized: "Open a local video file in the video editor")
+        menu.addItem(openVideoFile)
+
         menu.addItem(.separator())
 
         menu.addItem(cameraPiPMenuItem())
@@ -291,6 +295,10 @@ final class MenuBarController: NSObject {
 
     @objc private func openImageFile() {
         captureCoordinator.openImageFilesWithPanel()
+    }
+
+    @objc private func openVideoFile() {
+        recordingCoordinator.openVideoFileWithPanel()
     }
 
     @objc private func captureText() {

@@ -58,6 +58,10 @@ packages:
     path: Packages/EditorKit
   ShareKit:
     path: Packages/ShareKit
+  SpeechKit:
+    path: Packages/SpeechKit
+  MotionKit:
+    path: Packages/MotionKit
   KeyboardShortcuts:
     url: https://github.com/sindresorhus/KeyboardShortcuts
     exactVersion: "3.1.0"
@@ -99,6 +103,8 @@ targets:
       - package: EffectsKit
       - package: EditorKit
       - package: ShareKit
+      - package: SpeechKit
+      - package: MotionKit
       - package: KeyboardShortcuts
       - package: LaunchAtLogin
       - package: Sparkle
@@ -118,6 +124,12 @@ targets:
       - target: Capso
       - package: SharedKit
       - package: AnnotationKit
+      - package: EffectsKit
+      - package: EditorKit
+      - package: OCRKit
+      - package: TranslationKit
+      - package: SpeechKit
+      - package: MotionKit
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.awesomemacapps.capso.tests

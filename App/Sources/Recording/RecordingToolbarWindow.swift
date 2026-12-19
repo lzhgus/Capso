@@ -12,6 +12,27 @@ struct RecordingRequest {
     let micEnabled: Bool
     let microphoneDeviceID: String?
     let systemAudioEnabled: Bool
+    let codec: VideoCodec
+
+    init(
+        profile: RecordingProfile,
+        completion: RecordingCompletion,
+        cameraEnabled: Bool,
+        cameraDeviceID: String?,
+        micEnabled: Bool,
+        microphoneDeviceID: String?,
+        systemAudioEnabled: Bool,
+        codec: VideoCodec = .h264
+    ) {
+        self.profile = profile
+        self.completion = completion
+        self.cameraEnabled = cameraEnabled
+        self.cameraDeviceID = cameraDeviceID
+        self.micEnabled = micEnabled
+        self.microphoneDeviceID = microphoneDeviceID
+        self.systemAudioEnabled = systemAudioEnabled
+        self.codec = codec
+    }
 }
 
 @Observable
@@ -20,25 +41,44 @@ final class RecordingToolbarState {
     private let settings: AppSettings
     private var video: RecordingProfile
     private var gif: RecordingProfile
+    var sourceSize: CGSize
+    var isCameraOnly: Bool
     var format: RecordingFormat
+    var codec: VideoCodec {
+        didSet { settings.recordingVideoCodec = codec }
+    }
     var completion: RecordingCompletion
     var cameraEnabled = false
     var selectedCameraID: String?
     var micEnabled: Bool
     var selectedMicID: String?
     var systemAudioEnabled: Bool
+    var teleprompterEnabled: Bool = false
 
     init(
         settings: AppSettings,
+        sourceSize: CGSize = .zero,
+        isCameraOnly: Bool = false,
+        initialCameraDeviceID: String? = nil,
+        teleprompterEnabled: Bool = false,
         availableMicDeviceIDs: [String]? = nil,
         defaultMicDeviceID: String? = nil
     ) {
         self.settings = settings
+        self.sourceSize = sourceSize
+        self.isCameraOnly = isCameraOnly
+        self.teleprompterEnabled = teleprompterEnabled
         video = settings.recordingProfile(for: .mp4)
         gif = settings.recordingProfile(for: .gif)
-        format = settings.recordingFormat
+        format = isCameraOnly ? .mp4 : settings.recordingFormat
+        let storedCodec = settings.recordingVideoCodec
+        codec = (storedCodec == .hevc && !VideoCodec.hevc.isHardwareSupported) ? .h264 : storedCodec
         completion = settings.recordingCompletion
-        systemAudioEnabled = settings.recordingSystemAudioEnabled
+        systemAudioEnabled = isCameraOnly ? false : settings.recordingSystemAudioEnabled
+        if isCameraOnly, let initialCameraDeviceID {
+            cameraEnabled = true
+            selectedCameraID = initialCameraDeviceID
+        }
         let availableMics: [String]
         let defaultMic: String?
         if let availableMicDeviceIDs {
@@ -70,19 +110,23 @@ final class RecordingToolbarState {
     }
 
     func request(forceGIF: Bool = false) -> RecordingRequest {
-        let chosen = forceGIF ? gif : profile
+        let chosen = (forceGIF && !isCameraOnly) ? gif : profile
         let withAudio = chosen.format == .mp4
         settings.saveRecordingProfile(chosen)
+        settings.recordingVideoCodec = codec
         settings.recordingCompletion = completion
-        if withAudio {
+        if withAudio && !isCameraOnly {
             settings.recordingSystemAudioEnabled = systemAudioEnabled
         }
         return RecordingRequest(
-            profile: chosen, completion: completion,
-            cameraEnabled: cameraEnabled, cameraDeviceID: selectedCameraID,
+            profile: chosen,
+            completion: completion,
+            cameraEnabled: isCameraOnly ? true : cameraEnabled,
+            cameraDeviceID: selectedCameraID,
             micEnabled: withAudio && micEnabled,
             microphoneDeviceID: withAudio && micEnabled ? selectedMicID : nil,
-            systemAudioEnabled: withAudio && systemAudioEnabled
+            systemAudioEnabled: withAudio && !isCameraOnly && systemAudioEnabled,
+            codec: codec
         )
     }
 }
@@ -92,38 +136,50 @@ final class RecordingToolbarState {
 final class RecordingToolbarWindow: NSPanel {
     private let onCancelAction: () -> Void
     private let onRecordAction: (RecordingRequest) -> Void
-    private let toolbarState: RecordingToolbarState
+    let toolbarState: RecordingToolbarState
 
     init(
         selectionRect: CGRect,
         windowSize: CGSize? = nil,
         screen: NSScreen,
         settings: AppSettings,
+        isCameraOnly: Bool = false,
+        initialCameraDeviceID: String? = nil,
+        teleprompterEnabled: Bool = false,
         onRecord: @escaping (RecordingRequest) -> Void,
         onCameraToggled: @escaping (Bool, String?) async -> Bool,
         onChangeArea: @escaping () -> Void,
         onCancel: @escaping () -> Void,
-        onCameraSettingsChanged: @escaping () -> Void
+        onCameraSettingsChanged: @escaping () -> Void,
+        onToggleTeleprompter: (() -> Void)? = nil
     ) {
-        let state = RecordingToolbarState(settings: settings)
+        let state = RecordingToolbarState(
+            settings: settings,
+            sourceSize: windowSize ?? selectionRect.size,
+            isCameraOnly: isCameraOnly,
+            initialCameraDeviceID: initialCameraDeviceID,
+            teleprompterEnabled: teleprompterEnabled
+        )
         self.toolbarState = state
         self.onCancelAction = onCancel
         self.onRecordAction = onRecord
         let view = RecordingToolbarView(
-            sourceSize: windowSize ?? selectionRect.size, displayScale: screen.backingScaleFactor,
-            settings: settings, state: state, onRecord: onRecord, onCameraToggled: onCameraToggled,
-            onChangeArea: onChangeArea, onCancel: onCancel, onCameraSettingsChanged: onCameraSettingsChanged
+            displayScale: screen.backingScaleFactor,
+            settings: settings,
+            state: state,
+            onRecord: onRecord,
+            onCameraToggled: onCameraToggled,
+            onChangeArea: onChangeArea,
+            onCancel: onCancel,
+            onCameraSettingsChanged: onCameraSettingsChanged,
+            onToggleTeleprompter: onToggleTeleprompter ?? {}
         )
         let hosting = NSHostingView(rootView: view)
         let size = hosting.fittingSize
-        let visible = screen.visibleFrame.insetBy(dx: 8, dy: 8)
-        let below = selectionRect.minY - size.height - 6
-        let above = selectionRect.maxY + 6
-        let y = below >= visible.minY ? below
-            : (above + size.height <= visible.maxY ? above : selectionRect.midY - size.height / 2)
-        let origin = NSPoint(
-            x: max(visible.minX, min(selectionRect.midX - size.width / 2, visible.maxX - size.width)),
-            y: max(visible.minY, min(y, visible.maxY - size.height))
+        let origin = Self.preferredOrigin(
+            forSelectionRect: selectionRect,
+            toolbarSize: size,
+            screen: screen
         )
         super.init(
             contentRect: NSRect(origin: origin, size: size),
@@ -138,6 +194,36 @@ final class RecordingToolbarWindow: NSPanel {
         isMovableByWindowBackground = true
         hidesOnDeactivate = false
         contentView = hosting
+    }
+
+    static func preferredOrigin(
+        forSelectionRect selectionRect: CGRect,
+        toolbarSize size: CGSize,
+        screen: NSScreen
+    ) -> NSPoint {
+        let visible = screen.visibleFrame.insetBy(dx: 8, dy: 8)
+        let below = selectionRect.minY - size.height - 6
+        let above = selectionRect.maxY + 6
+        let y = below >= visible.minY ? below
+            : (above + size.height <= visible.maxY ? above : selectionRect.midY - size.height / 2)
+        return NSPoint(
+            x: max(visible.minX, min(selectionRect.midX - size.width / 2, visible.maxX - size.width)),
+            y: max(visible.minY, min(y, visible.maxY - size.height))
+        )
+    }
+
+    func updateSelectionRect(_ selectionRect: CGRect, screen: NSScreen) {
+        toolbarState.sourceSize = selectionRect.size
+        let origin = Self.preferredOrigin(
+            forSelectionRect: selectionRect,
+            toolbarSize: frame.size,
+            screen: screen
+        )
+        setFrameOrigin(origin)
+    }
+
+    func setTeleprompterEnabled(_ enabled: Bool) {
+        toolbarState.teleprompterEnabled = enabled
     }
 
     func show() {

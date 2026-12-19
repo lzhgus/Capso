@@ -1,8 +1,10 @@
+import AppKit
 import SwiftUI
 import EditorKit
 import SharedKit
+import UniformTypeIdentifiers
 
-struct EditorSettingsPanel: View {
+struct EditorSettingsPanel: EditorInspectorStyling {
     @Bindable var coordinator: EditorCoordinator
 
     @State private var lastAutoZoomRun: AutoZoomRunResult = .idle
@@ -13,26 +15,135 @@ struct EditorSettingsPanel: View {
 
     private enum AutoZoomRunResult: Equatable {
         case idle
-        case ranEmpty   // 0 segments — show inline "no moments" hint for a few seconds
+        case ranEmpty
         case ranNonEmpty
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                Text("Effects")
-                    .font(.system(size: 16, weight: .semibold))
-                    .padding(.top, 4)
-
-                backgroundSection
-                timelineEffectsSection
-                cursorSection
+        VStack(spacing: 0) {
+            tabBar
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    switch coordinator.selectedInspectorTab {
+                    case .frameStyle:
+                        scenePresetsSection
+                        backgroundSection
+                        deviceFrameSection
+                        cropAndAspectSection
+                    case .effects:
+                        timelineEffectsSection
+                        cursorSection
+                    case .audio:
+                        AudioSettingsSectionView(coordinator: coordinator)
+                    case .subtitles:
+                        SubtitlePanelView(coordinator: coordinator)
+                    case .motion:
+                        MotionTemplatePickerView(coordinator: coordinator)
+                    }
+                }
+                .padding(14)
             }
-            .padding(16)
         }
     }
 
-    // MARK: - Background Section
+    // MARK: - Compact 5-Tab Bar
+
+    private var tabBar: some View {
+        HStack(spacing: 2) {
+            ForEach(EditorCoordinator.InspectorTab.allCases) { tab in
+                let isSelected = coordinator.selectedInspectorTab == tab
+                Button {
+                    coordinator.selectedInspectorTab = tab
+                } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: tab.systemImage)
+                            .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+                        Text(tab.title)
+                            .font(.system(size: 9.5, weight: isSelected ? .semibold : .medium))
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                    .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(isSelected ? Color.accentColor.opacity(0.14) : Color.clear)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+    }
+
+    // MARK: - Tab 1: Frame & Style
+
+    private var scenePresetsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionLabel("Scene Presets")
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(ScenePreset.builtInPresets) { preset in
+                        Button {
+                            coordinator.applyScenePreset(preset)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                RoundedRectangle(cornerRadius: 5)
+                                    .fill(swatchColor(for: preset.backgroundStyle))
+                                    .frame(width: 78, height: 34)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 3)
+                                            .fill(Color.white.opacity(0.18))
+                                            .padding(6)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 5)
+                                            .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5)
+                                    )
+                                Text(preset.name)
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                            }
+                            .frame(width: 78)
+                        }
+                        .buttonStyle(.plain)
+                        .help(preset.subtitle)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+    }
+
+    private func swatchColor(for bg: EditorKit.BackgroundStyle) -> AnyShapeStyle {
+        switch bg.colorType {
+        case .solid:
+            return AnyShapeStyle(Color(red: bg.solidColor.red, green: bg.solidColor.green, blue: bg.solidColor.blue))
+        case .gradient:
+            return AnyShapeStyle(
+                LinearGradient(
+                    colors: [
+                        Color(red: bg.gradientFrom.red, green: bg.gradientFrom.green, blue: bg.gradientFrom.blue),
+                        Color(red: bg.gradientTo.red, green: bg.gradientTo.green, blue: bg.gradientTo.blue),
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            )
+        case .liquidGlass:
+            return AnyShapeStyle(
+                LinearGradient(
+                    colors: [Color.cyan.opacity(0.45), Color.indigo.opacity(0.55)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+            )
+        }
+    }
 
     private var backgroundSection: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -41,63 +152,66 @@ struct EditorSettingsPanel: View {
             settingCard {
                 settingToggleRow(
                     "Enabled",
-                    isOn: $coordinator.project.backgroundStyle.enabled
+                    isOn: coordinator.undoableBinding(\.backgroundStyle.enabled)
                 )
 
                 if coordinator.project.backgroundStyle.enabled {
                     cardDivider
 
-                    // Color type picker
-                    settingPickerRow("Style", selection: $coordinator.project.backgroundStyle.colorType) {
+                    settingPickerRow("Style", selection: coordinator.undoableBinding(\.backgroundStyle.colorType)) {
                         Text("Solid").tag(BackgroundColorType.solid)
                         Text("Gradient").tag(BackgroundColorType.gradient)
                         Text("Liquid Glass").tag(BackgroundColorType.liquidGlass)
                     }
 
-                    cardDivider
-
-                    // Color presets (only for solid fills)
                     if coordinator.project.backgroundStyle.colorType == .solid {
+                        cardDivider
                         colorPresetRow
+                    } else if coordinator.project.backgroundStyle.colorType == .gradient {
+                        cardDivider
+                        verticalSliderRow(
+                            "Angle",
+                            value: coordinator.coalescedUndoBinding(\.backgroundStyle.gradientAngle),
+                            range: 0...360,
+                            unit: "°",
+                            step: 5
+                        )
                     }
 
                     cardDivider
 
-                    // Padding — vertical layout for full-width slider
                     verticalSliderRow(
                         "Padding",
-                        value: $coordinator.project.backgroundStyle.padding,
+                        value: coordinator.coalescedUndoBinding(\.backgroundStyle.padding),
                         range: 0...80,
                         unit: "px"
                     )
 
-                    // Corner radius
                     verticalSliderRow(
                         "Corner Radius",
-                        value: $coordinator.project.backgroundStyle.cornerRadius,
-                        range: 0...BackgroundStyle.maxCornerRadius,
+                        value: coordinator.coalescedUndoBinding(\.backgroundStyle.cornerRadius),
+                        range: 0...EditorKit.BackgroundStyle.maxCornerRadius,
                         unit: "px"
                     )
 
                     cardDivider
 
-                    // Shadow
                     settingToggleRow(
                         "Shadow",
-                        isOn: $coordinator.project.backgroundStyle.shadowEnabled
+                        isOn: coordinator.undoableBinding(\.backgroundStyle.shadowEnabled)
                     )
 
                     if coordinator.project.backgroundStyle.shadowEnabled {
                         verticalSliderRow(
                             "Shadow Radius",
-                            value: $coordinator.project.backgroundStyle.shadowRadius,
+                            value: coordinator.coalescedUndoBinding(\.backgroundStyle.shadowRadius),
                             range: 0...30,
                             unit: "px"
                         )
 
                         verticalSliderRow(
                             "Shadow Opacity",
-                            value: $coordinator.project.backgroundStyle.shadowOpacity,
+                            value: coordinator.coalescedUndoBinding(\.backgroundStyle.shadowOpacity),
                             range: 0...1,
                             unit: "",
                             precision: 2,
@@ -111,16 +225,99 @@ struct EditorSettingsPanel: View {
         }
     }
 
-    // MARK: - Color Presets
-    //
-    // 2×4 grid: 7 warm-desaturated presets + 1 custom-color cell that hands
-    // off to SwiftUI's native `ColorPicker` (which uses the standard macOS
-    // color panel). Palette and naming follow .impeccable.md — warm
-    // restraint, no pure #000/#fff, no AI-slop gradients.
+    private var deviceFrameSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionLabel("Device Frame")
 
-    /// The 7 presets, in grid order. A single source of truth — used both
-    /// to render the swatches and to detect whether the current solid color
-    /// falls outside the preset set (→ "Custom" cell shows active state).
+            settingCard {
+                settingPickerRow("Frame", selection: coordinator.undoableBinding(\.deviceFrame.kind)) {
+                    ForEach(DeviceFrameKind.allCases, id: \.self) { kind in
+                        Text(kind.displayName).tag(kind)
+                    }
+                }
+
+                if coordinator.project.deviceFrame.kind != .none {
+                    cardDivider
+
+                    settingPickerRow("Appearance", selection: coordinator.undoableBinding(\.deviceFrame.appearance)) {
+                        Text("Dark").tag(DeviceFrameAppearance.dark)
+                        Text("Light").tag(DeviceFrameAppearance.light)
+                    }
+
+                    if coordinator.project.deviceFrame.kind == .macOSWindow {
+                        cardDivider
+                        HStack {
+                            Text("Title")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                            TextField("Window title", text: coordinator.undoableBinding(\.deviceFrame.title))
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 11.5))
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                    } else if coordinator.project.deviceFrame.kind == .minimalBrowser {
+                        cardDivider
+                        HStack {
+                            Text("URL")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                            TextField("https://example.com", text: coordinator.undoableBinding(\.deviceFrame.urlText))
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 11.5))
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                    }
+                }
+            }
+            .animation(.easeInOut(duration: 0.15), value: coordinator.project.deviceFrame.kind)
+        }
+    }
+
+    private var cropAndAspectSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionLabel("Crop & Aspect Ratio")
+
+            settingCard {
+                settingPickerRow("Aspect Ratio", selection: coordinator.undoableBinding(\.aspectRatio)) {
+                    ForEach(CanvasAspectRatio.presets, id: \.self) { ratio in
+                        Text(ratio.displayName).tag(ratio)
+                    }
+                }
+
+                cardDivider
+
+                HStack(spacing: 8) {
+                    Button {
+                        coordinator.toggleCropMode()
+                    } label: {
+                        Label(
+                            coordinator.isCropModeActive ? "Done Cropping" : "Edit Crop",
+                            systemImage: "crop"
+                        )
+                        .font(.system(size: 11.5, weight: .medium))
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    if coordinator.project.cropRect != nil {
+                        Button("Reset") {
+                            coordinator.resetCrop()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+            }
+        }
+    }
+
+    // MARK: - Color Presets
+
     private static let solidColorPresets: [(color: CodableColor, label: LocalizedStringKey)] = [
         (.ink,   "Ink"),
         (.stone, "Stone"),
@@ -132,8 +329,6 @@ struct EditorSettingsPanel: View {
     ]
 
     private var colorPresetRow: some View {
-        // Column-major-ish: presets fill rows left-to-right; the 8th cell
-        // (bottom-right) is always the custom picker.
         VStack(spacing: 10) {
             HStack(spacing: 10) {
                 ForEach(0..<4, id: \.self) { i in
@@ -160,6 +355,7 @@ struct EditorSettingsPanel: View {
     private func colorPresetButton(_ color: CodableColor, label: LocalizedStringKey) -> some View {
         let isSelected = coordinator.project.backgroundStyle.solidColor == color
         return Button {
+            coordinator.recordUndoSnapshot()
             coordinator.project.backgroundStyle.solidColor = color
         } label: {
             VStack(spacing: 4) {
@@ -181,27 +377,10 @@ struct EditorSettingsPanel: View {
         .buttonStyle(.plain)
     }
 
-    /// "Custom" cell — a plain SwiftUI `Button` styled identically to the
-    /// preset swatches. Tapping opens the shared `NSColorPanel` directly
-    /// (skipping `ColorPicker` / `NSColorWell`, which impose their own
-    /// chunky blue-ringed "active well" chrome that can't be styled away).
-    ///
-    /// States:
-    ///   • Preset active → neutral `white.opacity(0.05)` fill + dim `+`
-    ///     icon, 0.5pt `white.opacity(0.15)` border (matches unselected
-    ///     preset chrome exactly).
-    ///   • Custom active → cell filled with current color; 2pt
-    ///     `Color.accentColor` border (matches selected preset chrome).
     private var customColorCell: some View {
         let currentColor = coordinator.project.backgroundStyle.solidColor
         let isCustom = !Self.solidColorPresets.contains { $0.color == currentColor }
 
-        // Structure kept identical to `colorPresetButton` (which we know
-        // is hittable) — Button wraps the whole VStack, swatch uses a
-        // single RoundedRectangle with stacked .overlay modifiers. No
-        // inner ZStack, no .contentShape: both interfered with Button hit
-        // testing in the previous implementation and meant clicks were
-        // dropped silently.
         return Button {
             openCustomColorPanel()
         } label: {
@@ -235,11 +414,6 @@ struct EditorSettingsPanel: View {
         .buttonStyle(.plain)
     }
 
-    /// Open the shared `NSColorPanel` wired to the current solid color.
-    /// `ColorPanelBridge` keeps a long-lived target/action the panel can
-    /// notify as the user drags — we can't lean on closure capture because
-    /// `NSColorPanel` uses @objc target/action and the panel outlives any
-    /// transient closure.
     @MainActor
     private func openCustomColorPanel() {
         ColorPanelBridge.shared.coordinator = coordinator
@@ -253,61 +427,88 @@ struct EditorSettingsPanel: View {
             blue: CGFloat(current.blue),
             alpha: 1.0
         )
-        // `NSColorPanel` exposes target/action via Objective-C setters
-        // only — no Swift property form is synthesized for these (unlike
-        // most NSControl subclasses). Use the explicit setter methods.
         panel.setTarget(ColorPanelBridge.shared)
         panel.setAction(#selector(ColorPanelBridge.colorPanelColorChanged(_:)))
         panel.makeKeyAndOrderFront(nil)
     }
 
-    // MARK: - Cursor Section
+    // MARK: - Tab 2: Effects & Cursor
 
     private var cursorSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            sectionLabel("Cursor")
+            sectionLabel("Cursor & Pointer")
 
             settingCard {
                 settingToggleRow(
                     "Smoothing",
-                    isOn: $coordinator.project.cursorSmoothing.enabled
+                    isOn: coordinator.undoableBinding(\.cursorSmoothing.enabled)
                 )
 
                 if coordinator.project.cursorSmoothing.enabled {
                     cardDivider
 
-                    settingPickerRow("Style", selection: smoothingPresetBinding) {
+                    settingPickerRow("Motion", selection: smoothingPresetBinding) {
                         Text("Snappy").tag(CursorSmoothingPreset.snappy)
                         Text("Smooth").tag(CursorSmoothingPreset.smooth)
                         Text("Floaty").tag(CursorSmoothingPreset.floaty)
                     }
                 }
-            }
-            .animation(.easeInOut(duration: 0.2), value: coordinator.project.cursorSmoothing.enabled)
 
-            settingCard {
+                cardDivider
+
                 settingToggleRow(
                     "Hide when idle",
-                    isOn: $coordinator.project.hidesIdleCursor
+                    isOn: coordinator.undoableBinding(\.hidesIdleCursor)
                 )
+
+                cardDivider
+
+                settingPickerRow("Pointer", selection: coordinator.undoableBinding(\.cursorStyle.pointerStyle)) {
+                    ForEach(CursorPointerStyle.allCases, id: \.self) { style in
+                        Text(style.displayName).tag(style)
+                    }
+                }
+
+                verticalSliderRow(
+                    "Cursor Scale",
+                    value: coordinator.coalescedUndoBinding(\.cursorStyle.scale),
+                    range: CursorStyleConfig.minScale...CursorStyleConfig.maxScale,
+                    unit: "x",
+                    precision: 2,
+                    step: 0.1
+                )
+
+                cardDivider
+
+                settingToggleRow(
+                    "Click Ripple",
+                    isOn: coordinator.undoableBinding(\.cursorStyle.clickRippleEnabled)
+                )
+
+                if coordinator.project.cursorStyle.clickRippleEnabled {
+                    verticalSliderRow(
+                        "Ripple Intensity",
+                        value: coordinator.coalescedUndoBinding(\.cursorStyle.clickRippleIntensity),
+                        range: 0.05...1.0,
+                        unit: "",
+                        precision: 2,
+                        step: 0.05
+                    )
+                }
             }
+            .animation(.easeInOut(duration: 0.2), value: coordinator.project.cursorSmoothing.enabled)
         }
     }
 
-    // MARK: - Smoothing Preset
-
     private var smoothingPresetBinding: Binding<CursorSmoothingPreset> {
         Binding(
-            get: {
-                coordinator.project.cursorSmoothing.preset
-            },
+            get: { coordinator.project.cursorSmoothing.preset },
             set: { preset in
+                coordinator.recordUndoSnapshot()
                 coordinator.project.cursorSmoothing = preset.config
             }
         )
     }
-
-    // MARK: - Timeline Effects Section
 
     private var timelineEffectsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -319,65 +520,56 @@ struct EditorSettingsPanel: View {
                 cardDivider
 
                 HStack {
-                    Text("Add Effect")
-                        .font(.system(size: 13))
+                    Text("Add Segment")
+                        .font(.system(size: 12.5))
                     Spacer()
                     addEffectMenu
                 }
                 .padding(.horizontal, 14)
-                .padding(.vertical, 10)
+                .padding(.vertical, 9)
 
                 cardDivider
 
+                let totalCount = coordinator.project.effectSegments.count +
+                    coordinator.timelineCuts.count +
+                    coordinator.project.speedSegments.count +
+                    coordinator.project.freezeFrameSegments.count
                 HStack {
-                    Text("Effects")
-                        .font(.system(size: 13))
+                    Text("Active Segments")
+                        .font(.system(size: 12.5))
                     Spacer()
-                    Text("\(coordinator.project.effectSegments.count + coordinator.timelineCuts.count)")
+                    Text("\(totalCount)")
                         .font(.system(size: 12, weight: .medium, design: .monospaced))
                         .foregroundStyle(.secondary)
                 }
                 .padding(.horizontal, 14)
-                .padding(.vertical, 10)
+                .padding(.vertical, 9)
 
                 if let cut = coordinator.selectedCutRegion {
                     cardDivider
-
                     selectedCutControls(cut)
-
                     cardDivider
-
-                    Button(role: .destructive) {
-                        coordinator.removeTrimRegion(id: cut.id)
-                    } label: {
-                        Label("Delete Cut", systemImage: "trash")
-                            .font(.system(size: 12))
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.red)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
+                    deleteButton("Delete Cut") { coordinator.removeTrimRegion(id: cut.id) }
+                } else if let speed = coordinator.selectedSpeedSegment {
+                    cardDivider
+                    selectedSpeedControls(speed)
+                    cardDivider
+                    deleteButton("Delete Speed") { coordinator.removeSpeedSegment(id: speed.id) }
+                } else if let freeze = coordinator.selectedFreezeSegment {
+                    cardDivider
+                    selectedFreezeControls(freeze)
+                    cardDivider
+                    deleteButton("Delete Freeze Frame") { coordinator.removeFreezeFrame(id: freeze.id) }
                 } else if let segment = coordinator.selectedEffectSegment {
                     cardDivider
-
                     selectedEffectControls(segment)
-
                     cardDivider
-
-                    Button(role: .destructive) {
+                    deleteButton("Delete \(segment.kind.displayName)") {
                         coordinator.removeEffectSegment(id: segment.id)
-                    } label: {
-                        Label("Delete Effect", systemImage: "trash")
-                            .font(.system(size: 12))
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.red)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
                 } else {
                     cardDivider
-
-                    Text("Use Add Effect or double-click an effects lane.")
+                    Text("Select a segment on the timeline or add a new effect above.")
                         .font(.system(size: 11))
                         .foregroundStyle(.tertiary)
                         .padding(.horizontal, 14)
@@ -387,24 +579,43 @@ struct EditorSettingsPanel: View {
         }
     }
 
+    private func deleteButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(role: .destructive, action: action) {
+            Label(title, systemImage: "trash")
+                .font(.system(size: 12))
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.red)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+    }
+
     private var addEffectMenu: some View {
         Menu {
-            Button {
-                coordinator.addCut(at: coordinator.currentTime)
-            } label: {
+            Button { coordinator.addCut(at: coordinator.currentTime) } label: {
                 Label("Cut", systemImage: "scissors")
             }
-
-            Button {
-                coordinator.addZoomSegment(at: coordinator.currentTime)
-            } label: {
+            Button { coordinator.addSpeedSegment(at: coordinator.currentTime) } label: {
+                Label("Speed (2x)", systemImage: "gauge.with.needle")
+            }
+            Button { coordinator.addFreezeFrame(at: coordinator.currentTime) } label: {
+                Label("Freeze Frame", systemImage: "snowflake")
+            }
+            Divider()
+            Button { coordinator.addZoomSegment(at: coordinator.currentTime) } label: {
                 Label("Zoom", systemImage: "magnifyingglass")
             }
-
-            Button {
-                coordinator.addBlurEffect(at: coordinator.currentTime)
-            } label: {
+            Button { coordinator.addMotion3DEffect(at: coordinator.currentTime) } label: {
+                Label("3D Motion", systemImage: "cube")
+            }
+            Button { coordinator.addBlurEffect(at: coordinator.currentTime) } label: {
                 Label("Blur", systemImage: "drop.fill")
+            }
+            Button { coordinator.addSpotlightEffect(at: coordinator.currentTime) } label: {
+                Label("Spotlight", systemImage: "light.max")
+            }
+            Button { coordinator.addStickerEffect(at: coordinator.currentTime) } label: {
+                Label("Sticker", systemImage: "face.smiling")
             }
         } label: {
             HStack(spacing: 4) {
@@ -414,7 +625,7 @@ struct EditorSettingsPanel: View {
                     .font(.system(size: 11, weight: .medium))
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 5)
+            .padding(.vertical, 4)
         }
         .menuStyle(.button)
         .buttonStyle(.bordered)
@@ -429,7 +640,7 @@ struct EditorSettingsPanel: View {
 
             HStack {
                 Text("Removed")
-                    .font(.system(size: 13))
+                    .font(.system(size: 12.5))
                 Spacer()
                 Text(coordinator.formatTime(cut.duration))
                     .font(.system(size: 12, weight: .medium, design: .monospaced))
@@ -438,6 +649,58 @@ struct EditorSettingsPanel: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
+    }
+
+    private func selectedSpeedControls(_ speed: SpeedSegment) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Selected Speed")
+                .font(.system(size: 11))
+                .foregroundStyle(.tertiary)
+                .padding(.horizontal, 14)
+                .padding(.top, 8)
+
+            verticalSliderRow(
+                "Playback Rate",
+                value: Binding(
+                    get: { speed.rate },
+                    set: { coordinator.setSpeedRate(id: speed.id, rate: $0) }
+                ),
+                range: SpeedSegment.minRate...SpeedSegment.maxRate,
+                unit: "x",
+                precision: 2,
+                step: 0.25
+            )
+
+            settingToggleRow(
+                "Preserve Pitch",
+                isOn: Binding(
+                    get: { speed.preservesPitch },
+                    set: { coordinator.setSpeedPreservesPitch(id: speed.id, preservesPitch: $0) }
+                )
+            )
+        }
+    }
+
+    private func selectedFreezeControls(_ freeze: FreezeFrameSegment) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Selected Freeze Frame")
+                .font(.system(size: 11))
+                .foregroundStyle(.tertiary)
+                .padding(.horizontal, 14)
+                .padding(.top, 8)
+
+            verticalSliderRow(
+                "Hold Duration",
+                value: Binding(
+                    get: { freeze.duration },
+                    set: { coordinator.setFreezeDuration(id: freeze.id, duration: $0) }
+                ),
+                range: 0.25...10.0,
+                unit: "s",
+                precision: 2,
+                step: 0.25
+            )
+        }
     }
 
     @ViewBuilder
@@ -466,15 +729,151 @@ struct EditorSettingsPanel: View {
                 Text("Follow Cursor").tag(ZoomFocusTag.followCursor)
                 Text("Center").tag(ZoomFocusTag.center)
             }
+
         case .blur:
             verticalSliderRow(
-                "Blur",
+                "Blur Radius",
                 value: blurRadiusBinding(for: segment.id),
                 range: 2...48,
                 unit: "px",
                 precision: 0,
                 step: 1
             )
+
+        case .spotlight(let payload):
+            verticalSliderRow(
+                "Dim Opacity",
+                value: Binding(
+                    get: { payload.dimOpacity },
+                    set: { coordinator.updateSpotlight(id: segment.id, dimOpacity: $0) }
+                ),
+                range: 0.1...0.95,
+                unit: "",
+                precision: 2,
+                step: 0.05
+            )
+            verticalSliderRow(
+                "Corner Radius",
+                value: Binding(
+                    get: { payload.cornerRadius },
+                    set: { coordinator.updateSpotlight(id: segment.id, cornerRadius: $0) }
+                ),
+                range: 0...80,
+                unit: "px",
+                step: 2
+            )
+            verticalSliderRow(
+                "Feather",
+                value: Binding(
+                    get: { payload.feather },
+                    set: { coordinator.updateSpotlight(id: segment.id, feather: $0) }
+                ),
+                range: 0...60,
+                unit: "px",
+                step: 2
+            )
+
+        case .motion3d(let payload):
+            verticalSliderRow(
+                "Tilt X",
+                value: Binding(
+                    get: { payload.tiltX },
+                    set: { coordinator.updateMotion3D(id: segment.id, tiltX: $0) }
+                ),
+                range: -25...25,
+                unit: "°",
+                precision: 0,
+                step: 1
+            )
+            verticalSliderRow(
+                "Tilt Y",
+                value: Binding(
+                    get: { payload.tiltY },
+                    set: { coordinator.updateMotion3D(id: segment.id, tiltY: $0) }
+                ),
+                range: -25...25,
+                unit: "°",
+                precision: 0,
+                step: 1
+            )
+            verticalSliderRow(
+                "Push Scale",
+                value: Binding(
+                    get: { payload.pushScale },
+                    set: { coordinator.updateMotion3D(id: segment.id, pushScale: $0) }
+                ),
+                range: 0.85...1.35,
+                unit: "x",
+                precision: 2,
+                step: 0.02
+            )
+
+        case .sticker(let payload):
+            settingPickerRow(
+                "Icon",
+                selection: Binding(
+                    get: { payload.assetIdentifier },
+                    set: { coordinator.updateSticker(id: segment.id, assetIdentifier: $0) }
+                )
+            ) {
+                Text("Star").tag("badge.star")
+                Text("Arrow").tag("badge.arrow")
+                Text("Checkmark").tag("badge.check")
+                Text("Sparkle").tag("badge.sparkle")
+                Text("Warning").tag("badge.warning")
+                Text("New").tag("badge.new")
+                Text("Tip").tag("badge.tip")
+            }
+
+            HStack {
+                Text("Custom Image")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Choose…") {
+                    chooseStickerImage(for: segment.id)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+
+            verticalSliderRow(
+                "Opacity",
+                value: Binding(
+                    get: { payload.opacity },
+                    set: { coordinator.updateSticker(id: segment.id, opacity: $0) }
+                ),
+                range: 0.1...1.0,
+                unit: "",
+                precision: 2,
+                step: 0.05
+            )
+
+        case .htmlOverlay:
+            HStack {
+                Text("Edit HTML parameters in Motion tab.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Open Motion") {
+                    coordinator.selectedInspectorTab = .motion
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+        }
+    }
+
+    private func chooseStickerImage(for segmentID: UUID) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.png, .jpeg, .svg, .heic]
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let url = panel.url {
+            coordinator.updateSticker(id: segmentID, customImagePath: .some(url.path))
         }
     }
 
@@ -482,18 +881,18 @@ struct EditorSettingsPanel: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .center) {
                 Text("Suggest zooms")
-                    .font(.system(size: 13))
+                    .font(.system(size: 12.5))
                 Spacer()
                 autoZoomButton
             }
 
             Text(autoZoomSubtext)
-                .font(.system(size: 11))
+                .font(.system(size: 10.5))
                 .foregroundStyle(.tertiary)
                 .animation(.easeInOut(duration: 0.2), value: lastAutoZoomRun)
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.vertical, 9)
     }
 
     private var autoZoomSubtext: String {
@@ -542,7 +941,7 @@ struct EditorSettingsPanel: View {
             }
             .foregroundStyle(Color.purple.opacity(0.9))
             .padding(.horizontal, 10)
-            .padding(.vertical, 5)
+            .padding(.vertical, 4)
             .background(Color.purple.opacity(0.12))
             .clipShape(RoundedRectangle(cornerRadius: 5))
             .overlay(
@@ -607,47 +1006,20 @@ struct EditorSettingsPanel: View {
 
     // MARK: - Reusable Components
 
-    private func sectionLabel(_ title: LocalizedStringKey) -> some View {
-        Text(title)
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(.tertiary)
-            .textCase(.uppercase)
-            .tracking(0.8)
-            .padding(.leading, 2)
-    }
-
-    private var cardDivider: some View {
-        Divider().background(Color.white.opacity(0.06))
-    }
-
-    private func settingCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        VStack(spacing: 0) {
-            content()
-        }
-        .background(Color.white.opacity(0.04))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(Color.white.opacity(0.08), lineWidth: 0.5)
-        )
-    }
-
     private func settingToggleRow(_ label: LocalizedStringKey, isOn: Binding<Bool>) -> some View {
         HStack {
             Text(label)
-                .font(.system(size: 13))
+                .font(.system(size: 12.5))
             Spacer()
             Toggle("", isOn: isOn)
                 .toggleStyle(.switch)
                 .controlSize(.small)
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .frame(minHeight: 36)
+        .padding(.vertical, 9)
+        .frame(minHeight: 34)
     }
 
-    /// Vertical layout slider: label + value on top row, full-width slider below.
-    /// This gives the slider track maximum width for easy dragging.
     private func verticalSliderRow(
         _ label: LocalizedStringKey,
         value: Binding<Double>,
@@ -672,7 +1044,12 @@ struct EditorSettingsPanel: View {
                         .foregroundStyle(.tertiary)
                 }
             }
-            Slider(value: value, in: range, step: step)
+            Slider(
+                value: value,
+                in: range,
+                step: step,
+                onEditingChanged: coordinator.handleUndoableSliderEditingChanged
+            )
                 .controlSize(.small)
         }
         .padding(.horizontal, 14)
@@ -686,31 +1063,22 @@ struct EditorSettingsPanel: View {
     ) -> some View {
         HStack {
             Text(label)
-                .font(.system(size: 13))
+                .font(.system(size: 12.5))
             Spacer()
             Picker("", selection: selection) {
                 content()
             }
-            .frame(width: 110)
+            .labelsHidden()
+            .frame(width: 124)
             .pickerStyle(.menu)
+            .controlSize(.small)
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.vertical, 8)
     }
 }
 
 // MARK: - NSColorPanel Bridge
-//
-// `NSColorPanel` is a long-lived singleton that notifies its observer via
-// Objective-C target/action — it stays active across many user
-// interactions (opening/closing the panel, dragging sliders) and survives
-// SwiftUI view rebuilds. A plain closure capture doesn't survive those
-// lifecycles, so we keep a single shared `NSObject` subclass that holds a
-// weak reference to whichever `EditorCoordinator` should receive updates.
-// The bridge is set fresh each time `openCustomColorPanel()` runs.
-//
-// `@objc` + `@MainActor` because `NSColorPanel`'s action is called on the
-// main thread and `coordinator.project.backgroundStyle` is @MainActor state.
 
 @MainActor
 private final class ColorPanelBridge: NSObject {
@@ -721,10 +1089,13 @@ private final class ColorPanelBridge: NSObject {
     @objc func colorPanelColorChanged(_ sender: NSColorPanel) {
         guard let coordinator else { return }
         let ns = sender.color.usingColorSpace(.sRGB) ?? sender.color
-        coordinator.project.backgroundStyle.solidColor = CodableColor(
+        let newColor = CodableColor(
             red: Double(ns.redComponent),
             green: Double(ns.greenComponent),
             blue: Double(ns.blueComponent)
         )
+        guard coordinator.project.backgroundStyle.solidColor != newColor else { return }
+        coordinator.recordUndoSnapshot()
+        coordinator.project.backgroundStyle.solidColor = newColor
     }
 }

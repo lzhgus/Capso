@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Tutorial Step Indicator</title>
+<script id="capso-params" type="application/json">
+[
+  {
+    "key": "stepNumber",
+    "label": "Step Number",
+    "kind": "number",
+    "defaultValue": 1,
+    "minValue": 1,
+    "maxValue": 99,
+    "step": 1
+  },
+  {
+    "key": "totalSteps",
+    "label": "Total Steps",
+    "kind": "number",
+    "defaultValue": 4,
+    "minValue": 1,
+    "maxValue": 99,
+    "step": 1
+  },
+  {
+    "key": "stepTitle",
+    "label": "Step Title",
+    "kind": "text",
+    "defaultValue": "Configure Capture Region"
+  },
+  {
+    "key": "accentColor",
+    "label": "Accent Color",
+    "kind": "color",
+    "defaultValue": "#10B981"
+  }
+]
+</script>
+<style>
+  :root {
+    --capso-accentColor: #10B981;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html, body {
+    width: 100%;
+    height: 100%;
+    background: transparent !important;
+    overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Helvetica Neue", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .stage {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: flex-start;
+    justify-content: flex-start;
+    padding: clamp(14px, 4.5vmin, 48px);
+  }
+
+  .step-box {
+    display: inline-flex;
+    flex-direction: column;
+    gap: clamp(10px, 2vmin, 16px);
+    min-width: min(86vw, 340px);
+    max-width: min(92vw, 680px);
+    padding: clamp(14px, 2.8vmin, 24px) clamp(18px, 3.4vmin, 30px);
+    border-radius: clamp(14px, 2.2vmin, 20px);
+    background: rgba(15, 23, 42, 0.88);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 20px 44px rgba(0, 0, 0, 0.34);
+    animation: dropIn 580ms cubic-bezier(0.22, 1, 0.36, 1) 0ms both paused;
+  }
+
+  .header {
+    display: flex;
+    align-items: center;
+    gap: clamp(12px, 2.4vmin, 18px);
+  }
+
+  .counter {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: baseline;
+    gap: 5px;
+    padding: clamp(5px, 1.1vmin, 9px) clamp(10px, 2vmin, 15px);
+    border-radius: clamp(8px, 1.4vmin, 12px);
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    font-family: "SF Mono", ui-monospace, Menlo, Monaco, monospace;
+    animation: counterPop 540ms cubic-bezier(0.22, 1, 0.36, 1) 120ms both paused;
+  }
+
+  .step-current {
+    font-size: clamp(18px, 3.6vmin, 28px);
+    font-weight: 800;
+    color: var(--capso-accentColor);
+    line-height: 1;
+  }
+
+  .step-divider,
+  .step-total {
+    font-size: clamp(12px, 2.2vmin, 17px);
+    font-weight: 600;
+    color: rgba(203, 213, 225, 0.72);
+    line-height: 1;
+  }
+
+  .step-title {
+    font-size: clamp(16px, 3.2vmin, 26px);
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: #F8FAFC;
+    line-height: 1.2;
+    animation: titleSlide 560ms cubic-bezier(0.16, 1, 0.3, 1) 200ms both paused;
+  }
+
+  .progress-track {
+    width: 100%;
+    height: clamp(4px, 0.8vmin, 6px);
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.12);
+    overflow: hidden;
+  }
+
+  .progress-fill {
+    height: 100%;
+    width: 25%;
+    border-radius: 999px;
+    background: var(--capso-accentColor);
+    transform-origin: left center;
+    animation: progressGrow 640ms cubic-bezier(0.22, 1, 0.36, 1) 260ms both paused;
+  }
+
+  @keyframes dropIn {
+    0% {
+      opacity: 0;
+      transform: translate3d(0, -24px, 0) scale(0.96);
+    }
+    100% {
+      opacity: 1;
+      transform: translate3d(0, 0, 0) scale(1);
+    }
+  }
+
+  @keyframes counterPop {
+    0% {
+      opacity: 0;
+      transform: scale(0.8);
+    }
+    100% {
+      opacity: 1;
+      transform: scale(1);
+    }
+  }
+
+  @keyframes titleSlide {
+    0% {
+      opacity: 0;
+      transform: translate3d(16px, 0, 0);
+    }
+    100% {
+      opacity: 1;
+      transform: translate3d(0, 0, 0);
+    }
+  }
+
+  @keyframes progressGrow {
+    0% {
+      transform: scaleX(0);
+    }
+    100% {
+      transform: scaleX(1);
+    }
+  }
+</style>
+</head>
+<body>
+  <div class="stage" id="stage">
+    <div class="step-box">
+      <div class="header">
+        <div class="counter">
+          <span class="step-current" id="step-current">01</span>
+          <span class="step-divider">/</span>
+          <span class="step-total" id="step-total">04</span>
+        </div>
+        <div class="step-title" data-var-text="stepTitle">Configure Capture Region</div>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill" id="progress-fill"></div>
+      </div>
+    </div>
+  </div>
+  <script>
+    function padTwo(value) {
+      var n = Math.max(1, Math.round(Number(value) || 1));
+      return n < 10 ? '0' + n : String(n);
+    }
+
+    function updateStepDisplay(params) {
+      var step = Math.max(1, Math.round(Number(params.stepNumber) || 1));
+      var total = Math.max(step, Math.round(Number(params.totalSteps) || 4));
+      var currentNode = document.getElementById('step-current');
+      var totalNode = document.getElementById('step-total');
+      var fillNode = document.getElementById('progress-fill');
+      if (currentNode) currentNode.textContent = padTwo(step);
+      if (totalNode) totalNode.textContent = padTwo(total);
+      if (fillNode) {
+        var pct = Math.max(0, Math.min(100, (step / total) * 100));
+        fillNode.style.width = pct.toFixed(2) + '%';
+      }
+    }
+
+    window.capsoOnParams = function (params) {
+      updateStepDisplay(params);
+    };
+
+    window.capsoOnSeek = function (t, d) {
+      var stage = document.getElementById('stage');
+      if (!stage) return;
+      var fadeOutDuration = Math.min(0.35, d * 0.25);
+      if (d > 0.8 && fadeOutDuration > 0 && t > d - fadeOutDuration) {
+        var progress = Math.max(0, Math.min(1, (t - (d - fadeOutDuration)) / fadeOutDuration));
+        stage.style.opacity = String(1 - progress);
+        stage.style.transform = 'translate3d(0, ' + (-12 * progress).toFixed(2) + 'px, 0)';
+      } else {
+        stage.style.opacity = '1';
+        stage.style.transform = 'translate3d(0, 0, 0)';
+      }
+    };
+  </script>
+</body>
+</html>

@@ -6,6 +6,7 @@ enum RecordingSelectionMode: CaseIterable, Equatable {
     case window
     case fullScreen
     case lastArea
+    case cameraOnly
 
     init(action: CaptureOverlayShortcutAction) {
         switch action {
@@ -22,6 +23,7 @@ enum RecordingSelectionMode: CaseIterable, Equatable {
         case .window: "Window"
         case .fullScreen: "Full Screen"
         case .lastArea: "Last Area"
+        case .cameraOnly: "Camera"
         }
     }
 
@@ -31,6 +33,7 @@ enum RecordingSelectionMode: CaseIterable, Equatable {
         case .window: "W"
         case .fullScreen: "F"
         case .lastArea: "R"
+        case .cameraOnly: "C"
         }
     }
 
@@ -40,6 +43,7 @@ enum RecordingSelectionMode: CaseIterable, Equatable {
         case .window: "macwindow"
         case .fullScreen: "rectangle.inset.filled"
         case .lastArea: "arrow.counterclockwise"
+        case .cameraOnly: "video.fill"
         }
     }
 }
@@ -66,7 +70,7 @@ final class RecordingSelectionModeWindow: NSPanel {
         self.canUseLastArea = canUseLastArea
         self.selectedMode = selectedMode
 
-        let size = NSSize(width: 520, height: 68)
+        let size = NSSize(width: 630, height: 68)
         let visible = screen.visibleFrame
         let frame = NSRect(
             x: visible.midX - size.width / 2,
@@ -112,6 +116,13 @@ final class RecordingSelectionModeWindow: NSPanel {
         }
         if event.keyCode == 49 {
             selectMode(selectedMode == .window ? .area : .window)
+            return
+        }
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if !event.isARepeat,
+           modifiers.intersection([.command, .option, .control, .shift]).isEmpty,
+           event.keyCode == 8 { // 'C' for Camera-Only mode
+            selectMode(.cameraOnly)
             return
         }
         if let action = CaptureOverlayShortcutAction(event: event) {
