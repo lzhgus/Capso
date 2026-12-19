@@ -23,7 +23,6 @@ public enum SilenceDetector {
 
     private static let minimumCutDuration: TimeInterval = 0.1
     private static let silentDecibels = -160.0
-    private static let sampleRate = 16_000.0
 
     /// - Parameter windowDecibels: Loudness of consecutive windows of `config.windowDuration`,
     ///   starting at 0.
@@ -68,65 +67,26 @@ public enum SilenceDetector {
         config: SilenceDetectionConfig = .default
     ) async throws -> [TrimRegion] {
         let asset = AVURLAsset(url: assetURL)
-        let audible = try await asset.loadTracks(withMediaType: .audio).enumerated()
-            .map { index, track in
-                (track: track, volume: audioTracks.first { $0.id == index }?.effectiveVolume ?? 1)
-            }
-            .filter { $0.volume > 0 }
         let duration = try await asset.load(.duration).seconds
-        guard !audible.isEmpty, duration.isFinite, duration > 0, config.windowDuration > 0 else { return [] }
-
-        let reader = try AVAssetReader(asset: asset)
-        let output = AVAssetReaderAudioMixOutput(audioTracks: audible.map(\.track), audioSettings: [
-            AVFormatIDKey: kAudioFormatLinearPCM,
-            AVSampleRateKey: sampleRate,
-            AVNumberOfChannelsKey: 1,
-            AVLinearPCMBitDepthKey: 32,
-            AVLinearPCMIsFloatKey: true,
-            AVLinearPCMIsNonInterleaved: false,
-            AVLinearPCMIsBigEndianKey: false,
-        ])
-        output.alwaysCopiesSampleData = false
-        let mix = AVMutableAudioMix()
-        mix.inputParameters = audible.map { track, volume in
-            let parameters = AVMutableAudioMixInputParameters(track: track)
-            parameters.setVolume(volume, at: .zero)
-            return parameters
-        }
-        output.audioMix = mix
-        guard reader.canAdd(output) else { throw CocoaError(.fileReadUnsupportedScheme) }
-        reader.add(output)
-        guard reader.startReading() else { throw reader.error ?? CocoaError(.fileReadUnknown) }
-        defer { reader.cancelReading() }
+        guard duration.isFinite, duration > 0, config.windowDuration > 0 else { return [] }
 
         // Parts without any samples, such as after a track that ends early, stay silent.
-        let samplesPerWindow = config.windowDuration * sampleRate
+        let samplesPerWindow = config.windowDuration * PCMReader.sampleRate
         let windowCount = Int((duration / config.windowDuration).rounded(.up))
         var energies = [Double](repeating: 0, count: windowCount)
         var counts = [Int](repeating: 0, count: windowCount)
 
-        while let buffer = output.copyNextSampleBuffer() {
-            try Task.checkCancellation()
-            guard let data = CMSampleBufferGetDataBuffer(buffer) else { continue }
-            let byteCount = CMBlockBufferGetDataLength(data)
-            var samples = [Float](repeating: 0, count: byteCount / MemoryLayout<Float>.size)
-            let status = samples.withUnsafeMutableBytes { bytes in
-                bytes.baseAddress.map {
-                    CMBlockBufferCopyDataBytes(data, atOffset: 0, dataLength: bytes.count, destination: $0)
-                } ?? kCMBlockBufferNoErr
-            }
-            guard status == kCMBlockBufferNoErr else { throw CocoaError(.fileReadCorruptFile) }
-
-            let firstSample = (CMSampleBufferGetPresentationTimeStamp(buffer).seconds * sampleRate).rounded()
-            guard firstSample.isFinite else { continue }
+        let hasAudio = try await PCMReader.readMix(
+            of: asset, audioTracks: audioTracks, channels: 1
+        ) { firstSample, samples in
             for (offset, sample) in samples.enumerated() {
-                let window = Int(((firstSample + Double(offset)) / samplesPerWindow).rounded(.down))
+                let window = Int((Double(firstSample + offset) / samplesPerWindow).rounded(.down))
                 guard energies.indices.contains(window) else { continue }
                 energies[window] += Double(sample) * Double(sample)
                 counts[window] += 1
             }
         }
-        if reader.status == .failed { throw reader.error ?? CocoaError(.fileReadUnknown) }
+        guard hasAudio else { return [] }
 
         let decibels = zip(energies, counts).map { energy, count in
             energy > 0 ? max(silentDecibels, 20 * log10((energy / Double(count)).squareRoot())) : silentDecibels

@@ -19,6 +19,8 @@ struct EditorTimelineView: View {
                     RoundedRectangle(cornerRadius: 4)
                         .fill(Color.white.opacity(0.06))
 
+                    waveformLayer(trackWidth: trackWidth)
+
                     // Trim regions (shaded)
                     ForEach(coordinator.project.trimRegions) { trim in
                         let startX = timeToX(trim.startTime, in: trackWidth)
@@ -59,6 +61,16 @@ struct EditorTimelineView: View {
             EffectsTrackView(coordinator: coordinator)
 
             timeMarkers
+        }
+    }
+
+    // MARK: - Waveform
+
+    @ViewBuilder
+    private func waveformLayer(trackWidth: Double) -> some View {
+        if !coordinator.waveformData.isEmpty && coordinator.hasAudio {
+            TimelineWaveformView(coordinator: coordinator)
+                .frame(width: trackWidth, height: trimTrackHeight)
         }
     }
 
@@ -218,5 +230,53 @@ struct EditorTimelineView: View {
             coordinator.play()
         }
         shouldResumePlaybackAfterScrub = false
+    }
+}
+
+/// A view of its own so that it isn't drawn again every time the playhead moves.
+private struct TimelineWaveformView: View {
+    let coordinator: EditorCoordinator
+
+    private static let barWidth: Double = 2
+    private static let barSpacing: Double = 1
+    private static let minimumBarHeight: Double = 1.5
+
+    var body: some View {
+        let amplitudes = coordinator.displayedWaveformAmplitudes
+        let waveformDuration = coordinator.waveformData.duration
+        let duration = coordinator.duration
+        let trims = coordinator.project.trimRegions
+        let keptColor = coordinator.project.normalizeAudio
+            ? Color.accentColor.opacity(0.58) : Color.white.opacity(0.42)
+
+        Canvas { context, size in
+            guard duration > 0, waveformDuration > 0, !amplitudes.isEmpty else { return }
+            let pitch = Self.barWidth + Self.barSpacing
+            let bucketsPerPoint = duration / size.width / waveformDuration * Double(amplitudes.count)
+            var kept = Path()
+            var trimmed = Path()
+
+            for index in 0..<Int(size.width / pitch) {
+                let x = Double(index) * pitch
+                let first = Int(x * bucketsPerPoint)
+                let last = min(amplitudes.count - 1, max(first, Int((x + pitch) * bucketsPerPoint) - 1))
+                let amplitude = first <= last ? amplitudes[first...last].max() ?? 0 : 0
+                let height = max(
+                    Self.minimumBarHeight,
+                    AudioWaveformData.displayHeight(forAmplitude: amplitude) * (size.height - 8)
+                )
+                let bar = CGRect(x: x, y: (size.height - height) / 2, width: Self.barWidth, height: height)
+                let time = (x + Self.barWidth / 2) / size.width * duration
+                if trims.contains(where: { $0.startTime <= time && time < $0.endTime }) {
+                    trimmed.addRoundedRect(in: bar, cornerSize: CGSize(width: 0.75, height: 0.75))
+                } else {
+                    kept.addRoundedRect(in: bar, cornerSize: CGSize(width: 0.75, height: 0.75))
+                }
+            }
+            context.fill(kept, with: .color(keptColor))
+            context.fill(trimmed, with: .color(.white.opacity(0.14)))
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
