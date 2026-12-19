@@ -1249,6 +1249,196 @@ final class W8EditorUITests: XCTestCase {
         }
     }
 
+    private final class AudioVideoFixtureWriterState: @unchecked Sendable {
+        let queue = DispatchQueue(label: "com.capso.w8tests.avfixture")
+        let writer: AVAssetWriter
+        let videoInput: AVAssetWriterInput
+        let adaptor: AVAssetWriterInputPixelBufferAdaptor
+        let audioInput: AVAssetWriterInput
+        let audioFormat: CMAudioFormatDescription
+        let width: Int
+        let height: Int
+        let fps: Int32
+        let totalVideoFrames: Int
+        let sampleRate: Int
+        let totalAudioFrames: Int
+        let continuation: CheckedContinuation<Void, Error>
+
+        var videoIndex = 0
+        var videoDone = false
+        var audioWritten = 0
+        var audioDone = false
+        var completed = false
+
+        init(
+            writer: AVAssetWriter,
+            videoInput: AVAssetWriterInput,
+            adaptor: AVAssetWriterInputPixelBufferAdaptor,
+            audioInput: AVAssetWriterInput,
+            audioFormat: CMAudioFormatDescription,
+            width: Int,
+            height: Int,
+            fps: Int32,
+            totalVideoFrames: Int,
+            sampleRate: Int,
+            totalAudioFrames: Int,
+            continuation: CheckedContinuation<Void, Error>
+        ) {
+            self.writer = writer
+            self.videoInput = videoInput
+            self.adaptor = adaptor
+            self.audioInput = audioInput
+            self.audioFormat = audioFormat
+            self.width = width
+            self.height = height
+            self.fps = fps
+            self.totalVideoFrames = totalVideoFrames
+            self.sampleRate = sampleRate
+            self.totalAudioFrames = totalAudioFrames
+            self.continuation = continuation
+        }
+
+        func start() {
+            videoInput.requestMediaDataWhenReady(on: queue) { [self] in
+                guard !completed, !videoDone else { return }
+                while videoInput.isReadyForMoreMediaData {
+                    guard writer.status == .writing else {
+                        fail(writer.error ?? NSError(domain: "W8AudioVideoFixture", code: 4))
+                        return
+                    }
+                    if videoIndex >= totalVideoFrames {
+                        videoInput.markAsFinished()
+                        videoDone = true
+                        checkFinished()
+                        return
+                    }
+                    var pb: CVPixelBuffer?
+                    CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, nil, &pb)
+                    guard let pb else {
+                        fail(NSError(domain: "W8AudioVideoFixture", code: 5))
+                        return
+                    }
+                    CVPixelBufferLockBaseAddress(pb, [])
+                    if let ptr = CVPixelBufferGetBaseAddress(pb) {
+                        memset(ptr, 0x44, CVPixelBufferGetDataSize(pb))
+                    }
+                    CVPixelBufferUnlockBaseAddress(pb, [])
+                    let pts = CMTime(value: CMTimeValue(videoIndex), timescale: fps)
+                    guard adaptor.append(pb, withPresentationTime: pts) else {
+                        fail(writer.error ?? NSError(domain: "W8AudioVideoFixture", code: 6))
+                        return
+                    }
+                    videoIndex += 1
+                }
+            }
+
+            audioInput.requestMediaDataWhenReady(on: queue) { [self] in
+                guard !completed, !audioDone else { return }
+                let chunkSize = 1024
+                while audioInput.isReadyForMoreMediaData {
+                    guard writer.status == .writing else {
+                        fail(writer.error ?? NSError(domain: "W8AudioVideoFixture", code: 7))
+                        return
+                    }
+                    if audioWritten >= totalAudioFrames {
+                        audioInput.markAsFinished()
+                        audioDone = true
+                        checkFinished()
+                        return
+                    }
+                    let frameCount = min(chunkSize, totalAudioFrames - audioWritten)
+                    do {
+                        let sampleBuffer = try makeSineSampleBuffer(
+                            startFrame: audioWritten,
+                            frameCount: frameCount
+                        )
+                        guard audioInput.append(sampleBuffer) else {
+                            fail(writer.error ?? NSError(domain: "W8AudioVideoFixture", code: 8))
+                            return
+                        }
+                        audioWritten += frameCount
+                    } catch {
+                        fail(error)
+                        return
+                    }
+                }
+            }
+        }
+
+        private func makeSineSampleBuffer(startFrame: Int, frameCount: Int) throws -> CMSampleBuffer {
+            let byteCount = frameCount * 8
+            var samples = [Float](repeating: 0, count: frameCount * 2)
+            for f in 0..<frameCount {
+                let sample = Float(0.25 * sin(2.0 * Double.pi * 440.0 * Double(startFrame + f) / Double(sampleRate)))
+                samples[f * 2] = sample
+                samples[f * 2 + 1] = sample
+            }
+            var blockBuffer: CMBlockBuffer?
+            guard CMBlockBufferCreateWithMemoryBlock(
+                allocator: kCFAllocatorDefault,
+                memoryBlock: nil,
+                blockLength: byteCount,
+                blockAllocator: nil,
+                customBlockSource: nil,
+                offsetToData: 0,
+                dataLength: byteCount,
+                flags: kCMBlockBufferAssureMemoryNowFlag,
+                blockBufferOut: &blockBuffer
+            ) == kCMBlockBufferNoErr, let blockBuffer else {
+                throw NSError(domain: "W8AudioVideoFixture", code: 9)
+            }
+            let copyStatus = samples.withUnsafeBytes { raw in
+                CMBlockBufferReplaceDataBytes(
+                    with: raw.baseAddress!,
+                    blockBuffer: blockBuffer,
+                    offsetIntoDestination: 0,
+                    dataLength: byteCount
+                )
+            }
+            guard copyStatus == kCMBlockBufferNoErr else {
+                throw NSError(domain: "W8AudioVideoFixture", code: 10)
+            }
+            let pts = CMTime(value: CMTimeValue(startFrame), timescale: CMTimeScale(sampleRate))
+            var timing = CMSampleTimingInfo(
+                duration: CMTime(value: 1, timescale: CMTimeScale(sampleRate)),
+                presentationTimeStamp: pts,
+                decodeTimeStamp: .invalid
+            )
+            var sampleBuffer: CMSampleBuffer?
+            guard CMSampleBufferCreate(
+                allocator: kCFAllocatorDefault,
+                dataBuffer: blockBuffer,
+                dataReady: true,
+                makeDataReadyCallback: nil,
+                refcon: nil,
+                formatDescription: audioFormat,
+                sampleCount: frameCount,
+                sampleTimingEntryCount: 1,
+                sampleTimingArray: &timing,
+                sampleSizeEntryCount: 0,
+                sampleSizeArray: nil,
+                sampleBufferOut: &sampleBuffer
+            ) == noErr, let sampleBuffer else {
+                throw NSError(domain: "W8AudioVideoFixture", code: 11)
+            }
+            return sampleBuffer
+        }
+
+        private func fail(_ error: Error) {
+            guard !completed else { return }
+            completed = true
+            if !videoDone { videoInput.markAsFinished(); videoDone = true }
+            if !audioDone { audioInput.markAsFinished(); audioDone = true }
+            continuation.resume(throwing: error)
+        }
+
+        private func checkFinished() {
+            guard !completed, videoDone, audioDone else { return }
+            completed = true
+            continuation.resume()
+        }
+    }
+
     private func makeAudioVideoFixture(duration: TimeInterval) async throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("capso-w8-av-\(UUID().uuidString).mov")
@@ -1256,12 +1446,13 @@ final class W8EditorUITests: XCTestCase {
 
         let width = 160
         let height = 120
-        let fps = 10
+        let fps: Int32 = 10
         let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264,
             AVVideoWidthKey: width,
             AVVideoHeightKey: height,
         ])
+        videoInput.expectsMediaDataInRealTime = false
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(
             assetWriterInput: videoInput,
             sourcePixelBufferAttributes: [
@@ -1278,6 +1469,7 @@ final class W8EditorUITests: XCTestCase {
             AVNumberOfChannelsKey: 2,
             AVEncoderBitRateKey: 128_000,
         ])
+        audioInput.expectsMediaDataInRealTime = false
         writer.add(audioInput)
 
         guard writer.startWriting() else {
@@ -1286,8 +1478,8 @@ final class W8EditorUITests: XCTestCase {
         writer.startSession(atSourceTime: .zero)
 
         let sampleRate = 48_000
-        let chunkFrames = sampleRate / fps // 4800 frames = 100ms, matching 1 video frame at 10fps
-        let totalSteps = max(2, Int((duration * Double(fps)).rounded()))
+        let totalVideoFrames = max(2, Int((duration * Double(fps)).rounded()))
+        let totalAudioFrames = max(1024, Int((duration * Double(sampleRate)).rounded()))
 
         var asbd = AudioStreamBasicDescription(
             mSampleRate: Double(sampleRate),
@@ -1314,95 +1506,24 @@ final class W8EditorUITests: XCTestCase {
             throw NSError(domain: "W8AudioVideoFixture", code: 2)
         }
 
-        // Interleave 100ms video frames and 100ms audio chunks in lockstep so AVAssetWriter never stalls.
-        for step in 0..<totalSteps {
-            while !videoInput.isReadyForMoreMediaData {
-                guard writer.status == .writing else {
-                    throw writer.error ?? NSError(domain: "W8AudioVideoFixture", code: 4)
-                }
-                try await Task.sleep(for: .milliseconds(2))
-            }
-            var pb: CVPixelBuffer?
-            CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, nil, &pb)
-            if let pb {
-                CVPixelBufferLockBaseAddress(pb, [])
-                if let ptr = CVPixelBufferGetBaseAddress(pb) {
-                    memset(ptr, 0x44, CVPixelBufferGetDataSize(pb))
-                }
-                CVPixelBufferUnlockBaseAddress(pb, [])
-                guard adaptor.append(pb, withPresentationTime: CMTime(value: CMTimeValue(step), timescale: CMTimeScale(fps))) else {
-                    throw writer.error ?? NSError(domain: "W8AudioVideoFixture", code: 5)
-                }
-            }
-
-            while !audioInput.isReadyForMoreMediaData {
-                guard writer.status == .writing else {
-                    throw writer.error ?? NSError(domain: "W8AudioVideoFixture", code: 6)
-                }
-                try await Task.sleep(for: .milliseconds(2))
-            }
-            let pts = CMTime(value: CMTimeValue(step * chunkFrames), timescale: CMTimeScale(sampleRate))
-            let byteCount = chunkFrames * 8
-            var samples = [Float](repeating: 0, count: chunkFrames * 2)
-            for f in 0..<chunkFrames {
-                let sample = Float(0.25 * sin(2.0 * Double.pi * 440.0 * Double(step * chunkFrames + f) / Double(sampleRate)))
-                samples[f * 2] = sample
-                samples[f * 2 + 1] = sample
-            }
-            var blockBuffer: CMBlockBuffer?
-            guard CMBlockBufferCreateWithMemoryBlock(
-                allocator: kCFAllocatorDefault,
-                memoryBlock: nil,
-                blockLength: byteCount,
-                blockAllocator: nil,
-                customBlockSource: nil,
-                offsetToData: 0,
-                dataLength: byteCount,
-                flags: kCMBlockBufferAssureMemoryNowFlag,
-                blockBufferOut: &blockBuffer
-            ) == kCMBlockBufferNoErr, let blockBuffer else {
-                throw NSError(domain: "W8AudioVideoFixture", code: 7)
-            }
-            let copyStatus = samples.withUnsafeBytes { raw in
-                CMBlockBufferReplaceDataBytes(
-                    with: raw.baseAddress!,
-                    blockBuffer: blockBuffer,
-                    offsetIntoDestination: 0,
-                    dataLength: byteCount
-                )
-            }
-            guard copyStatus == kCMBlockBufferNoErr else {
-                throw NSError(domain: "W8AudioVideoFixture", code: 8)
-            }
-            var sampleBuffer: CMSampleBuffer?
-            var timing = CMSampleTimingInfo(
-                duration: CMTime(value: 1, timescale: CMTimeScale(sampleRate)),
-                presentationTimeStamp: pts,
-                decodeTimeStamp: .invalid
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            let state = AudioVideoFixtureWriterState(
+                writer: writer,
+                videoInput: videoInput,
+                adaptor: adaptor,
+                audioInput: audioInput,
+                audioFormat: audioFormat,
+                width: width,
+                height: height,
+                fps: fps,
+                totalVideoFrames: totalVideoFrames,
+                sampleRate: sampleRate,
+                totalAudioFrames: totalAudioFrames,
+                continuation: continuation
             )
-            guard CMSampleBufferCreate(
-                allocator: kCFAllocatorDefault,
-                dataBuffer: blockBuffer,
-                dataReady: true,
-                makeDataReadyCallback: nil,
-                refcon: nil,
-                formatDescription: audioFormat,
-                sampleCount: chunkFrames,
-                sampleTimingEntryCount: 1,
-                sampleTimingArray: &timing,
-                sampleSizeEntryCount: 0,
-                sampleSizeArray: nil,
-                sampleBufferOut: &sampleBuffer
-            ) == noErr, let sampleBuffer else {
-                throw NSError(domain: "W8AudioVideoFixture", code: 9)
-            }
-            guard audioInput.append(sampleBuffer) else {
-                throw writer.error ?? NSError(domain: "W8AudioVideoFixture", code: 10)
-            }
+            state.start()
         }
 
-        videoInput.markAsFinished()
-        audioInput.markAsFinished()
         await writer.finishWriting()
         guard writer.status == .completed else {
             throw writer.error ?? NSError(domain: "W8AudioVideoFixture", code: 3)
