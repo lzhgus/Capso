@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import Synchronization
 import Testing
 @testable import CaptureKit
 
@@ -110,6 +111,40 @@ struct ScrollCapturePipelineTests {
             from: frame(scrolledTo: 400), to: frame(scrolledTo: 300), ignoring: regions
         )
         #expect(offset == -100)
+    }
+
+    @Test("Finishing delivers the previewed image once and cancelling always discards it", arguments: [true, false])
+    func stopAfterProgress(discard: Bool) async {
+        let first = frame(scrolledTo: 0)
+        let second = frame(scrolledTo: 130)
+        let config = ScrollCaptureConfig(
+            captureRect: CGRect(x: 0, y: 0, width: first.width, height: first.height), displayID: 1
+        )
+        let frames = Mutex([first, second])
+        let output = Mutex<[Int?]>([])
+        let controller = ScrollCaptureController(config: config) {
+            frames.withLock { $0.isEmpty ? nil : $0.removeFirst() }
+        }
+        let worker = controller.start { progress in
+            guard progress.frameCount == 2 else { return }
+            controller.stop()
+            if discard {
+                controller.cancel()
+                controller.stop()
+            }
+        } onComplete: { image in
+            output.withLock { $0.append(image?.height) }
+        }
+        // Bound the wait even if a regression prevents the two test frames from matching.
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(5))
+            worker.cancel()
+        }
+        await worker.value
+        timeout.cancel()
+        #expect(!worker.isCancelled)
+        #expect(controller.currentPreviewImage != nil)
+        #expect(output.withLock { $0 } == (discard ? [] : [first.height + 130]))
     }
 
     @Test("Stitched page matches the real page, with header and footer once")

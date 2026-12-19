@@ -1,0 +1,180 @@
+import AppKit
+import CaptureKit
+import Observation
+
+@MainActor
+@Observable
+final class LongCaptureModel {
+    enum Phase: Equatable {
+        case ready
+        case capturing
+        case adjusting(SubtitleBand)
+        case confirmingDiscard
+        case finishing
+        case closed
+    }
+
+    let subtitles: SubtitleCaptureWindow?
+    private(set) var phase: Phase = .ready {
+        didSet { onPresentationChange?() }
+    }
+    var previewVisible = true
+    private(set) var previewImage: NSImage?
+    private(set) var currentHeight = 0
+    private(set) var frameCount = 0
+
+    @ObservationIgnored var onStart: (() -> Void)?
+    @ObservationIgnored var onDone: (() -> Void)?
+    @ObservationIgnored var onCancel: (() -> Void)?
+    @ObservationIgnored var onPresentationChange: (() -> Void)?
+
+    init(subtitles: SubtitleCaptureWindow? = nil) {
+        self.subtitles = subtitles
+    }
+
+    var editingBand: Bool {
+        guard subtitles != nil else { return false }
+        switch phase {
+        case .ready, .adjusting: return true
+        default: return false
+        }
+    }
+
+    var canUseAppendShortcut: Bool {
+        phase == .capturing && subtitles?.mode == .manual && subtitles?.activity == .idle
+    }
+
+    var canRetakeFirstFrame: Bool {
+        guard let subtitles, phase == .ready || phase == .capturing else { return false }
+        return subtitles.activity == .idle && subtitles.session.stack.strips.isEmpty
+    }
+
+    var isBusy: Bool {
+        switch subtitles?.activity {
+        case .choosingFile, .exporting, .reading: return true
+        default: return phase == .finishing
+        }
+    }
+
+    var statusText: String {
+        if let stack = subtitles?.session.stack {
+            return "\(stack.firstFrame.width) × \(stack.height) px"
+        }
+        if phase == .ready { return String(localized: "Click Start, then scroll") }
+        if frameCount == 0 { return String(localized: "Scroll slowly to capture") }
+        let frame = String(localized: "Frame \(frameCount)")
+        return "\(currentHeight) px · \(frame)"
+    }
+
+    func updatePreview(image: CGImage, height: Int, frameCount: Int) {
+        guard phase == .capturing else { return }
+        previewImage = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+        currentHeight = height
+        self.frameCount = frameCount
+    }
+
+    func togglePreview() {
+        previewVisible.toggle()
+        onPresentationChange?()
+    }
+
+    func start() {
+        guard phase == .ready, !isBusy else { return }
+        phase = .capturing
+        if let subtitles {
+            if subtitles.mode == .automatic { subtitles.capture() }
+        } else {
+            onStart?()
+        }
+    }
+
+    func setMode(_ mode: SubtitleCaptureWindow.Mode) {
+        guard let subtitles, phase == .ready || phase == .capturing, !isBusy, mode != subtitles.mode else { return }
+        subtitles.mode = mode
+        if phase == .capturing, mode == .automatic { subtitles.capture() }
+        onPresentationChange?()
+    }
+
+    func adjustBand() {
+        guard let subtitles, phase == .capturing, subtitles.activity == .idle else { return }
+        phase = .adjusting(subtitles.session.band)
+    }
+
+    func resetBand() {
+        guard editingBand, let session = subtitles?.session else { return }
+        session.band = SubtitleBand(frameHeight: session.stack.firstFrame.height)
+    }
+
+    func retakeFirstFrame() {
+        guard canRetakeFirstFrame else { return }
+        subtitles?.replaceFirstFrame()
+    }
+
+    func captureSubtitle() {
+        guard phase == .capturing else { return }
+        subtitles?.capture()
+    }
+
+    func applyBand() {
+        guard case .adjusting = phase else { return }
+        phase = .capturing
+    }
+
+    func copy() {
+        guard phase == .ready || phase == .capturing, !isBusy else { return }
+        subtitles?.stopCapture()
+        subtitles?.finish(.copy)
+    }
+
+    func savePNG() {
+        guard phase == .ready || phase == .capturing, !isBusy else { return }
+        subtitles?.stopCapture()
+        subtitles?.savePNG { [weak self] in self?.onPresentationChange?() }
+    }
+
+    func finish() {
+        guard phase == .capturing, !isBusy else { return }
+        if let subtitles {
+            subtitles.stopCapture()
+            subtitles.finish(.done)
+        } else {
+            phase = .finishing
+            onDone?()
+        }
+    }
+
+    func cancel() {
+        guard phase != .closed, subtitles?.activity != .choosingFile, subtitles?.activity != .exporting else { return }
+        switch phase {
+        case .adjusting(let previous):
+            subtitles?.session.band = previous
+            phase = .capturing
+        case .confirmingDiscard:
+            phase = .capturing
+        default:
+            guard let subtitles else {
+                onCancel?()
+                return
+            }
+            subtitles.stopCapture()
+            if subtitles.session.stack.strips.isEmpty {
+                subtitles.cancel()
+            } else {
+                phase = .confirmingDiscard
+            }
+        }
+    }
+
+    func discard() {
+        guard phase == .confirmingDiscard else { return }
+        subtitles?.cancel()
+    }
+
+    func close() {
+        onPresentationChange = nil
+        onStart = nil
+        onDone = nil
+        onCancel = nil
+        phase = .closed
+    }
+}

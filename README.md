@@ -91,16 +91,23 @@ Upgrades preserve existing shortcuts, including custom and disabled bindings. To
 - **Area capture** — drag to select with dimension display; press **R** to cycle aspect ratio and fixed-size presets (1:1, 16:9, 1920×1080, custom)
 - **Fullscreen capture** — one-click full screen
 - **Window capture** — click any window to capture
-- **Scrolling capture** — capture long webpages, chat threads, and documents into one stitched image
+- **Scrolling capture** — select an area and choose **Long Capture → Scrolling Capture**. Click **Start Capture** and scroll down slowly. Toggle the side preview from the toolbar. Click **Done** to keep the image or press Esc to cancel.
 - **Quick Access** — floating preview with copy, save, annotate, OCR, pin, and a dedicated drag handle for sending the fresh screenshot to other apps without saving first
 
 ### Subtitle Capture
 
-Select the picture inside the player with Smart Screenshot and choose **Long Capture → Subtitle Capture**. For a local movie, choose **More Capture Tools → Subtitle Capture → Open Video…** from the menu bar. Drag over the subtitles and adjust the top and bottom edges. Capso keeps the whole first frame and stacks the original pixels from each new subtitle strip below it.
+Capso keeps the whole first frame and stacks the original pixels from each new subtitle strip below it.
 
-- **Manual** — Press Return or click **Append Subtitle** for each new line. For local files, press Space to pause and the arrow keys to step through frames. For screen capture, switch to compact controls and press **⌥⇧↩** while the player has focus.
-- **Automatic** — Click **Start Scan**. On-device OCR skips blank frames and consecutive repeats. Local movies are sampled about three times per second from the current position. Screen capture follows live playback. Pause to make manual corrections.
-- **Review and save** — Select a strip in the preview to move or delete it. Choose **Save PNG…** for the original composite or **Done** to apply your usual screenshot actions.
+<p align="center">
+  <img src=".github/assets/smart-capture/subtitle-region.png" alt="A subtitle strip selected directly over the player, with the first frame in the side preview and the Start Capture button below" width="600">
+</p>
+
+- **On screen** — Select the picture in your player with Smart Screenshot and choose **Long Capture → Subtitle Capture**. Drag over the subtitles and adjust the top and bottom edges. Choose **Manual** or **Automatic** on the same floating toolbar used for scrolling capture. Click **Start Capture** to return control to your player.
+- **Manual** — Click **Append Subtitle** for each new line or press **⌥⇧↩** while the player has focus. To change the strip, click the crop icon, adjust the edges, and click **Apply**.
+- **Automatic** — On-device OCR follows playback, skipping blanks and consecutive repeats. Pause, resume, switch to manual, or click **Done** at any time.
+- **Review and save** — Toggle the side preview from the toolbar. In manual mode or while paused, select a strip to move or delete it. Open **…** to copy, save a PNG, or retake the first frame before adding any strips. Click **Done** to apply your usual screenshot actions.
+
+**Local movies** open in a separate editor from **More Capture Tools → Subtitle Capture → Open Video…** in the menu bar. Press Space to play or pause, use the arrow keys to step through frames, and press Return to append a strip manually. In automatic mode, click **Start Scan** to sample about three frames per second from the current position.
 
 OCR reads visible text. For external subtitle tracks, enable them in your player and capture its screen area. Brief, blurred or stylized captions can be missed. Images are limited to 30,000 pixels in height and 64 megapixels overall. Save longer sequences in sections.
 
@@ -169,8 +176,13 @@ Choose a format, size and frame rate after selecting the target. The toolbar sho
 </p>
 
 <p align="center">
+  <img src=".github/assets/smart-capture/subtitle-preview.png" alt="The video remains visible beside a preview with two appended subtitle strips" width="600"><br>
+  <em>Screen capture keeps the player accessible while you append subtitles and review the image</em>
+</p>
+
+<p align="center">
   <img src=".github/assets/subtitle-capture.png" alt="A selected subtitle strip beside the full first frame and two appended lines" width="600"><br>
-  <em>Subtitle Capture keeps the full first frame and stacks the original subtitle strips below it</em>
+  <em>The local movie editor previews the full first frame and the appended subtitle strips</em>
 </p>
 
 ## Comparison

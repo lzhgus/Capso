@@ -133,11 +133,11 @@ final class CaptureAuxiliaryJitterTests: XCTestCase {
         XCTAssertEqual(target.width, initialWidth * 1.1, accuracy: 1.0)
     }
 
-    // MARK: - C6: ScrollCaptureOverlay
+    // MARK: - C6: LongCaptureOverlay
 
     func testScrollCaptureControlsResizesAndStaysCenteredOnStateChange() throws {
         let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
-        let overlay = ScrollCaptureOverlay()
+        let overlay = LongCaptureOverlay()
         defer { overlay.close() }
 
         let selection = CGRect(x: 200, y: 200, width: 500, height: 320)
@@ -150,7 +150,7 @@ final class CaptureAuxiliaryJitterTests: XCTestCase {
         XCTAssertNotEqual(startFrame.width, 300)
         XCTAssertEqual(startFrame.midX, screenSelectionMidX, accuracy: 1.5)
 
-        overlay.setCapturing(true)
+        overlay.model.start()
 
         let doneFrame = try XCTUnwrap(overlay.controlsFrameForTesting)
         // Switching "Start Capture" -> "Done" shrinks the controls window and keeps it centered.
@@ -161,7 +161,7 @@ final class CaptureAuxiliaryJitterTests: XCTestCase {
         // Border stroke rect must not overlap inside selectionRect.
         let borderFrame = try XCTUnwrap(overlay.borderFrameForTesting)
         let strokeRect = try XCTUnwrap(overlay.borderStrokeRectForTesting)
-        let halfStroke = ScrollCaptureBorderView.strokeLineWidth / 2
+        let halfStroke = LongCaptureBorderView.strokeLineWidth / 2
         let innerEdgeInScreen = strokeRect
             .insetBy(dx: halfStroke, dy: halfStroke)
             .offsetBy(dx: borderFrame.minX, dy: borderFrame.minY)

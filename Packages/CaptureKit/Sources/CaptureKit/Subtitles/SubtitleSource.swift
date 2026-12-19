@@ -78,7 +78,7 @@ public struct SubtitleSource {
                 guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
                     throw CaptureError.noDisplayFound
                 }
-                // The editor and its compact controls may be above the player.
+                // Exclude the toolbar and any preview opened later over the player.
                 let capso = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
                 filter = SCContentFilter(display: display, excludingApplications: capso, exceptingWindows: [])
                 if !capso.isEmpty { cachedFilter = filter }

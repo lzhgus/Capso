@@ -55,7 +55,13 @@ final class CaptureCoordinator {
     private var secondaryDimWindows: [NSWindow] = []
     @ObservationIgnored private var needsOverlayDismissCommitWait = false
     private var scrollCaptureController: ScrollCaptureController?
-    private var scrollCaptureOverlay: ScrollCaptureOverlay?
+    private(set) var longCaptureOverlay: LongCaptureOverlay?
+    @ObservationIgnored var makeScrollCaptureController: (ScrollCaptureConfig) -> ScrollCaptureController = {
+        ScrollCaptureController(config: $0)
+    }
+    @ObservationIgnored var scheduleScrollUpdate: @Sendable (@escaping @MainActor @Sendable () -> Void) -> Void = { update in
+        Task { @MainActor in update() }
+    }
     private(set) var subtitleWindow: SubtitleCaptureWindow?
     private var isOpeningSubtitles = false
     private var isAllInOneActionInFlight = false
@@ -68,6 +74,8 @@ final class CaptureCoordinator {
             || !overlayWindows.isEmpty
             || allInOneToolbarWindow != nil
             || selfTimerHUD != nil
+            || longCaptureOverlay != nil
+            || isOpeningSubtitles
     }
 
     var lastCaptureResult: CaptureResult?
@@ -639,6 +647,7 @@ final class CaptureCoordinator {
     func captureScrolling() {
         guard !isCaptureSelectionActive else { return }
         isSelectionFlowStarting = true
+        pendingAction = .default
         rememberSourceApplication()
         // Freeze first (preserves open dropdowns), then select area on the
         // frozen backdrop. After selection, dismiss the freeze layer and run
@@ -651,7 +660,7 @@ final class CaptureCoordinator {
     }
 
     private func beginSubtitleRequest() -> Bool {
-        guard !isCaptureSelectionActive, !isOpeningSubtitles else { return false }
+        guard !isCaptureSelectionActive else { return false }
         if let subtitleWindow, let screen = NSScreen.main {
             subtitleWindow.show(on: screen)
             return false
@@ -700,11 +709,11 @@ final class CaptureCoordinator {
     }
 
     private func openSubtitles(_ input: SubtitleInput, on screen: NSScreen) {
+        guard longCaptureOverlay == nil, !isOpeningSubtitles else { return }
         if let subtitleWindow {
             subtitleWindow.show(on: screen)
             return
         }
-        guard !isOpeningSubtitles else { return }
         isOpeningSubtitles = true
         Task {
             defer { isOpeningSubtitles = false }
@@ -729,7 +738,13 @@ final class CaptureCoordinator {
                     sourceApp = nil
                 }
                 let window = SubtitleCaptureWindow(session: session)
-                window.onClose = { [weak self] in self?.subtitleWindow = nil }
+                window.onClose = { [weak self, weak window] in
+                    guard let self, let window, self.subtitleWindow === window else { return }
+                    if self.longCaptureOverlay?.model.subtitles === window {
+                        self.closeLongCaptureOverlay()
+                    }
+                    self.subtitleWindow = nil
+                }
                 window.onOutput = { [weak self] image, output in
                     guard let self else { return }
                     let id = session.stack.revisionID
@@ -744,14 +759,26 @@ final class CaptureCoordinator {
                             throw CocoaError(.fileWriteUnknown)
                         }
                     case .copy, .png:
-                        if case .copy = output, !self.copyScreenshotToClipboard(result, captureID: id) {
+                        if case .copy = output, !self.copyScreenshotToClipboard(
+                            result, captureID: id, pasteboard: self.capturePasteboard
+                        ) {
                             throw CocoaError(.fileWriteUnknown)
                         }
                         self.lastCaptureResult = result
                     }
                 }
                 subtitleWindow = window
-                window.show(on: screen)
+                switch input {
+                case .screen:
+                    let overlay = LongCaptureOverlay(subtitles: window)
+                    longCaptureOverlay = overlay
+                    let selection = CaptureDisplayGeometry.screenLocalRect(
+                        fromTopLeftCaptureRect: captureRect, screenHeight: screen.frame.height
+                    )
+                    overlay.show(selectionRect: selection, screen: screen)
+                case .video:
+                    window.show(on: screen)
+                }
             } catch {
                 showToast(error.localizedDescription, icon: "exclamationmark.triangle", iconColor: .systemOrange, screen: screen)
             }
@@ -2149,104 +2176,75 @@ final class CaptureCoordinator {
 
     // MARK: - Scrolling Capture
 
-    /// Saved capture rect (ScreenCaptureKit coordinates) for deferred start.
-    private var scrollCaptureRect: CGRect = .zero
-    private var scrollCaptureDisplayID: CGDirectDisplayID = 0
-
     private func startScrollingCapture(rect: CGRect, screen: NSScreen) {
-        let screenFrame = screen.frame
-        let clampedSelection = ScrollCaptureGeometry.clampedScreenLocalSelection(
-            selectionRect: rect,
-            screenFrame: screenFrame,
-            visibleFrame: screen.visibleFrame
+        guard longCaptureOverlay == nil else { return }
+        let metadata = takeCaptureMetadataSnapshot()
+        let selection = ScrollCaptureGeometry.clampedScreenLocalSelection(
+            selectionRect: rect, screenFrame: screen.frame, visibleFrame: screen.visibleFrame
         )
-        guard !clampedSelection.isNull,
-              clampedSelection.width >= 2,
-              clampedSelection.height >= 2 else {
-            return
-        }
-
-        scrollCaptureRect = ScrollCaptureGeometry.topLeftCaptureRect(
-            screenLocalSelection: clampedSelection,
-            screenHeight: screenFrame.height
-        )
-        scrollCaptureDisplayID = screen.displayID
-
-        // Show persistent overlay: selection border + controls + preview
-        let overlay = ScrollCaptureOverlay()
-        self.scrollCaptureOverlay = overlay
-
-        overlay.onStart = { [weak self] in
-            self?.beginScrollingCaptureLoop()
-        }
-
-        overlay.onDone = { [weak self] in
-            self?.finishScrollingCapture()
-        }
-
-        overlay.onCancel = { [weak self] in
-            self?.cancelScrollingCapture()
-        }
-
-        overlay.show(selectionRect: clampedSelection, screen: screen)
-    }
-
-    /// Called when user clicks Start — begins the capture loop.
-    private func beginScrollingCaptureLoop() {
-        let captureRect = scrollCaptureRect
-        let displayID = scrollCaptureDisplayID
+        guard !selection.isNull, selection.width >= 2, selection.height >= 2 else { return }
 
         let config = ScrollCaptureConfig(
-            captureRect: captureRect,
-            displayID: displayID,
-            mode: .manual
+            captureRect: ScrollCaptureGeometry.topLeftCaptureRect(
+                screenLocalSelection: selection, screenHeight: screen.frame.height
+            ),
+            displayID: screen.displayID
         )
-        let controller = ScrollCaptureController(config: config)
-        self.scrollCaptureController = controller
+        let overlay = LongCaptureOverlay()
+        longCaptureOverlay = overlay
+        overlay.model.onStart = { [weak self] in
+            self?.beginScrollingCaptureLoop(config: config, metadata: metadata)
+        }
+        overlay.model.onDone = { [weak self] in self?.scrollCaptureController?.stop() }
+        overlay.model.onCancel = { [weak self] in
+            self?.scrollCaptureController?.cancel()
+            self?.scrollCaptureController = nil
+            self?.closeLongCaptureOverlay()
+        }
+        overlay.show(selectionRect: selection, screen: screen)
+    }
 
-        scrollCaptureOverlay?.setCapturing(true)
-
+    private func beginScrollingCaptureLoop(config: ScrollCaptureConfig, metadata: CaptureMetadataSnapshot) {
+        let controller = makeScrollCaptureController(config)
+        let schedule = scheduleScrollUpdate
+        scrollCaptureController = controller
         controller.start(
             onProgress: { [weak self] progress in
-                Task { @MainActor in
-                    if let previewImage = controller.currentPreviewImage {
-                        self?.scrollCaptureOverlay?.updatePreview(
-                            image: previewImage,
-                            height: progress.currentHeight,
-                            frameCount: progress.frameCount
-                        )
-                    }
+                schedule { [weak self] in
+                    guard let self, self.scrollCaptureController === controller,
+                          let image = controller.currentPreviewImage else { return }
+                    self.longCaptureOverlay?.model.updatePreview(
+                        image: image, height: progress.currentHeight, frameCount: progress.frameCount
+                    )
                 }
             },
             onComplete: { [weak self] image in
-                Task { @MainActor in
-                    self?.scrollCaptureOverlay?.close()
-                    self?.scrollCaptureOverlay = nil
-                    self?.scrollCaptureController = nil
-
-                    if let image {
-                        let result = CaptureResult(
-                            image: image,
-                            mode: .scrolling,
-                            captureRect: captureRect,
-                            displayID: displayID
+                schedule { [weak self] in
+                    // A cancelled worker can have a callback queued when another capture starts.
+                    guard let self, self.scrollCaptureController === controller else { return }
+                    self.scrollCaptureController = nil
+                    self.closeLongCaptureOverlay()
+                    guard let image else {
+                        self.showToast(
+                            String(localized: "Could not capture the screen. Try again."),
+                            icon: "exclamationmark.triangle", iconColor: .systemOrange,
+                            screen: NSScreen.screens.first { $0.displayID == config.displayID }
                         )
-                        self?.handleCaptureResult(result)
+                        return
                     }
+                    let result = CaptureResult(
+                        image: image, mode: .scrolling,
+                        captureRect: config.captureRect, displayID: config.displayID
+                    )
+                    self.handleCaptureResult(result, metadataSnapshot: metadata)
                 }
             }
         )
     }
 
-    private func finishScrollingCapture() {
-        scrollCaptureController?.stop()
-    }
-
-    private func cancelScrollingCapture() {
-        scrollCaptureController?.stop()
-        scrollCaptureOverlay?.close()
-        scrollCaptureOverlay = nil
-        scrollCaptureController = nil
+    private func closeLongCaptureOverlay() {
+        longCaptureOverlay?.close()
+        longCaptureOverlay = nil
     }
 
     private func performAreaCapture(rect: CGRect, screen: NSScreen) {

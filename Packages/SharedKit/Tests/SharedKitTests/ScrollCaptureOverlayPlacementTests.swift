@@ -69,6 +69,19 @@ struct ScrollCaptureOverlayPlacementTests {
         #expect(frame.maxX <= visibleFrame.maxX)
     }
 
+    @Test("Subtitle controls avoid the bottom of a full-height video but prefer empty space outside it")
+    func subtitleControlsAvoidSubtitles() {
+        let full = ScrollCaptureOverlayPlacement.controlsFrame(
+            selectionRect: visibleFrame, visibleFrame: visibleFrame, preferTopInside: true
+        )
+        #expect(full.maxY == visibleFrame.maxY - ScrollCaptureOverlayPlacement.defaultMargin)
+        let selection = visibleFrame.insetBy(dx: 120, dy: 110)
+        let windowed = ScrollCaptureOverlayPlacement.controlsFrame(
+            selectionRect: selection, visibleFrame: visibleFrame, preferTopInside: true
+        )
+        #expect(windowed.maxY < selection.minY)
+    }
+
     @Test("Preview prefers the left side of the selection")
     func previewPrefersLeft() {
         let selection = CGRect(x: 400, y: 200, width: 600, height: 500)
@@ -104,5 +117,47 @@ struct ScrollCaptureOverlayPlacementTests {
         )
 
         #expect(frame == nil)
+    }
+
+    @Test("The preview beside a short selection clears the controls above or below it", arguments: [85, 360])
+    func shortSelection(y: Int) throws {
+        let selection = CGRect(x: 620, y: y, width: 120, height: 48)
+        let controls = ScrollCaptureOverlayPlacement.controlsFrame(
+            selectionRect: selection, visibleFrame: visibleFrame,
+            controlsSize: CGSize(width: 600, height: 70)
+        )
+        let preview = try #require(ScrollCaptureOverlayPlacement.previewFrame(
+            selectionRect: selection, visibleFrame: visibleFrame, avoiding: controls, minimumHeight: 216
+        ))
+        #expect(preview.height == 216)
+        #expect(visibleFrame.contains(preview))
+        #expect(!preview.intersects(controls))
+        #expect(!preview.intersects(selection))
+    }
+
+    @Test("Opt-in preview fits on a small secondary display", arguments: [true, false])
+    func fullScreenPreview(preferTop: Bool) throws {
+        let screen = CGRect(x: -480, y: -180, width: 480, height: 350)
+        let controls = ScrollCaptureOverlayPlacement.controlsFrame(
+            selectionRect: screen, visibleFrame: screen,
+            controlsSize: CGSize(width: 420, height: 70), preferTopInside: preferTop
+        )
+        let preview = try #require(ScrollCaptureOverlayPlacement.previewFrame(
+            selectionRect: screen, visibleFrame: screen, avoiding: controls, allowInset: true
+        ))
+        #expect(screen.contains(preview))
+        #expect(preview.width == 180)
+        #expect(preview.height == 252)
+        #expect(!preview.intersects(controls))
+    }
+
+    @Test("The preview stays hidden when the controls use all available space")
+    func noPreviewSpace() {
+        #expect(ScrollCaptureOverlayPlacement.previewFrame(
+            selectionRect: visibleFrame, visibleFrame: visibleFrame, avoiding: visibleFrame, allowInset: true
+        ) == nil)
+        #expect(ScrollCaptureOverlayPlacement.previewFrame(
+            selectionRect: .zero, visibleFrame: .zero, allowInset: true
+        ) == nil)
     }
 }

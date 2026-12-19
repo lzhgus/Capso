@@ -1,7 +1,6 @@
 import AppKit
 import AVFoundation
 import CaptureKit
-import KeyboardShortcuts
 import Observation
 import SharedKit
 import SwiftUI
@@ -19,21 +18,16 @@ final class SubtitleCaptureWindow: NSObject, NSWindowDelegate {
     var onClose: (() -> Void)?
     var mode: Mode = .manual {
         didSet {
-            if mode != oldValue {
-                if activity == .scanning { pauseScan() }
-                updateShortcut()
-            }
+            if mode != oldValue, activity == .scanning { stopCapture() }
         }
     }
     private(set) var activity: Activity = .idle
-    private(set) var isCompact = false
     private(set) var message: String?
     private(set) var playhead: TimeInterval?
     @ObservationIgnored var savePanelPresentation = SavePanelPresentation.live
     @ObservationIgnored private(set) var operation: Task<Void, Never>?
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var panel: NSPanel?
-    private var expandedFrame = NSRect.zero
 
     init(session: SubtitleSession) {
         self.session = session
@@ -48,7 +42,6 @@ final class SubtitleCaptureWindow: NSObject, NSWindowDelegate {
         super.init()
     }
 
-    var isLive: Bool { session.source.duration == nil }
     var canCapture: Bool {
         activity == .scanning || (activity == .idle && (mode == .manual || !isAtEnd))
     }
@@ -59,8 +52,8 @@ final class SubtitleCaptureWindow: NSObject, NSWindowDelegate {
     }
 
     func show(on screen: NSScreen) {
+        guard player != nil else { return }
         if let panel {
-            if isCompact { toggleCompact() }
             panel.makeKeyAndOrderFront(nil)
         } else {
             let bounds = screen.visibleFrame
@@ -72,52 +65,20 @@ final class SubtitleCaptureWindow: NSObject, NSWindowDelegate {
             panel.title = String(localized: "Subtitle Capture")
             panel.isReleasedWhenClosed = false
             panel.hidesOnDeactivate = false
-            panel.isFloatingPanel = isLive
-            panel.level = isLive ? .floating : .normal
-            if isLive { panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary] }
             panel.identifier = DockPresenceController.windowIdentifier
             panel.delegate = self
             panel.contentMinSize = CGSize(width: 760, height: 440)
             panel.contentView = NSHostingView(rootView: SubtitleCaptureView(controller: self))
             self.panel = panel
-            updateShortcut()
             panel.makeKeyAndOrderFront(nil)
         }
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    func toggleCompact() {
-        guard isLive, let panel else { return }
-        if isCompact {
-            isCompact = false
-            panel.styleMask.insert(.resizable)
-            panel.contentMinSize = CGSize(width: 760, height: 440)
-            panel.setFrame(panel.constrainFrameRect(expandedFrame, to: panel.screen), display: true)
-        } else {
-            let bounds = panel.screen?.visibleFrame ?? panel.frame
-            expandedFrame = panel.frame
-            isCompact = true
-            panel.styleMask.remove(.resizable)
-            panel.contentMinSize = CGSize(width: 330, height: 48)
-            panel.setContentSize(panel.contentMinSize)
-            panel.setFrameTopLeftPoint(NSPoint(x: bounds.maxX - 346, y: bounds.maxY - 16))
-        }
-    }
-
-    private func updateShortcut() {
-        guard isLive, panel != nil else { return }
-        KeyboardShortcuts.removeHandler(for: .appendSubtitle)
-        if mode == .manual {
-            KeyboardShortcuts.onKeyDown(for: .appendSubtitle) { [weak self] in
-                self?.capture()
-            }
-        }
-    }
-
     func capture() {
         guard canCapture, panel?.attachedSheet == nil else { return }
         if activity == .scanning {
-            pauseScan()
+            stopCapture()
         } else if mode == .manual {
             let time = currentPlayerTime
             perform(.reading) { [session] in
@@ -135,7 +96,8 @@ final class SubtitleCaptureWindow: NSObject, NSWindowDelegate {
         }
     }
 
-    private func pauseScan() {
+    func stopCapture() {
+        guard activity == .scanning || activity == .reading else { return }
         operation?.cancel()
         operation = nil
         activity = .idle
@@ -202,10 +164,11 @@ final class SubtitleCaptureWindow: NSObject, NSWindowDelegate {
         return time
     }
 
-    func savePNG() {
+    func savePNG(onPanelChange: @escaping () -> Void = {}) {
         guard activity == .idle, !SavePanelPresentation.isPresenting else { return }
         let pausedAt = stopPlayer()
         activity = .choosingFile
+        onPanelChange()
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]
         panel.canCreateDirectories = true
@@ -213,6 +176,7 @@ final class SubtitleCaptureWindow: NSObject, NSWindowDelegate {
         savePanelPresentation.present(panel) { [weak self] url in
             guard let self else { return }
             activity = .idle
+            onPanelChange()
             if let url {
                 finish(.png(url))
             } else if let pausedAt {
@@ -230,7 +194,7 @@ final class SubtitleCaptureWindow: NSObject, NSWindowDelegate {
             let image = try await session.render(savingPNGTo: url)
             try Task.checkCancellation()
             try onOutput?(image, output)
-            panel?.close()
+            if let panel { panel.close() } else { endSession() }
         }
     }
 
@@ -264,11 +228,13 @@ final class SubtitleCaptureWindow: NSObject, NSWindowDelegate {
         }
     }
 
-    func cancel() { panel?.performClose(nil) }
+    func cancel() {
+        if let panel { panel.performClose(nil) } else { endSession() }
+    }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard activity != .exporting, activity != .choosingFile, sender.attachedSheet == nil else { return false }
-        if activity == .scanning { pauseScan() }
+        if activity == .scanning { stopCapture() }
         guard !session.stack.strips.isEmpty else { return true }
         let alert = NSAlert()
         alert.messageText = String(localized: "Discard this subtitle capture?")
@@ -281,11 +247,15 @@ final class SubtitleCaptureWindow: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        panel = nil
+        endSession()
+    }
+
+    private func endSession() {
         operation?.cancel()
         operation = nil
         stopPlayer()
-        if isLive { KeyboardShortcuts.removeHandler(for: .appendSubtitle) }
-        panel = nil
         onClose?()
+        onClose = nil
     }
 }
