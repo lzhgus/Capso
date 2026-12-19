@@ -18,7 +18,7 @@ final class RecordingEditorWindow: NSPanel {
 
         identifier = DockPresenceController.windowIdentifier
         title = String(localized: "Recording Editor")
-        minSize = NSSize(width: 800, height: 540)
+        minSize = NSSize(width: 930, height: 540)
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
         titlebarAppearsTransparent = false
@@ -39,6 +39,24 @@ final class RecordingEditorWindow: NSPanel {
             hostingView.leadingAnchor.constraint(equalTo: visualEffect.leadingAnchor),
             hostingView.trailingAnchor.constraint(equalTo: visualEffect.trailingAnchor),
         ])
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let isEditingText = (firstResponder as? NSTextView)?.isEditable == true
+        if !coordinator.isExporting, !isEditingText,
+           event.charactersIgnoringModifiers?.lowercased() == "z" {
+            switch event.modifierFlags.intersection([.command, .shift, .option, .control]) {
+            case .command:
+                coordinator.undo()
+                return true
+            case [.command, .shift]:
+                coordinator.redo()
+                return true
+            default:
+                break
+            }
+        }
+        return super.performKeyEquivalent(with: event)
     }
 
     func showCentered() {

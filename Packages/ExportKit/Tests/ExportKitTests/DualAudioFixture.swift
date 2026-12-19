@@ -18,6 +18,7 @@ enum DualAudioFixture {
     ///   - frameTimes: Presentation times; defaults to an even 30 fps. Sparse times mimic
     ///     a static screen, where the recorder only writes frames that changed.
     ///   - audioRange: The part of the recording covered by audio; defaults to all of it.
+    ///   - audioRanges: Like `audioRange`, but one per track.
     ///   - color: Solid frame colour (RGB, 0–1) at a given time.
     ///   - audio: Sample value (-1...1) for a track index at a given time; silent by default.
     static func make(audioTrackCount: Int = 2,
@@ -27,6 +28,7 @@ enum DualAudioFixture {
                      transform: CGAffineTransform = .identity,
                      frameTimes: [Double]? = nil,
                      audioRange: ClosedRange<Double>? = nil,
+                     audioRanges: [ClosedRange<Double>]? = nil,
                      color: @escaping (Double) -> (r: Double, g: Double, b: Double) = { _ in (0, 0, 0) },
                      audio: (Int, Double) -> Float = { _, _ in 0 }) async throws -> URL {
         precondition((0...2).contains(audioTrackCount))
@@ -90,7 +92,7 @@ enum DualAudioFixture {
             }
         }[...]))
         for (track, input) in audioInputs.enumerated() {
-            let samples = try makeAudio(range: audioRange ?? 0...durationSeconds) { audio(track, $0) }
+            let samples = try makeAudio(range: audioRanges?[track] ?? audioRange ?? 0...durationSeconds) { audio(track, $0) }
             lanes.append((input, samples.map { sample in { input.append(sample) } }[...]))
         }
         while !lanes.isEmpty {

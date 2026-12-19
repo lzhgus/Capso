@@ -12,7 +12,8 @@ final class EditorCoordinator {
 
     // MARK: - Project
 
-    var project: RecordingProject
+    /// Changed only through the editing methods below, so every edit can be undone.
+    private(set) var project: RecordingProject
     let outputFormat: EditorOutputFormat
 
     // MARK: - Playback
@@ -33,6 +34,20 @@ final class EditorCoordinator {
     private(set) var hasAudio: Bool = true
     private var exportTask: Task<URL, Error>?
 
+    // MARK: - Undo state
+
+    enum EditTransactionSource {
+        case gesture
+        /// Stays open for as long as the colour panel does, so any other edit ends it.
+        case colorPanel
+    }
+
+    private(set) var history = ProjectHistory<RecordingProject>()
+    private var transactionSource: EditTransactionSource = .gesture
+
+    var canUndo: Bool { history.canUndo && !isExporting }
+    var canRedo: Bool { history.canRedo && !isExporting }
+
     // MARK: - Window lifecycle
 
     /// Called when the editor should close itself (e.g. after a successful export).
@@ -47,6 +62,7 @@ final class EditorCoordinator {
 
     nonisolated(unsafe) private var timeObserver: Any?
     let playerItem: AVPlayerItem
+    private var sourceAudioTracks: [AVAssetTrack] = []
 
     // MARK: - Init
 
@@ -77,6 +93,34 @@ final class EditorCoordinator {
         }
         if let tracks = try? await asset.loadTracks(withMediaType: .audio) {
             hasAudio = !tracks.isEmpty
+            var mixes: [AudioTrackMix] = []
+            for (index, track) in tracks.enumerated() {
+                let title = await Self.title(of: track)
+                mixes.append(AudioTrackMix(
+                    id: index,
+                    label: title ?? Self.fallbackAudioLabel(index: index, count: tracks.count)
+                ))
+            }
+            sourceAudioTracks = tracks
+            if project.audioTracks.isEmpty { project.audioTracks = mixes }
+            applyAudioMixToPlayer()
+        }
+    }
+
+    private static func title(of track: AVAssetTrack) async -> String? {
+        guard let metadata = try? await track.load(.commonMetadata),
+              let item = AVMetadataItem.metadataItems(
+                  from: metadata, filteredByIdentifier: .commonIdentifierTitle
+              ).first,
+              let title = try? await item.load(.stringValue), !title.isEmpty else { return nil }
+        return title
+    }
+
+    static func fallbackAudioLabel(index: Int, count: Int) -> String {
+        switch count {
+        case 1: "Audio"
+        case 2: index == 0 ? "System Audio" : "Microphone"
+        default: "Audio Track \(index + 1)"
         }
     }
 
@@ -85,6 +129,114 @@ final class EditorCoordinator {
             player.removeTimeObserver(timeObserver)
         }
         NotificationCenter.default.removeObserver(self)
+    }
+
+    // MARK: - Editing
+
+    /// Applies a one-off edit and records it as its own undo step.
+    func mutateProject(_ update: (inout RecordingProject) -> Void) {
+        endEditTransaction()
+        let previous = project
+        var next = project
+        update(&next)
+        replaceProject(with: next)
+        history.record(previous: previous, current: next)
+    }
+
+    /// Applies one tick of a continuous edit. Inside a gesture's transaction the
+    /// whole gesture becomes one undo step; otherwise the tick is its own step.
+    func updateProject(_ update: (inout RecordingProject) -> Void) {
+        guard history.hasOpenTransaction, transactionSource == .gesture else {
+            mutateProject(update)
+            return
+        }
+        var next = project
+        update(&next)
+        replaceProject(with: next)
+    }
+
+    /// Safe to call on every tick: a transaction already open for `source` continues.
+    func beginEditTransaction(for source: EditTransactionSource = .gesture) {
+        if history.hasOpenTransaction {
+            guard transactionSource != source else { return }
+            endEditTransaction()
+        }
+        transactionSource = source
+        history.beginTransaction(current: project)
+    }
+
+    func endEditTransaction() {
+        guard history.hasOpenTransaction else { return }
+        history.commitTransaction(current: project)
+    }
+
+    func undo() {
+        guard !isExporting, let restored = history.undo(current: project) else { return }
+        restore(restored)
+    }
+
+    func redo() {
+        guard !isExporting, let restored = history.redo(current: project) else { return }
+        restore(restored)
+    }
+
+    private func restore(_ snapshot: RecordingProject) {
+        var restored = snapshot
+        // Edits made before the source's tracks were read have none in their snapshot.
+        if restored.audioTracks.isEmpty { restored.audioTracks = project.audioTracks }
+        replaceProject(with: restored)
+
+        if selectedCutRegion == nil { selectedCutRegionID = nil }
+        if selectedEffectSegment == nil { selectedEffectSegmentID = nil }
+        if skipTrimRegions(from: currentTime) != currentTime { seek(to: currentTime) }
+    }
+
+    private func replaceProject(with next: RecordingProject) {
+        guard next != project else { return }
+        let previous = project
+        project = next
+        if previous.cursorSmoothing != next.cursorSmoothing { _cursorTimelineBuilt = false }
+        if previous.audioTracks != next.audioTracks { applyAudioMixToPlayer() }
+    }
+
+    /// Live updates from the colour panel, collapsed into one undo step until it
+    /// closes or another edit is made.
+    func setBackgroundColorFromPanel(_ color: CodableColor) {
+        beginEditTransaction(for: .colorPanel)
+        var next = project
+        next.backgroundStyle.solidColor = color
+        replaceProject(with: next)
+    }
+
+    // MARK: - Audio
+
+    func setAudioTrackMuted(id: Int, isMuted: Bool) {
+        mutateProject { project in
+            guard let index = project.audioTracks.firstIndex(where: { $0.id == id }) else { return }
+            project.audioTracks[index].isMuted = isMuted
+        }
+    }
+
+    func setAudioTrackVolume(id: Int, volume: Double) {
+        updateProject { project in
+            guard let index = project.audioTracks.firstIndex(where: { $0.id == id }) else { return }
+            project.audioTracks[index].volume = max(0, min(1, volume))
+        }
+    }
+
+    private func applyAudioMixToPlayer() {
+        guard project.hasCustomAudioMix else {
+            playerItem.audioMix = nil
+            return
+        }
+        let mix = AVMutableAudioMix()
+        mix.inputParameters = sourceAudioTracks.enumerated().map { index, track in
+            let parameters = AVMutableAudioMixInputParameters(track: track)
+            let volume = project.audioTracks.first { $0.id == index }?.effectiveVolume ?? 1
+            parameters.setVolume(volume, at: .zero)
+            return parameters
+        }
+        playerItem.audioMix = mix
     }
 
     // MARK: - Playback Controls
@@ -151,11 +303,11 @@ final class EditorCoordinator {
     }
 
     func setHeadTrim(to time: TimeInterval) {
-        project.trimRegions.removeAll { $0.startTime < 0.01 }
-        if time > 0.01 {
-            project.trimRegions.append(
-                TrimRegion(startTime: 0, endTime: min(time, duration))
-            )
+        updateProject { project in
+            Self.replaceEdgeTrim(
+                in: &project,
+                with: time > 0.01 ? (0, min(time, duration)) : nil
+            ) { $0.startTime < 0.01 }
         }
         if currentTime < time {
             seek(to: time)
@@ -163,27 +315,44 @@ final class EditorCoordinator {
     }
 
     func setTailTrim(to time: TimeInterval) {
-        project.trimRegions.removeAll { $0.endTime >= duration - 0.01 }
-        if time < duration - 0.01 {
-            project.trimRegions.append(
-                TrimRegion(startTime: max(0, time), endTime: duration)
-            )
+        updateProject { project in
+            Self.replaceEdgeTrim(
+                in: &project,
+                with: time < duration - 0.01 ? (max(0, time), duration) : nil
+            ) { $0.endTime >= duration - 0.01 }
         }
         if currentTime > time {
             seek(to: time)
         }
     }
 
+    /// Keeps the region's id and position, so dragging a handle back to where it
+    /// started leaves the project unchanged.
+    private static func replaceEdgeTrim(
+        in project: inout RecordingProject,
+        with range: (start: TimeInterval, end: TimeInterval)?,
+        where isEdge: (TrimRegion) -> Bool
+    ) {
+        let index = project.trimRegions.firstIndex(where: isEdge)
+        let id = index.map { project.trimRegions[$0].id } ?? UUID()
+        project.trimRegions.removeAll(where: isEdge)
+        guard let range else { return }
+        project.trimRegions.insert(
+            TrimRegion(id: id, startTime: range.start, endTime: range.end),
+            at: index ?? project.trimRegions.count
+        )
+    }
+
     func addTrimRegion(start: TimeInterval, end: TimeInterval) {
         guard end > start else { return }
-        project.trimRegions.append(TrimRegion(startTime: start, endTime: end))
+        mutateProject { $0.trimRegions.append(TrimRegion(startTime: start, endTime: end)) }
         if currentTime >= start && currentTime < end {
             seek(to: end)
         }
     }
 
     func removeTrimRegion(id: UUID) {
-        project.trimRegions.removeAll { $0.id == id }
+        mutateProject { $0.trimRegions.removeAll { $0.id == id } }
         if selectedCutRegionID == id { selectedCutRegionID = nil }
     }
 
@@ -191,7 +360,7 @@ final class EditorCoordinator {
         let dur = min(1.0, duration - time)
         guard dur > 0.2 else { return }
         let region = TrimRegion(startTime: time, endTime: time + dur)
-        project.trimRegions.append(region)
+        mutateProject { $0.trimRegions.append(region) }
         selectedCutRegionID = region.id
         selectedEffectSegmentID = nil
         if currentTime >= region.startTime && currentTime < region.endTime {
@@ -216,8 +385,10 @@ final class EditorCoordinator {
         guard let index = project.trimRegions.firstIndex(where: { $0.id == id }) else { return }
         let dur = project.trimRegions[index].duration
         let clamped = max(0, min(duration - dur, newStart))
-        project.trimRegions[index].startTime = clamped
-        project.trimRegions[index].endTime = clamped + dur
+        updateProject {
+            $0.trimRegions[index].startTime = clamped
+            $0.trimRegions[index].endTime = clamped + dur
+        }
         if currentTime >= clamped && currentTime < clamped + dur {
             seek(to: clamped + dur)
         }
@@ -225,11 +396,13 @@ final class EditorCoordinator {
 
     func resizeCutRegion(id: UUID, newStart: TimeInterval? = nil, newEnd: TimeInterval? = nil) {
         guard let index = project.trimRegions.firstIndex(where: { $0.id == id }) else { return }
-        if let newStart {
-            project.trimRegions[index].startTime = max(0, min(project.trimRegions[index].endTime - 0.2, newStart))
-        }
-        if let newEnd {
-            project.trimRegions[index].endTime = min(duration, max(project.trimRegions[index].startTime + 0.2, newEnd))
+        updateProject { project in
+            if let newStart {
+                project.trimRegions[index].startTime = max(0, min(project.trimRegions[index].endTime - 0.2, newStart))
+            }
+            if let newEnd {
+                project.trimRegions[index].endTime = min(duration, max(project.trimRegions[index].startTime + 0.2, newEnd))
+            }
         }
     }
 
@@ -265,7 +438,7 @@ final class EditorCoordinator {
             endTime: time + dur,
             payload: .zoom(ZoomEffectPayload(zoomLevel: 1.5, focusMode: .followCursor))
         )
-        project.effectSegments.append(segment)
+        mutateProject { $0.effectSegments.append(segment) }
         selectedEffectSegmentID = segment.id
         selectedCutRegionID = nil
     }
@@ -278,7 +451,7 @@ final class EditorCoordinator {
             endTime: time + dur,
             payload: .blur(BlurEffectPayload())
         )
-        project.effectSegments.append(segment)
+        mutateProject { $0.effectSegments.append(segment) }
         selectedEffectSegmentID = segment.id
         selectedCutRegionID = nil
     }
@@ -317,7 +490,7 @@ final class EditorCoordinator {
         var updated = project.zoomSegments.filter { $0.source != .auto }
         updated.append(contentsOf: suggested)
         updated.sort { $0.startTime < $1.startTime }
-        project.zoomSegments = updated
+        mutateProject { $0.zoomSegments = updated }
 
         if let selID = selectedEffectSegmentID,
            !updated.contains(where: { $0.id == selID }) {
@@ -332,7 +505,7 @@ final class EditorCoordinator {
     }
 
     func removeEffectSegment(id: UUID) {
-        project.effectSegments.removeAll { $0.id == id }
+        mutateProject { $0.effectSegments.removeAll { $0.id == id } }
         if selectedEffectSegmentID == id { selectedEffectSegmentID = nil }
     }
 
@@ -344,8 +517,10 @@ final class EditorCoordinator {
         guard let index = project.effectSegments.firstIndex(where: { $0.id == id }) else { return }
         let dur = project.effectSegments[index].duration
         let clamped = max(0, min(duration - dur, newStart))
-        project.effectSegments[index].startTime = clamped
-        project.effectSegments[index].endTime = clamped + dur
+        updateProject {
+            $0.effectSegments[index].startTime = clamped
+            $0.effectSegments[index].endTime = clamped + dur
+        }
     }
 
     func resizeZoomSegment(id: UUID, newStart: TimeInterval? = nil, newEnd: TimeInterval? = nil) {
@@ -354,11 +529,13 @@ final class EditorCoordinator {
 
     func resizeEffectSegment(id: UUID, newStart: TimeInterval? = nil, newEnd: TimeInterval? = nil) {
         guard let index = project.effectSegments.firstIndex(where: { $0.id == id }) else { return }
-        if let newStart {
-            project.effectSegments[index].startTime = max(0, min(project.effectSegments[index].endTime - 0.5, newStart))
-        }
-        if let newEnd {
-            project.effectSegments[index].endTime = min(duration, max(project.effectSegments[index].startTime + 0.5, newEnd))
+        updateProject { project in
+            if let newStart {
+                project.effectSegments[index].startTime = max(0, min(project.effectSegments[index].endTime - 0.5, newStart))
+            }
+            if let newEnd {
+                project.effectSegments[index].endTime = min(duration, max(project.effectSegments[index].startTime + 0.5, newEnd))
+            }
         }
     }
 
@@ -366,28 +543,28 @@ final class EditorCoordinator {
         guard let index = project.effectSegments.firstIndex(where: { $0.id == id }),
               case .zoom(var payload) = project.effectSegments[index].payload else { return }
         payload.zoomLevel = max(1.25, min(5.0, level))
-        project.effectSegments[index].payload = .zoom(payload)
+        updateProject { $0.effectSegments[index].payload = .zoom(payload) }
     }
 
     func setZoomFocusMode(id: UUID, mode: ZoomFocusMode) {
         guard let index = project.effectSegments.firstIndex(where: { $0.id == id }),
               case .zoom(var payload) = project.effectSegments[index].payload else { return }
         payload.focusMode = mode
-        project.effectSegments[index].payload = .zoom(payload)
+        mutateProject { $0.effectSegments[index].payload = .zoom(payload) }
     }
 
     func setBlurRadius(id: UUID, radius: Double) {
         guard let index = project.effectSegments.firstIndex(where: { $0.id == id }),
               case .blur(var payload) = project.effectSegments[index].payload else { return }
         payload.radius = max(2, min(48, radius))
-        project.effectSegments[index].payload = .blur(payload)
+        updateProject { $0.effectSegments[index].payload = .blur(payload) }
     }
 
     func setBlurRect(id: UUID, rect: NormalizedRect) {
         guard let index = project.effectSegments.firstIndex(where: { $0.id == id }),
               case .blur(var payload) = project.effectSegments[index].payload else { return }
         payload.rect = rect.clamped(minSize: 0.04)
-        project.effectSegments[index].payload = .blur(payload)
+        updateProject { $0.effectSegments[index].payload = .blur(payload) }
     }
 
     // MARK: - Cursor Timeline
@@ -564,7 +741,7 @@ final class EditorCoordinator {
             format: outputFormat.exportFormat,
             quality: exportQuality,
             codec: videoCodec,
-            hasAudio: hasAudio
+            hasAudio: hasAudio && !project.isAllAudioMuted
         )
     }
 
@@ -633,6 +810,7 @@ final class EditorCoordinator {
                     trimRegions: project.trimRegions,
                     quality: quality,
                     codec: codec,
+                    audioMix: project.audioTracks,
                     destination: destination,
                     progress: progress,
                     status: status
@@ -650,7 +828,13 @@ final class EditorCoordinator {
         }
         return try await VideoExporter.export(
             source: project.sourceVideoURL,
-            options: ExportOptions(format: format, quality: quality, codec: codec, destination: destination),
+            options: ExportOptions(
+                format: format,
+                quality: quality,
+                codec: codec,
+                destination: destination,
+                audioMix: project.audioTracks
+            ),
             progress: progress,
             status: status
         )
@@ -698,6 +882,7 @@ final class EditorCoordinator {
                 destination: destination,
                 quality: quality,
                 codec: codec,
+                audioMix: project.audioTracks,
                 progress: progress,
                 status: status
             )

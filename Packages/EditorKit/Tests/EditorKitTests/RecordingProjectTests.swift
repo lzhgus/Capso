@@ -48,6 +48,49 @@ struct RecordingProjectTests {
         #expect(loaded.zoomSegments.count == original.zoomSegments.count)
     }
 
+    @Test("Audio mix survives a JSON round trip")
+    func audioMixRoundTrip() throws {
+        var project = makeProject()
+        project.audioTracks = [
+            AudioTrackMix(id: 0, label: "System Audio", volume: 0.35),
+            AudioTrackMix(id: 1, label: "Microphone", isMuted: true),
+        ]
+        let decoded = try JSONDecoder().decode(RecordingProject.self, from: JSONEncoder().encode(project))
+        #expect(decoded.audioTracks == project.audioTracks)
+        #expect(decoded == project)
+    }
+
+    @Test("A project saved without audio tracks still decodes")
+    func missingAudioTracks() throws {
+        let data = try JSONEncoder().encode(makeProject())
+        var json = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(json.removeValue(forKey: "audioTracks") != nil)
+        let decoded = try JSONDecoder().decode(
+            RecordingProject.self, from: JSONSerialization.data(withJSONObject: json)
+        )
+        #expect(decoded.audioTracks.isEmpty)
+    }
+
+    @Test("Custom and fully muted mixes are detected")
+    func audioMixFlags() {
+        var project = makeProject()
+        #expect(!project.hasCustomAudioMix && !project.isAllAudioMuted)
+
+        project.audioTracks = [AudioTrackMix(id: 0, label: "A"), AudioTrackMix(id: 1, label: "B")]
+        #expect(!project.hasCustomAudioMix && !project.isAllAudioMuted)
+        project.audioTracks[0].isMuted = true
+        #expect(project.hasCustomAudioMix && !project.isAllAudioMuted)
+        project.audioTracks[1].volume = 0
+        #expect(project.hasCustomAudioMix && project.isAllAudioMuted)
+    }
+
+    @Test("Effective volume is clamped and zero when muted")
+    func effectiveVolume() {
+        #expect(AudioTrackMix(id: 0, label: "", volume: 1.5).effectiveVolume == 1)
+        #expect(AudioTrackMix(id: 0, label: "", volume: -1).effectiveVolume == 0)
+        #expect(AudioTrackMix(id: 0, label: "", volume: 0.5, isMuted: true).effectiveVolume == 0)
+    }
+
     @Test("legacy zoom segments decode into timeline effects")
     func legacyZoomSegmentsDecodeIntoEffects() throws {
         let legacyJSON = """

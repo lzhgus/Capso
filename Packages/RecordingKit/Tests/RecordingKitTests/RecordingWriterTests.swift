@@ -130,5 +130,27 @@ struct RecordingWriterTests {
             let duration = try await track.load(.timeRange).duration.seconds
             #expect(abs(duration - 2) < 0.1)
         }
+        #expect(try await titles(of: audio) == ["System Audio", "Microphone"])
+    }
+
+    private func titles(of tracks: [AVAssetTrack]) async throws -> [String?] {
+        var titles: [String?] = []
+        for track in tracks {
+            titles.append(try await title(in: track.load(.commonMetadata)))
+        }
+        return titles
+    }
+
+    private func title(in metadata: [AVMetadataItem]) async throws -> String? {
+        try await AVMetadataItem.metadataItems(from: metadata, filteredByIdentifier: .commonIdentifierTitle)
+            .first?.load(.stringValue)
+    }
+
+    @Test("Each audio source has its own track title", arguments: [
+        (RecordingAudioTrackMetadata.systemAudio, "System Audio"),
+        (.microphone, "Microphone"),
+    ])
+    func trackTitleMetadata(source: RecordingAudioTrackMetadata, expected: String) async throws {
+        #expect(try await title(in: source.items) == expected)
     }
 }

@@ -60,6 +60,7 @@ struct BlurRegionOverlay: View {
                 guard size.width > 0, size.height > 0 else { return }
                 let startRect = activeGestureRect ?? rect
                 activeGestureRect = startRect
+                coordinator.beginEditTransaction()
                 let next = NormalizedRect(
                     x: startRect.x + value.translation.width / size.width,
                     y: startRect.y + value.translation.height / size.height,
@@ -70,6 +71,7 @@ struct BlurRegionOverlay: View {
             }
             .onEnded { _ in
                 activeGestureRect = nil
+                coordinator.endEditTransaction()
             }
     }
 
@@ -97,6 +99,7 @@ struct BlurRegionOverlay: View {
                         guard size.width > 0, size.height > 0 else { return }
                         let startRect = activeGestureRect ?? rect
                         activeGestureRect = startRect
+                        coordinator.beginEditTransaction()
                         let next = resizedRect(
                             startRect,
                             corner: corner,
@@ -109,6 +112,7 @@ struct BlurRegionOverlay: View {
                     }
                     .onEnded { _ in
                         activeGestureRect = nil
+                        coordinator.endEditTransaction()
                     }
             )
     }

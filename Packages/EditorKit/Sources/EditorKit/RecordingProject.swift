@@ -22,7 +22,7 @@ public enum CursorSmoothingPreset: String, Codable, CaseIterable, Sendable {
 }
 
 /// Spring physics parameters for smoothing cursor movement during playback/export.
-public struct CursorSmoothingConfig: Codable, Sendable {
+public struct CursorSmoothingConfig: Codable, Sendable, Equatable {
     /// When `false`, raw cursor positions are used without smoothing.
     public var enabled: Bool
     /// Spring stiffness coefficient. Higher = snappier response.
@@ -78,7 +78,7 @@ public struct CursorSmoothingConfig: Codable, Sendable {
 ///
 /// `CGSize` does not conform to `Codable`, so this type provides manual encoding/decoding
 /// that stores width and height as separate JSON keys.
-public struct RecordingProject: Codable, Sendable {
+public struct RecordingProject: Codable, Sendable, Equatable {
     public var id: UUID
     /// URL of the source `.mov` or `.mp4` file from the recorder.
     public var sourceVideoURL: URL
@@ -107,6 +107,8 @@ public struct RecordingProject: Codable, Sendable {
     public var cursorSmoothing: CursorSmoothingConfig
     /// Fade the rendered cursor out while the mouse is still (or the user is typing).
     public var hidesIdleCursor: Bool
+    /// Per-track volume and mute. Empty until the source's audio tracks have been read.
+    public var audioTracks: [AudioTrackMix] = []
     public var createdAt: Date
 
     public init(
@@ -122,6 +124,7 @@ public struct RecordingProject: Codable, Sendable {
         backgroundStyle: BackgroundStyle = .default,
         cursorSmoothing: CursorSmoothingConfig = .smooth,
         hidesIdleCursor: Bool = true,
+        audioTracks: [AudioTrackMix] = [],
         createdAt: Date = Date()
     ) {
         self.id = id
@@ -136,6 +139,7 @@ public struct RecordingProject: Codable, Sendable {
         self.backgroundStyle = backgroundStyle
         self.cursorSmoothing = cursorSmoothing
         self.hidesIdleCursor = hidesIdleCursor
+        self.audioTracks = audioTracks
         self.createdAt = createdAt
     }
 
@@ -147,13 +151,21 @@ public struct RecordingProject: Codable, Sendable {
             .reduce(0.0) { $0 + $1.duration }
     }
 
+    public var hasCustomAudioMix: Bool {
+        audioTracks.contains { !$0.isDefault }
+    }
+
+    public var isAllAudioMuted: Bool {
+        !audioTracks.isEmpty && audioTracks.allSatisfy { $0.effectiveVolume == 0 }
+    }
+
     // MARK: - Codable (manual — CGSize is not Codable)
 
     private enum CodingKeys: String, CodingKey {
         case id, sourceVideoURL, cursorTelemetryURL, showsCursor, videoDuration
         case videoSizeWidth, videoSizeHeight
         case recordingAreaWidth, recordingAreaHeight
-        case trimRegions, zoomSegments, effectSegments, backgroundStyle, cursorSmoothing, hidesIdleCursor, createdAt
+        case trimRegions, zoomSegments, effectSegments, backgroundStyle, cursorSmoothing, hidesIdleCursor, audioTracks, createdAt
     }
 
     public init(from decoder: any Decoder) throws {
@@ -179,6 +191,7 @@ public struct RecordingProject: Codable, Sendable {
         backgroundStyle = try c.decode(BackgroundStyle.self, forKey: .backgroundStyle)
         cursorSmoothing = try c.decode(CursorSmoothingConfig.self, forKey: .cursorSmoothing)
         hidesIdleCursor = try c.decodeIfPresent(Bool.self, forKey: .hidesIdleCursor) ?? true
+        audioTracks = try c.decodeIfPresent([AudioTrackMix].self, forKey: .audioTracks) ?? []
         createdAt = try c.decode(Date.self, forKey: .createdAt)
     }
 
@@ -199,6 +212,7 @@ public struct RecordingProject: Codable, Sendable {
         try c.encode(backgroundStyle, forKey: .backgroundStyle)
         try c.encode(cursorSmoothing, forKey: .cursorSmoothing)
         try c.encode(hidesIdleCursor, forKey: .hidesIdleCursor)
+        try c.encode(audioTracks, forKey: .audioTracks)
         try c.encode(createdAt, forKey: .createdAt)
     }
 

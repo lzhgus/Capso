@@ -10,6 +10,7 @@ import SharedKit
 enum SinglePassMP4Pipeline {
     typealias ProgressHandler = @Sendable (Double) -> Void
     typealias StatusHandler = @Sendable (ExportStatus) -> Void
+    private typealias MixTrack = (track: AVAssetTrack, volume: Float)
 
     static func export(
         source: URL,
@@ -18,6 +19,7 @@ enum SinglePassMP4Pipeline {
         effects: FrameEffects? = nil,
         quality: ExportQuality,
         codec: VideoCodec,
+        audioMix: [AudioTrackMix] = [],
         destination: URL,
         progress: ProgressHandler?,
         status: StatusHandler?
@@ -27,7 +29,11 @@ enum SinglePassMP4Pipeline {
         let asset = AVURLAsset(url: source)
         let duration = try await asset.load(.duration)
         let video = try await SourceVideo.load(from: asset)
-        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        let audioTracks: [MixTrack] = try await asset.loadTracks(withMediaType: .audio)
+            .enumerated()
+            .map { index, track in
+                (track, audioMix.first { $0.id == index }?.effectiveVolume ?? 1)
+            }
         let fullRange = CMTimeRange(start: .zero, duration: duration)
         let playRange = timeRange.map { fullRange.intersection($0) } ?? fullRange
         guard playRange.duration > .zero else {
@@ -94,7 +100,7 @@ enum SinglePassMP4Pipeline {
     private static func exportPassthrough(
         asset: AVURLAsset,
         video: SourceVideo,
-        audioTracks: [AVAssetTrack],
+        audioTracks: [MixTrack],
         range: CMTimeRange,
         isFullRange: Bool,
         quality: ExportQuality,
@@ -104,7 +110,7 @@ enum SinglePassMP4Pipeline {
     ) async throws {
         status?(ExportStatus(stage: .encoding, fractionCompleted: 0.05))
 
-        if audioTracks.count <= 1 {
+        if audioTracks.count <= 1, !hasCustomVolume(audioTracks) {
             guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough) else {
                 throw ExportError.exportSessionFailed("Could not create passthrough export session")
             }
@@ -122,6 +128,7 @@ enum SinglePassMP4Pipeline {
 
         // Recordings with system audio + microphone carry two audio tracks, but most
         // consumer tools only read the first. Copy the video and mix the audio. (issue #55)
+        // Custom volumes need the same treatment, since a copied track can't be attenuated.
         let videoOutput = AVAssetReaderTrackOutput(track: video.track, outputSettings: nil)
         let videoInput = AVAssetWriterInput(
             mediaType: .video,
@@ -149,7 +156,7 @@ enum SinglePassMP4Pipeline {
     private static func exportEncoded(
         asset: AVURLAsset,
         video: SourceVideo,
-        audioTracks: [AVAssetTrack],
+        audioTracks: [MixTrack],
         keptRanges: [TrimRegion.TimeRange],
         isFullRange: Bool,
         effects: FrameEffects?,
@@ -173,7 +180,7 @@ enum SinglePassMP4Pipeline {
             }
             workingAsset = built.composition
             videoTrack = track
-            workingAudio = try await built.composition.loadTracks(withMediaType: .audio)
+            workingAudio = built.audioTracks.map { ($0.track, audioTracks[$0.sourceIndex].volume) }
             totalDuration = built.duration
             timeline = built.timeline
         }
@@ -265,7 +272,7 @@ enum SinglePassMP4Pipeline {
         readRange: CMTimeRange?,
         sessionRange: CMTimeRange,
         video: (output: AVAssetReaderOutput, input: AVAssetWriterInput),
-        audioTracks: [AVAssetTrack],
+        audioTracks: [MixTrack],
         quality: ExportQuality,
         destination: URL,
         stage: ExportStage,
@@ -286,7 +293,7 @@ enum SinglePassMP4Pipeline {
         writer.shouldOptimizeForNetworkUse = true
 
         var lanes = [video]
-        if !audioTracks.isEmpty {
+        if audioTracks.contains(where: { $0.volume > 0 }) {
             lanes.append(audioLane(tracks: audioTracks, quality: quality))
         }
         for lane in lanes {
@@ -306,12 +313,16 @@ enum SinglePassMP4Pipeline {
         }
     }
 
-    /// Sums every audio track into one 48 kHz stereo AAC track.
+    private static func hasCustomVolume(_ tracks: [MixTrack]) -> Bool {
+        tracks.contains { abs($0.volume - 1) >= 0.001 }
+    }
+
+    /// Sums every audio track, at its own volume, into one 48 kHz stereo AAC track.
     private static func audioLane(
-        tracks: [AVAssetTrack],
+        tracks: [MixTrack],
         quality: ExportQuality
     ) -> (output: AVAssetReaderOutput, input: AVAssetWriterInput) {
-        let output = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: [
+        let output = AVAssetReaderAudioMixOutput(audioTracks: tracks.map(\.track), audioSettings: [
             AVFormatIDKey: kAudioFormatLinearPCM,
             AVSampleRateKey: 48_000,
             AVNumberOfChannelsKey: 2,
@@ -320,6 +331,15 @@ enum SinglePassMP4Pipeline {
             AVLinearPCMIsNonInterleaved: false,
             AVLinearPCMIsBigEndianKey: false,
         ])
+        if hasCustomVolume(tracks) {
+            let mix = AVMutableAudioMix()
+            mix.inputParameters = tracks.map { track, volume in
+                let parameters = AVMutableAudioMixInputParameters(track: track)
+                parameters.setVolume(volume, at: .zero)
+                return parameters
+            }
+            output.audioMix = mix
+        }
         let input = AVAssetWriterInput(mediaType: .audio, outputSettings: [
             AVFormatIDKey: kAudioFormatMPEG4AAC,
             AVSampleRateKey: 48_000,
