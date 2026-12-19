@@ -587,13 +587,35 @@ final class EditorCoordinator {
 
     private func triggerFreezeHold(for segment: FreezeFrameSegment) {
         cancelFreezeHold()
+        seekCoalescer?.cancelPending()
         lastTriggeredFreezeID = segment.id
         isHoldingFreezeFrame = true
         player.pause()
         let holdGeneration = playbackGeneration
         let holdDuration = max(0.05, segment.duration)
+        let targetCMTime = CMTime(seconds: segment.sourceTime, preferredTimescale: 600)
 
-        freezeHoldTask = Task { [weak self] in
+        freezeHoldTask = Task { [weak self, weak player = self.player] in
+            if let player {
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    player.seek(
+                        to: targetCMTime,
+                        toleranceBefore: .zero,
+                        toleranceAfter: .zero
+                    ) { _ in
+                        continuation.resume()
+                    }
+                }
+            }
+            do {
+                guard !Task.isCancelled, let self, self.isPlaying, self.playbackGeneration == holdGeneration else {
+                    return
+                }
+                self.currentTime = segment.sourceTime
+                self.lastObservedPlaybackTime = segment.sourceTime
+                self.seekRevision &+= 1
+            }
+
             try? await Task.sleep(for: .seconds(holdDuration))
             guard !Task.isCancelled, let self, self.isPlaying, self.playbackGeneration == holdGeneration else {
                 return

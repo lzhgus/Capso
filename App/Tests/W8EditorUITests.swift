@@ -1388,6 +1388,59 @@ final class W8EditorUITests: XCTestCase {
         XCTAssertFalse(coordinator.isHoldingFreezeFrame, "Effective-start freeze must not re-trigger after resuming")
     }
 
+    func testCrossingFreezeFrameInsideAcceleratedSegmentSeeksExactFrameBeforeHold() async throws {
+        let mediaURL = try await makeAudioVideoFixture(duration: 3.0)
+        defer { try? FileManager.default.removeItem(at: mediaURL) }
+
+        let project = RecordingProject(
+            sourceVideoURL: mediaURL,
+            showsCursor: false,
+            videoDuration: 3.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120),
+            speedSegments: [
+                SpeedSegment(startTime: 0.0, endTime: 2.0, rate: 2.0),
+            ],
+            freezeFrameSegments: [
+                FreezeFrameSegment(sourceTime: 0.5, duration: 0.35),
+            ]
+        )
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            liveAudioMixBuilder: { _, _ in nil },
+            htmlFrameRasterizer: nil
+        )
+
+        let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+        defer { coordinator.pause() }
+
+        let initialSeekRevision = coordinator.seekRevision
+        coordinator.play(from: 0.1)
+
+        try await waitUntil(timeout: 5.0) {
+            coordinator.isHoldingFreezeFrame && coordinator.seekRevision > initialSeekRevision
+        }
+        XCTAssertTrue(coordinator.isPlaying)
+        XCTAssertEqual(coordinator.currentTime, 0.5, accuracy: 1e-4)
+        let heldPlayerTime = coordinator.player.currentTime().seconds
+        XCTAssertTrue(heldPlayerTime.isFinite)
+        XCTAssertLessThan(
+            abs(heldPlayerTime - 0.5),
+            0.05,
+            "Player must seek back to exact freeze timestamp 0.5s before holding, got \(heldPlayerTime)s"
+        )
+        XCTAssertEqual(coordinator.player.rate, 0.0, accuracy: 1e-4)
+
+        try await waitUntil(timeout: 5.0) { !coordinator.isHoldingFreezeFrame }
+        XCTAssertFalse(coordinator.isHoldingFreezeFrame)
+        XCTAssertTrue(coordinator.isPlaying)
+        XCTAssertGreaterThan(coordinator.player.rate, 0.0)
+
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertFalse(coordinator.isHoldingFreezeFrame, "Crossed freeze frame must not re-trigger after resuming")
+        XCTAssertTrue(coordinator.isPlaying)
+    }
+
     // MARK: - Helpers
 
     private func waitUntil(
