@@ -646,6 +646,320 @@ final class W9CrossPackageIntegrationTests: XCTestCase {
         }
     }
 
+    // MARK: - 9. Imported Rotated Video Preview vs CompositorExporter Parity
+
+    func testRotatedPortraitImportedVideoPreviewMatchesCompositorExporterCornerForCorner() async throws {
+        // 640x360 natural buffer with 90° clockwise preferredTransform -> 360x640 portrait display.
+        let naturalW = 640
+        let naturalH = 360
+        let rot90 = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: CGFloat(naturalH), ty: 0)
+        let expectedOrientedSize = CGSize(width: 360, height: 640)
+
+        let sourceURL = try makeRotatedFourQuadrantVideoFixture(
+            width: naturalW,
+            height: naturalH,
+            preferredTransform: rot90
+        )
+        let exportedURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-w9-rotated-export-\(UUID().uuidString).mp4")
+        let suite = "W9RotatedPreviewTest.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            try? FileManager.default.removeItem(at: sourceURL)
+            try? FileManager.default.removeItem(at: exportedURL)
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+
+        // 1. Verify orientedVideoSize returns 360x640 portrait.
+        let orientedSize = MetalPreviewRenderer.orientedVideoSize(
+            naturalSize: CGSize(width: naturalW, height: naturalH),
+            preferredTransform: rot90
+        )
+        XCTAssertEqual(orientedSize, expectedOrientedSize)
+
+        // 2. Verify RecordingCoordinator.openLocalVideo populates oriented videoSize & preferredTransform.
+        let recCoordinator = RecordingCoordinator(settings: AppSettings(defaults: defaults))
+        XCTAssertTrue(recCoordinator.openLocalVideo(at: sourceURL))
+        let openDeadline = Date(timeIntervalSinceNow: 4.0)
+        while recCoordinator.editorCoordinator == nil && Date() < openDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let editor = try XCTUnwrap(recCoordinator.editorCoordinator)
+        defer { recCoordinator.editorWindow?.close() }
+        XCTAssertEqual(editor.project.videoSize, expectedOrientedSize)
+        XCTAssertEqual(editor.project.recordingAreaSize, expectedOrientedSize)
+        XCTAssertEqual(editor.videoPreferredTransform, rot90)
+
+        // 3. Export via CompositorExporter and read back the 4 corner quadrant colors.
+        var exportProject = editor.project
+        exportProject.backgroundStyle = BackgroundStyle(enabled: false)
+        _ = try await CompositorExporter.export(
+            source: sourceURL,
+            project: exportProject,
+            cursorTimeline: nil,
+            zoomInterpolator: nil,
+            applyTrimRegions: false,
+            destination: exportedURL,
+            quality: .maximum,
+            codec: .h264
+        )
+
+        let exportAsset = AVURLAsset(url: exportedURL)
+        let exportGenerator = AVAssetImageGenerator(asset: exportAsset)
+        exportGenerator.appliesPreferredTrackTransform = true
+        exportGenerator.requestedTimeToleranceBefore = .zero
+        exportGenerator.requestedTimeToleranceAfter = CMTime(seconds: 0.2, preferredTimescale: 600)
+        let exportedCGImage = try await exportGenerator.image(at: .zero).image
+        XCTAssertEqual(exportedCGImage.width, 360)
+        XCTAssertEqual(exportedCGImage.height, 640)
+
+        func sampleCGImageTopLeft(_ image: CGImage, x: Int, y: Int) -> (r: UInt8, g: UInt8, b: UInt8) {
+            var pixel = [UInt8](repeating: 0, count: 4)
+            let cs = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+            let ctx = CGContext(
+                data: &pixel,
+                width: 1,
+                height: 1,
+                bitsPerComponent: 8,
+                bytesPerRow: 4,
+                space: cs,
+                bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+            )!
+            let cgY = image.height - 1 - y
+            ctx.draw(image, in: CGRect(x: -x, y: -cgY, width: image.width, height: image.height))
+            return (pixel[0], pixel[1], pixel[2])
+        }
+
+        // 4. Render the same rotated source video through MetalPreviewRenderer (real AVPlayer + AVPlayerItemVideoOutput).
+        let player = AVPlayer()
+        let item = AVPlayerItem(url: sourceURL)
+        let videoOutput = AVPlayerItemVideoOutput(pixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferMetalCompatibilityKey as String: true,
+        ])
+        item.add(videoOutput)
+        defer { item.remove(videoOutput) }
+
+        guard let renderer = MetalPreviewRenderer(
+            player: player,
+            videoOutput: videoOutput,
+            videoPreferredTransform: editor.videoPreferredTransform
+        ) else {
+            throw XCTSkip("Metal is unavailable")
+        }
+
+        let previewView = MTKView(
+            frame: CGRect(origin: .zero, size: expectedOrientedSize),
+            device: renderer.device
+        )
+        let previewWindow = NSWindow(
+            contentRect: previewView.frame,
+            styleMask: .borderless,
+            backing: .buffered,
+            defer: false
+        )
+        previewWindow.contentView = previewView
+        defer { previewWindow.contentView = nil }
+        previewView.autoResizeDrawable = false
+        previewView.framebufferOnly = false
+        previewView.drawableSize = expectedOrientedSize
+        previewView.delegate = renderer
+
+        var capturedTexture: MTLTexture?
+        renderer.onRenderedTextureForTesting = { sourceTexture, commandBuffer in
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: sourceTexture.pixelFormat,
+                width: sourceTexture.width,
+                height: sourceTexture.height,
+                mipmapped: false
+            )
+            descriptor.usage = [.shaderRead]
+            descriptor.storageMode = .shared
+            guard let copy = renderer.device.makeTexture(descriptor: descriptor),
+                  let blit = commandBuffer.makeBlitCommandEncoder() else { return }
+            blit.copy(
+                from: sourceTexture,
+                sourceSlice: 0,
+                sourceLevel: 0,
+                sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+                sourceSize: MTLSize(width: sourceTexture.width, height: sourceTexture.height, depth: 1),
+                to: copy,
+                destinationSlice: 0,
+                destinationLevel: 0,
+                destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0)
+            )
+            blit.endEncoding()
+            capturedTexture = copy
+        }
+
+        renderer.mtkView(previewView, drawableSizeWillChange: expectedOrientedSize)
+        _ = renderer.updateCompositor(
+            sourceSize: expectedOrientedSize,
+            backgroundStyle: BackgroundStyle(enabled: false)
+        )
+        renderer.syncPlaybackState(isPlaying: false, didSeek: false, settingsChanged: true, in: previewView)
+        player.replaceCurrentItem(with: item)
+
+        let renderDeadline = Date(timeIntervalSinceNow: 5.0)
+        while renderer.renderedFrameCount == 0 && Date() < renderDeadline {
+            if videoOutput.hasNewPixelBuffer(forItemTime: player.currentTime()) {
+                previewView.draw()
+            } else {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        renderer.waitUntilRenderedForTesting()
+
+        let previewTexture = try XCTUnwrap(capturedTexture, "MetalPreviewRenderer must render rotated video frame")
+        XCTAssertEqual(previewTexture.width, 360)
+        XCTAssertEqual(previewTexture.height, 640)
+
+        let texW = previewTexture.width
+        let texH = previewTexture.height
+        var texBytes = [UInt8](repeating: 0, count: texW * texH * 4)
+        previewTexture.getBytes(
+            &texBytes,
+            bytesPerRow: texW * 4,
+            from: MTLRegionMake2D(0, 0, texW, texH),
+            mipmapLevel: 0
+        )
+
+        func samplePreviewTopLeft(x: Int, y: Int) -> (r: UInt8, g: UInt8, b: UInt8) {
+            let off = (y * texW + x) * 4
+            // MTKView colorPixelFormat is .bgra8Unorm (B, G, R, A) with row 0 at top.
+            return (texBytes[off + 2], texBytes[off + 1], texBytes[off])
+        }
+
+        // 5. Compare all 4 corner quadrants between MetalPreviewRenderer and CompositorExporter.
+        let corners: [(name: String, x: Int, y: Int)] = [
+            ("top-left (Blue)", 60, 80),
+            ("top-right (Red)", 300, 80),
+            ("bottom-right (Green)", 300, 560),
+            ("bottom-left (Yellow)", 60, 560),
+        ]
+
+        for corner in corners {
+            let previewPx = samplePreviewTopLeft(x: corner.x, y: corner.y)
+            let exportPx = sampleCGImageTopLeft(exportedCGImage, x: corner.x, y: corner.y)
+            XCTAssertLessThan(abs(Int(previewPx.r) - Int(exportPx.r)), 35, "\(corner.name) R mismatch: preview=\(previewPx) export=\(exportPx)")
+            XCTAssertLessThan(abs(Int(previewPx.g) - Int(exportPx.g)), 35, "\(corner.name) G mismatch: preview=\(previewPx) export=\(exportPx)")
+            XCTAssertLessThan(abs(Int(previewPx.b) - Int(exportPx.b)), 35, "\(corner.name) B mismatch: preview=\(previewPx) export=\(exportPx)")
+        }
+
+        // Explicitly verify exact upright corner colors (zero sideways rotation, zero vertical flip):
+        let tl = samplePreviewTopLeft(x: 60, y: 80)
+        let tr = samplePreviewTopLeft(x: 300, y: 80)
+        let br = samplePreviewTopLeft(x: 300, y: 560)
+        let bl = samplePreviewTopLeft(x: 60, y: 560)
+        XCTAssertTrue(tl.b > 170 && tl.r < 70 && tl.g < 70, "Top-left must be Blue, got \(tl)")
+        XCTAssertTrue(tr.r > 170 && tr.g < 70 && tr.b < 70, "Top-right must be Red, got \(tr)")
+        XCTAssertTrue(br.g > 170 && br.r < 70 && br.b < 70, "Bottom-right must be Green, got \(br)")
+        XCTAssertTrue(bl.r > 170 && bl.g > 170 && bl.b < 70, "Bottom-left must be Yellow, got \(bl)")
+
+        // 6. Direct EditorCoordinator(project:) without passing videoPreferredTransform resolves it asynchronously.
+        let unorientedProject = RecordingProject(
+            sourceVideoURL: sourceURL,
+            showsCursor: false,
+            videoDuration: 0.4,
+            videoSize: CGSize(width: naturalW, height: naturalH),
+            recordingAreaSize: CGSize(width: naturalW, height: naturalH),
+            ownsSourceFile: false
+        )
+        let directCoordinator = EditorCoordinator(project: unorientedProject, outputFormat: .mp4)
+        let resolveDeadline = Date(timeIntervalSinceNow: 4.0)
+        while directCoordinator.videoPreferredTransform == .identity && Date() < resolveDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(directCoordinator.videoPreferredTransform, rot90)
+        XCTAssertEqual(directCoordinator.project.videoSize, expectedOrientedSize)
+        XCTAssertEqual(directCoordinator.project.recordingAreaSize, expectedOrientedSize)
+    }
+
+    private func makeRotatedFourQuadrantVideoFixture(
+        width: Int,
+        height: Int,
+        preferredTransform: CGAffineTransform
+    ) throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-w9-rotated-\(UUID().uuidString).mov")
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: width,
+            AVVideoHeightKey: height,
+        ])
+        videoInput.expectsMediaDataInRealTime = false
+        videoInput.transform = preferredTransform
+        writer.add(videoInput)
+
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: videoInput,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: width,
+                kCVPixelBufferHeightKey as String: height,
+            ]
+        )
+        guard writer.startWriting() else {
+            throw writer.error ?? NSError(domain: "W9RotatedFixture", code: 1)
+        }
+        writer.startSession(atSourceTime: .zero)
+
+        var pbOpt: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            width,
+            height,
+            kCVPixelFormatType_32BGRA,
+            [kCVPixelBufferCGImageCompatibilityKey: true,
+             kCVPixelBufferCGBitmapContextCompatibilityKey: true] as CFDictionary,
+            &pbOpt
+        )
+        guard status == kCVReturnSuccess, let pb = pbOpt else {
+            throw NSError(domain: "W9RotatedFixture", code: 2)
+        }
+        CVPixelBufferLockBaseAddress(pb, [])
+        if let basePtr = CVPixelBufferGetBaseAddress(pb)?.assumingMemoryBound(to: UInt8.self) {
+            let bpr = CVPixelBufferGetBytesPerRow(pb)
+            for y in 0..<height {
+                let isTop = y < height / 2
+                let row = basePtr.advanced(by: y * bpr)
+                for x in 0..<width {
+                    let isLeft = x < width / 2
+                    let off = x * 4
+                    if isTop && isLeft {
+                        // Raw top-left -> Red (BGRA)
+                        row[off] = 0; row[off + 1] = 0; row[off + 2] = 255; row[off + 3] = 255
+                    } else if isTop && !isLeft {
+                        // Raw top-right -> Green (BGRA)
+                        row[off] = 0; row[off + 1] = 255; row[off + 2] = 0; row[off + 3] = 255
+                    } else if !isTop && isLeft {
+                        // Raw bottom-left -> Blue (BGRA)
+                        row[off] = 255; row[off + 1] = 0; row[off + 2] = 0; row[off + 3] = 255
+                    } else {
+                        // Raw bottom-right -> Yellow (BGRA)
+                        row[off] = 0; row[off + 1] = 255; row[off + 2] = 255; row[off + 3] = 255
+                    }
+                }
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(pb, [])
+
+        for i in 0..<4 {
+            while !videoInput.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.001) }
+            adaptor.append(pb, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: 10))
+        }
+        videoInput.markAsFinished()
+        let group = DispatchGroup()
+        group.enter()
+        writer.finishWriting { group.leave() }
+        group.wait()
+        guard writer.status == .completed else {
+            throw writer.error ?? NSError(domain: "W9RotatedFixture", code: 3)
+        }
+        return url
+    }
+
     // MARK: - Synthetic Audio+Video Fixture Helpers
 
     private struct SyntheticAudioTrackSpec {

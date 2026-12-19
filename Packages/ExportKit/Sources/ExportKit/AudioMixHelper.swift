@@ -342,7 +342,7 @@ public enum AudioMixHelper {
         let appliedDB = loudnessGainDB ?? 0.0
         let loudnessLinear: Double
         if appliedDB.isFinite, abs(appliedDB) > 1e-4 {
-            loudnessLinear = min(4.0, max(0.0, pow(10.0, appliedDB / 20.0)))
+            loudnessLinear = min(8.0, max(0.0, pow(10.0, appliedDB / 20.0)))
         } else {
             loudnessLinear = 1.0
         }
@@ -521,13 +521,19 @@ public enum AudioMixHelper {
 
     /// Measures integrated RMS and peak level of the mixed audio stream and computes a safe
     /// normalization gain in dB toward `targetDBFS` without clipping above `-1.0 dBFS`.
+    ///
+    /// Pass `preGain` (typically `prelim.postMixGain`) when the preliminary `AVAudioMix` normalized
+    /// track gains down to `[0, 1]` and deferred a constant linear boost to post-mix PCM scaling.
     public static func measureLoudnessGainDB(
         asset: AVAsset,
         audioTracks: [AVAssetTrack],
         audioMix: AVAudioMix?,
-        targetDBFS: Double
+        targetDBFS: Double,
+        preGain: Float = 1.0
     ) async -> Double {
         guard !audioTracks.isEmpty else { return 0.0 }
+        let effectivePreGain = preGain.isFinite ? max(0.0, Double(preGain)) : 1.0
+        guard effectivePreGain > 1e-6 else { return 0.0 }
         guard let reader = try? AVAssetReader(asset: asset) else { return 0.0 }
 
         let output = AVAssetReaderAudioMixOutput(audioTracks: audioTracks, audioSettings: pcmMixSettings)
@@ -579,11 +585,12 @@ public enum AudioMixHelper {
         }
 
         guard totalSamples > 0 else { return 0.0 }
-        let rms = sqrt(sumSquares / Double(totalSamples))
-        guard rms > 1e-6, peak > 1e-6 else { return 0.0 }
+        let rms = sqrt(sumSquares / Double(totalSamples)) * effectivePreGain
+        let scaledPeak = Double(peak) * effectivePreGain
+        guard rms > 1e-6, scaledPeak > 1e-6 else { return 0.0 }
 
         let rmsDBFS = 20.0 * log10(rms)
-        let peakDBFS = 20.0 * log10(Double(peak))
+        let peakDBFS = 20.0 * log10(scaledPeak)
         let desiredGain = targetDBFS - rmsDBFS
         let maxSafeGain = -1.0 - peakDBFS
         let clampedGain = min(desiredGain, maxSafeGain)

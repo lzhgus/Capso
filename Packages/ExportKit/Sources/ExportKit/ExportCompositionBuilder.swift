@@ -417,7 +417,8 @@ public enum ExportCompositionBuilder {
                 asset: composition,
                 audioTracks: compAudioTracks,
                 audioMix: prelim.audioMix,
-                targetDBFS: audioMixSettings.targetLoudnessDBFS
+                targetDBFS: audioMixSettings.targetLoudnessDBFS,
+                preGain: prelim.postMixGain
             )
         } else {
             resolvedLoudnessDB = nil

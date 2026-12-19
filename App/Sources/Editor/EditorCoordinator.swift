@@ -103,6 +103,10 @@ final class EditorCoordinator {
     private(set) var currentTime: TimeInterval = 0
     private(set) var duration: TimeInterval = 0
     private(set) var nominalFrameRate: Double = 30.0
+    /// Source video track's display orientation transform (e.g., 90°/180°/270° rotated
+    /// imported phone videos) applied in `MetalPreviewRenderer` before compositing.
+    private(set) var videoPreferredTransform: CGAffineTransform
+    @ObservationIgnored private let shouldResolveVideoPreferredTransform: Bool
     /// Incremented when a seek settles so Metal preview wakes on demand
     /// without observing 30Hz `currentTime` updates during playback.
     private(set) var seekRevision: Int = 0
@@ -279,6 +283,7 @@ final class EditorCoordinator {
         project: RecordingProject,
         outputFormat: EditorOutputFormat,
         exportCodec: VideoCodec = AppSettings().recordingVideoCodec,
+        videoPreferredTransform: CGAffineTransform? = nil,
         telemetryLoader: @escaping TelemetryLoader = { try CursorTelemetry.load(from: $0) },
         autoZoomDetector: @escaping AutoZoomDetectorHandler = {
             AutoZoomDetector.detect(sortedTelemetry: $0, duration: $1)
@@ -288,6 +293,8 @@ final class EditorCoordinator {
         self.project = project
         self.outputFormat = outputFormat
         self.exportCodec = exportCodec
+        self.videoPreferredTransform = videoPreferredTransform ?? .identity
+        self.shouldResolveVideoPreferredTransform = (videoPreferredTransform == nil)
         self.telemetryLoader = telemetryLoader
         self.autoZoomDetector = autoZoomDetector
         let resolvedServices = services ?? EditorServiceContainer.live(translationBridge: translationBridge)
@@ -347,16 +354,39 @@ final class EditorCoordinator {
         let url = project.sourceVideoURL
         let videoDuration = duration
         let loader = services.mediaLoader
+        let resolveTransform = shouldResolveVideoPreferredTransform
 
         mediaLoadTask = Task { [weak self] in
             let asset = AVURLAsset(url: url)
+            let videoTrack = try? await asset.loadTracks(withMediaType: .video).first
             let fps: Double
-            if let videoTrack = try? await asset.loadTracks(withMediaType: .video).first,
+            if let videoTrack,
                let nominal = try? await videoTrack.load(.nominalFrameRate),
                nominal > 1 {
                 fps = Double(nominal)
             } else {
                 fps = 30.0
+            }
+
+            if resolveTransform, let videoTrack {
+                let loadedTransform = (try? await videoTrack.load(.preferredTransform)) ?? .identity
+                let loadedNaturalSize = (try? await videoTrack.load(.naturalSize)) ?? .zero
+                if !Task.isCancelled, let self {
+                    self.nominalFrameRate = fps
+                    self.videoPreferredTransform = loadedTransform
+                    let orientedSize = MetalPreviewRenderer.orientedVideoSize(
+                        naturalSize: loadedNaturalSize,
+                        preferredTransform: loadedTransform
+                    )
+                    if orientedSize.width > 0, orientedSize.height > 0,
+                       self.project.videoSize == loadedNaturalSize,
+                       self.project.videoSize != orientedSize {
+                        self.project.videoSize = orientedSize
+                        if self.project.recordingAreaSize == loadedNaturalSize {
+                            self.project.recordingAreaSize = orientedSize
+                        }
+                    }
+                }
             }
 
             let media = await loader(url, videoDuration)

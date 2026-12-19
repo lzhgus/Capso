@@ -1430,19 +1430,28 @@ final class RecordingCoordinator {
             let duration = (try? await asset.load(.duration).seconds) ?? 0
             let tracks = try? await asset.loadTracks(withMediaType: .video)
             let naturalSize = (try? await tracks?.first?.load(.naturalSize)) ?? .zero
+            let preferredTransform = (try? await tracks?.first?.load(.preferredTransform)) ?? .identity
+            let orientedSize = MetalPreviewRenderer.orientedVideoSize(
+                naturalSize: naturalSize,
+                preferredTransform: preferredTransform
+            )
 
             let project = RecordingProject(
                 sourceVideoURL: tempURL,
                 cursorTelemetryURL: cursorTelemetryURL,
                 showsCursor: showsCursor,
                 videoDuration: duration,
-                videoSize: naturalSize,
-                recordingAreaSize: recordingAreaSize == .zero ? naturalSize : recordingAreaSize,
+                videoSize: orientedSize,
+                recordingAreaSize: recordingAreaSize == .zero ? orientedSize : recordingAreaSize,
                 markers: markers,
                 ownsSourceFile: ownsSourceFile
             )
 
-            let coordinator = EditorCoordinator(project: project, outputFormat: outputFormat)
+            let coordinator = EditorCoordinator(
+                project: project,
+                outputFormat: outputFormat,
+                videoPreferredTransform: preferredTransform
+            )
             let window = RecordingEditorWindow(coordinator: coordinator)
             let sessionID = ObjectIdentifier(window)
             var didCleanUp = false

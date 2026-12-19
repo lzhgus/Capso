@@ -849,6 +849,172 @@ final class MetalPreviewRendererTests: XCTestCase {
         XCTAssertGreaterThan(renderer.recompositeCount, recompositesAfterFirstResize)
     }
 
+    func testPreferredTransformOrients90_180_270AndMirroredFramesAccurately() throws {
+        // 64x36 landscape pixel buffer with 4 distinct corner quadrants (top-left Red,
+        // top-right Green, bottom-left Blue, bottom-right Yellow).
+        let naturalW = 64
+        let naturalH = 36
+        let naturalSize = CGSize(width: naturalW, height: naturalH)
+        let rawPB = try makeFourQuadrantPixelBuffer(width: naturalW, height: naturalH)
+        let rawCI = CIImage(cvPixelBuffer: rawPB)
+        let ciContext = CIContext(options: [.workingColorSpace: CGColorSpaceCreateDeviceRGB()])
+
+        func cornerRGB(
+            of image: CIImage
+        ) throws -> (tl: (r: UInt8, g: UInt8, b: UInt8), tr: (r: UInt8, g: UInt8, b: UInt8), br: (r: UInt8, g: UInt8, b: UInt8), bl: (r: UInt8, g: UInt8, b: UInt8)) {
+            let w = Int(image.extent.width)
+            let h = Int(image.extent.height)
+            XCTAssertEqual(image.extent.origin, .zero)
+            var rgba = [UInt8](repeating: 0, count: w * h * 4)
+            ciContext.render(
+                image,
+                toBitmap: &rgba,
+                rowBytes: w * 4,
+                bounds: CGRect(x: 0, y: 0, width: w, height: h),
+                format: .RGBA8,
+                colorSpace: CGColorSpaceCreateDeviceRGB()
+            )
+            // CIContext.render(..., toBitmap:) writes row 0 at TOP (y_av = 0).
+            func px(_ x: Int, _ y: Int) -> (r: UInt8, g: UInt8, b: UInt8) {
+                let off = (y * w + x) * 4
+                return (rgba[off], rgba[off + 1], rgba[off + 2])
+            }
+            let ix = max(2, w / 6)
+            let iy = max(2, h / 6)
+            return (
+                tl: px(ix, iy),
+                tr: px(w - 1 - ix, iy),
+                br: px(w - 1 - ix, h - 1 - iy),
+                bl: px(ix, h - 1 - iy)
+            )
+        }
+
+        func assertRed(_ c: (r: UInt8, g: UInt8, b: UInt8), _ label: String) {
+            XCTAssertTrue(c.r > 200 && c.g < 40 && c.b < 40, "\(label) expected Red, got \(c)")
+        }
+        func assertGreen(_ c: (r: UInt8, g: UInt8, b: UInt8), _ label: String) {
+            XCTAssertTrue(c.g > 200 && c.r < 40 && c.b < 40, "\(label) expected Green, got \(c)")
+        }
+        func assertBlue(_ c: (r: UInt8, g: UInt8, b: UInt8), _ label: String) {
+            XCTAssertTrue(c.b > 200 && c.r < 40 && c.g < 40, "\(label) expected Blue, got \(c)")
+        }
+        func assertYellow(_ c: (r: UInt8, g: UInt8, b: UInt8), _ label: String) {
+            XCTAssertTrue(c.r > 200 && c.g > 200 && c.b < 40, "\(label) expected Yellow, got \(c)")
+        }
+
+        // 1. 90° clockwise: 64x36 -> 36x64 portrait (TL=Blue, TR=Red, BR=Green, BL=Yellow)
+        let rot90 = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: CGFloat(naturalH), ty: 0)
+        XCTAssertEqual(MetalPreviewRenderer.orientedVideoSize(naturalSize: naturalSize, preferredTransform: rot90), CGSize(width: 36, height: 64))
+        let img90 = MetalPreviewRenderer.orientRawFrame(rawCI, preferredTransform: rot90)
+        XCTAssertEqual(img90.extent, CGRect(x: 0, y: 0, width: 36, height: 64))
+        let c90 = try cornerRGB(of: img90)
+        assertBlue(c90.tl, "90° TL")
+        assertRed(c90.tr, "90° TR")
+        assertGreen(c90.br, "90° BR")
+        assertYellow(c90.bl, "90° BL")
+
+        // 2. 180° rotation: 64x36 -> 64x36 (TL=Yellow, TR=Blue, BR=Red, BL=Green)
+        let rot180 = CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: CGFloat(naturalW), ty: CGFloat(naturalH))
+        XCTAssertEqual(MetalPreviewRenderer.orientedVideoSize(naturalSize: naturalSize, preferredTransform: rot180), naturalSize)
+        let img180 = MetalPreviewRenderer.orientRawFrame(rawCI, preferredTransform: rot180)
+        XCTAssertEqual(img180.extent, CGRect(x: 0, y: 0, width: 64, height: 36))
+        let c180 = try cornerRGB(of: img180)
+        assertYellow(c180.tl, "180° TL")
+        assertBlue(c180.tr, "180° TR")
+        assertRed(c180.br, "180° BR")
+        assertGreen(c180.bl, "180° BL")
+
+        // 3. 270° clockwise (90° CCW): 64x36 -> 36x64 portrait (TL=Green, TR=Yellow, BR=Blue, BL=Red)
+        let rot270 = CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: CGFloat(naturalW))
+        XCTAssertEqual(MetalPreviewRenderer.orientedVideoSize(naturalSize: naturalSize, preferredTransform: rot270), CGSize(width: 36, height: 64))
+        let img270 = MetalPreviewRenderer.orientRawFrame(rawCI, preferredTransform: rot270)
+        XCTAssertEqual(img270.extent, CGRect(x: 0, y: 0, width: 36, height: 64))
+        let c270 = try cornerRGB(of: img270)
+        assertGreen(c270.tl, "270° TL")
+        assertYellow(c270.tr, "270° TR")
+        assertBlue(c270.br, "270° BR")
+        assertRed(c270.bl, "270° BL")
+
+        // 4. Horizontal mirror: 64x36 -> 64x36 (TL=Green, TR=Red, BR=Blue, BL=Yellow)
+        let mirrorH = CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: CGFloat(naturalW), ty: 0)
+        let imgMirror = MetalPreviewRenderer.orientRawFrame(rawCI, preferredTransform: mirrorH)
+        XCTAssertEqual(imgMirror.extent, CGRect(x: 0, y: 0, width: 64, height: 36))
+        let cMirror = try cornerRGB(of: imgMirror)
+        assertGreen(cMirror.tl, "MirrorH TL")
+        assertRed(cMirror.tr, "MirrorH TR")
+        assertBlue(cMirror.br, "MirrorH BR")
+        assertYellow(cMirror.bl, "MirrorH BL")
+
+        // 5. Updating preferredTransform on a paused renderer re-orients the cached raw frame immediately.
+        let output = StubVideoOutput(pixelBufferAttributes: nil)
+        guard let renderer = MetalPreviewRenderer(player: AVPlayer(), videoOutput: output) else {
+            throw XCTSkip("Metal is unavailable")
+        }
+        let view = CountingDrawableMTKView(
+            frame: CGRect(x: 0, y: 0, width: 36, height: 64),
+            device: renderer.device
+        )
+        let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = view
+        defer { window.contentView = nil }
+        view.autoResizeDrawable = false
+        view.framebufferOnly = false
+        view.drawableSize = CGSize(width: 36, height: 64)
+        view.isPaused = true
+        view.enableSetNeedsDisplay = true
+        view.delegate = renderer
+
+        output.enqueue(rawPB)
+        renderer.draw(in: view)
+        let recompositesBefore = renderer.recompositeCount
+
+        XCTAssertTrue(renderer.updateVideoPreferredTransform(rot90))
+        XCTAssertFalse(renderer.updateVideoPreferredTransform(rot90))
+        renderer.draw(in: view)
+        XCTAssertEqual(renderer.recompositeCount, recompositesBefore + 1)
+    }
+
+    private func makeFourQuadrantPixelBuffer(width: Int, height: Int) throws -> CVPixelBuffer {
+        var buffer: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            width,
+            height,
+            kCVPixelFormatType_32BGRA,
+            [kCVPixelBufferMetalCompatibilityKey as String: true] as CFDictionary,
+            &buffer
+        )
+        XCTAssertEqual(status, kCVReturnSuccess)
+        let pixelBuffer = try XCTUnwrap(buffer)
+        CVPixelBufferLockBaseAddress(pixelBuffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, []) }
+
+        let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(pixelBuffer))
+            .assumingMemoryBound(to: UInt8.self)
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+        for y in 0..<height {
+            let isTop = y < height / 2
+            for x in 0..<width {
+                let isLeft = x < width / 2
+                let offset = y * bytesPerRow + x * 4
+                if isTop && isLeft {
+                    // Red (BGRA)
+                    base[offset] = 0; base[offset + 1] = 0; base[offset + 2] = 255; base[offset + 3] = 255
+                } else if isTop && !isLeft {
+                    // Green (BGRA)
+                    base[offset] = 0; base[offset + 1] = 255; base[offset + 2] = 0; base[offset + 3] = 255
+                } else if !isTop && isLeft {
+                    // Blue (BGRA)
+                    base[offset] = 255; base[offset + 1] = 0; base[offset + 2] = 0; base[offset + 3] = 255
+                } else {
+                    // Yellow (BGRA)
+                    base[offset] = 0; base[offset + 1] = 255; base[offset + 2] = 255; base[offset + 3] = 255
+                }
+            }
+        }
+        return pixelBuffer
+    }
+
     private func makeTwoTonePixelBuffer(width: Int, height: Int) throws -> CVPixelBuffer {
         var buffer: CVPixelBuffer?
         let status = CVPixelBufferCreate(

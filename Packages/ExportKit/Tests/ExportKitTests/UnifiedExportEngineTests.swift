@@ -262,9 +262,16 @@ private enum ExportTestFixtures {
     }
 
     static func measureAudioRMS(url: URL, timeRange: CMTimeRange? = nil) async throws -> Float {
+        try await measureAudioRMSAndPeak(url: url, timeRange: timeRange).rms
+    }
+
+    static func measureAudioRMSAndPeak(
+        url: URL,
+        timeRange: CMTimeRange? = nil
+    ) async throws -> (rms: Float, peak: Float) {
         let asset = AVURLAsset(url: url)
         let tracks = try await asset.loadTracks(withMediaType: .audio)
-        guard !tracks.isEmpty else { return 0 }
+        guard !tracks.isEmpty else { return (0, 0) }
         let reader = try AVAssetReader(asset: asset)
         if let timeRange {
             reader.timeRange = timeRange
@@ -274,10 +281,11 @@ private enum ExportTestFixtures {
             audioSettings: AudioMixHelper.pcmMixSettings
         )
         reader.add(output)
-        guard reader.startReading() else { return 0 }
+        guard reader.startReading() else { return (0, 0) }
 
         var sumSq: Double = 0
         var count: Int = 0
+        var peak: Float = 0
         while reader.status == .reading {
             guard let sb = output.copyNextSampleBuffer(),
                   let block = CMSampleBufferGetDataBuffer(sb) else {
@@ -295,9 +303,16 @@ private enum ExportTestFixtures {
                 vDSP_svesq(fPtr, 1, &chunk, vDSP_Length(floats))
                 sumSq += Double(chunk)
                 count += floats
+
+                var chunkPeak: Float = 0
+                vDSP_maxmgv(fPtr, 1, &chunkPeak, vDSP_Length(floats))
+                if chunkPeak > peak {
+                    peak = chunkPeak
+                }
             }
         }
-        return count > 0 ? Float(sqrt(sumSq / Double(count))) : 0
+        let rms = count > 0 ? Float(sqrt(sumSq / Double(count))) : 0
+        return (rms, peak)
     }
 
     static func sampleFrameRGBA(url: URL, at seconds: Double) async throws -> (r: UInt8, g: UInt8, b: UInt8, a: UInt8) {
@@ -1793,5 +1808,149 @@ struct UnifiedExportEngineTests {
         for i in interleaved.indices {
             #expect(abs(interleaved[i] - expectedInterleaved[i]) < 1e-5)
         }
+    }
+
+    @Test("Loudness normalization accounts for postMixGain so 100% and 200% volume match without overshoot or clipping", .timeLimit(.minutes(1)))
+    func loudnessNormalizationAccountsForPostMixGainAcrossM4AAndMergedMP4() async throws {
+        func dbfs(_ linear: Float) -> Double {
+            20.0 * log10(max(1e-7, Double(linear)))
+        }
+
+        // Part 1: Moderate tone -> hits -16 dBFS target at both 100% and 200% volume (no +6 dB overshoot).
+        let moderateSource = try await ExportTestFixtures.makeToneVideo(
+            width: 160,
+            height: 120,
+            durationSeconds: 1.0,
+            trackAmplitudes: [0.15]
+        )
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-loudness-postmix-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: moderateSource)
+            try? FileManager.default.removeItem(at: dir)
+        }
+
+        let settings100 = AudioMixSettings(
+            systemVolume: 1.0,
+            normalizeLoudness: true,
+            targetLoudnessDBFS: -16.0
+        )
+        let settings200 = AudioMixSettings(
+            systemVolume: 2.0,
+            normalizeLoudness: true,
+            targetLoudnessDBFS: -16.0
+        )
+
+        // Direct API check: doubling preGain reduces measured gain by ~6.02 dB.
+        let moderateAsset = AVURLAsset(url: moderateSource)
+        let moderateTracks = try await moderateAsset.loadTracks(withMediaType: .audio)
+        let gainAt1x = await AudioMixHelper.measureLoudnessGainDB(
+            asset: moderateAsset,
+            audioTracks: moderateTracks,
+            audioMix: nil,
+            targetDBFS: -16.0,
+            preGain: 1.0
+        )
+        let gainAt2x = await AudioMixHelper.measureLoudnessGainDB(
+            asset: moderateAsset,
+            audioTracks: moderateTracks,
+            audioMix: nil,
+            targetDBFS: -16.0,
+            preGain: 2.0
+        )
+        #expect(abs((gainAt1x - gainAt2x) - 6.0206) < 0.05, "Expected ~6.02 dB reduction for preGain 2.0, got \(gainAt1x) vs \(gainAt2x)")
+
+        // Path A: ExportCompositionBuilder via M4AExporter
+        let m4a100 = dir.appendingPathComponent("mod-100.m4a")
+        let m4a200 = dir.appendingPathComponent("mod-200.m4a")
+        _ = try await M4AExporter.export(source: moderateSource, destination: m4a100, audioMix: settings100)
+        _ = try await M4AExporter.export(source: moderateSource, destination: m4a200, audioMix: settings200)
+
+        let m4a100Stats = try await ExportTestFixtures.measureAudioRMSAndPeak(url: m4a100)
+        let m4a200Stats = try await ExportTestFixtures.measureAudioRMSAndPeak(url: m4a200)
+        let m4a100RMSDB = dbfs(m4a100Stats.rms)
+        let m4a200RMSDB = dbfs(m4a200Stats.rms)
+        let m4a100PeakDB = dbfs(m4a100Stats.peak)
+        let m4a200PeakDB = dbfs(m4a200Stats.peak)
+
+        #expect(abs(m4a100RMSDB - m4a200RMSDB) < 0.5, "M4A 100% (\(m4a100RMSDB) dB) and 200% (\(m4a200RMSDB) dB) RMS must match")
+        #expect(abs(m4a100PeakDB - m4a200PeakDB) < 0.5, "M4A 100% (\(m4a100PeakDB) dB) and 200% (\(m4a200PeakDB) dB) peak must match")
+        #expect(abs(m4a200RMSDB - (-16.0)) < 1.0, "M4A 200% RMS should hit ~-16 dBFS, got \(m4a200RMSDB) dBFS")
+        #expect(m4a200PeakDB < -1.0, "M4A 200% peak must stay below -1 dBFS ceiling, got \(m4a200PeakDB) dBFS")
+
+        // Path B: MP4Exporter.exportWithMergedAudio (matching H.264 160x120 video, .maximum, no timeRange)
+        let mp4100 = dir.appendingPathComponent("mod-100.mp4")
+        let mp4200 = dir.appendingPathComponent("mod-200.mp4")
+        _ = try await MP4Exporter.export(
+            source: moderateSource,
+            quality: .maximum,
+            destination: mp4100,
+            codec: .h264,
+            audioMix: settings100
+        )
+        _ = try await MP4Exporter.export(
+            source: moderateSource,
+            quality: .maximum,
+            destination: mp4200,
+            codec: .h264,
+            audioMix: settings200
+        )
+
+        let mp4100Stats = try await ExportTestFixtures.measureAudioRMSAndPeak(url: mp4100)
+        let mp4200Stats = try await ExportTestFixtures.measureAudioRMSAndPeak(url: mp4200)
+        let mp4100RMSDB = dbfs(mp4100Stats.rms)
+        let mp4200RMSDB = dbfs(mp4200Stats.rms)
+        let mp4100PeakDB = dbfs(mp4100Stats.peak)
+        let mp4200PeakDB = dbfs(mp4200Stats.peak)
+
+        #expect(abs(mp4100RMSDB - mp4200RMSDB) < 0.5, "MP4 merged 100% (\(mp4100RMSDB) dB) and 200% (\(mp4200RMSDB) dB) RMS must match")
+        #expect(abs(mp4100PeakDB - mp4200PeakDB) < 0.5, "MP4 merged 100% (\(mp4100PeakDB) dB) and 200% (\(mp4200PeakDB) dB) peak must match")
+        #expect(abs(mp4200RMSDB - (-16.0)) < 1.0, "MP4 merged 200% RMS should hit ~-16 dBFS, got \(mp4200RMSDB) dBFS")
+        #expect(mp4200PeakDB < -1.0, "MP4 merged 200% peak must stay below -1 dBFS ceiling, got \(mp4200PeakDB) dBFS")
+
+        // Part 2: Peak-limited loud tone (amplitude 0.55, target -2.0 dBFS) -> -1.0 dBFS peak ceiling must engage
+        // identically at 100% and 200% without clipping to 0 dBFS.
+        let loudSource = try await ExportTestFixtures.makeToneVideo(
+            width: 160,
+            height: 120,
+            durationSeconds: 1.0,
+            trackAmplitudes: [0.55]
+        )
+        defer { try? FileManager.default.removeItem(at: loudSource) }
+
+        let peakLimited100 = AudioMixSettings(
+            systemVolume: 1.0,
+            normalizeLoudness: true,
+            targetLoudnessDBFS: -2.0
+        )
+        let peakLimited200 = AudioMixSettings(
+            systemVolume: 2.0,
+            normalizeLoudness: true,
+            targetLoudnessDBFS: -2.0
+        )
+
+        let loudM4A100 = dir.appendingPathComponent("loud-100.m4a")
+        let loudM4A200 = dir.appendingPathComponent("loud-200.m4a")
+        let loudMP4100 = dir.appendingPathComponent("loud-100.mp4")
+        let loudMP4200 = dir.appendingPathComponent("loud-200.mp4")
+
+        _ = try await M4AExporter.export(source: loudSource, destination: loudM4A100, audioMix: peakLimited100)
+        _ = try await M4AExporter.export(source: loudSource, destination: loudM4A200, audioMix: peakLimited200)
+        _ = try await MP4Exporter.export(source: loudSource, quality: .maximum, destination: loudMP4100, codec: .h264, audioMix: peakLimited100)
+        _ = try await MP4Exporter.export(source: loudSource, quality: .maximum, destination: loudMP4200, codec: .h264, audioMix: peakLimited200)
+
+        let loudM4A100Stats = try await ExportTestFixtures.measureAudioRMSAndPeak(url: loudM4A100)
+        let loudM4A200Stats = try await ExportTestFixtures.measureAudioRMSAndPeak(url: loudM4A200)
+        let loudMP4100Stats = try await ExportTestFixtures.measureAudioRMSAndPeak(url: loudMP4100)
+        let loudMP4200Stats = try await ExportTestFixtures.measureAudioRMSAndPeak(url: loudMP4200)
+
+        #expect(abs(dbfs(loudM4A100Stats.rms) - dbfs(loudM4A200Stats.rms)) < 0.5)
+        #expect(abs(dbfs(loudM4A100Stats.peak) - dbfs(loudM4A200Stats.peak)) < 0.5)
+        #expect(dbfs(loudM4A200Stats.peak) < -0.5, "Peak-limited M4A 200% must stay below peak ceiling without clipping, got \(dbfs(loudM4A200Stats.peak)) dBFS")
+
+        #expect(abs(dbfs(loudMP4100Stats.rms) - dbfs(loudMP4200Stats.rms)) < 0.5)
+        #expect(abs(dbfs(loudMP4100Stats.peak) - dbfs(loudMP4200Stats.peak)) < 0.5)
+        #expect(dbfs(loudMP4200Stats.peak) < -0.5, "Peak-limited MP4 merged 200% must stay below peak ceiling without clipping, got \(dbfs(loudMP4200Stats.peak)) dBFS")
     }
 }

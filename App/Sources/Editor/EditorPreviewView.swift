@@ -42,6 +42,7 @@ struct EditorPreviewView: View {
                 zoomSegments: coordinator.project.zoomSegments,
                 effectSegments: coordinator.project.effectSegments,
                 videoSize: coordinator.project.videoSize,
+                videoPreferredTransform: coordinator.videoPreferredTransform,
                 cursorTimeline: coordinator.cursorTimeline,
                 cursorTimelineRevision: coordinator.cursorTimelineRevision,
                 cursorCIImage: coordinator.cursorTimeline != nil ? coordinator.cursorCIImage : nil,

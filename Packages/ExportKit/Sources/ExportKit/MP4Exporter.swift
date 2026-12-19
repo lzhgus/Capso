@@ -383,7 +383,8 @@ public enum MP4Exporter {
                 asset: asset,
                 audioTracks: audioTracks,
                 audioMix: prelim.audioMix,
-                targetDBFS: audioMix.targetLoudnessDBFS
+                targetDBFS: audioMix.targetLoudnessDBFS,
+                preGain: prelim.postMixGain
             )
         } else {
             resolvedLoudnessDB = nil

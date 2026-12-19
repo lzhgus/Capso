@@ -18,6 +18,7 @@ struct MetalPreviewView: NSViewRepresentable {
     let zoomSegments: [ZoomSegment]
     let effectSegments: [RecordingEffectSegment]
     let videoSize: CGSize
+    var videoPreferredTransform: CGAffineTransform = .identity
     let cursorTimeline: SmoothedCursorTimeline?
     let cursorTimelineRevision: Int
     let cursorCIImage: CIImage?
@@ -74,7 +75,11 @@ struct MetalPreviewView: NSViewRepresentable {
         context.coordinator.playerItem = playerItem
         context.coordinator.lastSeekRevision = seekRevision
 
-        if let renderer = MetalPreviewRenderer(player: player, videoOutput: videoOutput) {
+        if let renderer = MetalPreviewRenderer(
+            player: player,
+            videoOutput: videoOutput,
+            videoPreferredTransform: videoPreferredTransform
+        ) {
             renderer.updateCompositor(
                 sourceSize: videoSize,
                 backgroundStyle: backgroundStyle,
@@ -112,6 +117,9 @@ struct MetalPreviewView: NSViewRepresentable {
               let mtkView = context.coordinator.mtkView else { return }
 
         var settingsChanged = false
+        if renderer.updateVideoPreferredTransform(videoPreferredTransform) {
+            settingsChanged = true
+        }
         if renderer.updateCompositor(
             sourceSize: videoSize,
             backgroundStyle: backgroundStyle,

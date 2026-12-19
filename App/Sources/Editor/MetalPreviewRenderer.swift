@@ -88,8 +88,97 @@ final class MetalPreviewRenderer: NSObject {
         return min(maxPreviewOutputScale, max(minPreviewOutputScale, steps * previewOutputScaleStep))
     }
 
+    // MARK: - Orientation helpers (AVFoundation top-left -> Core Image bottom-left)
+
+    nonisolated private static func snapUnitMatrixComponent(_ value: CGFloat) -> CGFloat {
+        if abs(value) < 1e-5 { return 0 }
+        if abs(value - 1) < 1e-5 { return 1 }
+        if abs(value + 1) < 1e-5 { return -1 }
+        return value
+    }
+
+    nonisolated private static func sanitizedTransform(_ transform: CGAffineTransform) -> CGAffineTransform {
+        CGAffineTransform(
+            a: snapUnitMatrixComponent(transform.a),
+            b: snapUnitMatrixComponent(transform.b),
+            c: snapUnitMatrixComponent(transform.c),
+            d: snapUnitMatrixComponent(transform.d),
+            tx: abs(transform.tx) < 1e-5 ? 0 : transform.tx,
+            ty: abs(transform.ty) < 1e-5 ? 0 : transform.ty
+        )
+    }
+
+    nonisolated private static func isEffectivelyIdentity(_ transform: CGAffineTransform) -> Bool {
+        abs(transform.a - 1) < 1e-5 &&
+            abs(transform.b) < 1e-5 &&
+            abs(transform.c) < 1e-5 &&
+            abs(transform.d - 1) < 1e-5
+    }
+
+    /// Computes display-oriented video dimensions after applying a video track's
+    /// AVFoundation `preferredTransform`, falling back to `naturalSize` when empty.
+    nonisolated static func orientedVideoSize(
+        naturalSize: CGSize,
+        preferredTransform: CGAffineTransform
+    ) -> CGSize {
+        guard naturalSize.width > 0, naturalSize.height > 0 else { return naturalSize }
+        let t = sanitizedTransform(preferredTransform)
+        guard !isEffectivelyIdentity(t) else { return naturalSize }
+        let oriented = CGRect(origin: .zero, size: naturalSize)
+            .applying(t)
+            .standardized
+            .size
+        guard oriented.width > 0, oriented.height > 0 else { return naturalSize }
+        return oriented
+    }
+
+    /// Applies an AVFoundation top-left `preferredTransform` to a raw `CIImage` (bottom-left
+    /// Y-up coordinates) and normalizes its extent cleanly to `(0, 0, W, H)`.
+    nonisolated static func orientRawFrame(
+        _ raw: CIImage,
+        preferredTransform: CGAffineTransform
+    ) -> CIImage {
+        let extent = raw.extent
+        guard extent.width > 0, extent.height > 0 else { return raw }
+        let t = sanitizedTransform(preferredTransform)
+        guard !isEffectivelyIdentity(t) else { return raw }
+
+        let normalizedRaw: CIImage
+        if extent.origin.x != 0 || extent.origin.y != 0 {
+            normalizedRaw = raw.transformed(
+                by: CGAffineTransform(translationX: -extent.origin.x, y: -extent.origin.y)
+            )
+        } else {
+            normalizedRaw = raw
+        }
+
+        let w = extent.width
+        let h = extent.height
+        let avOriginRect = CGRect(origin: .zero, size: CGSize(width: w, height: h))
+            .applying(t)
+            .standardized
+        guard avOriginRect.width > 0, avOriginRect.height > 0 else { return raw }
+
+        // Map CI bottom-left -> AV top-left, apply track preferredTransform and normalize
+        // its oriented top-left origin to (0, 0), then map AV top-left -> CI bottom-left.
+        let flipIn = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: h)
+        let normalizeAV = CGAffineTransform(
+            translationX: -avOriginRect.origin.x,
+            y: -avOriginRect.origin.y
+        )
+        let flipOut = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: avOriginRect.height)
+        let ciTransform = flipIn
+            .concatenating(t)
+            .concatenating(normalizeAV)
+            .concatenating(flipOut)
+
+        let targetRect = CGRect(origin: .zero, size: avOriginRect.size)
+        return normalizedRaw.transformed(by: ciTransform).cropped(to: targetRect)
+    }
+
     // MARK: - Compositing state (mutated only on MainActor)
 
+    private var videoPreferredTransform: CGAffineTransform
     private var compositor: FrameCompositor?
     private var lastSourceSize: CGSize = .zero
     private var lastBackgroundStyle: EditorKit.BackgroundStyle?
@@ -192,7 +281,11 @@ final class MetalPreviewRenderer: NSObject {
     // MARK: - Init
 
     /// Returns `nil` when no Metal device is available (e.g., CI simulator).
-    init?(player: AVPlayer, videoOutput: AVPlayerItemVideoOutput) {
+    init?(
+        player: AVPlayer,
+        videoOutput: AVPlayerItemVideoOutput,
+        videoPreferredTransform: CGAffineTransform = .identity
+    ) {
         guard
             let device = MTLCreateSystemDefaultDevice(),
             let commandQueue = device.makeCommandQueue()
@@ -202,6 +295,7 @@ final class MetalPreviewRenderer: NSObject {
         self.commandQueue = commandQueue
         self.player = player
         self.videoOutput = videoOutput
+        self.videoPreferredTransform = videoPreferredTransform
 
         // GPU-backed CIContext — shares the same Metal device as the MTKView so we can
         // render directly into the drawable texture without any extra copy.
@@ -229,6 +323,15 @@ final class MetalPreviewRenderer: NSObject {
     }
 
     // MARK: - Public API
+
+    /// Updates the source video track's AVFoundation `preferredTransform` applied before compositing.
+    @discardableResult
+    func updateVideoPreferredTransform(_ transform: CGAffineTransform) -> Bool {
+        guard videoPreferredTransform != transform else { return false }
+        videoPreferredTransform = transform
+        markCompositingDirty()
+        return true
+    }
 
     /// Creates (or recreates) the `FrameCompositor` when source size, background,
     /// crop, aspect ratio, device frame, or quantized drawable preview scale changes.
@@ -874,7 +977,8 @@ final class MetalPreviewRenderer: NSObject {
     }
 
     private func composeFrame(_ raw: CIImage, at time: TimeInterval) -> CIImage {
-        guard let comp = compositor else { return raw }
+        let orientedRaw = Self.orientRawFrame(raw, preferredTransform: videoPreferredTransform)
+        guard let comp = compositor else { return orientedRaw }
 
         var cursorPos: CGPoint? = nil
         if let timeline = cursorTimeline {
@@ -909,7 +1013,7 @@ final class MetalPreviewRenderer: NSObject {
         let overlays = cachedHTMLOverlays.map { (image: $0.image, rect: $0.rect) }
 
         return comp.compose(
-            frame: raw,
+            frame: orientedRaw,
             zoomTransform: zoomTransform,
             cursorPosition: cursorPos,
             cursorImage: scaledCursor,
