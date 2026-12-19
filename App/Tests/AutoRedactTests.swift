@@ -40,10 +40,22 @@ final class AutoRedactTests: XCTestCase {
     }
 
     func testEditorButtonRedactsOnceAndUndoesInOneStep() async throws {
-        let window = try makeEditor()
-        defer { window.close() }
+        for width in editorWidths {
+            let window = try makeEditor()
+            defer { window.close() }
+            show(window, width: width)
+            try await checkButton(in: window, document: window.document, redactor: window.autoRedactor)
+        }
+    }
+
+    /// The default width, and the one a small CI display allows.
+    private let editorWidths: [CGFloat?] = [nil, 800]
+
+    private func show(_ window: AnnotationEditorWindow, width: CGFloat?) {
         window.show()
-        try await checkButton(in: window, document: window.document, redactor: window.autoRedactor)
+        guard let width else { return }
+        window.setContentSize(CGSize(width: width, height: window.contentLayoutRect.height))
+        XCTAssertEqual(window.contentView?.bounds.width, width)
     }
 
     private func checkButton(in window: NSWindow, document: AnnotationDocument, redactor: AutoRedactor) async throws {
@@ -168,13 +180,16 @@ final class AutoRedactTests: XCTestCase {
             toolbar.close()
         }
 
-        let window = try makeEditor()
-        window.show()
-        try await settle()
-        let button = try autoRedactButton(in: window)
-        try await checkClosing(document: window.document, redactor: window.autoRedactor, start: {
-            try self.click(button, in: window)
-        }, close: { window.close() })
+        for width in editorWidths {
+            let window = try makeEditor()
+            show(window, width: width)
+            try await settle()
+            let button = try autoRedactButton(in: window)
+            try await settle()
+            try await checkClosing(document: window.document, redactor: window.autoRedactor, start: {
+                try self.click(button, in: window)
+            }, close: { window.close() })
+        }
     }
 
     private func checkClosing(
@@ -275,13 +290,22 @@ final class AutoRedactTests: XCTestCase {
     }
 
     /// Center of the button, found as the control after the three redaction modes.
+    /// Scrolls it into view first: on a narrow display the editor's tools don't all fit.
     private func autoRedactButton(in window: NSWindow) throws -> NSPoint {
-        let all = anchors(in: try XCTUnwrap(window.contentView)).map { $0.convert($0.bounds, to: nil) }
-        let lastMode = try XCTUnwrap(all.filter { $0.width == 48 }.max { $0.minX < $1.minX })
+        let content = try XCTUnwrap(window.contentView)
+        func frame(_ view: NSView) -> NSRect { view.convert(view.bounds, to: nil) }
+        let all = anchors(in: content)
+        let lastMode = try XCTUnwrap(all.filter { $0.bounds.width == 48 }.map(frame).max { $0.minX < $1.minX })
         let button = try XCTUnwrap(all
-            .filter { $0.minX >= lastMode.maxX && abs($0.midY - lastMode.midY) < 4 }
-            .min { $0.minX < $1.minX })
-        return NSPoint(x: button.midX, y: button.midY)
+            .filter { frame($0).minX >= lastMode.maxX && abs(frame($0).midY - lastMode.midY) < 4 }
+            .min { frame($0).minX < frame($1).minX })
+        button.scrollToVisible(button.bounds)
+        content.layoutSubtreeIfNeeded()
+
+        let visible = frame(button)
+        let clip = button.enclosingScrollView.map(frame) ?? frame(content)
+        XCTAssertTrue(clip.insetBy(dx: -1, dy: -1).contains(visible), "\(visible) is outside \(clip)")
+        return NSPoint(x: visible.midX, y: visible.midY)
     }
 
     private func click(_ point: NSPoint, in window: NSWindow) throws {
