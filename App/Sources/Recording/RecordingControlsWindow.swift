@@ -184,12 +184,17 @@ private struct RecordingControlsView: View {
 
     private var paused: Bool { recorder.state == .paused }
 
+    private var status: String {
+        if recorder.state == .stopping { return String(localized: "Stopping…") }
+        return paused ? String(localized: "Paused") : String(localized: "Recording…")
+    }
+
     var body: some View {
         HStack(spacing: 6) {
             CaptureIconButton(symbol: "stop.fill", title: String(localized: "Stop recording"),
                               tint: .white, fill: Color(red: 0.79, green: 0.15, blue: 0.2), action: onStop)
             VStack(alignment: .leading, spacing: 1) {
-                Text(paused ? String(localized: "Paused") : String(localized: "Recording…"))
+                Text(status)
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(paused ? Color.yellow : Color(red: 1, green: 0.45, blue: 0.45))
                     .lineLimit(1)
@@ -215,6 +220,7 @@ private struct RecordingControlsView: View {
         }
         .padding(8)
         .captureSurface()
+        .disabled(!recorder.state.isActive)
     }
 
     private func formatTime(_ seconds: TimeInterval) -> String {

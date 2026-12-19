@@ -790,16 +790,14 @@ extension CapturePreset {
         case .aspectRatio(let width, let height, let name):
             let ratio = "\(width):\(height)"
             if let name {
-                let localized = name == "Square" ? String(localized: "Square") : name
+                let localized = CapturePreset.builtinAspectRatios.contains(self) && name == "Square"
+                    ? String(localized: "Square") : name
                 return "\(ratio) (\(localized))"
             }
             return ratio
         case .fixedSize(let width, let height, let name):
             let size = "\(width) × \(height) px"
-            if let name {
-                let localized = name == "Square" ? String(localized: "Square") : name
-                return "\(size) (\(localized))"
-            }
+            if let name { return "\(size) (\(name))" }
             return size
         }
     }

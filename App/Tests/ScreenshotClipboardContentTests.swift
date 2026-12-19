@@ -422,43 +422,6 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         XCTAssertFalse(clipboardPayload.data.isEmpty)
     }
 
-    func testScreenshotSavePanelWritesAtomicallyOffMainThreadWhenAsync() throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("AsyncSavePanel-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-
-        var scheduled: (@MainActor () -> Void)?
-        var savedURL: URL?
-        let done = expectation(description: "async save completion")
-        let presentation = SavePanelPresentation(
-            schedule: { scheduled = $0 },
-            chooseURL: { panel in
-                directory.appendingPathComponent(panel.nameFieldStringValue)
-            }
-        )
-
-        ScreenshotSavePanel.save(
-            try makeCaptureResult().image,
-            output: ScreenshotOutputOptions(format: .png, quality: 0.85),
-            date: Date(timeIntervalSince1970: 1_800),
-            sourceAppName: "Notes",
-            sourceWindowTitle: "Draft",
-            template: "AsyncSave",
-            presentation: presentation
-        ) { url in
-            savedURL = url
-            done.fulfill()
-        }
-
-        try XCTUnwrap(scheduled)()
-        wait(for: [done], timeout: 2.0)
-
-        let url = try XCTUnwrap(savedURL)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
-        XCTAssertFalse(try Data(contentsOf: url).isEmpty)
-    }
-
     func testAsyncOpenedFileOverwriteDefersCloseUntilSuccessAndGuardsReentry() throws {
         let settings = makeSettings()
         settings.openedImageSaveBehavior = .overwrite

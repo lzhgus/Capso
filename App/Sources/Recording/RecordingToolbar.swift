@@ -226,7 +226,7 @@ struct RecordingToolbarView: View {
                 .buttonStyle(.plain)
                 .fixedSize()
                 .disabled(!state.canRecord)
-                .help(state.canRecord ? state.recordingShortcutHelp : String(localized: "No Camera Found"))
+                .help(state.recordingShortcutHelp(cameraAvailable: !availableCameras.isEmpty))
             }
         }
         .foregroundStyle(.white)

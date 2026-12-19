@@ -177,6 +177,15 @@ final class SmartCaptureTests: XCTestCase {
         XCTAssertEqual(subtitles, expected)
     }
 
+    func testOnlyTheBuiltInSquarePresetTranslatesItsName() {
+        let builtIn = CapturePreset.aspectRatio(width: 1, height: 1, name: "Square")
+        let customRatio = CapturePreset.aspectRatio(width: 7, height: 3, name: "Square")
+        let customSize = CapturePreset.fixedSize(width: 800, height: 450, name: "Square")
+        XCTAssertEqual(builtIn.localizedDisplayName, "1:1 (\(String(localized: "Square")))")
+        XCTAssertEqual(customRatio.localizedDisplayName, "7:3 (Square)")
+        XCTAssertEqual(customSize.localizedDisplayName, "800 × 450 px (Square)")
+    }
+
     func testLiveCopyNamesTheSelectionAndOnlyFrozenCopyOffersReturn() {
         let live = SelectionResultActions(hasCanvas: false, onPin: {}, onSave: {}, onCancel: {}, onCopy: {})
         let frozen = SelectionResultActions(hasCanvas: true, onPin: {}, onSave: {}, onCancel: {}, onCopy: {})
@@ -213,7 +222,11 @@ final class SmartCaptureTests: XCTestCase {
         XCTAssertTrue(state.canRecord)
         state.removeDisconnectedInputs(microphoneIDs: ["mic"], cameraIDs: ["camera"])
         XCTAssertTrue(state.request().micEnabled)
-        state.removeDisconnectedInputs(microphoneIDs: ["other"], cameraIDs: [])
+        state.removeDisconnectedInputs(microphoneIDs: ["other"], cameraIDs: ["new"])
+        XCTAssertFalse(state.canRecord)
+        XCTAssertEqual(state.recordingShortcutHelp(cameraAvailable: true), String(localized: "Select a camera to start recording."))
+        XCTAssertEqual(state.recordingShortcutHelp(cameraAvailable: false), String(localized: "No Camera Found"))
+        state.removeDisconnectedInputs(microphoneIDs: [], cameraIDs: ["camera"])
         XCTAssertFalse(state.canRecord)
         XCTAssertFalse(state.micEnabled)
         XCTAssertNil(state.selectedMicID)
@@ -223,6 +236,8 @@ final class SmartCaptureTests: XCTestCase {
         state.selectedCameraID = "new"
         state.cameraEnabled = true
         XCTAssertTrue(state.canRecord)
+        XCTAssertEqual(state.request().cameraDeviceID, "new")
+        XCTAssertEqual(state.recordingShortcutHelp(cameraAvailable: true), String(localized: "Press Return to record the camera in MP4."))
         XCTAssertFalse(state.request().micEnabled)
         state.isCameraOnly = false
         state.removeDisconnectedInputs(microphoneIDs: [], cameraIDs: [])
@@ -237,13 +252,14 @@ final class SmartCaptureTests: XCTestCase {
         let setup = RecordingToolbarState(settings: settings, sourceSize: .init(width: 641, height: 359),
                                           availableMicDeviceIDs: [])
         setup.format = .mp4
-        XCTAssertTrue(setup.recordingShortcutHelp.contains("GIF"))
+        XCTAssertTrue(setup.recordingShortcutHelp(cameraAvailable: true).contains("GIF"))
         setup.format = .gif
-        XCTAssertEqual(setup.recordingShortcutHelp, String(localized: "Press Return to record a silent GIF."))
+        XCTAssertEqual(setup.recordingShortcutHelp(cameraAvailable: true), String(localized: "Press Return to record a silent GIF."))
         setup.format = .mp4
         setup.isCameraOnly = true
+        setup.selectedCameraID = "camera"
         XCTAssertEqual(setup.request(forceGIF: true).profile.format, .mp4)
-        XCTAssertFalse(setup.recordingShortcutHelp.contains("GIF"))
+        XCTAssertFalse(setup.recordingShortcutHelp(cameraAvailable: true).contains("GIF"))
         XCTAssertTrue(CaptureDimensions.selection(setup.sourceSize).contains("641 × 359 pt"))
         XCTAssertTrue(CaptureDimensions.output(width: 1282, height: 718).contains("1282 × 718 px"))
     }
@@ -918,11 +934,12 @@ final class SmartCaptureTests: XCTestCase {
             cameraEnabled: false, cameraDeviceID: nil, micEnabled: false,
             microphoneDeviceID: nil, systemAudioEnabled: false
         )
-        recording.startRecorderForTesting = { config, _ in
-            XCTAssertFalse(config.showCursor)
-            settings.showCursor = false
-            throw RecordingError.writerFailedToStart
-        }
+        recording.startRecorderForTesting = { config, _ in XCTAssertFalse(config.showCursor) }
+        recording.startRecordingForTesting(request)
+        await recording.recordingStartupTaskForTesting?.value
+        let marker = recording.recordMarker(at: 0.1)
+        settings.showCursor = false
+        recording.startRecorderForTesting = { _, _ in throw RecordingError.writerFailedToStart }
         let result = RecordingResult(fileURL: source, duration: 0.4, format: .video, size: CGSize(width: 160, height: 120))
         recording.restartAfterStop(result, request: request, cursorTelemetryURL: telemetry)
         await recording.recordingStartupTaskForTesting?.value
@@ -933,6 +950,7 @@ final class SmartCaptureTests: XCTestCase {
         let editor = try XCTUnwrap(recording.editorCoordinator)
         XCTAssertEqual(editor.project.sourceVideoURL, source)
         XCTAssertEqual(editor.project.cursorTelemetryURL, telemetry)
+        XCTAssertEqual(editor.project.markers, [marker])
         await editor.waitForTelemetryReady()
         XCTAssertNotNil(editor.cursorOverlayProvider)
         XCTAssertTrue(editor.shouldRenderCursorOverlay)
@@ -964,6 +982,10 @@ final class SmartCaptureTests: XCTestCase {
         recording.restartAfterStop(result, request: request)
         recording.cancelPendingRecordingFlowForTesting()
         recording.startRecordingFlow(withSelectedArea: rect, screen: screens[1])
+        guard case .displayArea(let id, _) = recording.selectedTargetForTesting else {
+            return XCTFail("The second selection did not open")
+        }
+        XCTAssertEqual(id, screens[1].displayID)
         for _ in 0..<100 where recording.recordingPreviewWindow == nil {
             try await Task.sleep(for: .milliseconds(20))
         }

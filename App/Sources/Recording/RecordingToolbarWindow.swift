@@ -123,7 +123,10 @@ final class RecordingToolbarState {
         }
     }
 
-    var recordingShortcutHelp: String {
+    func recordingShortcutHelp(cameraAvailable: Bool) -> String {
+        if !canRecord {
+            return cameraAvailable ? String(localized: "Select a camera to start recording.") : String(localized: "No Camera Found")
+        }
         if isCameraOnly { return String(localized: "Press Return to record the camera in MP4.") }
         if format == .gif { return String(localized: "Press Return to record a silent GIF.") }
         return String(localized: "Return to record the selected format · ⌥Return for GIF")

@@ -1071,33 +1071,38 @@ final class RecordingCoordinator {
         cursorTelemetry?.resume()
     }
 
-    /// `afterStop` runs only once the recording was stopped and saved.
+    /// Calls the completion once capture stops and the selected delivery has been attempted.
     func stopRecording(afterStop: (@MainActor () -> Void)? = nil) {
         if isStartingRecording, recorder.state == .idle {
             cancelPendingRecordingFlow()
             return
         }
         let completion = currentRequest?.completion ?? settings.recordingCompletion
+        stopActiveRecording { [self] result in
+            // The preview editor also uses telemetry for Auto-Zoom and effects.
+            let cursorTelemetryURL = stopCursorTelemetry()
+            let markers = recordedMarkers
+            hideRecordingUI()
+            let saved = await finishRecording(
+                result, cursorTelemetryURL: cursorTelemetryURL, completion: completion, markers: markers
+            )
+            if let saved {
+                CaptureCoordinator.postNotification(title: String(localized: "Recording saved"), body: saved.path)
+            }
+            afterStop?()
+        }
+    }
+
+    private func stopActiveRecording(_ deliver: @escaping @MainActor (RecordingResult) async -> Void) {
         Task {
+            // The first stop sets .stopping before suspending. Only that task owns
+            // the markers and telemetry until the writer finishes.
+            guard recorder.state.isActive else { return }
             do {
                 let result = try await recorder.stopRecording()
-                // Always collect cursor telemetry for screen recordings so opening
-                // the editor from Show Preview still supports Auto-Zoom & effects.
-                let cursorTelemetryURL = stopCursorTelemetry()
-                let markers = recordedMarkers
-                hideRecordingUI()
-                let saved = await finishRecording(
-                    result,
-                    cursorTelemetryURL: cursorTelemetryURL,
-                    completion: completion,
-                    markers: markers
-                )
-                if let saved {
-                    CaptureCoordinator.postNotification(title: String(localized: "Recording saved"), body: saved.path)
-                }
-                afterStop?()
+                await deliver(result)
             } catch {
-                print("Failed to stop/save recording: \(error)")
+                NSLog("[Capso] Could not stop recording: %@", error.localizedDescription)
                 hideRecordingUI()
             }
         }
@@ -1191,7 +1196,7 @@ final class RecordingCoordinator {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = String(localized: "Recording stopped because your disk is almost full")
-        alert.informativeText = String(localized: "The recording was stopped and saved to prevent data loss. Free up disk space before recording again.")
+        alert.informativeText = String(localized: "Free up disk space before recording again.")
         alert.addButton(withTitle: String(localized: "OK"))
         alert.runModal()
     }
@@ -1247,19 +1252,13 @@ final class RecordingCoordinator {
             return
         }
 
-        Task {
-            do {
-                let result = try await recorder.stopRecording()
-                switch action {
-                case .delete:
-                    try? FileManager.default.removeItem(at: result.fileURL)
-                    hideRecordingUI()
-                case .restart:
-                    restartAfterStop(result, request: request, cursorTelemetryURL: stopCursorTelemetry())
-                }
-            } catch {
-                NSLog("[Capso] Could not stop recording: %@", error.localizedDescription)
+        stopActiveRecording { [self] result in
+            switch action {
+            case .delete:
+                try? FileManager.default.removeItem(at: result.fileURL)
                 hideRecordingUI()
+            case .restart:
+                restartAfterStop(result, request: request, cursorTelemetryURL: stopCursorTelemetry())
             }
         }
     }

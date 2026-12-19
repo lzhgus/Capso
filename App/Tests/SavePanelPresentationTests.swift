@@ -119,6 +119,7 @@ final class SavePanelPresentationTests: XCTestCase {
 
         let work = try XCTUnwrap(scheduled)
         work()
+        XCTAssertFalse(didComplete)
         wait(for: [done], timeout: 2)
 
         XCTAssertEqual(chooseCount, 1)

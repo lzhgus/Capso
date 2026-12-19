@@ -303,6 +303,22 @@ final class W2RecordingUXTests: XCTestCase {
         }
     }
 
+    func testRepeatedStopDoesNotClearTheTakeBeingFinalized() async throws {
+        let suite = "Stopping.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let coordinator = RecordingCoordinator(settings: AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite))))
+        defer {
+            coordinator.recorder.state = .idle
+            coordinator.hideRecordingUIForTesting()
+        }
+        let marker = coordinator.recordMarker(at: 1.25)
+        coordinator.recorder.state = .stopping
+        coordinator.stopRecording()
+        await Task { @MainActor in }.value
+        XCTAssertEqual(coordinator.recordedMarkers, [marker])
+        XCTAssertNotNil(coordinator.markerHUDWindowForTesting)
+    }
+
     func testRecordingMarkerShortcutDefaultAndMarkerCaptureFlow() async throws {
         XCTAssertEqual(
             KeyboardShortcuts.Name.addRecordingMarker.initialShortcut,
