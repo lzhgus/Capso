@@ -3,7 +3,6 @@
 @preconcurrency import Foundation
 import CoreGraphics
 import AppKit
-import QuartzCore
 
 /// Records cursor movement and click events during a screen recording session.
 ///
