@@ -5,76 +5,245 @@ struct EditorTimelineView: View {
     @Bindable var coordinator: EditorCoordinator
     @State private var isScrubbingTimeline = false
     @State private var shouldResumePlaybackAfterScrub = false
+    @State private var isDraggingTrimHandle = false
 
-    private let trimTrackHeight: Double = 36
+    private let markerRulerHeight: Double = 16
+    private let mainTrackHeight: Double = 44
 
     var body: some View {
-        VStack(spacing: 6) {
-            trimRegionRow
+        VStack(spacing: 5) {
+            timelineHeaderRow
 
             GeometryReader { geo in
                 let trackWidth = geo.size.width
-                ZStack(alignment: .leading) {
-                    // Track background
-                    RoundedRectangle(cornerRadius: 4)
-                        .fill(Color.white.opacity(0.06))
+                VStack(spacing: 2) {
+                    markerRuler(trackWidth: trackWidth)
+                        .frame(height: markerRulerHeight)
 
-                    // Trim regions (shaded)
-                    ForEach(coordinator.project.trimRegions) { trim in
-                        let startX = timeToX(trim.startTime, in: trackWidth)
-                        let endX = timeToX(trim.endTime, in: trackWidth)
-                        Rectangle()
-                            .fill(Color.red.opacity(0.15))
-                            .frame(width: max(1, endX - startX))
-                            .offset(x: startX)
-                    }
-
-                    // Head trim handle
-                    trimHandle(
-                        time: coordinator.effectiveStartTime,
-                        trackWidth: trackWidth,
-                        edge: .leading,
-                        onDrag: { newTime in
-                            coordinator.setHeadTrim(to: newTime, exact: false)
-                        },
-                        onEnd: { newTime in
-                            coordinator.setHeadTrim(to: newTime, exact: true)
-                            coordinator.commitExactSeekIfNeeded()
-                        }
-                    )
-
-                    // Tail trim handle
-                    trimHandle(
-                        time: coordinator.effectiveEndTime,
-                        trackWidth: trackWidth,
-                        edge: .trailing,
-                        onDrag: { newTime in
-                            coordinator.setTailTrim(to: newTime, exact: false)
-                        },
-                        onEnd: { newTime in
-                            coordinator.setTailTrim(to: newTime, exact: true)
-                            coordinator.commitExactSeekIfNeeded()
-                        }
-                    )
-
-                    // Playhead (isolated subview so 30Hz currentTime updates
-                    // don't invalidate the rest of the timeline)
-                    TimelinePlayheadView(
-                        coordinator: coordinator,
-                        trackWidth: trackWidth,
-                        trackHeight: trimTrackHeight
-                    )
+                    mainVideoTrack(trackWidth: trackWidth)
+                        .frame(height: mainTrackHeight)
                 }
-                .contentShape(Rectangle())
-                .gesture(trackScrubGesture(trackWidth: trackWidth))
             }
-            .frame(height: trimTrackHeight)
-            .clipped()
+            .frame(height: markerRulerHeight + mainTrackHeight + 2)
 
             EffectsTrackView(coordinator: coordinator)
 
             timeMarkers
         }
+    }
+
+    // MARK: - Header Row
+
+    private var timelineHeaderRow: some View {
+        HStack(spacing: 10) {
+            let segmentTrims = coordinator.project.trimRegions.filter {
+                $0.startTime > 0.01 && $0.endTime < coordinator.duration - 0.01
+            }
+            if !segmentTrims.isEmpty {
+                Label("\(segmentTrims.count) cuts", systemImage: "scissors")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
+
+            if !coordinator.project.markers.isEmpty {
+                Label("\(coordinator.project.markers.count) markers", systemImage: "diamond.fill")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.yellow.opacity(0.9))
+            }
+
+            if !coordinator.project.speedSegments.isEmpty || !coordinator.project.freezeFrameSegments.isEmpty {
+                Label(
+                    "\(coordinator.project.speedSegments.count) speed · \(coordinator.project.freezeFrameSegments.count) freeze",
+                    systemImage: "gauge.with.needle"
+                )
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.cyan.opacity(0.9))
+            }
+
+            Spacer()
+
+            Button {
+                coordinator.addMarker(at: coordinator.currentTime)
+            } label: {
+                Label("Marker", systemImage: "diamond")
+                    .font(.system(size: 10, weight: .medium))
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .help("Drop a timeline marker at the playhead")
+
+            Button {
+                coordinator.showsAudioWaveform.toggle()
+            } label: {
+                Label("Waveform", systemImage: coordinator.showsAudioWaveform ? "waveform" : "waveform.slash")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(coordinator.showsAudioWaveform ? Color.accentColor : .secondary)
+            }
+            .buttonStyle(.plain)
+            .help("Toggle audio waveform overlay")
+
+            if abs(coordinator.effectiveOutputDuration - coordinator.duration) > 0.05 {
+                Text("Out: \(coordinator.formatTime(coordinator.effectiveOutputDuration))")
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    // MARK: - Top Marker Ruler
+
+    private func markerRuler(trackWidth: Double) -> some View {
+        ZStack(alignment: .leading) {
+            Rectangle()
+                .fill(Color.white.opacity(0.03))
+                .clipShape(RoundedRectangle(cornerRadius: 3))
+
+            ForEach(coordinator.project.markers) { marker in
+                let x = timeToX(marker.time, in: trackWidth)
+                MarkerDiamondPin(marker: marker, formattedTime: coordinator.formatTime(marker.time))
+                    .position(x: max(7, min(trackWidth - 7, x)), y: markerRulerHeight / 2)
+                    .onTapGesture {
+                        coordinator.seek(to: marker.time, exact: true)
+                    }
+                    .contextMenu {
+                        Button("Jump to Marker") {
+                            coordinator.seek(to: marker.time, exact: true)
+                        }
+                        Divider()
+                        Button("Delete Marker", role: .destructive) {
+                            coordinator.removeMarker(id: marker.id)
+                        }
+                    }
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) { location in
+            let time = xToTime(location.x, in: trackWidth)
+            coordinator.addMarker(at: time)
+        }
+    }
+
+    // MARK: - Main Video Track (Filmstrip + Waveform + Trims + Playhead)
+
+    private func mainVideoTrack(trackWidth: Double) -> some View {
+        ZStack(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 5)
+                .fill(Color.white.opacity(0.06))
+
+            // Filmstrip thumbnail strip
+            if !coordinator.timelineThumbnails.isEmpty {
+                filmstripLayer(trackWidth: trackWidth)
+                    .clipShape(RoundedRectangle(cornerRadius: 5))
+                    .allowsHitTesting(false)
+            }
+
+            // Toggleable audio waveform overlay
+            if coordinator.showsAudioWaveform && !coordinator.audioWaveformPeaks.isEmpty {
+                AudioWaveformOverlay(peaks: coordinator.audioWaveformPeaks)
+                    .clipShape(RoundedRectangle(cornerRadius: 5))
+                    .allowsHitTesting(false)
+            }
+
+            // Trim regions (shaded)
+            ForEach(coordinator.project.trimRegions) { trim in
+                let startX = timeToX(trim.startTime, in: trackWidth)
+                let endX = timeToX(trim.endTime, in: trackWidth)
+                Rectangle()
+                    .fill(Color.red.opacity(0.28))
+                    .overlay(
+                        Rectangle()
+                            .stroke(Color.red.opacity(0.55), lineWidth: 0.5)
+                    )
+                    .frame(width: max(1, endX - startX))
+                    .offset(x: startX)
+                    .allowsHitTesting(false)
+            }
+
+            // Active snap guide line
+            if let snapTime = coordinator.activeSnapGuideTime {
+                let snapX = timeToX(snapTime, in: trackWidth)
+                Rectangle()
+                    .fill(Color.yellow.opacity(0.9))
+                    .frame(width: 1.5, height: mainTrackHeight)
+                    .offset(x: max(0, min(trackWidth - 1.5, snapX)))
+                    .allowsHitTesting(false)
+            }
+
+            // Head trim handle
+            trimHandle(
+                time: coordinator.effectiveStartTime,
+                trackWidth: trackWidth,
+                edge: .leading,
+                onDrag: { newTime in
+                    if !isDraggingTrimHandle {
+                        isDraggingTrimHandle = true
+                        coordinator.beginUndoGroup()
+                    }
+                    let snapped = coordinator.snapTime(newTime, trackWidth: trackWidth)
+                    coordinator.setHeadTrim(to: min(snapped, max(0, coordinator.effectiveEndTime - 0.2)), exact: false)
+                },
+                onEnd: { newTime in
+                    let snapped = coordinator.snapTime(newTime, trackWidth: trackWidth)
+                    coordinator.setHeadTrim(to: min(snapped, max(0, coordinator.effectiveEndTime - 0.2)), exact: true)
+                    coordinator.commitExactSeekIfNeeded()
+                    coordinator.clearSnapGuide()
+                    if isDraggingTrimHandle {
+                        isDraggingTrimHandle = false
+                        coordinator.commitUndoGroup()
+                    }
+                }
+            )
+
+            // Tail trim handle
+            trimHandle(
+                time: coordinator.effectiveEndTime,
+                trackWidth: trackWidth,
+                edge: .trailing,
+                onDrag: { newTime in
+                    if !isDraggingTrimHandle {
+                        isDraggingTrimHandle = true
+                        coordinator.beginUndoGroup()
+                    }
+                    let snapped = coordinator.snapTime(newTime, trackWidth: trackWidth)
+                    coordinator.setTailTrim(to: max(snapped, min(coordinator.duration, coordinator.effectiveStartTime + 0.2)), exact: false)
+                },
+                onEnd: { newTime in
+                    let snapped = coordinator.snapTime(newTime, trackWidth: trackWidth)
+                    coordinator.setTailTrim(to: max(snapped, min(coordinator.duration, coordinator.effectiveStartTime + 0.2)), exact: true)
+                    coordinator.commitExactSeekIfNeeded()
+                    coordinator.clearSnapGuide()
+                    if isDraggingTrimHandle {
+                        isDraggingTrimHandle = false
+                        coordinator.commitUndoGroup()
+                    }
+                }
+            )
+
+            // Playhead (isolated subview)
+            TimelinePlayheadView(
+                coordinator: coordinator,
+                trackWidth: trackWidth,
+                trackHeight: mainTrackHeight
+            )
+        }
+        .clipped()
+        .contentShape(Rectangle())
+        .gesture(trackScrubGesture(trackWidth: trackWidth))
+    }
+
+    private func filmstripLayer(trackWidth: Double) -> some View {
+        let count = coordinator.timelineThumbnails.count
+        let tileWidth = count > 0 ? trackWidth / Double(count) : trackWidth
+        return HStack(spacing: 0) {
+            ForEach(coordinator.timelineThumbnails) { item in
+                Image(decorative: item.image, scale: 1.0)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: tileWidth, height: mainTrackHeight)
+                    .clipped()
+            }
+        }
+        .opacity(0.62)
     }
 
     // MARK: - Scrub Gesture
@@ -103,33 +272,24 @@ struct EditorTimelineView: View {
         let handleWidth: Double = 10
         let hitAreaWidth: Double = 24
 
-        // Keep the visible bar inset from the edge so it's never clipped:
-        // leading handle sits to the RIGHT of x, trailing sits to the LEFT.
-        // This ensures both handles are always within the track bounds.
         let visibleOffset = edge == .leading
-            ? max(0, x)                           // never goes negative
+            ? max(0, x)
             : min(trackWidth - handleWidth, x - handleWidth)
 
-        // The hit area is centered on the visible bar
         let hitOffset = visibleOffset - (hitAreaWidth - handleWidth) / 2
 
         return ZStack {
-            // Invisible oversized tap/drag region gives a larger click target
             Color.clear
-                .frame(width: hitAreaWidth, height: trimTrackHeight)
+                .frame(width: hitAreaWidth, height: mainTrackHeight)
 
             RoundedRectangle(cornerRadius: 3)
-                .fill(Color.orange.opacity(0.85))
-                .frame(width: handleWidth, height: trimTrackHeight - 4)
+                .fill(Color.orange.opacity(0.9))
+                .frame(width: handleWidth, height: mainTrackHeight - 4)
         }
         .offset(x: hitOffset)
-        // highPriorityGesture ensures the handle drag takes precedence over
-        // the parent ZStack's onTapGesture (seek) handler.
         .highPriorityGesture(
             DragGesture(minimumDistance: 1)
                 .onChanged { value in
-                    // value.location is in the ZStack coordinate space (0…trackWidth),
-                    // so we can convert directly to time with xToTime.
                     let newTime = xToTime(value.location.x, in: trackWidth)
                     let clamped = max(0, min(coordinator.duration, newTime))
                     onDrag(clamped)
@@ -143,27 +303,6 @@ struct EditorTimelineView: View {
         .help(edge == .leading ? "Drag to trim start" : "Drag to trim end")
     }
 
-    // MARK: - Trim Region Row
-
-    private var trimRegionRow: some View {
-        HStack {
-            let segmentTrims = coordinator.project.trimRegions.filter {
-                $0.startTime > 0.01 && $0.endTime < coordinator.duration - 0.01
-            }
-            if !segmentTrims.isEmpty {
-                Text("Trimmed segments: \(segmentTrims.count)")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.tertiary)
-            }
-            Spacer()
-            if coordinator.project.effectiveDuration < coordinator.duration {
-                Text("Duration: \(coordinator.formatTime(coordinator.project.effectiveDuration))")
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(.secondary)
-            }
-        }
-    }
-
     // MARK: - Time Markers
 
     private var timeMarkers: some View {
@@ -172,7 +311,15 @@ struct EditorTimelineView: View {
                 .font(.system(size: 9, design: .monospaced))
                 .foregroundStyle(.quaternary)
             Spacer()
+            Text(coordinator.formatTime(coordinator.duration / 4))
+                .font(.system(size: 9, design: .monospaced))
+                .foregroundStyle(.quaternary)
+            Spacer()
             Text(coordinator.formatTime(coordinator.duration / 2))
+                .font(.system(size: 9, design: .monospaced))
+                .foregroundStyle(.quaternary)
+            Spacer()
+            Text(coordinator.formatTime(coordinator.duration * 0.75))
                 .font(.system(size: 9, design: .monospaced))
                 .foregroundStyle(.quaternary)
             Spacer()
@@ -220,6 +367,44 @@ struct EditorTimelineView: View {
             coordinator.seek(to: time, exact: true)
         }
         shouldResumePlaybackAfterScrub = false
+    }
+}
+
+private struct MarkerDiamondPin: View {
+    let marker: RecordingMarker
+    let formattedTime: String
+
+    var body: some View {
+        Rectangle()
+            .fill(Color.yellow)
+            .overlay(Rectangle().stroke(Color.black.opacity(0.45), lineWidth: 0.75))
+            .frame(width: 8, height: 8)
+            .rotationEffect(.degrees(45))
+            .help(marker.label.isEmpty ? "Marker @ \(formattedTime)" : "\(marker.label) (\(formattedTime))")
+    }
+}
+
+private struct AudioWaveformOverlay: View {
+    let peaks: [Float]
+
+    var body: some View {
+        Canvas { context, size in
+            guard !peaks.isEmpty, size.width > 0, size.height > 0 else { return }
+            let barStep = size.width / CGFloat(peaks.count)
+            let barWidth = max(1.0, barStep * 0.72)
+            let baselineY = size.height
+            let maxBarHeight = size.height * 0.55
+
+            var path = Path()
+            for (index, peak) in peaks.enumerated() {
+                let h = max(1.5, CGFloat(peak) * maxBarHeight)
+                let x = CGFloat(index) * barStep
+                let rect = CGRect(x: x, y: baselineY - h, width: barWidth, height: h)
+                path.addRoundedRect(in: rect, cornerSize: CGSize(width: 0.5, height: 0.5))
+            }
+
+            context.fill(path, with: .color(Color.cyan.opacity(0.55)))
+        }
     }
 }
 

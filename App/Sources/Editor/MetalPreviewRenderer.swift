@@ -9,7 +9,7 @@ import MetalKit
 ///
 /// Implements `MTKViewDelegate` to drive frame compositing on every display-refresh tick.
 /// The pipeline is:
-///   `AVPlayerItemVideoOutput → CVPixelBuffer → CIImage → FrameCompositor → CIContext → MTKView drawable`
+///   `AVPlayerItemVideoOutput → CVPixelBuffer → CIImage → FrameCompositor (+ Preview Spotlight/Crop/HTML Overlays) → CIContext → MTKView drawable`
 ///
 /// Because `MTKViewDelegate` methods are `nonisolated` protocol requirements but MTKView
 /// always calls `draw(in:)` on the main thread, we use `MainActor.assumeIsolated` inside
@@ -99,10 +99,29 @@ final class MetalPreviewRenderer: NSObject {
     private var zoomSegments: [ZoomSegment] = []
     private var zoomFrameSize: CGSize = .zero
     private var blurEffects: [RecordingEffectSegment] = []
+    private var spotlightEffects: [RecordingEffectSegment] = []
+    private var htmlOverlayEffects: [RecordingEffectSegment] = []
+    private var cropRect: NormalizedRect?
     private var cursorTimeline: SmoothedCursorTimeline?
     private var cursorTimelineRevision: Int = -1
     private var cursorCIImage: CIImage?
     private var cursorOverlayProvider: CursorOverlayProvider?
+
+    // MARK: - 30fps Throttled Async HTML Overlay Refresh State (W7/W9 ready)
+
+    private struct CachedHTMLOverlayFrame {
+        let id: UUID
+        let image: CIImage
+        let rect: NormalizedRect
+    }
+
+    private var htmlFrameRasterizer: (any HTMLFrameRasterizing)?
+    private var cachedHTMLOverlays: [CachedHTMLOverlayFrame] = []
+    private var lastHTMLRefreshUptime: TimeInterval = 0
+    private let htmlRefreshMinInterval: TimeInterval = 1.0 / 30.0
+    private var isHTMLRefreshInFlight = false
+    private var htmlRefreshGeneration: UInt64 = 0
+    private var htmlRefreshTask: Task<Void, Never>?
 
     /// Last raw (unprocessed) frame — kept so we can re-composite when settings change while paused.
     private var lastRawFrame: CIImage?
@@ -134,12 +153,17 @@ final class MetalPreviewRenderer: NSObject {
     private(set) var skippedDrawCount = 0
     private(set) var recompositeCount = 0
     private(set) var compositorRebuildCount = 0
+    private(set) var htmlOverlayRefreshCount = 0
     var currentOutputScale: CGFloat { lastOutputScale }
     var currentCompositorOutputSize: CGSize? { compositor?.outputSize }
     var debugLastFrameTime: TimeInterval { lastFrameTime }
 
     private var hasTimeVaryingOverlays: Bool {
-        cursorTimeline != nil || zoomInterpolator != nil || !blurEffects.isEmpty
+        cursorTimeline != nil ||
+            zoomInterpolator != nil ||
+            !blurEffects.isEmpty ||
+            !spotlightEffects.isEmpty ||
+            !htmlOverlayEffects.isEmpty
     }
 
     private static func resolvedTimeSeconds(_ primary: CMTime, fallback: CMTime?) -> TimeInterval? {
@@ -174,6 +198,14 @@ final class MetalPreviewRenderer: NSObject {
         )
         super.init()
         videoOutput.setDelegate(self, queue: .main)
+    }
+
+    func teardown() {
+        htmlRefreshTask?.cancel()
+        htmlRefreshTask = nil
+        isHTMLRefreshInFlight = false
+        htmlRefreshGeneration &+= 1
+        cachedHTMLOverlays.removeAll()
     }
 
     // MARK: - Public API
@@ -276,12 +308,43 @@ final class MetalPreviewRenderer: NSObject {
     @discardableResult
     func updateEffects(_ effects: [RecordingEffectSegment]) -> Bool {
         let nextBlurEffects = effects.filter { $0.kind == .blur }
-        if blurEffects == nextBlurEffects {
-            return false
-        }
+        let nextSpotlightEffects = effects.filter { $0.kind == .spotlight }
+        let nextHTMLEffects = effects.filter { $0.kind == .htmlOverlay }
+
+        let changed = blurEffects != nextBlurEffects ||
+            spotlightEffects != nextSpotlightEffects ||
+            htmlOverlayEffects != nextHTMLEffects
+        guard changed else { return false }
+
+        let htmlChanged = htmlOverlayEffects != nextHTMLEffects
         blurEffects = nextBlurEffects
+        spotlightEffects = nextSpotlightEffects
+        htmlOverlayEffects = nextHTMLEffects
+
+        if htmlChanged {
+            cachedHTMLOverlays.removeAll()
+            lastHTMLRefreshUptime = 0
+        }
         markCompositingDirty()
         return true
+    }
+
+    @discardableResult
+    func updateCropRect(_ rect: NormalizedRect?) -> Bool {
+        guard cropRect != rect else { return false }
+        cropRect = rect
+        markCompositingDirty()
+        return true
+    }
+
+    func updateHTMLRasterizer(_ rasterizer: (any HTMLFrameRasterizing)?) {
+        htmlFrameRasterizer = rasterizer
+        if rasterizer == nil {
+            htmlRefreshTask?.cancel()
+            htmlRefreshTask = nil
+            isHTMLRefreshInFlight = false
+            cachedHTMLOverlays.removeAll()
+        }
     }
 
     /// Replaces the cursor timeline used to composite cursor overlays.
@@ -312,6 +375,68 @@ final class MetalPreviewRenderer: NSObject {
     private func markCompositingDirty() {
         needsRecomposite = true
         cachedRasterizedFrame = nil
+    }
+
+    /// Schedules an asynchronous HTML overlay rasterization pass throttled to at most 30fps.
+    /// Ready for W7's `HTMLMotionRasterizer` injected in W9.
+    private func scheduleHTMLOverlayRefreshIfNeeded(at time: TimeInterval, in view: MTKView) {
+        guard let rasterizer = htmlFrameRasterizer else { return }
+
+        let activeSegments = htmlOverlayEffects.filter { $0.contains(time) }
+        if activeSegments.isEmpty {
+            if !cachedHTMLOverlays.isEmpty {
+                cachedHTMLOverlays.removeAll()
+                markCompositingDirty()
+            }
+            return
+        }
+
+        let now = ProcessInfo.processInfo.systemUptime
+        guard !isHTMLRefreshInFlight, (now - lastHTMLRefreshUptime) >= htmlRefreshMinInterval else {
+            return
+        }
+
+        lastHTMLRefreshUptime = now
+        isHTMLRefreshInFlight = true
+        htmlRefreshGeneration &+= 1
+        let generation = htmlRefreshGeneration
+        let canvasSize = compositor?.outputSize ?? (lastSourceSize.width > 0 ? lastSourceSize : view.drawableSize)
+        guard canvasSize.width > 0, canvasSize.height > 0 else {
+            isHTMLRefreshInFlight = false
+            return
+        }
+
+        let workItems: [(id: UUID, payload: HTMLOverlayPayload, localTime: TimeInterval, duration: TimeInterval)] = activeSegments.compactMap { seg in
+            guard case .htmlOverlay(let payload) = seg.payload else { return nil }
+            let localTime = max(0, time - seg.startTime)
+            return (seg.id, payload, localTime, max(0.01, seg.duration))
+        }
+
+        htmlRefreshTask?.cancel()
+        htmlRefreshTask = Task { @MainActor [weak self, weak view] in
+            var rendered: [CachedHTMLOverlayFrame] = []
+            for item in workItems {
+                if Task.isCancelled { break }
+                if let image = try? await rasterizer.renderFrame(
+                    payload: item.payload,
+                    localTime: item.localTime,
+                    duration: item.duration,
+                    canvasSize: canvasSize
+                ) {
+                    rendered.append(CachedHTMLOverlayFrame(id: item.id, image: image, rect: item.payload.rect))
+                }
+            }
+
+            guard let self, !Task.isCancelled, self.htmlRefreshGeneration == generation else { return }
+            self.isHTMLRefreshInFlight = false
+            self.cachedHTMLOverlays = rendered
+            self.htmlOverlayRefreshCount += 1
+            self.markCompositingDirty()
+            self.needsDrawableRedraw = true
+            if let view, !self.isPlaying {
+                self.requestPausedDraw(in: view)
+            }
+        }
     }
 
     /// Synchronizes `MTKView` pause/event-driven mode with playback and seek state.
@@ -347,8 +472,6 @@ final class MetalPreviewRenderer: NSObject {
                 return
             }
 
-            // Preserve any active short wakeup started by `outputMediaDataWillChange`
-            // so a trailing `seekRevision` update cannot interrupt it mid-flight.
             if pendingFrameTicks == 0 {
                 setContinuousRendering(false, in: view)
             }
@@ -445,8 +568,6 @@ final class MetalPreviewRenderer: NSObject {
 
         syncCompositorScaleIfNeeded(for: drawableSize)
 
-        // 1. Check for a fresh CVPixelBuffer BEFORE acquiring `view.currentDrawable` so
-        //    no-op ticks never block the main thread on CAMetalLayer's drawable semaphore.
         let currentTime = player.currentTime()
         let currentTimeSeconds = Self.resolvedTimeSeconds(currentTime, fallback: nil)
         var gotNewPixelBuffer = false
@@ -457,9 +578,6 @@ final class MetalPreviewRenderer: NSObject {
                 itemTimeForDisplay: &displayTime
             ) {
                 lastRawFrame = CIImage(cvPixelBuffer: pixelBuffer)
-                // Prefer `player.currentTime()` over `displayTime` so VFR static frames
-                // (whose PTS can precede playback/seek time by seconds) keep cursor,
-                // zoom, and blur overlays aligned with the timeline clock.
                 if let resolvedTime = Self.resolvedTimeSeconds(currentTime, fallback: displayTime) {
                     lastFrameTime = resolvedTime
                 }
@@ -476,6 +594,10 @@ final class MetalPreviewRenderer: NSObject {
             markCompositingDirty()
         }
 
+        if !htmlOverlayEffects.isEmpty {
+            scheduleHTMLOverlayRefreshIfNeeded(at: lastFrameTime, in: view)
+        }
+
         let drawableSizeChanged = drawableSize != lastRenderedDrawableSize
         let shouldRender = gotNewPixelBuffer || needsRecomposite || needsDrawableRedraw || drawableSizeChanged
 
@@ -485,14 +607,11 @@ final class MetalPreviewRenderer: NSObject {
             return
         }
 
-        // 2. Obtain a drawable only after confirming there is real frame work to present.
         guard
             let drawable = view.currentDrawable,
             let commandBuffer = commandQueue.makeCommandBuffer()
         else { return }
 
-        // 3. Reuse a rasterized GPU texture when resizing while paused with unchanged settings;
-        //    otherwise composite directly from `rawFrame` (never reusing a lazy CIImage graph).
         let frameImage: CIImage
         if !needsRecomposite, let cached = cachedRasterizedFrame {
             frameImage = cached
@@ -511,7 +630,6 @@ final class MetalPreviewRenderer: NSObject {
             }
         }
 
-        // 4. Aspect-fit the composited image into the drawable bounds.
         let src = frameImage.extent
         let dst = CGRect(origin: .zero, size: drawableSize)
 
@@ -531,8 +649,6 @@ final class MetalPreviewRenderer: NSObject {
             .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
             .transformed(by: CGAffineTransform(translationX: tx, y: ty))
 
-        // 5. Render to the Metal drawable texture. Zero-copy path — CIContext writes
-        //    directly into the drawable's MTLTexture via the shared command buffer.
         let texture = drawable.texture
         ciContext.render(
             aspectFit,
@@ -550,8 +666,6 @@ final class MetalPreviewRenderer: NSObject {
         lastRenderedDrawableSize = drawableSize
         renderedFrameCount += 1
 
-        // Once paused and our target frame has landed (or safety budget exhausted),
-        // switch back to event-driven mode so idle preview uses 0% GPU.
         finishPausedPollTick(in: view, receivedNewFrame: gotNewPixelBuffer)
     }
 
@@ -576,7 +690,7 @@ final class MetalPreviewRenderer: NSObject {
             cursorOverlayProvider.map { $0.styledCursor(cursorImg, at: time) } ?? cursorImg
         }
 
-        return comp.compose(
+        var composed = comp.compose(
             frame: raw,
             zoomTransform: zoomTransform,
             cursorPosition: cursorPos,
@@ -585,6 +699,56 @@ final class MetalPreviewRenderer: NSObject {
             blurEffects: blurEffects,
             time: time
         )
+
+        // Live preview Spotlight dimming (until W5 FrameCompositor extension merges in W9)
+        if !spotlightEffects.isEmpty {
+            composed = applyPreviewSpotlight(to: composed, at: time)
+        }
+
+        // Composite any cached 30fps-refreshed HTML overlay frames
+        if !cachedHTMLOverlays.isEmpty {
+            composed = applyCachedHTMLOverlays(to: composed)
+        }
+
+        return composed
+    }
+
+    private func applyPreviewSpotlight(to image: CIImage, at time: TimeInterval) -> CIImage {
+        var result = image
+        let extent = image.extent
+        guard extent.width > 0, extent.height > 0 else { return result }
+
+        for effect in spotlightEffects where effect.contains(time) {
+            guard case .spotlight(let payload) = effect.payload else { continue }
+            let cutout = payload.rect.cgRect(in: extent.size)
+            let dimColor = CIColor(red: 0, green: 0, blue: 0, alpha: CGFloat(payload.dimOpacity))
+            let dimmed = CIImage(color: dimColor).cropped(to: extent).composited(over: result)
+            let highlight = result.cropped(to: cutout)
+            result = highlight.composited(over: dimmed).cropped(to: extent)
+        }
+        return result
+    }
+
+    private func applyCachedHTMLOverlays(to image: CIImage) -> CIImage {
+        var result = image
+        let extent = image.extent
+        guard extent.width > 0, extent.height > 0 else { return result }
+
+        for overlay in cachedHTMLOverlays {
+            let targetRect = overlay.rect.cgRect(in: extent.size)
+            let srcExtent = overlay.image.extent
+            guard srcExtent.width > 0, srcExtent.height > 0, targetRect.width > 0, targetRect.height > 0 else {
+                continue
+            }
+            let sx = targetRect.width / srcExtent.width
+            let sy = targetRect.height / srcExtent.height
+            let placed = overlay.image
+                .transformed(by: CGAffineTransform(translationX: -srcExtent.origin.x, y: -srcExtent.origin.y))
+                .transformed(by: CGAffineTransform(scaleX: sx, y: sy))
+                .transformed(by: CGAffineTransform(translationX: targetRect.origin.x, y: targetRect.origin.y))
+            result = placed.composited(over: result).cropped(to: extent)
+        }
+        return result
     }
 
     private func rasterizeToTexture(
@@ -643,7 +807,6 @@ extension MetalPreviewRenderer: AVPlayerItemOutputPullDelegate {
 extension MetalPreviewRenderer: MTKViewDelegate {
 
     nonisolated func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
-        // Redraw when resizing while paused in event-driven mode.
         MainActor.assumeIsolated {
             syncCompositorScaleIfNeeded(for: size)
             needsDrawableRedraw = true
@@ -657,8 +820,6 @@ extension MetalPreviewRenderer: MTKViewDelegate {
     }
 
     nonisolated func draw(in view: MTKView) {
-        // MTKView calls this on the main thread.
-        // MainActor.assumeIsolated lets us access @MainActor state without an async hop.
         MainActor.assumeIsolated {
             renderFrame(in: view)
         }

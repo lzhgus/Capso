@@ -2,14 +2,8 @@ import SwiftUI
 import AVKit
 @preconcurrency import EditorKit
 
-/// Video preview with real-time timeline effects (Metal) and background styling.
-///
-/// Architecture:
-/// - Timeline effects: rendered in real time via `MetalPreviewView`
-/// - Solid / gradient backgrounds: SwiftUI decorations (padding, color, shadow, corners)
-///   with `FrameCompositor` background compositing disabled
-/// - `.liquidGlass` background: composited directly by `FrameCompositor` in the single
-///   `MetalPreviewView` pass (blurred backdrop, shadow, and rounded video frame)
+/// Video preview with real-time timeline effects (Metal), unified interactive region overlay,
+/// live subtitle preview, and background/aspect-ratio framing.
 struct EditorPreviewView: View {
     let coordinator: EditorCoordinator
 
@@ -21,27 +15,23 @@ struct EditorPreviewView: View {
         CGFloat(bg.clampedCornerRadius(for: coordinator.project.videoSize))
     }
 
-    /// Video aspect ratio for constraining the preview area
     private var videoAspectRatio: CGFloat {
         let size = coordinator.project.videoSize
         guard size.height > 0 else { return 16.0 / 9.0 }
         return size.width / size.height
     }
 
-    /// Aspect ratio including background padding
     private var compositeAspectRatio: CGFloat {
+        if let explicit = coordinator.project.aspectRatio.aspectValue {
+            return CGFloat(explicit)
+        }
         let size = coordinator.project.videoSize
         guard size.height > 0 else { return 16.0 / 9.0 }
-        let pad = bg.padding * 2
+        let pad = bg.enabled ? bg.padding * 2 : 0
         return (size.width + pad) / (size.height + pad)
     }
 
     var body: some View {
-        // Compute preview→source scale so corner radius, padding and shadow
-        // — all stored in SOURCE-pixel units to match the export compositor
-        // — can be rendered in view points. Keep a single structural branch
-        // so toggling `backgroundStyle.enabled` preserves the existing
-        // `MTKView`, `CIContext`, and `AVPlayerItemVideoOutput` instance.
         GeometryReader { proxy in
             let totalSourceWidth = bg.enabled
                 ? coordinator.project.videoSize.width + bg.padding * 2
@@ -60,6 +50,8 @@ struct EditorPreviewView: View {
             ZStack {
                 if bg.enabled && !isLiquidGlass {
                     backgroundFill
+                } else if coordinator.project.aspectRatio != .auto {
+                    Color.black.opacity(0.85)
                 }
 
                 metalPreview(
@@ -73,36 +65,20 @@ struct EditorPreviewView: View {
                 )
                 .padding(isLiquidGlass ? 0 : scaledPadding)
 
-                BlurRegionOverlay(coordinator: coordinator)
+                LiveSubtitlePreviewOverlay(coordinator: coordinator)
+                    .padding(scaledPadding)
+                    .allowsHitTesting(false)
+
+                RegionEffectOverlay(coordinator: coordinator)
                     .padding(scaledPadding)
             }
         }
-        .aspectRatio(bg.enabled ? compositeAspectRatio : videoAspectRatio, contentMode: .fit)
+        .aspectRatio(
+            (bg.enabled || coordinator.project.aspectRatio != .auto) ? compositeAspectRatio : videoAspectRatio,
+            contentMode: .fit
+        )
     }
 
-    // NOTE on corner style: the Annotate tool is the user's reference.
-    // Annotate's outer "beautifyBackground" is a plain Rectangle() with NO
-    // corner clipping — only the inner image gets rounded corners. We
-    // previously tried a rounded outer frame (cornerRadius: 8 then 12);
-    // at small padding, that extra outer arc visually competed with the
-    // inner image's rounding, and the user correctly identified this as
-    // "not like Annotate." Match Annotate's structure exactly:
-    //
-    //   ZStack {
-    //     flat background rectangle  // no clipShape
-    //     inner image
-    //       .clipShape(RoundedRectangle(cornerRadius: slider))
-    //       .shadow(...)
-    //       .padding(bg.padding)
-    //   }
-
-    /// Metal preview for timeline effects, optionally compositing a `.liquidGlass` background.
-    ///
-    /// Corner rounding is applied INSIDE `MetalPreviewView` at the CAMetalLayer
-    /// level rather than via `.clipShape` — SwiftUI's clipShape on a
-    /// Metal-backed NSViewRepresentable can leave one or more edges
-    /// un-clipped (users reported the top corners rounded but the right
-    /// side rendered as a straight vertical line).
     private func metalPreview(
         backgroundStyle: EditorKit.BackgroundStyle = EditorKit.BackgroundStyle(enabled: false),
         cornerRadius: CGFloat
@@ -120,7 +96,9 @@ struct EditorPreviewView: View {
             cursorOverlayProvider: coordinator.cursorOverlayProvider,
             isPlaying: coordinator.isPlaying,
             seekRevision: coordinator.seekRevision,
-            cornerRadius: cornerRadius
+            cornerRadius: cornerRadius,
+            cropRect: coordinator.project.cropRect,
+            htmlFrameRasterizer: coordinator.htmlFrameRasterizer
         )
     }
 
@@ -151,5 +129,64 @@ struct EditorPreviewView: View {
     private var gradientEndPoint: UnitPoint {
         let point = bg.gradientUnitPoints.end
         return UnitPoint(x: point.x, y: point.y)
+    }
+}
+
+/// Isolated subview so 30Hz `currentTime` updates only invalidate subtitle text rendering
+/// without re-evaluating `MetalPreviewView`.
+private struct LiveSubtitlePreviewOverlay: View {
+    let coordinator: EditorCoordinator
+
+    var body: some View {
+        let style = coordinator.project.subtitleStyle
+        if style.enabled,
+           let activeCue = coordinator.project.subtitleCues.first(where: { $0.contains(coordinator.currentTime) }) {
+            GeometryReader { geo in
+                let scaledSize = max(11, min(32, style.fontSize * (geo.size.height / 720.0)))
+                let vMargin = max(8, geo.size.height * style.verticalMarginRatio)
+
+                VStack {
+                    if style.position == .bottom || style.position == .center {
+                        Spacer(minLength: 0)
+                    }
+
+                    VStack(spacing: 3) {
+                        Text(activeCue.primaryText)
+                            .font(.system(size: scaledSize, weight: .semibold))
+                            .foregroundStyle(color(from: style.textColor))
+                            .multilineTextAlignment(.center)
+
+                        if style.showBilingual,
+                           let secondary = activeCue.secondaryText,
+                           !secondary.isEmpty {
+                            Text(secondary)
+                                .font(.system(size: max(10, scaledSize * style.secondaryFontScale), weight: .medium))
+                                .foregroundStyle(color(from: style.secondaryTextColor))
+                                .multilineTextAlignment(.center)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background {
+                        if style.backgroundEnabled {
+                            RoundedRectangle(cornerRadius: style.backgroundCornerRadius * 0.6, style: .continuous)
+                                .fill(color(from: style.backgroundColor))
+                        }
+                    }
+                    .shadow(color: style.shadowEnabled ? .black.opacity(0.65) : .clear, radius: 3, y: 1)
+                    .frame(maxWidth: geo.size.width * style.maxWidthRatio)
+
+                    if style.position == .top || style.position == .center {
+                        Spacer(minLength: 0)
+                    }
+                }
+                .padding(.vertical, vMargin)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+
+    private func color(from c: CodableColor) -> Color {
+        Color(red: c.red, green: c.green, blue: c.blue, opacity: c.alpha)
     }
 }
