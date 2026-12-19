@@ -132,6 +132,26 @@ final class EditorProjectPersistenceTests: XCTestCase {
         XCTAssertEqual(try CapsoProjectBundle.loadBundle(at: bundle).project.motionBlur, .high)
     }
 
+    func testAspectRatioAndGradientAreSavedToHistoryAndBundles() throws {
+        let coordinator = makeHistoryCoordinator()
+        coordinator.mutateProject {
+            $0.backgroundStyle.enabled = true
+            $0.backgroundStyle.colorType = .gradient
+            $0.backgroundStyle.aspectRatio = .portrait4x5
+            $0.backgroundStyle.gradientFrom = BackgroundGradientPreset.forest.from
+            $0.backgroundStyle.gradientTo = BackgroundGradientPreset.forest.to
+            $0.backgroundStyle.gradientAngle = BackgroundGradientPreset.forest.angle
+        }
+        XCTAssertTrue(coordinator.flushPendingProjectSave())
+        XCTAssertEqual(try loadHistoryManifest().project.backgroundStyle, coordinator.project.backgroundStyle)
+
+        let bundle = dir.appendingPathComponent("Ratio.capso")
+        try coordinator.saveProjectBundle(to: bundle)
+        let loaded = try CapsoProjectBundle.loadBundle(at: bundle).project.backgroundStyle
+        XCTAssertEqual(loaded.aspectRatio, .portrait4x5)
+        XCTAssertTrue(BackgroundGradientPreset.forest.matches(loaded))
+    }
+
     // MARK: - Project bundles
 
     func testCursorSizeIsSavedToHistoryAndBundles() throws {

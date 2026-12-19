@@ -48,6 +48,84 @@ public struct CodableColor: Codable, Sendable, Equatable {
     public static let clay  = CodableColor(red: 0.710, green: 0.514, blue: 0.431) // #B5836E — muted terracotta
 }
 
+/// Proportions of the finished video. The canvas grows to reach them; the recording is never cropped.
+public enum VideoAspectRatio: String, Codable, CaseIterable, Sendable, Identifiable {
+    case auto
+    case widescreen16x9
+    case vertical9x16
+    case square1x1
+    case portrait4x5
+    case classic4x3
+
+    public var id: String { rawValue }
+
+    /// Width divided by height. `nil` keeps the recording's own proportions plus padding.
+    public var ratio: CGFloat? {
+        switch self {
+        case .auto: nil
+        case .widescreen16x9: 16.0 / 9.0
+        case .vertical9x16: 9.0 / 16.0
+        case .square1x1: 1.0
+        case .portrait4x5: 4.0 / 5.0
+        case .classic4x3: 4.0 / 3.0
+        }
+    }
+
+    public var displayName: String {
+        switch self {
+        case .auto: "Auto"
+        case .widescreen16x9: "16:9"
+        case .vertical9x16: "9:16"
+        case .square1x1: "1:1"
+        case .portrait4x5: "4:5"
+        case .classic4x3: "4:3"
+        }
+    }
+}
+
+/// Muted two-color diagonal backgrounds, in the same colors as the screenshot editor's.
+public enum BackgroundGradientPreset: String, Codable, CaseIterable, Sendable, Identifiable {
+    case linen
+    case sunset
+    case ocean
+    case forest
+    case dusk
+    case obsidian
+
+    public var id: String { rawValue }
+    public var displayName: String { rawValue.capitalized }
+    public var from: CodableColor { CodableColor(hex: hexes.from) }
+    public var to: CodableColor { CodableColor(hex: hexes.to) }
+    /// Top-left to bottom-right in `gradientUnitPoints`, matching the screenshot editor.
+    public var angle: Double { 45.0 }
+
+    private var hexes: (from: UInt32, to: UInt32) {
+        switch self {
+        case .linen: (0xF6F0E6, 0xDFCFB6)
+        case .sunset: (0xC98468, 0xF0CFA6)
+        case .ocean: (0x5F7F96, 0xB9CCD6)
+        case .forest: (0x3E5C4B, 0xA3B899)
+        case .dusk: (0x5A5C86, 0xB5A9BC)
+        case .obsidian: (0x4A4542, 0x161413)
+        }
+    }
+
+    /// Whether `style`'s gradient is this preset, whichever fill type is selected.
+    public func matches(_ style: BackgroundStyle) -> Bool {
+        style.gradientFrom == from && style.gradientTo == to && style.gradientAngle == angle
+    }
+}
+
+private extension CodableColor {
+    init(hex: UInt32) {
+        self.init(
+            red: Double((hex >> 16) & 0xFF) / 255,
+            green: Double((hex >> 8) & 0xFF) / 255,
+            blue: Double(hex & 0xFF) / 255
+        )
+    }
+}
+
 /// Describes the decorative background rendered behind the video in the editor output.
 public struct BackgroundStyle: Codable, Sendable, Equatable {
     /// Maximum corner radius exposed to the slider, expressed in SOURCE
@@ -82,6 +160,7 @@ public struct BackgroundStyle: Codable, Sendable, Equatable {
     public var shadowRadius: Double
     /// Opacity of the drop shadow (0–1).
     public var shadowOpacity: Double
+    public var aspectRatio: VideoAspectRatio = .auto
 
     public init(
         enabled: Bool = false,
@@ -94,7 +173,8 @@ public struct BackgroundStyle: Codable, Sendable, Equatable {
         cornerRadius: Double = 12.0,
         shadowEnabled: Bool = true,
         shadowRadius: Double = 15.0,
-        shadowOpacity: Double = 0.5
+        shadowOpacity: Double = 0.5,
+        aspectRatio: VideoAspectRatio = .auto
     ) {
         self.enabled = enabled
         self.colorType = colorType
@@ -107,6 +187,24 @@ public struct BackgroundStyle: Codable, Sendable, Equatable {
         self.shadowEnabled = shadowEnabled
         self.shadowRadius = shadowRadius
         self.shadowOpacity = shadowOpacity
+        self.aspectRatio = aspectRatio
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decode(Bool.self, forKey: .enabled)
+        colorType = try c.decode(BackgroundColorType.self, forKey: .colorType)
+        solidColor = try c.decode(CodableColor.self, forKey: .solidColor)
+        gradientFrom = try c.decode(CodableColor.self, forKey: .gradientFrom)
+        gradientTo = try c.decode(CodableColor.self, forKey: .gradientTo)
+        gradientAngle = try c.decode(Double.self, forKey: .gradientAngle)
+        padding = try c.decode(Double.self, forKey: .padding)
+        cornerRadius = try c.decode(Double.self, forKey: .cornerRadius)
+        shadowEnabled = try c.decode(Bool.self, forKey: .shadowEnabled)
+        shadowRadius = try c.decode(Double.self, forKey: .shadowRadius)
+        shadowOpacity = try c.decode(Double.self, forKey: .shadowOpacity)
+        // Projects saved before aspect ratios existed don't have one.
+        aspectRatio = try c.decodeIfPresent(VideoAspectRatio.self, forKey: .aspectRatio) ?? .auto
     }
 
     public func clampedCornerRadius(for frameSize: CGSize) -> Double {

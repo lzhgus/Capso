@@ -30,12 +30,18 @@ struct EditorPreviewView: View {
         return size.width / size.height
     }
 
-    /// Aspect ratio including background padding
+    /// The same layout the export uses, in source pixels.
+    private var canvasLayout: (canvasSize: CGSize, frameRect: CGRect) {
+        FrameCompositor.canvasLayout(
+            sourceSize: coordinator.project.videoSize, backgroundStyle: bg, outputScale: 1.0
+        )
+    }
+
+    /// Aspect ratio of the whole canvas, including the background
     private var compositeAspectRatio: CGFloat {
-        let size = coordinator.project.videoSize
-        guard size.height > 0 else { return 16.0 / 9.0 }
-        let pad = bg.padding * 2
-        return (size.width + pad) / (size.height + pad)
+        let size = canvasLayout.canvasSize
+        guard size.width > 0, size.height > 0 else { return 16.0 / 9.0 }
+        return size.width / size.height
     }
 
     var body: some View {
@@ -47,7 +53,7 @@ struct EditorPreviewView: View {
         // instead of the source's pixel range.
         if bg.enabled {
             GeometryReader { proxy in
-                let compositeSourceWidth = coordinator.project.videoSize.width + bg.padding * 2
+                let compositeSourceWidth = canvasLayout.canvasSize.width
                 let displayScale: CGFloat = compositeSourceWidth > 0
                     ? proxy.size.width / compositeSourceWidth
                     : 1.0
@@ -79,7 +85,7 @@ struct EditorPreviewView: View {
     //     inner image
     //       .clipShape(RoundedRectangle(cornerRadius: slider))
     //       .shadow(...)
-    //       .padding(bg.padding)
+    //       .padding(insets)
     //   }
 
     /// Metal preview configured for zoom-only (no background compositing).
@@ -92,7 +98,7 @@ struct EditorPreviewView: View {
     private func metalPreview(
         cornerRadius: CGFloat,
         backgroundStyle: EditorKit.BackgroundStyle = EditorKit.BackgroundStyle(enabled: false),
-        blurRegionPadding: CGFloat = 0
+        blurRegionInsets: EdgeInsets = EdgeInsets()
     ) -> some View {
         ZStack {
             MetalPreviewView(
@@ -114,7 +120,7 @@ struct EditorPreviewView: View {
             )
 
             BlurRegionOverlay(coordinator: coordinator)
-                .padding(blurRegionPadding)
+                .padding(blurRegionInsets)
         }
     }
 
@@ -126,7 +132,14 @@ struct EditorPreviewView: View {
     /// drawn in source space by `FrameCompositor`.
     private func previewWithBackground(displayScale: CGFloat) -> some View {
         let scaledCorner = frameCornerRadius * displayScale
-        let scaledPadding = bg.padding * displayScale
+        let (canvasSize, frameRect) = canvasLayout
+        // `frameRect` has a bottom-left origin.
+        let insets = EdgeInsets(
+            top: (canvasSize.height - frameRect.maxY) * displayScale,
+            leading: frameRect.minX * displayScale,
+            bottom: frameRect.minY * displayScale,
+            trailing: (canvasSize.width - frameRect.maxX) * displayScale
+        )
         let scaledShadowRadius = bg.shadowRadius * displayScale
         let drawsWholeCanvas = coordinator.project.hasVisibleCameraOverlay
         let showsShadow = bg.shadowEnabled && !drawsWholeCanvas
@@ -143,14 +156,14 @@ struct EditorPreviewView: View {
             metalPreview(
                 cornerRadius: drawsWholeCanvas ? 0 : scaledCorner,
                 backgroundStyle: drawsWholeCanvas ? bg : EditorKit.BackgroundStyle(enabled: false),
-                blurRegionPadding: drawsWholeCanvas ? scaledPadding : 0
+                blurRegionInsets: drawsWholeCanvas ? insets : EdgeInsets()
             )
             .shadow(
                 color: showsShadow ? .black.opacity(bg.shadowOpacity) : .clear,
                 radius: showsShadow ? scaledShadowRadius : 0,
                 y: showsShadow ? scaledShadowRadius * 0.3 : 0
             )
-            .padding(drawsWholeCanvas ? 0 : scaledPadding)
+            .padding(drawsWholeCanvas ? EdgeInsets() : insets)
         }
     }
 
@@ -169,23 +182,29 @@ struct EditorPreviewView: View {
                 endPoint: gradientEndPoint
             )
         case .liquidGlass:
-            // Second player view blurred as backdrop — same as before, proven to work
-            MetalPreviewView(
-                player: coordinator.player,
-                playerItem: coordinator.playerItem,
-                backgroundStyle: EditorKit.BackgroundStyle(enabled: false),
-                zoomSegments: [],
-                effectSegments: [],
-                videoSize: coordinator.project.videoSize,
-                cursorTimeline: nil,
-                cursorCIImage: nil,
-                cursorOverlayProvider: nil
-            )
-            .scaleEffect(1.15)
-            .blur(radius: 40)
-            .saturation(1.8)
-            .contrast(0.95)
-            .allowsHitTesting(false)
+            // Second player view blurred as backdrop. The overlay keeps its overflow
+            // from enlarging the canvas.
+            Color.clear
+                .overlay {
+                    MetalPreviewView(
+                        player: coordinator.player,
+                        playerItem: coordinator.playerItem,
+                        backgroundStyle: EditorKit.BackgroundStyle(enabled: false),
+                        zoomSegments: [],
+                        effectSegments: [],
+                        videoSize: coordinator.project.videoSize,
+                        cursorTimeline: nil,
+                        cursorCIImage: nil,
+                        cursorOverlayProvider: nil
+                    )
+                    .aspectRatio(videoAspectRatio, contentMode: .fill)
+                    .scaleEffect(1.15)
+                    .blur(radius: 40, opaque: true)
+                    .saturation(1.8)
+                    .contrast(0.95)
+                }
+                .clipped()
+                .allowsHitTesting(false)
         }
     }
 

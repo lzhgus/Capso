@@ -517,6 +517,43 @@ struct BackgroundStyleTests {
         let clamped = style.clampedCornerRadius(for: CGSize(width: 60, height: 40))
         #expect(clamped == 20)
     }
+
+    @Test("Styles saved without an aspect ratio still decode")
+    func decodesWithoutAspectRatio() throws {
+        let style = BackgroundStyle(
+            enabled: true, colorType: .gradient, gradientAngle: 90, padding: 33, cornerRadius: 7,
+            shadowEnabled: false, shadowRadius: 4, shadowOpacity: 0.2, aspectRatio: .square1x1
+        )
+        var json = try #require(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(style)) as? [String: Any]
+        )
+        #expect(json.removeValue(forKey: "aspectRatio") as? String == "square1x1")
+        let decoded = try JSONDecoder().decode(BackgroundStyle.self, from: JSONSerialization.data(withJSONObject: json))
+        var expected = style
+        expected.aspectRatio = .auto
+        #expect(decoded == expected)
+    }
+
+    @Test("Every aspect ratio round-trips through JSON", arguments: VideoAspectRatio.allCases)
+    func aspectRatioRoundTrip(ratio: VideoAspectRatio) throws {
+        let style = BackgroundStyle(aspectRatio: ratio)
+        #expect(try JSONDecoder().decode(BackgroundStyle.self, from: JSONEncoder().encode(style)) == style)
+    }
+
+    @Test("A gradient preset matches only its own colors and angle, also after saving")
+    func gradientPresets() throws {
+        for preset in BackgroundGradientPreset.allCases {
+            var style = BackgroundStyle(
+                gradientFrom: preset.from, gradientTo: preset.to, gradientAngle: preset.angle
+            )
+            style = try JSONDecoder().decode(BackgroundStyle.self, from: JSONEncoder().encode(style))
+            #expect(BackgroundGradientPreset.allCases.filter { $0.matches(style) } == [preset])
+            style.gradientAngle = 90
+            #expect(!preset.matches(style))
+            #expect(!preset.matches(.default))
+        }
+        #expect(BackgroundGradientPreset.linen.from == CodableColor(red: 246 / 255, green: 240 / 255, blue: 230 / 255))
+    }
 }
 
 // MARK: - CursorSmoothingConfig Suite

@@ -23,10 +23,11 @@ public final class FrameCompositor: Sendable {
 
     /// The pixel dimensions of the composited output image.
     ///
-    /// When `backgroundStyle.enabled` is `true` the canvas adds `2 × padding` to
-    /// both axes (scaled by `outputScale`).  Dimensions are always rounded up to the
-    /// nearest even integer so the result can be fed directly into a video encoder.
+    /// See `canvasLayout(sourceSize:backgroundStyle:outputScale:)`.
     public let outputSize: CGSize
+
+    /// Where the video frame sits on the canvas, with a bottom-left origin.
+    private let frameRect: CGRect
 
     // MARK: - Init
 
@@ -39,7 +40,7 @@ public final class FrameCompositor: Sendable {
         self.sourceSize = sourceSize
         self.backgroundStyle = backgroundStyle
         self.scale = outputScale
-        self.outputSize = Self.computeOutputSize(
+        (outputSize, frameRect) = Self.canvasLayout(
             sourceSize: sourceSize,
             backgroundStyle: backgroundStyle,
             outputScale: outputScale
@@ -325,16 +326,15 @@ public final class FrameCompositor: Sendable {
     // MARK: - Private: Background
 
     private func applyBackground(to frame: CIImage) -> CIImage {
-        let padding = CGFloat(backgroundStyle.padding) * scale
-        let canvasSize = outputSize
-        let canvasRect = CGRect(origin: .zero, size: canvasSize)
+        let canvasRect = CGRect(origin: .zero, size: outputSize)
 
-        // Position the frame centred inside the canvas (padding on all four sides).
-        let frameOrigin = CGPoint(x: padding, y: padding)
-        let frameRect = CGRect(origin: frameOrigin, size: sourceSize)
-
-        // 1. Optionally apply rounded corners to the frame image.
-        let roundedFrame = applyRoundedCorners(to: frame, frameRect: frameRect)
+        // 1. Position the frame on the canvas, optionally with rounded corners.
+        let cornerRadius = CGFloat(backgroundStyle.clampedCornerRadius(for: frameRect.size)) * scale
+        let mask = cornerRadius > 0 ? makeRoundedRectMask(rect: frameRect, radius: cornerRadius) : nil
+        let positioned = frame.transformed(
+            by: CGAffineTransform(translationX: frameRect.origin.x, y: frameRect.origin.y)
+        )
+        let roundedFrame = mask.map { positioned.masked(by: $0) } ?? positioned
 
         // 2. Optionally create a drop shadow underneath the frame.
         var composite: CIImage
@@ -343,7 +343,7 @@ public final class FrameCompositor: Sendable {
         let canvas = buildCanvas(in: canvasRect, sourceFrame: frame)
 
         if backgroundStyle.shadowEnabled && backgroundStyle.shadowOpacity > 0 {
-            let shadow = buildShadow(frameRect: frameRect)
+            let shadow = buildShadow(mask: mask).cropped(to: canvasRect)
             // shadow beneath canvas content, frame on top
             composite = roundedFrame
                 .composited(over: shadow)
@@ -353,34 +353,6 @@ public final class FrameCompositor: Sendable {
         }
 
         return composite.cropped(to: canvasRect)
-    }
-
-    /// Applies rounded corners to the frame by using `CIRoundedRectangleGenerator`
-    /// as a mask via `CIBlendWithMask`.
-    private func applyRoundedCorners(to frame: CIImage, frameRect: CGRect) -> CIImage {
-        let clampedRadius = backgroundStyle.clampedCornerRadius(for: frameRect.size)
-        let radius = CGFloat(clampedRadius) * scale
-        guard radius > 0 else {
-            // No rounding — just translate the frame to its canvas position.
-            return frame.transformed(by: CGAffineTransform(translationX: frameRect.origin.x, y: frameRect.origin.y))
-        }
-
-        // Translate the frame to its position on the canvas.
-        let positioned = frame.transformed(by: CGAffineTransform(translationX: frameRect.origin.x, y: frameRect.origin.y))
-
-        // Build the rounded-rect mask.
-        let mask = makeRoundedRectMask(rect: frameRect, radius: radius)
-
-        // CIBlendWithMask: composites `inputImage` over `inputBackgroundImage` using `inputMaskImage`.
-        // We want: `positioned` where mask is white, transparent elsewhere.
-        let transparent = CIImage.empty()
-        guard let blendFilter = CIFilter(name: "CIBlendWithMask") else {
-            return positioned
-        }
-        blendFilter.setValue(positioned, forKey: kCIInputImageKey)
-        blendFilter.setValue(transparent, forKey: kCIInputBackgroundImageKey)
-        blendFilter.setValue(mask, forKey: kCIInputMaskImageKey)
-        return blendFilter.outputImage ?? positioned
     }
 
     /// Creates a white "squircle" (continuous-corner) `CIImage` alpha mask.
@@ -487,29 +459,19 @@ public final class FrameCompositor: Sendable {
 
     // MARK: - Private: Shadow
 
-    private func buildShadow(frameRect: CGRect) -> CIImage {
+    /// A blurred silhouette of the frame. It must not be clamped before blurring:
+    /// that would leave nothing to fade out into.
+    private func buildShadow(mask: CIImage?) -> CIImage {
         let blurRadius = CGFloat(backgroundStyle.shadowRadius) * scale
-        let opacity = CGFloat(backgroundStyle.shadowOpacity)
+        let color = CIColor(red: 0, green: 0, blue: 0, alpha: CGFloat(backgroundStyle.shadowOpacity))
+        var silhouette = CIImage(color: color).cropped(to: frameRect)
+        if let mask { silhouette = silhouette.masked(by: mask) }
+        guard blurRadius > 0 else { return silhouette }
 
-        // Create a solid-black rectangle matching the frame footprint.
-        let shadowColor = CIColor(red: 0, green: 0, blue: 0, alpha: opacity)
-        let blackRect = CIImage(color: shadowColor).cropped(to: frameRect)
-
-        // Blur it to simulate a drop shadow.
-        guard blurRadius > 0,
-              let blurFilter = CIFilter(name: "CIGaussianBlur") else {
-            return blackRect
-        }
-        // Clamp before blur to prevent edge artifacts
-        let clamped = blackRect.clampedToExtent()
-        blurFilter.setValue(clamped, forKey: kCIInputImageKey)
-        blurFilter.setValue(blurRadius, forKey: kCIInputRadiusKey)
-        let blurred = blurFilter.outputImage ?? blackRect
-
-        // The blur expands the image; crop it back to a reasonable bounding region.
-        let expansion = blurRadius * 3
-        let shadowRect = frameRect.insetBy(dx: -expansion, dy: -expansion)
-        return blurred.cropped(to: shadowRect)
+        return silhouette
+            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: blurRadius])
+            // Same offset as the editor preview.
+            .transformed(by: CGAffineTransform(translationX: 0, y: -blurRadius * 0.3))
     }
 
     // MARK: - Private: Canvas
@@ -591,29 +553,46 @@ public final class FrameCompositor: Sendable {
         return gradient.cropped(to: rect)
     }
 
-    // MARK: - Private: Output size computation
+    // MARK: - Canvas layout
 
-    private static func computeOutputSize(
+    /// The canvas size and where the video frame sits on it, with a bottom-left origin.
+    ///
+    /// An enabled background adds `padding` on every side, then extends the shorter
+    /// axis to reach `aspectRatio`, so the frame is never cropped. Canvas dimensions
+    /// are even, as video encoders require.
+    public static func canvasLayout(
         sourceSize: CGSize,
         backgroundStyle: BackgroundStyle,
         outputScale: CGFloat
-    ) -> CGSize {
-        guard backgroundStyle.enabled else { return sourceSize }
+    ) -> (canvasSize: CGSize, frameRect: CGRect) {
+        guard backgroundStyle.enabled else { return (sourceSize, CGRect(origin: .zero, size: sourceSize)) }
 
         let padding = CGFloat(backgroundStyle.padding) * outputScale
-        let rawWidth  = sourceSize.width  + 2 * padding
-        let rawHeight = sourceSize.height + 2 * padding
-
-        // Round up to even numbers (required by most video codecs).
-        let w = CGFloat(Self.roundUpToEven(rawWidth))
-        let h = CGFloat(Self.roundUpToEven(rawHeight))
-        return CGSize(width: w, height: h)
+        var canvas = CGSize(
+            width: roundUpToEven(sourceSize.width + 2 * padding),
+            height: roundUpToEven(sourceSize.height + 2 * padding)
+        )
+        if let ratio = backgroundStyle.aspectRatio.ratio, canvas.height > 0 {
+            if canvas.width / canvas.height < ratio {
+                canvas.width = roundUpToEven(canvas.height * ratio)
+            } else {
+                canvas.height = roundUpToEven(canvas.width / ratio)
+            }
+        }
+        let origin = CGPoint(
+            x: ((canvas.width - sourceSize.width) / 2).rounded(),
+            y: ((canvas.height - sourceSize.height) / 2).rounded()
+        )
+        return (canvas, CGRect(origin: origin, size: sourceSize))
     }
 
-    /// Rounds a floating-point value up to the nearest even integer.
-    private static func roundUpToEven(_ value: CGFloat) -> Int {
-        let i = Int(ceil(value))
-        return i % 2 == 0 ? i : i + 1
+    private static func roundUpToEven(_ value: CGFloat) -> CGFloat {
+        ceilIgnoringRoundoff(value / 2) * 2
+    }
+
+    /// Keeps e.g. 1600.0000000000002 from becoming 1601.
+    private static func ceilIgnoringRoundoff(_ value: CGFloat) -> CGFloat {
+        ceil(value - 1e-6)
     }
 }
 

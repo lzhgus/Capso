@@ -295,14 +295,11 @@ enum GIFExporter {
         guard srcWidth > 0, srcHeight > 0 else { return nil }
 
         // Compute destination dimensions (downscale only — never upscale).
-        let scaleFactor: CGFloat
-        if maxWidth > 0 && CGFloat(srcWidth) > maxWidth {
-            scaleFactor = maxWidth / CGFloat(srcWidth)
-        } else {
-            scaleFactor = 1.0
-        }
-        let dstWidth = max(1, Int(round(CGFloat(srcWidth) * scaleFactor)))
-        let dstHeight = max(1, Int(round(CGFloat(srcHeight) * scaleFactor)))
+        let dstSize = ExportEncodingProfile.gifDimensions(
+            sourceSize: CGSize(width: srcWidth, height: srcHeight), maxWidth: maxWidth
+        )
+        let dstWidth = Int(dstSize.width)
+        let dstHeight = Int(dstSize.height)
 
         // Lock the pixel buffer for read so we can build a temporary
         // source CGImage that views its memory.
