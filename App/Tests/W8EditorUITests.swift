@@ -1966,6 +1966,152 @@ final class W8EditorUITests: XCTestCase {
         XCTAssertGreaterThan(coordinator.player.currentTime().seconds, 1.5)
     }
 
+    func testLivePlaybackHoldsStackedFreezeFramesAtInteriorTimestamp() async throws {
+        let videoURL = try await makeAudioVideoFixture(duration: 4.0)
+        defer { try? FileManager.default.removeItem(at: videoURL) }
+
+        let project = RecordingProject(
+            sourceVideoURL: videoURL,
+            showsCursor: false,
+            videoDuration: 4.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120),
+            freezeFrameSegments: [
+                FreezeFrameSegment(sourceTime: 0.5, duration: 0.25),
+                FreezeFrameSegment(sourceTime: 0.5, duration: 0.35),
+            ]
+        )
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            liveAudioMixBuilder: { _, _ in nil },
+            htmlFrameRasterizer: nil
+        )
+
+        let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+        defer { coordinator.pause() }
+
+        let initialSeekRevision = coordinator.seekRevision
+        coordinator.play(from: 0.2)
+
+        try await waitUntil(timeout: 5.0) {
+            coordinator.isHoldingFreezeFrame && coordinator.seekRevision > initialSeekRevision
+        }
+        let holdEnteredAt = ContinuousClock.now
+        let revisionAtFirstHold = coordinator.seekRevision
+        XCTAssertTrue(coordinator.isPlaying)
+        XCTAssertEqual(coordinator.currentTime, 0.5, accuracy: 1e-4)
+        XCTAssertEqual(coordinator.player.rate, 0.0, accuracy: 1e-4)
+
+        // Stay continuously held past the first 0.25s freeze (0.35s after entering hold; combined is 0.60s).
+        let midHoldDeadline = holdEnteredAt.advanced(by: .milliseconds(350))
+        while ContinuousClock.now < midHoldDeadline {
+            XCTAssertTrue(
+                coordinator.isHoldingFreezeFrame,
+                "Stacked freeze frames at 0.5s must remain continuously held past the first 0.25s segment"
+            )
+            XCTAssertEqual(coordinator.player.rate, 0.0, accuracy: 1e-4)
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertTrue(coordinator.isHoldingFreezeFrame)
+        XCTAssertEqual(coordinator.currentTime, 0.5, accuracy: 1e-4)
+
+        try await waitUntil(timeout: 5.0) { !coordinator.isHoldingFreezeFrame }
+        let totalHoldDuration = holdEnteredAt.duration(to: .now)
+        let totalHoldSeconds = Double(totalHoldDuration.components.seconds)
+            + Double(totalHoldDuration.components.attoseconds) / 1e18
+        XCTAssertGreaterThanOrEqual(
+            totalHoldSeconds,
+            0.55,
+            "Stacked freezes (0.25s + 0.35s) must hold for combined duration, got \(totalHoldSeconds)s"
+        )
+        XCTAssertGreaterThan(
+            coordinator.seekRevision,
+            revisionAtFirstHold,
+            "Second stacked freeze at 0.5s must have triggered before resuming"
+        )
+        XCTAssertFalse(coordinator.isHoldingFreezeFrame)
+        XCTAssertTrue(coordinator.isPlaying)
+        XCTAssertGreaterThan(coordinator.player.rate, 0.0)
+
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertFalse(coordinator.isHoldingFreezeFrame, "Stacked freezes must not re-trigger after resuming")
+        XCTAssertTrue(coordinator.isPlaying)
+        XCTAssertGreaterThan(coordinator.player.currentTime().seconds, 0.5)
+    }
+
+    func testLivePlaybackHoldsStackedFreezeFramesAtPlaybackStart() async throws {
+        let videoURL = try await makeAudioVideoFixture(duration: 4.0)
+        defer { try? FileManager.default.removeItem(at: videoURL) }
+
+        let project = RecordingProject(
+            sourceVideoURL: videoURL,
+            showsCursor: false,
+            videoDuration: 4.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120),
+            freezeFrameSegments: [
+                FreezeFrameSegment(sourceTime: 0.0, duration: 0.20),
+                FreezeFrameSegment(sourceTime: 0.0, duration: 0.25),
+            ]
+        )
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            liveAudioMixBuilder: { _, _ in nil },
+            htmlFrameRasterizer: nil
+        )
+
+        let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+        defer { coordinator.pause() }
+
+        let initialSeekRevision = coordinator.seekRevision
+        coordinator.play()
+
+        try await waitUntil(timeout: 5.0) {
+            coordinator.isHoldingFreezeFrame && coordinator.seekRevision > initialSeekRevision
+        }
+        let holdEnteredAt = ContinuousClock.now
+        let revisionAtFirstHold = coordinator.seekRevision
+        XCTAssertTrue(coordinator.isPlaying)
+        XCTAssertEqual(coordinator.currentTime, 0.0, accuracy: 1e-4)
+        XCTAssertEqual(coordinator.player.rate, 0.0, accuracy: 1e-4)
+
+        // Stay continuously held past the first 0.20s freeze (0.28s after entering hold; combined is 0.45s).
+        let midHoldDeadline = holdEnteredAt.advanced(by: .milliseconds(280))
+        while ContinuousClock.now < midHoldDeadline {
+            XCTAssertTrue(
+                coordinator.isHoldingFreezeFrame,
+                "Stacked freeze frames at 0.0s must remain continuously held past the first 0.20s segment"
+            )
+            XCTAssertEqual(coordinator.player.rate, 0.0, accuracy: 1e-4)
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertTrue(coordinator.isHoldingFreezeFrame)
+        XCTAssertEqual(coordinator.currentTime, 0.0, accuracy: 1e-4)
+
+        try await waitUntil(timeout: 5.0) { !coordinator.isHoldingFreezeFrame }
+        let totalHoldDuration = holdEnteredAt.duration(to: .now)
+        let totalHoldSeconds = Double(totalHoldDuration.components.seconds)
+            + Double(totalHoldDuration.components.attoseconds) / 1e18
+        XCTAssertGreaterThanOrEqual(
+            totalHoldSeconds,
+            0.40,
+            "Stacked freezes at 0.0s (0.20s + 0.25s) must hold for combined duration, got \(totalHoldSeconds)s"
+        )
+        XCTAssertGreaterThan(
+            coordinator.seekRevision,
+            revisionAtFirstHold,
+            "Second stacked freeze at 0.0s must have triggered before resuming"
+        )
+        XCTAssertFalse(coordinator.isHoldingFreezeFrame)
+        XCTAssertTrue(coordinator.isPlaying)
+        XCTAssertGreaterThan(coordinator.player.rate, 0.0)
+
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertFalse(coordinator.isHoldingFreezeFrame, "Stacked start freezes must not re-trigger after resuming")
+        XCTAssertTrue(coordinator.isPlaying)
+        XCTAssertGreaterThan(coordinator.player.currentTime().seconds, 0.0)
+    }
+
     func testAudioSliderDragCoalescesIntoSingleUndoStepAndClearsRedoHistory() {
         let project = RecordingProject(
             sourceVideoURL: URL(fileURLWithPath: "/tmp/audio-undo-drag.mov"),

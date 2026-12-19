@@ -288,6 +288,61 @@ struct TimelineMapTests {
         #expect(headTrimMap.freezeSegment(at: 0.5)?.id == headBoundaryFreeze.id)
     }
 
+    @Test("freezeSegment(at:excluding:) and crossedFreezeSegment(from:to:excluding:) yield stacked freezes sequentially in input order")
+    func stackedFreezesAtSameTimestampExcludingPlayedIDs() {
+        let first = FreezeFrameSegment(sourceTime: 3.0, duration: 2.0)
+        let second = FreezeFrameSegment(sourceTime: 3.0, duration: 3.0)
+        let third = FreezeFrameSegment(sourceTime: 3.0, duration: 1.5)
+        let later = FreezeFrameSegment(sourceTime: 6.0, duration: 1.0)
+
+        let map = TimelineMap(
+            sourceDuration: 10.0,
+            freezeFrames: [first, second, third, later]
+        )
+
+        // Stacked freezes at 3.0s emit sequentially in output slices (2.0 + 3.0 + 1.5 = 6.5s).
+        let freezeSlices = map.compositionSlices().filter { $0.kind == .freezeFrame && abs($0.sourceStart - 3.0) < 1e-9 }
+        #expect(freezeSlices.count == 3)
+        #expect(abs(freezeSlices[0].outputDuration - 2.0) < 1e-9)
+        #expect(abs(freezeSlices[1].outputDuration - 3.0) < 1e-9)
+        #expect(abs(freezeSlices[2].outputDuration - 1.5) < 1e-9)
+
+        // freezeSegment(at:excluding:) yields first -> second -> third -> nil in exact input order.
+        var excluded: Set<UUID> = []
+        let at1 = map.freezeSegment(at: 3.0, excluding: excluded)
+        #expect(at1?.id == first.id)
+        excluded.insert(first.id)
+
+        let at2 = map.freezeSegment(at: 3.0, excluding: excluded)
+        #expect(at2?.id == second.id)
+        excluded.insert(second.id)
+
+        let at3 = map.freezeSegment(at: 3.0, excluding: excluded)
+        #expect(at3?.id == third.id)
+        excluded.insert(third.id)
+
+        #expect(map.freezeSegment(at: 3.0, excluding: excluded) == nil)
+
+        // crossedFreezeSegment(from:to:excluding:) also yields first -> second -> third -> nil in input order.
+        var crossedExcluded: Set<UUID> = []
+        let cross1 = map.crossedFreezeSegment(from: 2.8, to: 3.1, excluding: crossedExcluded)
+        #expect(cross1?.id == first.id)
+        crossedExcluded.insert(first.id)
+
+        let cross2 = map.crossedFreezeSegment(from: 2.8, to: 3.1, excluding: crossedExcluded)
+        #expect(cross2?.id == second.id)
+        crossedExcluded.insert(second.id)
+
+        let cross3 = map.crossedFreezeSegment(from: 2.8, to: 3.1, excluding: crossedExcluded)
+        #expect(cross3?.id == third.id)
+        crossedExcluded.insert(third.id)
+
+        #expect(map.crossedFreezeSegment(from: 2.8, to: 3.1, excluding: crossedExcluded) == nil)
+
+        // Later freeze at 6.0s remains unaffected when 3.0s freezes are excluded.
+        #expect(map.crossedFreezeSegment(from: 5.5, to: 6.2, excluding: crossedExcluded)?.id == later.id)
+    }
+
     @Test("remapSubtitleCues shifts cues across head cuts, clips overlaps, and drops fully cut cues")
     func remapSubtitleCuesHeadAndTailCuts() {
         // Source 10s, cut head [0, 2] and tail [8, 10] -> kept [2, 8] mapped to output [0, 6].

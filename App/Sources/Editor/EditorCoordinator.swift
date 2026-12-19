@@ -331,7 +331,7 @@ final class EditorCoordinator {
     @ObservationIgnored private var audioMixGeneration: UInt64 = 0
     @ObservationIgnored private var subtitleCuesRevision: UInt64 = 0
     @ObservationIgnored private var appliedLiveAudioTimePitchAlgorithm: AVAudioTimePitchAlgorithm?
-    @ObservationIgnored private var lastTriggeredFreezeID: UUID?
+    @ObservationIgnored private var triggeredFreezeIDs: Set<UUID> = []
     let playerItem: AVPlayerItem
 
     @ObservationIgnored private var sortedTrimRegions: [TrimRegion] = []
@@ -556,7 +556,7 @@ final class EditorCoordinator {
         seekCoalescer?.cancelPending()
         playbackGeneration &+= 1
         let expectedGeneration = playbackGeneration
-        lastTriggeredFreezeID = nil
+        triggeredFreezeIDs.removeAll()
 
         let cmTime = CMTime(seconds: playFrom, preferredTimescale: 600)
         let capturedTime = playFrom
@@ -569,7 +569,10 @@ final class EditorCoordinator {
                 let mapper = TimelineMap(project: self.project)
                 self.syncLivePlaybackPitch(at: capturedTime, mapper: mapper)
                 self.isPlaying = true
-                if let initialFreeze = mapper.freezeSegment(at: capturedTime) {
+                if let initialFreeze = mapper.freezeSegment(
+                    at: capturedTime,
+                    excluding: self.triggeredFreezeIDs
+                ) {
                     self.currentTime = initialFreeze.sourceTime
                     self.lastObservedPlaybackTime = initialFreeze.sourceTime
                     self.triggerFreezeHold(for: initialFreeze)
@@ -596,7 +599,7 @@ final class EditorCoordinator {
         playbackGeneration &+= 1
         currentTime = adjusted
         lastObservedPlaybackTime = adjusted
-        lastTriggeredFreezeID = nil
+        triggeredFreezeIDs.removeAll()
         syncLivePlaybackPitch(at: adjusted)
         seekCoalescer?.requestSeek(to: adjusted, exact: exact)
     }
@@ -636,9 +639,10 @@ final class EditorCoordinator {
     }
 
     private func triggerFreezeHold(for segment: FreezeFrameSegment) {
-        cancelFreezeHold()
+        freezeHoldTask?.cancel()
+        freezeHoldTask = nil
         seekCoalescer?.cancelPending()
-        lastTriggeredFreezeID = segment.id
+        triggeredFreezeIDs.insert(segment.id)
         isHoldingFreezeFrame = true
         player.pause()
         let holdGeneration = playbackGeneration
@@ -671,6 +675,15 @@ final class EditorCoordinator {
                 return
             }
             let mapper = TimelineMap(project: self.project)
+            if let nextSameTimeFreeze = mapper.freezeSegment(
+                at: segment.sourceTime,
+                excluding: self.triggeredFreezeIDs
+            ) {
+                self.currentTime = nextSameTimeFreeze.sourceTime
+                self.lastObservedPlaybackTime = nextSameTimeFreeze.sourceTime
+                self.triggerFreezeHold(for: nextSameTimeFreeze)
+                return
+            }
             let resumeTarget = self.skipTrimRegions(from: segment.sourceTime)
             if resumeTarget >= self.effectiveEndTime - 0.03 {
                 self.pause()
@@ -678,8 +691,10 @@ final class EditorCoordinator {
                 return
             }
             if resumeTarget - segment.sourceTime > 0.05 {
-                if let exitFreeze = mapper.freezeSegment(at: resumeTarget),
-                   self.lastTriggeredFreezeID != exitFreeze.id {
+                if let exitFreeze = mapper.freezeSegment(
+                    at: resumeTarget,
+                    excluding: self.triggeredFreezeIDs
+                ) {
                     self.currentTime = exitFreeze.sourceTime
                     self.lastObservedPlaybackTime = exitFreeze.sourceTime
                     self.triggerFreezeHold(for: exitFreeze)
@@ -2307,8 +2322,11 @@ final class EditorCoordinator {
                 let mapper = TimelineMap(project: self.project)
                 let adjusted = self.skipTrimRegions(from: time)
                 if adjusted - time > 0.05 {
-                    if let entryFreeze = mapper.crossedFreezeSegment(from: self.lastObservedPlaybackTime, to: time),
-                       self.lastTriggeredFreezeID != entryFreeze.id {
+                    if let entryFreeze = mapper.crossedFreezeSegment(
+                        from: self.lastObservedPlaybackTime,
+                        to: time,
+                        excluding: self.triggeredFreezeIDs
+                    ) {
                         self.currentTime = entryFreeze.sourceTime
                         self.lastObservedPlaybackTime = entryFreeze.sourceTime
                         self.triggerFreezeHold(for: entryFreeze)
@@ -2319,8 +2337,10 @@ final class EditorCoordinator {
                         self.currentTime = self.effectiveEndTime
                         return
                     }
-                    if let exitFreeze = mapper.freezeSegment(at: adjusted),
-                       self.lastTriggeredFreezeID != exitFreeze.id {
+                    if let exitFreeze = mapper.freezeSegment(
+                        at: adjusted,
+                        excluding: self.triggeredFreezeIDs
+                    ) {
                         self.currentTime = exitFreeze.sourceTime
                         self.lastObservedPlaybackTime = exitFreeze.sourceTime
                         self.triggerFreezeHold(for: exitFreeze)
@@ -2331,8 +2351,11 @@ final class EditorCoordinator {
                 }
 
                 // Check if playback crossed a FreezeFrameSegment
-                if let freeze = mapper.crossedFreezeSegment(from: self.lastObservedPlaybackTime, to: time),
-                   self.lastTriggeredFreezeID != freeze.id {
+                if let freeze = mapper.crossedFreezeSegment(
+                    from: self.lastObservedPlaybackTime,
+                    to: time,
+                    excluding: self.triggeredFreezeIDs
+                ) {
                     self.currentTime = freeze.sourceTime
                     self.lastObservedPlaybackTime = freeze.sourceTime
                     self.triggerFreezeHold(for: freeze)

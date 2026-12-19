@@ -277,7 +277,17 @@ public struct TimelineMap: Sendable, Equatable {
         self.slices = compiledSlices
         self.outputDuration = outputCursor
         self.cutBoundariesInOutputTime = cutBoundaries
-        self.freezeFrameSegments = freezeFrames.sorted { $0.sourceTime < $1.sourceTime }
+        self.freezeFrameSegments = freezeFrames.enumerated().compactMap { index, seg -> (Int, FreezeFrameSegment)? in
+            guard seg.sourceTime.isFinite, seg.duration.isFinite, seg.duration > Self.epsilon else {
+                return nil
+            }
+            return (index, seg)
+        }.sorted { lhs, rhs in
+            if lhs.1.sourceTime != rhs.1.sourceTime {
+                return lhs.1.sourceTime < rhs.1.sourceTime
+            }
+            return lhs.0 < rhs.0
+        }.map(\.1)
     }
 
     /// Convenience initializer extracting timeline inputs from a `RecordingProject`.
@@ -412,14 +422,16 @@ public struct TimelineMap: Sendable, Equatable {
     }
 
     /// Returns the first non-trimmed freeze frame segment whose `sourceTime` matches `sourceTime`
-    /// within `tolerance`.
+    /// within `tolerance`, skipping any segment whose `id` is in `excludedIDs`.
     public func freezeSegment(
         at sourceTime: TimeInterval,
-        tolerance: TimeInterval = 1e-4
+        tolerance: TimeInterval = 1e-4,
+        excluding excludedIDs: Set<UUID> = []
     ) -> FreezeFrameSegment? {
         guard sourceTime.isFinite, tolerance.isFinite, tolerance >= 0 else { return nil }
         return freezeFrameSegments.first { seg in
-            guard seg.duration > 0,
+            guard !excludedIDs.contains(seg.id),
+                  seg.duration > 0,
                   abs(seg.sourceTime - sourceTime) <= tolerance else {
                 return false
             }
@@ -427,14 +439,17 @@ public struct TimelineMap: Sendable, Equatable {
         }
     }
 
-    /// Returns the first non-trimmed freeze frame segment whose `sourceTime` falls in `(previousTime, currentTime]`.
+    /// Returns the first non-trimmed freeze frame segment whose `sourceTime` falls in `(previousTime, currentTime]`,
+    /// skipping any segment whose `id` is in `excludedIDs`.
     public func crossedFreezeSegment(
         from previousTime: TimeInterval,
-        to currentTime: TimeInterval
+        to currentTime: TimeInterval,
+        excluding excludedIDs: Set<UUID> = []
     ) -> FreezeFrameSegment? {
         guard currentTime >= previousTime else { return nil }
         return freezeFrameSegments.first { seg in
-            guard seg.duration > 0,
+            guard !excludedIDs.contains(seg.id),
+                  seg.duration > 0,
                   seg.sourceTime > previousTime,
                   seg.sourceTime <= currentTime else {
                 return false
