@@ -97,6 +97,8 @@ final class EditorCoordinator {
     @ObservationIgnored var onRestoreFocus: (() -> Void)?
 
     func closeEditor() {
+        waveformTask?.cancel()
+        normalizationTask?.cancel()
         flushPendingProjectSave()
         onClose?()
     }
@@ -158,7 +160,8 @@ final class EditorCoordinator {
             }
             sourceAudioTracks = tracks
             if project.audioTracks.isEmpty { project.audioTracks = mixes }
-            applyAudioMixToPlayer()
+            refreshAudioNormalization()
+            if hasAudio { loadWaveform() }
         }
     }
 
@@ -180,6 +183,8 @@ final class EditorCoordinator {
     }
 
     deinit {
+        waveformTask?.cancel()
+        normalizationTask?.cancel()
         if let timeObserver {
             player.removeTimeObserver(timeObserver)
         }
@@ -256,7 +261,10 @@ final class EditorCoordinator {
             cachedZoomInterpolator = nil
         }
         if previous.zoomSegments != next.zoomSegments { cachedZoomInterpolator = nil }
-        if previous.audioTracks != next.audioTracks { applyAudioMixToPlayer() }
+        if previous.audioTracks != next.audioTracks || previous.normalizeAudio != next.normalizeAudio
+            || (next.normalizeAudio && previous.audibleRanges != next.audibleRanges) {
+            refreshAudioNormalization()
+        }
         scheduleAutoSave()
     }
 
@@ -382,8 +390,72 @@ final class EditorCoordinator {
         }
     }
 
+    func setNormalizeAudio(_ enabled: Bool) {
+        mutateProject { $0.normalizeAudio = enabled }
+    }
+
+    private(set) var waveformData: AudioWaveformData = .empty
+    private(set) var normalizationPlan: AudioNormalizationPlan = .identity
+    private(set) var isAnalyzingNormalization: Bool = false
+    @ObservationIgnored private var waveformTask: Task<Void, Never>?
+    @ObservationIgnored private var normalizationTask: Task<Void, Never>?
+
+    /// The waveform as it sounds with the current mix, 0–1.
+    var displayedWaveformAmplitudes: [Float] {
+        waveformData.mixedAmplitudes(
+            audioTracks: project.audioTracks,
+            gain: project.normalizeAudio ? normalizationPlan.linearGain : 1,
+            applyLimiter: project.normalizeAudio
+        )
+    }
+
+    private func loadWaveform() {
+        let url = project.sourceVideoURL
+        waveformTask?.cancel()
+        waveformTask = Task { [weak self] in
+            do {
+                let data = try await AudioWaveformExtractor.extract(from: url, bucketCount: 240)
+                guard !Task.isCancelled else { return }
+                self?.waveformData = data
+            } catch {
+                guard !Task.isCancelled else { return }
+                NSLog("[Capso] Failed to read the waveform: %@", String(describing: error))
+            }
+        }
+    }
+
+    /// Updates the player's mix, and measures the loudness again if it is being normalized.
+    /// Until that is done the previous gain stays.
+    private func refreshAudioNormalization() {
+        normalizationTask?.cancel()
+        normalizationTask = nil
+        isAnalyzingNormalization = project.normalizeAudio
+        if !project.normalizeAudio { normalizationPlan = .identity }
+        applyAudioMixToPlayer()
+        guard project.normalizeAudio else { return }
+
+        let project = project
+        normalizationTask = Task { [weak self] in
+            // Dragging a volume slider or trim handle gets here on every tick.
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !Task.isCancelled else { return }
+            var plan = AudioNormalizationPlan.identity
+            do {
+                plan = try await AudioNormalizer.analyze(
+                    url: project.sourceVideoURL, audioTracks: project.audioTracks, keptRanges: project.audibleRanges
+                )
+            } catch {
+                if !Task.isCancelled { NSLog("[Capso] Failed to measure loudness: %@", String(describing: error)) }
+            }
+            guard !Task.isCancelled, let self else { return }
+            normalizationPlan = plan
+            isAnalyzingNormalization = false
+            applyAudioMixToPlayer()
+        }
+    }
+
     private func applyAudioMixToPlayer() {
-        guard project.hasCustomAudioMix else {
+        guard project.hasCustomAudioMix || project.normalizeAudio else {
             playerItem.audioMix = nil
             return
         }
@@ -391,7 +463,13 @@ final class EditorCoordinator {
         mix.inputParameters = sourceAudioTracks.enumerated().map { index, track in
             let parameters = AVMutableAudioMixInputParameters(track: track)
             let volume = project.audioTracks.first { $0.id == index }?.effectiveVolume ?? 1
-            parameters.setVolume(volume, at: .zero)
+            if !normalizationPlan.isIdentity, volume > 0,
+               let tap = AudioGainTap.makeTap(gain: volume * normalizationPlan.linearGain) {
+                parameters.setVolume(1, at: .zero)
+                parameters.audioTapProcessor = tap
+            } else {
+                parameters.setVolume(volume, at: .zero)
+            }
             return parameters
         }
         playerItem.audioMix = mix
@@ -1085,6 +1163,7 @@ final class EditorCoordinator {
                     quality: quality,
                     codec: codec,
                     audioMix: project.audioTracks,
+                    normalizeAudio: project.normalizeAudio,
                     destination: destination,
                     progress: progress,
                     status: status
@@ -1108,7 +1187,8 @@ final class EditorCoordinator {
                 quality: quality,
                 codec: codec,
                 destination: destination,
-                audioMix: project.audioTracks
+                audioMix: project.audioTracks,
+                normalizeAudio: project.normalizeAudio
             ),
             progress: progress,
             status: status
@@ -1146,6 +1226,7 @@ final class EditorCoordinator {
                 quality: quality,
                 codec: codec,
                 audioMix: project.audioTracks,
+                normalizeAudio: project.normalizeAudio,
                 progress: progress,
                 status: status
             )

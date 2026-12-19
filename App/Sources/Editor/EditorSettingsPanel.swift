@@ -449,11 +449,53 @@ struct EditorSettingsPanel: View {
                 }
                 if coordinator.hasAudio {
                     cardDivider
+                    normalizeAudioRow
+                    cardDivider
                     cutSilencesRow
                 }
             }
             .disabled(coordinator.isExporting)
         }
+    }
+
+    private var normalizeAudioRow: some View {
+        let isEnabled = !coordinator.project.isAllAudioMuted && !coordinator.isExporting
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .center) {
+                Text("Normalize Audio")
+                    .font(.system(size: 13))
+                Spacer()
+                Toggle(isOn: Binding(
+                    get: { coordinator.project.normalizeAudio },
+                    set: { coordinator.setNormalizeAudio($0) }
+                )) {
+                    Text("Normalize Audio")
+                }
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .accessibilityLabel(Text("Normalize Audio"))
+            }
+
+            Text(normalizeAudioSubtext)
+                .font(.system(size: 11))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .disabled(!isEnabled)
+        .opacity(isEnabled ? 1.0 : 0.4)
+    }
+
+    private var normalizeAudioSubtext: String {
+        guard coordinator.project.normalizeAudio else {
+            return String(localized: "Balances volume to -16 dBFS without clipping.")
+        }
+        if coordinator.isAnalyzingNormalization { return String(localized: "Analyzing audio loudness…") }
+        let plan = coordinator.normalizationPlan
+        guard !plan.isIdentity else { return String(localized: "Already balanced") }
+        let gain = plan.gainDecibels.formatted(.number.precision(.fractionLength(1)).sign(strategy: .always()))
+        return String(localized: "Balanced (\(gain) dB, peak-limited)")
     }
 
     private var cutSilencesRow: some View {
