@@ -124,7 +124,12 @@ final class MetalPreviewRenderer: NSObject {
     private let htmlRefreshMinInterval: TimeInterval = 1.0 / 30.0
     private var isHTMLRefreshInFlight = false
     private var htmlRefreshGeneration: UInt64 = 0
+    private var inFlightHTMLGeneration: UInt64 = 0
+    private var inFlightHTMLTime: TimeInterval = .nan
+    private var needsTrailingHTMLRefresh = false
+    private var pendingHTMLRefreshTime: TimeInterval?
     private var htmlRefreshTask: Task<Void, Never>?
+    private var htmlThrottleTimerTask: Task<Void, Never>?
 
     /// Last raw (unprocessed) frame — kept so we can re-composite when settings change while paused.
     private var lastRawFrame: CIImage?
@@ -160,6 +165,7 @@ final class MetalPreviewRenderer: NSObject {
     var currentOutputScale: CGFloat { lastOutputScale }
     var currentCompositorOutputSize: CGSize? { compositor?.outputSize }
     var debugLastFrameTime: TimeInterval { lastFrameTime }
+    var debugCachedHTMLOverlayCount: Int { cachedHTMLOverlays.count }
 
     private var hasTimeVaryingOverlays: Bool {
         cursorTimeline != nil ||
@@ -206,7 +212,12 @@ final class MetalPreviewRenderer: NSObject {
     func teardown() {
         htmlRefreshTask?.cancel()
         htmlRefreshTask = nil
+        htmlThrottleTimerTask?.cancel()
+        htmlThrottleTimerTask = nil
         isHTMLRefreshInFlight = false
+        inFlightHTMLTime = .nan
+        needsTrailingHTMLRefresh = false
+        pendingHTMLRefreshTime = nil
         htmlRefreshGeneration &+= 1
         cachedHTMLOverlays.removeAll()
     }
@@ -343,8 +354,21 @@ final class MetalPreviewRenderer: NSObject {
         htmlOverlayEffects = nextHTMLEffects
 
         if htmlChanged {
-            cachedHTMLOverlays.removeAll()
+            let activeIDs = Set(nextHTMLEffects.map(\.id))
+            cachedHTMLOverlays.removeAll { !activeIDs.contains($0.id) }
+            htmlRefreshGeneration &+= 1
             lastHTMLRefreshUptime = 0
+            if nextHTMLEffects.isEmpty {
+                needsTrailingHTMLRefresh = false
+                pendingHTMLRefreshTime = nil
+                htmlThrottleTimerTask?.cancel()
+                htmlThrottleTimerTask = nil
+            } else if isHTMLRefreshInFlight {
+                needsTrailingHTMLRefresh = true
+                pendingHTMLRefreshTime = pendingHTMLRefreshTime ?? lastFrameTime
+            } else if let view = idleView {
+                scheduleHTMLOverlayRefreshIfNeeded(at: lastFrameTime, in: view)
+            }
         }
         markCompositingDirty()
         return true
@@ -383,7 +407,12 @@ final class MetalPreviewRenderer: NSObject {
         if rasterizer == nil {
             htmlRefreshTask?.cancel()
             htmlRefreshTask = nil
+            htmlThrottleTimerTask?.cancel()
+            htmlThrottleTimerTask = nil
             isHTMLRefreshInFlight = false
+            needsTrailingHTMLRefresh = false
+            pendingHTMLRefreshTime = nil
+            htmlRefreshGeneration &+= 1
             cachedHTMLOverlays.removeAll()
         }
     }
@@ -418,13 +447,21 @@ final class MetalPreviewRenderer: NSObject {
         cachedRasterizedFrame = nil
     }
 
-    /// Schedules an asynchronous HTML overlay rasterization pass throttled to at most 30fps.
-    /// Ready for W7's `HTMLMotionRasterizer` injected in W9.
+    /// Schedules an asynchronous HTML overlay rasterization pass throttled to at most 30fps,
+    /// coalescing any edits or seeks that arrive while a snapshot is in flight or throttled
+    /// into an immediate trailing refresh with the latest payload and timestamp.
     private func scheduleHTMLOverlayRefreshIfNeeded(at time: TimeInterval, in view: MTKView) {
-        guard let rasterizer = htmlFrameRasterizer else { return }
+        if idleView == nil {
+            idleView = view
+        }
+        guard htmlFrameRasterizer != nil else { return }
 
         let activeSegments = htmlOverlayEffects.filter { $0.contains(time) }
         if activeSegments.isEmpty {
+            needsTrailingHTMLRefresh = false
+            pendingHTMLRefreshTime = nil
+            htmlThrottleTimerTask?.cancel()
+            htmlThrottleTimerTask = nil
             if !cachedHTMLOverlays.isEmpty {
                 cachedHTMLOverlays.removeAll()
                 markCompositingDirty()
@@ -432,33 +469,80 @@ final class MetalPreviewRenderer: NSObject {
             return
         }
 
-        let now = ProcessInfo.processInfo.systemUptime
-        guard !isHTMLRefreshInFlight, (now - lastHTMLRefreshUptime) >= htmlRefreshMinInterval else {
+        if isHTMLRefreshInFlight {
+            let timeChanged = !inFlightHTMLTime.isFinite || abs(time - inFlightHTMLTime) > 1e-4
+            let generationChanged = htmlRefreshGeneration != inFlightHTMLGeneration
+            if timeChanged || generationChanged {
+                needsTrailingHTMLRefresh = true
+                pendingHTMLRefreshTime = time
+            }
             return
         }
 
-        lastHTMLRefreshUptime = now
-        isHTMLRefreshInFlight = true
-        htmlRefreshGeneration &+= 1
-        let generation = htmlRefreshGeneration
+        let now = ProcessInfo.processInfo.systemUptime
+        let elapsed = now - lastHTMLRefreshUptime
+        if elapsed < htmlRefreshMinInterval {
+            needsTrailingHTMLRefresh = true
+            pendingHTMLRefreshTime = time
+            if htmlThrottleTimerTask == nil {
+                let remaining = max(0.001, htmlRefreshMinInterval - elapsed)
+                htmlThrottleTimerTask = Task { @MainActor [weak self, weak view] in
+                    try? await Task.sleep(for: .seconds(remaining))
+                    guard let self, !Task.isCancelled else { return }
+                    self.htmlThrottleTimerTask = nil
+                    guard !self.isHTMLRefreshInFlight, self.needsTrailingHTMLRefresh else { return }
+                    let followUpTime = self.pendingHTMLRefreshTime ?? self.lastFrameTime
+                    self.needsTrailingHTMLRefresh = false
+                    self.pendingHTMLRefreshTime = nil
+                    if let targetView = view ?? self.idleView {
+                        self.startHTMLOverlayRefresh(at: followUpTime, in: targetView)
+                    }
+                }
+            }
+            return
+        }
+
+        needsTrailingHTMLRefresh = false
+        pendingHTMLRefreshTime = nil
+        startHTMLOverlayRefresh(at: time, in: view)
+    }
+
+    private func startHTMLOverlayRefresh(at time: TimeInterval, in view: MTKView) {
+        htmlThrottleTimerTask?.cancel()
+        htmlThrottleTimerTask = nil
+
+        guard let rasterizer = htmlFrameRasterizer else { return }
+
+        let activeSegments = htmlOverlayEffects.filter { $0.contains(time) }
+        if activeSegments.isEmpty {
+            if !cachedHTMLOverlays.isEmpty {
+                cachedHTMLOverlays.removeAll()
+                markCompositingDirty()
+                needsDrawableRedraw = true
+                if !isPlaying {
+                    requestPausedDraw(in: view)
+                }
+            }
+            return
+        }
+
         let canvasSize = compositor?.outputSize ?? (lastSourceSize.width > 0 ? lastSourceSize : view.drawableSize)
         guard canvasSize.width > 0, canvasSize.height > 0 else {
-            isHTMLRefreshInFlight = false
             return
         }
 
-        let workItems: [(id: UUID, payload: HTMLOverlayPayload, localTime: TimeInterval, duration: TimeInterval, renderSize: CGSize)] = activeSegments.compactMap { seg in
+        lastHTMLRefreshUptime = ProcessInfo.processInfo.systemUptime
+        isHTMLRefreshInFlight = true
+        let generation = htmlRefreshGeneration
+        inFlightHTMLGeneration = generation
+        inFlightHTMLTime = time
+
+        let workItems: [(id: UUID, payload: HTMLOverlayPayload, localTime: TimeInterval, duration: TimeInterval)] = activeSegments.compactMap { seg in
             guard case .htmlOverlay(let payload) = seg.payload else { return nil }
             let localTime = max(0, time - seg.startTime)
-            let targetRect = payload.rect.cgRect(in: canvasSize)
-            let renderSize = CGSize(
-                width: max(1, targetRect.width.rounded()),
-                height: max(1, targetRect.height.rounded())
-            )
-            return (seg.id, payload, localTime, max(0.01, seg.duration), renderSize)
+            return (seg.id, payload, localTime, max(0.01, seg.duration))
         }
 
-        htmlRefreshTask?.cancel()
         htmlRefreshTask = Task { @MainActor [weak self, weak view] in
             var rendered: [CachedHTMLOverlayFrame] = []
             for item in workItems {
@@ -467,20 +551,34 @@ final class MetalPreviewRenderer: NSObject {
                     payload: item.payload,
                     localTime: item.localTime,
                     duration: item.duration,
-                    canvasSize: item.renderSize
+                    canvasSize: canvasSize
                 ) {
                     rendered.append(CachedHTMLOverlayFrame(id: item.id, image: image, rect: item.payload.rect))
                 }
             }
 
-            guard let self, !Task.isCancelled, self.htmlRefreshGeneration == generation else { return }
+            guard let self, !Task.isCancelled else { return }
             self.isHTMLRefreshInFlight = false
-            self.cachedHTMLOverlays = rendered
-            self.htmlOverlayRefreshCount += 1
-            self.markCompositingDirty()
-            self.needsDrawableRedraw = true
-            if let view, !self.isPlaying {
-                self.requestPausedDraw(in: view)
+            self.inFlightHTMLTime = .nan
+            self.htmlRefreshTask = nil
+
+            if self.htmlRefreshGeneration == generation {
+                self.cachedHTMLOverlays = rendered
+                self.htmlOverlayRefreshCount += 1
+                self.markCompositingDirty()
+                self.needsDrawableRedraw = true
+                if let targetView = view ?? self.idleView, !self.isPlaying {
+                    self.requestPausedDraw(in: targetView)
+                }
+            }
+
+            if self.needsTrailingHTMLRefresh {
+                let followUpTime = self.pendingHTMLRefreshTime ?? self.lastFrameTime
+                self.needsTrailingHTMLRefresh = false
+                self.pendingHTMLRefreshTime = nil
+                if let targetView = view ?? self.idleView {
+                    self.startHTMLOverlayRefresh(at: followUpTime, in: targetView)
+                }
             }
         }
     }
@@ -509,6 +607,9 @@ final class MetalPreviewRenderer: NSObject {
             let timeChanged = resolvedTime.map { abs($0 - lastFrameTime) > 1e-4 } ?? false
             if didSeek, let resolvedTime {
                 lastFrameTime = resolvedTime
+                if timeChanged, !htmlOverlayEffects.isEmpty {
+                    scheduleHTMLOverlayRefreshIfNeeded(at: resolvedTime, in: view)
+                }
             }
 
             if videoOutput.hasNewPixelBuffer(forItemTime: currentTime) {

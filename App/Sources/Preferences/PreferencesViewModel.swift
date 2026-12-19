@@ -18,6 +18,7 @@ final class PreferencesViewModel {
     private(set) var inputMonitoringGranted: Bool = false
     private(set) var cameraGranted: Bool = false
     private(set) var microphoneGranted: Bool = false
+    private(set) var speechRecognitionGranted: Bool = false
 
     private static let filenamePreviewDate: Date = {
         var components = DateComponents()
@@ -454,6 +455,7 @@ final class PreferencesViewModel {
         inputMonitoringGranted = permissionManager.inputMonitoringGranted
         cameraGranted = permissionManager.cameraGranted
         microphoneGranted = permissionManager.microphoneGranted
+        speechRecognitionGranted = permissionManager.speechRecognitionGranted
     }
 
     // MARK: Cloud Share

@@ -225,4 +225,27 @@ struct TimelineMapTests {
         project.trimRegions = []
         #expect(TimelineMap(project: project).cutBoundariesInOutputTime.isEmpty)
     }
+
+    @Test("playbackRate(at:) and crossedFreezeSegment(from:to:) query speed and non-trimmed freezes")
+    func playbackRateAndCrossedFreezeSegment() {
+        let keptFreeze = FreezeFrameSegment(sourceTime: 5.0, duration: 1.5)
+        let trimmedFreeze = FreezeFrameSegment(sourceTime: 2.5, duration: 1.0)
+        let map = TimelineMap(
+            sourceDuration: 10.0,
+            trimRegions: [TrimRegion(startTime: 2.0, endTime: 3.0)],
+            speedSegments: [SpeedSegment(startTime: 6.0, endTime: 8.0, rate: 2.5)],
+            freezeFrames: [keptFreeze, trimmedFreeze]
+        )
+
+        #expect(abs(map.playbackRate(at: 1.0) - 1.0) < 1e-6)
+        #expect(abs(map.playbackRate(at: 6.5) - 2.5) < 1e-6)
+        #expect(abs(map.playbackRate(at: 8.5) - 1.0) < 1e-6)
+
+        // Trimmed freeze at 2.5s must not trigger
+        #expect(map.crossedFreezeSegment(from: 2.0, to: 3.0) == nil)
+        // Kept freeze at 5.0s triggers when crossed forward, not backward
+        #expect(map.crossedFreezeSegment(from: 4.8, to: 5.1)?.id == keptFreeze.id)
+        #expect(map.crossedFreezeSegment(from: 5.0, to: 5.2) == nil)
+        #expect(map.crossedFreezeSegment(from: 5.2, to: 4.8) == nil)
+    }
 }

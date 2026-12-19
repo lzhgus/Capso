@@ -1,19 +1,25 @@
-import EditorKit
+// Packages/EditorKit/Sources/EditorKit/TimelineSnapEngine.swift
+
 import Foundation
 
 /// Pure edge-snapping calculator for timeline scrubbing, trimming, and segment dragging.
-enum TimelineSnapEngine {
-    static let defaultThresholdPoints: Double = 6.0
+public enum TimelineSnapEngine {
+    public static let defaultThresholdPoints: Double = 6.0
 
-    struct SnapResult: Equatable, Sendable {
-        let time: TimeInterval
-        let snappedTo: TimeInterval?
+    public struct SnapResult: Equatable, Sendable {
+        public let time: TimeInterval
+        public let snappedTo: TimeInterval?
 
-        var didSnap: Bool { snappedTo != nil }
+        public var didSnap: Bool { snappedTo != nil }
+
+        public init(time: TimeInterval, snappedTo: TimeInterval?) {
+            self.time = time
+            self.snappedTo = snappedTo
+        }
     }
 
     /// Collects all snap target timestamps from the project (playhead, markers, cuts, speed/freeze, effects, subtitles).
-    static func collectTargets(
+    public static func collectTargets(
         project: RecordingProject,
         playheadTime: TimeInterval,
         excludingID: UUID? = nil
@@ -47,7 +53,7 @@ enum TimelineSnapEngine {
     }
 
     /// Snaps `candidateTime` to the nearest target within `thresholdPoints` pixels on a track of width `trackWidth`.
-    static func snap(
+    public static func snap(
         time candidateTime: TimeInterval,
         targets: [TimeInterval],
         duration: TimeInterval,
@@ -77,7 +83,7 @@ enum TimelineSnapEngine {
     }
 
     /// Snaps a moving segment's start or end edge to the closest snap target, preserving segment duration.
-    static func snapMovingSegment(
+    public static func snapMovingSegment(
         proposedStart: TimeInterval,
         segmentDuration: TimeInterval,
         targets: [TimeInterval],
@@ -121,46 +127,5 @@ enum TimelineSnapEngine {
         case (nil, nil):
             return SnapResult(time: clampedStart, snappedTo: nil)
         }
-    }
-}
-
-/// Thin playback query adapter backed directly by `EditorKit.TimelineMap`.
-struct EditorTimelineMapper: Sendable {
-    let timelineMap: TimelineMap
-    let freezeFrameSegments: [FreezeFrameSegment]
-
-    init(project: RecordingProject) {
-        self.timelineMap = TimelineMap(project: project)
-        self.freezeFrameSegments = project.freezeFrameSegments
-    }
-
-    /// Playback speed multiplier active at a given source timestamp, resolved by `TimelineMap`.
-    func playbackRate(at sourceTime: TimeInterval) -> Double {
-        if let videoSlice = timelineMap.slices.first(where: { slice in
-            slice.kind == .video && sourceTime >= slice.sourceStart - 1e-6 && sourceTime < slice.sourceEnd
-        }) {
-            return videoSlice.rate
-        }
-        return 1.0
-    }
-
-    /// Returns the first non-trimmed freeze frame segment whose `sourceTime` falls in `(previousTime, currentTime]`.
-    func crossedFreezeSegment(from previousTime: TimeInterval, to currentTime: TimeInterval) -> FreezeFrameSegment? {
-        guard currentTime >= previousTime else { return nil }
-        return freezeFrameSegments
-            .sorted { $0.sourceTime < $1.sourceTime }
-            .first { seg in
-                guard seg.duration > 0,
-                      seg.sourceTime > previousTime,
-                      seg.sourceTime <= currentTime else {
-                    return false
-                }
-                return timelineMap.outputTime(forSourceTime: seg.sourceTime) != nil
-            }
-    }
-
-    /// Effective output duration computed directly by `EditorKit.TimelineMap`.
-    var effectiveOutputDuration: TimeInterval {
-        timelineMap.outputDuration
     }
 }

@@ -9,6 +9,7 @@ import SwiftUI
 /// - `HTML Overlay` bounding boxes
 struct RegionEffectOverlay: View {
     @Bindable var coordinator: EditorCoordinator
+    var videoContentRect: NormalizedRect = .fullFrame
     @State private var activeGestureRect: NormalizedRect?
 
     private let handleSize: Double = 12
@@ -30,14 +31,7 @@ struct RegionEffectOverlay: View {
             case .crop:
                 return .white
             case .effect(_, let kind, _):
-                switch kind {
-                case .blur: return .red
-                case .spotlight: return .yellow
-                case .sticker: return .orange
-                case .htmlOverlay: return .teal
-                case .zoom: return .blue
-                case .motion3d: return .purple
-                }
+                return kind.accentColor
             }
         }
 
@@ -55,6 +49,22 @@ struct RegionEffectOverlay: View {
             return false
         }
 
+        /// Blur, Spotlight, and Crop operate in video-content space (inside `frameRect` and
+        /// `deviceLayout.contentRect`); Sticker and HTML Overlay operate across the full canvas.
+        var usesVideoContentCoordinateSpace: Bool {
+            switch self {
+            case .crop:
+                return true
+            case .effect(_, let kind, _):
+                switch kind {
+                case .blur, .spotlight:
+                    return true
+                case .sticker, .htmlOverlay, .zoom, .motion3d:
+                    return false
+                }
+            }
+        }
+
         var minSize: Double {
             isCrop ? 0.08 : 0.04
         }
@@ -64,26 +74,48 @@ struct RegionEffectOverlay: View {
         if coordinator.isCropModeActive {
             return .crop(coordinator.project.cropRect ?? .fullFrame)
         }
-        guard let segment = coordinator.selectedEffectSegment else { return nil }
-        switch segment.payload {
-        case .blur(let payload):
-            return .effect(id: segment.id, kind: .blur, rect: payload.rect)
-        case .spotlight(let payload):
-            return .effect(id: segment.id, kind: .spotlight, rect: payload.rect)
-        case .sticker(let payload):
-            return .effect(id: segment.id, kind: .sticker, rect: payload.rect)
-        case .htmlOverlay(let payload):
-            return .effect(id: segment.id, kind: .htmlOverlay, rect: payload.rect)
-        case .zoom, .motion3d:
+        guard let segment = coordinator.selectedEffectSegment,
+              let rect = segment.payload.regionRect else {
             return nil
         }
+        return .effect(id: segment.id, kind: segment.kind, rect: rect)
+    }
+
+    static func coordinateBounds(
+        usesVideoContentSpace: Bool,
+        videoContentRect: NormalizedRect,
+        in canvasSize: CGSize
+    ) -> CGRect {
+        guard usesVideoContentSpace else {
+            return CGRect(origin: .zero, size: canvasSize)
+        }
+        return CGRect(
+            x: videoContentRect.x * canvasSize.width,
+            y: videoContentRect.y * canvasSize.height,
+            width: videoContentRect.width * canvasSize.width,
+            height: videoContentRect.height * canvasSize.height
+        )
+    }
+
+    static func rectFrame(_ rect: NormalizedRect, in bounds: CGRect) -> CGRect {
+        CGRect(
+            x: bounds.origin.x + rect.x * bounds.width,
+            y: bounds.origin.y + rect.y * bounds.height,
+            width: rect.width * bounds.width,
+            height: rect.height * bounds.height
+        )
     }
 
     var body: some View {
         GeometryReader { proxy in
             if let target = activeTarget {
                 let rect = target.rect.clamped(minSize: target.minSize)
-                let frame = rectFrame(rect, in: proxy.size)
+                let coordBounds = Self.coordinateBounds(
+                    usesVideoContentSpace: target.usesVideoContentCoordinateSpace,
+                    videoContentRect: videoContentRect,
+                    in: proxy.size
+                )
+                let frame = Self.rectFrame(rect, in: coordBounds)
 
                 ZStack {
                     if target.isCrop {
@@ -95,7 +127,7 @@ struct RegionEffectOverlay: View {
                         Rectangle()
                             .fill(Color.clear)
                             .contentShape(Rectangle())
-                            .gesture(moveGesture(target: target, rect: rect, size: proxy.size))
+                            .gesture(moveGesture(target: target, rect: rect, size: coordBounds.size))
 
                         if target.isCrop {
                             ruleOfThirdsGrid
@@ -138,16 +170,16 @@ struct RegionEffectOverlay: View {
                         )
                         .position(x: frame.width / 2, y: max(12, 12))
 
-                        resizeHandle(.topLeading, target: target, rect: rect, size: proxy.size)
-                        resizeHandle(.topTrailing, target: target, rect: rect, size: proxy.size)
-                        resizeHandle(.bottomLeading, target: target, rect: rect, size: proxy.size)
-                        resizeHandle(.bottomTrailing, target: target, rect: rect, size: proxy.size)
+                        resizeHandle(.topLeading, target: target, rect: rect, size: coordBounds.size)
+                        resizeHandle(.topTrailing, target: target, rect: rect, size: coordBounds.size)
+                        resizeHandle(.bottomLeading, target: target, rect: rect, size: coordBounds.size)
+                        resizeHandle(.bottomTrailing, target: target, rect: rect, size: coordBounds.size)
 
                         if target.isCrop {
-                            resizeHandle(.top, target: target, rect: rect, size: proxy.size)
-                            resizeHandle(.bottom, target: target, rect: rect, size: proxy.size)
-                            resizeHandle(.leading, target: target, rect: rect, size: proxy.size)
-                            resizeHandle(.trailing, target: target, rect: rect, size: proxy.size)
+                            resizeHandle(.top, target: target, rect: rect, size: coordBounds.size)
+                            resizeHandle(.bottom, target: target, rect: rect, size: coordBounds.size)
+                            resizeHandle(.leading, target: target, rect: rect, size: coordBounds.size)
+                            resizeHandle(.trailing, target: target, rect: rect, size: coordBounds.size)
                         }
                     }
                     .frame(width: frame.width, height: frame.height)
@@ -189,15 +221,6 @@ struct RegionEffectOverlay: View {
         case .effect(let id, _, _):
             coordinator.setEffectRect(id: id, rect: rect)
         }
-    }
-
-    private func rectFrame(_ rect: NormalizedRect, in size: CGSize) -> CGRect {
-        CGRect(
-            x: rect.x * size.width,
-            y: rect.y * size.height,
-            width: rect.width * size.width,
-            height: rect.height * size.height
-        )
     }
 
     private func moveGesture(

@@ -182,4 +182,67 @@ struct ProjectUndoStackTests {
         stack.clear()
         #expect(stack.current == nil && !stack.canUndo && !stack.canRedo)
     }
+
+    @Test("recordBeforeMutation, coalesced baseline editing, and external-current undo/redo")
+    func recordBeforeMutationAndExternalCurrent() throws {
+        let dummyURL = URL(fileURLWithPath: "/tmp/undo-external.mov")
+        func makePadded(_ padding: Double) -> RecordingProject {
+            var bg = BackgroundStyle.default
+            bg.padding = padding
+            return RecordingProject(
+                sourceVideoURL: dummyURL,
+                videoDuration: 10,
+                videoSize: CGSize(width: 1920, height: 1080),
+                recordingAreaSize: CGSize(width: 1920, height: 1080),
+                backgroundStyle: bg
+            )
+        }
+
+        var stack = ProjectUndoStack(capacity: 3)
+        var current = makePadded(10)
+
+        stack.recordBeforeMutation(current)
+        current.backgroundStyle.padding = 20
+
+        stack.recordBeforeMutation(current)
+        current.backgroundStyle.padding = 30
+
+        #expect(stack.undoCount == 2)
+        #expect(!stack.canRedo)
+
+        let undone1 = stack.undo(current: current)
+        current = try #require(undone1)
+        #expect(current.backgroundStyle.padding == 20)
+        #expect(stack.canRedo)
+
+        let redone1 = stack.redo(current: current)
+        current = try #require(redone1)
+        #expect(current.backgroundStyle.padding == 30)
+        #expect(!stack.canRedo)
+
+        // Coalesced edit collapses multiple mutations into 1 undo entry
+        stack.beginCoalescedEdit(current)
+        stack.recordBeforeMutation(current)
+        current.backgroundStyle.padding = 35
+        stack.recordBeforeMutation(current)
+        current.backgroundStyle.padding = 45
+        stack.commitCoalescedEdit(changed: true)
+
+        #expect(stack.undoCount == 3)
+        let undone2 = stack.undo(current: current)
+        current = try #require(undone2)
+        #expect(current.backgroundStyle.padding == 30)
+
+        // Unchanged coalesced edit pushes no entry
+        stack.beginCoalescedEdit(current)
+        stack.commitCoalescedEdit(changed: false)
+        #expect(stack.undoCount == 2)
+
+        // Capacity eviction (capacity = 3)
+        for step in 1...5 {
+            stack.recordBeforeMutation(current)
+            current.backgroundStyle.padding = Double(50 + step)
+        }
+        #expect(stack.undoCount == 3)
+    }
 }

@@ -52,6 +52,13 @@ struct PermissionSettingsView: View {
                         isGranted: viewModel.microphoneGranted,
                         showDivider: true
                     )
+                    permissionRow(
+                        kind: .speechRecognition,
+                        title: "Speech Recognition",
+                        subtitle: "Required for on-device subtitle transcription",
+                        isGranted: viewModel.speechRecognitionGranted,
+                        showDivider: true
+                    )
                 }
             }
         }

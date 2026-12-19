@@ -4,7 +4,7 @@ import MotionKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct MotionTemplatePickerView: View {
+struct MotionTemplatePickerView: EditorInspectorStyling {
     @Bindable var coordinator: EditorCoordinator
     @State private var importWarningMessage: String?
 
@@ -350,32 +350,5 @@ struct MotionTemplatePickerView: View {
         let g = Int((ns.greenComponent * 255.0).rounded())
         let b = Int((ns.blueComponent * 255.0).rounded())
         return String(format: "#%02X%02X%02X", max(0, min(255, r)), max(0, min(255, g)), max(0, min(255, b)))
-    }
-
-    // MARK: - Shared UI
-
-    private func sectionLabel(_ title: String) -> some View {
-        Text(title)
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(.tertiary)
-            .textCase(.uppercase)
-            .tracking(0.8)
-            .padding(.leading, 2)
-    }
-
-    private var cardDivider: some View {
-        Divider().background(Color.white.opacity(0.06))
-    }
-
-    private func settingCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        VStack(spacing: 0) {
-            content()
-        }
-        .background(Color.white.opacity(0.04))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(Color.white.opacity(0.08), lineWidth: 0.5)
-        )
     }
 }

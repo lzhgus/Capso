@@ -1,7 +1,6 @@
 import Foundation
 import NaturalLanguage
 import Observation
-import SpeechKit
 import SwiftUI
 import Translation
 import TranslationKit
@@ -81,29 +80,23 @@ final class AppleTranslationSessionBridge {
                 nonisolated(unsafe) let activeSession = session
                 return try await Self.executeBatch(sources, using: activeSession, fallbackSource: sourceCode)
             case .supported:
-                throw SubtitleTranslationError.languagePackUnavailable(
-                    source: sourceCode,
-                    target: targetLanguage,
-                    status: .supported
-                )
+                throw TranslationError.needsLanguagePackDownloadOffline
             case .unsupported:
-                throw SubtitleTranslationError.languagePackUnavailable(
-                    source: sourceCode,
-                    target: targetLanguage,
-                    status: .unsupported
-                )
+                throw TranslationError.sourceUnsupported(language: sourceCode)
             @unknown default:
-                throw SubtitleTranslationError.languagePackUnavailable(
-                    source: sourceCode,
-                    target: targetLanguage,
-                    status: .unsupported
-                )
+                throw TranslationError.sourceUnsupported(language: sourceCode)
             }
         }
 
         throw TranslationError.sessionFailed(
-            underlying: EditorServiceError.serviceUnavailable(
-                "Open the editor window to run macOS offline translation."
+            underlying: NSError(
+                domain: "Capso.AppleTranslationSession",
+                code: 1,
+                userInfo: [
+                    NSLocalizedDescriptionKey: String(
+                        localized: "Open the editor window to run macOS offline translation."
+                    )
+                ]
             )
         )
     }

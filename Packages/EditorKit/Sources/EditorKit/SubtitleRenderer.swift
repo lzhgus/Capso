@@ -57,62 +57,6 @@ public final class SubtitleRenderer: Sendable {
         let origin: CGPoint
     }
 
-    private final class Cache: @unchecked Sendable {
-        private let lock = NSLock()
-        private let maxEntries: Int
-        private var entries: [CacheKey: CachedSubtitle] = [:]
-        private var order: [CacheKey] = []
-        private var hits = 0
-        private var misses = 0
-
-        init(maxEntries: Int) {
-            self.maxEntries = max(1, maxEntries)
-        }
-
-        func value(for key: CacheKey, create: () -> CachedSubtitle?) -> CachedSubtitle? {
-            lock.lock()
-            if let existing = entries[key] {
-                hits += 1
-                lock.unlock()
-                return existing
-            }
-            lock.unlock()
-
-            guard let created = create() else { return nil }
-
-            lock.lock()
-            if let existing = entries[key] {
-                hits += 1
-                lock.unlock()
-                return existing
-            }
-            misses += 1
-            entries[key] = created
-            order.append(key)
-            if order.count > maxEntries {
-                let evicted = order.removeFirst()
-                entries.removeValue(forKey: evicted)
-            }
-            lock.unlock()
-            return created
-        }
-
-        func stats() -> (hits: Int, misses: Int, count: Int) {
-            lock.lock()
-            defer { lock.unlock() }
-            return (hits, misses, entries.count)
-        }
-
-        func clear() {
-            lock.lock()
-            entries.removeAll()
-            order.removeAll()
-            hits = 0
-            misses = 0
-            lock.unlock()
-        }
-    }
-
     private struct MeasuredLine {
         let ctLine: CTLine
         let width: CGFloat
@@ -126,10 +70,10 @@ public final class SubtitleRenderer: Sendable {
     }
 
     private static let colorSpace = CGColorSpaceCreateDeviceRGB()
-    private let cache: Cache
+    private let cache: BoundedCache<CacheKey, CachedSubtitle>
 
     public init(maxCacheEntries: Int = 32) {
-        self.cache = Cache(maxEntries: maxCacheEntries)
+        self.cache = BoundedCache(maxEntries: maxCacheEntries)
     }
 
     public func clearCache() {

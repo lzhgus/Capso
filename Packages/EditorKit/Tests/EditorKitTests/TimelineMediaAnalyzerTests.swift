@@ -351,4 +351,15 @@ struct TimelineMediaAnalyzerTests {
         }
         #expect(threwCancellation)
     }
+
+    @Test("combineWaveformPeaks merges multiple tracks via element-wise max")
+    func combineWaveformPeaks() {
+        #expect(TimelineMediaAnalyzer.combineWaveformPeaks(from: []).isEmpty)
+
+        let trackA = AudioWaveformTrack(trackID: 1, trackIndex: 0, duration: 2.0, peaks: [0.1, 0.8, 0.2])
+        #expect(TimelineMediaAnalyzer.combineWaveformPeaks(from: [trackA]) == [0.1, 0.8, 0.2])
+
+        let trackB = AudioWaveformTrack(trackID: 2, trackIndex: 1, duration: 2.0, peaks: [0.5, 0.3, 0.9, 0.4])
+        #expect(TimelineMediaAnalyzer.combineWaveformPeaks(from: [trackA, trackB]) == [0.5, 0.8, 0.9, 0.4])
+    }
 }

@@ -107,34 +107,18 @@ enum EditorServiceError: LocalizedError, Sendable {
         case .invalidInput(let detail):
             return detail
         case .speechPermissionDenied:
-            return "Speech Recognition permission is required for on-device transcription."
+            return String(
+                localized: "Speech Recognition permission is required for on-device transcription. Enable it in System Settings → Privacy & Security → Speech Recognition."
+            )
         }
     }
 }
 
+typealias SpeechPermissionRequesterHandler = @Sendable () async -> Bool
 typealias SpeechTranscriberHandler = @Sendable (URL, Locale, SpeechTranscriptionSource) async throws -> SpeechTranscriptionResult
 typealias AcousticAnalyzerHandler = @Sendable (URL, [TranscriptWord], AcousticAnalysisOptions) async throws -> [AcousticCutCandidate]
 typealias BilingualTranslatorHandler = @Sendable ([SubtitleCue], String, String?) async throws -> [SubtitleCue]
 typealias LiveAudioMixBuilderHandler = @Sendable (AVAsset, AudioMixSettings) async -> AVAudioMix?
-
-// MARK: - SRT Codec Seam (Backed by W6 SpeechKit.SRTCodec)
-
-struct SRTCodecSeam: Sendable {
-    let parse: @Sendable (String) -> [SubtitleCue]
-    let serialize: @Sendable ([SubtitleCue], Bool) -> String
-
-    static let `default` = SRTCodecSeam(
-        parse: { content in
-            SRTCodec.parse(content, options: SRTImportOptions(parseBilingualLines: true))
-        },
-        serialize: { cues, includeBilingual in
-            SRTCodec.serialize(
-                cues,
-                options: SRTExportOptions(mode: includeBilingual ? .bilingualStacked : .primaryOnly)
-            )
-        }
-    )
-}
 
 // MARK: - MotionKit Built-In Template Presentation Metadata
 
@@ -197,7 +181,7 @@ enum DefaultEditorServices {
         let thumbnails = analysis.thumbnails.map {
             TimelineThumbnailItem(time: $0.time, image: $0.image)
         }
-        let mergedPeaks = combineWaveformPeaks(from: analysis.waveforms)
+        let mergedPeaks = TimelineMediaAnalyzer.combineWaveformPeaks(from: analysis.waveforms)
         return TimelineMediaData(
             thumbnails: thumbnails,
             waveformPeaks: mergedPeaks,
@@ -205,20 +189,11 @@ enum DefaultEditorServices {
         )
     }
 
-    private static func combineWaveformPeaks(from tracks: [AudioWaveformTrack]) -> [Float] {
-        guard !tracks.isEmpty else { return [] }
-        if tracks.count == 1 {
-            return tracks[0].peaks
-        }
-        let count = tracks.map(\.peaks.count).max() ?? 0
-        guard count > 0 else { return [] }
-        var combined = [Float](repeating: 0, count: count)
-        for track in tracks {
-            for idx in 0..<min(count, track.peaks.count) {
-                combined[idx] = max(combined[idx], track.peaks[idx])
-            }
-        }
-        return combined
+    /// Requests macOS Speech Recognition permission via `SharedKit.PermissionManager`.
+    @MainActor
+    static func requestSpeechRecognitionPermission() async -> Bool {
+        let permissionManager = PermissionManager()
+        return await permissionManager.requestSpeechRecognitionPermission()
     }
 
     /// Builds a live `AVAudioMix` applying per-track gain, mute, and W4 `AudioDuckingPlanner`
@@ -306,16 +281,19 @@ enum DefaultEditorServices {
 /// `MotionKit`, and native `TranslationKit` implementations (while remaining injectable for tests).
 struct EditorServiceContainer: Sendable {
     var mediaLoader: TimelineMediaLoaderHandler
+    var speechPermissionRequester: SpeechPermissionRequesterHandler
     var speechTranscriber: SpeechTranscriberHandler
     var acousticAnalyzer: AcousticAnalyzerHandler
     var bilingualTranslator: BilingualTranslatorHandler
-    var srtCodec: SRTCodecSeam
     var liveAudioMixBuilder: LiveAudioMixBuilderHandler
     var htmlFrameRasterizer: (any HTMLFrameRasterizing)?
 
     init(
         mediaLoader: @escaping TimelineMediaLoaderHandler = { url, duration in
             await DefaultEditorServices.loadTimelineMedia(url: url, duration: duration)
+        },
+        speechPermissionRequester: @escaping SpeechPermissionRequesterHandler = {
+            await DefaultEditorServices.requestSpeechRecognitionPermission()
         },
         speechTranscriber: @escaping SpeechTranscriberHandler = { url, locale, source in
             try await DefaultEditorServices.transcribeSpeech(url: url, locale: locale, source: source)
@@ -332,17 +310,16 @@ struct EditorServiceContainer: Sendable {
                 bridge: bridge
             )
         },
-        srtCodec: SRTCodecSeam = .default,
         liveAudioMixBuilder: @escaping LiveAudioMixBuilderHandler = { asset, settings in
             await DefaultEditorServices.buildLiveAudioMix(asset: asset, settings: settings)
         },
         htmlFrameRasterizer: (any HTMLFrameRasterizing)? = HTMLMotionRasterizer()
     ) {
         self.mediaLoader = mediaLoader
+        self.speechPermissionRequester = speechPermissionRequester
         self.speechTranscriber = speechTranscriber
         self.acousticAnalyzer = acousticAnalyzer
         self.bilingualTranslator = bilingualTranslator
-        self.srtCodec = srtCodec
         self.liveAudioMixBuilder = liveAudioMixBuilder
         self.htmlFrameRasterizer = htmlFrameRasterizer
     }
@@ -361,6 +338,4 @@ struct EditorServiceContainer: Sendable {
             htmlFrameRasterizer: HTMLMotionRasterizer()
         )
     }
-
-    static let `default` = EditorServiceContainer()
 }

@@ -85,6 +85,15 @@ public struct ProjectUndoStack: Sendable {
         redoEntries.removeAll()
     }
 
+    /// Records the state *before* a discrete edit mutates the project.
+    /// Ignored while a coalesced edit transaction is active.
+    public mutating func recordBeforeMutation(_ previousProject: RecordingProject) {
+        guard !isCoalescingEdit else { return }
+        pushUndo(previousProject)
+        current = previousProject
+        redoEntries.removeAll()
+    }
+
     /// Begins a coalesced edit transaction (such as dragging a timeline handle or slider).
     ///
     /// Captures the current project snapshot as the single undo baseline. Nested or
@@ -93,6 +102,15 @@ public struct ProjectUndoStack: Sendable {
         guard !isCoalescingEdit else { return }
         isCoalescingEdit = true
         coalescingBaseline = current
+    }
+
+    /// Begins a coalesced edit transaction capturing an explicit pre-edit `baseline` snapshot.
+    /// Subsequent `recordBeforeMutation` calls are ignored until `commitCoalescedEdit(changed:)`.
+    public mutating func beginCoalescedEdit(_ baseline: RecordingProject) {
+        guard !isCoalescingEdit else { return }
+        isCoalescingEdit = true
+        coalescingBaseline = baseline
+        current = baseline
     }
 
     /// Commits the active coalesced edit transaction with `finalState`, recording at most
@@ -114,6 +132,23 @@ public struct ProjectUndoStack: Sendable {
         }
         current = finalState
         redoEntries.removeAll()
+    }
+
+    /// Finalizes an active coalesced edit started with `beginCoalescedEdit(_:)`.
+    /// When `changed` is `true`, pushes the captured baseline as a single undo step and clears redo history.
+    /// When `changed` is `false`, discards the coalesced edit without pushing an undo entry.
+    public mutating func commitCoalescedEdit(changed: Bool = true) {
+        guard isCoalescingEdit else { return }
+        let baseline = coalescingBaseline
+        isCoalescingEdit = false
+        coalescingBaseline = nil
+
+        if changed, let baseline {
+            pushUndo(baseline)
+            redoEntries.removeAll()
+        } else {
+            current = baseline
+        }
     }
 
     /// Aborts an active coalesced edit and restores the pre-edit baseline snapshot without
@@ -156,6 +191,17 @@ public struct ProjectUndoStack: Sendable {
         return previous
     }
 
+    /// Steps backward one snapshot using an externally managed `current` project state,
+    /// pushing `current` onto the redo stack and returning the restored snapshot.
+    @discardableResult
+    public mutating func undo(current currentProject: RecordingProject) -> RecordingProject? {
+        if isCoalescingEdit {
+            _ = cancelCoalescedEdit()
+        }
+        current = currentProject
+        return undo()
+    }
+
     /// Steps forward one snapshot from the redo stack, pushing the previous active state
     /// back onto the undo stack.
     ///
@@ -175,6 +221,17 @@ public struct ProjectUndoStack: Sendable {
         }
         current = next
         return next
+    }
+
+    /// Steps forward one snapshot using an externally managed `current` project state,
+    /// pushing `current` onto the undo stack and returning the restored snapshot.
+    @discardableResult
+    public mutating func redo(current currentProject: RecordingProject) -> RecordingProject? {
+        if isCoalescingEdit {
+            _ = cancelCoalescedEdit()
+        }
+        current = currentProject
+        return redo()
     }
 
     /// Replaces the active snapshot in-place without recording a new undo step.

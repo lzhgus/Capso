@@ -170,6 +170,24 @@ public final class TimelineMediaAnalyzer: Sendable {
         )
     }
 
+    /// Merges per-track normalized waveform peaks into a single envelope by taking the
+    /// element-wise maximum across all tracks.
+    public static func combineWaveformPeaks(from tracks: [AudioWaveformTrack]) -> [Float] {
+        guard !tracks.isEmpty else { return [] }
+        if tracks.count == 1 {
+            return tracks[0].peaks
+        }
+        let count = tracks.map(\.peaks.count).max() ?? 0
+        guard count > 0 else { return [] }
+        var combined = [Float](repeating: 0, count: count)
+        for track in tracks {
+            for idx in 0..<min(count, track.peaks.count) {
+                combined[idx] = max(combined[idx], track.peaks[idx])
+            }
+        }
+        return combined
+    }
+
     /// Clears all cached analysis results.
     public func clearCache() {
         cache.withLock { state in

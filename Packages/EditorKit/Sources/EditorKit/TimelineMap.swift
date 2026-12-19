@@ -26,6 +26,17 @@ public struct TimelineMap: Sendable, Equatable {
     /// playback transitions across a removed `TrimRegion` from one kept range to the next.
     public let cutBoundariesInOutputTime: [TimeInterval]
 
+    /// Sorted source freeze-frame segments retained for live playback crossing queries.
+    private let freezeFrameSegments: [FreezeFrameSegment]
+
+    public static func == (lhs: TimelineMap, rhs: TimelineMap) -> Bool {
+        lhs.sourceDuration == rhs.sourceDuration
+            && lhs.outputDuration == rhs.outputDuration
+            && lhs.keptSourceRanges == rhs.keptSourceRanges
+            && lhs.slices == rhs.slices
+            && lhs.cutBoundariesInOutputTime == rhs.cutBoundariesInOutputTime
+    }
+
     /// Creates a `TimelineMap` from raw timeline primitives.
     ///
     /// Overlaps and out-of-bounds inputs are resolved deterministically:
@@ -48,6 +59,7 @@ public struct TimelineMap: Sendable, Equatable {
             self.keptSourceRanges = []
             self.slices = []
             self.cutBoundariesInOutputTime = []
+            self.freezeFrameSegments = []
             return
         }
 
@@ -59,6 +71,7 @@ public struct TimelineMap: Sendable, Equatable {
             self.outputDuration = 0
             self.slices = []
             self.cutBoundariesInOutputTime = []
+            self.freezeFrameSegments = []
             return
         }
 
@@ -264,6 +277,7 @@ public struct TimelineMap: Sendable, Equatable {
         self.slices = compiledSlices
         self.outputDuration = outputCursor
         self.cutBoundariesInOutputTime = cutBoundaries
+        self.freezeFrameSegments = freezeFrames.sorted { $0.sourceTime < $1.sourceTime }
     }
 
     /// Convenience initializer extracting timeline inputs from a `RecordingProject`.
@@ -377,6 +391,32 @@ public struct TimelineMap: Sendable, Equatable {
             let clampedSource = min(max(sourceTime, slice.sourceStart), slice.sourceEnd)
             let output = slice.outputStart + (clampedSource - slice.sourceStart) / slice.rate
             return min(slice.outputEnd, max(slice.outputStart, output))
+        }
+    }
+
+    /// Playback speed multiplier active at a given source timestamp, resolved by `slices`.
+    public func playbackRate(at sourceTime: TimeInterval) -> Double {
+        if let videoSlice = slices.first(where: { slice in
+            slice.kind == .video && sourceTime >= slice.sourceStart - 1e-6 && sourceTime < slice.sourceEnd
+        }) {
+            return videoSlice.rate
+        }
+        return 1.0
+    }
+
+    /// Returns the first non-trimmed freeze frame segment whose `sourceTime` falls in `(previousTime, currentTime]`.
+    public func crossedFreezeSegment(
+        from previousTime: TimeInterval,
+        to currentTime: TimeInterval
+    ) -> FreezeFrameSegment? {
+        guard currentTime >= previousTime else { return nil }
+        return freezeFrameSegments.first { seg in
+            guard seg.duration > 0,
+                  seg.sourceTime > previousTime,
+                  seg.sourceTime <= currentTime else {
+                return false
+            }
+            return outputTime(forSourceTime: seg.sourceTime) != nil
         }
     }
 }

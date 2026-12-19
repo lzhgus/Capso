@@ -103,66 +103,10 @@ public final class FrameCompositor: Sendable {
         let expansion: CGFloat
     }
 
-    private final class RasterCache<Key: Hashable & Sendable, Value: Sendable>: @unchecked Sendable {
-        private let lock = NSLock()
-        private let maxEntries: Int
-        private var entries: [Key: Value] = [:]
-        private var insertionOrder: [Key] = []
-        private var hits = 0
-        private var misses = 0
-
-        init(maxEntries: Int) {
-            self.maxEntries = maxEntries
-        }
-
-        func value(for key: Key, create: () -> Value?) -> Value? {
-            lock.lock()
-            if let existing = entries[key] {
-                hits += 1
-                lock.unlock()
-                return existing
-            }
-            lock.unlock()
-
-            guard let created = create() else { return nil }
-
-            lock.lock()
-            if let existing = entries[key] {
-                hits += 1
-                lock.unlock()
-                return existing
-            }
-            misses += 1
-            entries[key] = created
-            insertionOrder.append(key)
-            if insertionOrder.count > maxEntries {
-                let evicted = insertionOrder.removeFirst()
-                entries.removeValue(forKey: evicted)
-            }
-            lock.unlock()
-            return created
-        }
-
-        func stats() -> (hits: Int, misses: Int, count: Int) {
-            lock.lock()
-            defer { lock.unlock() }
-            return (hits, misses, entries.count)
-        }
-
-        func clear() {
-            lock.lock()
-            entries.removeAll()
-            insertionOrder.removeAll()
-            hits = 0
-            misses = 0
-            lock.unlock()
-        }
-    }
-
-    private static let maskCache = RasterCache<MaskCacheKey, CGImage>(maxEntries: 8)
-    private static let spotlightMaskCache = RasterCache<SpotlightMaskCacheKey, CGImage>(maxEntries: 16)
-    private static let stickerCache = RasterCache<String, CGImage>(maxEntries: 32)
-    private static let shadowCache = RasterCache<ShadowCacheKey, CachedShadowEntry>(maxEntries: 16)
+    private static let maskCache = BoundedCache<MaskCacheKey, CGImage>(maxEntries: 8)
+    private static let spotlightMaskCache = BoundedCache<SpotlightMaskCacheKey, CGImage>(maxEntries: 16)
+    private static let stickerCache = BoundedCache<String, CGImage>(maxEntries: 32)
+    private static let shadowCache = BoundedCache<ShadowCacheKey, CachedShadowEntry>(maxEntries: 16)
     private static let shadowRasterContext = CIContext(
         options: [.cacheIntermediates: false]
     )
@@ -186,6 +130,39 @@ public final class FrameCompositor: Sendable {
     /// guaranteed to be even integers so the result can be fed directly into a
     /// video encoder.
     public let outputSize: CGSize
+
+    /// Normalized `[0, 1]` rectangle of the inner video content area inside `outputSize`,
+    /// using top-left origin coordinates matching `NormalizedRect` and `RegionEffectOverlay`.
+    ///
+    /// Accounts for background padding, aspect-ratio letterbox/pillarbox placement (`frameRect`),
+    /// and device/window chrome (`deviceLayout.contentRect`).
+    public var normalizedVideoContentRect: NormalizedRect {
+        guard outputSize.width > 0, outputSize.height > 0 else {
+            return .fullFrame
+        }
+
+        let contentInOutputCI: CGRect
+        let outerSize = deviceLayout.outerSize
+        if deviceFrame.kind != .none, outerSize.width > 0, outerSize.height > 0 {
+            let sx = frameRect.width / outerSize.width
+            let sy = frameRect.height / outerSize.height
+            contentInOutputCI = CGRect(
+                x: frameRect.origin.x + deviceLayout.contentRect.origin.x * sx,
+                y: frameRect.origin.y + deviceLayout.contentRect.origin.y * sy,
+                width: deviceLayout.contentRect.width * sx,
+                height: deviceLayout.contentRect.height * sy
+            )
+        } else {
+            contentInOutputCI = frameRect
+        }
+
+        let normX = max(0.0, min(1.0, Double(contentInOutputCI.origin.x / outputSize.width)))
+        let normW = max(0.0, min(1.0 - normX, Double(contentInOutputCI.width / outputSize.width)))
+        let normH = max(0.0, min(1.0, Double(contentInOutputCI.height / outputSize.height)))
+        let topOffset = outputSize.height - contentInOutputCI.maxY
+        let normY = max(0.0, min(1.0 - normH, Double(topOffset / outputSize.height)))
+        return NormalizedRect(x: normX, y: normY, width: normW, height: normH)
+    }
 
     // MARK: - Init
 

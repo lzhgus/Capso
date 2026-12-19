@@ -4,7 +4,7 @@ import EditorKit
 import SharedKit
 import UniformTypeIdentifiers
 
-struct EditorSettingsPanel: View {
+struct EditorSettingsPanel: EditorInspectorStyling {
     @Bindable var coordinator: EditorCoordinator
 
     @State private var lastAutoZoomRun: AutoZoomRunResult = .idle
@@ -1005,31 +1005,6 @@ struct EditorSettingsPanel: View {
     }
 
     // MARK: - Reusable Components
-
-    private func sectionLabel(_ title: LocalizedStringKey) -> some View {
-        Text(title)
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(.tertiary)
-            .textCase(.uppercase)
-            .tracking(0.8)
-            .padding(.leading, 2)
-    }
-
-    private var cardDivider: some View {
-        Divider().background(Color.white.opacity(0.06))
-    }
-
-    private func settingCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        VStack(spacing: 0) {
-            content()
-        }
-        .background(Color.white.opacity(0.04))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(Color.white.opacity(0.08), lineWidth: 0.5)
-        )
-    }
 
     private func settingToggleRow(_ label: LocalizedStringKey, isOn: Binding<Bool>) -> some View {
         HStack {

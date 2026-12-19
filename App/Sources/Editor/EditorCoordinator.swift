@@ -91,7 +91,7 @@ final class EditorCoordinator {
         }
     }
     var outputFormat: EditorOutputFormat
-    var exportCodec: VideoCodec = .h264
+    var exportCodec: VideoCodec
     var exportQuality: ExportQuality = .maximum
     var selectedInspectorTab: InspectorTab = .frameStyle
 
@@ -109,9 +109,9 @@ final class EditorCoordinator {
 
     // MARK: - Undo / Redo
 
-    private var undoStack = EditorUndoStack(maxSteps: 60)
+    private var undoStack = ProjectUndoStack(capacity: 60)
 
-    var canUndo: Bool { undoStack.canUndo }
+    var canUndo: Bool { undoStack.undoCount > 0 }
     var canRedo: Bool { undoStack.canRedo }
 
     func recordUndoSnapshot() {
@@ -214,7 +214,7 @@ final class EditorCoordinator {
     }
 
     var effectiveOutputDuration: TimeInterval {
-        EditorTimelineMapper(project: project).effectiveOutputDuration
+        TimelineMap(project: project).outputDuration
     }
 
     // MARK: - Export State & Completion Banner
@@ -278,6 +278,7 @@ final class EditorCoordinator {
     init(
         project: RecordingProject,
         outputFormat: EditorOutputFormat,
+        exportCodec: VideoCodec = AppSettings().recordingVideoCodec,
         telemetryLoader: @escaping TelemetryLoader = { try CursorTelemetry.load(from: $0) },
         autoZoomDetector: @escaping AutoZoomDetectorHandler = {
             AutoZoomDetector.detect(sortedTelemetry: $0, duration: $1)
@@ -286,6 +287,7 @@ final class EditorCoordinator {
     ) {
         self.project = project
         self.outputFormat = outputFormat
+        self.exportCodec = exportCodec
         self.telemetryLoader = telemetryLoader
         self.autoZoomDetector = autoZoomDetector
         let resolvedServices = services ?? EditorServiceContainer.live(translationBridge: translationBridge)
@@ -424,7 +426,7 @@ final class EditorCoordinator {
                 guard self.playbackGeneration == expectedGeneration else { return }
                 self.currentTime = capturedTime
                 self.lastObservedPlaybackTime = capturedTime
-                let rate = Float(EditorTimelineMapper(project: self.project).playbackRate(at: capturedTime))
+                let rate = Float(TimelineMap(project: self.project).playbackRate(at: capturedTime))
                 self.player.playImmediately(atRate: rate)
                 self.isPlaying = true
             }
@@ -501,7 +503,7 @@ final class EditorCoordinator {
             self.isHoldingFreezeFrame = false
             self.currentTime = resumeTime
             self.lastObservedPlaybackTime = resumeTime
-            let rate = Float(EditorTimelineMapper(project: self.project).playbackRate(at: resumeTime))
+            let rate = Float(TimelineMap(project: self.project).playbackRate(at: resumeTime))
             self.player.playImmediately(atRate: rate)
         }
     }
@@ -1043,25 +1045,11 @@ final class EditorCoordinator {
 
     /// Unified rect updater serving Blur, Spotlight, Sticker, and HTML Overlay regions.
     func setEffectRect(id: UUID, rect: NormalizedRect) {
-        guard let index = project.effectSegments.firstIndex(where: { $0.id == id }) else { return }
+        guard let index = project.effectSegments.firstIndex(where: { $0.id == id }),
+              project.effectSegments[index].payload.regionRect != nil else { return }
         let clamped = rect.clamped(minSize: 0.04)
         recordUndoSnapshot()
-        switch project.effectSegments[index].payload {
-        case .blur(var payload):
-            payload.rect = clamped
-            project.effectSegments[index].payload = .blur(payload)
-        case .spotlight(var payload):
-            payload.rect = clamped
-            project.effectSegments[index].payload = .spotlight(payload)
-        case .sticker(var payload):
-            payload.rect = clamped
-            project.effectSegments[index].payload = .sticker(payload)
-        case .htmlOverlay(var payload):
-            payload.rect = clamped
-            project.effectSegments[index].payload = .htmlOverlay(payload)
-        case .zoom, .motion3d:
-            break
-        }
+        project.effectSegments[index].payload.regionRect = clamped
     }
 
     func updateSpotlight(
@@ -1153,9 +1141,65 @@ final class EditorCoordinator {
 
     // MARK: - Subtitles, Bilingual Translation, Smart Cut & SRT
 
+    static let speechLocaleOptions: [(id: String, name: String)] = [
+        ("en-US", "English (US)"),
+        ("en-GB", "English (UK)"),
+        ("zh-Hans-CN", "Chinese (Simplified)"),
+        ("zh-Hant-TW", "Chinese (Traditional)"),
+        ("ja-JP", "Japanese"),
+        ("ko-KR", "Korean"),
+        ("es-ES", "Spanish"),
+        ("fr-FR", "French"),
+        ("de-DE", "German"),
+    ]
+
+    /// Normalizes a macOS locale identifier (e.g. `en_US`, `zh_CN`, `zh_Hans_CN@calendar=gregorian`)
+    /// into a matching BCP-47 tag from `availableIDs` so the Language Picker is always matched on first open.
+    static func normalizedSpeechLocaleID(
+        _ rawIdentifier: String,
+        availableIDs: [String] = speechLocaleOptions.map(\.id)
+    ) -> String {
+        let stripped = rawIdentifier
+            .split(separator: "@", maxSplits: 1)
+            .first
+            .map(String.init) ?? rawIdentifier
+        let normalized = stripped
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "_", with: "-")
+
+        if let exact = availableIDs.first(where: { $0.caseInsensitiveCompare(normalized) == .orderedSame }) {
+            return exact
+        }
+
+        let lower = normalized.lowercased()
+        if lower == "zh-cn" || lower == "zh-sg" || lower == "zh-hans" || lower.hasPrefix("zh-hans-") {
+            if let match = availableIDs.first(where: { $0.lowercased().hasPrefix("zh-hans") }) {
+                return match
+            }
+        }
+        if lower == "zh-tw" || lower == "zh-hk" || lower == "zh-mo" || lower == "zh-hant" || lower.hasPrefix("zh-hant-") {
+            if let match = availableIDs.first(where: { $0.lowercased().hasPrefix("zh-hant") }) {
+                return match
+            }
+        }
+
+        if let languageCode = lower.split(separator: "-").first, !languageCode.isEmpty {
+            let prefix = "\(languageCode)-"
+            if let match = availableIDs.first(where: {
+                let candidate = $0.lowercased()
+                return candidate == languageCode || candidate.hasPrefix(prefix)
+            }) {
+                return match
+            }
+        }
+
+        return availableIDs.first ?? "en-US"
+    }
+
     var isTranscribing: Bool = false
     var transcriptionError: String?
-    var transcriptionLocaleID: String = Locale.current.identifier
+    var transcriptionNeedsPermissionSettings: Bool = false
+    var transcriptionLocaleID: String = EditorCoordinator.normalizedSpeechLocaleID(Locale.current.identifier)
     var transcriptionSource: SpeechTranscriptionSource = .auto
     var transcriptWords: [TranscriptWord] = []
 
@@ -1169,11 +1213,23 @@ final class EditorCoordinator {
     var acousticOptions = AcousticAnalysisOptions()
     var showingAcousticTrimSheet: Bool = false
 
+    func openSpeechRecognitionSettings() {
+        NSWorkspace.shared.open(PermissionKind.speechRecognition.settingsURL)
+    }
+
     func transcribeAudio() async {
         guard !isTranscribing else { return }
         isTranscribing = true
         transcriptionError = nil
+        transcriptionNeedsPermissionSettings = false
         defer { isTranscribing = false }
+
+        let granted = await services.speechPermissionRequester()
+        guard granted else {
+            transcriptionError = EditorServiceError.speechPermissionDenied.localizedDescription
+            transcriptionNeedsPermissionSettings = true
+            return
+        }
 
         let locale = Locale(identifier: transcriptionLocaleID)
         do {
@@ -1198,10 +1254,12 @@ final class EditorCoordinator {
         defer { isTranslatingSubtitles = false }
 
         do {
+            // Pass `sourceLanguage: nil` so `SubtitleTranslator` auto-detects the actual cue
+            // language via `NLLanguageRecognizer` (including imported foreign `.srt` cues).
             let translated = try await services.bilingualTranslator(
                 project.subtitleCues,
                 translationTargetLanguage,
-                transcriptionLocaleID
+                nil
             )
             recordUndoSnapshot()
             project.subtitleCues = translated.sorted { $0.startTime < $1.startTime }
@@ -1304,7 +1362,7 @@ final class EditorCoordinator {
 
     func importSRT(from url: URL) throws {
         let content = try String(contentsOf: url, encoding: .utf8)
-        let parsed = services.srtCodec.parse(content)
+        let parsed = SRTCodec.parse(content, options: SRTImportOptions(parseBilingualLines: true))
         guard !parsed.isEmpty else {
             throw EditorServiceError.invalidInput("No valid subtitle cues found in SRT file.")
         }
@@ -1317,9 +1375,9 @@ final class EditorCoordinator {
     }
 
     func exportSRT(to url: URL) throws {
-        let serialized = services.srtCodec.serialize(
+        let serialized = SRTCodec.serialize(
             project.subtitleCues,
-            project.subtitleStyle.showBilingual
+            options: SRTExportOptions(mode: project.subtitleStyle.showBilingual ? .bilingualStacked : .primaryOnly)
         )
         try serialized.write(to: url, atomically: true, encoding: .utf8)
     }
@@ -1780,7 +1838,7 @@ final class EditorCoordinator {
     func exportVideo(
         format: ExportFormat,
         quality: ExportQuality,
-        codec: VideoCodec = .h264,
+        codec: VideoCodec? = nil,
         destination: URL,
         copiedToClipboard: Bool = false
     ) async throws -> URL {
@@ -1792,14 +1850,15 @@ final class EditorCoordinator {
             exportStatusMessage = nil
         }
 
+        let effectiveCodec = codec ?? exportCodec
         let exportedURL: URL
         switch format {
         case .gif:
             exportedURL = try await exportGIF(quality: quality, destination: destination)
         case .m4a:
-            exportedURL = try await exportM4A(destination: destination)
+            exportedURL = try await exportM4A(quality: quality, destination: destination)
         case .mp4:
-            exportedURL = try await exportMP4(quality: quality, codec: codec, destination: destination)
+            exportedURL = try await exportMP4(quality: quality, codec: effectiveCodec, destination: destination)
         }
 
         let resolvedFormat: EditorOutputFormat
@@ -1879,10 +1938,10 @@ final class EditorCoordinator {
         }
     }
 
-    private func exportM4A(destination: URL) async throws -> URL {
+    private func exportM4A(quality: ExportQuality, destination: URL) async throws -> URL {
         try await M4AExporter.export(
             source: project.sourceVideoURL,
-            quality: exportQuality,
+            quality: quality,
             destination: destination,
             trimRegions: project.trimRegions,
             speedSegments: project.speedSegments,
@@ -2053,7 +2112,7 @@ final class EditorCoordinator {
                     return
                 }
 
-                let mapper = EditorTimelineMapper(project: self.project)
+                let mapper = TimelineMap(project: self.project)
 
                 // Check if playback crossed a FreezeFrameSegment
                 if let freeze = mapper.crossedFreezeSegment(from: self.lastObservedPlaybackTime, to: time),
