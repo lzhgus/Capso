@@ -1234,7 +1234,178 @@ final class W8EditorUITests: XCTestCase {
         )
     }
 
+    // MARK: - 8. Starting-Position Freeze Frame Playback
+
+    func testPlayTriggersFreezeFrameAtInitialPlayheadAndRestartFromEnd() async throws {
+        let mediaURL = try await makeAudioVideoFixture(duration: 3.0)
+        defer { try? FileManager.default.removeItem(at: mediaURL) }
+
+        let project = RecordingProject(
+            sourceVideoURL: mediaURL,
+            showsCursor: false,
+            videoDuration: 3.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120),
+            freezeFrameSegments: [
+                FreezeFrameSegment(sourceTime: 0.0, duration: 0.25),
+            ]
+        )
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            liveAudioMixBuilder: { _, _ in nil },
+            htmlFrameRasterizer: nil
+        )
+
+        let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+        defer { coordinator.pause() }
+
+        // 1. Start playback from initial playhead 0.0s.
+        XCTAssertEqual(coordinator.currentTime, 0.0, accuracy: 1e-4)
+        coordinator.play()
+
+        try await waitUntil(timeout: 5.0) { coordinator.isHoldingFreezeFrame }
+        XCTAssertTrue(coordinator.isPlaying)
+        XCTAssertEqual(coordinator.currentTime, 0.0, accuracy: 1e-4)
+        XCTAssertEqual(coordinator.player.rate, 0.0, accuracy: 1e-4)
+
+        // After ~0.25s freeze hold, playback resumes smoothly without re-triggering.
+        try await waitUntil(timeout: 5.0) { !coordinator.isHoldingFreezeFrame }
+        XCTAssertTrue(coordinator.isPlaying)
+        XCTAssertGreaterThan(coordinator.player.rate, 0.0)
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertFalse(coordinator.isHoldingFreezeFrame, "Initial 0.0s freeze must not re-trigger after resuming")
+        XCTAssertTrue(coordinator.isPlaying)
+
+        // 2. Restarting from effectiveEndTime must also trigger the 0.0s freeze hold.
+        coordinator.pause()
+        coordinator.seek(to: coordinator.effectiveEndTime, exact: true)
+        coordinator.play()
+
+        try await waitUntil(timeout: 5.0) { coordinator.isHoldingFreezeFrame }
+        XCTAssertTrue(coordinator.isPlaying)
+        XCTAssertEqual(coordinator.currentTime, 0.0, accuracy: 1e-4)
+        XCTAssertEqual(coordinator.player.rate, 0.0, accuracy: 1e-4)
+
+        try await waitUntil(timeout: 5.0) { !coordinator.isHoldingFreezeFrame }
+        XCTAssertTrue(coordinator.isPlaying)
+        XCTAssertGreaterThan(coordinator.player.rate, 0.0)
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertFalse(coordinator.isHoldingFreezeFrame, "Restarted 0.0s freeze must not re-trigger after resuming")
+    }
+
+    func testPlayTriggersFreezeFrameAtInteriorStartingPosition() async throws {
+        let mediaURL = try await makeAudioVideoFixture(duration: 3.0)
+        defer { try? FileManager.default.removeItem(at: mediaURL) }
+
+        let project = RecordingProject(
+            sourceVideoURL: mediaURL,
+            showsCursor: false,
+            videoDuration: 3.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120),
+            freezeFrameSegments: [
+                FreezeFrameSegment(sourceTime: 1.0, duration: 0.25),
+            ]
+        )
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            liveAudioMixBuilder: { _, _ in nil },
+            htmlFrameRasterizer: nil
+        )
+
+        let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+        defer { coordinator.pause() }
+
+        // 1. Direct play(from: 1.0)
+        coordinator.play(from: 1.0)
+        try await waitUntil(timeout: 5.0) { coordinator.isHoldingFreezeFrame }
+        XCTAssertTrue(coordinator.isPlaying)
+        XCTAssertEqual(coordinator.currentTime, 1.0, accuracy: 1e-4)
+        XCTAssertEqual(coordinator.player.rate, 0.0, accuracy: 1e-4)
+
+        try await waitUntil(timeout: 5.0) { !coordinator.isHoldingFreezeFrame }
+        XCTAssertTrue(coordinator.isPlaying)
+        XCTAssertGreaterThan(coordinator.player.rate, 0.0)
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertFalse(coordinator.isHoldingFreezeFrame, "Interior 1.0s freeze must not re-trigger after resuming")
+
+        // 2. seek(to: 1.0) followed by play()
+        coordinator.pause()
+        coordinator.seek(to: 1.0, exact: true)
+        coordinator.play()
+
+        try await waitUntil(timeout: 5.0) { coordinator.isHoldingFreezeFrame }
+        XCTAssertTrue(coordinator.isPlaying)
+        XCTAssertEqual(coordinator.currentTime, 1.0, accuracy: 1e-4)
+        XCTAssertEqual(coordinator.player.rate, 0.0, accuracy: 1e-4)
+
+        try await waitUntil(timeout: 5.0) { !coordinator.isHoldingFreezeFrame }
+        XCTAssertTrue(coordinator.isPlaying)
+        XCTAssertGreaterThan(coordinator.player.rate, 0.0)
+    }
+
+    func testPlayTriggersFreezeFrameAtHeadTrimEffectiveStartTime() async throws {
+        let mediaURL = try await makeAudioVideoFixture(duration: 3.0)
+        defer { try? FileManager.default.removeItem(at: mediaURL) }
+
+        let project = RecordingProject(
+            sourceVideoURL: mediaURL,
+            showsCursor: false,
+            videoDuration: 3.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120),
+            trimRegions: [
+                TrimRegion(startTime: 0.0, endTime: 0.5),
+            ],
+            freezeFrameSegments: [
+                FreezeFrameSegment(sourceTime: 0.5, duration: 0.25),
+            ]
+        )
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            liveAudioMixBuilder: { _, _ in nil },
+            htmlFrameRasterizer: nil
+        )
+
+        let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+        defer { coordinator.pause() }
+
+        XCTAssertEqual(coordinator.currentTime, 0.0, accuracy: 1e-4)
+        XCTAssertEqual(coordinator.effectiveStartTime, 0.5, accuracy: 1e-4)
+
+        // Calling play() from 0.0 must seek to effectiveStartTime (0.5) and trigger the freeze there.
+        coordinator.play()
+
+        try await waitUntil(timeout: 5.0) { coordinator.isHoldingFreezeFrame }
+        XCTAssertTrue(coordinator.isPlaying)
+        XCTAssertEqual(coordinator.currentTime, 0.5, accuracy: 1e-4)
+        XCTAssertEqual(coordinator.player.rate, 0.0, accuracy: 1e-4)
+
+        try await waitUntil(timeout: 5.0) { !coordinator.isHoldingFreezeFrame }
+        XCTAssertTrue(coordinator.isPlaying)
+        XCTAssertGreaterThan(coordinator.player.rate, 0.0)
+        try await Task.sleep(for: .milliseconds(120))
+        XCTAssertFalse(coordinator.isHoldingFreezeFrame, "Effective-start freeze must not re-trigger after resuming")
+    }
+
     // MARK: - Helpers
+
+    private func waitUntil(
+        timeout: TimeInterval,
+        pollInterval: Duration = .milliseconds(10),
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        condition: () -> Bool
+    ) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition() {
+            if Date() >= deadline {
+                XCTFail("Timed out waiting for condition after \(timeout)s", file: file, line: line)
+                return
+            }
+            try await Task.sleep(for: pollInterval)
+        }
+    }
 
     private final class CounterBox: @unchecked Sendable {
         private let lock = NSLock()

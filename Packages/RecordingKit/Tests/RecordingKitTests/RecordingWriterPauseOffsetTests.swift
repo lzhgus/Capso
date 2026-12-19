@@ -4,8 +4,29 @@ import AVFoundation
 import CoreMedia
 import CoreVideo
 import Foundation
+import os
 import Testing
 @testable import RecordingKit
+
+private final class TestClock: Sendable {
+    private let current: OSAllocatedUnfairLock<CMTime>
+
+    init(_ initial: CMTime = .zero) {
+        self.current = OSAllocatedUnfairLock(initialState: initial)
+    }
+
+    func now() -> CMTime {
+        current.withLock { $0 }
+    }
+
+    func set(_ time: CMTime) {
+        current.withLock { $0 = time }
+    }
+
+    func advance(by delta: CMTime) {
+        current.withLock { $0 = CMTimeAdd($0, delta) }
+    }
+}
 
 @Suite("RecordingWriter pause/resume PTS offset")
 struct RecordingWriterPauseOffsetTests {
@@ -26,7 +47,8 @@ struct RecordingWriterPauseOffsetTests {
             captureMicrophone: true
         )
 
-        let writer = RecordingWriter()
+        let clock = TestClock(.zero)
+        let writer = RecordingWriter(clock: { clock.now() })
         try writer.setup(outputURL: url, config: config, videoWidth: 160, videoHeight: 120)
         writer.activate()
 
@@ -41,6 +63,7 @@ struct RecordingWriterPauseOffsetTests {
         // Segment 1: 2.0s write (t = 0.0 ... 1.9)
         for index in 0..<20 {
             let pts = CMTime(value: Int64(index), timescale: CMTimeScale(fps))
+            clock.set(pts)
             writer.appendVideo(try makeNV12VideoFrame(pts: pts, duration: frameDuration))
             let sysAudio = try makeSilentAudioBuffer(format: audioFormat, numSamples: samplesPerAudioChunk, pts: pts)
             let micAudio = try makeSilentAudioBuffer(format: audioFormat, numSamples: samplesPerAudioChunk, pts: pts)
@@ -50,20 +73,23 @@ struct RecordingWriterPauseOffsetTests {
         }
         try #require(writer.hasWrittenFrames)
 
-        // Pause for 3.0s (t = 2.0 ... 4.9): buffers arriving while paused must be ignored
+        // Pause for 3.0s (t = 2.0 ... 5.0): buffers arriving while paused must be ignored
+        clock.set(CMTime(value: 20, timescale: CMTimeScale(fps)))
         writer.pause()
         for index in 20..<50 {
             let pts = CMTime(value: Int64(index), timescale: CMTimeScale(fps))
+            clock.set(pts)
             writer.appendVideo(try makeNV12VideoFrame(pts: pts, duration: frameDuration))
             writer.appendSystemAudio(try makeSilentAudioBuffer(format: audioFormat, numSamples: samplesPerAudioChunk, pts: pts))
             writer.appendMicAudio(try makeSilentAudioBuffer(format: audioFormat, numSamples: samplesPerAudioChunk, pts: pts))
         }
 
-        // Resume at t = 5.0
+        // Resume at t = 5.0: pause offset is immediately updated from the monotonic clock
+        clock.set(CMTime(value: 50, timescale: CMTimeScale(fps)))
         writer.resume()
 
-        // Audio arriving after resume BEFORE the first post-resume video frame must be dropped
-        // so it cannot write at the uncompensated 5.0s PTS and stretch track duration.
+        // Audio arriving after resume BEFORE the first post-resume video frame is immediately
+        // compensated to adjusted PTS 2.0s and written without stretching track duration.
         let earlyAudioPTS = CMTime(value: 50, timescale: CMTimeScale(fps))
         writer.appendSystemAudio(try makeSilentAudioBuffer(format: audioFormat, numSamples: samplesPerAudioChunk, pts: earlyAudioPTS))
         writer.appendMicAudio(try makeSilentAudioBuffer(format: audioFormat, numSamples: samplesPerAudioChunk, pts: earlyAudioPTS))
@@ -71,6 +97,7 @@ struct RecordingWriterPauseOffsetTests {
         // Segment 2: 2.0s write (t = 5.0 ... 6.9)
         for index in 50..<70 {
             let pts = CMTime(value: Int64(index), timescale: CMTimeScale(fps))
+            clock.set(pts)
             writer.appendVideo(try makeNV12VideoFrame(pts: pts, duration: frameDuration))
             let sysAudio = try makeSilentAudioBuffer(format: audioFormat, numSamples: samplesPerAudioChunk, pts: pts)
             let micAudio = try makeSilentAudioBuffer(format: audioFormat, numSamples: samplesPerAudioChunk, pts: pts)
@@ -127,34 +154,41 @@ struct RecordingWriterPauseOffsetTests {
         let frameDuration = CMTime(value: 1, timescale: CMTimeScale(fps))
         let config = RecordingConfig(windowID: 0, fps: fps, captureSystemAudio: false, captureMicrophone: false)
 
-        let writer = RecordingWriter()
-        try writer.setup(outputURL: url, config: config, videoWidth: 160, videoHeight: 120)
-        writer.activate()
-
         // Host-clock-like base timestamp (1000.0s)
         let baseSeconds = 1000
+        let clock = TestClock(CMTime(value: Int64(baseSeconds * fps), timescale: CMTimeScale(fps)))
+        let writer = RecordingWriter(clock: { clock.now() })
+        try writer.setup(outputURL: url, config: config, videoWidth: 160, videoHeight: 120)
+        writer.activate()
 
         // Write 1.0s (1000.0 ... 1000.9)
         for i in 0..<10 {
             let pts = CMTime(value: Int64(baseSeconds * fps + i), timescale: CMTimeScale(fps))
+            clock.set(pts)
             writer.appendVideo(try makeNV12VideoFrame(pts: pts, duration: frameDuration))
             try await Task.sleep(for: .milliseconds(8))
         }
 
-        // Pause 2.0s -> resume at 1003.0, write 1.0s (1003.0 ... 1003.9)
+        // Pause 2.0s (1001.0 -> 1003.0), write 1.0s (1003.0 ... 1003.9)
+        clock.set(CMTime(value: Int64(baseSeconds * fps + 10), timescale: CMTimeScale(fps)))
         writer.pause()
+        clock.set(CMTime(value: Int64(baseSeconds * fps + 30), timescale: CMTimeScale(fps)))
         writer.resume()
         for i in 30..<40 {
             let pts = CMTime(value: Int64(baseSeconds * fps + i), timescale: CMTimeScale(fps))
+            clock.set(pts)
             writer.appendVideo(try makeNV12VideoFrame(pts: pts, duration: frameDuration))
             try await Task.sleep(for: .milliseconds(8))
         }
 
-        // Pause 4.0s -> resume at 1008.0, write 1.0s (1008.0 ... 1008.9)
+        // Pause 4.0s (1004.0 -> 1008.0), write 1.0s (1008.0 ... 1008.9)
+        clock.set(CMTime(value: Int64(baseSeconds * fps + 40), timescale: CMTimeScale(fps)))
         writer.pause()
+        clock.set(CMTime(value: Int64(baseSeconds * fps + 80), timescale: CMTimeScale(fps)))
         writer.resume()
         for i in 80..<90 {
             let pts = CMTime(value: Int64(baseSeconds * fps + i), timescale: CMTimeScale(fps))
+            clock.set(pts)
             writer.appendVideo(try makeNV12VideoFrame(pts: pts, duration: frameDuration))
             try await Task.sleep(for: .milliseconds(8))
         }
@@ -229,7 +263,7 @@ struct RecordingWriterPauseOffsetTests {
         }
     }
 
-    @Test("Pause and resume before first frame does not accumulate spurious offset")
+    @Test("Pause and resume before first frame with advancing clock does not accumulate spurious offset")
     @MainActor
     func pauseBeforeFirstFrameLeavesZeroOffset() async throws {
         let url = FileManager.default.temporaryDirectory
@@ -237,16 +271,20 @@ struct RecordingWriterPauseOffsetTests {
         defer { try? FileManager.default.removeItem(at: url) }
 
         let config = RecordingConfig(windowID: 0, fps: 10, captureSystemAudio: false, captureMicrophone: false)
-        let writer = RecordingWriter()
+        let clock = TestClock(CMTime(seconds: 10.0, preferredTimescale: 600))
+        let writer = RecordingWriter(clock: { clock.now() })
         try writer.setup(outputURL: url, config: config, videoWidth: 160, videoHeight: 120)
 
         writer.activate()
         writer.pause()
+        clock.advance(by: CMTime(seconds: 3.0, preferredTimescale: 600))
         writer.resume()
+        #expect(CMTimeCompare(writer.currentPauseOffset, .zero) == 0)
 
         let frameDuration = CMTime(value: 1, timescale: 10)
         for i in 0..<5 {
-            let pts = CMTime(value: Int64(100 + i), timescale: 10)
+            let pts = CMTime(value: Int64(130 + i), timescale: 10)
+            clock.set(pts)
             writer.appendVideo(try makeNV12VideoFrame(pts: pts, duration: frameDuration))
             try await Task.sleep(for: .milliseconds(8))
         }
@@ -286,7 +324,8 @@ struct RecordingWriterPauseOffsetTests {
             captureMicrophone: true,
             codec: .h264
         )
-        let writer = RecordingWriter()
+        let clock = TestClock(.zero)
+        let writer = RecordingWriter(clock: { clock.now() })
         try writer.setup(outputURL: url, config: config, videoWidth: 160, videoHeight: 120)
         writer.activate()
 
@@ -300,16 +339,20 @@ struct RecordingWriterPauseOffsetTests {
         // Write 1.0s with .invalid frame duration (matching AVCaptureVideoDataOutput / SCStream)
         for index in 0..<10 {
             let pts = CMTime(value: Int64(index), timescale: CMTimeScale(fps))
+            clock.set(pts)
             writer.appendVideo(try makeNV12VideoFrame(pts: pts, duration: .invalid))
             writer.appendMicAudio(try makeSilentAudioBuffer(format: monoFormat, numSamples: 4800, pts: pts))
             try await Task.sleep(for: .milliseconds(8))
         }
 
-        // Pause 2.0s -> resume at 3.0s, write 1.0s
+        // Pause 2.0s (1.0s -> 3.0s), write 1.0s
+        clock.set(CMTime(value: 10, timescale: CMTimeScale(fps)))
         writer.pause()
+        clock.set(CMTime(value: 30, timescale: CMTimeScale(fps)))
         writer.resume()
         for index in 30..<40 {
             let pts = CMTime(value: Int64(index), timescale: CMTimeScale(fps))
+            clock.set(pts)
             writer.appendVideo(try makeNV12VideoFrame(pts: pts, duration: .invalid))
             writer.appendMicAudio(try makeSilentAudioBuffer(format: monoFormat, numSamples: 4800, pts: pts))
             try await Task.sleep(for: .milliseconds(8))
@@ -328,6 +371,178 @@ struct RecordingWriterPauseOffsetTests {
         #expect(audioTracks.count == 1)
         let audioDuration = try await audioTracks[0].load(.timeRange).duration.seconds
         #expect(abs(audioDuration - 2.0) < 0.35)
+    }
+
+    @Test("Sparse video on static desktop with continuous narration measures exact pause clock duration")
+    @MainActor
+    func sparseVideoStaticDesktopWithContinuousNarrationAcrossPause() async throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso_sparse_video_pause_\(UUID().uuidString).mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let fps = 10
+        let frameDuration = CMTime(value: 1, timescale: CMTimeScale(fps))
+        let config = RecordingConfig(
+            windowID: 0,
+            fps: fps,
+            captureSystemAudio: true,
+            captureMicrophone: true
+        )
+
+        let clock = TestClock(.zero)
+        let writer = RecordingWriter(clock: { clock.now() })
+        try writer.setup(outputURL: url, config: config, videoWidth: 160, videoHeight: 120)
+        writer.activate()
+
+        let audioFormat = try #require(AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: 48_000,
+            channels: 2,
+            interleaved: true
+        ))
+        let samplesPerAudioChunk = 4800 // 0.1s at 48kHz (10Hz)
+
+        // Sparse video frames only at 0.0s and 1.0s, while continuous narration runs 0.0s ..< 10.0s.
+        for tick in 0..<100 {
+            let pts = CMTime(value: Int64(tick), timescale: CMTimeScale(fps))
+            clock.set(pts)
+            if tick == 0 || tick == 10 {
+                writer.appendVideo(try makeNV12VideoFrame(pts: pts, duration: frameDuration))
+            }
+            writer.appendSystemAudio(try makeSilentAudioBuffer(format: audioFormat, numSamples: samplesPerAudioChunk, pts: pts))
+            writer.appendMicAudio(try makeSilentAudioBuffer(format: audioFormat, numSamples: samplesPerAudioChunk, pts: pts))
+            try await Task.sleep(for: .milliseconds(4))
+        }
+
+        // Pause at clock = 10.0s for exactly 5.0s, resume at clock = 15.0s.
+        clock.set(CMTime(value: 100, timescale: CMTimeScale(fps)))
+        writer.pause()
+        for tick in 100..<150 {
+            let pts = CMTime(value: Int64(tick), timescale: CMTimeScale(fps))
+            clock.set(pts)
+            writer.appendSystemAudio(try makeSilentAudioBuffer(format: audioFormat, numSamples: samplesPerAudioChunk, pts: pts))
+            writer.appendMicAudio(try makeSilentAudioBuffer(format: audioFormat, numSamples: samplesPerAudioChunk, pts: pts))
+        }
+        clock.set(CMTime(value: 150, timescale: CMTimeScale(fps)))
+        writer.resume()
+
+        // Immediately append post-resume audio (15.0s ..< 17.0s) BEFORE any post-resume video frame.
+        for tick in 150..<170 {
+            let pts = CMTime(value: Int64(tick), timescale: CMTimeScale(fps))
+            clock.set(pts)
+            writer.appendSystemAudio(try makeSilentAudioBuffer(format: audioFormat, numSamples: samplesPerAudioChunk, pts: pts))
+            writer.appendMicAudio(try makeSilentAudioBuffer(format: audioFormat, numSamples: samplesPerAudioChunk, pts: pts))
+            try await Task.sleep(for: .milliseconds(4))
+        }
+
+        // Append resumed video frame at 17.0s and continue audio up to 18.0s.
+        let resumedVideoPTS = CMTime(value: 170, timescale: CMTimeScale(fps))
+        clock.set(resumedVideoPTS)
+        writer.appendVideo(try makeNV12VideoFrame(pts: resumedVideoPTS, duration: frameDuration))
+        for tick in 170..<180 {
+            let pts = CMTime(value: Int64(tick), timescale: CMTimeScale(fps))
+            clock.set(pts)
+            writer.appendSystemAudio(try makeSilentAudioBuffer(format: audioFormat, numSamples: samplesPerAudioChunk, pts: pts))
+            writer.appendMicAudio(try makeSilentAudioBuffer(format: audioFormat, numSamples: samplesPerAudioChunk, pts: pts))
+            try await Task.sleep(for: .milliseconds(4))
+        }
+
+        writer.deactivate()
+        await writer.finalize()
+        #expect(writer.error == nil)
+
+        // Offset must equal the actual 5.0s paused clock interval (NOT the 14s/16s video gap).
+        #expect(abs(writer.currentPauseOffset.seconds - 5.0) < 0.05)
+
+        let asset = AVURLAsset(url: url)
+        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        #expect(audioTracks.count == 2)
+        for track in audioTracks {
+            let range = try await track.load(.timeRange)
+            #expect(
+                abs(range.duration.seconds - 13.0) < 0.35,
+                "Expected ~13.0s continuous audio across pause, got \(range.duration.seconds)s"
+            )
+            // Verify post-resume audio was written continuously across 10.0s..13.0s (no drop or gap).
+            let audioRanges = try readAudioSampleRanges(asset: asset, track: track)
+            let postResumeDuration = audioRanges
+                .filter { $0.start >= 9.95 && $0.start <= 13.2 }
+                .reduce(0.0) { $0 + $1.duration }
+            #expect(
+                postResumeDuration >= 2.7,
+                "Expected ~3.0s of continuous post-resume audio across 10s..13s, got \(postResumeDuration)s"
+            )
+            for i in 1..<audioRanges.count {
+                let prevEnd = audioRanges[i - 1].start + audioRanges[i - 1].duration
+                let gap = audioRanges[i].start - prevEnd
+                #expect(gap < 0.15, "Unexpected audio gap of \(gap)s at \(audioRanges[i].start)s")
+            }
+        }
+
+        let videoTracks = try await asset.loadTracks(withMediaType: .video)
+        let videoPTS = try readTrackPresentationTimestamps(asset: asset, track: try #require(videoTracks.first))
+        try #require(videoPTS.count == 3)
+        #expect(abs(videoPTS[0].seconds - 0.0) < 0.05)
+        #expect(abs(videoPTS[1].seconds - 1.0) < 0.05)
+        #expect(abs(videoPTS[2].seconds - 12.0) < 0.05, "Resumed video frame at raw 17.0s - 5.0s pause must land at 12.0s, got \(videoPTS[2].seconds)s")
+    }
+
+    @Test("Repeated pause() and resume() calls are idempotent and do not reset start time or double-add offset")
+    @MainActor
+    func idempotentDoublePauseAndDoubleResume() async throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso_idempotent_pause_\(UUID().uuidString).mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let fps = 10
+        let frameDuration = CMTime(value: 1, timescale: CMTimeScale(fps))
+        let config = RecordingConfig(windowID: 0, fps: fps, captureSystemAudio: false, captureMicrophone: false)
+
+        let clock = TestClock(.zero)
+        let writer = RecordingWriter(clock: { clock.now() })
+        try writer.setup(outputURL: url, config: config, videoWidth: 160, videoHeight: 120)
+        writer.activate()
+
+        // Write 1.0s (0.0 ... 0.9)
+        for index in 0..<10 {
+            let pts = CMTime(value: Int64(index), timescale: CMTimeScale(fps))
+            clock.set(pts)
+            writer.appendVideo(try makeNV12VideoFrame(pts: pts, duration: frameDuration))
+            try await Task.sleep(for: .milliseconds(8))
+        }
+
+        // First pause at 1.0s; second pause at 4.0s must NOT overwrite pauseStartTime.
+        clock.set(CMTime(seconds: 1.0, preferredTimescale: 600))
+        writer.pause()
+        clock.set(CMTime(seconds: 4.0, preferredTimescale: 600))
+        writer.pause()
+
+        // First resume at 6.0s -> offset = 6.0 - 1.0 = 5.0s.
+        clock.set(CMTime(seconds: 6.0, preferredTimescale: 600))
+        writer.resume()
+        #expect(abs(writer.currentPauseOffset.seconds - 5.0) < 1e-4)
+
+        // Second resume at 9.0s must NOT double-add offset.
+        clock.set(CMTime(seconds: 9.0, preferredTimescale: 600))
+        writer.resume()
+        #expect(abs(writer.currentPauseOffset.seconds - 5.0) < 1e-4)
+
+        // Write 1.0s post-resume (6.0 ... 6.9 -> adjusted 1.0 ... 1.9)
+        for index in 60..<70 {
+            let pts = CMTime(value: Int64(index), timescale: CMTimeScale(fps))
+            clock.set(pts)
+            writer.appendVideo(try makeNV12VideoFrame(pts: pts, duration: frameDuration))
+            try await Task.sleep(for: .milliseconds(8))
+        }
+
+        writer.deactivate()
+        await writer.finalize()
+        #expect(writer.error == nil)
+        #expect(abs(writer.currentPauseOffset.seconds - 5.0) < 1e-4)
+
+        let asset = AVURLAsset(url: url)
+        let duration = try await asset.load(.duration).seconds
+        #expect(abs(duration - 2.0) < 0.25)
     }
 
     // MARK: - Helpers
@@ -412,5 +627,28 @@ struct RecordingWriterPauseOffsetTests {
         }
         try #require(reader.status == .completed)
         return timestamps
+    }
+
+    private func readAudioSampleRanges(asset: AVAsset, track: AVAssetTrack) throws -> [(start: Double, duration: Double)] {
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(
+            track: track,
+            outputSettings: [
+                AVFormatIDKey: kAudioFormatLinearPCM,
+            ]
+        )
+        reader.add(output)
+        try #require(reader.startReading())
+
+        var ranges: [(start: Double, duration: Double)] = []
+        while let sample = output.copyNextSampleBuffer() {
+            let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+            let dur = CMSampleBufferGetDuration(sample)
+            if pts.isValid, !pts.isIndefinite, dur.isValid, !dur.isIndefinite {
+                ranges.append((start: pts.seconds, duration: dur.seconds))
+            }
+        }
+        try #require(reader.status == .completed)
+        return ranges
     }
 }

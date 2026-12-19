@@ -525,11 +525,14 @@ public enum RecordingVideoGeometry {
 /// - startSession deferred to first frame PTS
 /// - Pause/resume PTS offset compensation across video and both audio tracks
 final class RecordingWriter: @unchecked Sendable {
+    typealias ClockProvider = @Sendable () -> CMTime
+
     static let hevcBitrateFactor: Float = 0.65
     static let systemAudioTrackTitle = "System Audio"
     static let microphoneTrackTitle = "Microphone"
 
     private let lock = NSLock()
+    private let clock: ClockProvider
     private var assetWriter: AVAssetWriter?
     private var videoInput: AVAssetWriterInput?
     private var sysAudioInput: AVAssetWriterInput?
@@ -540,14 +543,16 @@ final class RecordingWriter: @unchecked Sendable {
     private var _activeCodec: VideoCodec = .h264
 
     // Pause / Resume PTS compensation state
-    private var configuredFPS: Int = 30
     private var sessionStartPTS: CMTime = .invalid
     private var lastWrittenVideoPTS: CMTime = .invalid
-    private var lastWrittenVideoDuration: CMTime = .invalid
     private var lastWrittenSysAudioPTS: CMTime = .invalid
     private var lastWrittenMicAudioPTS: CMTime = .invalid
     private var accumulatedPauseOffset: CMTime = .zero
-    private var awaitingResumeOffset = false
+    private var pauseStartTime: CMTime = .invalid
+
+    init(clock: @escaping ClockProvider = { CMClockGetTime(CMClockGetHostTimeClock()) }) {
+        self.clock = clock
+    }
 
     var hasWrittenFrames: Bool { lock.withLock { _written } }
     var activeCodec: VideoCodec { lock.withLock { _activeCodec } }
@@ -673,7 +678,6 @@ final class RecordingWriter: @unchecked Sendable {
             throw RecordingError.writerFailedToStart
         }
         _activeCodec = resolvedCodec
-        configuredFPS = max(config.fps, 1)
         capsoLog("Writer started: \(videoWidth)x\(videoHeight) \(resolvedCodec.rawValue), sysAudio=\(sysAudioInput != nil), mic=\(micAudioInput != nil)")
 
         sessionStarted = false
@@ -681,37 +685,55 @@ final class RecordingWriter: @unchecked Sendable {
         _written = false
         sessionStartPTS = .invalid
         lastWrittenVideoPTS = .invalid
-        lastWrittenVideoDuration = .invalid
         lastWrittenSysAudioPTS = .invalid
         lastWrittenMicAudioPTS = .invalid
         accumulatedPauseOffset = .zero
-        awaitingResumeOffset = false
+        pauseStartTime = .invalid
         sysAudioLogCount = 0
         micAudioLogCount = 0
     }
 
     func activate() {
         lock.withLock {
-            guard !active else { return }
             active = true
-            if sessionStarted && lastWrittenVideoPTS.isValid {
-                awaitingResumeOffset = true
-            }
         }
     }
 
     func deactivate() {
         lock.withLock {
             active = false
+            pauseStartTime = .invalid
         }
     }
 
     func pause() {
-        deactivate()
+        lock.withLock {
+            guard active else { return }
+            active = false
+            if sessionStarted {
+                let now = clock()
+                pauseStartTime = (now.isValid && !now.isIndefinite) ? now : .invalid
+            } else {
+                pauseStartTime = .invalid
+            }
+        }
     }
 
     func resume() {
-        activate()
+        lock.withLock {
+            guard !active else { return }
+            if sessionStarted, pauseStartTime.isValid, !pauseStartTime.isIndefinite {
+                let pauseDuration = CMTimeSubtract(clock(), pauseStartTime)
+                if pauseDuration.isValid,
+                   !pauseDuration.isIndefinite,
+                   CMTimeCompare(pauseDuration, .zero) > 0 {
+                    accumulatedPauseOffset = CMTimeAdd(accumulatedPauseOffset, pauseDuration)
+                    capsoLog("Resume PTS offset += \(pauseDuration.seconds)s (total \(accumulatedPauseOffset.seconds)s)")
+                }
+            }
+            pauseStartTime = .invalid
+            active = true
+        }
     }
 
     func appendVideo(_ buf: CMSampleBuffer) {
@@ -721,29 +743,6 @@ final class RecordingWriter: @unchecked Sendable {
 
         let rawPTS = CMSampleBufferGetPresentationTimeStamp(buf)
         guard rawPTS.isValid, !rawPTS.isIndefinite else { return }
-
-        // On the first incoming video frame after resume, compute the pause gap
-        // and add it to accumulatedPauseOffset so paused intervals never stretch duration.
-        if awaitingResumeOffset {
-            if lastWrittenVideoPTS.isValid {
-                let frameStep: CMTime
-                if lastWrittenVideoDuration.isValid,
-                   !lastWrittenVideoDuration.isIndefinite,
-                   CMTimeCompare(lastWrittenVideoDuration, .zero) > 0 {
-                    frameStep = lastWrittenVideoDuration
-                } else {
-                    frameStep = CMTime(value: 1, timescale: CMTimeScale(max(configuredFPS, 1)))
-                }
-                let expectedNextAdjustedPTS = CMTimeAdd(lastWrittenVideoPTS, frameStep)
-                let candidateAdjustedPTS = CMTimeSubtract(rawPTS, accumulatedPauseOffset)
-                let pauseGap = CMTimeSubtract(candidateAdjustedPTS, expectedNextAdjustedPTS)
-                if CMTimeCompare(pauseGap, .zero) > 0 {
-                    accumulatedPauseOffset = CMTimeAdd(accumulatedPauseOffset, pauseGap)
-                    capsoLog("Resume PTS offset += \(pauseGap.seconds)s (total \(accumulatedPauseOffset.seconds)s)")
-                }
-            }
-            awaitingResumeOffset = false
-        }
 
         let adjustedPTS = CMTimeSubtract(rawPTS, accumulatedPauseOffset)
         guard adjustedPTS.isValid, !adjustedPTS.isIndefinite else { return }
@@ -787,10 +786,6 @@ final class RecordingWriter: @unchecked Sendable {
         } else {
             _written = true
             lastWrittenVideoPTS = adjustedPTS
-            let dur = CMSampleBufferGetDuration(buf)
-            if dur.isValid, !dur.isIndefinite, CMTimeCompare(dur, .zero) > 0 {
-                lastWrittenVideoDuration = dur
-            }
         }
     }
 
@@ -828,9 +823,8 @@ final class RecordingWriter: @unchecked Sendable {
         label: String,
         logCount: inout Int
     ) {
-        // Drop audio while paused, before video starts the session, or while waiting
-        // for the first post-resume video frame to establish the updated pause offset.
-        guard active, sessionStarted, !awaitingResumeOffset else { return }
+        // Drop audio while paused or before video starts the session.
+        guard active, sessionStarted else { return }
         guard let w = assetWriter, w.status == .writing else { return }
         guard let ai = input, ai.isReadyForMoreMediaData else { return }
 
@@ -1004,6 +998,9 @@ final class RecordingWriter: @unchecked Sendable {
     }
 
     func finalize() async {
+        lock.withLock {
+            pauseStartTime = .invalid
+        }
         let r = refs()
         r.v?.markAsFinished(); r.sa?.markAsFinished(); r.ma?.markAsFinished()
         if let w = r.w, w.status == .writing { await w.finishWriting() }
@@ -1014,14 +1011,12 @@ final class RecordingWriter: @unchecked Sendable {
         assetWriter = nil; videoInput = nil; sysAudioInput = nil; micAudioInput = nil
         sessionStarted = false; active = false; _written = false
         _activeCodec = .h264
-        configuredFPS = 30
         sessionStartPTS = .invalid
         lastWrittenVideoPTS = .invalid
-        lastWrittenVideoDuration = .invalid
         lastWrittenSysAudioPTS = .invalid
         lastWrittenMicAudioPTS = .invalid
         accumulatedPauseOffset = .zero
-        awaitingResumeOffset = false
+        pauseStartTime = .invalid
         sysAudioLogCount = 0; micAudioLogCount = 0
     }
 }

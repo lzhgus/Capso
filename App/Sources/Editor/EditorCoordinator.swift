@@ -494,13 +494,13 @@ final class EditorCoordinator {
         // Determine where to begin playback
         var playFrom = currentTime
 
-        // If at or past effective end, restart from beginning
+        // If at or past effective end, restart from effectiveStartTime
         if playFrom >= end - 0.05 {
-            playFrom = start + 0.1
+            playFrom = start
         }
-        // If at or before effective start (inside head trim), jump past it
-        else if playFrom <= start + 0.05 {
-            playFrom = start + 0.1
+        // If before effective start (inside head trim), jump to effectiveStartTime
+        else if playFrom < start {
+            playFrom = start
         }
 
         seekCoalescer?.cancelPending()
@@ -518,9 +518,15 @@ final class EditorCoordinator {
                 self.lastObservedPlaybackTime = capturedTime
                 let mapper = TimelineMap(project: self.project)
                 self.syncLivePlaybackPitch(at: capturedTime, mapper: mapper)
-                let rate = Float(mapper.playbackRate(at: capturedTime))
-                self.player.playImmediately(atRate: rate)
                 self.isPlaying = true
+                if let initialFreeze = mapper.freezeSegment(at: capturedTime) {
+                    self.currentTime = initialFreeze.sourceTime
+                    self.lastObservedPlaybackTime = initialFreeze.sourceTime
+                    self.triggerFreezeHold(for: initialFreeze)
+                } else {
+                    let rate = Float(mapper.playbackRate(at: capturedTime))
+                    self.player.playImmediately(atRate: rate)
+                }
             }
         }
     }
@@ -585,7 +591,6 @@ final class EditorCoordinator {
         isHoldingFreezeFrame = true
         player.pause()
         let holdGeneration = playbackGeneration
-        let resumeTime = min(duration, segment.sourceTime + (1.0 / max(1.0, nominalFrameRate)))
         let holdDuration = max(0.05, segment.duration)
 
         freezeHoldTask = Task { [weak self] in
@@ -594,11 +599,16 @@ final class EditorCoordinator {
                 return
             }
             self.isHoldingFreezeFrame = false
-            self.currentTime = resumeTime
-            self.lastObservedPlaybackTime = resumeTime
+            if segment.sourceTime >= self.effectiveEndTime - 0.03 {
+                self.pause()
+                self.currentTime = self.effectiveEndTime
+                return
+            }
+            self.currentTime = segment.sourceTime
+            self.lastObservedPlaybackTime = segment.sourceTime
             let mapper = TimelineMap(project: self.project)
-            self.syncLivePlaybackPitch(at: resumeTime, mapper: mapper)
-            let rate = Float(mapper.playbackRate(at: resumeTime))
+            self.syncLivePlaybackPitch(at: segment.sourceTime, mapper: mapper)
+            let rate = Float(mapper.playbackRate(at: segment.sourceTime))
             self.player.playImmediately(atRate: rate)
         }
     }

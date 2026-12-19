@@ -411,6 +411,22 @@ public struct TimelineMap: Sendable, Equatable {
         activeVideoSlice(at: sourceTime)?.preservesPitch ?? true
     }
 
+    /// Returns the first non-trimmed freeze frame segment whose `sourceTime` matches `sourceTime`
+    /// within `tolerance`.
+    public func freezeSegment(
+        at sourceTime: TimeInterval,
+        tolerance: TimeInterval = 1e-4
+    ) -> FreezeFrameSegment? {
+        guard sourceTime.isFinite, tolerance.isFinite, tolerance >= 0 else { return nil }
+        return freezeFrameSegments.first { seg in
+            guard seg.duration > 0,
+                  abs(seg.sourceTime - sourceTime) <= tolerance else {
+                return false
+            }
+            return outputTime(forSourceTime: seg.sourceTime) != nil
+        }
+    }
+
     /// Returns the first non-trimmed freeze frame segment whose `sourceTime` falls in `(previousTime, currentTime]`.
     public func crossedFreezeSegment(
         from previousTime: TimeInterval,

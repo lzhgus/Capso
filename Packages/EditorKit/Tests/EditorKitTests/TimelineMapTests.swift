@@ -249,6 +249,45 @@ struct TimelineMapTests {
         #expect(map.crossedFreezeSegment(from: 5.2, to: 4.8) == nil)
     }
 
+    @Test("freezeSegment(at:tolerance:) matches start, interior, tolerance bounds, and excludes trimmed freezes")
+    func freezeSegmentAtSourceTime() {
+        let startFreeze = FreezeFrameSegment(sourceTime: 0.0, duration: 1.0)
+        let interiorFreeze = FreezeFrameSegment(sourceTime: 4.0, duration: 1.5)
+        let zeroDurationFreeze = FreezeFrameSegment(sourceTime: 6.0, duration: 0.0)
+        let cutFreeze = FreezeFrameSegment(sourceTime: 2.5, duration: 1.0)
+
+        let map = TimelineMap(
+            sourceDuration: 10.0,
+            trimRegions: [TrimRegion(startTime: 2.0, endTime: 3.0)],
+            freezeFrames: [interiorFreeze, cutFreeze, startFreeze, zeroDurationFreeze]
+        )
+
+        // Exact 0.0s and interior matches
+        #expect(map.freezeSegment(at: 0.0)?.id == startFreeze.id)
+        #expect(map.freezeSegment(at: 4.0)?.id == interiorFreeze.id)
+
+        // Boundary tolerance (default 1e-4)
+        #expect(map.freezeSegment(at: 4.0 + 5e-5)?.id == interiorFreeze.id)
+        #expect(map.freezeSegment(at: 4.0 - 9e-5)?.id == interiorFreeze.id)
+        #expect(map.freezeSegment(at: 4.0 + 2e-4) == nil)
+        #expect(map.freezeSegment(at: 4.0 + 2e-4, tolerance: 5e-4)?.id == interiorFreeze.id)
+
+        // Zero-duration and interior-cut freezes return nil
+        #expect(map.freezeSegment(at: 6.0) == nil)
+        #expect(map.freezeSegment(at: 2.5) == nil)
+
+        // Head-trimmed freeze returns nil, while freeze at exact effective start (head trim end) is kept
+        let headTrimmedFreeze = FreezeFrameSegment(sourceTime: 0.0, duration: 1.0)
+        let headBoundaryFreeze = FreezeFrameSegment(sourceTime: 0.5, duration: 1.0)
+        let headTrimMap = TimelineMap(
+            sourceDuration: 10.0,
+            trimRegions: [TrimRegion(startTime: 0.0, endTime: 0.5)],
+            freezeFrames: [headTrimmedFreeze, headBoundaryFreeze]
+        )
+        #expect(headTrimMap.freezeSegment(at: 0.0) == nil)
+        #expect(headTrimMap.freezeSegment(at: 0.5)?.id == headBoundaryFreeze.id)
+    }
+
     @Test("remapSubtitleCues shifts cues across head cuts, clips overlaps, and drops fully cut cues")
     func remapSubtitleCuesHeadAndTailCuts() {
         // Source 10s, cut head [0, 2] and tail [8, 10] -> kept [2, 8] mapped to output [0, 6].
