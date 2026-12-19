@@ -211,6 +211,7 @@ final class MenuBarController: NSObject {
         let openImageFile = menuItem(String(localized: "Open Image..."), action: #selector(openImageFile), key: "o", modifiers: [.command])
         openImageFile.toolTip = String(localized: "Open an image file in Annotate")
         menu.addItem(openImageFile)
+        menu.addItem(menuItem(String(localized: "Open Project..."), action: #selector(openProject)))
 
         menu.addItem(.separator())
 
@@ -379,6 +380,10 @@ final class MenuBarController: NSObject {
 
     @objc private func openImageFile() {
         captureCoordinator.openImageFilesWithPanel()
+    }
+
+    @objc private func openProject() {
+        recordingCoordinator.openProjectBundleWithPanel()
     }
 
     @objc private func captureText() {

@@ -34,6 +34,20 @@ struct ImageFileOpenRequestTests {
         #expect(result.pdfFiles == [deck])
         #expect(result.remainder == [automation, notes])
     }
+
+    @Test("partitionProjects splits project packages from images, PDFs and automation URLs")
+    func partitionProjectsSplitsProjects() throws {
+        let demo = URL(fileURLWithPath: "/tmp/Demo.capso", isDirectory: true)
+        let upper = URL(fileURLWithPath: "/tmp/OLD.CAPSO")
+        let photo = URL(fileURLWithPath: "/tmp/photo.png")
+        let deck = URL(fileURLWithPath: "/tmp/slides.pdf")
+        let automation = try #require(URL(string: "capso://grab/area.capso"))
+
+        let result = ImageFileOpenRequest.partitionProjects(urls: [photo, demo, automation, upper, deck])
+
+        #expect(result.projectFiles == [demo, upper])
+        #expect(result.remainder == [photo, automation, deck])
+    }
 }
 
 @Suite("ImageFileOpenBuffer")

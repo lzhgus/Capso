@@ -20,7 +20,7 @@ struct EditorPlaybackControls: View {
             .keyboardShortcut(.space, modifiers: [])
 
             // Time display
-            Text(coordinator.formatTime(coordinator.currentTime))
+            Text(coordinator.formatTime(coordinator.effectiveCurrentTime))
                 .font(.system(size: 12, weight: .medium, design: .monospaced))
                 .foregroundStyle(.secondary)
 
@@ -128,6 +128,7 @@ struct EditorPlaybackControls: View {
         panel.canCreateDirectories = true
 
         SavePanelPresentation.present(panel) { url in
+            coordinator.onRestoreFocus?()
             guard let url else { return }
             Task {
                 do {
