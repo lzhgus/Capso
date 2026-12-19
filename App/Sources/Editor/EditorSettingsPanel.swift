@@ -498,6 +498,15 @@ struct EditorSettingsPanel: View {
 
                 cardDivider
 
+                settingPickerRow("Motion Blur", selection: discreteBinding(\.motionBlur)) {
+                    Text("Off").tag(MotionBlurLevel.off)
+                    Text("Low").tag(MotionBlurLevel.low)
+                    Text("Medium").tag(MotionBlurLevel.medium)
+                    Text("High").tag(MotionBlurLevel.high)
+                }
+
+                cardDivider
+
                 HStack {
                     Text("Add Effect")
                         .font(.system(size: 13))

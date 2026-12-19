@@ -117,6 +117,21 @@ final class EditorProjectPersistenceTests: XCTestCase {
         )
     }
 
+    func testMotionBlurIsSavedToHistoryAndBundles() throws {
+        let coordinator = makeHistoryCoordinator()
+        coordinator.mutateProject { $0.motionBlur = .medium }
+        XCTAssertTrue(coordinator.flushPendingProjectSave())
+        XCTAssertEqual(try loadHistoryManifest().project.motionBlur, .medium)
+
+        let bundle = dir.appendingPathComponent("Blur.capso")
+        try coordinator.saveProjectBundle(to: bundle)
+        XCTAssertEqual(try CapsoProjectBundle.loadBundle(at: bundle).project.motionBlur, .medium)
+
+        coordinator.mutateProject { $0.motionBlur = .high }
+        XCTAssertTrue(coordinator.saveCurrentProjectInPlace())
+        XCTAssertEqual(try CapsoProjectBundle.loadBundle(at: bundle).project.motionBlur, .high)
+    }
+
     // MARK: - Project bundles
 
     func testSavingABundleRedirectsLaterEditsToIt() throws {

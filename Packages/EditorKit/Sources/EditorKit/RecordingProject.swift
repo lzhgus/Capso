@@ -107,6 +107,8 @@ public struct RecordingProject: Codable, Sendable, Equatable {
     public var cursorSmoothing: CursorSmoothingConfig
     /// Fade the rendered cursor out while the mouse is still (or the user is typing).
     public var hidesIdleCursor: Bool
+    /// Blur applied while the view zooms or pans.
+    public var motionBlur: MotionBlurLevel
     /// Per-track volume and mute. Empty until the source's audio tracks have been read.
     public var audioTracks: [AudioTrackMix] = []
     public var createdAt: Date
@@ -124,6 +126,7 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         backgroundStyle: BackgroundStyle = .default,
         cursorSmoothing: CursorSmoothingConfig = .smooth,
         hidesIdleCursor: Bool = true,
+        motionBlur: MotionBlurLevel = .off,
         audioTracks: [AudioTrackMix] = [],
         createdAt: Date = Date()
     ) {
@@ -139,6 +142,7 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         self.backgroundStyle = backgroundStyle
         self.cursorSmoothing = cursorSmoothing
         self.hidesIdleCursor = hidesIdleCursor
+        self.motionBlur = motionBlur
         self.audioTracks = audioTracks
         self.createdAt = createdAt
     }
@@ -165,7 +169,7 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         case id, sourceVideoURL, cursorTelemetryURL, showsCursor, videoDuration
         case videoSizeWidth, videoSizeHeight
         case recordingAreaWidth, recordingAreaHeight
-        case trimRegions, zoomSegments, effectSegments, backgroundStyle, cursorSmoothing, hidesIdleCursor, audioTracks, createdAt
+        case trimRegions, zoomSegments, effectSegments, backgroundStyle, cursorSmoothing, hidesIdleCursor, motionBlur, audioTracks, createdAt
     }
 
     public init(from decoder: any Decoder) throws {
@@ -191,6 +195,7 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         backgroundStyle = try c.decode(BackgroundStyle.self, forKey: .backgroundStyle)
         cursorSmoothing = try c.decode(CursorSmoothingConfig.self, forKey: .cursorSmoothing)
         hidesIdleCursor = try c.decodeIfPresent(Bool.self, forKey: .hidesIdleCursor) ?? true
+        motionBlur = try c.decodeIfPresent(MotionBlurLevel.self, forKey: .motionBlur) ?? .off
         audioTracks = try c.decodeIfPresent([AudioTrackMix].self, forKey: .audioTracks) ?? []
         createdAt = try c.decode(Date.self, forKey: .createdAt)
     }
@@ -212,6 +217,7 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         try c.encode(backgroundStyle, forKey: .backgroundStyle)
         try c.encode(cursorSmoothing, forKey: .cursorSmoothing)
         try c.encode(hidesIdleCursor, forKey: .hidesIdleCursor)
+        try c.encode(motionBlur, forKey: .motionBlur)
         try c.encode(audioTracks, forKey: .audioTracks)
         try c.encode(createdAt, forKey: .createdAt)
     }

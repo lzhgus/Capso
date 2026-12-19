@@ -56,7 +56,8 @@ public enum CompositorExporter {
                 zoomInterpolator: zoomInterpolator,
                 blurEffects: blurEffects,
                 cursorImage: cursorImage,
-                cursorOverlayProvider: cursorOverlayProvider
+                cursorOverlayProvider: cursorOverlayProvider,
+                motionBlur: project.motionBlur
             ),
             quality: quality,
             codec: codec,
@@ -92,7 +93,8 @@ public enum CompositorExporter {
                 zoomInterpolator: zoomInterpolator,
                 blurEffects: blurEffects,
                 cursorImage: cursorImage,
-                cursorOverlayProvider: cursorOverlayProvider
+                cursorOverlayProvider: cursorOverlayProvider,
+                motionBlur: project.motionBlur
             ),
             quality: quality,
             destination: destination,
@@ -111,6 +113,7 @@ struct FrameEffects: Sendable {
     let blurEffects: [RecordingEffectSegment]
     let cursorImage: SendableCIImage
     let cursorOverlayProvider: CursorOverlayProvider?
+    let motionBlur: MotionBlurLevel
 
     init(
         sourceSize: CGSize,
@@ -119,7 +122,8 @@ struct FrameEffects: Sendable {
         zoomInterpolator: ZoomInterpolator?,
         blurEffects: [RecordingEffectSegment],
         cursorImage: SendableCIImage,
-        cursorOverlayProvider: CursorOverlayProvider?
+        cursorOverlayProvider: CursorOverlayProvider?,
+        motionBlur: MotionBlurLevel
     ) {
         self.sourceSize = sourceSize
         self.compositor = FrameCompositor(
@@ -132,6 +136,7 @@ struct FrameEffects: Sendable {
         self.blurEffects = blurEffects
         self.cursorImage = cursorImage
         self.cursorOverlayProvider = cursorOverlayProvider
+        self.motionBlur = motionBlur
     }
 
     /// Rendered frames are Rec. 709; the writer has to tag them the same way.
@@ -151,11 +156,17 @@ struct FrameEffects: Sendable {
         fps: Double
     ) async throws -> AVMutableVideoComposition {
         let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+        let frameDuration = 1.0 / max(1, fps)
         let composition = try await AVMutableVideoComposition.videoComposition(
             with: asset,
             applyingCIFiltersWithHandler: { request in
-                let sourceTime = timeline.sourceTime(forCompositionTime: request.compositionTime.seconds)
-                let image = render(request.sourceImage, at: sourceTime, targetSize: targetSize)
+                let time = request.compositionTime.seconds
+                let image = render(
+                    request.sourceImage,
+                    at: timeline.sourceTime(forCompositionTime: time),
+                    previousTime: timeline.previousSourceTime(forCompositionTime: time, frameDuration: frameDuration),
+                    targetSize: targetSize
+                )
                 request.finish(with: image, context: ciContext)
             }
         )
@@ -167,12 +178,30 @@ struct FrameEffects: Sendable {
         return composition
     }
 
-    private func render(_ frame: CIImage, at time: TimeInterval, targetSize: CGSize) -> CIImage {
+    private func zoomTransform(at time: TimeInterval) -> FrameTransform {
         let cursorPosition = cursorTimeline?.position(at: time)
-        let zoomTransform = zoomInterpolator?.transform(
+        return zoomInterpolator?.transform(
             at: time,
             cursorPosition: cursorPosition.map { (x: $0.x, y: $0.y) }
         ) ?? .identity
+    }
+
+    private func render(
+        _ frame: CIImage,
+        at time: TimeInterval,
+        previousTime: TimeInterval,
+        targetSize: CGSize
+    ) -> CIImage {
+        let cursorPosition = cursorTimeline?.position(at: time)
+        let zoomTransform = zoomTransform(at: time)
+        let blurParams: MotionBlurParameters = motionBlur == .off || zoomInterpolator == nil
+            ? .none
+            : .compute(
+                from: self.zoomTransform(at: previousTime),
+                to: zoomTransform,
+                frameSize: sourceSize,
+                level: motionBlur
+            )
 
         // Click squeeze and idle fade are baked into the cursor image.
         let cursor = cursorImage.image.map { image in
@@ -189,7 +218,8 @@ struct FrameEffects: Sendable {
             cursorImage: cursor,
             clickRipple: ripple,
             blurEffects: blurEffects,
-            time: time
+            time: time,
+            motionBlur: blurParams
         )
 
         let outputSize = compositor.outputSize

@@ -180,6 +180,80 @@ struct SinglePassExportTests {
         expectBlue(try await color(of: dest, at: 0.2))
     }
 
+    // MARK: - Motion blur
+
+    @Test("Motion blur softens frames in a zoom ramp and leaves still ones alone", arguments: [ExportFormat.mp4, .gif])
+    func motionBlur(format: ExportFormat) async throws {
+        let source = try await DualAudioFixture.make(
+            audioTrackCount: 0, durationSeconds: 2, width: 640, height: 480
+        ) { _ in (1, 1, 1) }
+        let sharp = temporaryURL(format.rawValue), blurred = temporaryURL(format.rawValue)
+        defer { [source, sharp, blurred].forEach { try? FileManager.default.removeItem(at: $0) } }
+
+        // A black square away from the centre gives the zoom hard edges to blur.
+        let timeline = SmoothedCursorTimeline(xs: [0.6, 0.6], ys: [0.4, 0.4], sampleInterval: 2, duration: 2)
+        let square = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 60, height: 60))
+        let zoom = ZoomInterpolator(
+            segments: [ZoomSegment(startTime: 0.5, endTime: 2, zoomLevel: 2, focusMode: .manual(x: 0.5, y: 0.5))],
+            frameSize: CGSize(width: 640, height: 480)
+        )
+        for (dest, level) in [(sharp, MotionBlurLevel.off), (blurred, .high)] {
+            var project = project(source: source, trims: [], background: false)
+            project.motionBlur = level
+            switch format {
+            case .mp4:
+                _ = try await CompositorExporter.export(
+                    source: source, project: project, cursorTimeline: timeline, zoomInterpolator: zoom,
+                    cursorImage: SendableCIImage(square), destination: dest, quality: .maximum
+                )
+                let media = try await inspect(dest)
+                #expect(media.codec == kCMVideoCodecType_H264)
+                #expect(abs(media.duration - 2) < 0.05)
+            case .gif:
+                _ = try await CompositorExporter.exportGIF(
+                    source: source, project: project, cursorTimeline: timeline, zoomInterpolator: zoom,
+                    cursorImage: SendableCIImage(square), destination: dest, quality: .maximum
+                )
+            }
+        }
+
+        // Before the zoom, halfway up the 0.75 s ramp, and fully zoomed in.
+        let before = try await greyPixels(sharp, blurred, format, at: 0.2)
+        let ramp = try await greyPixels(sharp, blurred, format, at: 0.875)
+        let held = try await greyPixels(sharp, blurred, format, at: 1.25)
+        #expect(ramp.blurred > ramp.sharp + 1000, "\(ramp)")
+        #expect(abs(before.blurred - before.sharp) < 100, "\(before)")
+        #expect(abs(held.blurred - held.sharp) < 100, "\(held)")
+    }
+
+    private func greyPixels(
+        _ sharp: URL, _ blurred: URL, _ format: ExportFormat, at time: Double
+    ) async throws -> (sharp: Int, blurred: Int) {
+        (try await greyPixels(sharp, format, at: time), try await greyPixels(blurred, format, at: time))
+    }
+
+    /// How many pixels are neither black nor white.
+    private func greyPixels(_ url: URL, _ format: ExportFormat, at time: Double) async throws -> Int {
+        let image: CGImage
+        if format == .gif {
+            let gif = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+            let index = Int(time / (try totalDelay(of: gif)) * Double(CGImageSourceGetCount(gif)))
+            image = try #require(CGImageSourceCreateImageAtIndex(gif, index, nil))
+        } else {
+            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+            generator.requestedTimeToleranceBefore = .zero
+            generator.requestedTimeToleranceAfter = .zero
+            image = try await generator.image(at: CMTime(seconds: time, preferredTimescale: 600)).image
+        }
+        var pixels = [UInt8](repeating: 0, count: image.width * image.height)
+        let context = try #require(CGContext(
+            data: &pixels, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width,
+            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return pixels.count { (40...215).contains($0) }
+    }
+
     // MARK: - Audio mix
 
     @Test("Both audio tracks are audible in the mixed track", arguments: VideoCodec.allCases)

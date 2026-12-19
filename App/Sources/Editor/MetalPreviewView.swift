@@ -23,6 +23,8 @@ struct MetalPreviewView: NSViewRepresentable {
     let cursorTimeline: SmoothedCursorTimeline?
     let cursorCIImage: CIImage?
     let cursorOverlayProvider: CursorOverlayProvider?
+    var motionBlur: MotionBlurLevel = .off
+    var sourceFPS: Double = 30
     /// Corner radius applied directly to the MTKView's CALayer so the
     /// Metal texture itself is clipped evenly on all four sides. SwiftUI's
     /// `.clipShape` on an `NSViewRepresentable` backed by `CAMetalLayer`
@@ -89,6 +91,7 @@ struct MetalPreviewView: NSViewRepresentable {
             renderer.updateEffects(effectSegments)
             renderer.updateCursorTimeline(cursorTimeline)
             renderer.updateCursor(image: cursorCIImage, provider: cursorOverlayProvider)
+            renderer.updateMotionBlur(motionBlur, sourceFPS: sourceFPS)
             view.device = MTLCreateSystemDefaultDevice()
             view.delegate = renderer
             context.coordinator.renderer = renderer
@@ -116,6 +119,7 @@ struct MetalPreviewView: NSViewRepresentable {
         renderer.updateEffects(effectSegments)
         renderer.updateCursorTimeline(cursorTimeline)
         renderer.updateCursor(image: cursorCIImage, provider: cursorOverlayProvider)
+        renderer.updateMotionBlur(motionBlur, sourceFPS: sourceFPS)
         // Keep container-level rounding in sync with the slider value.
         nsView.layer?.cornerRadius = cornerRadius
         nsView.layer?.masksToBounds = true
