@@ -102,6 +102,57 @@ final class LongCaptureOverlayTests: XCTestCase {
         XCTAssertEqual(window.session.stack.strips.count, 1)
     }
 
+    func testRetakingFirstFrameLeavesReturnToThePlayerAndKeepsEscape() async throws {
+        let window = try await liveWindow()
+        let overlay = LongCaptureOverlay(subtitles: window)
+        defer { overlay.close() }
+        overlay.model.retakeFirstFrame()
+        XCTAssertEqual(window.activity, .reading)
+        XCTAssertTrue(overlay.handlesKey(53))
+        for code: UInt16 in [36, 76] {
+            XCTAssertNotNil(try overlay.handleLocalKeyEvent(key(code)))
+        }
+        await window.operation?.value
+        XCTAssertEqual(overlay.model.phase, .ready)
+        XCTAssertTrue(overlay.handlesKey(36))
+        XCTAssertTrue(overlay.handlesKey(76))
+    }
+
+    func testShowingTwiceKeepsOneKeyboardHandlerAndClosingRetiresIt() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let overlay = LongCaptureOverlay()
+        defer { overlay.close() }
+        var attempts = 0
+        var port: CFMachPort?
+        let enable = overlay.enableKeyTap
+        overlay.enableKeyTap = { tap in
+            attempts += 1
+            port = tap
+            return enable(tap)
+        }
+        overlay.show(selectionRect: rect, screen: screen)
+        let originalFrame = try XCTUnwrap(overlay.borderFrameForTesting)
+        overlay.show(selectionRect: rect.offsetBy(dx: 20, dy: 20), screen: screen)
+        XCTAssertEqual(overlay.borderFrameForTesting, originalFrame)
+        XCTAssertEqual(attempts, 1)
+        if let port {
+            let event = try XCTUnwrap(CGEvent(source: nil))
+            for reason in [CGEventType.tapDisabledByTimeout, .tapDisabledByUserInput] {
+                CGEvent.tapEnable(tap: port, enable: false)
+                XCTAssertFalse(CGEvent.tapIsEnabled(tap: port))
+                XCTAssertFalse(overlay.handleKeyTapEvent(reason, event: event))
+                XCTAssertTrue(CGEvent.tapIsEnabled(tap: port))
+            }
+        } else {
+            XCTAssertNotNil(overlay.globalEscapeMonitorForTesting)
+        }
+        overlay.close()
+        if let port { XCTAssertFalse(CFMachPortIsValid(port)) }
+        XCTAssertNil(overlay.globalEscapeMonitorForTesting)
+        overlay.show(selectionRect: rect, screen: screen)
+        XCTAssertNil(overlay.borderFrameForTesting)
+    }
+
     func testDisabledKeyboardTapRetriesAndRemovesTheFallbackOnRecovery() throws {
         let overlay = LongCaptureOverlay()
         defer { overlay.close() }
@@ -260,6 +311,7 @@ final class LongCaptureOverlayTests: XCTestCase {
         XCTAssertTrue(sources.isEmpty)
         overlay?.model.start()
         let first = try XCTUnwrap(sources.first)
+        let firstTask = try XCTUnwrap(overlay?.appendShortcutTask)
         first.yield(.keyDown)
         first.yield(.keyUp)
         try await waitUntil { window.session.stack.strips.count == 1 && window.activity == .idle }
@@ -268,7 +320,13 @@ final class LongCaptureOverlayTests: XCTestCase {
         first.yield(.keyDown)
         overlay?.model.adjustBand()
         overlay?.model.applyBand()
-        try await waitUntil { terminated.withLock { $0 } == 1 }
+        guard firstTask.isCancelled else {
+            first.finish()
+            return XCTFail("The previous shortcut subscription is still active")
+        }
+        // Stream termination can be synchronous while the previously yielded press is still queued.
+        await firstTask.value
+        XCTAssertEqual(terminated.withLock { $0 }, 1)
         XCTAssertEqual(sources.count, 2)
         XCTAssertEqual(window.session.stack.strips.count, 1)
         XCTAssertEqual(window.activity, .idle)

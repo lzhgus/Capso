@@ -16,7 +16,7 @@ final class LongCaptureOverlay {
     private var selection = CGRect.zero
     private var visibleFrame = CGRect.zero
     private let appendShortcutEvents: () -> AsyncStream<KeyboardShortcuts.EventType>
-    private var appendShortcutTask: Task<Void, Never>?
+    private(set) var appendShortcutTask: Task<Void, Never>?
     private var consumedKeys = Set<UInt16>()
     var enableKeyTap: (CFMachPort?) -> Bool = { tap in
         guard let tap else { return false }
@@ -57,6 +57,7 @@ final class LongCaptureOverlay {
     }
 
     func show(selectionRect: CGRect, screen: NSScreen) {
+        guard controlsWindow == nil, model.phase != .closed else { return }
         selection = selectionRect.offsetBy(dx: screen.frame.minX, dy: screen.frame.minY)
         visibleFrame = screen.visibleFrame
         model.previewVisible = ScrollCaptureOverlayPlacement.previewFrame(
@@ -216,6 +217,7 @@ final class LongCaptureOverlay {
         }
         if let tap = keyEventTap {
             CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
             keyEventTap = nil
         }
     }
@@ -306,7 +308,7 @@ final class LongCaptureOverlay {
               !SavePanelPresentation.isPresenting, NSApp.modalWindow == nil,
               model.subtitles?.activity != .exporting else { return false }
         if code == 53 { return true }
-        guard code == 36 || code == 76 else { return false }
+        guard code == 36 || code == 76, !model.isBusy else { return false }
         return model.phase == .ready || model.editingBand || model.phase == .confirmingDiscard
     }
 
