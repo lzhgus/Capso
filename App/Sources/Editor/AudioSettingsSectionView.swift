@@ -20,7 +20,7 @@ struct AudioSettingsSectionView: EditorInspectorStyling {
 
             settingCard {
                 HStack {
-                    Label("Detected Tracks", systemImage: "waveform")
+                    Label(coordinator.recordingText("Detected Tracks"), systemImage: "waveform")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -51,7 +51,7 @@ struct AudioSettingsSectionView: EditorInspectorStyling {
                                 .foregroundStyle(coordinator.project.audioMix.systemMuted ? .red : .secondary)
                         }
                         .buttonStyle(.plain)
-                        .help(coordinator.project.audioMix.systemMuted ? "Unmute System Audio" : "Mute System Audio")
+                        .help(coordinator.recordingText(coordinator.project.audioMix.systemMuted ? "Unmute System Audio" : "Mute System Audio"))
                     }
 
                     Slider(
@@ -86,7 +86,7 @@ struct AudioSettingsSectionView: EditorInspectorStyling {
                                 .foregroundStyle(coordinator.project.audioMix.microphoneMuted ? .red : .secondary)
                         }
                         .buttonStyle(.plain)
-                        .help(coordinator.project.audioMix.microphoneMuted ? "Unmute Microphone" : "Mute Microphone")
+                        .help(coordinator.recordingText(coordinator.project.audioMix.microphoneMuted ? "Unmute Microphone" : "Mute Microphone"))
                     }
 
                     Slider(
@@ -113,9 +113,9 @@ struct AudioSettingsSectionView: EditorInspectorStyling {
             settingCard {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Auto-Duck System Audio")
+                        Text(coordinator.recordingText("Auto-Duck System Audio"))
                             .font(.system(size: 12.5))
-                        Text("Lower system sound while speaking on mic.")
+                        Text(coordinator.recordingText("Lower system sound while speaking on mic."))
                             .font(.system(size: 10.5))
                             .foregroundStyle(.tertiary)
                     }
@@ -132,7 +132,7 @@ struct AudioSettingsSectionView: EditorInspectorStyling {
 
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
-                            Text("Attenuation")
+                            Text(coordinator.recordingText("Attenuation"))
                                 .font(.system(size: 12))
                                 .foregroundStyle(.secondary)
                             Spacer()
@@ -154,7 +154,7 @@ struct AudioSettingsSectionView: EditorInspectorStyling {
                     cardDivider
 
                     HStack {
-                        Text("Attack / Release")
+                        Text(coordinator.recordingText("Attack / Release"))
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
                         Spacer()
@@ -185,9 +185,9 @@ struct AudioSettingsSectionView: EditorInspectorStyling {
             settingCard {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Normalize Loudness")
+                        Text(coordinator.recordingText("Normalize Loudness"))
                             .font(.system(size: 12.5))
-                        Text("Balance overall output level for playback.")
+                        Text(coordinator.recordingText("Balance overall output level for playback."))
                             .font(.system(size: 10.5))
                             .foregroundStyle(.tertiary)
                     }
@@ -204,7 +204,7 @@ struct AudioSettingsSectionView: EditorInspectorStyling {
 
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
-                            Text("Target Level")
+                            Text(coordinator.recordingText("Target Level"))
                                 .font(.system(size: 12))
                                 .foregroundStyle(.secondary)
                             Spacer()

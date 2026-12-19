@@ -8,6 +8,8 @@ import ExportKit
 struct EditorPlaybackControls: View {
     @Bindable var coordinator: EditorCoordinator
 
+    private var isRecording: Bool { coordinator.project.ownsSourceFile }
+
     var body: some View {
         HStack(spacing: 8) {
             // Transport Controls
@@ -20,7 +22,7 @@ struct EditorPlaybackControls: View {
                         .frame(width: 22, height: 24)
                 }
                 .buttonStyle(.plain)
-                .help("Previous Frame (←)")
+                .help(coordinator.recordingText("Previous Frame (←)"))
 
                 Button(action: { coordinator.togglePlayback() }) {
                     Image(systemName: coordinator.isPlaying ? "pause.fill" : "play.fill")
@@ -39,235 +41,303 @@ struct EditorPlaybackControls: View {
                         .frame(width: 22, height: 24)
                 }
                 .buttonStyle(.plain)
-                .help("Next Frame (→)")
+                .help(coordinator.recordingText("Next Frame (→)"))
             }
 
-            // Time display (isolated subview)
-            HStack(spacing: 4) {
-                PlaybackCurrentTimeText(coordinator: coordinator)
-                Text("/")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.tertiary)
-                Text(coordinator.formatTime(coordinator.effectiveOutputDuration))
-                    .font(.system(size: 12, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.tertiary)
+            if isRecording {
+                timecode
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(2)
+            } else {
+                timecode
             }
 
             Divider()
                 .frame(height: 16)
 
-            // Undo / Redo buttons
-            HStack(spacing: 2) {
-                Button {
-                    coordinator.undo()
-                } label: {
-                    Image(systemName: "arrow.uturn.backward")
-                        .font(.system(size: 11, weight: .medium))
-                        .frame(width: 24, height: 24)
+            undoRedo
+            if isRecording {
+                ViewThatFits(in: .horizontal) {
+                    addMenu(compact: false)
+                    addMenu(compact: true)
                 }
-                .buttonStyle(.plain)
-                .disabled(!coordinator.canUndo)
-                .opacity(coordinator.canUndo ? 1 : 0.35)
-                .help("Undo (⌘Z)")
-
-                Button {
-                    coordinator.redo()
-                } label: {
-                    Image(systemName: "arrow.uturn.forward")
-                        .font(.system(size: 11, weight: .medium))
-                        .frame(width: 24, height: 24)
-                }
-                .buttonStyle(.plain)
-                .disabled(!coordinator.canRedo)
-                .opacity(coordinator.canRedo ? 1 : 0.35)
-                .help("Redo (⇧⌘Z)")
+                .layoutPriority(1)
+            } else {
+                addMenu(compact: false)
             }
-
-            // Add Menu
-            Menu {
-                Section("Timeline") {
-                    Button {
-                        coordinator.addCut(at: coordinator.currentTime)
-                    } label: {
-                        Label("Cut Region", systemImage: "scissors")
-                    }
-
-                    Button {
-                        coordinator.addSpeedSegment(at: coordinator.currentTime, rate: 2.0)
-                    } label: {
-                        Label("Speed (2x)", systemImage: "gauge.with.needle")
-                    }
-
-                    Button {
-                        coordinator.addFreezeFrame(at: coordinator.currentTime)
-                    } label: {
-                        Label("Freeze Frame", systemImage: "snowflake")
-                    }
-
-                    Button {
-                        coordinator.addMarker(at: coordinator.currentTime)
-                    } label: {
-                        Label("Marker", systemImage: "diamond")
-                    }
-                }
-
-                Section("Visual Effects") {
-                    Button {
-                        coordinator.addZoomSegment(at: coordinator.currentTime)
-                    } label: {
-                        Label("Zoom", systemImage: "magnifyingglass")
-                    }
-
-                    Button {
-                        coordinator.addMotion3DEffect(at: coordinator.currentTime)
-                    } label: {
-                        Label("3D Motion", systemImage: "cube")
-                    }
-
-                    Button {
-                        coordinator.addBlurEffect(at: coordinator.currentTime)
-                    } label: {
-                        Label("Blur", systemImage: "drop.fill")
-                    }
-
-                    Button {
-                        coordinator.addSpotlightEffect(at: coordinator.currentTime)
-                    } label: {
-                        Label("Spotlight", systemImage: "light.max")
-                    }
-                }
-
-                Section("Overlays & Captions") {
-                    Button {
-                        coordinator.addStickerEffect(at: coordinator.currentTime)
-                    } label: {
-                        Label("Sticker", systemImage: "face.smiling")
-                    }
-
-                    Button {
-                        if let first = BuiltInMotionTemplates.all.first {
-                            coordinator.addHTMLOverlay(template: first, at: coordinator.currentTime)
-                        }
-                    } label: {
-                        Label("HTML Motion", systemImage: "sparkles.rectangle.stack")
-                    }
-
-                    Button {
-                        coordinator.addSubtitleCue(at: coordinator.currentTime)
-                    } label: {
-                        Label("Subtitle Cue", systemImage: "captions.bubble")
-                    }
-                }
-            } label: {
-                Label("Add", systemImage: "plus")
-                    .labelStyle(.titleAndIcon)
-            }
-            .menuStyle(.button)
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-
             Spacer(minLength: 8)
 
-            // Export Controls Bar
             if coordinator.isExporting {
-                VStack(alignment: .trailing, spacing: 3) {
-                    Text(coordinator.exportStatusMessage ?? "Exporting…")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-
+                exportProgress
+            } else if isRecording {
+                ViewThatFits(in: .horizontal) {
                     HStack(spacing: 6) {
-                        ProgressView(value: coordinator.exportProgress)
-                            .progressViewStyle(.linear)
-                            .frame(width: 140)
-                            .controlSize(.small)
-                        Text("\(Int(coordinator.exportProgress * 100))%")
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 34, alignment: .trailing)
+                        exportPickers
+                        copyButton
+                        saveButton
+                    }
+                    .fixedSize()
+                    HStack(spacing: 6) {
+                        exportMenu
+                        copyButton
+                        saveButton
+                    }
+                    .fixedSize()
+                    HStack(spacing: 6) {
+                        exportMenu
+                        copyButton.labelStyle(.iconOnly).help("Copy")
+                        saveButton.labelStyle(.iconOnly).help("Save")
                     }
                 }
             } else {
                 HStack(spacing: 6) {
-                    Picker("Format", selection: $coordinator.outputFormat) {
-                        ForEach(EditorOutputFormat.allCases) { fmt in
-                            Text(fmt.displayName).tag(fmt)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .controlSize(.small)
-                    .frame(width: 68)
-                    .help("Output format")
-
-                    if coordinator.outputFormat.supportsVideoCodecSelection {
-                        Picker("Codec", selection: $coordinator.exportCodec) {
-                            Text("H.264").tag(VideoCodec.h264)
-                            Text("HEVC").tag(VideoCodec.hevc)
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.menu)
-                        .controlSize(.small)
-                        .frame(width: 72)
-                        .help("Video codec")
-                    }
-
-                    if coordinator.outputFormat.supportsQualitySelection {
-                        Picker("Quality", selection: $coordinator.exportQuality) {
-                            Text("Maximum").tag(ExportQuality.maximum)
-                            Text("Social").tag(ExportQuality.social)
-                            Text("Web").tag(ExportQuality.web)
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.menu)
-                        .controlSize(.small)
-                        .frame(width: 86)
-                        .help("Export quality preset")
-                    }
-
-                    Button(action: { exportToFile() }) {
-                        Label("Save", systemImage: "square.and.arrow.down")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-
-                    Button(action: { exportToClipboard() }) {
-                        Label("Copy", systemImage: "doc.on.doc")
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    exportPickers
+                    saveButton
+                    copyButton
                 }
             }
         }
     }
 
-    private func exportToFile() {
-        let outputFormat = coordinator.outputFormat
-        let codec = coordinator.exportCodec
-        let quality = coordinator.exportQuality
+    private var timecode: some View {
+        HStack(spacing: 4) {
+            PlaybackCurrentTimeText(coordinator: coordinator)
+            Text("/")
+                .font(.system(size: 11))
+                .foregroundStyle(.tertiary)
+            Text(coordinator.formatTime(coordinator.playbackDuration))
+                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                .foregroundStyle(isRecording ? .secondary : .tertiary)
+        }
+    }
 
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [outputFormat.contentType]
-        panel.nameFieldStringValue = outputFormat.defaultFilename
-        panel.canCreateDirectories = true
+    private var undoRedo: some View {
+        HStack(spacing: 2) {
+            Button {
+                coordinator.undo()
+            } label: {
+                Image(systemName: "arrow.uturn.backward")
+                    .font(.system(size: 11, weight: .medium))
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.plain)
+            .disabled(!coordinator.canUndo)
+            .opacity(coordinator.canUndo ? 1 : 0.35)
+            .help(coordinator.recordingText("Undo (⌘Z)"))
 
-        SavePanelPresentation.present(panel) { url in
-            guard let url else { return }
-            Task {
-                do {
-                    _ = try await coordinator.exportVideo(
-                        format: outputFormat.exportFormat,
-                        quality: quality,
-                        codec: codec,
-                        destination: url,
-                        copiedToClipboard: false
-                    )
-                    // Persistent editor window: do NOT auto-close after export.
-                    // The non-blocking completion banner offers "Reveal in Finder".
-                } catch {
-                    showExportError(error)
+            Button {
+                coordinator.redo()
+            } label: {
+                Image(systemName: "arrow.uturn.forward")
+                    .font(.system(size: 11, weight: .medium))
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.plain)
+            .disabled(!coordinator.canRedo)
+            .opacity(coordinator.canRedo ? 1 : 0.35)
+            .help(coordinator.recordingText("Redo (⇧⌘Z)"))
+        }
+    }
+
+    private func addMenu(compact: Bool) -> some View {
+        Menu {
+            Section(coordinator.recordingText("Timeline")) {
+                Button {
+                    coordinator.addCut(at: coordinator.currentTime)
+                } label: {
+                    Label(coordinator.recordingText("Cut Region"), systemImage: "scissors")
+                }
+
+                Button {
+                    coordinator.addSpeedSegment(at: coordinator.currentTime, rate: 2.0)
+                } label: {
+                    Label(coordinator.recordingText("Speed (2x)"), systemImage: "gauge.with.needle")
+                }
+
+                Button {
+                    coordinator.addFreezeFrame(at: coordinator.currentTime)
+                } label: {
+                    Label(coordinator.recordingText("Freeze Frame"), systemImage: "snowflake")
+                }
+
+                Button {
+                    coordinator.addMarker(at: coordinator.currentTime)
+                } label: {
+                    Label(coordinator.recordingText("Marker"), systemImage: isRecording ? "flag.fill" : "diamond")
                 }
             }
+
+            Section(coordinator.recordingText("Visual Effects")) {
+                Button {
+                    coordinator.addZoomSegment(at: coordinator.currentTime)
+                } label: {
+                    Label("Zoom", systemImage: "magnifyingglass")
+                }
+
+                Button {
+                    coordinator.addMotion3DEffect(at: coordinator.currentTime)
+                } label: {
+                    Label(coordinator.recordingText("3D Motion"), systemImage: "cube")
+                }
+
+                Button {
+                    coordinator.addBlurEffect(at: coordinator.currentTime)
+                } label: {
+                    Label("Blur", systemImage: "drop.fill")
+                }
+
+                Button {
+                    coordinator.addSpotlightEffect(at: coordinator.currentTime)
+                } label: {
+                    Label("Spotlight", systemImage: "light.max")
+                }
+            }
+
+            Section(coordinator.recordingText("Overlays & Captions")) {
+                Button {
+                    coordinator.addStickerEffect(at: coordinator.currentTime)
+                } label: {
+                    Label(coordinator.recordingText("Sticker"), systemImage: "face.smiling")
+                }
+
+                Button {
+                    if let first = BuiltInMotionTemplates.all.first {
+                        coordinator.addHTMLOverlay(template: first, at: coordinator.currentTime)
+                    }
+                } label: {
+                    Label(coordinator.recordingText("HTML Motion"), systemImage: "sparkles.rectangle.stack")
+                }
+
+                Button {
+                    coordinator.addSubtitleCue(at: coordinator.currentTime)
+                } label: {
+                    Label(coordinator.recordingText("Subtitle Cue"), systemImage: "captions.bubble")
+                }
+            }
+        } label: {
+            if compact {
+                Label("Add", systemImage: "plus").labelStyle(.iconOnly)
+            } else {
+                Label("Add", systemImage: "plus").labelStyle(.titleAndIcon)
+            }
         }
+        .menuStyle(.button)
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+    }
+
+    private var exportProgress: some View {
+        VStack(alignment: .trailing, spacing: 3) {
+            Text(coordinator.exportMessage)
+                .lineLimit(isRecording ? 1 : nil)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.secondary)
+
+            HStack(spacing: 6) {
+                ProgressView(value: coordinator.exportProgress)
+                    .progressViewStyle(.linear)
+                    .frame(minWidth: isRecording ? 60 : 140, maxWidth: 140)
+                    .controlSize(.small)
+                Text("\(Int(coordinator.exportProgress * 100))%")
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 34, alignment: .trailing)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var exportPickers: some View {
+        Picker("Format", selection: $coordinator.outputFormat) {
+            ForEach(EditorOutputFormat.allCases) { fmt in
+                Text(fmt.displayName).tag(fmt)
+            }
+        }
+        .labelsHidden()
+        .pickerStyle(.menu)
+        .controlSize(.small)
+        .frame(width: 68)
+        .help(coordinator.recordingText("Output format"))
+
+        if coordinator.outputFormat.supportsVideoCodecSelection {
+            Picker(coordinator.recordingText("Codec"), selection: $coordinator.exportCodec) {
+                codecOptions
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .controlSize(.small)
+            .frame(width: 72)
+            .help(coordinator.recordingText("Video codec"))
+        }
+
+        if coordinator.outputFormat.supportsQualitySelection {
+            Picker("Quality", selection: $coordinator.exportQuality) {
+                qualityOptions
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .controlSize(.small)
+            .frame(width: 86)
+            .help(coordinator.recordingText("Export quality preset"))
+        }
+    }
+
+    private var exportMenu: some View {
+        Menu {
+            Picker("Format", selection: $coordinator.outputFormat) {
+                ForEach(EditorOutputFormat.allCases) { format in
+                    Text(format.displayName).tag(format)
+                }
+            }
+            .pickerStyle(.inline)
+            if coordinator.outputFormat.supportsVideoCodecSelection {
+                Picker(coordinator.recordingText("Codec"), selection: $coordinator.exportCodec) {
+                    codecOptions
+                }
+            }
+            if coordinator.outputFormat.supportsQualitySelection {
+                Picker("Quality", selection: $coordinator.exportQuality) {
+                    qualityOptions
+                }
+            }
+        } label: {
+            Text(coordinator.outputFormat.displayName)
+        }
+        .controlSize(.small)
+        .fixedSize()
+        .help(coordinator.recordingText("Export options"))
+        .accessibilityLabel(Text(coordinator.recordingText("Export options")))
+        .accessibilityValue(coordinator.outputFormat.displayName)
+    }
+
+    @ViewBuilder
+    private var codecOptions: some View {
+        Text("H.264").tag(VideoCodec.h264)
+        Text("HEVC").tag(VideoCodec.hevc)
+    }
+
+    @ViewBuilder
+    private var qualityOptions: some View {
+        Text("Maximum").tag(ExportQuality.maximum)
+        Text("Social").tag(ExportQuality.social)
+        Text("Web").tag(ExportQuality.web)
+    }
+
+    private var saveButton: some View {
+        Button(action: { coordinator.saveExport() }) {
+            Label("Save", systemImage: "square.and.arrow.down")
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.small)
+    }
+
+    private var copyButton: some View {
+        Button(action: exportToClipboard) {
+            Label("Copy", systemImage: "doc.on.doc")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
     }
 
     private func exportToClipboard() {
@@ -282,27 +352,64 @@ struct EditorPlaybackControls: View {
 
         Task {
             do {
-                let url = try await coordinator.exportVideo(
+                guard !coordinator.isExporting else { return }
+                _ = try await coordinator.exportVideo(
                     format: outputFormat.exportFormat,
                     quality: quality,
                     codec: codec,
                     destination: tempURL,
-                    copiedToClipboard: true
+                    copyToClipboard: { url in
+                        NSPasteboard.general.clearContents()
+                        return NSPasteboard.general.writeObjects([url as NSURL])
+                    }
                 )
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.writeObjects([url as NSURL])
-                // Persistent editor window: do NOT auto-close after export.
             } catch {
-                showExportError(error)
+                coordinator.showExportError(error)
+            }
+        }
+    }
+}
+
+extension EditorCoordinator {
+    func saveExport(
+        format: EditorOutputFormat? = nil,
+        presentation: SavePanelPresentation = .live,
+        onSaved: @escaping @MainActor () -> Void = {}
+    ) {
+        guard !isExporting, !SavePanelPresentation.isPresenting else { return }
+        let outputFormat = format ?? self.outputFormat
+        let codec = exportCodec
+        let quality = exportQuality
+
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [outputFormat.contentType]
+        panel.nameFieldStringValue = outputFormat.defaultFilename
+        panel.canCreateDirectories = true
+
+        presentation.present(panel) { [self] url in
+            guard let url else { return }
+            Task {
+                guard !isExporting else { return }
+                do {
+                    _ = try await self.exportVideo(
+                        format: outputFormat.exportFormat,
+                        quality: quality,
+                        codec: codec,
+                        destination: url
+                    )
+                    onSaved()
+                } catch {
+                    self.showExportError(error)
+                }
             }
         }
     }
 
     @MainActor
-    private func showExportError(_ error: Error) {
+    fileprivate func showExportError(_ error: Error) {
         let alert = NSAlert()
         alert.messageText = String(localized: "Export Failed")
-        alert.informativeText = String(describing: error)
+        alert.informativeText = project.ownsSourceFile ? error.localizedDescription : String(describing: error)
         alert.alertStyle = .warning
         alert.runModal()
     }

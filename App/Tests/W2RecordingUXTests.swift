@@ -439,6 +439,9 @@ final class W2RecordingUXTests: XCTestCase {
         let editorWindow = try XCTUnwrap(coordinator.editorWindow)
 
         XCTAssertFalse(editor.project.ownsSourceFile)
+        XCTAssertFalse(editor.needsRecordingSave)
+        XCTAssertTrue(editorWindow.windowShouldClose(editorWindow))
+        XCTAssertNil(editorWindow.attachedSheet)
         XCTAssertFalse(editor.project.showsCursor)
         XCTAssertEqual(editor.project.sourceVideoURL, localVideo)
 

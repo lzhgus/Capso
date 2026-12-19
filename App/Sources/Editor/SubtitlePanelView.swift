@@ -32,12 +32,12 @@ struct SubtitlePanelView: EditorInspectorStyling {
 
             settingCard {
                 HStack {
-                    Text("Language")
+                    Text(coordinator.recordingText("Language"))
                         .font(.system(size: 12.5))
                     Spacer()
                     Picker("", selection: $coordinator.transcriptionLocaleID) {
                         ForEach(LocalSpeechTranscriber.speechLocaleOptions) { item in
-                            Text(item.name).tag(item.id)
+                            Text(coordinator.recordingText(item.name)).tag(item.id)
                         }
                     }
                     .labelsHidden()
@@ -51,12 +51,12 @@ struct SubtitlePanelView: EditorInspectorStyling {
                 cardDivider
 
                 HStack {
-                    Text("Audio Source")
+                    Text(coordinator.recordingText("Audio Source"))
                         .font(.system(size: 12.5))
                     Spacer()
                     Picker("", selection: $coordinator.transcriptionSource) {
                         ForEach(SpeechTranscriptionSource.allCases) { src in
-                            Text(src.displayName).tag(src)
+                            Text(coordinator.recordingText(src.displayName)).tag(src)
                         }
                     }
                     .labelsHidden()
@@ -80,7 +80,7 @@ struct SubtitlePanelView: EditorInspectorStyling {
                             } else {
                                 Image(systemName: "waveform.and.magnifyingglass")
                             }
-                            Text(coordinator.isTranscribing ? "Transcribing…" : "Transcribe Speech")
+                            Text(coordinator.recordingText(coordinator.isTranscribing ? "Transcribing…" : "Transcribe Speech"))
                                 .font(.system(size: 12, weight: .semibold))
                         }
                         .frame(maxWidth: .infinity)
@@ -98,7 +98,7 @@ struct SubtitlePanelView: EditorInspectorStyling {
                                 Button {
                                     coordinator.openSpeechRecognitionSettings()
                                 } label: {
-                                    Label("Open Speech Recognition Settings", systemImage: "gearshape")
+                                    Label(coordinator.recordingText("Open Speech Recognition Settings"), systemImage: "gearshape")
                                         .font(.system(size: 10.5, weight: .medium))
                                 }
                                 .buttonStyle(.bordered)
@@ -121,7 +121,7 @@ struct SubtitlePanelView: EditorInspectorStyling {
 
             settingCard {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Detect long pauses, breaths, and filler words to trim in one click.")
+                    Text(coordinator.recordingText("Detect long pauses, breaths, and filler words to trim in one click."))
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
 
@@ -129,7 +129,7 @@ struct SubtitlePanelView: EditorInspectorStyling {
                         coordinator.showingAcousticTrimSheet = true
                         Task { await coordinator.analyzeAcousticCuts() }
                     } label: {
-                        Label("Review Pauses & Fillers…", systemImage: "scissors.badge.ellipsis")
+                        Label(coordinator.recordingText("Review Pauses & Fillers…"), systemImage: "scissors.badge.ellipsis")
                             .font(.system(size: 12, weight: .medium))
                             .frame(maxWidth: .infinity)
                     }
@@ -151,9 +151,9 @@ struct SubtitlePanelView: EditorInspectorStyling {
             settingCard {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Show Bilingual")
+                        Text(coordinator.recordingText("Show Bilingual"))
                             .font(.system(size: 12.5))
-                        Text("Zero-config macOS offline translation.")
+                        Text(coordinator.recordingText("Zero-config macOS offline translation."))
                             .font(.system(size: 10.5))
                             .foregroundStyle(.tertiary)
                     }
@@ -196,7 +196,7 @@ struct SubtitlePanelView: EditorInspectorStyling {
                             } else {
                                 Image(systemName: "translate")
                             }
-                            Text(coordinator.isTranslatingSubtitles ? "Translating…" : "Translate Cues")
+                            Text(coordinator.recordingText(coordinator.isTranslatingSubtitles ? "Translating…" : "Translate Cues"))
                                 .font(.system(size: 12, weight: .medium))
                         }
                         .frame(maxWidth: .infinity)
@@ -229,7 +229,7 @@ struct SubtitlePanelView: EditorInspectorStyling {
                         Button {
                             importSRTPanel()
                         } label: {
-                            Label("Import .srt", systemImage: "square.and.arrow.down")
+                            Label(coordinator.recordingText("Import .srt"), systemImage: "square.and.arrow.down")
                                 .font(.system(size: 11.5, weight: .medium))
                                 .frame(maxWidth: .infinity)
                         }
@@ -239,7 +239,7 @@ struct SubtitlePanelView: EditorInspectorStyling {
                         Button {
                             exportSRTPanel()
                         } label: {
-                            Label("Export .srt", systemImage: "square.and.arrow.up")
+                            Label(coordinator.recordingText("Export .srt"), systemImage: "square.and.arrow.up")
                                 .font(.system(size: 11.5, weight: .medium))
                                 .frame(maxWidth: .infinity)
                         }
@@ -268,7 +268,7 @@ struct SubtitlePanelView: EditorInspectorStyling {
 
             settingCard {
                 HStack {
-                    Text("Burn / Preview Captions")
+                    Text(coordinator.recordingText("Burn / Preview Captions"))
                         .font(.system(size: 12.5))
                     Spacer()
                     Toggle("", isOn: coordinator.undoableBinding(\.subtitleStyle.enabled))
@@ -286,9 +286,9 @@ struct SubtitlePanelView: EditorInspectorStyling {
                             .font(.system(size: 12.5))
                         Spacer()
                         Picker("", selection: coordinator.undoableBinding(\.subtitleStyle.position)) {
-                            Text("Top").tag(SubtitlePosition.top)
+                            Text(coordinator.recordingText("Top")).tag(SubtitlePosition.top)
                             Text("Center").tag(SubtitlePosition.center)
-                            Text("Bottom").tag(SubtitlePosition.bottom)
+                            Text(coordinator.recordingText("Bottom")).tag(SubtitlePosition.bottom)
                         }
                         .labelsHidden()
                         .pickerStyle(.segmented)
@@ -324,7 +324,7 @@ struct SubtitlePanelView: EditorInspectorStyling {
                     cardDivider
 
                     HStack {
-                        Text("Backdrop Pill")
+                        Text(coordinator.recordingText("Backdrop Pill"))
                             .font(.system(size: 12.5))
                         Spacer()
                         Toggle("", isOn: coordinator.undoableBinding(\.subtitleStyle.backgroundEnabled))
@@ -337,7 +337,7 @@ struct SubtitlePanelView: EditorInspectorStyling {
                     cardDivider
 
                     HStack {
-                        Text("Drop Shadow")
+                        Text(coordinator.recordingText("Drop Shadow"))
                             .font(.system(size: 12.5))
                         Spacer()
                         Toggle("", isOn: coordinator.undoableBinding(\.subtitleStyle.shadowEnabled))
@@ -356,12 +356,12 @@ struct SubtitlePanelView: EditorInspectorStyling {
     private var cueEditorSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                sectionLabel("Cues (\(coordinator.project.subtitleCues.count))")
+                sectionLabel(coordinator.recordingText("Cues (%lld)", coordinator.project.subtitleCues.count))
                 Spacer()
                 Button {
                     coordinator.addSubtitleCue(at: coordinator.currentTime)
                 } label: {
-                    Label("Add Cue", systemImage: "plus")
+                    Label(coordinator.recordingText("Add Cue"), systemImage: "plus")
                         .font(.system(size: 10.5, weight: .medium))
                 }
                 .buttonStyle(.bordered)
@@ -370,7 +370,7 @@ struct SubtitlePanelView: EditorInspectorStyling {
 
             settingCard {
                 if coordinator.project.subtitleCues.isEmpty {
-                    Text("No subtitles yet. Transcribe speech, import an .srt file, or add a cue manually.")
+                    Text(coordinator.recordingText("No subtitles yet. Transcribe speech, import an .srt file, or add a cue manually."))
                         .font(.system(size: 11))
                         .foregroundStyle(.tertiary)
                         .padding(.horizontal, 14)
@@ -416,7 +416,7 @@ struct SubtitlePanelView: EditorInspectorStyling {
             }
 
             TextField(
-                "Primary subtitle",
+                coordinator.recordingText("Primary subtitle"),
                 text: Binding(
                     get: { cue.primaryText },
                     set: { newValue in
@@ -432,7 +432,7 @@ struct SubtitlePanelView: EditorInspectorStyling {
 
             if coordinator.project.subtitleStyle.showBilingual || cue.secondaryText != nil {
                 TextField(
-                    "Secondary (translated)",
+                    coordinator.recordingText("Secondary (translated)"),
                     text: Binding(
                         get: { cue.secondaryText ?? "" },
                         set: { newValue in
@@ -463,7 +463,7 @@ struct SubtitlePanelView: EditorInspectorStyling {
         if panel.runModal() == .OK, let url = panel.url {
             do {
                 try coordinator.importSRT(from: url)
-                srtStatusMessage = "Imported \(coordinator.project.subtitleCues.count) cues."
+                srtStatusMessage = coordinator.recordingText("Imported %lld cues.", coordinator.project.subtitleCues.count)
             } catch {
                 srtStatusMessage = error.localizedDescription
             }
@@ -479,7 +479,7 @@ struct SubtitlePanelView: EditorInspectorStyling {
             guard let url else { return }
             do {
                 try coordinator.exportSRT(to: url)
-                srtStatusMessage = "Saved \(url.lastPathComponent)."
+                srtStatusMessage = coordinator.recordingText("Saved %@.", url.lastPathComponent)
             } catch {
                 srtStatusMessage = error.localizedDescription
             }

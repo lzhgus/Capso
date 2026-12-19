@@ -287,6 +287,17 @@ final class EditorCoordinator {
     var exportProgress: Double = 0
     var exportStatusMessage: String?
     var lastExportBanner: ExportCompletionBanner?
+    private var savedRecording: (project: RecordingProject, url: URL)?
+
+    var hasUnsavedRecording: Bool {
+        project.ownsSourceFile && savedRecording?.project != project
+    }
+
+    var needsRecordingSave: Bool {
+        guard !hasUnsavedRecording else { return true }
+        guard project.ownsSourceFile, let savedRecording else { return false }
+        return !FileManager.default.isReadableFile(atPath: savedRecording.url.path)
+    }
 
     func dismissExportBanner() {
         lastExportBanner = nil
@@ -871,7 +882,14 @@ final class EditorCoordinator {
     func addMarker(at time: TimeInterval, label: String = "") {
         recordUndoSnapshot()
         let clamped = max(0, min(duration, time))
-        let marker = RecordingMarker(time: clamped, label: label)
+        var name = label
+        if project.ownsSourceFile, name.isEmpty {
+            let names = Set(project.markers.map(\.label))
+            var index = names.count + 1
+            while names.contains(String(localized: "Marker \(index)")) { index += 1 }
+            name = String(localized: "Marker \(index)")
+        }
+        let marker = RecordingMarker(time: clamped, label: name)
         project.markers.append(marker)
         project.markers.sort { $0.time < $1.time }
     }
@@ -2110,8 +2128,16 @@ final class EditorCoordinator {
         quality: ExportQuality,
         codec: VideoCodec? = nil,
         destination: URL,
-        copiedToClipboard: Bool = false
+        copyToClipboard: ((URL) -> Bool)? = nil
     ) async throws -> URL {
+        if project.ownsSourceFile {
+            lastExportBanner = nil
+            // Closing the editor removes its temporary recording. Saving over
+            // that file would also delete the user's completed export.
+            guard destination.resolvingSymlinksInPath() != project.sourceVideoURL.resolvingSymlinksInPath() else {
+                throw CocoaError(.fileWriteFileExists)
+            }
+        }
         isExporting = true
         exportProgress = 0
         exportStatusMessage = ExportStage.preparing.userDescription
@@ -2120,6 +2146,7 @@ final class EditorCoordinator {
             exportStatusMessage = nil
         }
 
+        let exportedProject = project
         let effectiveCodec = codec ?? exportCodec
         let exportedURL: URL
         switch format {
@@ -2137,10 +2164,18 @@ final class EditorCoordinator {
         case .gif: resolvedFormat = .gif
         case .m4a: resolvedFormat = .m4a
         }
+        if let copyToClipboard {
+            let copied = copyToClipboard(exportedURL)
+            if exportedProject.ownsSourceFile, !copied {
+                throw EditorServiceError.serviceUnavailable(String(localized: "Copy failed"))
+            }
+        } else if exportedProject.ownsSourceFile, resolvedFormat != .m4a {
+            savedRecording = (exportedProject, exportedURL)
+        }
         lastExportBanner = ExportCompletionBanner(
             url: exportedURL,
             format: resolvedFormat,
-            copiedToClipboard: copiedToClipboard
+            copiedToClipboard: copyToClipboard != nil
         )
         return exportedURL
     }
@@ -2360,7 +2395,12 @@ final class EditorCoordinator {
         let clamped = max(0, seconds)
         let mins = Int(clamped) / 60
         let secs = Int(clamped) % 60
-        let frac = Int((clamped - Double(Int(clamped))) * 10)
+        let frac = project.ownsSourceFile
+            ? Int(clamped * 10) % 10
+            : Int((clamped - Double(Int(clamped))) * 10)
+        if project.ownsSourceFile, mins >= 60 {
+            return String(format: "%d:%02d:%02d.%d", mins / 60, mins % 60, secs, frac)
+        }
         return String(format: "%d:%02d.%d", mins, secs, frac)
     }
 

@@ -459,7 +459,7 @@ final class SmartCaptureTests: XCTestCase {
         XCTAssertEqual(contents.count, existing.count + 1)
     }
 
-    func testClosingRecordingEditorWithoutExportDeletesSourceAndCursorTelemetry() async throws {
+    func testClosingRecordingEditorWithoutExportRequiresDiscardBeforeDeletingSourceAndTelemetry() async throws {
         let suite = "SmartCaptureTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defaults.removePersistentDomain(forName: suite)
@@ -493,9 +493,14 @@ final class SmartCaptureTests: XCTestCase {
         editorCoordinator.isExporting = true
         XCTAssertFalse(window.windowShouldClose(window))
         editorCoordinator.isExporting = false
-        XCTAssertTrue(window.windowShouldClose(window))
-
-        window.close()
+        XCTAssertTrue(editorCoordinator.needsRecordingSave)
+        XCTAssertFalse(window.windowShouldClose(window))
+        window.endSheet(try XCTUnwrap(window.attachedSheet), returnCode: .alertFirstButtonReturn)
+        for _ in 0..<100 where window.attachedSheet != nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+        XCTAssertTrue(window.isVisible)
+        XCTAssertFalse(window.windowShouldClose(window))
+        window.endSheet(try XCTUnwrap(window.attachedSheet), returnCode: .alertThirdButtonReturn)
 
         let cleanupDeadline = Date(timeIntervalSinceNow: 3)
         while (FileManager.default.fileExists(atPath: source.path)
@@ -704,6 +709,62 @@ final class SmartCaptureTests: XCTestCase {
         XCTAssertEqual(coordinator.openPreviewCountForTesting, 0)
         XCTAssertNil(coordinator.recordingPreviewWindow)
         XCTAssertFalse(FileManager.default.fileExists(atPath: secondSource.path))
+    }
+
+    func testOwnedRecordingIsProtectedUnlessTheCurrentVersionHasASavedVideo() async throws {
+        let suite = "RecordingEditorClose.\(UUID().uuidString)"
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        let source = try EditorVideoFixture.make(timescale: 24)
+        let destination = FileManager.default.temporaryDirectory.appendingPathComponent("\(suite).mp4")
+        defer {
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: source)
+            try? FileManager.default.removeItem(at: destination)
+        }
+        let recording = RecordingCoordinator(settings: settings)
+        recording.openEditor(tempURL: source, cursorTelemetryURL: nil, showsCursor: false,
+                             recordingAreaSize: CGSize(width: 160, height: 120), outputFormat: .mp4)
+        for _ in 0..<100 where recording.editorWindow == nil { try await Task.sleep(for: .milliseconds(20)) }
+        let window = try XCTUnwrap(recording.editorWindow)
+        let editor = try XCTUnwrap(recording.editorCoordinator)
+        defer { window.close() }
+
+        editor.outputFormat = .m4a
+        editor.saveExport(format: editor.videoSaveFormat, presentation: .init(schedule: { $0() }, chooseURL: { panel in
+            XCTAssertEqual(panel.allowedContentTypes, [EditorOutputFormat.mp4.contentType])
+            return nil
+        })) {
+            XCTFail("A cancelled save must not close the editor")
+        }
+        XCTAssertEqual(editor.outputFormat, .m4a)
+        editor.outputFormat = .mp4
+        XCTAssertTrue(editor.needsRecordingSave)
+        do {
+            _ = try await editor.exportVideo(format: .mp4, quality: .maximum, destination: destination,
+                                             copyToClipboard: { _ in false })
+            XCTFail("Failed clipboard writes must not announce success")
+        } catch {
+            XCTAssertEqual(error.localizedDescription, String(localized: "Copy failed"))
+        }
+        XCTAssertNil(editor.lastExportBanner)
+        XCTAssertFalse(editor.isExporting)
+        XCTAssertTrue(editor.needsRecordingSave)
+        try FileManager.default.removeItem(at: destination)
+        _ = try await editor.exportVideo(format: .mp4, quality: .maximum, destination: destination,
+                                         copyToClipboard: { _ in true })
+        XCTAssertEqual(editor.lastExportBanner?.copiedToClipboard, true)
+        XCTAssertTrue(editor.needsRecordingSave)
+        try FileManager.default.removeItem(at: destination)
+        _ = try await editor.exportVideo(format: .mp4, quality: .maximum, destination: destination)
+        editor.dismissExportBanner()
+        XCTAssertTrue(window.windowShouldClose(window))
+        let saved = editor.project
+        editor.project.markers.append(.init(time: 0.1, label: "Marker"))
+        XCTAssertTrue(editor.needsRecordingSave)
+        editor.project = saved
+        XCTAssertFalse(editor.needsRecordingSave)
+        try FileManager.default.removeItem(at: destination)
+        XCTAssertTrue(editor.needsRecordingSave)
     }
 
     func testRestartPreservesPreviousTakeUntilTheNewRecorderStarts() async throws {

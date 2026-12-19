@@ -30,9 +30,9 @@ struct AcousticTrimSheetView: View {
     private var header: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Smart Cut — Acoustic Pauses & Fillers")
+                Text(coordinator.recordingText("Smart Cut — Acoustic Pauses & Fillers"))
                     .font(.system(size: 15, weight: .semibold))
-                Text("Review detected silences and filler words before applying cuts (reversible with ⌘Z).")
+                Text(coordinator.recordingText("Review detected silences and filler words before applying cuts (reversible with ⌘Z)."))
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
             }
@@ -55,7 +55,7 @@ struct AcousticTrimSheetView: View {
             HStack(spacing: 16) {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack {
-                        Text("Min Pause")
+                        Text(coordinator.recordingText("Min Pause"))
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(.secondary)
                         Spacer()
@@ -68,7 +68,7 @@ struct AcousticTrimSheetView: View {
 
                 VStack(alignment: .leading, spacing: 2) {
                     HStack {
-                        Text("Breath Buffer")
+                        Text(coordinator.recordingText("Breath Buffer"))
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(.secondary)
                         Spacer()
@@ -82,7 +82,7 @@ struct AcousticTrimSheetView: View {
                 Button {
                     Task { await coordinator.analyzeAcousticCuts() }
                 } label: {
-                    Label("Re-analyze", systemImage: "arrow.clockwise")
+                    Label(coordinator.recordingText("Re-analyze"), systemImage: "arrow.clockwise")
                         .font(.system(size: 11.5, weight: .medium))
                 }
                 .buttonStyle(.bordered)
@@ -91,19 +91,19 @@ struct AcousticTrimSheetView: View {
             }
 
             HStack(spacing: 14) {
-                Toggle("Silence Pauses", isOn: $coordinator.acousticOptions.includeSilencePauses)
+                Toggle(coordinator.recordingText("Silence Pauses"), isOn: $coordinator.acousticOptions.includeSilencePauses)
                     .toggleStyle(.checkbox)
                     .controlSize(.small)
-                Toggle("Filler Words", isOn: $coordinator.acousticOptions.includeFillerWords)
+                Toggle(coordinator.recordingText("Filler Words"), isOn: $coordinator.acousticOptions.includeFillerWords)
                     .toggleStyle(.checkbox)
                     .controlSize(.small)
-                Toggle("Repeated Takes", isOn: $coordinator.acousticOptions.includeRepeatedTakes)
+                Toggle(coordinator.recordingText("Repeated Takes"), isOn: $coordinator.acousticOptions.includeRepeatedTakes)
                     .toggleStyle(.checkbox)
                     .controlSize(.small)
 
                 Spacer()
 
-                Button("Select All") {
+                Button(coordinator.recordingText("Select All")) {
                     for idx in coordinator.acousticCandidates.indices {
                         coordinator.acousticCandidates[idx].isSelected = true
                     }
@@ -112,7 +112,7 @@ struct AcousticTrimSheetView: View {
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(Color.accentColor)
 
-                Button("Pauses Only") {
+                Button(coordinator.recordingText("Pauses Only")) {
                     for idx in coordinator.acousticCandidates.indices {
                         coordinator.acousticCandidates[idx].isSelected =
                             coordinator.acousticCandidates[idx].kind == .silencePause
@@ -142,7 +142,7 @@ struct AcousticTrimSheetView: View {
             if coordinator.isAnalyzingAcoustics {
                 VStack(spacing: 10) {
                     ProgressView()
-                    Text("Analyzing audio envelope and speech segments…")
+                    Text(coordinator.recordingText("Analyzing audio envelope and speech segments…"))
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
@@ -164,9 +164,9 @@ struct AcousticTrimSheetView: View {
                     Image(systemName: "checkmark.seal")
                         .font(.system(size: 26))
                         .foregroundStyle(.green)
-                    Text("No long pauses or filler segments detected.")
+                    Text(coordinator.recordingText("No long pauses or filler segments detected."))
                         .font(.system(size: 13, weight: .medium))
-                    Text("Try lowering the Min Pause threshold or transcribing speech first for filler detection.")
+                    Text(coordinator.recordingText("Try lowering the Min Pause threshold or transcribing speech first for filler detection."))
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -181,7 +181,7 @@ struct AcousticTrimSheetView: View {
                                 .toggleStyle(.checkbox)
                                 .labelsHidden()
 
-                            Label(candidate.kind.displayName, systemImage: candidate.kind.systemImage)
+                            Label(coordinator.recordingText(candidate.kind.displayName), systemImage: candidate.kind.systemImage)
                                 .font(.system(size: 10.5, weight: .semibold))
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 3)
@@ -209,7 +209,7 @@ struct AcousticTrimSheetView: View {
                                     .font(.system(size: 14))
                             }
                             .buttonStyle(.plain)
-                            .help("Audition segment in preview")
+                            .help(coordinator.recordingText("Audition segment in preview"))
                         }
                         .padding(.vertical, 3)
                     }
@@ -221,9 +221,9 @@ struct AcousticTrimSheetView: View {
     private var footer: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text("\(selectedCandidates.count) of \(coordinator.acousticCandidates.count) selected")
+                Text(coordinator.recordingText("%lld of %lld selected", selectedCandidates.count, coordinator.acousticCandidates.count))
                     .font(.system(size: 12, weight: .medium))
-                Text(String(format: "Estimated time saved: %.2fs", totalSavedDuration))
+                Text(coordinator.recordingText("Estimated time saved: %.2fs", totalSavedDuration))
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(.green)
             }
@@ -236,7 +236,7 @@ struct AcousticTrimSheetView: View {
             .buttonStyle(.bordered)
             .controlSize(.regular)
 
-            Button("Apply \(selectedCandidates.count) Cuts") {
+            Button(coordinator.recordingText("Apply %lld Cuts", selectedCandidates.count)) {
                 coordinator.applySelectedAcousticCuts()
             }
             .buttonStyle(.borderedProminent)

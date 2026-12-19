@@ -16,11 +16,19 @@ extension RecordingEffectKind {
 }
 
 /// Shared visual chrome helpers adopted by the four editor inspector panels.
-protocol EditorInspectorStyling: View {}
+protocol EditorInspectorStyling: View {
+    var coordinator: EditorCoordinator { get }
+}
 
 extension EditorInspectorStyling {
-    func sectionLabel(_ title: LocalizedStringKey) -> some View {
-        Text(title)
+    func inspectorLabel(_ title: String) -> Text {
+        coordinator.project.ownsSourceFile
+            ? Text(verbatim: coordinator.recordingText(title))
+            : Text(LocalizedStringKey(title))
+    }
+
+    func sectionLabel(_ title: String) -> some View {
+        inspectorLabel(title)
             .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(.tertiary)
             .textCase(.uppercase)

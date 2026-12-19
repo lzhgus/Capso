@@ -164,7 +164,7 @@ struct EffectsTrackView: View {
             RoundedRectangle(cornerRadius: 4)
                 .fill(Color.black.opacity(0.09))
 
-            Text(title)
+            Text(coordinator.recordingText(title))
                 .font(.system(size: 8.5, weight: .medium))
                 .foregroundStyle(.quaternary)
                 .padding(.leading, 6)
@@ -318,7 +318,7 @@ struct EffectsTrackView: View {
             coordinator.selectSpeed(speed.id)
         }
         .contextMenu {
-            Menu("Playback Speed") {
+            Menu(coordinator.recordingText("Playback Speed")) {
                 ForEach([0.5, 1.5, 2.0, 3.0, 4.0], id: \.self) { rate in
                     Button(String(format: "%.2gx", rate)) {
                         coordinator.setSpeedRate(id: speed.id, rate: rate)
@@ -326,7 +326,7 @@ struct EffectsTrackView: View {
                 }
             }
             Divider()
-            Button("Delete Speed", role: .destructive) { coordinator.removeSpeedSegment(id: speed.id) }
+            Button(coordinator.recordingText("Delete Speed"), role: .destructive) { coordinator.removeSpeedSegment(id: speed.id) }
         }
     }
 
@@ -374,7 +374,7 @@ struct EffectsTrackView: View {
             coordinator.seek(to: freeze.sourceTime, exact: true)
         }
         .contextMenu {
-            Button("Delete Freeze Frame", role: .destructive) {
+            Button(coordinator.recordingText("Delete Freeze Frame"), role: .destructive) {
                 coordinator.removeFreezeFrame(id: freeze.id)
             }
         }
@@ -445,7 +445,7 @@ struct EffectsTrackView: View {
             coordinator.seek(to: cue.startTime, exact: true)
         }
         .contextMenu {
-            Button("Delete Subtitle", role: .destructive) {
+            Button(coordinator.recordingText("Delete Subtitle"), role: .destructive) {
                 coordinator.removeSubtitleCue(id: cue.id)
             }
         }
@@ -717,15 +717,16 @@ struct EffectsTrackView: View {
         case .zoom(let payload):
             String(format: "%.1fx", payload.zoomLevel)
         case .blur:
-            "Blur"
+            coordinator.recordingText("Blur")
         case .spotlight:
-            "Spotlight"
+            coordinator.recordingText("Spotlight")
         case .motion3d:
             "3D"
         case .sticker(let payload):
-            payload.assetIdentifier.isEmpty ? "Sticker" : payload.assetIdentifier
+            payload.assetIdentifier.isEmpty ? coordinator.recordingText("Sticker") : payload.assetIdentifier
         case .htmlOverlay(let payload):
-            BuiltInMotionTemplates.template(id: payload.templateID)?.name ?? payload.templateID
+            BuiltInMotionTemplates.template(id: payload.templateID)
+                .map { coordinator.recordingText($0.name) } ?? payload.templateID
         }
     }
 
