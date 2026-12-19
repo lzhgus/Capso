@@ -47,6 +47,83 @@ final class LongCaptureOverlayTests: XCTestCase {
         XCTAssertTrue(predicate())
     }
 
+    private func key(
+        _ code: UInt16, down: Bool = true, repeat isRepeat: Bool = false, flags: NSEvent.ModifierFlags = []
+    ) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.keyEvent(
+            with: down ? .keyDown : .keyUp, location: .zero, modifierFlags: flags, timestamp: 0,
+            windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "",
+            isARepeat: isRepeat, keyCode: code
+        ))
+    }
+
+    func testOnlyTheReturnPressConsumedByTheOverlayIsSwallowed() async throws {
+        for code: UInt16 in [36, 76] {
+            for useTap in [false, true] {
+                let overlay = LongCaptureOverlay()
+                defer { overlay.close() }
+                func consumes(_ event: NSEvent) throws -> Bool {
+                    if useTap {
+                        let cgEvent = try XCTUnwrap(event.cgEvent)
+                        return overlay.handleKeyTapEvent(cgEvent.type, event: cgEvent)
+                    }
+                    return overlay.handleLocalKeyEvent(event) == nil
+                }
+                XCTAssertFalse(try consumes(key(code, flags: [.option, .shift])))
+                XCTAssertEqual(overlay.model.phase, .ready)
+                XCTAssertTrue(try consumes(key(code)))
+                try await waitUntil { overlay.model.phase == .capturing }
+                XCTAssertTrue(try consumes(key(code, repeat: true)))
+                XCTAssertTrue(try consumes(key(code, down: false)))
+                XCTAssertFalse(try consumes(key(code)))
+                XCTAssertFalse(try consumes(key(code, repeat: true)))
+                XCTAssertFalse(try consumes(key(code, down: false)))
+            }
+        }
+    }
+
+    func testReturnAfterApplyAndKeepEditingRecoversEvenIfReleaseWasMissed() async throws {
+        let window = try await liveWindow()
+        let overlay = LongCaptureOverlay(subtitles: window)
+        defer { overlay.close() }
+        overlay.model.start()
+        try await window.session.append()
+        overlay.model.adjustBand()
+        for code: UInt16 in [36, 76] {
+            XCTAssertNil(try overlay.handleLocalKeyEvent(key(code)))
+            try await waitUntil { overlay.model.phase == .capturing }
+            XCTAssertNil(try overlay.handleLocalKeyEvent(key(code, repeat: true)))
+            XCTAssertNotNil(try overlay.handleLocalKeyEvent(key(code)))
+            XCTAssertNotNil(try overlay.handleLocalKeyEvent(key(code, repeat: true)))
+            overlay.model.cancel()
+            XCTAssertEqual(overlay.model.phase, .confirmingDiscard)
+        }
+        XCTAssertEqual(window.session.stack.strips.count, 1)
+    }
+
+    func testDisabledTapWithoutAWorkingPortFallsBackToOneGlobalEscape() async throws {
+        for reason in [CGEventType.tapDisabledByTimeout, .tapDisabledByUserInput] {
+            let overlay = LongCaptureOverlay()
+            defer { overlay.close() }
+            var cancellations = 0
+            overlay.model.onCancel = { cancellations += 1 }
+            overlay.model.start()
+            let event = try XCTUnwrap(CGEvent(source: nil))
+            XCTAssertFalse(overlay.handleKeyTapEvent(reason, event: event))
+            XCTAssertTrue(overlay.hasGlobalEscapeMonitor)
+            XCTAssertFalse(overlay.handleKeyTapEvent(reason, event: event))
+            overlay.handleGlobalKeyEvent(try key(53, flags: .command))
+            overlay.handleGlobalKeyEvent(try key(53, repeat: true))
+            overlay.handleGlobalKeyEvent(try key(53))
+            try await waitUntil { cancellations > 0 }
+            XCTAssertEqual(cancellations, 1)
+            overlay.close()
+            XCTAssertFalse(overlay.hasGlobalEscapeMonitor)
+            XCTAssertFalse(overlay.handleKeyTapEvent(reason, event: event))
+            XCTAssertFalse(overlay.hasGlobalEscapeMonitor)
+        }
+    }
+
     func testScreenSelectionOpensNonactivatingOverlayAndFinishesWithFrozenFrame() async throws {
         let screen = try XCTUnwrap(NSScreen.main)
         let coordinator = try coordinator()

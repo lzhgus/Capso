@@ -15,6 +15,7 @@ final class LongCaptureOverlay {
     private var selection = CGRect.zero
     private var visibleFrame = CGRect.zero
     private var appendShortcutInstalled = false
+    private var consumedKeys = Set<UInt16>()
     nonisolated(unsafe) private var localKeyMonitor: Any?
     nonisolated(unsafe) private var globalKeyMonitor: Any?
     nonisolated(unsafe) private var keyEventTap: CFMachPort?
@@ -26,6 +27,7 @@ final class LongCaptureOverlay {
         (borderWindow?.contentView as? LongCaptureBorderView)?.strokeRectForTesting
     }
     var previewFrameForTesting: CGRect? { previewWindow?.isVisible == true ? previewWindow?.frame : nil }
+    var hasGlobalEscapeMonitor: Bool { globalKeyMonitor != nil }
     var bandIsInteractive: Bool { bandWindow?.isVisible == true }
 
     init(subtitles: SubtitleCaptureWindow? = nil) {
@@ -151,6 +153,7 @@ final class LongCaptureOverlay {
 
     func close() {
         model.close()
+        consumedKeys.removeAll()
         tearDownKeyHandlers()
         updateShortcut()
         hidePanels()
@@ -196,20 +199,87 @@ final class LongCaptureOverlay {
     }
 
     private func installKeyHandlers() {
-        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self,
-                  event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
-                  self.handlesKey(event.keyCode) else { return event }
-            if !event.isARepeat { self.pressKey(event.keyCode) }
-            return nil
+        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
+            guard let self else { return event }
+            return self.handleLocalKeyEvent(event)
         }
-        // If a swallowing tap is unavailable, Escape can still dismiss a capture in another app.
-        guard !installKeyEventTap() else { return }
+        let mask = CGEventMask(1 << CGEventType.keyDown.rawValue | 1 << CGEventType.keyUp.rawValue)
+        if let tap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
+            eventsOfInterest: mask,
+            callback: { _, type, event, refcon in
+                guard let refcon else { return Unmanaged.passUnretained(event) }
+                let overlay = Unmanaged<LongCaptureOverlay>.fromOpaque(refcon).takeUnretainedValue()
+                // The tap source is installed only on the main run loop.
+                let consumed = MainActor.assumeIsolated { overlay.handleKeyTapEvent(type, event: event) }
+                return consumed ? nil : Unmanaged.passUnretained(event)
+            }, userInfo: Unmanaged.passUnretained(self).toOpaque()
+        ) {
+            let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
+            keyEventTap = tap
+            keyEventTapRunLoopSource = source
+            CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        }
+        enableTapOrMonitorEscape()
+    }
+
+    private func enableTapOrMonitorEscape() {
+        guard model.phase != .closed else { return }
+        if let tap = keyEventTap {
+            CGEvent.tapEnable(tap: tap, enable: true)
+            if CGEvent.tapIsEnabled(tap: tap) {
+                if let globalKeyMonitor {
+                    NSEvent.removeMonitor(globalKeyMonitor)
+                    self.globalKeyMonitor = nil
+                }
+                return
+            }
+        }
+        guard globalKeyMonitor == nil else { return }
         globalKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard event.keyCode == 53, !event.isARepeat,
-                  event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else { return }
-            Task { @MainActor in self?.pressKey(53) }
+            self?.handleGlobalKeyEvent(event)
         }
+    }
+
+    func handleGlobalKeyEvent(_ event: NSEvent) {
+        guard globalKeyMonitor != nil, event.keyCode == 53, !event.isARepeat,
+              event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+              handlesKey(53) else { return }
+        Task { @MainActor [weak self] in self?.pressKey(53) }
+    }
+
+    func handleLocalKeyEvent(_ event: NSEvent) -> NSEvent? {
+        let down = event.type == .keyDown
+        let consumed = consumeKey(
+            event.keyCode, down: down, isRepeat: down && event.isARepeat,
+            modified: !event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
+        )
+        return consumed ? nil : event
+    }
+
+    func handleKeyTapEvent(_ type: CGEventType, event: CGEvent) -> Bool {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            enableTapOrMonitorEscape()
+            return false
+        }
+        guard type == .keyDown || type == .keyUp else { return false }
+        return consumeKey(
+            UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode)),
+            down: type == .keyDown, isRepeat: event.getIntegerValueField(.keyboardEventAutorepeat) != 0,
+            modified: !event.flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift]).isEmpty
+        )
+    }
+
+    private func consumeKey(_ code: UInt16, down: Bool, isRepeat: Bool, modified: Bool) -> Bool {
+        guard code == 53 || code == 36 || code == 76 else { return false }
+        // Starting capture changes which keys we handle before the physical press ends.
+        if !down { return consumedKeys.remove(code) != nil }
+        if isRepeat { return consumedKeys.contains(code) }
+        consumedKeys.remove(code) // A fresh press also recovers from a missed keyUp.
+        guard !modified, handlesKey(code) else { return false }
+        consumedKeys.insert(code)
+        Task { @MainActor [weak self] in self?.pressKey(code) }
+        return true
     }
 
     func handlesKey(_ code: UInt16) -> Bool {
@@ -230,34 +300,6 @@ final class LongCaptureOverlay {
         } else {
             model.applyBand()
         }
-    }
-
-    private func installKeyEventTap() -> Bool {
-        let mask = CGEventMask(1 << CGEventType.keyDown.rawValue)
-        guard let tap = CGEvent.tapCreate(
-            tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
-            eventsOfInterest: mask,
-            callback: { _, type, event, refcon in
-                let code = UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
-                guard type == .keyDown, code == 53 || code == 36 || code == 76, let refcon,
-                      event.flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift]).isEmpty
-                else { return Unmanaged.passUnretained(event) }
-                // The source runs only on the main loop. Check the live phase before swallowing Return.
-                let overlay = Unmanaged<LongCaptureOverlay>.fromOpaque(refcon).takeUnretainedValue()
-                let handled = MainActor.assumeIsolated { overlay.handlesKey(code) }
-                guard handled else { return Unmanaged.passUnretained(event) }
-                if event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
-                    Task { @MainActor [weak overlay] in overlay?.pressKey(code) }
-                }
-                return nil
-            }, userInfo: Unmanaged.passUnretained(self).toOpaque()
-        ) else { return false }
-        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        CGEvent.tapEnable(tap: tap, enable: true)
-        keyEventTap = tap
-        keyEventTapRunLoopSource = source
-        return true
     }
 }
 
