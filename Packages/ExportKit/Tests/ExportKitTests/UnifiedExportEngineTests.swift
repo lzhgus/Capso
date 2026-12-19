@@ -1,0 +1,1072 @@
+import Accelerate
+import AVFoundation
+import CoreGraphics
+import CoreImage
+import CoreMedia
+import EditorKit
+import Foundation
+import ImageIO
+import SharedKit
+import Testing
+@testable import ExportKit
+
+// MARK: - Test Helpers
+
+/// Builds synthetic `.mov` fixtures with colored video frames and optional sine-wave
+/// stereo audio tracks so tests can verify real PCM mixing, muting, ducking, and codec types.
+private enum ExportTestFixtures {
+    enum FixtureError: Error {
+        case setupFailed
+        case writeFailed(Error?)
+    }
+
+    static func makeToneVideo(
+        width: Int = 160,
+        height: Int = 120,
+        durationSeconds: Double = 1.0,
+        fps: Int32 = 30,
+        bgra: (b: UInt8, g: UInt8, r: UInt8, a: UInt8) = (b: 40, g: 80, r: 200, a: 255),
+        trackAmplitudes: [Float] = [0.25, 0.25],
+        trackFrequencies: [Float] = [440, 880]
+    ) async throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-w3-fixture-\(UUID().uuidString).mov")
+        try? FileManager.default.removeItem(at: url)
+
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: width,
+            AVVideoHeightKey: height,
+        ])
+        videoInput.expectsMediaDataInRealTime = false
+        guard writer.canAdd(videoInput) else { throw FixtureError.setupFailed }
+        writer.add(videoInput)
+
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: videoInput,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: width,
+                kCVPixelBufferHeightKey as String: height,
+            ]
+        )
+
+        let audioSettings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: 48_000,
+            AVNumberOfChannelsKey: 2,
+            AVEncoderBitRateKey: 128_000,
+        ]
+        var audioInputs: [AVAssetWriterInput] = []
+        for _ in trackAmplitudes.indices {
+            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
+            input.expectsMediaDataInRealTime = false
+            guard writer.canAdd(input) else { throw FixtureError.setupFailed }
+            writer.add(input)
+            audioInputs.append(input)
+        }
+
+        guard writer.startWriting() else { throw FixtureError.setupFailed }
+        writer.startSession(atSourceTime: .zero)
+
+        let frameDuration = CMTime(value: 1, timescale: fps)
+        let frameCount = max(2, Int(Double(fps) * durationSeconds))
+        let totalAudioFrames = Int(48_000.0 * durationSeconds)
+        let audioFormat = try makeStereoFloatFormat()
+
+        final class State: @unchecked Sendable {
+            let queue = DispatchQueue(label: "com.capso.exportkit.w3fixture")
+            let writer: AVAssetWriter
+            let videoInput: AVAssetWriterInput
+            let adaptor: AVAssetWriterInputPixelBufferAdaptor
+            let width: Int
+            let height: Int
+            let bgra: (b: UInt8, g: UInt8, r: UInt8, a: UInt8)
+            let frameDuration: CMTime
+            let frameCount: Int
+            let audioInputs: [AVAssetWriterInput]
+            let trackAmplitudes: [Float]
+            let trackFrequencies: [Float]
+            let audioFormat: CMAudioFormatDescription
+            let totalAudioFrames: Int
+            let continuation: CheckedContinuation<Void, Error>
+            var videoIndex = 0
+            var videoDone = false
+            var audioWritten: [Int]
+            var audioDone: [Bool]
+            var completed = false
+
+            init(
+                writer: AVAssetWriter,
+                videoInput: AVAssetWriterInput,
+                adaptor: AVAssetWriterInputPixelBufferAdaptor,
+                width: Int,
+                height: Int,
+                bgra: (b: UInt8, g: UInt8, r: UInt8, a: UInt8),
+                frameDuration: CMTime,
+                frameCount: Int,
+                audioInputs: [AVAssetWriterInput],
+                trackAmplitudes: [Float],
+                trackFrequencies: [Float],
+                audioFormat: CMAudioFormatDescription,
+                totalAudioFrames: Int,
+                continuation: CheckedContinuation<Void, Error>
+            ) {
+                self.writer = writer
+                self.videoInput = videoInput
+                self.adaptor = adaptor
+                self.width = width
+                self.height = height
+                self.bgra = bgra
+                self.frameDuration = frameDuration
+                self.frameCount = frameCount
+                self.audioInputs = audioInputs
+                self.trackAmplitudes = trackAmplitudes
+                self.trackFrequencies = trackFrequencies
+                self.audioFormat = audioFormat
+                self.totalAudioFrames = totalAudioFrames
+                self.continuation = continuation
+                self.audioWritten = Array(repeating: 0, count: audioInputs.count)
+                self.audioDone = Array(repeating: false, count: audioInputs.count)
+            }
+
+            func start() {
+                videoInput.requestMediaDataWhenReady(on: queue) { [self] in
+                    guard !completed, !videoDone else { return }
+                    while videoInput.isReadyForMoreMediaData {
+                        guard writer.status == .writing else {
+                            fail(FixtureError.writeFailed(writer.error))
+                            return
+                        }
+                        if videoIndex >= frameCount {
+                            videoInput.markAsFinished()
+                            videoDone = true
+                            checkFinished()
+                            return
+                        }
+                        do {
+                            let pb = try ExportTestFixtures.makeSolidPixelBuffer(
+                                width: width, height: height, bgra: bgra
+                            )
+                            let pts = CMTimeMultiply(frameDuration, multiplier: Int32(videoIndex))
+                            guard adaptor.append(pb, withPresentationTime: pts) else {
+                                fail(FixtureError.writeFailed(writer.error))
+                                return
+                            }
+                            videoIndex += 1
+                        } catch {
+                            fail(error)
+                            return
+                        }
+                    }
+                }
+
+                for idx in audioInputs.indices {
+                    audioInputs[idx].requestMediaDataWhenReady(on: queue) { [self] in
+                        guard !completed, !audioDone[idx] else { return }
+                        let input = audioInputs[idx]
+                        let amp = trackAmplitudes[idx]
+                        let freq = idx < trackFrequencies.count ? trackFrequencies[idx] : 440
+                        while input.isReadyForMoreMediaData {
+                            guard writer.status == .writing else {
+                                fail(FixtureError.writeFailed(writer.error))
+                                return
+                            }
+                            let written = audioWritten[idx]
+                            if written >= totalAudioFrames {
+                                input.markAsFinished()
+                                audioDone[idx] = true
+                                checkFinished()
+                                return
+                            }
+                            let frames = min(1024, totalAudioFrames - written)
+                            do {
+                                let sb = try ExportTestFixtures.makeSineSampleBuffer(
+                                    format: audioFormat,
+                                    startFrame: written,
+                                    frameCount: frames,
+                                    amplitude: amp,
+                                    frequency: freq
+                                )
+                                guard input.append(sb) else {
+                                    fail(FixtureError.writeFailed(writer.error))
+                                    return
+                                }
+                                audioWritten[idx] = written + frames
+                            } catch {
+                                fail(error)
+                                return
+                            }
+                        }
+                    }
+                }
+            }
+
+            private func fail(_ error: Error) {
+                guard !completed else { return }
+                completed = true
+                if !videoDone { videoInput.markAsFinished(); videoDone = true }
+                for i in audioInputs.indices where !audioDone[i] {
+                    audioInputs[i].markAsFinished()
+                    audioDone[i] = true
+                }
+                continuation.resume(throwing: error)
+            }
+
+            private func checkFinished() {
+                guard !completed, videoDone, audioDone.allSatisfy({ $0 }) else { return }
+                completed = true
+                continuation.resume()
+            }
+        }
+
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+            let state = State(
+                writer: writer,
+                videoInput: videoInput,
+                adaptor: adaptor,
+                width: width,
+                height: height,
+                bgra: bgra,
+                frameDuration: frameDuration,
+                frameCount: frameCount,
+                audioInputs: audioInputs,
+                trackAmplitudes: trackAmplitudes,
+                trackFrequencies: trackFrequencies,
+                audioFormat: audioFormat,
+                totalAudioFrames: totalAudioFrames,
+                continuation: cont
+            )
+            state.start()
+        }
+
+        await writer.finishWriting()
+        guard writer.status == .completed else {
+            throw FixtureError.writeFailed(writer.error)
+        }
+        return url
+    }
+
+    static func measureAudioRMS(url: URL, timeRange: CMTimeRange? = nil) async throws -> Float {
+        let asset = AVURLAsset(url: url)
+        let tracks = try await asset.loadTracks(withMediaType: .audio)
+        guard !tracks.isEmpty else { return 0 }
+        let reader = try AVAssetReader(asset: asset)
+        if let timeRange {
+            reader.timeRange = timeRange
+        }
+        let output = AVAssetReaderAudioMixOutput(
+            audioTracks: tracks,
+            audioSettings: AudioMixHelper.pcmMixSettings
+        )
+        reader.add(output)
+        guard reader.startReading() else { return 0 }
+
+        var sumSq: Double = 0
+        var count: Int = 0
+        while reader.status == .reading {
+            guard let sb = output.copyNextSampleBuffer(),
+                  let block = CMSampleBufferGetDataBuffer(sb) else {
+                break
+            }
+            var len = 0
+            var totalLen = 0
+            var ptr: UnsafeMutablePointer<Int8>?
+            guard CMBlockBufferGetDataPointer(
+                block, atOffset: 0, lengthAtOffsetOut: &len, totalLengthOut: &totalLen, dataPointerOut: &ptr
+            ) == kCMBlockBufferNoErr, let rawPtr = ptr else { continue }
+            let floats = totalLen / MemoryLayout<Float>.size
+            rawPtr.withMemoryRebound(to: Float.self, capacity: floats) { fPtr in
+                var chunk: Float = 0
+                vDSP_svesq(fPtr, 1, &chunk, vDSP_Length(floats))
+                sumSq += Double(chunk)
+                count += floats
+            }
+        }
+        return count > 0 ? Float(sqrt(sumSq / Double(count))) : 0
+    }
+
+    static func sampleFrameRGBA(url: URL, at seconds: Double) async throws -> (r: UInt8, g: UInt8, b: UInt8, a: UInt8) {
+        let asset = AVURLAsset(url: url)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = CMTime(seconds: 0.1, preferredTimescale: 600)
+        let result = try await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600))
+        return sampleCenterRGBA(result.image)
+    }
+
+    static func sampleCenterRGBA(_ image: CGImage) -> (r: UInt8, g: UInt8, b: UInt8, a: UInt8) {
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let ctx = CGContext(
+            data: &pixel,
+            width: 1,
+            height: 1,
+            bitsPerComponent: 8,
+            bytesPerRow: 4,
+            space: colorSpace,
+            bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        ctx.draw(
+            image,
+            in: CGRect(x: -(image.width / 2), y: -(image.height / 2), width: image.width, height: image.height)
+        )
+        return (pixel[0], pixel[1], pixel[2], pixel[3])
+    }
+
+    private static func makeSolidPixelBuffer(
+        width: Int,
+        height: Int,
+        bgra: (b: UInt8, g: UInt8, r: UInt8, a: UInt8)
+    ) throws -> CVPixelBuffer {
+        var pb: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
+            [kCVPixelBufferCGImageCompatibilityKey: true,
+             kCVPixelBufferCGBitmapContextCompatibilityKey: true] as CFDictionary,
+            &pb
+        )
+        guard status == kCVReturnSuccess, let pb else { throw FixtureError.setupFailed }
+        CVPixelBufferLockBaseAddress(pb, [])
+        defer { CVPixelBufferUnlockBaseAddress(pb, []) }
+        let base = CVPixelBufferGetBaseAddress(pb)!.assumingMemoryBound(to: UInt8.self)
+        let bpr = CVPixelBufferGetBytesPerRow(pb)
+        for y in 0..<height {
+            let row = base.advanced(by: y * bpr)
+            for x in 0..<width {
+                let off = x * 4
+                row[off] = bgra.b
+                row[off + 1] = bgra.g
+                row[off + 2] = bgra.r
+                row[off + 3] = bgra.a
+            }
+        }
+        return pb
+    }
+
+    private static func makeStereoFloatFormat() throws -> CMAudioFormatDescription {
+        var asbd = AudioStreamBasicDescription(
+            mSampleRate: 48_000,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kLinearPCMFormatFlagIsFloat | kLinearPCMFormatFlagIsPacked,
+            mBytesPerPacket: 8,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: 8,
+            mChannelsPerFrame: 2,
+            mBitsPerChannel: 32,
+            mReserved: 0
+        )
+        var fmt: CMAudioFormatDescription?
+        guard CMAudioFormatDescriptionCreate(
+            allocator: kCFAllocatorDefault, asbd: &asbd,
+            layoutSize: 0, layout: nil, magicCookieSize: 0, magicCookie: nil,
+            extensions: nil, formatDescriptionOut: &fmt
+        ) == noErr, let fmt else {
+            throw FixtureError.setupFailed
+        }
+        return fmt
+    }
+
+    private static func makeSineSampleBuffer(
+        format: CMAudioFormatDescription,
+        startFrame: Int,
+        frameCount: Int,
+        amplitude: Float,
+        frequency: Float
+    ) throws -> CMSampleBuffer {
+        let sampleRate: Float = 48_000
+        let bytesPerFrame = 8
+        let dataSize = frameCount * bytesPerFrame
+
+        var block: CMBlockBuffer?
+        guard CMBlockBufferCreateWithMemoryBlock(
+            allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: dataSize,
+            blockAllocator: nil, customBlockSource: nil, offsetToData: 0, dataLength: dataSize,
+            flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block
+        ) == kCMBlockBufferNoErr, let block else {
+            throw FixtureError.setupFailed
+        }
+
+        var rawPtr: UnsafeMutablePointer<Int8>?
+        var len = 0
+        guard CMBlockBufferGetDataPointer(
+            block, atOffset: 0, lengthAtOffsetOut: &len, totalLengthOut: nil, dataPointerOut: &rawPtr
+        ) == kCMBlockBufferNoErr, let rawPtr else {
+            throw FixtureError.setupFailed
+        }
+
+        rawPtr.withMemoryRebound(to: Float.self, capacity: frameCount * 2) { floats in
+            for i in 0..<frameCount {
+                let sample = amplitude * sin(2 * Float.pi * frequency * Float(startFrame + i) / sampleRate)
+                floats[i * 2] = sample
+                floats[i * 2 + 1] = sample
+            }
+        }
+
+        var timing = CMSampleTimingInfo(
+            duration: CMTime(value: 1, timescale: 48_000),
+            presentationTimeStamp: CMTime(value: CMTimeValue(startFrame), timescale: 48_000),
+            decodeTimeStamp: .invalid
+        )
+        var sampleSize = bytesPerFrame
+        var sb: CMSampleBuffer?
+        guard CMSampleBufferCreate(
+            allocator: kCFAllocatorDefault, dataBuffer: block, dataReady: true,
+            makeDataReadyCallback: nil, refcon: nil, formatDescription: format,
+            sampleCount: CMItemCount(frameCount),
+            sampleTimingEntryCount: 1, sampleTimingArray: &timing,
+            sampleSizeEntryCount: 1, sampleSizeArray: &sampleSize,
+            sampleBufferOut: &sb
+        ) == noErr, let sb else {
+            throw FixtureError.setupFailed
+        }
+        return sb
+    }
+}
+
+/// Thread-safe progress recorder for verifying monotonic 0.0 -> 1.0 progress reporting.
+private final class ProgressRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [Double] = []
+    private var stages: [ExportStage] = []
+
+    func recordProgress(_ value: Double) {
+        lock.lock()
+        values.append(value)
+        lock.unlock()
+    }
+
+    func recordStatus(_ status: ExportStatus) {
+        lock.lock()
+        stages.append(status.stage)
+        lock.unlock()
+    }
+
+    func snapshot() -> (values: [Double], stages: [ExportStage]) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (values, stages)
+    }
+
+    func assertMonotonic(minimumUpdates: Int = 2) {
+        let (vals, _) = snapshot()
+        #expect(vals.count >= minimumUpdates, "Expected at least \(minimumUpdates) progress updates, got \(vals.count)")
+        for idx in 1..<vals.count {
+            #expect(vals[idx] >= vals[idx - 1] - 1e-9, "Progress regressed: \(vals[idx - 1]) -> \(vals[idx])")
+        }
+        if let first = vals.first {
+            #expect(first >= 0.0 && first <= 1.0)
+        }
+        if let last = vals.last {
+            #expect(abs(last - 1.0) < 1e-6, "Final progress should reach 1.0, got \(last)")
+        }
+    }
+}
+
+/// Mock `HTMLFrameRasterizing` that records every invoked timestamp and returns a bright green overlay.
+private final class MockHTMLRasterizer: HTMLFrameRasterizing, @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls: [(templateID: String, localTime: TimeInterval, duration: TimeInterval, size: CGSize)] = []
+
+    private func recordCall(templateID: String, localTime: TimeInterval, duration: TimeInterval, size: CGSize) {
+        lock.withLock {
+            calls.append((templateID, localTime, duration, size))
+        }
+    }
+
+    func renderFrame(
+        payload: HTMLOverlayPayload,
+        localTime: TimeInterval,
+        duration: TimeInterval,
+        canvasSize: CGSize
+    ) async throws -> CIImage {
+        recordCall(templateID: payload.templateID, localTime: localTime, duration: duration, size: canvasSize)
+        // Yield briefly to confirm async suspension works cleanly without blocking MainActor.
+        await Task.yield()
+        let rect = CGRect(origin: .zero, size: canvasSize)
+        return CIImage(color: CIColor(red: 0, green: 1, blue: 0, alpha: 1)).cropped(to: rect)
+    }
+
+    func recordedCalls() -> [(templateID: String, localTime: TimeInterval, duration: TimeInterval, size: CGSize)] {
+        lock.lock()
+        defer { lock.unlock() }
+        return calls
+    }
+}
+
+// MARK: - Unified Export Engine Tests
+
+@Suite("Unified Export Engine (W3)", .serialized)
+struct UnifiedExportEngineTests {
+
+    // MARK: 1. ExportCompositionBuilder (Trim + Speed + Freeze)
+
+    @Test("Composition builder computes accurate slices and bidirectional time map for trim + speed + freeze")
+    func compositionSlicesAndTimeMapping() {
+        // Source: 10.0s
+        // Trim out [1.0, 2.0] -> kept [0, 1] and [2, 10]
+        // Speed 2.0x on [2.0, 6.0] -> 4.0s source becomes 2.0s output
+        // Freeze frame at source 8.0s for 1.5s
+        // Expected output duration:
+        //   [0, 1] @ 1x = 1.0s  -> out [0.0, 1.0]
+        //   [2, 6] @ 2x = 2.0s  -> out [1.0, 3.0]
+        //   [6, 8] @ 1x = 2.0s  -> out [3.0, 5.0]
+        //   freeze @ 8  = 1.5s  -> out [5.0, 6.5]
+        //   [8, 10]@ 1x = 2.0s  -> out [6.5, 8.5]
+        let slices = ExportCompositionBuilder.computeSlices(
+            sourceDuration: 10.0,
+            trimRegions: [TrimRegion(startTime: 1.0, endTime: 2.0)],
+            speedSegments: [SpeedSegment(startTime: 2.0, endTime: 6.0, rate: 2.0)],
+            freezeFrameSegments: [FreezeFrameSegment(sourceTime: 8.0, duration: 1.5)]
+        )
+
+        #expect(slices.count == 5)
+        let mapper = TimelineTimeMapper(slices: slices)
+        #expect(abs(mapper.outputDuration - 8.5) < 1e-4)
+
+        // Check output -> source mapping across every region
+        #expect(abs(mapper.sourceTime(forOutputTime: 0.5) - 0.5) < 1e-4)
+        #expect(abs(mapper.sourceTime(forOutputTime: 2.0) - 4.0) < 1e-4) // mid of 2x segment
+        #expect(abs(mapper.sourceTime(forOutputTime: 4.0) - 7.0) < 1e-4)
+        #expect(abs(mapper.sourceTime(forOutputTime: 5.75) - 8.0) < 1e-4) // inside freeze frame
+        #expect(abs(mapper.sourceTime(forOutputTime: 7.5) - 9.0) < 1e-4)
+
+        // Check source -> output mapping
+        #expect(mapper.outputTime(forSourceTime: 1.5) == nil) // trimmed out
+        #expect(abs((mapper.outputTime(forSourceTime: 4.0) ?? -1) - 2.0) < 1e-4)
+        #expect(abs((mapper.outputTime(forSourceTime: 9.0) ?? -1) - 7.5) < 1e-4)
+    }
+
+    @Test("Single-pass CutExporter applies trim + speed + freeze and mixes dual audio into 1 track", .timeLimit(.minutes(1)))
+    func cutExporterDualAudioTrimSpeedFreeze() async throws {
+        // 2.0s source with 2 audio tracks
+        let source = try await ExportTestFixtures.makeToneVideo(
+            durationSeconds: 2.0,
+            trackAmplitudes: [0.25, 0.25]
+        )
+        defer { try? FileManager.default.removeItem(at: source) }
+
+        let dest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cut-dual-retime-\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: dest) }
+
+        // Trim [0.0, 0.4] (-0.4s) -> 1.6s left
+        // Speed 2.0x on [0.4, 1.2] (0.8s -> 0.4s) -> 1.2s left
+        // Freeze at 1.5s for 0.5s (+0.5s) -> expected output ~1.7s
+        let progressRecorder = ProgressRecorder()
+        let exported = try await CutExporter.exportMP4(
+            source: source,
+            trimRegions: [TrimRegion(startTime: 0.0, endTime: 0.4)],
+            quality: .maximum,
+            destination: dest,
+            codec: .h264,
+            speedSegments: [SpeedSegment(startTime: 0.4, endTime: 1.2, rate: 2.0)],
+            freezeFrameSegments: [FreezeFrameSegment(sourceTime: 1.5, duration: 0.5)],
+            progress: { progressRecorder.recordProgress($0) },
+            status: { progressRecorder.recordStatus($0) }
+        )
+
+        let asset = AVURLAsset(url: exported)
+        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        let videoTracks = try await asset.loadTracks(withMediaType: .video)
+        let outDuration = try await asset.load(.duration).seconds
+
+        #expect(videoTracks.count == 1)
+        #expect(audioTracks.count == 1, "Dual audio tracks must mix into 1 stereo AAC track")
+        #expect(abs(outDuration - 1.7) < 0.2, "Expected ~1.7s duration, got \(outDuration)")
+
+        let rms = try await ExportTestFixtures.measureAudioRMS(url: exported)
+        #expect(rms > 0.05, "Mixed audio should be audible (non-silent), got RMS \(rms)")
+
+        progressRecorder.assertMonotonic(minimumUpdates: 3)
+    }
+
+    // MARK: 2. M4A Audio-Only Export
+
+    @Test("M4A exporter mixes dual audio with trim and speed via VideoExporter and M4AExporter", .timeLimit(.minutes(1)))
+    func m4aDualAudioTrimAndSpeed() async throws {
+        let source = try await ExportTestFixtures.makeToneVideo(
+            durationSeconds: 1.5,
+            trackAmplitudes: [0.3, 0.3]
+        )
+        defer { try? FileManager.default.removeItem(at: source) }
+
+        // Path 1: VideoExporter with ExportFormat.m4a and timeRange
+        let dest1 = FileManager.default.temporaryDirectory
+            .appendingPathComponent("export-m4a-range-\(UUID().uuidString).m4a")
+        defer { try? FileManager.default.removeItem(at: dest1) }
+
+        let range = CMTimeRange(
+            start: CMTime(seconds: 0.25, preferredTimescale: 600),
+            duration: CMTime(seconds: 0.75, preferredTimescale: 600)
+        )
+        let recorder1 = ProgressRecorder()
+        let out1 = try await VideoExporter.export(
+            source: source,
+            options: ExportOptions(format: .m4a, quality: .social, destination: dest1, timeRange: range),
+            progress: { recorder1.recordProgress($0) },
+            status: { recorder1.recordStatus($0) }
+        )
+
+        let asset1 = AVURLAsset(url: out1)
+        let audio1 = try await asset1.loadTracks(withMediaType: .audio)
+        let video1 = try await asset1.loadTracks(withMediaType: .video)
+        let dur1 = try await asset1.load(.duration).seconds
+        #expect(audio1.count == 1)
+        #expect(video1.isEmpty, "M4A output must be audio-only")
+        #expect(abs(dur1 - 0.75) < 0.15, "Expected ~0.75s M4A duration, got \(dur1)")
+        recorder1.assertMonotonic(minimumUpdates: 2)
+
+        // Path 2: M4AExporter with trim + mute system track (mic-only should still be audible)
+        let dest2 = FileManager.default.temporaryDirectory
+            .appendingPathComponent("export-m4a-muted-\(UUID().uuidString).m4a")
+        defer { try? FileManager.default.removeItem(at: dest2) }
+
+        let mixSettings = AudioMixSettings(systemVolume: 1.0, systemMuted: true, microphoneVolume: 1.0, microphoneMuted: false)
+        let out2 = try await M4AExporter.export(
+            source: source,
+            quality: .web,
+            destination: dest2,
+            trimRegions: [TrimRegion(startTime: 0.5, endTime: 1.0)],
+            audioMix: mixSettings
+        )
+        let asset2 = AVURLAsset(url: out2)
+        let dur2 = try await asset2.load(.duration).seconds
+        #expect(abs(dur2 - 1.0) < 0.15, "Expected ~1.0s trimmed M4A duration, got \(dur2)")
+        let rms2 = try await ExportTestFixtures.measureAudioRMS(url: out2)
+        #expect(rms2 > 0.05, "Microphone track must remain audible when system track is muted")
+
+        // Path 3: Both tracks muted -> near-silent output
+        let dest3 = FileManager.default.temporaryDirectory
+            .appendingPathComponent("export-m4a-allmuted-\(UUID().uuidString).m4a")
+        defer { try? FileManager.default.removeItem(at: dest3) }
+
+        let allMuted = AudioMixSettings(systemMuted: true, microphoneMuted: true)
+        let out3 = try await M4AExporter.export(
+            source: source,
+            destination: dest3,
+            audioMix: allMuted
+        )
+        let rms3 = try await ExportTestFixtures.measureAudioRMS(url: out3)
+        #expect(rms3 < 0.005, "Both tracks muted must produce silence, got RMS \(rms3)")
+    }
+
+    // MARK: 3. AudioMixHelper Ducking & Loudness Gain
+
+    @Test("AudioMixHelper applies ducking ramps to system track and maps ramps across trims and speed", .timeLimit(.minutes(1)))
+    func audioMixDuckingAndLoudness() async throws {
+        // Track 0 (system) loud 440Hz tone, Track 1 (mic) silent so ducking effect on track 0 is directly measurable.
+        let source = try await ExportTestFixtures.makeToneVideo(
+            durationSeconds: 1.5,
+            trackAmplitudes: [0.5, 0.0]
+        )
+        defer { try? FileManager.default.removeItem(at: source) }
+
+        let dest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ducked-\(UUID().uuidString).m4a")
+        defer { try? FileManager.default.removeItem(at: dest) }
+
+        // Duck system track down to 0.15 during [0.5, 1.0]
+        let ramps = [
+            AudioVolumeRamp(startTime: 0.45, endTime: 0.50, startVolume: 1.0, endVolume: 0.15),
+            AudioVolumeRamp(startTime: 0.50, endTime: 1.00, startVolume: 0.15, endVolume: 0.15),
+            AudioVolumeRamp(startTime: 1.00, endTime: 1.05, startVolume: 0.15, endVolume: 1.0),
+        ]
+        let settings = AudioMixSettings(duckingEnabled: true)
+        let out = try await M4AExporter.export(
+            source: source,
+            destination: dest,
+            audioMix: settings,
+            duckingRamps: ramps
+        )
+
+        let unduckedRMS = try await ExportTestFixtures.measureAudioRMS(
+            url: out,
+            timeRange: CMTimeRange(start: CMTime(seconds: 0.05, preferredTimescale: 600), duration: CMTime(seconds: 0.30, preferredTimescale: 600))
+        )
+        let duckedRMS = try await ExportTestFixtures.measureAudioRMS(
+            url: out,
+            timeRange: CMTimeRange(start: CMTime(seconds: 0.55, preferredTimescale: 600), duration: CMTime(seconds: 0.35, preferredTimescale: 600))
+        )
+
+        #expect(unduckedRMS > 0.15, "Unducked section should be loud, got \(unduckedRMS)")
+        #expect(duckedRMS < unduckedRMS * 0.4, "Ducked section (\(duckedRMS)) should be significantly quieter than unducked (\(unduckedRMS))")
+
+        // Verify source->output ramp mapping through a 2x speed slice
+        let slices = [
+            CompositionTimelineSlice(kind: .video, sourceStart: 0.0, sourceEnd: 4.0, outputStart: 0.0, outputEnd: 2.0, rate: 2.0)
+        ]
+        let mapped = AudioMixHelper.mapRampsToOutputTime(
+            [AudioVolumeRamp(startTime: 1.0, endTime: 3.0, startVolume: 1.0, endVolume: 0.2)],
+            slices: slices
+        )
+        #expect(mapped.count == 1)
+        #expect(abs(mapped[0].startTime - 0.5) < 1e-4)
+        #expect(abs(mapped[0].endTime - 1.5) < 1e-4)
+    }
+
+    // MARK: 4. HEVC Export + MP4Exporter timeRange & quality
+
+    @Test("MP4Exporter honors HEVC codec, timeRange, quality, and merges dual audio", .timeLimit(.minutes(1)))
+    func mp4ExporterHEVCAndTimeRange() async throws {
+        let source = try await ExportTestFixtures.makeToneVideo(
+            width: 320,
+            height: 240,
+            durationSeconds: 1.2,
+            trackAmplitudes: [0.2, 0.2]
+        )
+        defer { try? FileManager.default.removeItem(at: source) }
+
+        let dest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hevc-export-\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: dest) }
+
+        let range = CMTimeRange(
+            start: CMTime(seconds: 0.2, preferredTimescale: 600),
+            duration: CMTime(seconds: 0.6, preferredTimescale: 600)
+        )
+        let recorder = ProgressRecorder()
+        let exported = try await VideoExporter.export(
+            source: source,
+            options: ExportOptions(
+                format: .mp4,
+                quality: .social,
+                destination: dest,
+                timeRange: range,
+                codec: .hevc
+            ),
+            progress: { recorder.recordProgress($0) },
+            status: { recorder.recordStatus($0) }
+        )
+
+        let asset = AVURLAsset(url: exported)
+        let videoTracks = try await asset.loadTracks(withMediaType: .video)
+        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        let outDuration = try await asset.load(.duration).seconds
+
+        #expect(videoTracks.count == 1)
+        #expect(audioTracks.count == 1, "Dual audio must be merged into 1 stereo AAC track")
+        #expect(abs(outDuration - 0.6) < 0.15, "timeRange must be honored, got \(outDuration)s")
+
+        if VideoCodecSettings.isHEVCEncoderAvailable() {
+            let descriptions = try await videoTracks[0].load(.formatDescriptions)
+            let subType = try #require(descriptions.first).mediaSubType
+            #expect(subType == .hevc, "Expected HEVC codec when supported, got \(subType)")
+        }
+
+        recorder.assertMonotonic(minimumUpdates: 2)
+    }
+
+    // MARK: 5. Single-Pass CompositorExporter (Trim + Speed + Dual Audio + HEVC + Async HTML Overlay)
+
+    @Test("CompositorExporter runs single-pass trim + dual audio mix + HEVC", .timeLimit(.minutes(1)))
+    func compositorSinglePassTrimAndDualAudio() async throws {
+        let source = try await ExportTestFixtures.makeToneVideo(
+            width: 160,
+            height: 120,
+            durationSeconds: 1.5,
+            bgra: (b: 255, g: 0, r: 0, a: 255),
+            trackAmplitudes: [0.25, 0.25]
+        )
+        defer { try? FileManager.default.removeItem(at: source) }
+
+        var project = RecordingProject(
+            sourceVideoURL: source,
+            videoDuration: 1.5,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120),
+            trimRegions: [TrimRegion(startTime: 0.4, endTime: 0.9)], // middle cut of 0.5s -> 1.0s output
+            backgroundStyle: BackgroundStyle(enabled: true, padding: 16)
+        )
+        project.speedSegments = [SpeedSegment(startTime: 0.9, endTime: 1.5, rate: 2.0)] // 0.6s -> 0.3s, total ~0.7s
+
+        let dest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("compositor-singlepass-\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: dest) }
+
+        let recorder = ProgressRecorder()
+        let exported = try await CompositorExporter.export(
+            source: source,
+            project: project,
+            cursorTimeline: nil,
+            zoomInterpolator: nil,
+            applyTrimRegions: true,
+            destination: dest,
+            quality: .maximum,
+            codec: .hevc,
+            progress: { recorder.recordProgress($0) },
+            status: { recorder.recordStatus($0) }
+        )
+
+        let asset = AVURLAsset(url: exported)
+        let videoTracks = try await asset.loadTracks(withMediaType: .video)
+        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        let duration = try await asset.load(.duration).seconds
+        let naturalSize = try await videoTracks[0].load(.naturalSize)
+
+        #expect(videoTracks.count == 1)
+        #expect(audioTracks.count == 1, "CompositorExporter must mix dual audio into 1 AAC track")
+        #expect(abs(duration - 0.7) < 0.2, "Expected ~0.7s single-pass trimmed+retimed duration, got \(duration)")
+        #expect(naturalSize.width > 160, "Background padding should expand output canvas")
+        recorder.assertMonotonic(minimumUpdates: 3)
+    }
+
+    @Test("CompositorExporter async HTML overlay pipeline invokes rasterizer ONLY inside overlay time range", .timeLimit(.minutes(1)))
+    func compositorAsyncHTMLOverlaySelectiveRasterization() async throws {
+        // Pure red background video, 1.0s at 20fps
+        let source = try await ExportTestFixtures.makeToneVideo(
+            width: 160,
+            height: 120,
+            durationSeconds: 1.0,
+            fps: 20,
+            bgra: (b: 0, g: 0, r: 255, a: 255),
+            trackAmplitudes: [0.2, 0.2]
+        )
+        defer { try? FileManager.default.removeItem(at: source) }
+
+        var project = RecordingProject(
+            sourceVideoURL: source,
+            videoDuration: 1.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120),
+            backgroundStyle: BackgroundStyle(enabled: false)
+        )
+        // HTML overlay active ONLY during [0.4, 0.7] covering full frame with bright green
+        project.effectSegments = [
+            RecordingEffectSegment(
+                startTime: 0.4,
+                endTime: 0.7,
+                payload: .htmlOverlay(
+                    HTMLOverlayPayload(
+                        templateID: "title-card",
+                        parameters: ["title": .string("Hello")],
+                        rect: .fullFrame
+                    )
+                )
+            )
+        ]
+
+        let rasterizer = MockHTMLRasterizer()
+        let dest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("compositor-html-\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: dest) }
+
+        let recorder = ProgressRecorder()
+        let exported = try await CompositorExporter.export(
+            source: source,
+            project: project,
+            cursorTimeline: nil,
+            zoomInterpolator: nil,
+            applyTrimRegions: true,
+            destination: dest,
+            quality: .maximum,
+            codec: .h264,
+            htmlRasterizer: rasterizer,
+            progress: { recorder.recordProgress($0) },
+            status: { recorder.recordStatus($0) }
+        )
+
+        let calls = rasterizer.recordedCalls()
+        #expect(!calls.isEmpty, "Rasterizer must be invoked during active HTML segment")
+        // Total frames ~20; active window is 0.3s (~6-7 frames), never all 20 frames.
+        #expect(calls.count < 14, "Rasterizer must ONLY run on timestamps inside [0.4, 0.7], got \(calls.count) calls")
+        for call in calls {
+            #expect(call.templateID == "title-card")
+            #expect(call.localTime >= 0 && call.localTime <= 0.3001)
+            #expect(abs(call.duration - 0.3) < 1e-4)
+        }
+
+        // Verify audio still merged into 1 track
+        let asset = AVURLAsset(url: exported)
+        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        #expect(audioTracks.count == 1)
+
+        // Verify pixel color before overlay (t=0.1 -> red) vs during overlay (t=0.55 -> green)
+        let beforePixel = try await ExportTestFixtures.sampleFrameRGBA(url: exported, at: 0.1)
+        let duringPixel = try await ExportTestFixtures.sampleFrameRGBA(url: exported, at: 0.55)
+        #expect(beforePixel.r > 180 && beforePixel.g < 80, "Before HTML overlay should be red, got \(beforePixel)")
+        #expect(duringPixel.g > 180 && duringPixel.r < 80, "During HTML overlay should be green, got \(duringPixel)")
+
+        recorder.assertMonotonic(minimumUpdates: 3)
+    }
+
+    // MARK: 6. Single-Pass GIF Export from Composition + VideoComposition
+
+    @Test("GIFExporter exports directly from AVComposition and AVVideoComposition in a single pass", .timeLimit(.minutes(1)))
+    func singlePassGIFFromComposition() async throws {
+        // Pure blue source video, 1.0s
+        let source = try await ExportTestFixtures.makeToneVideo(
+            width: 160,
+            height: 120,
+            durationSeconds: 1.0,
+            fps: 20,
+            bgra: (b: 255, g: 0, r: 0, a: 255),
+            trackAmplitudes: [0.2]
+        )
+        defer { try? FileManager.default.removeItem(at: source) }
+
+        // Direct AVComposition + ExportCompositionBuilder -> GIFExporter.export(asset:videoComposition:)
+        let built = try await ExportCompositionBuilder.build(
+            asset: AVURLAsset(url: source),
+            trimRegions: [TrimRegion(startTime: 0.0, endTime: 0.5)] // 0.5s remaining
+        )
+        let dest1 = FileManager.default.temporaryDirectory
+            .appendingPathComponent("singlepass-comp-\(UUID().uuidString).gif")
+        defer { try? FileManager.default.removeItem(at: dest1) }
+
+        let recorder1 = ProgressRecorder()
+        let gif1 = try await GIFExporter.export(
+            asset: built.composition,
+            videoComposition: nil,
+            quality: .web,
+            destination: dest1,
+            progress: { recorder1.recordProgress($0) },
+            status: { recorder1.recordStatus($0) }
+        )
+
+        let imgSrc1 = try #require(CGImageSourceCreateWithURL(gif1 as CFURL, nil))
+        #expect(CGImageSourceGetCount(imgSrc1) >= 2)
+        let first1 = try #require(CGImageSourceCreateImageAtIndex(imgSrc1, 0, nil))
+        let px1 = ExportTestFixtures.sampleCenterRGBA(first1)
+        #expect(px1.b > 200 && px1.r < 40)
+        recorder1.assertMonotonic(minimumUpdates: 2)
+
+        // Single-pass CompositorExporter.exportGIF (AVComposition + AVMutableVideoComposition, zero temp MP4s)
+        let project = RecordingProject(
+            sourceVideoURL: source,
+            videoDuration: 1.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120),
+            trimRegions: [TrimRegion(startTime: 0.2, endTime: 0.6)],
+            backgroundStyle: BackgroundStyle(enabled: true, padding: 12)
+        )
+        let dest2 = FileManager.default.temporaryDirectory
+            .appendingPathComponent("singlepass-composited-\(UUID().uuidString).gif")
+        defer { try? FileManager.default.removeItem(at: dest2) }
+
+        let recorder2 = ProgressRecorder()
+        let gif2 = try await CompositorExporter.exportGIF(
+            source: source,
+            project: project,
+            applyTrimRegions: true,
+            destination: dest2,
+            quality: .web,
+            progress: { recorder2.recordProgress($0) },
+            status: { recorder2.recordStatus($0) }
+        )
+
+        let imgSrc2 = try #require(CGImageSourceCreateWithURL(gif2 as CFURL, nil))
+        #expect(CGImageSourceGetCount(imgSrc2) >= 2)
+        let first2 = try #require(CGImageSourceCreateImageAtIndex(imgSrc2, 0, nil))
+        #expect(first2.width > 160, "Composited GIF should reflect background padding canvas size")
+        recorder2.assertMonotonic(minimumUpdates: 2)
+    }
+
+    // MARK: 7. Loudness Normalization & Single-Pass HTML GIF & Progress Monotonicity
+
+    @Test("AudioMixHelper loudness normalization boosts quiet audio without clipping", .timeLimit(.minutes(1)))
+    func loudnessNormalizationBoostsQuietAudio() async throws {
+        // Very quiet sine tone (~ -32 dBFS)
+        let source = try await ExportTestFixtures.makeToneVideo(
+            durationSeconds: 1.0,
+            trackAmplitudes: [0.03]
+        )
+        defer { try? FileManager.default.removeItem(at: source) }
+
+        let baselineDest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("loudness-base-\(UUID().uuidString).m4a")
+        let normalizedDest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("loudness-norm-\(UUID().uuidString).m4a")
+        defer {
+            try? FileManager.default.removeItem(at: baselineDest)
+            try? FileManager.default.removeItem(at: normalizedDest)
+        }
+
+        _ = try await M4AExporter.export(
+            source: source,
+            destination: baselineDest,
+            audioMix: AudioMixSettings(normalizeLoudness: false)
+        )
+        _ = try await M4AExporter.export(
+            source: source,
+            destination: normalizedDest,
+            audioMix: AudioMixSettings(normalizeLoudness: true, targetLoudnessDBFS: -16.0)
+        )
+
+        let baseRMS = try await ExportTestFixtures.measureAudioRMS(url: baselineDest)
+        let normRMS = try await ExportTestFixtures.measureAudioRMS(url: normalizedDest)
+        #expect(normRMS > baseRMS * 2.0, "Normalized audio (\(normRMS)) should be significantly louder than quiet baseline (\(baseRMS))")
+        #expect(normRMS < 0.9, "Normalized audio should stay safely below full-scale clipping")
+    }
+
+    @Test("CompositorExporter.exportGIF with HTML rasterizer runs in a single pass and selectively rasterizes", .timeLimit(.minutes(1)))
+    func singlePassGIFWithAsyncHTMLOverlay() async throws {
+        let source = try await ExportTestFixtures.makeToneVideo(
+            width: 160,
+            height: 120,
+            durationSeconds: 0.8,
+            fps: 15,
+            bgra: (b: 0, g: 0, r: 255, a: 255),
+            trackAmplitudes: [0.1]
+        )
+        defer { try? FileManager.default.removeItem(at: source) }
+
+        var project = RecordingProject(
+            sourceVideoURL: source,
+            videoDuration: 0.8,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120),
+            backgroundStyle: BackgroundStyle(enabled: false)
+        )
+        project.effectSegments = [
+            RecordingEffectSegment(
+                startTime: 0.3,
+                endTime: 0.6,
+                payload: .htmlOverlay(HTMLOverlayPayload(templateID: "callout-badge", rect: .fullFrame))
+            )
+        ]
+
+        let rasterizer = MockHTMLRasterizer()
+        let dest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("singlepass-html-\(UUID().uuidString).gif")
+        defer { try? FileManager.default.removeItem(at: dest) }
+
+        let recorder = ProgressRecorder()
+        let out = try await CompositorExporter.exportGIF(
+            source: source,
+            project: project,
+            applyTrimRegions: true,
+            destination: dest,
+            quality: .web,
+            htmlRasterizer: rasterizer,
+            progress: { recorder.recordProgress($0) },
+            status: { recorder.recordStatus($0) }
+        )
+
+        let imgSrc = try #require(CGImageSourceCreateWithURL(out as CFURL, nil))
+        #expect(CGImageSourceGetCount(imgSrc) >= 3)
+        let calls = rasterizer.recordedCalls()
+        #expect(!calls.isEmpty && calls.count < 10, "Selective GIF HTML rasterization expected 1..9 calls, got \(calls.count)")
+        recorder.assertMonotonic(minimumUpdates: 2)
+    }
+
+    @Test("ExportProgressTracker enforces monotonic clamping between 0.0 and 1.0")
+    func progressTrackerMonotonicity() {
+        let recorder = ProgressRecorder()
+        let tracker = ExportProgressTracker(
+            progress: { recorder.recordProgress($0) },
+            status: { recorder.recordStatus($0) }
+        )
+
+        tracker.report(stage: .preparing, fraction: -0.2, forceEmit: true)
+        tracker.report(stage: .encoding, fraction: 0.35)
+        tracker.report(stage: .encoding, fraction: 0.20) // out-of-order regression ignored
+        tracker.reportPTS(0.5, totalDuration: 1.0, stage: .encoding, startFraction: 0.1, endFraction: 0.9)
+        tracker.reportPTS(0.25, totalDuration: 1.0, stage: .encoding, startFraction: 0.1, endFraction: 0.9) // regression ignored
+        tracker.finish()
+
+        recorder.assertMonotonic(minimumUpdates: 3)
+    }
+}

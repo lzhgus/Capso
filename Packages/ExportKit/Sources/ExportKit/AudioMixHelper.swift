@@ -1,0 +1,450 @@
+// Packages/ExportKit/Sources/ExportKit/AudioMixHelper.swift
+import Accelerate
+import AVFoundation
+import CoreMedia
+import EditorKit
+import Foundation
+import SharedKit
+
+/// Result of constructing an `AVAudioMix` for single-track stereo downmix.
+public struct BuiltAudioMix {
+    /// Configured `AVMutableAudioMix` with per-track volumes, mute, pitch mode, and ducking ramps.
+    public let audioMix: AVMutableAudioMix?
+    /// Additional linear gain applied to the post-mix Float32 PCM stream when a track gain
+    /// or loudness normalization exceeds `1.0` (avoiding `AVAudioMix`'s 1.0 ceiling).
+    public let postMixGain: Float
+    /// Applied loudness normalization gain in dB (`0.0` when normalization is disabled or silent).
+    public let appliedLoudnessGainDB: Double
+
+    public init(
+        audioMix: AVMutableAudioMix?,
+        postMixGain: Float = 1.0,
+        appliedLoudnessGainDB: Double = 0.0
+    ) {
+        self.audioMix = audioMix
+        self.postMixGain = postMixGain
+        self.appliedLoudnessGainDB = appliedLoudnessGainDB
+    }
+}
+
+/// Unified multi-track audio mixing helper shared across MP4, Cut, Compositor, and M4A exporters.
+///
+/// Mixes multiple source audio tracks (typically track 0 = system audio, track 1 = microphone)
+/// into a single stereo 48 kHz AAC stream so shared exports play reliably in Slack, Linear,
+/// browsers, and macOS QuickLook/Services.
+public enum AudioMixHelper {
+    public static let standardSampleRate: Double = 48_000
+    public static let standardChannelCount: Int = 2
+
+    /// Interleaved 32-bit float stereo 48 kHz PCM settings used with `AVAssetReaderAudioMixOutput`.
+    public static var pcmMixSettings: [String: Any] {
+        [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: standardSampleRate,
+            AVNumberOfChannelsKey: standardChannelCount,
+            AVLinearPCMBitDepthKey: 32,
+            AVLinearPCMIsFloatKey: true,
+            AVLinearPCMIsNonInterleaved: false,
+            AVLinearPCMIsBigEndianKey: false,
+        ]
+    }
+
+    /// Stereo 48 kHz AAC encoder settings scaled to the requested `ExportQuality`.
+    public static func aacOutputSettings(for quality: ExportQuality = .maximum) -> [String: Any] {
+        let bitRate: Int = switch quality {
+        case .maximum: 256_000
+        case .social: 192_000
+        case .web: 128_000
+        }
+        return [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: standardSampleRate,
+            AVNumberOfChannelsKey: standardChannelCount,
+            AVEncoderBitRateKey: bitRate,
+        ]
+    }
+
+    /// Returns true if `AudioMixSettings` requires non-passthrough audio processing
+    /// (custom volume, mute, ducking, or loudness normalization).
+    public static func requiresAudioProcessing(
+        settings: AudioMixSettings,
+        duckingRamps: [AudioVolumeRamp]
+    ) -> Bool {
+        if settings.systemMuted || settings.microphoneMuted { return true }
+        if abs(settings.systemVolume - 1.0) > 1e-4 { return true }
+        if abs(settings.microphoneVolume - 1.0) > 1e-4 { return true }
+        if settings.normalizeLoudness { return true }
+        if settings.duckingEnabled && !duckingRamps.isEmpty { return true }
+        return false
+    }
+
+    /// Builds an `AVMutableAudioMix` and post-mix gain factor for the given audio tracks.
+    ///
+    /// Track convention matches Capso's recorder:
+    /// - Index `0`: system audio (controlled by `systemVolume`, `systemMuted`, and `duckingRamps`)
+    /// - Index `>= 1`: microphone audio (controlled by `microphoneVolume`, `microphoneMuted`)
+    public static func buildAudioMix(
+        for audioTracks: [AVAssetTrack],
+        settings: AudioMixSettings = .default,
+        duckingRamps: [AudioVolumeRamp] = [],
+        loudnessGainDB: Double? = nil,
+        preservesPitch: Bool = true,
+        totalDuration: TimeInterval? = nil
+    ) -> BuiltAudioMix {
+        guard !audioTracks.isEmpty else {
+            return BuiltAudioMix(audioMix: nil, postMixGain: 1.0, appliedLoudnessGainDB: 0.0)
+        }
+
+        let appliedDB = loudnessGainDB ?? 0.0
+        let loudnessLinear: Double
+        if appliedDB.isFinite, abs(appliedDB) > 1e-4 {
+            loudnessLinear = min(4.0, max(0.0, pow(10.0, appliedDB / 20.0)))
+        } else {
+            loudnessLinear = 1.0
+        }
+
+        // Compute desired linear gain per track.
+        var desiredGains: [Double] = []
+        desiredGains.reserveCapacity(audioTracks.count)
+        for index in audioTracks.indices {
+            let baseGain: Double
+            if index == 0 {
+                baseGain = settings.systemMuted ? 0.0 : max(0.0, settings.systemVolume)
+            } else {
+                baseGain = settings.microphoneMuted ? 0.0 : max(0.0, settings.microphoneVolume)
+            }
+            desiredGains.append(baseGain * loudnessLinear)
+        }
+
+        // AVAudioMix clamps track volumes to [0, 1]. Normalize by maxGain (> 1)
+        // and carry the remaining boost in `postMixGain` for PCM scaling.
+        let maxTrackGain = max(1.0, desiredGains.max() ?? 1.0)
+        let postMixGain = Float(maxTrackGain)
+
+        let sanitizedRamps: [AudioVolumeRamp]
+        if settings.duckingEnabled, !settings.systemMuted, !duckingRamps.isEmpty {
+            sanitizedRamps = sanitizeRamps(duckingRamps, maxDuration: totalDuration)
+        } else {
+            sanitizedRamps = []
+        }
+
+        let mix = AVMutableAudioMix()
+        var parameters: [AVAudioMixInputParameters] = []
+        parameters.reserveCapacity(audioTracks.count)
+
+        for (index, track) in audioTracks.enumerated() {
+            let trackParams = AVMutableAudioMixInputParameters(track: track)
+            trackParams.audioTimePitchAlgorithm = preservesPitch ? .timeDomain : .varispeed
+
+            let normalizedGain = Float(min(1.0, max(0.0, desiredGains[index] / maxTrackGain)))
+            trackParams.setVolume(normalizedGain, at: .zero)
+
+            if index == 0, !sanitizedRamps.isEmpty, normalizedGain > 0 {
+                for ramp in sanitizedRamps {
+                    let startCM = CMTime(seconds: ramp.startTime, preferredTimescale: 600)
+                    let durationCM = CMTime(seconds: ramp.endTime - ramp.startTime, preferredTimescale: 600)
+                    guard durationCM > .zero else { continue }
+
+                    let startVol = min(1.0, max(0.0, normalizedGain * max(0.0, ramp.startVolume)))
+                    let endVol = min(1.0, max(0.0, normalizedGain * max(0.0, ramp.endVolume)))
+                    trackParams.setVolumeRamp(
+                        fromStartVolume: startVol,
+                        toEndVolume: endVol,
+                        timeRange: CMTimeRange(start: startCM, duration: durationCM)
+                    )
+                }
+            }
+
+            parameters.append(trackParams)
+        }
+
+        mix.inputParameters = parameters
+        return BuiltAudioMix(
+            audioMix: mix,
+            postMixGain: postMixGain,
+            appliedLoudnessGainDB: appliedDB
+        )
+    }
+
+    /// Maps source-time ducking ramps through compiled timeline slices (handling trims,
+    /// speed segments, and freeze frames) into output-composition-time ramps.
+    public static func mapRampsToOutputTime(
+        _ ramps: [AudioVolumeRamp],
+        slices: [CompositionTimelineSlice]
+    ) -> [AudioVolumeRamp] {
+        guard !ramps.isEmpty, !slices.isEmpty else { return [] }
+
+        var mapped: [AudioVolumeRamp] = []
+        for ramp in ramps {
+            guard ramp.endTime > ramp.startTime else { continue }
+            let rampDuration = ramp.endTime - ramp.startTime
+
+            for slice in slices where slice.kind == .video && slice.rate > 0 {
+                let overlapStart = max(ramp.startTime, slice.sourceStart)
+                let overlapEnd = min(ramp.endTime, slice.sourceEnd)
+                guard overlapEnd > overlapStart else { continue }
+
+                let t0 = Float((overlapStart - ramp.startTime) / rampDuration)
+                let t1 = Float((overlapEnd - ramp.startTime) / rampDuration)
+                let v0 = ramp.startVolume + (ramp.endVolume - ramp.startVolume) * t0
+                let v1 = ramp.startVolume + (ramp.endVolume - ramp.startVolume) * t1
+
+                let outStart = slice.outputStart + (overlapStart - slice.sourceStart) / slice.rate
+                let outEnd = slice.outputStart + (overlapEnd - slice.sourceStart) / slice.rate
+                guard outEnd > outStart else { continue }
+
+                mapped.append(
+                    AudioVolumeRamp(
+                        startTime: outStart,
+                        endTime: outEnd,
+                        startVolume: v0,
+                        endVolume: v1
+                    )
+                )
+            }
+        }
+
+        return sanitizeRamps(mapped, maxDuration: nil)
+    }
+
+    /// Measures integrated RMS and peak level of the mixed audio stream and computes a safe
+    /// normalization gain in dB toward `targetDBFS` without clipping above `-1.0 dBFS`.
+    public static func measureLoudnessGainDB(
+        asset: AVAsset,
+        audioTracks: [AVAssetTrack],
+        audioMix: AVAudioMix?,
+        targetDBFS: Double
+    ) async -> Double {
+        guard !audioTracks.isEmpty else { return 0.0 }
+        guard let reader = try? AVAssetReader(asset: asset) else { return 0.0 }
+
+        let output = AVAssetReaderAudioMixOutput(audioTracks: audioTracks, audioSettings: pcmMixSettings)
+        output.audioMix = audioMix
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else { return 0.0 }
+        reader.add(output)
+        guard reader.startReading() else { return 0.0 }
+
+        var sumSquares: Double = 0.0
+        var totalSamples: Int = 0
+        var peak: Float = 0.0
+
+        while reader.status == .reading {
+            let hasMore: Bool = autoreleasepool {
+                guard let buffer = output.copyNextSampleBuffer() else { return false }
+                guard let blockBuffer = CMSampleBufferGetDataBuffer(buffer) else { return true }
+
+                var lengthAtOffset = 0
+                var totalLength = 0
+                var dataPointer: UnsafeMutablePointer<Int8>?
+                let status = CMBlockBufferGetDataPointer(
+                    blockBuffer,
+                    atOffset: 0,
+                    lengthAtOffsetOut: &lengthAtOffset,
+                    totalLengthOut: &totalLength,
+                    dataPointerOut: &dataPointer
+                )
+                guard status == kCMBlockBufferNoErr, let rawPtr = dataPointer, totalLength >= MemoryLayout<Float>.size else {
+                    return true
+                }
+
+                let floatCount = totalLength / MemoryLayout<Float>.size
+                rawPtr.withMemoryRebound(to: Float.self, capacity: floatCount) { floatPtr in
+                    var chunkSumSq: Float = 0
+                    vDSP_svesq(floatPtr, 1, &chunkSumSq, vDSP_Length(floatCount))
+                    sumSquares += Double(chunkSumSq)
+                    totalSamples += floatCount
+
+                    var chunkPeak: Float = 0
+                    vDSP_maxmgv(floatPtr, 1, &chunkPeak, vDSP_Length(floatCount))
+                    if chunkPeak > peak {
+                        peak = chunkPeak
+                    }
+                }
+                return true
+            }
+            if !hasMore { break }
+        }
+
+        guard totalSamples > 0 else { return 0.0 }
+        let rms = sqrt(sumSquares / Double(totalSamples))
+        guard rms > 1e-6, peak > 1e-6 else { return 0.0 }
+
+        let rmsDBFS = 20.0 * log10(rms)
+        let peakDBFS = 20.0 * log10(Double(peak))
+        let desiredGain = targetDBFS - rmsDBFS
+        let maxSafeGain = -1.0 - peakDBFS
+        let clampedGain = min(desiredGain, maxSafeGain)
+        return min(18.0, max(-24.0, clampedGain))
+    }
+
+    /// Scales a Float32 PCM `CMSampleBuffer` in-place copy by `gain`, clamping to `[-1, 1]`.
+    /// Returns the original buffer untouched when `gain` is effectively `1.0`.
+    public static func applyPostMixGain(_ gain: Float, to sampleBuffer: CMSampleBuffer) -> CMSampleBuffer {
+        guard abs(gain - 1.0) > 1e-4 else { return sampleBuffer }
+        guard let sourceBlock = CMSampleBufferGetDataBuffer(sampleBuffer),
+              let formatDesc = CMSampleBufferGetFormatDescription(sampleBuffer) else {
+            return sampleBuffer
+        }
+
+        let totalBytes = CMBlockBufferGetDataLength(sourceBlock)
+        guard totalBytes >= MemoryLayout<Float>.size else { return sampleBuffer }
+
+        var newBlock: CMBlockBuffer?
+        let allocStatus = CMBlockBufferCreateWithMemoryBlock(
+            allocator: kCFAllocatorDefault,
+            memoryBlock: nil,
+            blockLength: totalBytes,
+            blockAllocator: nil,
+            customBlockSource: nil,
+            offsetToData: 0,
+            dataLength: totalBytes,
+            flags: kCMBlockBufferAssureMemoryNowFlag,
+            blockBufferOut: &newBlock
+        )
+        guard allocStatus == kCMBlockBufferNoErr, let destBlock = newBlock else {
+            return sampleBuffer
+        }
+
+        var destPtr: UnsafeMutablePointer<Int8>?
+        var destLen = 0
+        guard CMBlockBufferGetDataPointer(
+            destBlock,
+            atOffset: 0,
+            lengthAtOffsetOut: &destLen,
+            totalLengthOut: nil,
+            dataPointerOut: &destPtr
+        ) == kCMBlockBufferNoErr, let dstRaw = destPtr else {
+            return sampleBuffer
+        }
+
+        guard CMBlockBufferCopyDataBytes(
+            sourceBlock,
+            atOffset: 0,
+            dataLength: totalBytes,
+            destination: dstRaw
+        ) == kCMBlockBufferNoErr else {
+            return sampleBuffer
+        }
+
+        let floatCount = totalBytes / MemoryLayout<Float>.size
+        var multiplier = gain
+        var low: Float = -1.0
+        var high: Float = 1.0
+        dstRaw.withMemoryRebound(to: Float.self, capacity: floatCount) { floatPtr in
+            vDSP_vsmul(floatPtr, 1, &multiplier, floatPtr, 1, vDSP_Length(floatCount))
+            vDSP_vclip(floatPtr, 1, &low, &high, floatPtr, 1, vDSP_Length(floatCount))
+        }
+
+        let sampleCount = CMSampleBufferGetNumSamples(sampleBuffer)
+        var timingCount = 0
+        CMSampleBufferGetSampleTimingInfoArray(
+            sampleBuffer,
+            entryCount: 0,
+            arrayToFill: nil,
+            entriesNeededOut: &timingCount
+        )
+        var timings = Array(
+            repeating: CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: .invalid, decodeTimeStamp: .invalid),
+            count: max(1, timingCount)
+        )
+        if timingCount > 0 {
+            CMSampleBufferGetSampleTimingInfoArray(
+                sampleBuffer,
+                entryCount: timingCount,
+                arrayToFill: &timings,
+                entriesNeededOut: nil
+            )
+        } else {
+            timings[0] = CMSampleTimingInfo(
+                duration: CMSampleBufferGetDuration(sampleBuffer),
+                presentationTimeStamp: CMSampleBufferGetPresentationTimeStamp(sampleBuffer),
+                decodeTimeStamp: CMSampleBufferGetDecodeTimeStamp(sampleBuffer)
+            )
+        }
+
+        var sizeCount = 0
+        CMSampleBufferGetSampleSizeArray(
+            sampleBuffer,
+            entryCount: 0,
+            arrayToFill: nil,
+            entriesNeededOut: &sizeCount
+        )
+        var sizes = Array(repeating: 0, count: max(1, sizeCount))
+        if sizeCount > 0 {
+            CMSampleBufferGetSampleSizeArray(
+                sampleBuffer,
+                entryCount: sizeCount,
+                arrayToFill: &sizes,
+                entriesNeededOut: nil
+            )
+        } else {
+            sizes[0] = CMSampleBufferGetSampleSize(sampleBuffer, at: 0)
+        }
+
+        var outputBuffer: CMSampleBuffer?
+        let createStatus = CMSampleBufferCreate(
+            allocator: kCFAllocatorDefault,
+            dataBuffer: destBlock,
+            dataReady: true,
+            makeDataReadyCallback: nil,
+            refcon: nil,
+            formatDescription: formatDesc,
+            sampleCount: sampleCount,
+            sampleTimingEntryCount: max(1, timingCount),
+            sampleTimingArray: &timings,
+            sampleSizeEntryCount: max(1, sizeCount),
+            sampleSizeArray: &sizes,
+            sampleBufferOut: &outputBuffer
+        )
+
+        if createStatus == noErr, let outputBuffer {
+            return outputBuffer
+        }
+        return sampleBuffer
+    }
+
+    // MARK: - Private Helpers
+
+    private static func sanitizeRamps(
+        _ ramps: [AudioVolumeRamp],
+        maxDuration: TimeInterval?
+    ) -> [AudioVolumeRamp] {
+        let sorted = ramps
+            .filter { $0.startTime.isFinite && $0.endTime.isFinite && $0.endTime > $0.startTime }
+            .sorted { lhs, rhs in
+                if lhs.startTime == rhs.startTime {
+                    return lhs.endTime < rhs.endTime
+                }
+                return lhs.startTime < rhs.startTime
+            }
+
+        var result: [AudioVolumeRamp] = []
+        var cursor: TimeInterval = 0.0
+
+        for ramp in sorted {
+            let clampedStart = max(cursor, max(0.0, ramp.startTime))
+            let clampedEnd = maxDuration.map { min($0, ramp.endTime) } ?? ramp.endTime
+            guard clampedEnd > clampedStart + 1e-4 else { continue }
+
+            // Interpolate startVolume if we trimmed the leading overlap.
+            let originalDuration = ramp.endTime - ramp.startTime
+            let fraction = originalDuration > 0 ? Float((clampedStart - ramp.startTime) / originalDuration) : 0
+            let adjustedStartVol = ramp.startVolume + (ramp.endVolume - ramp.startVolume) * fraction
+            let endFraction = originalDuration > 0 ? Float((clampedEnd - ramp.startTime) / originalDuration) : 1
+            let adjustedEndVol = ramp.startVolume + (ramp.endVolume - ramp.startVolume) * endFraction
+
+            result.append(
+                AudioVolumeRamp(
+                    startTime: clampedStart,
+                    endTime: clampedEnd,
+                    startVolume: adjustedStartVol,
+                    endVolume: adjustedEndVol
+                )
+            )
+            cursor = clampedEnd
+        }
+
+        return result
+    }
+}
