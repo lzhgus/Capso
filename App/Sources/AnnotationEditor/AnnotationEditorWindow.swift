@@ -104,6 +104,19 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         }
         self.delegate = self
 
+        let initialBeautify = BeautifySettings.saved()
+        let previewContentPixelSize = initialBeautify.isEnabled
+            ? CGSize(width: imgW + initialBeautify.outerInset * 2, height: imgH + initialBeautify.outerInset * 2)
+            : CGSize(width: imgW, height: imgH)
+        let initialCanvasViewport = CGSize(
+            width: max(imageContentSize.width, 1),
+            height: max(imageContentSize.height - Self.chromeHeight, 1)
+        )
+        let initialZoomScale = AnnotationEditorWindowGeometry.fitZoomScale(
+            contentPixelSize: previewContentPixelSize,
+            availableViewportSize: initialCanvasViewport
+        )
+
         let view = AnnotationEditorView(
             sourceImage: image,
             document: document,
@@ -113,6 +126,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
             screenshotOutput: screenshotOutput,
             screenshotFilenameTemplate: screenshotFilenameTemplate,
             exportController: exportController,
+            initialZoomScale: initialZoomScale,
             onSave: { [weak self] rendered in
                 // `onSave` may cancel (e.g. the user dismisses an "overwrite
                 // vs. save a copy" prompt) — only close the window when a
@@ -188,6 +202,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         )
         preferredFrame = Self.centeredFrame(contentSize: resolvedContentSize, in: anchorVisibleFrame)
         setFrame(preferredFrame, display: false)
+        hostingView.layoutSubtreeIfNeeded()
     }
 
     /// Converts a content-area size into a full window frame (titlebar chrome

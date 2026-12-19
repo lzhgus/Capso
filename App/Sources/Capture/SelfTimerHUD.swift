@@ -26,6 +26,8 @@ final class SelfTimerHUD {
     var hasLocalKeyMonitor: Bool { localKeyMonitor != nil }
     var hasGlobalKeyMonitor: Bool { globalKeyMonitor != nil }
     var panelCanBecomeKey: Bool? { panel?.canBecomeKey }
+    var panelAnimationBehaviorForTesting: NSWindow.AnimationBehavior? { panel?.animationBehavior }
+    var borderPanelAnimationBehaviorForTesting: NSWindow.AnimationBehavior? { borderPanel?.animationBehavior }
 
     deinit {
         countdownTask?.cancel()
@@ -85,6 +87,7 @@ final class SelfTimerHUD {
         panel.backgroundColor = .clear
         panel.hasShadow = false  // SwiftUI draws its own
         panel.isMovableByWindowBackground = false
+        panel.animationBehavior = .none
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         panel.hidesOnDeactivate = false
         panel.acceptsMouseMovedEvents = true
@@ -99,6 +102,7 @@ final class SelfTimerHUD {
         ))
         host.frame = NSRect(origin: .zero, size: size)
         panel.contentView = host
+        host.layoutSubtreeIfNeeded()
         self.panel = panel
 
         installKeyMonitors()
@@ -164,6 +168,7 @@ final class SelfTimerHUD {
         panel.backgroundColor = .clear
         panel.hasShadow = false
         panel.ignoresMouseEvents = true
+        panel.animationBehavior = .none
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         panel.hidesOnDeactivate = false
 
@@ -172,6 +177,7 @@ final class SelfTimerHUD {
             inset: inset
         )
         panel.contentView = view
+        panel.displayIfNeeded()
         self.borderPanel = panel
         panel.orderFrontRegardless()
     }
@@ -192,10 +198,14 @@ final class SelfTimerHUD {
     private func dismissImmediate() {
         isDismissing = false
         removeKeyMonitors()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         panel?.orderOut(nil)
         panel = nil
         borderPanel?.orderOut(nil)
         borderPanel = nil
+        CATransaction.commit()
+        CATransaction.flush()
     }
 
     /// Animate then tear down. Used for cancel paths. Uses a delayed

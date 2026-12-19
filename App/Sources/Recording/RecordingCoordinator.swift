@@ -91,6 +91,11 @@ final class RecordingCoordinator {
 
     // Current recording inputs (used by restart)
     private var currentRequest: RecordingRequest?
+    private(set) var isStartingRecording = false
+    private var recordingStartupTask: Task<Void, Never>?
+    @ObservationIgnored
+    var startRecorderForTesting: (@MainActor (RecordingConfig, [CGWindowID]) async throws -> Void)?
+    var recordingStartupTaskForTesting: Task<Void, Never>? { recordingStartupTask }
 
     init(settings: AppSettings) {
         self.settings = settings
@@ -120,7 +125,11 @@ final class RecordingCoordinator {
     // MARK: - Public API
 
     var canStartRecordingFlow: Bool {
-        recorder.state == .idle && countdownWindow == nil && toolbarWindow == nil && overlayWindows.isEmpty
+        recorder.state == .idle
+            && !isStartingRecording
+            && countdownWindow == nil
+            && toolbarWindow == nil
+            && overlayWindows.isEmpty
     }
 
     func startRecordingFlow() {
@@ -555,6 +564,9 @@ final class RecordingCoordinator {
             return
         }
 
+        guard recorder.state == .idle else { return }
+
+        recordingStartupTask?.cancel()
         countdownWindow?.cancel()
         countdownWindow = nil
         desktopIconsCover?.setHiddenForRecording(false)
@@ -583,6 +595,18 @@ final class RecordingCoordinator {
         _ request: RecordingRequest,
         restoredCameraPiPState: CameraPiPRestorationState? = nil
     ) {
+        guard !isStartingRecording, countdownWindow == nil, recorder.state == .idle else { return }
+
+        // Keep the recording flow guarded across synchronous preflight alerts
+        // (the setup toolbar has already been dismissed before entering here).
+        isStartingRecording = true
+        var handedOffToStartupTask = false
+        defer {
+            if !handedOffToStartupTask {
+                isStartingRecording = false
+            }
+        }
+
         // Resolve Input Monitoring before creating any recording UI. Opening
         // System Settings cancels this attempt, as the alert instructs the user
         // to grant access and start recording again.
@@ -627,30 +651,79 @@ final class RecordingCoordinator {
             desktopIconsCover?.setHiddenForRecording(true)
         }
 
-        let actuallyStart: @MainActor () -> Void = { [weak self] in
+        if settings.showCountdown, let screen = selectedScreen {
+            let cd = CountdownWindow(selectionRect: selectedRect, screen: screen)
+            countdownWindow = cd
+            cd.runCountdown { [weak self] in
+                guard let self else { return }
+                self.countdownWindow = nil
+                self.removeEscapeMonitors()
+                self.beginRecordingStartup(
+                    config: config,
+                    cameraEnabled: cameraEnabled,
+                    keyPressOverlayReady: keyPressOverlayReady
+                )
+            }
+        } else {
+            handedOffToStartupTask = beginRecordingStartup(
+                config: config,
+                cameraEnabled: cameraEnabled,
+                keyPressOverlayReady: keyPressOverlayReady
+            )
+        }
+    }
+
+    @discardableResult
+    private func beginRecordingStartup(
+        config: RecordingConfig,
+        cameraEnabled: Bool,
+        keyPressOverlayReady: Bool
+    ) -> Bool {
+        guard recordingStartupTask == nil, recorder.state == .idle else { return false }
+
+        // Mark startup pending synchronously before any await so repeated
+        // shortcuts cannot open a second setup flow while awaiting wallpaper
+        // capture or stream setup.
+        isStartingRecording = true
+        recordingStartupTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            Task { @MainActor in
-                do {
-                    // Show the red border before starting the stream so its
-                    // window ID can be passed to SCContentFilter — otherwise
-                    // it gets composited into the first captured frames.
-                    self.showBorder()
-                    self.borderWindow?.displayIfNeeded()
-                    let excludeIDs: [CGWindowID]
-                    if let n = self.borderWindow?.windowNumber, n > 0 {
-                        excludeIDs = [CGWindowID(n)]
-                    } else {
-                        excludeIDs = []
-                    }
+            defer {
+                self.isStartingRecording = false
+                self.recordingStartupTask = nil
+            }
+            do {
+                if self.settings.hideDesktopIconsWhileRecording {
+                    await self.desktopIconsCover?.setHiddenForRecordingAndWait(true)
+                }
+                try Task.checkCancellation()
+                guard self.recorder.state == .idle else { return }
+                // Show the red border before starting the stream so its
+                // window ID can be passed to SCContentFilter — otherwise
+                // it gets composited into the first captured frames.
+                self.showBorder()
+                self.borderWindow?.displayIfNeeded()
+                let excludeIDs: [CGWindowID]
+                if let n = self.borderWindow?.windowNumber, n > 0 {
+                    excludeIDs = [CGWindowID(n)]
+                } else {
+                    excludeIDs = []
+                }
+                if let startRecorderForTesting = self.startRecorderForTesting {
+                    try await startRecorderForTesting(config, excludeIDs)
+                } else {
                     try await self.recorder.startRecording(config: config, excludeWindowIDs: excludeIDs)
-                    self.startClickHighlight()
-                    if keyPressOverlayReady {
-                        self.startKeyPressOverlay()
-                    }
-                    self.startCursorTelemetry()
-                    self.showRecordingControls()
-                } catch {
+                }
+                self.startClickHighlight()
+                if keyPressOverlayReady {
+                    self.startKeyPressOverlay()
+                }
+                self.startCursorTelemetry()
+                self.showRecordingControls()
+            } catch {
+                if !(error is CancellationError) {
                     print("Recording failed to start: \(error)")
+                }
+                if self.recorder.state == .idle {
                     self.desktopIconsCover?.setHiddenForRecording(false)
                     self.borderWindow?.hide()
                     self.borderWindow = nil
@@ -662,24 +735,30 @@ final class RecordingCoordinator {
                 }
             }
         }
+        return true
+    }
 
-        if settings.showCountdown, let screen = selectedScreen {
-            let cd = CountdownWindow(selectionRect: selectedRect, screen: screen)
-            countdownWindow = cd
-            cd.runCountdown {
-                self.countdownWindow = nil
-                self.removeEscapeMonitors()
-                actuallyStart()
-            }
-        } else {
-            actuallyStart()
-        }
+    func startRecordingForTesting(_ request: RecordingRequest) {
+        dismissToolbarUI(keepCamera: request.cameraEnabled)
+        startRecording(request)
+    }
+
+    func cancelPendingRecordingFlowForTesting() {
+        cancelPendingRecordingFlow()
+    }
+
+    func hideRecordingUIForTesting() {
+        hideRecordingUI()
     }
 
     // MARK: - Step 4: During Recording
 
     /// `afterStop` runs only once the recording was stopped and saved.
     func stopRecording(afterStop: (@MainActor () -> Void)? = nil) {
+        if isStartingRecording, recorder.state == .idle {
+            cancelPendingRecordingFlow()
+            return
+        }
         let completion = currentRequest?.completion ?? settings.recordingCompletion
         Task {
             do {

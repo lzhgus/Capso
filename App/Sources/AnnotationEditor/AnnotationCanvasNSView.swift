@@ -153,6 +153,7 @@ final class AnnotationCanvasNSView: NSView {
     private let annotationOverlayView = AnnotationOverlayNSView(frame: .zero)
     private let dynamicInteractionView = AnnotationDynamicInteractionNSView(frame: .zero)
     private nonisolated(unsafe) var trackedSourceImageID: ObjectIdentifier?
+    private var isBatchSyncingGeometry = false
 
     internal var sourceImageBackingLayer: CALayer { sourceImageLayer }
     internal var transparencyBackdropLayer: CALayer { transparencyCheckerLayer }
@@ -191,6 +192,7 @@ final class AnnotationCanvasNSView: NSView {
     var annotationClipboard = AnnotationClipboard.shared
     var sourceImage: CGImage? {
         didSet {
+            guard !isBatchSyncingGeometry else { return }
             let changed = oldValue !== sourceImage
             if changed, let oldValue {
                 PixelateObject.clearInteractiveBlurCache(for: oldValue)
@@ -201,6 +203,42 @@ final class AnnotationCanvasNSView: NSView {
                 invalidateFullCanvas()
             }
         }
+    }
+
+    /// When true (All-in-One frozen capture overlay), keeps the backdrop view
+    /// transparent and hides the dark-gray fill and checkerboard layer so live
+    /// resizes never flash gray/checkerboard over `freezeWindows`.
+    var usesTransparentBackdrop: Bool = false {
+        didSet {
+            guard usesTransparentBackdrop != oldValue else { return }
+            syncBackingLayers()
+        }
+    }
+
+    /// Synchronously applies a new cropped `sourceImage` and `zoomScale` in a single
+    /// pass (inside the caller's disabled-actions `CATransaction`) without waiting
+    /// for SwiftUI's async `@Published` update cycle.
+    func syncSourceImageAndZoom(_ image: CGImage, zoomScale newZoomScale: CGFloat) {
+        let oldImage = sourceImage
+        let imageChanged = oldImage !== image
+        let zoomChanged = zoomScale != newZoomScale
+
+        isBatchSyncingGeometry = true
+        if imageChanged, let oldImage {
+            PixelateObject.clearInteractiveBlurCache(for: oldImage)
+        }
+        sourceImage = image
+        trackedSourceImageID = ObjectIdentifier(image)
+        zoomScale = newZoomScale
+        isBatchSyncingGeometry = false
+
+        updateBoundsOrigin()
+        syncBackingLayers()
+        if zoomChanged, let editor = textEditor {
+            editor.zoomScale = newZoomScale
+            repositionEditor()
+        }
+        invalidateFullCanvas()
     }
 
     deinit {
@@ -266,6 +304,7 @@ final class AnnotationCanvasNSView: NSView {
 
     var zoomScale: CGFloat = 1.0 {
         didSet {
+            guard !isBatchSyncingGeometry else { return }
             updateBoundsOrigin()
             syncBackingLayers()
             guard zoomScale != oldValue else { return }
@@ -535,7 +574,9 @@ final class AnnotationCanvasNSView: NSView {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
 
-        sourceImageBackdropView.layer?.backgroundColor = CGColor(gray: 0.12, alpha: 1)
+        sourceImageBackdropView.layer?.backgroundColor = usesTransparentBackdrop
+            ? nil
+            : CGColor(gray: 0.12, alpha: 1)
         if let overlayLayer = annotationOverlayView.layer, overlayLayer.contentsScale != backingScale {
             overlayLayer.contentsScale = backingScale
         }
@@ -564,7 +605,8 @@ final class AnnotationCanvasNSView: NSView {
                 width: imageRectInCanvas.width,
                 height: imageRectInCanvas.height
             )
-            let needsChecker = !imageRectInCanvas.insetBy(dx: -0.5, dy: -0.5).contains(currentBounds)
+            let needsChecker = !usesTransparentBackdrop
+                && !imageRectInCanvas.insetBy(dx: -0.5, dy: -0.5).contains(currentBounds)
             if transparencyCheckerLayer.isHidden == needsChecker {
                 transparencyCheckerLayer.isHidden = !needsChecker
             }

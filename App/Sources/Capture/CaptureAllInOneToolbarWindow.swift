@@ -1,6 +1,7 @@
 import AppKit
 import CaptureKit
 import Observation
+import QuartzCore
 import SharedKit
 import SwiftUI
 
@@ -10,7 +11,7 @@ final class CaptureAllInOneToolbarWindow {
     private static let toolbarCornerRadius: CGFloat = 16
 
     private(set) var selectionOverlayWindow: NSPanel?
-    private weak var selectionOverlayView: AllInOneSelectionOverlayView?
+    private(set) weak var selectionOverlayView: AllInOneSelectionOverlayView?
     private(set) var toolbarWindow: NSPanel?
     private(set) var annotationOverlay: CaptureAllInOneAnnotationOverlay?
     private var globalEscMonitor: Any?
@@ -23,7 +24,7 @@ final class CaptureAllInOneToolbarWindow {
     private let presets: [CapturePreset]
     private var activePreset: CapturePreset
     private let frozenImage: CGImage?
-    private var lastLiveAnnotationUpdateTime: TimeInterval = 0
+    private var fallbackToolbarEdge: CaptureToolbarEdge?
 
     let screen: NSScreen
 
@@ -69,20 +70,41 @@ final class CaptureAllInOneToolbarWindow {
         self.screen = screen
     }
 
-    func show() {
-        screenLocalSelectionRect = CaptureSelectionGeometry.move(
+    func show(flush: Bool = true) {
+        let clamped = CaptureSelectionGeometry.move(
             screenLocalSelectionRect,
             by: .zero,
             in: screenLocalBounds
         )
+        screenLocalSelectionRect = alignedSelectionRect(clamped)
+        fallbackToolbarEdge = nil
         updateToolbarState()
 
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         showSelectionOverlay()
         if frozenImage == nil {
             showToolbar()
         }
         showAnnotationOverlayIfPossible()
+        CATransaction.commit()
+        if flush {
+            CATransaction.flush()
+        }
+
         installKeyboardMonitor()
+    }
+
+    /// Freeze pointer & keyboard interaction on All-in-One panels while an async
+    /// destination handoff runs so repeated clicks cannot fire duplicate actions.
+    func setInteractionEnabled(_ enabled: Bool) {
+        selectionOverlayWindow?.ignoresMouseEvents = !enabled
+        toolbarWindow?.ignoresMouseEvents = !enabled
+        annotationOverlay?.setInteractionEnabled(enabled)
+        if !enabled {
+            removeKeyboardMonitor()
+            removeSelectionMouseMonitor()
+        }
     }
 
     func close() {
@@ -98,6 +120,7 @@ final class CaptureAllInOneToolbarWindow {
         selectionOverlayWindow?.contentView = nil
         selectionOverlayWindow = nil
         selectionOverlayView = nil
+        fallbackToolbarEdge = nil
     }
 
     private var screenLocalBounds: CGRect {
@@ -125,6 +148,7 @@ final class CaptureAllInOneToolbarWindow {
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = false
+        panel.animationBehavior = .none
         panel.ignoresMouseEvents = false
         panel.acceptsMouseMovedEvents = true
         panel.hidesOnDeactivate = false
@@ -140,6 +164,9 @@ final class CaptureAllInOneToolbarWindow {
         // Switches to pass-through once the user activates any annotation tool.
         overlayView.passesThroughSelectionBody = false
         overlayView.squareCenterLockShortcut = AppSettings().squareCenterLockShortcut
+        overlayView.alignSelectionRect = { [weak self] rect in
+            self?.alignedSelectionRect(rect) ?? rect
+        }
         overlayView.onSelectionPreviewChanged = { [weak self] selectionRect in
             self?.updateSelection(selectionRect, phase: .live)
         }
@@ -150,6 +177,8 @@ final class CaptureAllInOneToolbarWindow {
             self?.onCancel?()
         }
         panel.contentView = overlayView
+        overlayView.layoutSubtreeIfNeeded()
+        panel.displayIfNeeded()
 
         selectionOverlayView = overlayView
         selectionOverlayWindow = panel
@@ -159,8 +188,9 @@ final class CaptureAllInOneToolbarWindow {
     }
 
     private func showToolbar() {
+        let initialFrame = toolbarFrame(for: globalSelectionRect, isLiveDrag: false)
         let panel = AllInOnePanel(
-            contentRect: toolbarFrame(for: globalSelectionRect),
+            contentRect: initialFrame,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -170,6 +200,7 @@ final class CaptureAllInOneToolbarWindow {
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
+        panel.animationBehavior = .none
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
 
@@ -214,34 +245,33 @@ final class CaptureAllInOneToolbarWindow {
         hostingView.layer?.cornerRadius = Self.toolbarCornerRadius
         hostingView.layer?.cornerCurve = .continuous
         hostingView.layer?.masksToBounds = true
+        hostingView.frame = CGRect(origin: .zero, size: initialFrame.size)
         panel.contentView = hostingView
+        hostingView.layoutSubtreeIfNeeded()
+        panel.displayIfNeeded()
 
         toolbarWindow = panel
         panel.orderFrontRegardless()
     }
 
-    private func toolbarFrame(for selectionRect: CGRect) -> CGRect {
+    private func toolbarFrame(for selectionRect: CGRect, isLiveDrag: Bool) -> CGRect {
         let margin: CGFloat = 12
-        let gap: CGFloat = 12
-        let toolbarWidth = min(660, screen.visibleFrame.width - margin * 2)
+        let toolbarWidth = min(676, screen.visibleFrame.width - margin * 2)
         let toolbarHeight: CGFloat = 78
 
-        let minX = screen.visibleFrame.minX + margin
-        let maxX = screen.visibleFrame.maxX - toolbarWidth - margin
-        let x = min(max(selectionRect.midX - toolbarWidth / 2, minX), maxX)
-
-        let belowY = selectionRect.minY - toolbarHeight - gap
-        let aboveY = selectionRect.maxY + gap
-        let y: CGFloat
-        if belowY >= screen.visibleFrame.minY + margin {
-            y = belowY
-        } else if aboveY + toolbarHeight <= screen.visibleFrame.maxY - margin {
-            y = aboveY
-        } else {
-            y = max(screen.visibleFrame.minY + margin, selectionRect.minY + margin)
-        }
-
-        return CGRect(x: x, y: y, width: toolbarWidth, height: toolbarHeight)
+        let placement = CaptureChromeLayout.unifiedToolbarPlacement(
+            selectionRect: selectionRect,
+            visibleFrame: screen.visibleFrame,
+            contentSize: CGSize(width: toolbarWidth, height: toolbarHeight),
+            shadowPadding: .zero,
+            selectionGap: 12,
+            margin: margin,
+            preferredEdge: fallbackToolbarEdge,
+            edgeHysteresis: isLiveDrag ? 20 : 0,
+            lockEdge: false
+        )
+        fallbackToolbarEdge = placement.edge
+        return placement.panelFrame
     }
 
     private enum SelectionUpdatePhase {
@@ -250,17 +280,25 @@ final class CaptureAllInOneToolbarWindow {
     }
 
     private func updateSelection(_ selectionRect: CGRect, phase: SelectionUpdatePhase = .final) {
-        screenLocalSelectionRect = CaptureSelectionGeometry.move(
+        let clamped = CaptureSelectionGeometry.move(
             selectionRect.standardized,
             by: .zero,
             in: screenLocalBounds
         )
-        updateToolbarState()
-        let isLive = phase == .live
-        layoutChrome(animated: !isLive)
-        if shouldRefreshAnnotationOverlay(isLive: isLive) {
-            updateAnnotationOverlayIfPossible()
+        let aligned = alignedSelectionRect(clamped)
+        screenLocalSelectionRect = aligned
+        if selectionOverlayView?.currentSelectionRect != aligned {
+            selectionOverlayView?.setSelectionRect(aligned)
         }
+        updateToolbarState()
+
+        let isLive = phase == .live
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if !updateAnnotationOverlayIfPossible(isLiveDrag: isLive) {
+            layoutFallbackToolbar(isLiveDrag: isLive)
+        }
+        CATransaction.commit()
         updateSelectionMouseHandling()
     }
 
@@ -302,28 +340,34 @@ final class CaptureAllInOneToolbarWindow {
         toolbarState.activePreset = preset
         selectionOverlayView?.setActivePreset(preset)
 
-        let fittedRect = fittedSelectionRect(for: preset)
+        let fittedRect = alignedSelectionRect(fittedSelectionRect(for: preset))
         screenLocalSelectionRect = fittedRect
         selectionOverlayView?.setSelectionRect(fittedRect)
         updateToolbarState()
         annotationOverlay?.updateActions(makeUnifiedToolbarActions())
-        layoutChrome(animated: true)
-        updateAnnotationOverlayIfPossible()
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if !updateAnnotationOverlayIfPossible(isLiveDrag: false) {
+            layoutFallbackToolbar(isLiveDrag: false)
+        }
+        CATransaction.commit()
         onPresetChanged?(preset)
     }
 
-    private func layoutChrome(animated: Bool) {
+    private func layoutFallbackToolbar(isLiveDrag: Bool) {
         if let toolbarWindow {
-            let frame = toolbarFrame(for: globalSelectionRect)
-            if animated {
-                toolbarWindow.setFrame(frame, display: true, animate: true)
-            } else {
+            let frame = toolbarFrame(for: globalSelectionRect, isLiveDrag: isLiveDrag)
+            if abs(toolbarWindow.frame.origin.x - frame.origin.x) > 0.5
+                || abs(toolbarWindow.frame.origin.y - frame.origin.y) > 0.5
+                || abs(toolbarWindow.frame.size.width - frame.size.width) > 0.5
+                || abs(toolbarWindow.frame.size.height - frame.size.height) > 0.5 {
                 toolbarWindow.setFrame(frame, display: true)
             }
         }
         annotationOverlay?.repositionToolbar(
             selectionRect: screenLocalSelectionRect,
-            animated: animated
+            isLiveDrag: isLiveDrag
         )
     }
 
@@ -383,61 +427,88 @@ final class CaptureAllInOneToolbarWindow {
     }
 
     private func showAnnotationOverlayIfPossible() {
-        guard let sourceImage = croppedFrozenImage(for: screenLocalSelectionRect) else { return }
+        guard let cropped = croppedFrozenImage(for: screenLocalSelectionRect) else { return }
         let overlay = makeAnnotationOverlay()
         annotationOverlay = overlay
         overlay.show(
-            sourceImage: sourceImage,
+            sourceImage: cropped.image,
             selectionRect: screenLocalSelectionRect,
-            actions: makeUnifiedToolbarActions()
+            actions: makeUnifiedToolbarActions(),
+            cropOrigin: cropped.cropOrigin
         )
         selectionOverlayView?.passesThroughSelectionBody = overlay.isAnnotationActive
         updateSelectionMouseHandling()
     }
 
-    private func updateAnnotationOverlayIfPossible() {
-        guard let sourceImage = croppedFrozenImage(for: screenLocalSelectionRect) else { return }
+    @discardableResult
+    private func updateAnnotationOverlayIfPossible(isLiveDrag: Bool) -> Bool {
+        guard let cropped = croppedFrozenImage(for: screenLocalSelectionRect) else { return false }
         if annotationOverlay == nil {
             let overlay = makeAnnotationOverlay()
             annotationOverlay = overlay
             overlay.show(
-                sourceImage: sourceImage,
+                sourceImage: cropped.image,
                 selectionRect: screenLocalSelectionRect,
-                actions: makeUnifiedToolbarActions()
+                actions: makeUnifiedToolbarActions(),
+                cropOrigin: cropped.cropOrigin
             )
             selectionOverlayView?.passesThroughSelectionBody = overlay.isAnnotationActive
             updateSelectionMouseHandling()
         } else {
             annotationOverlay?.update(
-                sourceImage: sourceImage,
-                selectionRect: screenLocalSelectionRect
+                sourceImage: cropped.image,
+                selectionRect: screenLocalSelectionRect,
+                cropOrigin: cropped.cropOrigin,
+                shouldRepositionToolbar: true,
+                isLiveDrag: isLiveDrag
             )
         }
-    }
-
-    private func shouldRefreshAnnotationOverlay(isLive: Bool) -> Bool {
-        guard isLive else {
-            lastLiveAnnotationUpdateTime = 0
-            return true
-        }
-
-        let now = ProcessInfo.processInfo.systemUptime
-        guard now - lastLiveAnnotationUpdateTime >= 1.0 / 30.0 else {
-            return false
-        }
-        lastLiveAnnotationUpdateTime = now
         return true
     }
 
-    private func croppedFrozenImage(for selectionRect: CGRect) -> CGImage? {
+    private func alignedSelectionRect(_ rect: CGRect) -> CGRect {
+        // AppKit quantizes `NSWindow.frame` to integral point coordinates even
+        // on 2x/3x Retina displays (flooring .5pt origins and expanding size by
+        // +1pt). On integer-scaled displays (1x/2x/3x), snapping to whole points
+        // guarantees exact 1:1 alignment across `canvasWindow`, `freezeWindows`,
+        // and `AllInOneSelectionOverlayView` while keeping exact native pixel crops.
+        if let frozenImage, screen.frame.width > 0, screen.frame.height > 0 {
+            let scaleX = CGFloat(frozenImage.width) / screen.frame.width
+            let scaleY = CGFloat(frozenImage.height) / screen.frame.height
+            let hasIntegerPixelScale = abs(scaleX - scaleX.rounded()) < 0.001
+                && abs(scaleY - scaleY.rounded()) < 0.001
+            if hasIntegerPixelScale {
+                return CaptureDisplayGeometry.pixelAlignedRect(
+                    rect,
+                    backingScale: 1.0,
+                    in: screenLocalBounds
+                )
+            }
+            return CaptureDisplayGeometry.pixelAlignedScreenLocalRect(
+                rect,
+                in: screen.frame.size,
+                imageSize: CGSize(width: frozenImage.width, height: frozenImage.height)
+            )
+        }
+        return CaptureDisplayGeometry.pixelAlignedRect(
+            rect,
+            backingScale: 1.0,
+            in: screenLocalBounds
+        )
+    }
+
+    private func croppedFrozenImage(for selectionRect: CGRect) -> (image: CGImage, cropOrigin: CGPoint)? {
         guard let frozenImage else { return nil }
         let cropRect = CaptureDisplayGeometry.frozenImageCropRect(
             screenLocalRect: selectionRect,
             screenSize: screen.frame.size,
             imageSize: CGSize(width: frozenImage.width, height: frozenImage.height)
         )
-        guard !cropRect.isEmpty else { return nil }
-        return frozenImage.cropping(to: cropRect)
+        guard !cropRect.isEmpty,
+              let image = frozenImage.cropping(to: cropRect) else {
+            return nil
+        }
+        return (image: image, cropOrigin: cropRect.origin)
     }
 
     private func fittedSelectionRect(for preset: CapturePreset) -> CGRect {
@@ -861,19 +932,18 @@ private struct CaptureAllInOneToolbarView: View {
 
     private var dimensionPill: some View {
         Text("\(state.width) x \(state.height)")
-        .font(.system(size: 14, weight: .semibold, design: .monospaced))
-        .foregroundStyle(.white)
-        .lineLimit(1)
-        .minimumScaleFactor(0.82)
-        .fixedSize(horizontal: true, vertical: false)
-        .padding(.horizontal, 12)
-        .frame(minWidth: 116, minHeight: 36)
-        .background(Color.white.opacity(0.11), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(Color.white.opacity(0.08), lineWidth: 0.5)
-        )
-        .help("Selected area size")
+            .font(.system(size: 14, weight: .semibold, design: .monospaced))
+            .foregroundStyle(.white)
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+            .padding(.horizontal, 10)
+            .frame(width: 132, height: 36)
+            .background(Color.white.opacity(0.11), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(Color.white.opacity(0.08), lineWidth: 0.5)
+            )
+            .help("Selected area size")
     }
 
     @ViewBuilder
@@ -1039,9 +1109,30 @@ private struct UtilityShortcutBadge: View {
 /// Internal rather than file-private so interaction tests can drive its
 /// mouse/flags handling directly.
 final class AllInOneSelectionOverlayView: NSView {
+    internal static let backdropDimAlpha: CGFloat = 0.38
+
+    private static let disabledLayerActions: [String: CAAction] = [
+        "path": NSNull(),
+        "bounds": NSNull(),
+        "position": NSNull(),
+        "frame": NSNull(),
+        "hidden": NSNull(),
+        "opacity": NSNull(),
+        "contentsScale": NSNull(),
+        "string": NSNull(),
+        "fillColor": NSNull(),
+        "strokeColor": NSNull(),
+        "borderColor": NSNull(),
+        "shadowPath": NSNull(),
+        "sublayers": NSNull(),
+    ]
+
     var onSelectionPreviewChanged: ((CGRect) -> Void)?
     var onSelectionChanged: ((CGRect) -> Void)?
     var onCancel: (() -> Void)?
+    /// Aligns live drag rects to the backing-pixel / frozen-image grid before
+    /// syncing layers so `updateSelection` does not trigger a second layer sync.
+    var alignSelectionRect: ((CGRect) -> CGRect)?
     var passesThroughSelectionBody = false {
         didSet { window?.invalidateCursorRects(for: self) }
     }
@@ -1055,13 +1146,26 @@ final class AllInOneSelectionOverlayView: NSView {
 
     private var selectionRect: CGRect {
         didSet {
-            needsDisplay = true
+            syncLayers()
             if case .none = dragOperation {
                 window?.invalidateCursorRects(for: self)
                 updateAccessibilityValue(postNotification: true)
             }
         }
     }
+
+    internal var currentSelectionRect: CGRect { selectionRect }
+
+    private let dimLayer = CAShapeLayer()
+    private let innerBorderLayer = CALayer()
+    private let outerBorderLayer = CALayer()
+    private let dimensionPillLayer = CAShapeLayer()
+    private let dimensionTextLayer = CATextLayer()
+    private let handleLayers: [CAShapeLayer] = (0..<8).map { _ in CAShapeLayer() }
+
+    internal var dimBackdropLayer: CAShapeLayer { dimLayer }
+    internal var selectionOuterBorderLayer: CALayer { outerBorderLayer }
+    internal var selectionInnerBorderLayer: CALayer { innerBorderLayer }
     private let minSelectionSize: CGSize
     private var activePreset: CapturePreset
     private let hitSlop: CGFloat = 26
@@ -1104,14 +1208,17 @@ final class AllInOneSelectionOverlayView: NSView {
         self.minSelectionSize = minSelectionSize
         self.activePreset = activePreset
         super.init(frame: frame)
+        setupLayers()
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel("Selection size")
         updateAccessibilityValue(postNotification: false)
+        syncLayers()
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
+    override var wantsUpdateLayer: Bool { true }
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -1126,7 +1233,18 @@ final class AllInOneSelectionOverlayView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        syncLayers()
         window?.makeFirstResponder(self)
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        syncLayers()
+    }
+
+    override func layout() {
+        super.layout()
+        syncLayers()
     }
 
     func setSelectionRect(_ selectionRect: CGRect) {
@@ -1142,7 +1260,125 @@ final class AllInOneSelectionOverlayView: NSView {
 
     func setActivePreset(_ preset: CapturePreset) {
         activePreset = preset
+        syncLayers()
         window?.invalidateCursorRects(for: self)
+    }
+
+    private func setupLayers() {
+        wantsLayer = true
+        guard let rootLayer = layer else { return }
+        rootLayer.actions = Self.disabledLayerActions
+
+        dimLayer.fillRule = .evenOdd
+        dimLayer.fillColor = NSColor.black.withAlphaComponent(Self.backdropDimAlpha).cgColor
+        dimLayer.actions = Self.disabledLayerActions
+        rootLayer.addSublayer(dimLayer)
+
+        // Match CaptureOverlayView's selection border style (1pt subtle inner
+        // white border + 1.5pt crisp white outer border with hollow dark glow)
+        // so the mouse-up handoff from selection to All-in-One has zero border jump.
+        innerBorderLayer.backgroundColor = nil
+        innerBorderLayer.borderWidth = 1.0
+        innerBorderLayer.borderColor = NSColor.white.withAlphaComponent(0.30).cgColor
+        innerBorderLayer.actions = Self.disabledLayerActions
+        rootLayer.addSublayer(innerBorderLayer)
+
+        outerBorderLayer.backgroundColor = nil
+        outerBorderLayer.borderWidth = 1.5
+        outerBorderLayer.borderColor = NSColor.white.withAlphaComponent(0.90).cgColor
+        outerBorderLayer.shadowColor = NSColor.black.cgColor
+        outerBorderLayer.shadowOpacity = 0.5
+        outerBorderLayer.shadowOffset = .zero
+        outerBorderLayer.shadowRadius = 5.0
+        outerBorderLayer.actions = Self.disabledLayerActions
+        rootLayer.addSublayer(outerBorderLayer)
+
+        dimensionPillLayer.fillColor = NSColor.black.withAlphaComponent(0.72).cgColor
+        dimensionPillLayer.strokeColor = NSColor.white.withAlphaComponent(0.18).cgColor
+        dimensionPillLayer.lineWidth = 0.5
+        dimensionPillLayer.actions = Self.disabledLayerActions
+        rootLayer.addSublayer(dimensionPillLayer)
+
+        dimensionTextLayer.alignmentMode = .center
+        dimensionTextLayer.isWrapped = false
+        dimensionTextLayer.actions = Self.disabledLayerActions
+        rootLayer.addSublayer(dimensionTextLayer)
+
+        for handleLayer in handleLayers {
+            handleLayer.fillColor = NSColor.white.cgColor
+            handleLayer.strokeColor = NSColor.black.withAlphaComponent(0.65).cgColor
+            handleLayer.lineWidth = 1
+            handleLayer.shadowColor = NSColor.black.withAlphaComponent(0.55).cgColor
+            handleLayer.shadowOpacity = 1
+            handleLayer.shadowRadius = 4
+            handleLayer.shadowOffset = .zero
+            handleLayer.actions = Self.disabledLayerActions
+            rootLayer.addSublayer(handleLayer)
+        }
+    }
+
+    private func syncLayers() {
+        guard let rootLayer = layer else { return }
+        let rect = selectionRect.standardized
+        let backingScale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+
+        rootLayer.contentsScale = backingScale
+
+        let dimPath = CGMutablePath()
+        dimPath.addRect(bounds)
+        dimPath.addRect(rect)
+        dimLayer.frame = bounds
+        dimLayer.path = dimPath
+        dimLayer.contentsScale = backingScale
+
+        let scale = max(backingScale, 1.0)
+        if rect.width > 2 && rect.height > 2 {
+            let innerInset = max(1.0 / scale, (0.5 * scale).rounded() / scale)
+            innerBorderLayer.isHidden = false
+            innerBorderLayer.frame = rect.insetBy(dx: innerInset, dy: innerInset)
+            innerBorderLayer.contentsScale = scale
+        } else {
+            innerBorderLayer.isHidden = true
+        }
+
+        let borderWidth: CGFloat = 1.5
+        let outerOutset = ((borderWidth / 2) * scale).rounded() / scale
+        let outerFrame = rect.insetBy(dx: -outerOutset, dy: -outerOutset)
+        outerBorderLayer.isHidden = rect.width <= 0 || rect.height <= 0
+        outerBorderLayer.frame = outerFrame
+        outerBorderLayer.contentsScale = scale
+        outerBorderLayer.shadowPath = Self.hollowFrameShadowPath(
+            for: CGRect(origin: .zero, size: outerFrame.size),
+            borderWidth: borderWidth
+        )
+
+        syncDimensionHUDLayers(selectionRect: rect, backingScale: backingScale)
+        syncHandleLayers(rect: rect, backingScale: backingScale)
+    }
+
+    private static func hollowFrameShadowPath(for localBounds: CGRect, borderWidth: CGFloat) -> CGPath {
+        let inner = localBounds.insetBy(dx: borderWidth, dy: borderWidth)
+        if inner.width <= 0 || inner.height <= 0 {
+            return CGPath(rect: localBounds, transform: nil)
+        }
+        let path = CGMutablePath()
+        // Outer rect (CCW)
+        path.move(to: CGPoint(x: localBounds.minX, y: localBounds.minY))
+        path.addLine(to: CGPoint(x: localBounds.maxX, y: localBounds.minY))
+        path.addLine(to: CGPoint(x: localBounds.maxX, y: localBounds.maxY))
+        path.addLine(to: CGPoint(x: localBounds.minX, y: localBounds.maxY))
+        path.closeSubpath()
+        // Inner rect (CW) so CALayer's non-zero shadow fill leaves the interior unshadowed
+        path.move(to: CGPoint(x: inner.minX, y: inner.minY))
+        path.addLine(to: CGPoint(x: inner.minX, y: inner.maxY))
+        path.addLine(to: CGPoint(x: inner.maxX, y: inner.maxY))
+        path.addLine(to: CGPoint(x: inner.maxX, y: inner.minY))
+        path.closeSubpath()
+        return path
     }
 
     override func updateTrackingAreas() {
@@ -1250,11 +1486,12 @@ final class AllInOneSelectionOverlayView: NSView {
                 return
             }
 
-            let fixedRect = CaptureSelectionGeometry.fixedSize(
+            let rawFixedRect = CaptureSelectionGeometry.fixedSize(
                 CGSize(width: fixedSize.width, height: fixedSize.height),
                 centeredAt: point,
                 in: bounds
             )
+            let fixedRect = alignSelectionRect?(rawFixedRect) ?? rawFixedRect
             selectionRect = fixedRect
             dragOperation = .move(startRect: fixedRect, startPoint: point)
             onSelectionPreviewChanged?(selectionRect)
@@ -1333,18 +1570,19 @@ final class AllInOneSelectionOverlayView: NSView {
             squareLock: squareLock
         )
 
+        let rawRect: CGRect
         switch dragOperation {
         case .none:
             return
         case let .move(startRect, startPoint):
-            selectionRect = CaptureSelectionGeometry.move(
+            rawRect = CaptureSelectionGeometry.move(
                 startRect,
                 by: CGVector(dx: point.x - startPoint.x, dy: point.y - startPoint.y),
                 in: bounds
             )
         case let .resize(handle, startRect):
             if let ratio {
-                selectionRect = CaptureSelectionGeometry.resize(
+                rawRect = CaptureSelectionGeometry.resize(
                     startRect,
                     handle: handle,
                     to: point,
@@ -1353,7 +1591,7 @@ final class AllInOneSelectionOverlayView: NSView {
                     aspectRatio: ratio
                 )
             } else {
-                selectionRect = CaptureSelectionGeometry.resize(
+                rawRect = CaptureSelectionGeometry.resize(
                     startRect,
                     handle: handle,
                     to: point,
@@ -1363,7 +1601,7 @@ final class AllInOneSelectionOverlayView: NSView {
             }
         case let .create(startPoint):
             if let ratio {
-                selectionRect = CaptureSelectionGeometry.rect(
+                rawRect = CaptureSelectionGeometry.rect(
                     from: startPoint,
                     to: point,
                     in: bounds,
@@ -1372,7 +1610,7 @@ final class AllInOneSelectionOverlayView: NSView {
                     centered: isCenterLocked
                 )
             } else {
-                selectionRect = CaptureSelectionGeometry.rect(
+                rawRect = CaptureSelectionGeometry.rect(
                     from: startPoint,
                     to: point,
                     in: bounds,
@@ -1381,6 +1619,7 @@ final class AllInOneSelectionOverlayView: NSView {
             }
         }
 
+        selectionRect = alignSelectionRect?(rawRect) ?? rawRect
         onSelectionPreviewChanged?(selectionRect)
     }
 
@@ -1422,20 +1661,8 @@ final class AllInOneSelectionOverlayView: NSView {
         super.keyUp(with: event)
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        guard let context = NSGraphicsContext.current?.cgContext else { return }
-        let rect = selectionRect.standardized
-
-        context.saveGState()
-        context.setFillColor(NSColor.black.withAlphaComponent(0.32).cgColor)
-        context.fill(bounds)
-        context.setBlendMode(.clear)
-        context.fill(rect)
-        context.restoreGState()
-
-        drawSelectionBorder(in: context, rect: rect)
-        drawDimensionHUD(in: context, selectionRect: rect)
-        drawSelectionHandles(in: context, rect: rect)
+    override func updateLayer() {
+        syncLayers()
     }
 
     private func updateCursor(for point: CGPoint) {
@@ -1516,38 +1743,22 @@ final class AllInOneSelectionOverlayView: NSView {
         }
     }
 
-    private func drawSelectionBorder(in context: CGContext, rect: CGRect) {
-        context.saveGState()
-        context.setStrokeColor(NSColor.black.withAlphaComponent(0.55).cgColor)
-        context.setLineWidth(3)
-        context.stroke(rect)
-        context.setStrokeColor(NSColor.white.cgColor)
-        context.setLineWidth(1.5)
-        context.stroke(rect)
-        context.restoreGState()
-    }
-
-    private func drawSelectionHandles(in context: CGContext, rect: CGRect) {
+    private func syncHandleLayers(rect: CGRect, backingScale: CGFloat) {
         let handles = CaptureSelectionChromeLayout.visibleHandles(
             for: rect.size,
             isFixedSize: activePreset.isFixedSize
         )
-        for handle in handles {
-            let center = point(for: handle, in: rect)
+        for (index, handleLayer) in handleLayers.enumerated() {
+            guard index < handles.count else {
+                handleLayer.isHidden = true
+                continue
+            }
+            let center = point(for: handles[index], in: rect)
             let handleRect = CGRect(x: center.x - 3.5, y: center.y - 3.5, width: 7, height: 7)
-
-            context.saveGState()
-            context.setShadow(
-                offset: .zero,
-                blur: 4,
-                color: NSColor.black.withAlphaComponent(0.55).cgColor
-            )
-            context.setFillColor(NSColor.white.cgColor)
-            context.setStrokeColor(NSColor.black.withAlphaComponent(0.65).cgColor)
-            context.setLineWidth(1)
-            context.addEllipse(in: handleRect)
-            context.drawPath(using: .fillStroke)
-            context.restoreGState()
+            handleLayer.isHidden = false
+            handleLayer.frame = bounds
+            handleLayer.path = CGPath(ellipseIn: handleRect, transform: nil)
+            handleLayer.contentsScale = backingScale
         }
     }
 
@@ -1572,19 +1783,19 @@ final class AllInOneSelectionOverlayView: NSView {
         }
     }
 
-    private func drawDimensionHUD(in context: CGContext, selectionRect: CGRect) {
-        let text = CaptureSelectionChromeLayout.dimensionText(for: selectionRect.size) as NSString
+    private func syncDimensionHUDLayers(selectionRect: CGRect, backingScale: CGFloat) {
+        let text = CaptureSelectionChromeLayout.dimensionText(for: selectionRect.size)
         let font = NSFont.safeMonospacedDigitSystemFont(ofSize: 12, weight: .semibold)
         let attributes: [NSAttributedString.Key: Any] = [
             .font: font,
             .foregroundColor: NSColor.white,
         ]
-        let textSize = text.size(withAttributes: attributes)
+        let textSize = (text as NSString).size(withAttributes: attributes)
         let horizontalPadding: CGFloat = 8
         let verticalPadding: CGFloat = 5
         let hudSize = CGSize(
-            width: textSize.width + horizontalPadding * 2,
-            height: textSize.height + verticalPadding * 2
+            width: ceil(textSize.width + horizontalPadding * 2),
+            height: ceil(textSize.height + verticalPadding * 2)
         )
         let origin = CaptureSelectionChromeLayout.dimensionHUDOrigin(
             selectionRect: selectionRect,
@@ -1592,26 +1803,23 @@ final class AllInOneSelectionOverlayView: NSView {
             in: bounds
         )
         let hudRect = CGRect(origin: origin, size: hudSize)
-        let hudPath = CGPath(
+
+        dimensionPillLayer.frame = bounds
+        dimensionPillLayer.path = CGPath(
             roundedRect: hudRect,
             cornerWidth: 6,
             cornerHeight: 6,
             transform: nil
         )
+        dimensionPillLayer.contentsScale = backingScale
 
-        context.saveGState()
-        context.setFillColor(NSColor.black.withAlphaComponent(0.72).cgColor)
-        context.addPath(hudPath)
-        context.fillPath()
-        context.setStrokeColor(NSColor.white.withAlphaComponent(0.18).cgColor)
-        context.setLineWidth(0.5)
-        context.addPath(hudPath)
-        context.strokePath()
-        context.restoreGState()
-
-        text.draw(
-            at: CGPoint(x: origin.x + horizontalPadding, y: origin.y + verticalPadding),
-            withAttributes: attributes
+        dimensionTextLayer.string = NSAttributedString(string: text, attributes: attributes)
+        dimensionTextLayer.contentsScale = backingScale
+        dimensionTextLayer.frame = CGRect(
+            x: origin.x + horizontalPadding,
+            y: origin.y + floor((hudSize.height - textSize.height) / 2),
+            width: ceil(textSize.width),
+            height: ceil(textSize.height)
         )
     }
 }

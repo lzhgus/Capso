@@ -101,4 +101,26 @@ public enum AnnotationEditorWindowGeometry {
         guard maxOrigin > lower else { return lower }
         return min(max(centered, lower), maxOrigin)
     }
+
+    /// Computes the zoom scale that fits `contentPixelSize` inside
+    /// `availableViewportSize` with `viewportPadding` margin, never exceeding
+    /// 100% (`1.0`) and never dropping below `minScale`.
+    public static func fitZoomScale(
+        contentPixelSize: CGSize,
+        availableViewportSize: CGSize,
+        viewportPadding: CGFloat = 20,
+        minScale: CGFloat = 0.1
+    ) -> CGFloat {
+        guard contentPixelSize.width > 0,
+              contentPixelSize.height > 0,
+              availableViewportSize.width > 0,
+              availableViewportSize.height > 0 else {
+            return 1.0
+        }
+        let availW = max(1, availableViewportSize.width - viewportPadding)
+        let availH = max(1, availableViewportSize.height - viewportPadding)
+        let scaleX = availW / contentPixelSize.width
+        let scaleY = availH / contentPixelSize.height
+        return max(minScale, min(scaleX, scaleY, 1.0))
+    }
 }

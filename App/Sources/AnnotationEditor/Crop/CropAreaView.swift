@@ -13,20 +13,32 @@ struct CropAreaView: NSViewRepresentable {
     var onCommit: (() -> Void)?
     var onCancel: (() -> Void)?
 
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
     func makeNSView(context: Context) -> CropAreaNSView {
         let view = CropAreaNSView()
+        let coordinator = context.coordinator
         view.imageSize = imageSize
         view.zoomScale = zoomScale
         view.cropRect = cropRect
         view.aspectRatio = aspectRatio
         view.snapEnabled = snapEnabled
-        view.onCropRectChanged = { newRect in
+        view.onCropRectChanged = { [weak coordinator] newRect in
+            guard let coordinator else { return }
+            coordinator.pendingDispatchedCount += 1
             DispatchQueue.main.async {
-                if cropRect != newRect { cropRect = newRect }
+                defer { coordinator.pendingDispatchedCount = max(0, coordinator.pendingDispatchedCount - 1) }
+                if coordinator.parent.cropRect != newRect {
+                    coordinator.parent.cropRect = newRect
+                }
             }
         }
-        view.onDragEnded = { oldRect in
-            DispatchQueue.main.async { onDragEnded?(oldRect) }
+        view.onDragEnded = { [weak coordinator] oldRect in
+            DispatchQueue.main.async {
+                coordinator?.parent.onDragEnded?(oldRect)
+            }
         }
         view.onCommitRequested = onCommit
         view.onCancelRequested = onCancel
@@ -34,14 +46,31 @@ struct CropAreaView: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: CropAreaNSView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.parent = self
         nsView.imageSize = imageSize
         nsView.zoomScale = zoomScale
         nsView.aspectRatio = aspectRatio
         nsView.snapEnabled = snapEnabled
         nsView.onCommitRequested = onCommit
         nsView.onCancelRequested = onCancel
-        if nsView.cropRect != cropRect {
+        // Never overwrite `nsView.cropRect` backwards with stale N-1 SwiftUI
+        // state while a drag is in progress or emitted async updates are still
+        // draining through the main queue.
+        if !nsView.isDragging,
+           coordinator.pendingDispatchedCount == 0,
+           nsView.cropRect != cropRect {
             nsView.cropRect = cropRect
+        }
+    }
+
+    @MainActor
+    final class Coordinator {
+        var parent: CropAreaView
+        var pendingDispatchedCount = 0
+
+        init(parent: CropAreaView) {
+            self.parent = parent
         }
     }
 }

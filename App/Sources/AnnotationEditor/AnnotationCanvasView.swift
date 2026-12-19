@@ -23,6 +23,9 @@ struct AnnotationCanvasView: NSViewRepresentable {
     var textRegions: [CGRect] = []
     var commitEditingTrigger: Int = 0
     var isInteractionDisabled: Bool = false
+    /// Keeps the canvas backdrop clear and suppresses the gray/checkerboard layers
+    /// when embedded over a frozen capture screenshot.
+    var usesTransparentBackdrop: Bool = false
     var onDocumentChanged: (() -> Void)?
     var onSwitchToSelect: (() -> Void)?
     /// Called when the inline text editor appears. Passes the effective
@@ -65,6 +68,7 @@ struct AnnotationCanvasView: NSViewRepresentable {
         view.canvasOrigin = canvasOrigin
         view.textRegions = textRegions
         view.isInteractionDisabled = isInteractionDisabled
+        view.usesTransparentBackdrop = usesTransparentBackdrop
         view.onDocumentChanged = { onDocumentChanged?() }
         view.onObjectCreated = {
             if !Self.stickyTools.contains(currentTool) {
@@ -117,6 +121,7 @@ struct AnnotationCanvasView: NSViewRepresentable {
         nsView.canvasOrigin = canvasOrigin
         nsView.textRegions = textRegions
         nsView.isInteractionDisabled = isInteractionDisabled
+        nsView.usesTransparentBackdrop = usesTransparentBackdrop
         nsView.onDocumentChanged = { onDocumentChanged?() }
         nsView.onObjectCreated = {
             if !Self.stickyTools.contains(currentTool) {

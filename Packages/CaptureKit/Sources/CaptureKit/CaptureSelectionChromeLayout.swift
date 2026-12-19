@@ -31,11 +31,11 @@ public enum CaptureSelectionChromeLayout {
         let clampedX = min(max(selectionRect.minX, bounds.minX), bounds.maxX - hudSize.width)
         let aboveY = selectionRect.maxY + gap
         if aboveY + hudSize.height <= bounds.maxY {
-            return CGPoint(x: clampedX, y: aboveY)
+            return CGPoint(x: clampedX.rounded(), y: aboveY.rounded())
         }
         return CGPoint(
-            x: min(max(selectionRect.minX + insideInset, bounds.minX), bounds.maxX - hudSize.width),
-            y: min(max(selectionRect.maxY - hudSize.height - insideInset, bounds.minY), bounds.maxY - hudSize.height)
+            x: min(max(selectionRect.minX + insideInset, bounds.minX), bounds.maxX - hudSize.width).rounded(),
+            y: min(max(selectionRect.maxY - hudSize.height - insideInset, bounds.minY), bounds.maxY - hudSize.height).rounded()
         )
     }
 }

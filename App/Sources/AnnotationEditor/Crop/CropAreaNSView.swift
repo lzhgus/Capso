@@ -35,6 +35,11 @@ final class CropAreaNSView: NSView {
     private var dragStartImagePoint: CGPoint?
     private var dragStartRect: CGRect?
 
+    /// True while a mouse drag/resize/create gesture is actively in progress.
+    /// Used by `CropAreaView.updateNSView` to avoid overwriting live drag state
+    /// with stale asynchronous SwiftUI binding updates.
+    var isDragging: Bool { activeHandle != nil }
+
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
 
@@ -292,6 +297,7 @@ final class CropAreaNSView: NSView {
         activeHandle = nil
         dragStartImagePoint = nil
         dragStartRect = nil
+        needsDisplay = true
     }
 
     // MARK: - Rect math

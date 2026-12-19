@@ -81,6 +81,10 @@ final class CaptureOverlayView: NSView {
     private var snapPressPoint: NSPoint = .zero
     private var snapDragExceeded = false
     private static let snapDragThreshold: CGFloat = 3
+    /// Keeps the committed selection cutout & border frozen while an async
+    /// handoff (e.g. Timestamp/Beautify transform before inline annotation or
+    /// pin) defers overlay dismissal, preventing a dark+crosshair idle flash.
+    private(set) var committedSelectionRect: CGRect?
 
     private var cursorHidden = false
 
@@ -339,26 +343,47 @@ final class CaptureOverlayView: NSView {
         centerLockTracker.reset()
         snapPressWindow = nil
         snapDragExceeded = false
+        committedSelectionRect = nil
         syncLayers()
     }
 
     /// Windows the area overlay can snap to. Both Smart Screenshot (All-in-One)
     /// and Smart Recording attach candidates so a window can be picked with one
     /// click without leaving the selection overlay.
-    func setWindowSnapCandidates(_ windows: [WindowInfo]) {
+    func setWindowSnapCandidates(_ windows: [WindowInfo], animated: Bool = false) {
+        let previousHoveredID = hoveredWindowID
         windowSnapCandidates = windows
-        // The list arrives asynchronously, often with the pointer already
-        // resting somewhere: resolve the hover immediately so the highlight
-        // shows up without requiring a mouse move.
+        // The list can arrive asynchronously with the pointer already resting
+        // somewhere: resolve the hover immediately so the highlight shows up
+        // without requiring a mouse move.
         refreshWindowSnapHover()
         syncLayers()
+        if animated, previousHoveredID == nil, hoveredWindowID != nil {
+            animateWindowSnapHighlightFadeIn()
+        }
     }
 
-    /// Prepare the overlay after the window is on-screen and key so the
-    /// cursor/reticle are initialized from the current mouse position instead
-    /// of waiting for the first mouse-moved event.
-    func prepareForPresentation() {
+    private func animateWindowSnapHighlightFadeIn() {
+        let animation = CABasicAnimation(keyPath: "opacity")
+        animation.fromValue = 0.0
+        animation.toValue = 1.0
+        animation.duration = 0.14
+        animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        if !windowHighlightsContainerLayer.isHidden {
+            windowHighlightsContainerLayer.add(animation, forKey: "windowSnapFadeIn")
+        }
+        if !windowLabelLayer.isHidden {
+            windowLabelLayer.add(animation, forKey: "windowSnapLabelFadeIn")
+        }
+    }
+
+    /// Prepare the overlay so the cursor/reticle, fixed-size preview, and
+    /// initial window hover are initialized from the current mouse position
+    /// before the window orders front instead of waiting for the first
+    /// mouse-moved event.
+    func prepareForPresentation(flush: Bool = true) {
         syncCurrentMouseLocation()
+        refreshHoveredWindowForCurrentMode()
 
         // Only hide cursor in area mode — we draw our own crosshair reticle.
         // In window selection mode, keep the normal cursor visible so
@@ -376,7 +401,7 @@ final class CaptureOverlayView: NSView {
         }
 
         window?.invalidateCursorRects(for: self)
-        syncLayers(flush: true)
+        syncLayers(flush: flush)
     }
 
     /// Restore cursor if hidden — safe to call multiple times
@@ -416,8 +441,8 @@ final class CaptureOverlayView: NSView {
         }
 
         let screenLocation = NSEvent.mouseLocation
-        guard let screenFrame = window.screen?.frame,
-              screenFrame.contains(screenLocation) else {
+        let screenFrame = window.screen?.frame ?? window.frame
+        guard screenFrame.contains(screenLocation) else {
             currentMouseLocation = nil
             return
         }
@@ -428,6 +453,7 @@ final class CaptureOverlayView: NSView {
 
     func setMode(_ mode: CaptureOverlayMode) {
         self.mode = mode
+        committedSelectionRect = nil
         switch mode {
         case .windowSelection(let windows):
             self.availableWindows = windows
@@ -635,6 +661,7 @@ final class CaptureOverlayView: NSView {
     private func applyBackingScaleIfNeeded(_ scale: CGFloat) {
         guard scale != lastAppliedBackingScale else { return }
         lastAppliedBackingScale = scale
+        cachedSelectionRect = nil
 
         layer?.contentsScale = scale
         backdropLayer.contentsScale = scale
@@ -699,8 +726,25 @@ final class CaptureOverlayView: NSView {
         }
     }
 
+    private var isPendingWindowSnap: Bool {
+        snapPressWindow != nil && !snapDragExceeded
+    }
+
     private func syncAreaModeLayers(scale: CGFloat) {
-        if isDragging {
+        if let committed = committedSelectionRect {
+            updateBackdrop(alpha: areaBackdropAlpha, cutout: .rect(committed))
+            updateSelectionBox(for: committed)
+            updateWindowHighlights(rects: [], scale: scale)
+            hideWindowLabel()
+            hideCoordinateLabel()
+            hidePresetBadge()
+            hideBottomHintBadge()
+            hideReticle()
+            updateDimensionLabel(for: committed, scale: scale)
+            return
+        }
+
+        if isDragging && !isPendingWindowSnap {
             let rect = self.selectionRect
             updateBackdrop(alpha: areaBackdropAlpha, cutout: .rect(rect))
             updateSelectionBox(for: rect)
@@ -728,17 +772,12 @@ final class CaptureOverlayView: NSView {
             hideBottomHintBadge()
 
             if let loc = currentMouseLocation {
-                let fixedRect = CGRect(
-                    x: loc.x - CGFloat(fixedSize.width) / 2,
-                    y: loc.y - CGFloat(fixedSize.height) / 2,
-                    width: CGFloat(fixedSize.width),
-                    height: CGFloat(fixedSize.height)
-                )
+                let fixedRect = fixedSizeSelectionRect(fixedSize, centeredAt: loc, scale: scale)
                 updateBackdrop(alpha: areaBackdropAlpha, cutout: .rect(fixedRect))
                 updateSelectionBox(for: fixedRect)
                 updateDimensionLabel(for: fixedRect, scale: scale)
             } else {
-                hideBackdrop()
+                updateBackdrop(alpha: areaBackdropAlpha, cutout: .none)
                 hideSelectionBox()
                 hideDimensionLabel()
             }
@@ -907,25 +946,33 @@ final class CaptureOverlayView: NSView {
             return
         }
 
-        if cachedSelectionRect == rect, !selectionFrameLayer.isHidden {
+        let scale = currentBackingScale
+        let alignedRect = Self.pixelAlignedRect(rect, scale: scale)
+        if alignedRect.width <= 0 || alignedRect.height <= 0 {
+            hideSelectionBox()
             return
         }
-        cachedSelectionRect = rect
+
+        if cachedSelectionRect == alignedRect, !selectionFrameLayer.isHidden {
+            return
+        }
+        cachedSelectionRect = alignedRect
 
         // Inner edge to help the border read on bright backgrounds.
-        if rect.width > 2 && rect.height > 2 {
+        if alignedRect.width > 2 && alignedRect.height > 2 {
+            let innerInset = max(1.0 / scale, Self.pixelAlign(0.5, scale: scale))
             selectionInnerBorderLayer.isHidden = false
-            selectionInnerBorderLayer.frame = rect.insetBy(dx: 0.5, dy: 0.5)
+            selectionInnerBorderLayer.frame = alignedRect.insetBy(dx: innerInset, dy: innerInset)
         } else {
             selectionInnerBorderLayer.isHidden = true
         }
 
         // Outer border + hardware shadow glow along the 1.5pt stroke strip.
-        // Expanding frame by 0.75pt aligns CALayer's inside border with CG's
-        // center-aligned 1.5pt stroke, and a hollow non-zero shadowPath keeps
-        // the selection interior free of shadow fill.
+        // Snap the outward expansion to backing pixels so the 1.5pt border
+        // never shimmers across fractional sub-pixel positions during drag.
         let borderWidth: CGFloat = 1.5
-        let outerFrame = rect.insetBy(dx: -borderWidth / 2, dy: -borderWidth / 2)
+        let outerOutset = Self.pixelAlign(borderWidth / 2, scale: scale)
+        let outerFrame = alignedRect.insetBy(dx: -outerOutset, dy: -outerOutset)
         selectionFrameLayer.isHidden = false
         selectionFrameLayer.frame = outerFrame
         selectionFrameLayer.shadowPath = Self.hollowFrameShadowPath(
@@ -1058,7 +1105,62 @@ final class CaptureOverlayView: NSView {
     }
 
     private static func pixelAlign(_ value: CGFloat, scale: CGFloat) -> CGFloat {
-        (value * scale).rounded() / scale
+        guard scale > 0 else { return value }
+        return (value * scale).rounded() / scale
+    }
+
+    static func pixelAlignedRect(
+        _ rect: CGRect,
+        scale: CGFloat,
+        clampedTo bounds: CGRect? = nil
+    ) -> CGRect {
+        guard !rect.isNull else { return rect }
+        let standardized = rect.standardized
+        guard scale > 0 else { return standardized }
+        let minX = pixelAlign(standardized.minX, scale: scale)
+        let minY = pixelAlign(standardized.minY, scale: scale)
+        let maxX = pixelAlign(standardized.maxX, scale: scale)
+        let maxY = pixelAlign(standardized.maxY, scale: scale)
+        var aligned = CGRect(
+            x: minX,
+            y: minY,
+            width: max(0, maxX - minX),
+            height: max(0, maxY - minY)
+        )
+        if let bounds, !bounds.isEmpty {
+            let clampedMinX = max(bounds.minX, min(aligned.minX, bounds.maxX))
+            let clampedMinY = max(bounds.minY, min(aligned.minY, bounds.maxY))
+            let clampedMaxX = max(clampedMinX, min(aligned.maxX, bounds.maxX))
+            let clampedMaxY = max(clampedMinY, min(aligned.maxY, bounds.maxY))
+            aligned = CGRect(
+                x: clampedMinX,
+                y: clampedMinY,
+                width: clampedMaxX - clampedMinX,
+                height: clampedMaxY - clampedMinY
+            )
+        }
+        return aligned
+    }
+
+    private func fixedSizeSelectionRect(
+        _ fixedSize: (width: Int, height: Int),
+        centeredAt center: NSPoint,
+        scale: CGFloat
+    ) -> CGRect {
+        let clamped = CaptureSelectionGeometry.fixedSize(
+            CGSize(width: CGFloat(fixedSize.width), height: CGFloat(fixedSize.height)),
+            centeredAt: center,
+            in: bounds
+        )
+        let alignedOrigin = CGPoint(
+            x: Self.pixelAlign(clamped.origin.x, scale: scale),
+            y: Self.pixelAlign(clamped.origin.y, scale: scale)
+        )
+        return CaptureSelectionGeometry.move(
+            CGRect(origin: alignedOrigin, size: clamped.size),
+            by: .zero,
+            in: bounds
+        )
     }
 
     // MARK: - Preset Badge (Static Cached Layer)
@@ -1322,8 +1424,9 @@ final class CaptureOverlayView: NSView {
     /// The live selection built from the drag anchors. Internal so interaction
     /// tests can assert mid-drag state.
     var selectionRect: CGRect {
+        let rawRect: CGRect
         if isCenterLocked {
-            return CaptureSelectionGeometry.rect(
+            rawRect = CaptureSelectionGeometry.rect(
                 from: dragStart,
                 to: lastRawEnd,
                 in: bounds,
@@ -1331,12 +1434,14 @@ final class CaptureOverlayView: NSView {
                 aspectRatio: 1,
                 centered: true
             )
+        } else {
+            let x = min(dragStart.x, dragEnd.x)
+            let y = min(dragStart.y, dragEnd.y)
+            let w = abs(dragEnd.x - dragStart.x)
+            let h = abs(dragEnd.y - dragStart.y)
+            rawRect = CGRect(x: x, y: y, width: w, height: h)
         }
-        let x = min(dragStart.x, dragEnd.x)
-        let y = min(dragStart.y, dragEnd.y)
-        let w = abs(dragEnd.x - dragStart.x)
-        let h = abs(dragEnd.y - dragStart.y)
-        return CGRect(x: x, y: y, width: w, height: h)
+        return Self.pixelAlignedRect(rawRect, scale: currentBackingScale, clampedTo: bounds)
     }
 
     private var isCenterLocked: Bool {
@@ -1350,8 +1455,8 @@ final class CaptureOverlayView: NSView {
     }
 
     private func updateDimensionLabel(for rect: CGRect, scale: CGFloat) {
-        let widthInt = Int(rect.width)
-        let heightInt = Int(rect.height)
+        let widthInt = Int(rect.width.rounded())
+        let heightInt = Int(rect.height.rounded())
         let badgeText = activePreset.badgeText
         let isFixedSize = activePreset.isFixedSize
 
@@ -1526,12 +1631,29 @@ final class CaptureOverlayView: NSView {
         hoveredWindowName = displayName(for: window)
     }
 
+    private func refreshHoveredWindowForCurrentMode() {
+        switch mode {
+        case .area:
+            refreshWindowSnapHover()
+        case .windowSelection:
+            guard let currentMouseLocation,
+                  let window = windowUnderCursor(at: viewPointToScreenPoint(currentMouseLocation)) else {
+                hoveredWindowID = nil
+                return
+            }
+            hoveredWindowID = window.id
+            hoveredWindowFrame = window.frame
+            hoveredWindowName = displayName(for: window)
+        }
+    }
+
     /// The view-local selection rect for a snapped window, clipped to this
     /// display so the resulting capture rect is always on-screen.
     private func snappedSelectionRect(for window: WindowInfo) -> CGRect? {
         let clipped = screenRectToViewRect(window.frame).intersection(bounds)
-        guard !clipped.isNull, clipped.width >= 2, clipped.height >= 2 else { return nil }
-        return clipped
+        let aligned = Self.pixelAlignedRect(clipped, scale: currentBackingScale, clampedTo: bounds)
+        guard !aligned.isNull, aligned.width >= 2, aligned.height >= 2 else { return nil }
+        return aligned
     }
 
     /// Convert view-local bottom-left coordinates to ScreenCaptureKit global
@@ -1549,6 +1671,7 @@ final class CaptureOverlayView: NSView {
     override func mouseDown(with event: NSEvent) {
         switch mode {
         case .area:
+            committedSelectionRect = nil
             let loc = convert(event.locationInWindow, from: nil)
             // Seed the pointer and Shift state before any early return so a
             // Shift press that lands before the first mouseDragged recomputes
@@ -1567,17 +1690,21 @@ final class CaptureOverlayView: NSView {
             snapPressPoint = loc
             snapDragExceeded = false
             snapPressWindow = windowAtViewPoint(loc)
+            if let snapPressWindow {
+                hoveredWindowID = snapPressWindow.id
+                hoveredWindowFrame = snapPressWindow.frame
+                hoveredWindowName = displayName(for: snapPressWindow)
+            }
 
-            // Fixed-size: no drag — capture immediately centered on cursor
+            // Fixed-size: no drag — capture immediately centered on cursor (clamped to bounds)
             if let fixedSize = activePreset.fixedPixelSize {
-                let fixedRect = CGRect(
-                    x: loc.x - CGFloat(fixedSize.width) / 2,
-                    y: loc.y - CGFloat(fixedSize.height) / 2,
-                    width: CGFloat(fixedSize.width),
-                    height: CGFloat(fixedSize.height)
-                )
+                let fixedRect = fixedSizeSelectionRect(fixedSize, centeredAt: loc, scale: currentBackingScale)
                 restoreCursorIfNeeded()
-                onSelectionComplete?(fixedRect)
+                if let onSelectionComplete {
+                    committedSelectionRect = fixedRect
+                    syncLayers()
+                    onSelectionComplete(fixedRect)
+                }
                 return
             }
 
@@ -1694,22 +1821,28 @@ final class CaptureOverlayView: NSView {
         // Fixed-size mode already captured in mouseDown — skip mouseUp
         guard !activePreset.isFixedSize else { return }
         let rawEnd = convert(event.locationInWindow, from: nil)
+        lastRawEnd = rawEnd
         squareLock = event.modifierFlags.contains(.shift)
         dragEnd = constrainedDragEnd(rawEnd: rawEnd)
         isDragging = false
+
+        let pendingSnapWindow = snapDragExceeded ? nil : snapPressWindow
+        snapPressWindow = nil
+        snapDragExceeded = false
 
         let rect = selectionRect
         // A click (no meaningful drag) on a window snaps the selection to that
         // window instead of starting a zero-size area capture.
         if rect.width <= 5 || rect.height <= 5 {
-            if !snapDragExceeded,
-               let window = snapPressWindow,
+            if let window = pendingSnapWindow,
                let snapped = snappedSelectionRect(for: window) {
                 restoreCursorIfNeeded()
                 if smartSelection == .recording {
                     onWindowSelected?(window.id)
-                } else {
-                    onSelectionComplete?(snapped)
+                } else if let onSelectionComplete {
+                    committedSelectionRect = snapped
+                    syncLayers()
+                    onSelectionComplete(snapped)
                 }
                 syncLayers()
                 return
@@ -1717,12 +1850,20 @@ final class CaptureOverlayView: NSView {
         }
         if rect.width > 5 && rect.height > 5 {
             restoreCursorIfNeeded()
-            onSelectionComplete?(rect)
+            if let onSelectionComplete {
+                committedSelectionRect = rect
+                syncLayers()
+                onSelectionComplete(rect)
+            }
         }
         syncLayers()
     }
 
     override func mouseMoved(with event: NSEvent) {
+        if committedSelectionRect != nil, window?.ignoresMouseEvents == true {
+            return
+        }
+        committedSelectionRect = nil
         // The panel's transparent margin still passes moves through to us.
         currentMouseLocation = isPointerOverPanel ? nil : convert(event.locationInWindow, from: nil)
 
@@ -1935,6 +2076,8 @@ final class CaptureOverlayView: NSView {
 
     private func cancelCurrentSelection() {
         isDragging = false
+        snapPressWindow = nil
+        snapDragExceeded = false
         let currentLocation = currentMouseLocation ?? .zero
         dragStart = currentLocation
         dragEnd = currentLocation

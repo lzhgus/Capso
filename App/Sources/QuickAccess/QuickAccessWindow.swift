@@ -45,6 +45,8 @@ final class QuickAccessWindow: NSPanel {
     private var alphaValueBeforeDrag: CGFloat?
     private var transitionWindow: QuickAccessTransitionWindow?
     private var isAnimatingEntrance = false
+    private var isHiddenForCapture = false
+    private var pendingPanelTargetFrame: NSRect?
     private var closeAnimationID = UUID()
     private var isClosing = false
     private var anchoredPosition: QuickAccessPosition
@@ -74,8 +76,53 @@ final class QuickAccessWindow: NSPanel {
     }
 
     var canFollowPointer: Bool {
-        isVisible && !isClosing && !isAnimatingEntrance && transitionWindow == nil
-            && alphaValueBeforeDrag == nil && !isAutoDismissSuspended
+        isVisible && !isClosing && !isAnimatingEntrance && !isHiddenForCapture
+            && transitionWindow == nil && alphaValueBeforeDrag == nil && !isAutoDismissSuspended
+    }
+
+    /// Exposed so capture exclusion and hiding logic can account for an
+    /// in-flight entrance transition window before the main card lands.
+    var activeTransitionWindow: NSWindow? {
+        transitionWindow
+    }
+
+    var isVisibleOrTransitioning: Bool {
+        isVisible || (transitionWindow?.isVisible ?? false)
+    }
+
+    /// Immediately hide both the panel and any in-flight entrance transition
+    /// window before screen sampling so neither can leak into the capture.
+    func hideImmediatelyForCapture() {
+        isHiddenForCapture = true
+        if transitionWindow != nil {
+            cancelEntranceTransition()
+            alphaValue = 1
+        }
+        if isAnimatingEntrance {
+            isAnimatingEntrance = false
+            closeAnimationID = UUID()
+            if let target = pendingPanelTargetFrame {
+                setFrame(target, display: false)
+                pendingPanelTargetFrame = nil
+            }
+            alphaValue = 1
+        }
+        animationBehavior = .none
+        orderOut(nil)
+    }
+
+    /// Restore the panel after screen sampling finishes, without any system
+    /// pop-in animation.
+    func restoreAfterCapture() {
+        guard isHiddenForCapture else { return }
+        isHiddenForCapture = false
+        guard !isClosing else { return }
+        animationBehavior = .none
+        alphaValue = alphaValueBeforeDrag != nil ? 0 : 1
+        orderFrontRegardless()
+        if alphaValueBeforeDrag == nil {
+            scheduleAutoDismissTimerIfNeeded()
+        }
     }
 
     /// Generate the aspect-fill cropped, Retina-bounded thumbnail used by Quick
@@ -169,7 +216,7 @@ final class QuickAccessWindow: NSPanel {
         self.hasShadow = false
         self.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         self.isMovableByWindowBackground = true
-        self.animationBehavior = .utilityWindow
+        self.animationBehavior = .none
         self.hidesOnDeactivate = false
 
         let nsImage = transitionImage
@@ -284,8 +331,11 @@ final class QuickAccessWindow: NSPanel {
 
     func show(from sourceFrame: NSRect? = nil) {
         resetDismissalContentTransform()
+        cancelEntranceTransition()
         let finalFrame = frame
         isClosing = false
+        isHiddenForCapture = false
+        pendingPanelTargetFrame = nil
         closeAnimationID = UUID()
         ignoresMouseEvents = false
         alphaValueBeforeDrag = nil
@@ -310,21 +360,38 @@ final class QuickAccessWindow: NSPanel {
         self.transitionWindow = transitionWindow
         transitionWindow.show()
 
-        transitionWindow.animate(to: finalFrame) { [weak self, weak transitionWindow] in
+        animateEntranceTransition(transitionWindow, to: finalFrame, duration: 0.48)
+    }
+
+    private func animateEntranceTransition(
+        _ transitionWindow: QuickAccessTransitionWindow,
+        to targetFrame: NSRect,
+        duration: TimeInterval
+    ) {
+        transitionWindow.animate(to: targetFrame, duration: duration) { [weak self, weak transitionWindow] in
             guard let self, let transitionWindow,
                   self.transitionWindow === transitionWindow else { return }
             self.transitionWindow = nil
+            if !self.isClosing && !self.isHiddenForCapture {
+                // Order the real card front with animationBehavior == .none
+                // and flush BEFORE removing the transition snapshot so there
+                // is never a 1-frame blank gap or utility-window double-pop.
+                self.animationBehavior = .none
+                self.alphaValue = 1
+                self.orderFrontRegardless()
+                CATransaction.flush()
+                self.scheduleAutoDismissTimerIfNeeded()
+            }
             transitionWindow.orderOut(nil)
-            self.orderFrontRegardless()
-            self.alphaValue = 1
-            self.scheduleAutoDismissTimerIfNeeded()
         }
     }
 
     private func showPanel(from startFrame: NSRect) {
         let finalFrame = frame
+        pendingPanelTargetFrame = finalFrame
         setFrame(startFrame, display: false)
         alphaValue = 0
+        animationBehavior = .none
         orderFrontRegardless()
 
         isAnimatingEntrance = true
@@ -338,6 +405,7 @@ final class QuickAccessWindow: NSPanel {
             MainActor.assumeIsolated {
                 guard let self, self.closeAnimationID == animationID else { return }
                 self.isAnimatingEntrance = false
+                self.pendingPanelTargetFrame = nil
             }
         })
 
@@ -379,6 +447,8 @@ final class QuickAccessWindow: NSPanel {
     override func close() {
         guard !isClosing else { return }
         isClosing = true
+        isHiddenForCapture = false
+        pendingPanelTargetFrame = nil
         ignoresMouseEvents = true
         alphaValueBeforeDrag = nil
         let animationID = UUID()
@@ -472,13 +542,15 @@ final class QuickAccessWindow: NSPanel {
         isAnimatingEntrance = false
         let transitionWindow = self.transitionWindow
         self.transitionWindow = nil
-        transitionWindow?.orderOut(nil)
+        transitionWindow?.cancelAndOrderOut()
     }
 
     /// Evict this preview off-screen to the left with a slide animation.
     func slideOffLeftAndClose() {
         guard !isClosing else { return }
         isClosing = true
+        isHiddenForCapture = false
+        pendingPanelTargetFrame = nil
         ignoresMouseEvents = true
         alphaValueBeforeDrag = nil
         let animationID = UUID()
@@ -520,6 +592,28 @@ final class QuickAccessWindow: NSPanel {
             stackCount: count
         )
 
+        if let activeTransition = transitionWindow {
+            setFrame(newFrame, display: false)
+            if activeTransition.targetFrame != newFrame {
+                if animated {
+                    animateEntranceTransition(activeTransition, to: newFrame, duration: 0.25)
+                } else {
+                    cancelEntranceTransition()
+                    if !isHiddenForCapture {
+                        animationBehavior = .none
+                        alphaValue = 1
+                        orderFrontRegardless()
+                        scheduleAutoDismissTimerIfNeeded()
+                    }
+                }
+            }
+            return
+        }
+
+        if isAnimatingEntrance {
+            pendingPanelTargetFrame = newFrame
+        }
+
         if animated {
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.25
@@ -559,8 +653,11 @@ final class QuickAccessWindow: NSPanel {
 @MainActor
 private final class QuickAccessTransitionWindow: NSPanel {
     private let imageView: NSImageView
+    private(set) var targetFrame: NSRect
+    private var animationGeneration: UInt64 = 0
 
     init(image: NSImage, frame: NSRect) {
+        self.targetFrame = frame
         imageView = NSImageView(frame: NSRect(origin: .zero, size: frame.size))
         imageView.image = image
         imageView.imageScaling = .scaleProportionallyUpOrDown
@@ -581,7 +678,8 @@ private final class QuickAccessTransitionWindow: NSPanel {
         level = .floating
         isOpaque = false
         backgroundColor = .clear
-        hasShadow = true
+        hasShadow = false
+        animationBehavior = .none
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         hidesOnDeactivate = false
         contentView = imageView
@@ -592,11 +690,28 @@ private final class QuickAccessTransitionWindow: NSPanel {
         orderFrontRegardless()
     }
 
-    func animate(to targetFrame: NSRect, completion: @escaping () -> Void) {
+    func cancelAndOrderOut() {
+        animationGeneration &+= 1
+        orderOut(nil)
+    }
+
+    func animate(
+        to targetFrame: NSRect,
+        duration: TimeInterval = 0.48,
+        completion: @escaping @MainActor () -> Void
+    ) {
+        animationGeneration &+= 1
+        let generation = animationGeneration
+        self.targetFrame = targetFrame
         NSAnimationContext.runAnimationGroup({ context in
-            context.duration = 0.48
+            context.duration = duration
             context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 0.75, 0.2, 1)
             animator().setFrame(targetFrame, display: false)
-        }, completionHandler: completion)
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.animationGeneration == generation else { return }
+                completion()
+            }
+        })
     }
 }

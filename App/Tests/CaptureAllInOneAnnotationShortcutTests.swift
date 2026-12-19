@@ -518,7 +518,7 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         // Mimic CaptureAllInOneToolbarWindow.updateSelection(): layoutChrome() runs
         // repositionToolbar() BEFORE updateAnnotationOverlayIfPossible() calls update().
         let movedRect = CGRect(x: 120, y: 110, width: 200, height: 150)
-        overlay.repositionToolbar(selectionRect: movedRect, animated: false)
+        overlay.repositionToolbar(selectionRect: movedRect)
         overlay.update(
             sourceImage: try makeImage(size: movedRect.size),
             selectionRect: movedRect

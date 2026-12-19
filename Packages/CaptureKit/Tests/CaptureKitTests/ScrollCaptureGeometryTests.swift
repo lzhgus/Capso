@@ -58,4 +58,36 @@ struct ScrollCaptureGeometryTests {
 
         #expect(topLeft == CGRect(x: 100, y: 300, width: 800, height: 530))
     }
+
+    @Test("Border stroke sits strictly outside selectionRect without inward overlap or outer clipping")
+    func borderLayoutKeepsStrokeOutsideSelection() {
+        let selection = CGRect(x: 120, y: 180, width: 500, height: 340)
+        let lineWidth: CGFloat = 2.5
+        let outerMargin: CGFloat = 0.5
+
+        let layout = ScrollCaptureGeometry.borderLayout(
+            selectionRect: selection,
+            lineWidth: lineWidth,
+            outerMargin: outerMargin
+        )
+
+        // Window expands by lineWidth + outerMargin = 3pt on every side.
+        #expect(layout.windowFrame == selection.insetBy(dx: -3.0, dy: -3.0))
+
+        // Stroke path inset = lineWidth/2 + outerMargin = 1.75pt from window bounds.
+        let halfStroke = lineWidth / 2
+        let strokeInnerEdgeInWindow = layout.strokeRect.insetBy(dx: halfStroke, dy: halfStroke)
+        let strokeInnerEdgeInScreen = strokeInnerEdgeInWindow.offsetBy(
+            dx: layout.windowFrame.minX,
+            dy: layout.windowFrame.minY
+        )
+        #expect(strokeInnerEdgeInScreen == selection)
+
+        // Outer edge of the stroke stays inside window bounds with outerMargin headroom.
+        let strokeOuterEdgeInWindow = layout.strokeRect.insetBy(dx: -halfStroke, dy: -halfStroke)
+        let windowBounds = CGRect(origin: .zero, size: layout.windowFrame.size)
+        #expect(windowBounds.contains(strokeOuterEdgeInWindow))
+        #expect(strokeOuterEdgeInWindow.minX == outerMargin)
+        #expect(strokeOuterEdgeInWindow.minY == outerMargin)
+    }
 }
