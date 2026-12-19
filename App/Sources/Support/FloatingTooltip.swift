@@ -8,18 +8,16 @@ extension View {
     /// chrome: its panels sit at the screen-saver level, where a system `.help`
     /// tooltip ends up partly or fully covered by the panels.
     func floatingHelp(
-        _ resource: LocalizedStringResource,
-        placement: FloatingTooltipPlacement = .below
+        _ resource: LocalizedStringResource
     ) -> some View {
-        floatingHelp(verbatim: String(localized: resource), placement: placement)
+        floatingHelp(verbatim: String(localized: resource))
     }
 
     /// Same as `floatingHelp(_:)` for text that is already localized.
     func floatingHelp(
-        verbatim text: String,
-        placement: FloatingTooltipPlacement = .below
+        verbatim text: String
     ) -> some View {
-        modifier(FloatingHelpModifier(text: text, placement: placement))
+        modifier(FloatingHelpModifier(text: text))
     }
 
     /// How long the pointer has to rest on a control before its floating
@@ -35,23 +33,12 @@ extension EnvironmentValues {
     @Entry var floatingTooltipDelay: Duration = .milliseconds(600)
 }
 
-/// Where a floating tooltip goes relative to its control.
-enum FloatingTooltipPlacement: Sendable {
-    /// Centered below the control, or above it when there is no room below.
-    case below
-    /// Vertically centered beside the control's window, outside it: to the
-    /// right, or to the left when there is no room. Used for vertical rails,
-    /// where a tooltip below would cover the next button.
-    case besideWindow
-}
-
 /// Uses SwiftUI's own hover tracking, the same that drives the buttons' hover
 /// highlight, so the tooltip appears whenever the button reacts to the pointer.
 /// No `.help` here: it would show a second, system tooltip in normal windows.
 /// The text is still given to VoiceOver as a hint.
 private struct FloatingHelpModifier: ViewModifier {
     let text: String
-    let placement: FloatingTooltipPlacement
     @Environment(\.floatingTooltipDelay) private var delay
     @State private var anchor = FloatingTooltipAnchorReference()
 
@@ -64,7 +51,6 @@ private struct FloatingHelpModifier: ViewModifier {
                 if hovering {
                     FloatingTooltipController.shared.schedule(
                         text: text,
-                        placement: placement,
                         delay: delay,
                         for: view
                     )
@@ -121,8 +107,8 @@ final class FloatingTooltipAnchorView: NSView {
     }
 }
 
-/// Shows one floating tooltip at a time, after a short hover delay, placed as
-/// the control asks. Moving from one control to the next while a tooltip is
+/// Shows one floating tooltip at a time, after a short hover delay, placed
+/// below the control, or above it when there is no room below. Moving from one control to the next while a tooltip is
 /// up shows the next one right away, like system tooltips.
 @MainActor
 final class FloatingTooltipController {
@@ -134,19 +120,17 @@ final class FloatingTooltipController {
     private static let warmInterval: TimeInterval = 0.5
 
     private weak var anchor: NSView?
-    private var placement: FloatingTooltipPlacement = .below
     private var pendingShow: Task<Void, Never>?
     private var panel: NSPanel?
     private var hostingView: NSHostingView<FloatingTooltipLabel>?
     private var eventMonitor: Any?
     private var lastHoverHide: Date?
 
-    func schedule(text: String, placement: FloatingTooltipPlacement, delay: Duration, for anchor: NSView) {
+    func schedule(text: String, delay: Duration, for anchor: NSView) {
         let wasShowing = panel?.isVisible == true
         hide()
         let isWarm = wasShowing || lastHoverHide.map { Date().timeIntervalSince($0) < Self.warmInterval } == true
         self.anchor = anchor
-        self.placement = placement
         // Watch for clicks from the start, so a click while the tooltip is
         // still pending cancels it too.
         installEventMonitor()
@@ -203,25 +187,12 @@ final class FloatingTooltipController {
 
         let anchorRect = window.convertToScreen(anchor.convert(anchor.bounds, to: nil))
         let screenFrame = (window.screen ?? NSScreen.main)?.visibleFrame ?? anchorRect.insetBy(dx: -1000, dy: -1000)
-        var origin: NSPoint
-        switch placement {
-        case .below:
-            origin = NSPoint(
-                x: anchorRect.midX - size.width / 2,
-                y: anchorRect.minY - size.height - Self.gap
-            )
-            if origin.y < screenFrame.minY {
-                origin.y = anchorRect.maxY + Self.gap
-            }
-        case .besideWindow:
-            let windowFrame = window.frame
-            origin = NSPoint(
-                x: windowFrame.maxX + Self.gap,
-                y: anchorRect.midY - size.height / 2
-            )
-            if origin.x + size.width > screenFrame.maxX {
-                origin.x = windowFrame.minX - Self.gap - size.width
-            }
+        var origin = NSPoint(
+            x: anchorRect.midX - size.width / 2,
+            y: anchorRect.minY - size.height - Self.gap
+        )
+        if origin.y < screenFrame.minY {
+            origin.y = anchorRect.maxY + Self.gap
         }
         origin.x = min(max(origin.x, screenFrame.minX + 4), screenFrame.maxX - size.width - 4)
         origin.y = min(max(origin.y, screenFrame.minY + 4), screenFrame.maxY - size.height - 4)

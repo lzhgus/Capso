@@ -196,6 +196,7 @@ struct AnnotationToolbarSegmentedControl<Option: Hashable, Label: View>: View {
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(Text(verbatim: itemHelp(option)))
                 .floatingHelp(verbatim: itemHelp(option))
             }
         }

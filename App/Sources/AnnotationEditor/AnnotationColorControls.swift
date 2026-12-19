@@ -8,6 +8,8 @@ struct AnnotationColorControls: View {
     var swatchSize: CGFloat = 19
     var spacing: CGFloat = 3
     var selectedRingColor: Color = .accentColor
+    /// Raise this when the controls sit in a window above the system color panel's own level.
+    var colorPanelLevel: NSWindow.Level = .floating
 
     @State private var sampler: NSColorSampler?
     @StateObject private var colorPanel = AnnotationColorPanelController()
@@ -72,7 +74,7 @@ struct AnnotationColorControls: View {
     }
 
     private func showCustomColorPanel() {
-        colorPanel.show(initialColor: currentColor.nsColor) { color in
+        colorPanel.show(initialColor: currentColor.nsColor, level: colorPanelLevel) { color in
             currentColor = AnnotationColor(nsColor: color)
         }
     }
@@ -105,16 +107,18 @@ struct AnnotationColorControls: View {
 private final class AnnotationColorPanelController: NSObject, ObservableObject {
     private var onChange: ((NSColor) -> Void)?
 
-    func show(initialColor: NSColor, onChange: @escaping (NSColor) -> Void) {
+    func show(initialColor: NSColor, level: NSWindow.Level, onChange: @escaping (NSColor) -> Void) {
         self.onChange = onChange
 
         let panel = NSColorPanel.shared
         panel.showsAlpha = false
+        panel.level = level
         panel.color = initialColor
         panel.setTarget(self)
         panel.setAction(#selector(colorChanged(_:)))
-        panel.makeKeyAndOrderFront(nil)
+        // Only an active app can give this panel the keyboard, so activate first.
         NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
     }
 
     @objc private func colorChanged(_ sender: NSColorPanel) {
