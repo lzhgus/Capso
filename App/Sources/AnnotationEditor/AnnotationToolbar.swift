@@ -124,7 +124,7 @@ struct AnnotationToolbar: View {
                     selection: $arrowHead,
                     itemWidth: 34,
                     help: "Arrow Style",
-                    itemHelp: { _ in String(localized: "Arrow Style") }
+                    itemHelp: { $0.localizedName }
                 ) { style in
                     ArrowHeadGlyph(style: style)
                 }
@@ -318,6 +318,17 @@ extension AnnotationTool {
         case .counter: return String(localized: "Counter")
         case .highlighter: return String(localized: "Highlighter")
         case .spotlight: return String(localized: "Spotlight")
+        }
+    }
+}
+
+extension ArrowHeadStyle {
+    var localizedName: String {
+        switch self {
+        case .standard: return String(localized: "Standard Arrow")
+        case .filled: return String(localized: "Filled Arrow")
+        case .double: return String(localized: "Double Arrow")
+        case .tapered: return String(localized: "Tapered Arrow")
         }
     }
 }

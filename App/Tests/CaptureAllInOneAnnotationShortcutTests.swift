@@ -70,8 +70,7 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         defer { overlay.close() }
         overlay.show(
             sourceImage: try makeImage(size: CGSize(width: 240, height: 160)),
-            selectionRect: CGRect(x: 100, y: 100, width: 240, height: 160),
-            avoidingFrame: nil
+            selectionRect: CGRect(x: 100, y: 100, width: 240, height: 160)
         )
 
         let document = try XCTUnwrap(overlay.annotationDocument)
@@ -99,8 +98,7 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         defer { overlay.close() }
         overlay.show(
             sourceImage: try makeImage(size: CGSize(width: 240, height: 160)),
-            selectionRect: CGRect(x: 100, y: 100, width: 240, height: 160),
-            avoidingFrame: nil
+            selectionRect: CGRect(x: 100, y: 100, width: 240, height: 160)
         )
 
         let event = try commandEvent(
@@ -170,8 +168,7 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         defer { overlay.close() }
         overlay.show(
             sourceImage: try makeImage(size: CGSize(width: 240, height: 160)),
-            selectionRect: CGRect(x: 100, y: 100, width: 240, height: 160),
-            avoidingFrame: nil
+            selectionRect: CGRect(x: 100, y: 100, width: 240, height: 160)
         )
 
         let document = try XCTUnwrap(overlay.annotationDocument)
@@ -467,6 +464,133 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(50))
         }
         XCTAssertEqual(try store.count(filter: .screenshots), 1)
+    }
+
+    // MARK: - Escape
+
+    func testEscapeLadderOrder() {
+        func resolve(editing: Bool = false, colorPanel: Bool = false, external: Bool = false, selected: Bool = false)
+            -> AllInOneEscapeAction {
+            .resolve(
+                isEditingText: editing,
+                isColorPanelVisible: colorPanel,
+                isExternalWindowKey: external,
+                hasSelectedObject: selected
+            )
+        }
+        XCTAssertEqual(resolve(editing: true, colorPanel: true, external: true, selected: true), .commitText)
+        XCTAssertEqual(resolve(editing: true), .commitText)
+        XCTAssertEqual(resolve(colorPanel: true, external: true, selected: true), .closeColorPanel)
+        // The color panel is open but never became key.
+        XCTAssertEqual(resolve(colorPanel: true, selected: true), .closeColorPanel)
+        XCTAssertEqual(resolve(colorPanel: true), .closeColorPanel)
+        XCTAssertEqual(resolve(external: true, selected: true), .passThrough)
+        XCTAssertEqual(resolve(external: true), .passThrough)
+        XCTAssertEqual(resolve(selected: true), .clearSelection)
+        XCTAssertEqual(resolve(), .cancelCapture)
+    }
+
+    func testEscapeClosesAVisibleColorPanelWhileTheCanvasIsKey() throws {
+        for hasSelection in [false, true] {
+            let toolbar = try makeFrozenToolbar()
+            defer { toolbar.close() }
+            var cancelCount = 0
+            toolbar.onCancel = { cancelCount += 1 }
+            toolbar.show()
+            let document = try XCTUnwrap(toolbar.annotationOverlay?.annotationDocument)
+            document.addObject(RectangleObject(rect: CGRect(x: 20, y: 30, width: 80, height: 50)))
+            if !hasSelection { document.clearSelection() }
+
+            let colorPanel = NSColorPanel.shared
+            colorPanel.level = CaptureAllInOneToolbarWindow.colorPanelLevel
+            colorPanel.orderFront(nil)
+            let canvasWindow = try XCTUnwrap(toolbar.annotationOverlay?.canvasWindow)
+            canvasWindow.makeKey()
+            XCTAssertTrue(colorPanel.isVisible)
+            XCTAssertTrue(canvasWindow.isKeyWindow)
+
+            try sendEscape()
+            XCTAssertFalse(colorPanel.isVisible)
+            XCTAssertEqual(cancelCount, 0)
+            XCTAssertEqual(document.objects.count, 1)
+            XCTAssertEqual(document.selectedObject != nil, hasSelection)
+            XCTAssertTrue(canvasWindow.isKeyWindow)
+        }
+    }
+
+    func testEscapeDeselectsBeforeCancellingCapture() throws {
+        let toolbar = try makeFrozenToolbar()
+        defer { toolbar.close() }
+        var cancelCount = 0
+        toolbar.onCancel = { cancelCount += 1 }
+        toolbar.show()
+
+        let document = try XCTUnwrap(toolbar.annotationOverlay?.annotationDocument)
+        document.addObject(RectangleObject(rect: CGRect(x: 20, y: 30, width: 80, height: 50)))
+
+        try sendEscape()
+        XCTAssertNil(document.selectedObject)
+        XCTAssertEqual(document.objects.count, 1)
+        XCTAssertEqual(cancelCount, 0)
+
+        try sendEscape(isRepeat: true)
+        XCTAssertEqual(cancelCount, 0, "Holding Esc must not go on to cancel the capture")
+
+        try sendEscape()
+        XCTAssertEqual(cancelCount, 1)
+    }
+
+    func testEscapeInTheColorPanelDoesNotCancelCapture() throws {
+        let toolbar = try makeFrozenToolbar()
+        defer { toolbar.close() }
+        var cancelled = false
+        toolbar.onCancel = { cancelled = true }
+        toolbar.show()
+
+        let colorPanel = NSColorPanel.shared
+        colorPanel.level = CaptureAllInOneToolbarWindow.colorPanelLevel
+        NSApp.activate(ignoringOtherApps: true)
+        colorPanel.makeKeyAndOrderFront(nil)
+        let deadline = Date(timeIntervalSinceNow: 2)
+        while !colorPanel.isKeyWindow, Date() < deadline {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        }
+        try XCTSkipUnless(colorPanel.isKeyWindow, "The test host could not be activated")
+
+        try sendEscape()
+        XCTAssertFalse(cancelled)
+        XCTAssertFalse(colorPanel.isVisible, "Esc closes the color panel")
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        XCTAssertEqual(toolbar.annotationOverlay?.canvasWindow?.isKeyWindow, true)
+
+        toolbar.close()
+        XCTAssertEqual(colorPanel.level, .floating)
+    }
+
+    private func sendEscape(isRepeat: Bool = false) throws {
+        NSApp.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: try XCTUnwrap(NSApp.keyWindow).windowNumber,
+            context: nil,
+            characters: "\u{1B}",
+            charactersIgnoringModifiers: "\u{1B}",
+            isARepeat: isRepeat,
+            keyCode: 53
+        )))
+    }
+
+    private func makeFrozenToolbar() throws -> CaptureAllInOneToolbarWindow {
+        let screen = try XCTUnwrap(NSScreen.main)
+        return CaptureAllInOneToolbarWindow(
+            selectionRect: CGRect(x: 100, y: 300, width: 320, height: 220),
+            screen: screen,
+            presets: [.freeform],
+            activePreset: .freeform,
+            frozenImage: try makeImage(size: screen.frame.size)
+        )
     }
 
     private func makeImage(size: CGSize) throws -> CGImage {

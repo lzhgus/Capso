@@ -858,22 +858,6 @@ final class CaptureCoordinator {
             self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
             self.recordingCoordinator?.startRecordingFlow(withSelectedArea: rect, screen: screen)
         }
-        toolbar.onAnnotate = { [weak self] rect in
-            guard let self else { return }
-            if self.handleFrozenAllInOneAction(
-                rect: rect,
-                screen: screen,
-                frozenImage: frozenImage,
-                action: .inlineAnnotate
-            ) {
-                return
-            }
-            self.dismissAllInOneToolbar()
-            self.dismissFreezeWindows()
-            self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
-            self.pendingAction = .inlineAnnotate
-            self.performAreaCapture(rect: rect, screen: screen)
-        }
         toolbar.onCopy = { [weak self] rect in
             guard let self else { return }
             if self.handleFrozenAllInOneAction(
