@@ -2183,6 +2183,12 @@ final class EditorCoordinator {
                 try publishRecording(staging)
                 return file
             }.value
+            guard ExportedFile(destination) == file else {
+                if let previous = savedRecording, ExportedFile(previous.url) != previous.file {
+                    savedRecording = nil
+                }
+                throw EditorServiceError.recordingExportChanged
+            }
             savedRecording = (exportedProject, destination, file)
         }
         lastExportBanner = ExportCompletionBanner(

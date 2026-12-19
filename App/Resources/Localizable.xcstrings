@@ -54843,6 +54843,76 @@
         }
       }
     },
+    "The exported file changed or is no longer available. Save the recording again with a different name." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die exportierte Datei wurde geändert oder ist nicht mehr verfügbar. Sichere die Aufnahme erneut unter einem anderen Namen."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "El archivo exportado ha cambiado o ya no está disponible. Vuelve a guardar la grabación con otro nombre."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le fichier exporté a été modifié ou n’est plus disponible. Enregistrez à nouveau l’enregistrement sous un autre nom."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il file esportato è stato modificato o non è più disponibile. Salva di nuovo la registrazione con un altro nome."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "書き出したファイルが変更されたか、利用できなくなりました。別の名前で録画を保存し直してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "내보낸 파일이 변경되었거나 더 이상 사용할 수 없습니다. 다른 이름으로 녹화를 다시 저장하세요."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O arquivo exportado foi alterado ou não está mais disponível. Salve a gravação novamente com outro nome."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Экспортированный файл изменён или больше недоступен. Сохраните запись ещё раз под другим именем."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dışa aktarılan dosya değişti veya artık kullanılamıyor. Kaydı farklı bir adla yeniden kaydedin."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导出的文件已被更改或无法访问。请换个文件名重新保存录屏。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "輸出的檔案已更改或無法存取。請用其他檔名重新儲存螢幕錄影。"
+          }
+        }
+      }
+    },
     "The first frame is included. Append a strip when the next subtitle appears." : {
       "localizations" : {
         "de" : {

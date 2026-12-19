@@ -87,6 +87,11 @@ final class RecordingEditorPresentationTests: XCTestCase {
             let destination = directory.appendingPathComponent("result." + format.rawValue)
             let editor = makeEditor(source: source, duration: 0.4, recording: true)
             defer { editor.closeEditor() }
+            // Exercise both the first save and replacement of a previous successful save.
+            if format == .gif {
+                _ = try await editor.exportVideo(format: format, quality: .maximum, destination: destination)
+                XCTAssertFalse(editor.hasUnsavedRecording)
+            }
             editor.publishRecording = { staging in
                 try staging.commit()
                 // A different writer replaces the file before the publishing task can return.
@@ -94,9 +99,14 @@ final class RecordingEditorPresentationTests: XCTestCase {
                 try bytes.write(to: staging.destination, options: .atomic)
             }
 
-            let result = try await editor.exportVideo(format: format, quality: .maximum, destination: destination)
-            XCTAssertEqual(result, destination)
+            do {
+                _ = try await editor.exportVideo(format: format, quality: .maximum, destination: destination)
+                XCTFail("The destination no longer contains this recording")
+            } catch EditorServiceError.recordingExportChanged {}
+            XCTAssertTrue(editor.hasUnsavedRecording)
             XCTAssertTrue(editor.needsRecordingSave)
+            XCTAssertNil(editor.lastExportBanner)
+            XCTAssertFalse(editor.isExporting)
             XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
             try FileManager.default.removeItem(at: destination)
             XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [])
