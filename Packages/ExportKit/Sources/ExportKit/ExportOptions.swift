@@ -1,6 +1,7 @@
 // Packages/ExportKit/Sources/ExportKit/ExportOptions.swift
 import Foundation
 import CoreMedia
+import EditorKit
 import SharedKit
 
 public enum ExportFormat: String, Sendable {
@@ -16,19 +17,23 @@ public struct ExportOptions: Sendable {
     public let destination: URL
     /// Optional time range to export. When set, only this portion of the source is exported.
     public let timeRange: CMTimeRange?
+    /// Per-track volume and mute for MP4 exports. Tracks without an entry play at full volume.
+    public let audioMix: [AudioTrackMix]
 
     public init(
         format: ExportFormat,
         quality: ExportQuality,
         codec: VideoCodec = .h264,
         destination: URL,
-        timeRange: CMTimeRange? = nil
+        timeRange: CMTimeRange? = nil,
+        audioMix: [AudioTrackMix] = []
     ) {
         self.format = format
         self.quality = quality
         self.codec = codec
         self.destination = destination
         self.timeRange = timeRange
+        self.audioMix = audioMix
     }
 }
 

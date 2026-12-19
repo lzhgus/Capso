@@ -61,6 +61,23 @@ struct EditorPlaybackControls: View {
             .buttonStyle(.bordered)
             .controlSize(.small)
 
+            HStack(spacing: 4) {
+                Button { coordinator.undo() } label: {
+                    Label("Undo", systemImage: "arrow.uturn.backward")
+                }
+                .disabled(!coordinator.canUndo)
+                .help("Undo")
+
+                Button { coordinator.redo() } label: {
+                    Label("Redo", systemImage: "arrow.uturn.forward")
+                }
+                .disabled(!coordinator.canRedo)
+                .help("Redo")
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+
             Spacer()
 
             if coordinator.isExporting {

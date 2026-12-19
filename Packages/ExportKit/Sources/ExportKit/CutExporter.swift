@@ -8,6 +8,7 @@ public enum CutExporter {
         trimRegions: [TrimRegion],
         quality: ExportQuality,
         codec: VideoCodec = .h264,
+        audioMix: [AudioTrackMix] = [],
         destination: URL,
         progress: (@Sendable (Double) -> Void)? = nil,
         status: (@Sendable (ExportStatus) -> Void)? = nil
@@ -17,6 +18,7 @@ public enum CutExporter {
             trimRegions: trimRegions,
             quality: quality,
             codec: codec,
+            audioMix: audioMix,
             destination: destination,
             progress: progress,
             status: status

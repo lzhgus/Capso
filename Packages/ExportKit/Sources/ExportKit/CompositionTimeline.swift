@@ -56,13 +56,15 @@ public struct CompositionTimeline: Sendable, Equatable {
 extension CompositionTimeline {
     struct BuiltComposition {
         let composition: AVMutableComposition
+        /// `sourceIndex` is the track's position among the source's audio tracks.
+        let audioTracks: [(track: AVMutableCompositionTrack, sourceIndex: Int)]
         let timeline: CompositionTimeline
         let duration: CMTime
     }
 
     /// Builds a composition holding only `keptRanges` of the first video track and
-    /// every audio track. The returned timeline is derived from the `CMTime`s that
-    /// were actually inserted, so it can't drift from the composition.
+    /// every audio track that overlaps them. The returned timeline is derived from the
+    /// `CMTime`s that were actually inserted, so it can't drift from the composition.
     static func buildComposition(
         from asset: AVURLAsset,
         keptRanges: [TrimRegion.TimeRange]
@@ -93,7 +95,9 @@ extension CompositionTimeline {
         }
 
         let composition = AVMutableComposition()
-        for sourceTrack in [sourceVideo] + (try await asset.loadTracks(withMediaType: .audio)) {
+        var audioTracks: [(track: AVMutableCompositionTrack, sourceIndex: Int)] = []
+        let sourceAudio = try await asset.loadTracks(withMediaType: .audio)
+        for (sourceTrack, audioIndex) in [(sourceVideo, nil)] + sourceAudio.enumerated().map({ ($1, $0 as Int?) }) {
             guard let track = composition.addMutableTrack(
                 withMediaType: sourceTrack.mediaType,
                 preferredTrackID: kCMPersistentTrackID_Invalid
@@ -106,15 +110,24 @@ extension CompositionTimeline {
             // Tracks may start later or end earlier than the asset; keep each one in
             // sync by only inserting the part that exists, at its own offset.
             let available = try await sourceTrack.load(.timeRange)
+            var isEmpty = true
             for (range, at) in placements {
                 let part = range.intersection(available)
                 guard part.duration > .zero else { continue }
                 try track.insertTimeRange(part, of: sourceTrack, at: at + (part.start - range.start))
+                isEmpty = false
+            }
+            guard let audioIndex else { continue }
+            if isEmpty {
+                composition.removeTrack(track)
+            } else {
+                audioTracks.append((track, audioIndex))
             }
         }
 
         return BuiltComposition(
             composition: composition,
+            audioTracks: audioTracks,
             timeline: CompositionTimeline(segments: segments),
             duration: cursor
         )

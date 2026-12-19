@@ -205,6 +205,131 @@ struct SinglePassExportTests {
         #expect(second > 0.2, "\(second)")
     }
 
+    private static func tone(_ track: Int, _ time: Double) -> Float {
+        Float(0.5 * sin(2 * .pi * (track == 0 ? 440 : 880) * time))
+    }
+
+    @Test("Muting a track silences only that track", arguments: [false, true])
+    func mutedTrack(composited: Bool) async throws {
+        let source = try await DualAudioFixture.make(durationSeconds: 2, audio: { track, time in
+            track == (time < 1 ? 0 : 1) ? Self.tone(track, time) : 0
+        })
+        let dest = temporaryURL()
+        defer { [source, dest].forEach { try? FileManager.default.removeItem(at: $0) } }
+        let mix = [
+            AudioTrackMix(id: 0, label: "System Audio"),
+            AudioTrackMix(id: 1, label: "Microphone", isMuted: true),
+        ]
+
+        if composited {
+            _ = try await CompositorExporter.export(
+                source: source, project: project(source: source), cursorTimeline: nil,
+                zoomInterpolator: nil, destination: dest, quality: .maximum, audioMix: mix
+            )
+        } else {
+            _ = try await VideoExporter.export(source: source, options: ExportOptions(
+                format: .mp4, quality: .maximum, destination: dest, audioMix: mix
+            ))
+        }
+        #expect(try await inspect(dest).audioTracks == 1)
+        // The second track takes over at 1.0 s, or at 0.5 s once 0.5–1.0 s is cut.
+        let handover = composited ? 0.5 : 1.0
+        let first = try await rms(of: dest, from: 0.1, to: handover - 0.1)
+        let second = try await rms(of: dest, from: handover + 0.1, to: handover + 0.9)
+        #expect(first > 0.2, "\(first)")
+        #expect(second < 0.005, "\(second)")
+    }
+
+    @Test("Volume scales a track's level", arguments: [1, 2])
+    func attenuatedTrack(audioTracks: Int) async throws {
+        let source = try await DualAudioFixture.make(
+            audioTrackCount: audioTracks, durationSeconds: 1,
+            audio: { track, time in track == 0 ? Self.tone(track, time) : 0 }
+        )
+        let full = temporaryURL(), quiet = temporaryURL()
+        defer { [source, full, quiet].forEach { try? FileManager.default.removeItem(at: $0) } }
+
+        for (dest, volume) in [(full, 1.0), (quiet, 0.25)] {
+            _ = try await VideoExporter.export(source: source, options: ExportOptions(
+                format: .mp4, quality: .maximum, destination: dest,
+                audioMix: [AudioTrackMix(id: 0, label: "Audio", volume: volume)]
+            ))
+        }
+        let ratio = try await rms(of: quiet, from: 0.2, to: 0.8) / rms(of: full, from: 0.2, to: 0.8)
+        #expect(abs(ratio - 0.25) < 0.03, "\(ratio)")
+    }
+
+    @Test("Muting everything exports no audio track", arguments: [1, 2], [false, true])
+    func everythingMuted(audioTracks: Int, composited: Bool) async throws {
+        let source = try await DualAudioFixture.make(
+            audioTrackCount: audioTracks, durationSeconds: 2, audio: Self.tone
+        )
+        let dest = temporaryURL()
+        defer { [source, dest].forEach { try? FileManager.default.removeItem(at: $0) } }
+        let mix = (0..<audioTracks).map { AudioTrackMix(id: $0, label: "", isMuted: true) }
+
+        if composited {
+            _ = try await CompositorExporter.export(
+                source: source, project: project(source: source), cursorTimeline: nil,
+                zoomInterpolator: nil, destination: dest, quality: .maximum, audioMix: mix
+            )
+        } else {
+            _ = try await VideoExporter.export(source: source, options: ExportOptions(
+                format: .mp4, quality: .maximum, destination: dest, audioMix: mix
+            ))
+        }
+        let media = try await inspect(dest)
+        #expect(media.videoTracks == 1)
+        #expect(media.audioTracks == 0)
+    }
+
+    @Test("A cut that removes all of the audio still exports")
+    func cutAvoidsAudio() async throws {
+        let source = try await DualAudioFixture.make(
+            durationSeconds: 2, audioRange: 0...0.5, audio: Self.tone
+        )
+        let dest = temporaryURL()
+        defer { [source, dest].forEach { try? FileManager.default.removeItem(at: $0) } }
+
+        _ = try await CutExporter.exportMP4(
+            source: source, trimRegions: [TrimRegion(startTime: 0, endTime: 1)],
+            quality: .maximum, destination: dest
+        )
+        let media = try await inspect(dest)
+        #expect(media.audioTracks == 0)
+        #expect(abs(media.duration - 1) < 0.05)
+    }
+
+    @Test("Volumes follow the source track when an earlier one is cut away")
+    func mixAfterRemovedTrack() async throws {
+        // Track 0 only covers the part that is cut, leaving source track 1 alone.
+        let source = try await DualAudioFixture.make(
+            durationSeconds: 2, audioRanges: [0...0.5, 0...2], audio: Self.tone
+        )
+        let full = temporaryURL(), quiet = temporaryURL()
+        defer { [source, full, quiet].forEach { try? FileManager.default.removeItem(at: $0) } }
+        let cut = [TrimRegion(startTime: 0, endTime: 1)]
+
+        let built = try await CompositionTimeline.buildComposition(
+            from: AVURLAsset(url: source), keptRanges: [.init(start: 1, end: 2)]
+        )
+        #expect(built.audioTracks.map(\.sourceIndex) == [1])
+        #expect(try await built.composition.loadTracks(withMediaType: .audio).count == 1)
+
+        for (dest, volume) in [(full, 1.0), (quiet, 0.25)] {
+            _ = try await CutExporter.exportMP4(
+                source: source, trimRegions: cut, quality: .maximum,
+                audioMix: [
+                    AudioTrackMix(id: 0, label: "System Audio", isMuted: true),
+                    AudioTrackMix(id: 1, label: "Microphone", volume: volume),
+                ],
+                destination: dest
+            )
+        }
+        let ratio = try await rms(of: quiet, from: 0.2, to: 0.8) / rms(of: full, from: 0.2, to: 0.8)
+        #expect(abs(ratio - 0.25) < 0.03, "\(ratio)")
+    }
+
     private func rms(of url: URL, from start: Double, to end: Double) async throws -> Double {
         let asset = AVURLAsset(url: url)
         let track = try #require(try await asset.loadTracks(withMediaType: .audio).first)

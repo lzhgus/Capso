@@ -582,12 +582,14 @@ final class RecordingWriter: @unchecked Sendable {
         if config.captureSystemAudio {
             let ai = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
             ai.expectsMediaDataInRealTime = true
+            ai.metadata = RecordingAudioTrackMetadata.systemAudio.items
             if w.canAdd(ai) { w.add(ai); sysAudioInput = ai }
         } else { sysAudioInput = nil }
 
         if config.captureMicrophone {
             let ai = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
             ai.expectsMediaDataInRealTime = true
+            ai.metadata = RecordingAudioTrackMetadata.microphone.items
             if w.canAdd(ai) { w.add(ai); micAudioInput = ai }
         } else { micAudioInput = nil }
 

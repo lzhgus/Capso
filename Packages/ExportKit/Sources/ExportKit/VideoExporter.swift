@@ -22,6 +22,7 @@ public enum VideoExporter {
                 codec: options.codec,
                 destination: options.destination,
                 timeRange: options.timeRange,
+                audioMix: options.audioMix,
                 progress: progress,
                 status: status
             )

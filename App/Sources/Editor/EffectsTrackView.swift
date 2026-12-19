@@ -147,6 +147,7 @@ struct EffectsTrackView: View {
                 Menu("Zoom Level") {
                     ForEach([1.25, 1.5, 1.8, 2.0, 2.5, 3.0], id: \.self) { level in
                         Button(String(format: "%.1fx", level)) {
+                            coordinator.endEditTransaction()
                             coordinator.setZoomLevel(id: segment.id, level: level)
                         }
                     }
@@ -216,7 +217,7 @@ struct EffectsTrackView: View {
                             coordinator.resizeCutRegion(id: cut.id, newEnd: state.endTime + delta)
                         }
                     }
-                    .onEnded { _ in activeDrag = nil }
+                    .onEnded { _ in endDrag() }
             )
             .onHover { hovering in
                 if hovering { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
@@ -231,7 +232,7 @@ struct EffectsTrackView: View {
                 let state = dragState(id: cut.id, action: .move, startTime: cut.startTime, endTime: cut.endTime)
                 coordinator.moveCutRegion(id: cut.id, to: state.startTime + timeDelta(for: value.translation.width, in: trackWidth))
             }
-            .onEnded { _ in activeDrag = nil }
+            .onEnded { _ in endDrag() }
     }
 
     private func resizeHandle(
@@ -254,7 +255,7 @@ struct EffectsTrackView: View {
                             coordinator.resizeEffectSegment(id: segment.id, newEnd: state.endTime + delta)
                         }
                     }
-                    .onEnded { _ in activeDrag = nil }
+                    .onEnded { _ in endDrag() }
             )
             .onHover { hovering in
                 if hovering { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
@@ -269,7 +270,7 @@ struct EffectsTrackView: View {
                 let state = dragState(id: segment.id, action: .move, startTime: segment.startTime, endTime: segment.endTime)
                 coordinator.moveEffectSegment(id: segment.id, to: state.startTime + timeDelta(for: value.translation.width, in: trackWidth))
             }
-            .onEnded { _ in activeDrag = nil }
+            .onEnded { _ in endDrag() }
     }
 
     private func resizeHandleChrome(isSelected: Bool) -> some View {
@@ -287,12 +288,19 @@ struct EffectsTrackView: View {
             .padding(.vertical, -2)
     }
 
+    private func endDrag() {
+        activeDrag = nil
+        coordinator.endEditTransaction()
+    }
+
+    /// Also opens the drag's undo transaction.
     private func dragState(
         id: UUID,
         action: TimelineDragAction,
         startTime: TimeInterval,
         endTime: TimeInterval
     ) -> TimelineDragState {
+        coordinator.beginEditTransaction()
         if let activeDrag, activeDrag.id == id, activeDrag.action == action {
             return activeDrag
         }

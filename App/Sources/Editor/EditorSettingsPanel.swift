@@ -24,6 +24,9 @@ struct EditorSettingsPanel: View {
                 backgroundSection
                 timelineEffectsSection
                 cursorSection
+                if coordinator.outputFormat == .mp4 && !coordinator.project.audioTracks.isEmpty {
+                    audioSection
+                }
                 exportSection
             }
             .padding(16)
@@ -39,14 +42,14 @@ struct EditorSettingsPanel: View {
             settingCard {
                 settingToggleRow(
                     "Enabled",
-                    isOn: $coordinator.project.backgroundStyle.enabled
+                    isOn: discreteBinding(\.backgroundStyle.enabled)
                 )
 
                 if coordinator.project.backgroundStyle.enabled {
                     cardDivider
 
                     // Color type picker
-                    settingPickerRow("Style", selection: $coordinator.project.backgroundStyle.colorType) {
+                    settingPickerRow("Style", selection: discreteBinding(\.backgroundStyle.colorType)) {
                         Text("Solid").tag(BackgroundColorType.solid)
                         Text("Gradient").tag(BackgroundColorType.gradient)
                         Text("Liquid Glass").tag(BackgroundColorType.liquidGlass)
@@ -64,7 +67,7 @@ struct EditorSettingsPanel: View {
                     // Padding — vertical layout for full-width slider
                     verticalSliderRow(
                         "Padding",
-                        value: $coordinator.project.backgroundStyle.padding,
+                        value: continuousBinding(\.backgroundStyle.padding),
                         range: 0...80,
                         unit: "px"
                     )
@@ -72,7 +75,7 @@ struct EditorSettingsPanel: View {
                     // Corner radius
                     verticalSliderRow(
                         "Corner Radius",
-                        value: $coordinator.project.backgroundStyle.cornerRadius,
+                        value: continuousBinding(\.backgroundStyle.cornerRadius),
                         range: 0...BackgroundStyle.maxCornerRadius,
                         unit: "px"
                     )
@@ -82,20 +85,20 @@ struct EditorSettingsPanel: View {
                     // Shadow
                     settingToggleRow(
                         "Shadow",
-                        isOn: $coordinator.project.backgroundStyle.shadowEnabled
+                        isOn: discreteBinding(\.backgroundStyle.shadowEnabled)
                     )
 
                     if coordinator.project.backgroundStyle.shadowEnabled {
                         verticalSliderRow(
                             "Shadow Radius",
-                            value: $coordinator.project.backgroundStyle.shadowRadius,
+                            value: continuousBinding(\.backgroundStyle.shadowRadius),
                             range: 0...30,
                             unit: "px"
                         )
 
                         verticalSliderRow(
                             "Shadow Opacity",
-                            value: $coordinator.project.backgroundStyle.shadowOpacity,
+                            value: continuousBinding(\.backgroundStyle.shadowOpacity),
                             range: 0...1,
                             unit: "",
                             precision: 2,
@@ -158,7 +161,7 @@ struct EditorSettingsPanel: View {
     private func colorPresetButton(_ color: CodableColor, label: LocalizedStringKey) -> some View {
         let isSelected = coordinator.project.backgroundStyle.solidColor == color
         return Button {
-            coordinator.project.backgroundStyle.solidColor = color
+            coordinator.mutateProject { $0.backgroundStyle.solidColor = color }
         } label: {
             VStack(spacing: 4) {
                 RoundedRectangle(cornerRadius: 4)
@@ -245,6 +248,8 @@ struct EditorSettingsPanel: View {
         let panel = NSColorPanel.shared
         panel.showsAlpha = false
         let current = coordinator.project.backgroundStyle.solidColor
+        // Assigning `color` fires the action, which would count as an edit.
+        panel.setTarget(nil)
         panel.color = NSColor(
             srgbRed: CGFloat(current.red),
             green: CGFloat(current.green),
@@ -268,7 +273,7 @@ struct EditorSettingsPanel: View {
             settingCard {
                 settingToggleRow(
                     "Smoothing",
-                    isOn: $coordinator.project.cursorSmoothing.enabled
+                    isOn: discreteBinding(\.cursorSmoothing.enabled)
                 )
 
                 if coordinator.project.cursorSmoothing.enabled {
@@ -286,9 +291,98 @@ struct EditorSettingsPanel: View {
             settingCard {
                 settingToggleRow(
                     "Hide when idle",
-                    isOn: $coordinator.project.hidesIdleCursor
+                    isOn: discreteBinding(\.hidesIdleCursor)
                 )
             }
+        }
+    }
+
+    // MARK: - Audio Section
+
+    private var audioSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionLabel("Audio")
+
+            settingCard {
+                ForEach(coordinator.project.audioTracks) { track in
+                    if track.id != coordinator.project.audioTracks.first?.id {
+                        cardDivider
+                    }
+                    audioTrackRow(track)
+                }
+            }
+            .disabled(coordinator.isExporting)
+        }
+    }
+
+    private func audioTrackRow(_ track: AudioTrackMix) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: audioTrackIcon(track))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 18)
+                    .accessibilityHidden(true)
+                audioTrackName(track)
+                    .font(.system(size: 13))
+                    .lineLimit(1)
+                Spacer()
+                Group {
+                    if track.isMuted {
+                        Text("Muted")
+                    } else {
+                        Text(verbatim: "\(Int((track.volume * 100).rounded()))%")
+                    }
+                }
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .foregroundStyle(.tertiary)
+
+                Button {
+                    coordinator.setAudioTrackMuted(id: track.id, isMuted: !track.isMuted)
+                } label: {
+                    Image(systemName: track.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        .font(.system(size: 11))
+                        .frame(width: 22, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(track.isMuted ? Color.red : Color.secondary)
+                .help(track.isMuted ? "Unmute" : "Mute")
+                .accessibilityLabel(track.isMuted ? Text("Unmute") : Text("Mute"))
+            }
+
+            Slider(
+                value: Binding(
+                    get: { coordinator.project.audioTracks.first { $0.id == track.id }?.volume ?? 1 },
+                    set: { coordinator.setAudioTrackVolume(id: track.id, volume: $0) }
+                ),
+                in: 0...1,
+                step: 0.05,
+                onEditingChanged: sliderEditingChanged
+            )
+            .controlSize(.small)
+            .disabled(track.isMuted)
+            .opacity(track.isMuted ? 0.45 : 1)
+            .accessibilityLabel(audioTrackName(track))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    private func audioTrackName(_ track: AudioTrackMix) -> Text {
+        switch track.label {
+        case "System Audio": Text("System Audio")
+        case "Microphone": Text("Microphone")
+        case "Audio": Text("Audio")
+        default: Text(verbatim: track.label)
+        }
+    }
+
+    private func audioTrackIcon(_ track: AudioTrackMix) -> String {
+        switch track.label {
+        case "System Audio": track.isMuted ? "speaker.slash" : "speaker.wave.2"
+        case "Microphone": track.isMuted ? "mic.slash" : "mic"
+        default: track.isMuted ? "waveform.slash" : "waveform"
         }
     }
 
@@ -332,6 +426,36 @@ struct EditorSettingsPanel: View {
         }
     }
 
+    // MARK: - Undoable Bindings
+
+    /// Every change is its own undo step.
+    private func discreteBinding<Value>(
+        _ keyPath: WritableKeyPath<RecordingProject, Value> & Sendable
+    ) -> Binding<Value> {
+        Binding(
+            get: { coordinator.project[keyPath: keyPath] },
+            set: { value in coordinator.mutateProject { $0[keyPath: keyPath] = value } }
+        )
+    }
+
+    /// Changes made during one slider drag share an undo step.
+    private func continuousBinding<Value>(
+        _ keyPath: WritableKeyPath<RecordingProject, Value> & Sendable
+    ) -> Binding<Value> {
+        Binding(
+            get: { coordinator.project[keyPath: keyPath] },
+            set: { value in coordinator.updateProject { $0[keyPath: keyPath] = value } }
+        )
+    }
+
+    private func sliderEditingChanged(_ isEditing: Bool) {
+        if isEditing {
+            coordinator.beginEditTransaction()
+        } else {
+            coordinator.endEditTransaction()
+        }
+    }
+
     // MARK: - Smoothing Preset
 
     private var smoothingPresetBinding: Binding<CursorSmoothingPreset> {
@@ -340,7 +464,7 @@ struct EditorSettingsPanel: View {
                 coordinator.project.cursorSmoothing.preset
             },
             set: { preset in
-                coordinator.project.cursorSmoothing = preset.config
+                coordinator.mutateProject { $0.cursorSmoothing = preset.config }
             }
         )
     }
@@ -689,7 +813,7 @@ struct EditorSettingsPanel: View {
                         .foregroundStyle(.tertiary)
                 }
             }
-            Slider(value: value, in: range, step: step)
+            Slider(value: value, in: range, step: step, onEditingChanged: sliderEditingChanged)
                 .controlSize(.small)
         }
         .padding(.horizontal, 14)
@@ -736,13 +860,27 @@ private final class ColorPanelBridge: NSObject {
 
     weak var coordinator: EditorCoordinator?
 
+    private override init() {
+        super.init()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(colorPanelWillClose),
+            name: NSWindow.willCloseNotification,
+            object: NSColorPanel.shared
+        )
+    }
+
+    @objc private func colorPanelWillClose() {
+        coordinator?.endEditTransaction()
+    }
+
     @objc func colorPanelColorChanged(_ sender: NSColorPanel) {
         guard let coordinator else { return }
         let ns = sender.color.usingColorSpace(.sRGB) ?? sender.color
-        coordinator.project.backgroundStyle.solidColor = CodableColor(
+        coordinator.setBackgroundColorFromPanel(CodableColor(
             red: Double(ns.redComponent),
             green: Double(ns.greenComponent),
             blue: Double(ns.blueComponent)
-        )
+        ))
     }
 }

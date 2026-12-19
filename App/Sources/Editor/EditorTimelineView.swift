@@ -135,8 +135,10 @@ struct EditorTimelineView: View {
                     // so we can convert directly to time with xToTime.
                     let newTime = xToTime(value.location.x, in: trackWidth)
                     let clamped = max(0, min(coordinator.duration, newTime))
+                    coordinator.beginEditTransaction()
                     onDrag(clamped)
                 }
+                .onEnded { _ in coordinator.endEditTransaction() }
         )
         .help(edge == .leading ? "Drag to trim start" : "Drag to trim end")
     }

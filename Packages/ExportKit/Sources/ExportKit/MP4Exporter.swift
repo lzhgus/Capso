@@ -1,6 +1,7 @@
 // Packages/ExportKit/Sources/ExportKit/MP4Exporter.swift
 import Foundation
 import AVFoundation
+import EditorKit
 import SharedKit
 
 enum MP4Exporter {
@@ -10,6 +11,7 @@ enum MP4Exporter {
         codec: VideoCodec = .h264,
         destination: URL,
         timeRange: CMTimeRange? = nil,
+        audioMix: [AudioTrackMix] = [],
         progress: (@Sendable (Double) -> Void)?,
         status: (@Sendable (ExportStatus) -> Void)?
     ) async throws -> URL {
@@ -18,6 +20,7 @@ enum MP4Exporter {
             timeRange: timeRange,
             quality: quality,
             codec: codec,
+            audioMix: audioMix,
             destination: destination,
             progress: progress,
             status: status
