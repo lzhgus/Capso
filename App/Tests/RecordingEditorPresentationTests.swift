@@ -1,6 +1,8 @@
 import AVFoundation
 import EditorKit
 import EffectsKit
+import ExportKit
+import ImageIO
 import SwiftUI
 import XCTest
 @testable import Capso
@@ -74,9 +76,41 @@ final class RecordingEditorPresentationTests: XCTestCase {
         }
     }
 
+    func testReplacementBeforeExportResumesCannotAuthorizeClosingTheFirstEditor() async throws {
+        let source = try EditorVideoFixture.make()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            try? FileManager.default.removeItem(at: source)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        for format in [ExportFormat.mp4, .gif] {
+            let destination = directory.appendingPathComponent("result." + format.rawValue)
+            let editor = makeEditor(source: source, duration: 0.4, recording: true)
+            defer { editor.closeEditor() }
+            editor.publishRecording = { staging in
+                try staging.commit()
+                // A different writer replaces the file before the publishing task can return.
+                let bytes = try Data(contentsOf: staging.destination)
+                try bytes.write(to: staging.destination, options: .atomic)
+            }
+
+            let result = try await editor.exportVideo(format: format, quality: .maximum, destination: destination)
+            XCTAssertEqual(result, destination)
+            XCTAssertTrue(editor.needsRecordingSave)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+            try FileManager.default.removeItem(at: destination)
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [])
+        }
+    }
+
     func testExportAndCloseProtectionUseTheSameEditWhileTelemetryLoads() async throws {
+        try await checkExportWhileEditing(format: .mp4)
+        try await checkExportWhileEditing(format: .gif)
+    }
+
+    private func checkExportWhileEditing(format: ExportFormat) async throws {
         let source = try EditorVideoFixture.make(frames: (0..<30).map { (Int64($0), 0x44) })
-        let output = source.deletingPathExtension().appendingPathExtension("mp4")
+        let output = source.deletingPathExtension().appendingPathExtension(format.rawValue)
         let gate = DispatchSemaphore(value: 0)
         defer {
             gate.signal()
@@ -94,14 +128,25 @@ final class RecordingEditorPresentationTests: XCTestCase {
             return CursorTelemetryData(recordingAreaWidth: 160, recordingAreaHeight: 120, events: [])
         })
         defer { editor.closeEditor() }
-        let export = Task { try await editor.exportVideo(format: .mp4, quality: .maximum, destination: output) }
+        let export = Task { try await editor.exportVideo(format: format, quality: .maximum, destination: output) }
         for _ in 0..<100 where !editor.isExporting { await Task.yield() }
         XCTAssertTrue(editor.isExporting)
         editor.addCut(at: 0.5)
         gate.signal()
         let url = try await export.value
-        let duration = try await AVURLAsset(url: url).load(.duration)
-        XCTAssertEqual(duration.seconds, 2, accuracy: 0.1)
+        if format == .gif {
+            let gif = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+            var seconds: Double = 0
+            for index in 0..<CGImageSourceGetCount(gif) {
+                let properties = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(gif, index, nil) as? [CFString: Any])
+                let metadata = try XCTUnwrap(properties[kCGImagePropertyGIFDictionary] as? [CFString: Any])
+                seconds += try XCTUnwrap(metadata[kCGImagePropertyGIFUnclampedDelayTime] as? Double)
+            }
+            XCTAssertEqual(seconds, 2, accuracy: 0.1)
+        } else {
+            let duration = try await AVURLAsset(url: url).load(.duration)
+            XCTAssertEqual(duration.seconds, 2, accuracy: 0.1)
+        }
         XCTAssertTrue(editor.needsRecordingSave)
         editor.undo()
         XCTAssertFalse(editor.needsRecordingSave)

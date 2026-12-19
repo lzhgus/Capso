@@ -306,6 +306,7 @@ final class EditorCoordinator {
         }
     }
 
+    @ObservationIgnored var publishRecording: @Sendable (ExportStagingFile) throws -> Void = { try $0.commit() }
     private var savedRecording: (project: RecordingProject, url: URL, file: ExportedFile)?
 
     var hasUnsavedRecording: Bool {
@@ -2148,16 +2149,21 @@ final class EditorCoordinator {
 
         let exportedProject = project
         let effectiveCodec = codec ?? exportCodec
-        let exportedURL: URL
+        let savingVideo = exportedProject.ownsSourceFile && copyToClipboard == nil && format != .m4a
+        let staging = savingVideo ? ExportStagingFile(destination: destination, fallbackExtension: format.rawValue) : nil
+        defer { staging?.cleanup() }
+        let output = staging?.stagingURL ?? destination
+        let encodedURL: URL
         switch format {
         case .gif:
-            exportedURL = try await exportGIF(exportedProject, quality: quality, destination: destination)
+            encodedURL = try await exportGIF(exportedProject, quality: quality, destination: output)
         case .m4a:
-            exportedURL = try await exportM4A(quality: quality, destination: destination)
+            encodedURL = try await exportM4A(quality: quality, destination: output)
         case .mp4:
-            exportedURL = try await exportMP4(exportedProject, quality: quality, codec: effectiveCodec, destination: destination)
+            encodedURL = try await exportMP4(exportedProject, quality: quality, codec: effectiveCodec, destination: output)
         }
 
+        let exportedURL = staging?.destination ?? encodedURL
         let resolvedFormat: EditorOutputFormat
         switch format {
         case .mp4: resolvedFormat = .mp4
@@ -2169,8 +2175,15 @@ final class EditorCoordinator {
             if exportedProject.ownsSourceFile, !copied {
                 throw EditorServiceError.serviceUnavailable(String(localized: "Copy failed"))
             }
-        } else if exportedProject.ownsSourceFile, resolvedFormat != .m4a {
-            savedRecording = ExportedFile(exportedURL).map { (exportedProject, exportedURL, $0) }
+        } else if let staging {
+            // Another editor can publish to the same path before this task resumes.
+            // Take the identity from our private output, never from the shared destination.
+            let file = try await Task.detached(priority: .userInitiated) { [publishRecording] in
+                guard let file = ExportedFile(staging.stagingURL) else { throw CocoaError(.fileReadCorruptFile) }
+                try publishRecording(staging)
+                return file
+            }.value
+            savedRecording = (exportedProject, destination, file)
         }
         lastExportBanner = ExportCompletionBanner(
             url: exportedURL,

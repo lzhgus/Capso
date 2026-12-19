@@ -129,9 +129,11 @@ struct RecordingEditorView: View {
                 Text(coordinator.exportMessage)
                     .font(.system(size: 13, weight: .medium))
 
-                Text(coordinator.recordingText("The editor will stay open so you can export additional formats."))
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                if !coordinator.project.ownsSourceFile {
+                    Text("The editor will stay open so you can export additional formats.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 16)

@@ -2849,22 +2849,6 @@
         }
       }
     },
-    "The editor will stay open so you can export additional formats." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "导出后可继续编辑或选择其他格式。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "輸出後可繼續編輯或選擇其他格式。"
-          }
-        }
-      }
-    },
     "Tilt X" : {
       "localizations" : {
         "zh-Hans" : {
