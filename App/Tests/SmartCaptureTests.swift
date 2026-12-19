@@ -217,13 +217,13 @@ final class SmartCaptureTests: XCTestCase {
         XCTAssertFalse(state.canRecord)
         XCTAssertEqual(state.recordingShortcutHelp(cameraAvailable: true), String(localized: "Select a camera to start recording."))
         XCTAssertEqual(state.recordingShortcutHelp(cameraAvailable: false), String(localized: "No Camera Found"))
-        state.removeDisconnectedInputs(microphoneIDs: [], cameraIDs: ["camera"])
-        XCTAssertFalse(state.canRecord)
         XCTAssertFalse(state.micEnabled)
         XCTAssertNil(state.selectedMicID)
         XCTAssertNil(state.selectedCameraID)
         XCTAssertFalse(state.cameraEnabled)
         XCTAssertTrue(settings.recordingMicEnabled)
+        state.removeDisconnectedInputs(microphoneIDs: [], cameraIDs: ["new"])
+        XCTAssertFalse(state.canRecord)
         state.selectedCameraID = "new"
         state.cameraEnabled = true
         XCTAssertTrue(state.canRecord)
@@ -903,6 +903,7 @@ final class SmartCaptureTests: XCTestCase {
         let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
         settings.showCountdown = false
         settings.showCursor = true
+        settings.highlightClicks = false
         settings.showKeyPressesWhileRecording = false
         settings.hideDesktopIconsWhileRecording = false
         let source = try EditorVideoFixture.make()
@@ -928,6 +929,7 @@ final class SmartCaptureTests: XCTestCase {
         recording.startRecorderForTesting = { config, _ in XCTAssertFalse(config.showCursor) }
         recording.startRecordingForTesting(request)
         await recording.recordingStartupTaskForTesting?.value
+        XCTAssertNil(recording.cursorTelemetryForTesting, "An idle recorder must not monitor the user's input")
         let marker = recording.recordMarker(at: 0.1)
         settings.showCursor = false
         recording.startRecorderForTesting = { _, _ in throw RecordingError.writerFailedToStart }

@@ -961,7 +961,7 @@ final class RecordingCoordinator {
                     try? FileManager.default.removeItem(at: previous.result.fileURL)
                     if let telemetry = previous.telemetry { try? FileManager.default.removeItem(at: telemetry) }
                 }
-                if !isCameraOnly {
+                if !isCameraOnly, self.recorder.state.isActive {
                     self.startClickHighlight()
                     if keyPressOverlayReady {
                         self.startKeyPressOverlay()
