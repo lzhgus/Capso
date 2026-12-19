@@ -95,13 +95,43 @@ public enum GIFExporter {
         let outputSettings: [String: Any] = [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
         ]
-        let readerOutput: AVAssetReaderOutput
+        let effectiveVideoComposition: AVVideoComposition?
+        let compositionTracks: [AVAssetTrack]
         if let videoComposition {
+            effectiveVideoComposition = videoComposition
+            compositionTracks = videoTracks
+        } else {
+            let preferredTransform = try await primaryTrack.load(.preferredTransform)
+            if isIdentityTransform(preferredTransform) {
+                effectiveVideoComposition = nil
+                compositionTracks = []
+            } else {
+                let naturalSize = try await primaryTrack.load(.naturalSize)
+                let nominalFrameRate = try await primaryTrack.load(.nominalFrameRate)
+                let instructionEnd: CMTime
+                if let timeRange, CMTimeCompare(timeRange.end, assetDuration) > 0 {
+                    instructionEnd = timeRange.end
+                } else {
+                    instructionEnd = assetDuration
+                }
+                effectiveVideoComposition = makeOrientedVideoComposition(
+                    for: primaryTrack,
+                    naturalSize: naturalSize,
+                    preferredTransform: preferredTransform,
+                    nominalFrameRate: nominalFrameRate,
+                    duration: instructionEnd
+                )
+                compositionTracks = [primaryTrack]
+            }
+        }
+
+        let readerOutput: AVAssetReaderOutput
+        if let effectiveVideoComposition {
             let compOutput = AVAssetReaderVideoCompositionOutput(
-                videoTracks: videoTracks,
+                videoTracks: compositionTracks,
                 videoSettings: outputSettings
             )
-            compOutput.videoComposition = videoComposition
+            compOutput.videoComposition = effectiveVideoComposition
             compOutput.alwaysCopiesSampleData = false
             readerOutput = compOutput
         } else {
@@ -201,6 +231,52 @@ public enum GIFExporter {
         try staging.commit()
         tracker.finish()
         return destination
+    }
+
+    // MARK: - Orientation Helper
+
+    private static func isIdentityTransform(_ transform: CGAffineTransform) -> Bool {
+        let eps: CGFloat = 1e-4
+        return abs(transform.a - 1) <= eps
+            && abs(transform.b) <= eps
+            && abs(transform.c) <= eps
+            && abs(transform.d - 1) <= eps
+            && abs(transform.tx) <= eps
+            && abs(transform.ty) <= eps
+    }
+
+    private static func makeOrientedVideoComposition(
+        for track: AVAssetTrack,
+        naturalSize: CGSize,
+        preferredTransform: CGAffineTransform,
+        nominalFrameRate: Float,
+        duration: CMTime
+    ) -> AVMutableVideoComposition {
+        let displayRect = CGRect(origin: .zero, size: naturalSize)
+            .applying(preferredTransform)
+            .standardized
+        let renderSize = CGSize(
+            width: max(2, Int(displayRect.width.rounded())),
+            height: max(2, Int(displayRect.height.rounded()))
+        )
+        let fps = (nominalFrameRate.isFinite && nominalFrameRate > 0) ? nominalFrameRate : 30.0
+        let frameDuration = CMTime(value: 1, timescale: CMTimeScale(max(1, Int32(fps.rounded()))))
+
+        let finalTransform = preferredTransform.concatenating(
+            CGAffineTransform(translationX: -displayRect.origin.x, y: -displayRect.origin.y)
+        )
+        let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
+        layerInstruction.setTransform(finalTransform, at: .zero)
+
+        let instruction = AVMutableVideoCompositionInstruction()
+        instruction.timeRange = CMTimeRange(start: .zero, duration: duration)
+        instruction.layerInstructions = [layerInstruction]
+
+        let composition = AVMutableVideoComposition()
+        composition.renderSize = renderSize
+        composition.frameDuration = frameDuration
+        composition.instructions = [instruction]
+        return composition
     }
 
     // MARK: - Shared Internal Helpers (also used by async HTML GIF pipeline)

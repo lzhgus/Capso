@@ -387,18 +387,21 @@ public enum AudioMixHelper {
             trackParams.setVolume(normalizedGain, at: .zero)
 
             if descriptor.role == .system, !sanitizedRamps.isEmpty, normalizedGain > 0 {
+                var previousEndCM: CMTime = .zero
                 for ramp in sanitizedRamps {
-                    let startCM = CMTime(seconds: ramp.startTime, preferredTimescale: 600)
-                    let durationCM = CMTime(seconds: ramp.endTime - ramp.startTime, preferredTimescale: 600)
-                    guard durationCM > .zero else { continue }
+                    let rawStartCM = CMTime(seconds: ramp.startTime, preferredTimescale: 600)
+                    let startCM = CMTimeCompare(rawStartCM, previousEndCM) < 0 ? previousEndCM : rawStartCM
+                    let endCM = CMTime(seconds: ramp.endTime, preferredTimescale: 600)
+                    guard CMTimeCompare(endCM, startCM) > 0 else { continue }
 
                     let startVol = min(1.0, max(0.0, normalizedGain * max(0.0, ramp.startVolume)))
                     let endVol = min(1.0, max(0.0, normalizedGain * max(0.0, ramp.endVolume)))
                     trackParams.setVolumeRamp(
                         fromStartVolume: startVol,
                         toEndVolume: endVol,
-                        timeRange: CMTimeRange(start: startCM, duration: durationCM)
+                        timeRange: CMTimeRange(start: startCM, end: endCM)
                     )
+                    previousEndCM = endCM
                 }
             }
 
@@ -497,44 +500,121 @@ public enum AudioMixHelper {
     }
 
     /// Maps source-time ducking ramps through compiled timeline slices (handling trims,
-    /// speed segments, and freeze frames) into output-composition-time ramps.
+    /// speed segments, and freeze frames) into a complete output-composition-time volume
+    /// envelope, emitting base-volume (`1.0`) intervals so `AVAudioMix` restores full gain
+    /// immediately after cut or freeze boundaries that remove a release ramp.
     public static func mapRampsToOutputTime(
         _ ramps: [AudioVolumeRamp],
         slices: [CompositionTimelineSlice]
     ) -> [AudioVolumeRamp] {
         guard !ramps.isEmpty, !slices.isEmpty else { return [] }
 
+        let sourceRamps = sanitizeRamps(ramps, maxDuration: nil)
+        guard !sourceRamps.isEmpty else { return [] }
+
+        let videoSlices = slices
+            .filter { $0.kind == .video && $0.rate > 0 }
+            .sorted { $0.outputStart < $1.outputStart }
+        guard !videoSlices.isEmpty else { return [] }
+
+        let eps: TimeInterval = 1e-6
         var mapped: [AudioVolumeRamp] = []
-        for ramp in ramps {
-            guard ramp.endTime > ramp.startTime else { continue }
-            let rampDuration = ramp.endTime - ramp.startTime
 
-            for slice in slices where slice.kind == .video && slice.rate > 0 {
-                let overlapStart = max(ramp.startTime, slice.sourceStart)
-                let overlapEnd = min(ramp.endTime, slice.sourceEnd)
-                guard overlapEnd > overlapStart else { continue }
+        for slice in videoSlices {
+            let sliceSourceEnd = slice.sourceEnd
+            guard sliceSourceEnd > slice.sourceStart + eps else { continue }
 
-                let t0 = Float((overlapStart - ramp.startTime) / rampDuration)
-                let t1 = Float((overlapEnd - ramp.startTime) / rampDuration)
+            var sourceCursor = slice.sourceStart
+
+            for ramp in sourceRamps {
+                if ramp.endTime <= sourceCursor + eps { continue }
+                if ramp.startTime >= sliceSourceEnd - eps { break }
+
+                let overlapStart = max(ramp.startTime, sourceCursor)
+                let overlapEnd = min(ramp.endTime, sliceSourceEnd)
+                guard overlapEnd > overlapStart + eps else { continue }
+
+                if overlapStart > sourceCursor + eps {
+                    let outCursor = slice.outputStart + (sourceCursor - slice.sourceStart) / slice.rate
+                    let outOverlapStart = slice.outputStart + (overlapStart - slice.sourceStart) / slice.rate
+                    if outOverlapStart > outCursor + eps {
+                        mapped.append(
+                            AudioVolumeRamp(
+                                startTime: outCursor,
+                                endTime: outOverlapStart,
+                                startVolume: 1.0,
+                                endVolume: 1.0
+                            )
+                        )
+                    }
+                }
+
+                let rampDuration = ramp.endTime - ramp.startTime
+                let t0 = rampDuration > 0 ? Float((overlapStart - ramp.startTime) / rampDuration) : 0
+                let t1 = rampDuration > 0 ? Float((overlapEnd - ramp.startTime) / rampDuration) : 1
                 let v0 = ramp.startVolume + (ramp.endVolume - ramp.startVolume) * t0
                 let v1 = ramp.startVolume + (ramp.endVolume - ramp.startVolume) * t1
 
-                let outStart = slice.outputStart + (overlapStart - slice.sourceStart) / slice.rate
-                let outEnd = slice.outputStart + (overlapEnd - slice.sourceStart) / slice.rate
-                guard outEnd > outStart else { continue }
-
-                mapped.append(
-                    AudioVolumeRamp(
-                        startTime: outStart,
-                        endTime: outEnd,
-                        startVolume: v0,
-                        endVolume: v1
+                let outOverlapStart = slice.outputStart + (overlapStart - slice.sourceStart) / slice.rate
+                let outOverlapEnd = slice.outputStart + (overlapEnd - slice.sourceStart) / slice.rate
+                if outOverlapEnd > outOverlapStart + eps {
+                    mapped.append(
+                        AudioVolumeRamp(
+                            startTime: outOverlapStart,
+                            endTime: outOverlapEnd,
+                            startVolume: v0,
+                            endVolume: v1
+                        )
                     )
-                )
+                }
+
+                sourceCursor = overlapEnd
+            }
+
+            if sourceCursor < sliceSourceEnd - eps {
+                let outCursor = slice.outputStart + (sourceCursor - slice.sourceStart) / slice.rate
+                let outEnd = slice.outputEnd
+                if outEnd > outCursor + eps {
+                    mapped.append(
+                        AudioVolumeRamp(
+                            startTime: outCursor,
+                            endTime: outEnd,
+                            startVolume: 1.0,
+                            endVolume: 1.0
+                        )
+                    )
+                }
             }
         }
 
-        return sanitizeRamps(mapped, maxDuration: nil)
+        let sanitized = sanitizeRamps(mapped, maxDuration: nil)
+        guard !sanitized.isEmpty else { return [] }
+
+        var coalesced: [AudioVolumeRamp] = []
+        coalesced.reserveCapacity(sanitized.count)
+        for ramp in sanitized {
+            if let prev = coalesced.last,
+               abs(prev.startVolume - prev.endVolume) < 1e-5,
+               abs(ramp.startVolume - ramp.endVolume) < 1e-5,
+               abs(prev.endVolume - ramp.startVolume) < 1e-5,
+               abs(ramp.startTime - prev.endTime) < 1e-4 {
+                coalesced[coalesced.count - 1] = AudioVolumeRamp(
+                    startTime: prev.startTime,
+                    endTime: ramp.endTime,
+                    startVolume: prev.startVolume,
+                    endVolume: ramp.endVolume
+                )
+            } else {
+                coalesced.append(ramp)
+            }
+        }
+
+        let hasAttenuation = coalesced.contains { ramp in
+            ramp.startVolume < 1.0 - 1e-4 || ramp.endVolume < 1.0 - 1e-4
+        }
+        guard hasAttenuation else { return [] }
+
+        return coalesced
     }
 
     /// Measures integrated RMS and peak level of the mixed audio stream and computes a safe

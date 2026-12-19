@@ -722,7 +722,7 @@ struct UnifiedExportEngineTests {
         #expect(unduckedRMS > 0.15, "Unducked section should be loud, got \(unduckedRMS)")
         #expect(duckedRMS < unduckedRMS * 0.4, "Ducked section (\(duckedRMS)) should be significantly quieter than unducked (\(unduckedRMS))")
 
-        // Verify source->output ramp mapping through a 2x speed slice
+        // Verify source->output ramp mapping through a 2x speed slice preserves the complete envelope
         let slices = [
             CompositionTimelineSlice(kind: .video, sourceStart: 0.0, sourceEnd: 4.0, outputStart: 0.0, outputEnd: 2.0, rate: 2.0)
         ]
@@ -730,9 +730,16 @@ struct UnifiedExportEngineTests {
             [AudioVolumeRamp(startTime: 1.0, endTime: 3.0, startVolume: 1.0, endVolume: 0.2)],
             slices: slices
         )
-        #expect(mapped.count == 1)
-        #expect(abs(mapped[0].startTime - 0.5) < 1e-4)
-        #expect(abs(mapped[0].endTime - 1.5) < 1e-4)
+        #expect(mapped.count == 3)
+        #expect(abs(mapped[0].startTime - 0.0) < 1e-4)
+        #expect(abs(mapped[0].endTime - 0.5) < 1e-4)
+        #expect(abs(mapped[0].startVolume - 1.0) < 1e-4 && abs(mapped[0].endVolume - 1.0) < 1e-4)
+        #expect(abs(mapped[1].startTime - 0.5) < 1e-4)
+        #expect(abs(mapped[1].endTime - 1.5) < 1e-4)
+        #expect(abs(mapped[1].startVolume - 1.0) < 1e-4 && abs(mapped[1].endVolume - 0.2) < 1e-4)
+        #expect(abs(mapped[2].startTime - 1.5) < 1e-4)
+        #expect(abs(mapped[2].endTime - 2.0) < 1e-4)
+        #expect(abs(mapped[2].startVolume - 1.0) < 1e-4 && abs(mapped[2].endVolume - 1.0) < 1e-4)
     }
 
     // MARK: 4. HEVC Export + MP4Exporter timeRange & quality
@@ -2043,5 +2050,293 @@ struct UnifiedExportEngineTests {
             #expect(params.audioTimePitchAlgorithm == .timeDomain)
             #expect(params.audioTapProcessor != nil)
         }
+    }
+
+    @Test("AudioMixHelper.mapRampsToOutputTime restores base volume immediately when a cut removes the release ramp")
+    func mapRampsToOutputTimeRestoresBaseVolumeAfterCutRemovesReleaseRamp() {
+        let sourceRamps = [
+            AudioVolumeRamp(startTime: 1.0, endTime: 1.1, startVolume: 1.0, endVolume: 0.25),
+            AudioVolumeRamp(startTime: 1.1, endTime: 2.0, startVolume: 0.25, endVolume: 0.25),
+            AudioVolumeRamp(startTime: 2.0, endTime: 2.3, startVolume: 0.25, endVolume: 1.0),
+        ]
+
+        // 1. Cut [1.5, 3.0] starts mid-duck and removes the entire release ramp [2.0, 2.3].
+        let cutMidDuckSlices = ExportCompositionBuilder.computeSlices(
+            sourceDuration: 5.0,
+            trimRegions: [TrimRegion(startTime: 1.5, endTime: 3.0)]
+        )
+        let mapped = AudioMixHelper.mapRampsToOutputTime(sourceRamps, slices: cutMidDuckSlices)
+
+        #expect(mapped.count == 4, "Expected complete envelope [0..1, 1..1.1, 1.1..1.5, 1.5..3.5], got \(mapped)")
+        if mapped.count == 4 {
+            #expect(abs(mapped[0].startTime - 0.0) < 1e-4 && abs(mapped[0].endTime - 1.0) < 1e-4)
+            #expect(abs(mapped[0].startVolume - 1.0) < 1e-4 && abs(mapped[0].endVolume - 1.0) < 1e-4)
+
+            #expect(abs(mapped[1].startTime - 1.0) < 1e-4 && abs(mapped[1].endTime - 1.1) < 1e-4)
+            #expect(abs(mapped[1].startVolume - 1.0) < 1e-4 && abs(mapped[1].endVolume - 0.25) < 1e-4)
+
+            #expect(abs(mapped[2].startTime - 1.1) < 1e-4 && abs(mapped[2].endTime - 1.5) < 1e-4)
+            #expect(abs(mapped[2].startVolume - 0.25) < 1e-4 && abs(mapped[2].endVolume - 0.25) < 1e-4)
+
+            // Base volume restored immediately at the cut seam (1.5s) through output end (3.5s).
+            #expect(abs(mapped[3].startTime - 1.5) < 1e-4 && abs(mapped[3].endTime - 3.5) < 1e-4)
+            #expect(abs(mapped[3].startVolume - 1.0) < 1e-4 && abs(mapped[3].endVolume - 1.0) < 1e-4)
+        }
+
+        // 2. Cut [0.8, 2.5] removes the entire speech window [1.0, 2.3] -> returns empty envelope.
+        let cutAllSpeechSlices = ExportCompositionBuilder.computeSlices(
+            sourceDuration: 5.0,
+            trimRegions: [TrimRegion(startTime: 0.8, endTime: 2.5)]
+        )
+        let emptyMapped = AudioMixHelper.mapRampsToOutputTime(sourceRamps, slices: cutAllSpeechSlices)
+        #expect(emptyMapped.isEmpty, "When all attenuated intervals are trimmed away, mapRampsToOutputTime must return []")
+    }
+
+    @Test("End-to-end ducking export restores full system audio level after a cut removes the release ramp", .timeLimit(.minutes(1)))
+    func duckingRestoresFullVolumeAfterCutRemovesReleaseRampEndToEnd() async throws {
+        func dbfs(_ linear: Float) -> Double {
+            20.0 * log10(max(1e-7, Double(linear)))
+        }
+
+        // 5.0s 2-track clip: constant 440Hz system tone + silent mic track so system level is directly measurable.
+        let source = try await ExportTestFixtures.makeToneVideo(
+            durationSeconds: 5.0,
+            trackAmplitudes: [0.4, 0.0],
+            trackFrequencies: [440, 880],
+            trackTitles: ["System Audio", "Microphone"]
+        )
+        let dest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("duck-cut-restore-\(UUID().uuidString).m4a")
+        let destMidStart = FileManager.default.temporaryDirectory
+            .appendingPathComponent("duck-cut-midstart-\(UUID().uuidString).m4a")
+        defer {
+            try? FileManager.default.removeItem(at: source)
+            try? FileManager.default.removeItem(at: dest)
+            try? FileManager.default.removeItem(at: destMidStart)
+        }
+
+        let duckingRamps = [
+            AudioVolumeRamp(startTime: 1.0, endTime: 1.1, startVolume: 1.0, endVolume: 0.25),
+            AudioVolumeRamp(startTime: 1.1, endTime: 2.0, startVolume: 0.25, endVolume: 0.25),
+            AudioVolumeRamp(startTime: 2.0, endTime: 2.3, startVolume: 0.25, endVolume: 1.0),
+        ]
+        let settings = AudioMixSettings(duckingEnabled: true)
+
+        // Cut [1.5, 3.0] starts mid-duck and removes release [2.0, 2.3].
+        // Output duration = 3.5s: [0..1.0] base, [1.1..1.5] ducked (-12 dB), [1.5..3.5] restored base.
+        _ = try await M4AExporter.export(
+            source: source,
+            destination: dest,
+            trimRegions: [TrimRegion(startTime: 1.5, endTime: 3.0)],
+            audioMix: settings,
+            duckingRamps: duckingRamps
+        )
+
+        let preSpeechRMS = try await ExportTestFixtures.measureAudioRMS(
+            url: dest,
+            timeRange: CMTimeRange(start: CMTime(seconds: 0.15, preferredTimescale: 600), duration: CMTime(seconds: 0.70, preferredTimescale: 600))
+        )
+        let duckedRMS = try await ExportTestFixtures.measureAudioRMS(
+            url: dest,
+            timeRange: CMTimeRange(start: CMTime(seconds: 1.15, preferredTimescale: 600), duration: CMTime(seconds: 0.30, preferredTimescale: 600))
+        )
+        let postCutEarlyRMS = try await ExportTestFixtures.measureAudioRMS(
+            url: dest,
+            timeRange: CMTimeRange(start: CMTime(seconds: 1.60, preferredTimescale: 600), duration: CMTime(seconds: 0.70, preferredTimescale: 600))
+        )
+        let postCutLateRMS = try await ExportTestFixtures.measureAudioRMS(
+            url: dest,
+            timeRange: CMTimeRange(start: CMTime(seconds: 2.50, preferredTimescale: 600), duration: CMTime(seconds: 0.80, preferredTimescale: 600))
+        )
+
+        let preDB = dbfs(preSpeechRMS)
+        let duckedDB = dbfs(duckedRMS)
+        let postEarlyDB = dbfs(postCutEarlyRMS)
+        let postLateDB = dbfs(postCutLateRMS)
+
+        #expect(preSpeechRMS > 0.15, "Pre-speech base audio must be full level, got RMS \(preSpeechRMS)")
+        #expect(duckedDB < preDB - 9.0, "Ducked segment (\(duckedDB) dBFS) must be attenuated below base (\(preDB) dBFS)")
+        #expect(abs(postEarlyDB - preDB) < 1.0, "Post-cut audio (\(postEarlyDB) dBFS) must restore to pre-speech base (\(preDB) dBFS) immediately after seam")
+        #expect(abs(postLateDB - preDB) < 1.0, "Trailing post-cut audio (\(postLateDB) dBFS) must remain at base (\(preDB) dBFS)")
+
+        // Also verify output starting mid-duck (trim [0.0, 1.2] + trim [1.5, 3.0] -> [0.0..0.3] ducked, [0.3..2.3] restored).
+        _ = try await M4AExporter.export(
+            source: source,
+            destination: destMidStart,
+            trimRegions: [
+                TrimRegion(startTime: 0.0, endTime: 1.2),
+                TrimRegion(startTime: 1.5, endTime: 3.0),
+            ],
+            audioMix: settings,
+            duckingRamps: duckingRamps
+        )
+        let midStartDuckedRMS = try await ExportTestFixtures.measureAudioRMS(
+            url: destMidStart,
+            timeRange: CMTimeRange(start: CMTime(seconds: 0.05, preferredTimescale: 600), duration: CMTime(seconds: 0.20, preferredTimescale: 600))
+        )
+        let midStartRestoredRMS = try await ExportTestFixtures.measureAudioRMS(
+            url: destMidStart,
+            timeRange: CMTimeRange(start: CMTime(seconds: 0.50, preferredTimescale: 600), duration: CMTime(seconds: 1.40, preferredTimescale: 600))
+        )
+        let midStartDuckedDB = dbfs(midStartDuckedRMS)
+        let midStartRestoredDB = dbfs(midStartRestoredRMS)
+        #expect(midStartDuckedDB < preDB - 9.0, "Output starting mid-duck (\(midStartDuckedDB) dBFS) must be attenuated")
+        #expect(abs(midStartRestoredDB - preDB) < 1.0, "Audio after cut seam (\(midStartRestoredDB) dBFS) must restore to base (\(preDB) dBFS)")
+    }
+
+    @Test("Plain GIFExporter applies preferredTransform for rotated 90-degree portrait videos (full and timeRange)", .timeLimit(.minutes(1)))
+    func plainGIFExportAppliesPreferredTransformForRotatedPortraitVideo() async throws {
+        // Stored landscape 160x90 with 90° CW preferredTransform -> upright portrait 90x160.
+        let naturalW = 160
+        let naturalH = 90
+        let sourceURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-rotated-gif-source-\(UUID().uuidString).mov")
+        let fullGIFURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-rotated-gif-full-\(UUID().uuidString).gif")
+        let slicedGIFURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-rotated-gif-sliced-\(UUID().uuidString).gif")
+        defer {
+            try? FileManager.default.removeItem(at: sourceURL)
+            try? FileManager.default.removeItem(at: fullGIFURL)
+            try? FileManager.default.removeItem(at: slicedGIFURL)
+        }
+
+        let writer = try AVAssetWriter(outputURL: sourceURL, fileType: .mov)
+        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: naturalW,
+            AVVideoHeightKey: naturalH,
+        ])
+        videoInput.expectsMediaDataInRealTime = false
+        // 90° clockwise portrait transform: (x, y) -> (naturalH - y, x)
+        videoInput.transform = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: CGFloat(naturalH), ty: 0)
+        writer.add(videoInput)
+
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: videoInput,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: naturalW,
+                kCVPixelBufferHeightKey as String: naturalH,
+            ]
+        )
+        #expect(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+
+        // Paint 4 distinct solid quadrants in raw 160x90 coordinates:
+        //   raw top-left     (x < 80, y < 45)  -> Red
+        //   raw top-right    (x >= 80, y < 45) -> Green
+        //   raw bottom-left  (x < 80, y >= 45) -> Blue
+        //   raw bottom-right (x >= 80, y >= 45)-> Yellow
+        var pbOpt: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            naturalW,
+            naturalH,
+            kCVPixelFormatType_32BGRA,
+            [kCVPixelBufferCGImageCompatibilityKey: true,
+             kCVPixelBufferCGBitmapContextCompatibilityKey: true] as CFDictionary,
+            &pbOpt
+        )
+        #expect(status == kCVReturnSuccess)
+        let pb = try #require(pbOpt)
+        CVPixelBufferLockBaseAddress(pb, [])
+        if let basePtr = CVPixelBufferGetBaseAddress(pb)?.assumingMemoryBound(to: UInt8.self) {
+            let bpr = CVPixelBufferGetBytesPerRow(pb)
+            for y in 0..<naturalH {
+                let row = basePtr.advanced(by: y * bpr)
+                let isTop = y < naturalH / 2
+                for x in 0..<naturalW {
+                    let isLeft = x < naturalW / 2
+                    let off = x * 4
+                    if isTop && isLeft {
+                        // Red (BGRA)
+                        row[off] = 0; row[off + 1] = 0; row[off + 2] = 255; row[off + 3] = 255
+                    } else if isTop && !isLeft {
+                        // Green (BGRA)
+                        row[off] = 0; row[off + 1] = 255; row[off + 2] = 0; row[off + 3] = 255
+                    } else if !isTop && isLeft {
+                        // Blue (BGRA)
+                        row[off] = 255; row[off + 1] = 0; row[off + 2] = 0; row[off + 3] = 255
+                    } else {
+                        // Yellow (BGRA)
+                        row[off] = 0; row[off + 1] = 255; row[off + 2] = 255; row[off + 3] = 255
+                    }
+                }
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(pb, [])
+
+        for i in 0..<10 {
+            while !videoInput.isReadyForMoreMediaData {
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            #expect(adaptor.append(pb, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: 10)))
+        }
+        videoInput.markAsFinished()
+        await writer.finishWriting()
+        #expect(writer.status == .completed)
+
+        func sampleTopLeftPixel(in image: CGImage, x: Int, y: Int) -> (r: UInt8, g: UInt8, b: UInt8) {
+            var pixel = [UInt8](repeating: 0, count: 4)
+            let cs = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+            let ctx = CGContext(
+                data: &pixel,
+                width: 1,
+                height: 1,
+                bitsPerComponent: 8,
+                bytesPerRow: 4,
+                space: cs,
+                bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+            )!
+            let cgY = image.height - 1 - y
+            ctx.draw(image, in: CGRect(x: -x, y: -cgY, width: image.width, height: image.height))
+            return (pixel[0], pixel[1], pixel[2])
+        }
+
+        func verifyUprightPortraitGIF(at gifURL: URL, label: String) throws {
+            let imageSource = try #require(CGImageSourceCreateWithURL(gifURL as CFURL, nil))
+            #expect(CGImageSourceGetCount(imageSource) >= 1, "\(label): GIF must contain at least 1 frame")
+            let frame = try #require(CGImageSourceCreateImageAtIndex(imageSource, 0, nil))
+            #expect(frame.width == naturalH, "\(label): expected upright width \(naturalH), got \(frame.width)")
+            #expect(frame.height == naturalW, "\(label): expected upright height \(naturalW), got \(frame.height)")
+
+            let inset = 15
+            let topLeft = sampleTopLeftPixel(in: frame, x: inset, y: inset)
+            let topRight = sampleTopLeftPixel(in: frame, x: frame.width - inset, y: inset)
+            let bottomRight = sampleTopLeftPixel(in: frame, x: frame.width - inset, y: frame.height - inset)
+            let bottomLeft = sampleTopLeftPixel(in: frame, x: inset, y: frame.height - inset)
+
+            // Under 90° CW rotation:
+            //   displayed top-left     = raw bottom-left  (Blue)
+            //   displayed top-right    = raw top-left     (Red)
+            //   displayed bottom-right = raw top-right    (Green)
+            //   displayed bottom-left  = raw bottom-right (Yellow)
+            #expect(topLeft.b > 170 && topLeft.r < 70 && topLeft.g < 70, "\(label): Top-left must be Blue, got \(topLeft)")
+            #expect(topRight.r > 170 && topRight.g < 70 && topRight.b < 70, "\(label): Top-right must be Red, got \(topRight)")
+            #expect(bottomRight.g > 170 && bottomRight.r < 70 && bottomRight.b < 70, "\(label): Bottom-right must be Green, got \(bottomRight)")
+            #expect(bottomLeft.r > 170 && bottomLeft.g > 170 && bottomLeft.b < 70, "\(label): Bottom-left must be Yellow, got \(bottomLeft)")
+        }
+
+        // 1. Plain GIF export (no videoComposition, full clip)
+        _ = try await GIFExporter.export(
+            source: sourceURL,
+            quality: .maximum,
+            destination: fullGIFURL
+        )
+        try verifyUprightPortraitGIF(at: fullGIFURL, label: "Full rotated GIF")
+
+        // 2. Plain GIF export with a timeRange slice
+        let sliceRange = CMTimeRange(
+            start: CMTime(seconds: 0.2, preferredTimescale: 600),
+            duration: CMTime(seconds: 0.5, preferredTimescale: 600)
+        )
+        _ = try await GIFExporter.export(
+            source: sourceURL,
+            quality: .maximum,
+            destination: slicedGIFURL,
+            timeRange: sliceRange
+        )
+        try verifyUprightPortraitGIF(at: slicedGIFURL, label: "Sliced rotated GIF")
     }
 }
