@@ -1320,8 +1320,11 @@ final class EditorCoordinator {
     }
 
     func exportSRT(to url: URL) throws {
+        let cuesToExport = project.videoDuration > 0
+            ? TimelineMap(project: project).remapSubtitleCues(project.subtitleCues)
+            : project.subtitleCues
         let serialized = SRTCodec.serialize(
-            project.subtitleCues,
+            cuesToExport,
             options: SRTExportOptions(mode: project.subtitleStyle.showBilingual ? .bilingualStacked : .primaryOnly)
         )
         try serialized.write(to: url, atomically: true, encoding: .utf8)

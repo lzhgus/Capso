@@ -419,4 +419,97 @@ public struct TimelineMap: Sendable, Equatable {
             return outputTime(forSourceTime: seg.sourceTime) != nil
         }
     }
+
+    /// Remaps source-time `SubtitleCue`s through this timeline's cuts, speed segments,
+    /// and freeze frames into output-timeline timestamps.
+    ///
+    /// - Cues completely inside trimmed/cut regions (or outside `[0, sourceDuration]`) are dropped.
+    /// - Cues partially overlapping a cut are clipped to their kept portion(s).
+    /// - Cues inside or spanning speed segments are scaled proportionally.
+    /// - Cues spanning a freeze frame are extended by the freeze-frame hold duration.
+    public func remapSubtitleCues(_ cues: [SubtitleCue]) -> [SubtitleCue] {
+        guard !slices.isEmpty, !cues.isEmpty else { return [] }
+
+        var remapped: [SubtitleCue] = []
+        remapped.reserveCapacity(cues.count)
+
+        for cue in cues {
+            guard let mappedInterval = remapSourceInterval(start: cue.startTime, end: cue.endTime) else {
+                continue
+            }
+
+            let remappedWords: [TranscriptWord] = cue.words.compactMap { word in
+                guard let wordRange = remapSourceInterval(start: word.startTime, end: word.endTime) else {
+                    return nil
+                }
+                return TranscriptWord(
+                    id: word.id,
+                    text: word.text,
+                    startTime: wordRange.start,
+                    endTime: wordRange.end,
+                    confidence: word.confidence
+                )
+            }
+
+            remapped.append(
+                SubtitleCue(
+                    id: cue.id,
+                    startTime: mappedInterval.start,
+                    endTime: mappedInterval.end,
+                    primaryText: cue.primaryText,
+                    secondaryText: cue.secondaryText,
+                    words: remappedWords
+                )
+            )
+        }
+
+        return remapped
+    }
+
+    private func remapSourceInterval(
+        start: TimeInterval,
+        end: TimeInterval
+    ) -> (start: TimeInterval, end: TimeInterval)? {
+        guard start.isFinite, end.isFinite, end > start + Self.epsilon else { return nil }
+
+        var minOut: TimeInterval?
+        var maxOut: TimeInterval?
+        var hasVideoOverlap = false
+
+        for slice in slices {
+            switch slice.kind {
+            case .video:
+                guard slice.rate > Self.epsilon else { continue }
+                let overlapStart = max(start, slice.sourceStart)
+                let overlapEnd = min(end, slice.sourceEnd)
+                guard overlapEnd > overlapStart + Self.epsilon else { continue }
+
+                let outStart = slice.outputStart + (overlapStart - slice.sourceStart) / slice.rate
+                let outEnd = slice.outputStart + (overlapEnd - slice.sourceStart) / slice.rate
+                guard outEnd > outStart + Self.epsilon else { continue }
+
+                hasVideoOverlap = true
+                minOut = minOut.map { min($0, outStart) } ?? outStart
+                maxOut = maxOut.map { max($0, outEnd) } ?? outEnd
+
+            case .freezeFrame:
+                let freezeTime = slice.sourceStart
+                let containsFreeze =
+                    (start <= freezeTime + Self.epsilon && freezeTime < end - Self.epsilon)
+                    || (abs(freezeTime - end) <= Self.epsilon && freezeTime >= sourceDuration - Self.epsilon)
+                guard containsFreeze else { continue }
+
+                minOut = minOut.map { min($0, slice.outputStart) } ?? slice.outputStart
+                maxOut = maxOut.map { max($0, slice.outputEnd) } ?? slice.outputEnd
+            }
+        }
+
+        guard hasVideoOverlap,
+              let outStart = minOut,
+              let outEnd = maxOut,
+              outEnd > outStart + Self.epsilon else {
+            return nil
+        }
+        return (start: outStart, end: outEnd)
+    }
 }

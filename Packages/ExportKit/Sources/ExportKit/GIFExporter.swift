@@ -122,8 +122,9 @@ public enum GIFExporter {
             throw ExportError.frameExtractionFailed
         }
 
-        try? FileManager.default.removeItem(at: destination)
-        let dest = try createGIFDestination(url: destination, estimatedFrameCount: config.estimatedFrameCount)
+        let staging = try ExportStagingFile.prepare(for: destination, fallbackExtension: "gif")
+        defer { staging.cleanup() }
+        let dest = try createGIFDestination(url: staging.stagingURL, estimatedFrameCount: config.estimatedFrameCount)
 
         var nextSampleTime: Double = 0
         var pendingImage: CGImage?
@@ -140,7 +141,6 @@ public enum GIFExporter {
         while reader.status == .reading {
             if Task.isCancelled {
                 reader.cancelReading()
-                try? FileManager.default.removeItem(at: destination)
                 throw ExportError.cancelled
             }
 
@@ -181,7 +181,6 @@ public enum GIFExporter {
         }
 
         if reader.status == .failed {
-            try? FileManager.default.removeItem(at: destination)
             throw ExportError.frameExtractionFailed
         }
 
@@ -191,7 +190,6 @@ public enum GIFExporter {
         }
 
         guard emittedCount > 0 else {
-            try? FileManager.default.removeItem(at: destination)
             throw ExportError.frameExtractionFailed
         }
 
@@ -200,6 +198,7 @@ public enum GIFExporter {
             throw ExportError.gifCreationFailed
         }
 
+        try staging.commit()
         tracker.finish()
         return destination
     }

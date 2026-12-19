@@ -213,14 +213,13 @@ enum DefaultEditorServices {
             settings: settings
         )
 
-        let built = AudioMixHelper.buildAudioMix(
+        return AudioMixHelper.buildLivePreviewAudioMix(
             for: tracks,
             trackRoles: trackRoles,
             settings: settings,
             duckingRamps: duckingRamps,
             totalDuration: duration > 0 ? duration : nil
         )
-        return built.audioMix
     }
 
     /// Transcribes recording audio on-device via W6 `SpeechKit.LocalSpeechTranscriber`.

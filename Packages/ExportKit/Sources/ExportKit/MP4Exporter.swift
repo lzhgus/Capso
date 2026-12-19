@@ -115,13 +115,14 @@ public enum MP4Exporter {
         stage: ExportStage = .encoding,
         tracker: ExportProgressTracker
     ) async throws -> URL {
-        try? FileManager.default.removeItem(at: destination)
+        let staging = try ExportStagingFile.prepare(for: destination, fallbackExtension: "mp4")
+        defer { staging.cleanup() }
 
         let reader: AVAssetReader
         let writer: AVAssetWriter
         do {
             reader = try AVAssetReader(asset: built.composition)
-            writer = try AVAssetWriter(outputURL: destination, fileType: .mp4)
+            writer = try AVAssetWriter(outputURL: staging.stagingURL, fileType: .mp4)
         } catch {
             throw ExportError.exportSessionFailed(error.localizedDescription)
         }
@@ -148,19 +149,31 @@ public enum MP4Exporter {
             } else {
                 let oriented = built.orientedSize
                 let targetSize = VideoCodecSettings.targetSize(for: oriented, quality: quality)
-                let isRotated = abs(built.preferredTransform.b) > 0.01 || abs(built.preferredTransform.c) > 0.01
+                let t = built.preferredTransform
+                let hasNonIdentityTransform =
+                    abs(t.a - 1) > 1e-3 || abs(t.b) > 1e-3 || abs(t.c) > 1e-3 || abs(t.d - 1) > 1e-3
+                let needsResize =
+                    abs(targetSize.width - oriented.width) > 1.5 || abs(targetSize.height - oriented.height) > 1.5
 
-                if isRotated && (abs(targetSize.width - oriented.width) > 1.5 || abs(targetSize.height - oriented.height) > 1.5) {
-                    // Use an orientation-aware video composition when both rotating and resizing.
-                    let autoComp = try await AVMutableVideoComposition.videoComposition(withPropertiesOf: built.composition)
-                    autoComp.renderSize = targetSize
+                if hasNonIdentityTransform && needsResize {
+                    // Build an explicit orientation + scale video composition so rotated/flipped
+                    // clips are uniformly scaled into `targetSize` instead of cropped.
+                    let scaledComp = makeScaledTransformVideoComposition(
+                        composition: built.composition,
+                        videoTrack: compVideo,
+                        naturalSize: built.naturalSize,
+                        preferredTransform: built.preferredTransform,
+                        targetSize: targetSize,
+                        nominalFrameRate: built.nominalFrameRate,
+                        outputDuration: built.outputDuration
+                    )
                     let compOutput = AVAssetReaderVideoCompositionOutput(
                         videoTracks: [compVideo],
                         videoSettings: [
                             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
                         ]
                     )
-                    compOutput.videoComposition = autoComp
+                    compOutput.videoComposition = scaledComp
                     compOutput.alwaysCopiesSampleData = false
                     videoOutput = compOutput
                     outputSize = targetSize
@@ -169,15 +182,15 @@ public enum MP4Exporter {
                     var readSettings: [String: Any] = [
                         kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
                     ]
-                    if !isRotated {
+                    if !hasNonIdentityTransform {
                         readSettings[kCVPixelBufferWidthKey as String] = Int(targetSize.width)
                         readSettings[kCVPixelBufferHeightKey as String] = Int(targetSize.height)
                     }
                     let trackOutput = AVAssetReaderTrackOutput(track: compVideo, outputSettings: readSettings)
                     trackOutput.alwaysCopiesSampleData = false
                     videoOutput = trackOutput
-                    outputSize = isRotated ? built.naturalSize : targetSize
-                    applyTransformToWriter = isRotated
+                    outputSize = hasNonIdentityTransform ? built.naturalSize : targetSize
+                    applyTransformToWriter = hasNonIdentityTransform
                 }
             }
 
@@ -242,29 +255,33 @@ public enum MP4Exporter {
         writer.startSession(atSourceTime: .zero)
         tracker.report(stage: stage, fraction: 0.08, forceEmit: true)
 
-        try await AssetReaderWriterDrainer.drain(
-            reader: reader,
-            writer: writer,
-            videoPair: videoPair,
-            audioPair: audioPair,
-            postMixAudioGain: built.postMixAudioGain,
-            startSeconds: 0.0,
-            totalDuration: max(0.001, built.outputDuration),
-            stage: stage,
-            tracker: tracker,
-            queueLabel: "com.capso.mp4exporter.drain"
-        )
+        do {
+            try await AssetReaderWriterDrainer.drain(
+                reader: reader,
+                writer: writer,
+                videoPair: videoPair,
+                audioPair: audioPair,
+                postMixAudioGain: built.postMixAudioGain,
+                startSeconds: 0.0,
+                totalDuration: max(0.001, built.outputDuration),
+                stage: stage,
+                tracker: tracker,
+                queueLabel: "com.capso.mp4exporter.drain"
+            )
+        } catch {
+            reader.cancelReading()
+            writer.cancelWriting()
+            throw error
+        }
 
         if Task.isCancelled {
             reader.cancelReading()
             writer.cancelWriting()
-            try? FileManager.default.removeItem(at: destination)
             throw ExportError.cancelled
         }
 
         if reader.status == .failed {
             writer.cancelWriting()
-            try? FileManager.default.removeItem(at: destination)
             throw ExportError.exportSessionFailed(reader.error?.localizedDescription ?? "Reader failed.")
         }
 
@@ -274,8 +291,56 @@ public enum MP4Exporter {
             throw ExportError.exportSessionFailed(writer.error?.localizedDescription ?? "Writer did not complete.")
         }
 
+        try staging.commit()
         tracker.finish()
         return destination
+    }
+
+    /// Builds an `AVMutableVideoComposition` that applies `preferredTransform`, shifts the
+    /// oriented bounding box to `(0, 0)`, and scales uniformly into `targetSize`.
+    static func makeScaledTransformVideoComposition(
+        composition: AVComposition,
+        videoTrack: AVAssetTrack,
+        naturalSize: CGSize,
+        preferredTransform: CGAffineTransform,
+        targetSize: CGSize,
+        nominalFrameRate: Float,
+        outputDuration: TimeInterval
+    ) -> AVMutableVideoComposition {
+        let displayRect = CGRect(origin: .zero, size: naturalSize)
+            .applying(preferredTransform)
+            .standardized
+        let displayWidth = max(1.0, displayRect.width)
+        let displayHeight = max(1.0, displayRect.height)
+
+        let translateToOrigin = CGAffineTransform(
+            translationX: -displayRect.origin.x,
+            y: -displayRect.origin.y
+        )
+        let scaleTransform = CGAffineTransform(
+            scaleX: targetSize.width / displayWidth,
+            y: targetSize.height / displayHeight
+        )
+        let finalTransform = preferredTransform
+            .concatenating(translateToOrigin)
+            .concatenating(scaleTransform)
+
+        let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: videoTrack)
+        layerInstruction.setTransform(finalTransform, at: .zero)
+
+        let compDuration = composition.duration > .zero
+            ? composition.duration
+            : CMTime(seconds: max(0.001, outputDuration), preferredTimescale: 600)
+        let instruction = AVMutableVideoCompositionInstruction()
+        instruction.timeRange = CMTimeRange(start: .zero, duration: compDuration)
+        instruction.layerInstructions = [layerInstruction]
+
+        let fps = max(1, Int32(nominalFrameRate.rounded()))
+        let videoComposition = AVMutableVideoComposition()
+        videoComposition.renderSize = targetSize
+        videoComposition.frameDuration = CMTime(value: 1, timescale: CMTimeScale(fps))
+        videoComposition.instructions = [instruction]
+        return videoComposition
     }
 
     /// Merge multiple source audio tracks into a single stereo AAC track while
@@ -291,8 +356,6 @@ public enum MP4Exporter {
         loudnessGainDB: Double?,
         tracker: ExportProgressTracker
     ) async throws -> URL {
-        try? FileManager.default.removeItem(at: destination)
-
         let totalAssetDuration = try await asset.load(.duration).seconds
         let effectiveDuration = max(0.001, totalAssetDuration)
         let trackRoles = await AudioMixHelper.resolveTrackRoles(for: audioTracks)
@@ -335,11 +398,14 @@ public enum MP4Exporter {
             totalDuration: totalAssetDuration
         )
 
+        let staging = try ExportStagingFile.prepare(for: destination, fallbackExtension: "mp4")
+        defer { staging.cleanup() }
+
         let reader: AVAssetReader
         let writer: AVAssetWriter
         do {
             reader = try AVAssetReader(asset: asset)
-            writer = try AVAssetWriter(outputURL: destination, fileType: .mp4)
+            writer = try AVAssetWriter(outputURL: staging.stagingURL, fileType: .mp4)
         } catch {
             throw ExportError.exportSessionFailed(error.localizedDescription)
         }
@@ -401,29 +467,33 @@ public enum MP4Exporter {
         writer.startSession(atSourceTime: .zero)
         tracker.report(stage: .encoding, fraction: 0.08, forceEmit: true)
 
-        try await AssetReaderWriterDrainer.drain(
-            reader: reader,
-            writer: writer,
-            videoPair: videoPair,
-            audioPair: (audioOutput, audioInput),
-            postMixAudioGain: builtAudio.postMixGain,
-            startSeconds: 0.0,
-            totalDuration: effectiveDuration,
-            stage: .encoding,
-            tracker: tracker,
-            queueLabel: "com.capso.mp4exporter.drain"
-        )
+        do {
+            try await AssetReaderWriterDrainer.drain(
+                reader: reader,
+                writer: writer,
+                videoPair: videoPair,
+                audioPair: (audioOutput, audioInput),
+                postMixAudioGain: builtAudio.postMixGain,
+                startSeconds: 0.0,
+                totalDuration: effectiveDuration,
+                stage: .encoding,
+                tracker: tracker,
+                queueLabel: "com.capso.mp4exporter.drain"
+            )
+        } catch {
+            reader.cancelReading()
+            writer.cancelWriting()
+            throw error
+        }
 
         if Task.isCancelled {
             reader.cancelReading()
             writer.cancelWriting()
-            try? FileManager.default.removeItem(at: destination)
             throw ExportError.cancelled
         }
 
         if reader.status == .failed {
             writer.cancelWriting()
-            try? FileManager.default.removeItem(at: destination)
             throw ExportError.exportSessionFailed(reader.error?.localizedDescription ?? "Reader failed.")
         }
 
@@ -433,6 +503,7 @@ public enum MP4Exporter {
             throw ExportError.exportSessionFailed(writer.error?.localizedDescription ?? "Writer did not complete.")
         }
 
+        try staging.commit()
         tracker.finish()
         return destination
     }

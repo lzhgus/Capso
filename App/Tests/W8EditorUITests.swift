@@ -855,4 +855,77 @@ final class W8EditorUITests: XCTestCase {
         XCTAssertEqual(coordinator.lastExportBanner?.url, exported)
         XCTAssertEqual(coordinator.lastExportBanner?.format, .mp4)
     }
+
+    func testExportSRTRetimesSubtitlesThroughTimelineMap() throws {
+        // 10s project with:
+        //   - head cut [0, 1]
+        //   - middle cut [3, 4]
+        //   - 2x speed [4, 6] -> output duration 1.0s
+        //   - freeze frame at source 7.0 for 1.5s
+        // Resulting output mapping:
+        //   source [1, 3] @ 1x -> out [0.0, 2.0]
+        //   source [4, 6] @ 2x -> out [2.0, 3.0]
+        //   source [6, 7] @ 1x -> out [3.0, 4.0]
+        //   freeze 7.0 (1.5s)  -> out [4.0, 5.5]
+        //   source [7, 10]@ 1x -> out [5.5, 8.5]
+        let videoURL = try EditorVideoFixture.make(
+            frames: (0..<10).map { (Int64($0), 0x40) },
+            timescale: 1,
+            width: 160,
+            height: 120
+        )
+        let srtURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-w8-retimed-\(UUID().uuidString).srt")
+        defer {
+            try? FileManager.default.removeItem(at: videoURL)
+            try? FileManager.default.removeItem(at: srtURL)
+        }
+
+        var project = RecordingProject(
+            sourceVideoURL: videoURL,
+            showsCursor: false,
+            videoDuration: 10.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120),
+            trimRegions: [
+                TrimRegion(startTime: 0.0, endTime: 1.0),
+                TrimRegion(startTime: 3.0, endTime: 4.0),
+            ],
+            speedSegments: [
+                SpeedSegment(startTime: 4.0, endTime: 6.0, rate: 2.0),
+            ],
+            freezeFrameSegments: [
+                FreezeFrameSegment(sourceTime: 7.0, duration: 1.5),
+            ]
+        )
+        project.subtitleStyle.enabled = true
+        project.subtitleStyle.showBilingual = true
+        project.subtitleCues = [
+            SubtitleCue(startTime: 0.1, endTime: 0.9, primaryText: "Dropped head"),
+            SubtitleCue(startTime: 1.5, endTime: 2.5, primaryText: "Shifted", secondaryText: "已偏移"),
+            SubtitleCue(startTime: 3.2, endTime: 3.8, primaryText: "Dropped middle"),
+            SubtitleCue(startTime: 4.0, endTime: 6.0, primaryText: "Sped up 2x"),
+            SubtitleCue(startTime: 6.5, endTime: 8.0, primaryText: "Spans freeze"),
+        ]
+
+        let coordinator = EditorCoordinator(project: project, outputFormat: .mp4)
+        try coordinator.exportSRT(to: srtURL)
+
+        let rawSRT = try String(contentsOf: srtURL, encoding: .utf8)
+        let parsed = SRTCodec.parse(rawSRT, options: SRTImportOptions(parseBilingualLines: true))
+        XCTAssertEqual(parsed.count, 3)
+
+        XCTAssertEqual(parsed[0].primaryText, "Shifted")
+        XCTAssertEqual(parsed[0].secondaryText, "已偏移")
+        XCTAssertEqual(parsed[0].startTime, 0.5, accuracy: 0.01)
+        XCTAssertEqual(parsed[0].endTime, 1.5, accuracy: 0.01)
+
+        XCTAssertEqual(parsed[1].primaryText, "Sped up 2x")
+        XCTAssertEqual(parsed[1].startTime, 2.0, accuracy: 0.01)
+        XCTAssertEqual(parsed[1].endTime, 3.0, accuracy: 0.01)
+
+        XCTAssertEqual(parsed[2].primaryText, "Spans freeze")
+        XCTAssertEqual(parsed[2].startTime, 3.5, accuracy: 0.01)
+        XCTAssertEqual(parsed[2].endTime, 6.5, accuracy: 0.01)
+    }
 }

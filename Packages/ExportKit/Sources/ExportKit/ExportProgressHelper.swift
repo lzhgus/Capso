@@ -112,6 +112,58 @@ final class LockedSlot<Value: Sendable>: @unchecked Sendable {
     }
 }
 
+/// Safely stages export output to a unique sibling temporary file in the destination's
+/// parent directory and atomically commits it into place only after export finalization.
+///
+/// This prevents exporters from deleting an existing destination (including overwriting
+/// an imported local source video when `destination == source`) before reading finishes,
+/// and leaves any pre-existing destination intact if export fails or is cancelled.
+struct ExportStagingFile: Sendable {
+    let destination: URL
+    let stagingURL: URL
+
+    static func prepare(
+        for destination: URL,
+        fallbackExtension: String? = nil
+    ) throws -> ExportStagingFile {
+        let parentDir = destination.deletingLastPathComponent()
+        do {
+            try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
+        } catch {
+            throw ExportError.exportSessionFailed("Could not prepare export directory: \(error.localizedDescription)")
+        }
+
+        let rawExt = destination.pathExtension
+        let ext = rawExt.isEmpty ? (fallbackExtension ?? "") : rawExt
+        let fileName = ext.isEmpty
+            ? ".capso-export-\(UUID().uuidString)"
+            : ".capso-export-\(UUID().uuidString).\(ext)"
+        let stagingURL = parentDir.appendingPathComponent(fileName)
+        return ExportStagingFile(destination: destination, stagingURL: stagingURL)
+    }
+
+    /// Atomically commits `stagingURL` to `destination` via `replaceItemAt` when
+    /// `destination` already exists, or `moveItem` when creating a new file.
+    func commit() throws {
+        let fm = FileManager.default
+        let destinationPath = destination.path(percentEncoded: false)
+        do {
+            if fm.fileExists(atPath: destinationPath) {
+                _ = try fm.replaceItemAt(destination, withItemAt: stagingURL)
+            } else {
+                try fm.moveItem(at: stagingURL, to: destination)
+            }
+        } catch {
+            throw ExportError.exportSessionFailed("Could not finalize exported file: \(error.localizedDescription)")
+        }
+    }
+
+    /// Removes only the temporary staging file, never `destination`.
+    func cleanup() {
+        try? FileManager.default.removeItem(at: stagingURL)
+    }
+}
+
 /// Runs an `AVAssetExportSession` while polling `.progress` at a fixed interval
 /// (default 150ms) and cancelling the poll task cleanly on completion or error.
 enum ExportSessionRunner {
@@ -125,7 +177,15 @@ enum ExportSessionRunner {
         pollIntervalMilliseconds: UInt64 = 150,
         tracker: ExportProgressTracker
     ) async throws {
-        try? FileManager.default.removeItem(at: destination)
+        let fallbackExtension: String? = switch fileType {
+        case .mp4: "mp4"
+        case .mov: "mov"
+        case .m4a: "m4a"
+        default: nil
+        }
+        let staging = try ExportStagingFile.prepare(for: destination, fallbackExtension: fallbackExtension)
+        defer { staging.cleanup() }
+
         tracker.report(stage: stage, fraction: startFraction, forceEmit: true)
 
         let sessionBox = UncheckedSendableBox(session)
@@ -143,12 +203,18 @@ enum ExportSessionRunner {
         defer { pollTask.cancel() }
 
         do {
-            try await session.export(to: destination, as: fileType)
+            try await session.export(to: staging.stagingURL, as: fileType)
         } catch is CancellationError {
             throw ExportError.cancelled
         } catch {
             throw ExportError.exportSessionFailed(error.localizedDescription)
         }
+
+        if Task.isCancelled {
+            throw ExportError.cancelled
+        }
+
+        try staging.commit()
     }
 }
 

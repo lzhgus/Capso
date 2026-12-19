@@ -338,13 +338,14 @@ public enum CompositorExporter {
             throw ExportError.frameExtractionFailed
         }
 
-        try? FileManager.default.removeItem(at: destination)
+        let staging = try ExportStagingFile.prepare(for: destination, fallbackExtension: "mp4")
+        defer { staging.cleanup() }
 
         let reader: AVAssetReader
         let writer: AVAssetWriter
         do {
             reader = try AVAssetReader(asset: built.composition)
-            writer = try AVAssetWriter(outputURL: destination, fileType: .mp4)
+            writer = try AVAssetWriter(outputURL: staging.stagingURL, fileType: .mp4)
         } catch {
             throw ExportError.exportSessionFailed(error.localizedDescription)
         }
@@ -565,18 +566,15 @@ public enum CompositorExporter {
         } catch is CancellationError {
             reader.cancelReading()
             writer.cancelWriting()
-            try? FileManager.default.removeItem(at: destination)
             throw ExportError.cancelled
         } catch {
             reader.cancelReading()
             writer.cancelWriting()
-            try? FileManager.default.removeItem(at: destination)
             throw error
         }
 
         if reader.status == .failed {
             writer.cancelWriting()
-            try? FileManager.default.removeItem(at: destination)
             throw ExportError.exportSessionFailed(reader.error?.localizedDescription ?? "Reader failed.")
         }
 
@@ -586,6 +584,7 @@ public enum CompositorExporter {
             throw ExportError.exportSessionFailed(writer.error?.localizedDescription ?? "Writer did not complete.")
         }
 
+        try staging.commit()
         tracker.finish()
         return destination
     }
@@ -635,8 +634,9 @@ public enum CompositorExporter {
             throw ExportError.frameExtractionFailed
         }
 
-        try? FileManager.default.removeItem(at: destination)
-        let dest = try GIFExporter.createGIFDestination(url: destination, estimatedFrameCount: config.estimatedFrameCount)
+        let staging = try ExportStagingFile.prepare(for: destination, fallbackExtension: "gif")
+        defer { staging.cleanup() }
+        let dest = try GIFExporter.createGIFDestination(url: staging.stagingURL, estimatedFrameCount: config.estimatedFrameCount)
 
         let ciContext = CIContext(options: [.useSoftwareRenderer: false])
         let sRGB = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
@@ -658,69 +658,75 @@ public enum CompositorExporter {
 
         tracker.report(stage: .compositing, fraction: 0.08, forceEmit: true)
 
-        while reader.status == .reading {
-            if Task.isCancelled {
-                reader.cancelReading()
-                try? FileManager.default.removeItem(at: destination)
-                throw ExportError.cancelled
-            }
+        do {
+            while reader.status == .reading {
+                if Task.isCancelled {
+                    reader.cancelReading()
+                    throw ExportError.cancelled
+                }
 
-            guard let sampleBuffer = videoOutput.copyNextSampleBuffer() else { break }
-            let pts = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
-            guard pts.isFinite else { continue }
-            if pts < nextSampleTime { continue }
-            guard let srcPixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { continue }
+                guard let sampleBuffer = videoOutput.copyNextSampleBuffer() else { break }
+                let pts = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
+                guard pts.isFinite else { continue }
+                if pts < nextSampleTime { continue }
+                guard let srcPixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { continue }
 
-            let sourceTimeSec = timelineMap.sourceTime(forOutputTime: pts)?.sourceTime
-                ?? max(0, pts)
-            let overlays = try await renderActiveHTMLOverlays(
-                segments: htmlSegments,
-                at: sourceTimeSec,
-                canvasSize: compositor.outputSize,
-                rasterizer: htmlRasterizer
-            )
-
-            let cgImage: CGImage? = try autoreleasepool {
-                let srcCI = CIImage(cvPixelBuffer: srcPixelBuffer)
-                let baseComposed = composeBaseFrame(
-                    sourceImage: srcCI,
-                    sourceDisplaySize: sourceDisplaySize,
-                    sourceTime: sourceTimeSec,
-                    compositor: compositor,
-                    cursorTimeline: cursorTimeline,
-                    zoomInterpolator: zoomInterpolator,
-                    effects: effects,
-                    subtitleCues: subtitleCues,
-                    subtitleStyle: subtitleStyle,
-                    htmlOverlays: overlays.map { ($0.image, $0.rect) },
-                    cursorImage: cursorImage.image,
-                    cursorOverlayProvider: cursorOverlayProvider
+                let sourceTimeSec = timelineMap.sourceTime(forOutputTime: pts)?.sourceTime
+                    ?? max(0, pts)
+                let overlays = try await renderActiveHTMLOverlays(
+                    segments: htmlSegments,
+                    at: sourceTimeSec,
+                    canvasSize: compositor.outputSize,
+                    rasterizer: htmlRasterizer
                 )
-                let finalCI = fitImage(baseComposed, to: outSize)
-                let dstBuffer = try allocatePixelBuffer(from: nil, size: outSize)
-                ciContext.render(finalCI, to: dstBuffer, bounds: outputRect, colorSpace: sRGB)
-                return GIFExporter.makeStandaloneCGImage(from: dstBuffer, maxWidth: config.maxWidth, colorSpace: sRGB)
-            }
 
-            guard let cgImage else { continue }
-            if let prev = pendingImage {
-                writeFrame(prev, until: pts)
-                emittedCount += 1
-            }
-            pendingImage = cgImage
-            nextSampleTime = Double(emittedCount + 1) / config.targetFps
+                let cgImage: CGImage? = try autoreleasepool {
+                    let srcCI = CIImage(cvPixelBuffer: srcPixelBuffer)
+                    let baseComposed = composeBaseFrame(
+                        sourceImage: srcCI,
+                        sourceDisplaySize: sourceDisplaySize,
+                        sourceTime: sourceTimeSec,
+                        compositor: compositor,
+                        cursorTimeline: cursorTimeline,
+                        zoomInterpolator: zoomInterpolator,
+                        effects: effects,
+                        subtitleCues: subtitleCues,
+                        subtitleStyle: subtitleStyle,
+                        htmlOverlays: overlays.map { ($0.image, $0.rect) },
+                        cursorImage: cursorImage.image,
+                        cursorOverlayProvider: cursorOverlayProvider
+                    )
+                    let finalCI = fitImage(baseComposed, to: outSize)
+                    let dstBuffer = try allocatePixelBuffer(from: nil, size: outSize)
+                    ciContext.render(finalCI, to: dstBuffer, bounds: outputRect, colorSpace: sRGB)
+                    return GIFExporter.makeStandaloneCGImage(from: dstBuffer, maxWidth: config.maxWidth, colorSpace: sRGB)
+                }
 
-            tracker.reportPTS(
-                pts,
-                totalDuration: totalSeconds,
-                stage: .compositing,
-                startFraction: 0.08,
-                endFraction: 0.96
-            )
+                guard let cgImage else { continue }
+                if let prev = pendingImage {
+                    writeFrame(prev, until: pts)
+                    emittedCount += 1
+                }
+                pendingImage = cgImage
+                nextSampleTime = Double(emittedCount + 1) / config.targetFps
+
+                tracker.reportPTS(
+                    pts,
+                    totalDuration: totalSeconds,
+                    stage: .compositing,
+                    startFraction: 0.08,
+                    endFraction: 0.96
+                )
+            }
+        } catch is CancellationError {
+            reader.cancelReading()
+            throw ExportError.cancelled
+        } catch {
+            reader.cancelReading()
+            throw error
         }
 
         if reader.status == .failed {
-            try? FileManager.default.removeItem(at: destination)
             throw ExportError.frameExtractionFailed
         }
 
@@ -729,7 +735,6 @@ public enum CompositorExporter {
             emittedCount += 1
         }
         guard emittedCount > 0 else {
-            try? FileManager.default.removeItem(at: destination)
             throw ExportError.frameExtractionFailed
         }
 
@@ -738,6 +743,7 @@ public enum CompositorExporter {
             throw ExportError.gifCreationFailed
         }
 
+        try staging.commit()
         tracker.finish()
         return destination
     }

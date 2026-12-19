@@ -248,4 +248,129 @@ struct TimelineMapTests {
         #expect(map.crossedFreezeSegment(from: 5.0, to: 5.2) == nil)
         #expect(map.crossedFreezeSegment(from: 5.2, to: 4.8) == nil)
     }
+
+    @Test("remapSubtitleCues shifts cues across head cuts, clips overlaps, and drops fully cut cues")
+    func remapSubtitleCuesHeadAndTailCuts() {
+        // Source 10s, cut head [0, 2] and tail [8, 10] -> kept [2, 8] mapped to output [0, 6].
+        let map = TimelineMap(
+            sourceDuration: 10.0,
+            trimRegions: [
+                TrimRegion(startTime: 0.0, endTime: 2.0),
+                TrimRegion(startTime: 8.0, endTime: 10.0),
+            ]
+        )
+
+        let cues = [
+            SubtitleCue(startTime: 0.2, endTime: 1.8, primaryText: "Fully head cut"),
+            SubtitleCue(startTime: 1.0, endTime: 3.5, primaryText: "Partial head overlap", secondaryText: "部分重叠"),
+            SubtitleCue(startTime: 4.0, endTime: 6.0, primaryText: "Kept middle"),
+            SubtitleCue(startTime: 7.0, endTime: 9.0, primaryText: "Partial tail overlap"),
+            SubtitleCue(startTime: 8.2, endTime: 9.8, primaryText: "Fully tail cut"),
+        ]
+
+        let remapped = map.remapSubtitleCues(cues)
+        #expect(remapped.count == 3)
+
+        #expect(remapped[0].id == cues[1].id)
+        #expect(remapped[0].primaryText == "Partial head overlap")
+        #expect(remapped[0].secondaryText == "部分重叠")
+        #expect(abs(remapped[0].startTime - 0.0) < 1e-6)
+        #expect(abs(remapped[0].endTime - 1.5) < 1e-6)
+
+        #expect(remapped[1].id == cues[2].id)
+        #expect(abs(remapped[1].startTime - 2.0) < 1e-6)
+        #expect(abs(remapped[1].endTime - 4.0) < 1e-6)
+
+        #expect(remapped[2].id == cues[3].id)
+        #expect(abs(remapped[2].startTime - 5.0) < 1e-6)
+        #expect(abs(remapped[2].endTime - 6.0) < 1e-6)
+    }
+
+    @Test("remapSubtitleCues handles middle cut clipping, spanning, and word remapping")
+    func remapSubtitleCuesMiddleCut() {
+        // Source 10s, middle cut [3, 5] -> kept [0, 3] -> [0, 3] and [5, 10] -> [3, 8].
+        let map = TimelineMap(
+            sourceDuration: 10.0,
+            trimRegions: [TrimRegion(startTime: 3.0, endTime: 5.0)]
+        )
+
+        let spanningCue = SubtitleCue(
+            startTime: 2.0,
+            endTime: 6.0,
+            primaryText: "Before cut After cut",
+            words: [
+                TranscriptWord(text: "Before", startTime: 2.0, endTime: 2.8),
+                TranscriptWord(text: "cut", startTime: 3.5, endTime: 4.5),
+                TranscriptWord(text: "After", startTime: 5.2, endTime: 5.9),
+            ]
+        )
+        let fullyCutCue = SubtitleCue(startTime: 3.2, endTime: 4.8, primaryText: "Removed")
+        let trailingCue = SubtitleCue(startTime: 6.5, endTime: 8.5, primaryText: "Shifted")
+
+        let remapped = map.remapSubtitleCues([spanningCue, fullyCutCue, trailingCue])
+        #expect(remapped.count == 2)
+
+        // Spanning cue: [2, 3] -> [2, 3] + [5, 6] -> [3, 4] => [2, 4]
+        #expect(remapped[0].id == spanningCue.id)
+        #expect(abs(remapped[0].startTime - 2.0) < 1e-6)
+        #expect(abs(remapped[0].endTime - 4.0) < 1e-6)
+        #expect(remapped[0].words.map(\.text) == ["Before", "After"])
+        #expect(abs(remapped[0].words[0].startTime - 2.0) < 1e-6)
+        #expect(abs(remapped[0].words[0].endTime - 2.8) < 1e-6)
+        #expect(abs(remapped[0].words[1].startTime - 3.2) < 1e-6)
+        #expect(abs(remapped[0].words[1].endTime - 3.9) < 1e-6)
+
+        // Trailing cue shifts left by 2.0s: [6.5, 8.5] -> [4.5, 6.5]
+        #expect(remapped[1].id == trailingCue.id)
+        #expect(abs(remapped[1].startTime - 4.5) < 1e-6)
+        #expect(abs(remapped[1].endTime - 6.5) < 1e-6)
+    }
+
+    @Test("remapSubtitleCues compresses cues across 2x speed segments and extends cues across freeze frames")
+    func remapSubtitleCuesSpeedAndFreeze() {
+        // Source 10s:
+        //   [0, 2] @ 1x -> out [0, 2]
+        //   [2, 6] @ 2x -> out [2, 4]
+        //   [6, 7] @ 1x -> out [4, 5]
+        //   freeze at 7.0 for 2.0s -> out [5, 7]
+        //   [7, 10] @ 1x -> out [7, 10]
+        let map = TimelineMap(
+            sourceDuration: 10.0,
+            speedSegments: [SpeedSegment(startTime: 2.0, endTime: 6.0, rate: 2.0)],
+            freezeFrames: [FreezeFrameSegment(sourceTime: 7.0, duration: 2.0)]
+        )
+
+        let cues = [
+            SubtitleCue(startTime: 1.0, endTime: 4.0, primaryText: "Enters 2x"),    // [1,2]@1x + [2,4]@2x -> [1, 3]
+            SubtitleCue(startTime: 2.0, endTime: 6.0, primaryText: "Full 2x"),      // [2,6]@2x -> [2, 4]
+            SubtitleCue(startTime: 6.5, endTime: 8.0, primaryText: "Spans freeze"), // [4.5,5] + freeze[5,7] + [7,8] -> [4.5, 8.0]
+            SubtitleCue(startTime: 8.5, endTime: 9.5, primaryText: "After freeze"), // [8.5, 9.5]
+        ]
+
+        let remapped = map.remapSubtitleCues(cues)
+        #expect(remapped.count == 4)
+
+        #expect(abs(remapped[0].startTime - 1.0) < 1e-6)
+        #expect(abs(remapped[0].endTime - 3.0) < 1e-6)
+
+        #expect(abs(remapped[1].startTime - 2.0) < 1e-6)
+        #expect(abs(remapped[1].endTime - 4.0) < 1e-6)
+
+        #expect(abs(remapped[2].startTime - 4.5) < 1e-6)
+        #expect(abs(remapped[2].endTime - 8.0) < 1e-6)
+
+        #expect(abs(remapped[3].startTime - 8.5) < 1e-6)
+        #expect(abs(remapped[3].endTime - 9.5) < 1e-6)
+
+        // Ensure a completely trimmed cue touching a boundary freeze is NOT resurrected.
+        let boundaryCutMap = TimelineMap(
+            sourceDuration: 10.0,
+            trimRegions: [TrimRegion(startTime: 2.0, endTime: 5.0)],
+            freezeFrames: [FreezeFrameSegment(sourceTime: 2.0, duration: 1.5)]
+        )
+        let cutOnly = boundaryCutMap.remapSubtitleCues([
+            SubtitleCue(startTime: 2.0, endTime: 4.0, primaryText: "Inside cut touching freeze"),
+        ])
+        #expect(cutOnly.isEmpty)
+    }
 }

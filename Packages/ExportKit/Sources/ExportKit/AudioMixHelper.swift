@@ -4,6 +4,7 @@ import AVFoundation
 import CoreMedia
 import EditorKit
 import Foundation
+import MediaToolbox
 import SharedKit
 
 /// Semantic role of an audio track in a recording or composition.
@@ -323,12 +324,16 @@ public enum AudioMixHelper {
     ///
     /// - `.system` tracks are controlled by `systemVolume`, `systemMuted`, and `duckingRamps`.
     /// - `.microphone` tracks are controlled by `microphoneVolume` and `microphoneMuted`.
+    /// - When `applyPostMixGainTap` is `true` and `postMixGain > 1.0001`, attaches a safe
+    ///   `MTAudioProcessingTap` onto each track's `AVMutableAudioMixInputParameters` so live
+    ///   `AVPlayer` preview reproduces gains above 100% (matching export).
     public static func buildAudioMix(
         for descriptors: [AudioMixTrackDescriptor],
         settings: AudioMixSettings = .default,
         duckingRamps: [AudioVolumeRamp] = [],
         loudnessGainDB: Double? = nil,
-        totalDuration: TimeInterval? = nil
+        totalDuration: TimeInterval? = nil,
+        applyPostMixGainTap: Bool = false
     ) -> BuiltAudioMix {
         guard !descriptors.isEmpty else {
             return BuiltAudioMix(audioMix: nil, postMixGain: 1.0, appliedLoudnessGainDB: 0.0)
@@ -357,9 +362,11 @@ public enum AudioMixHelper {
         }
 
         // AVAudioMix clamps track volumes to [0, 1]. Normalize by maxGain (> 1)
-        // and carry the remaining boost in `postMixGain` for PCM scaling.
+        // and carry the remaining boost in `postMixGain` for PCM scaling (or a live
+        // preview `MTAudioProcessingTap` when `applyPostMixGainTap` is enabled).
         let maxTrackGain = max(1.0, desiredGains.max() ?? 1.0)
         let postMixGain = Float(maxTrackGain)
+        let shouldAttachTap = applyPostMixGainTap && postMixGain > 1.0001
 
         let sanitizedRamps: [AudioVolumeRamp]
         if settings.duckingEnabled, !settings.systemMuted, !duckingRamps.isEmpty {
@@ -395,6 +402,10 @@ public enum AudioMixHelper {
                 }
             }
 
+            if shouldAttachTap, let tap = makePostMixGainTap(gain: postMixGain) {
+                trackParams.audioTapProcessor = tap
+            }
+
             parameters.append(trackParams)
         }
 
@@ -418,7 +429,8 @@ public enum AudioMixHelper {
         duckingRamps: [AudioVolumeRamp] = [],
         loudnessGainDB: Double? = nil,
         preservesPitch: Bool = true,
-        totalDuration: TimeInterval? = nil
+        totalDuration: TimeInterval? = nil,
+        applyPostMixGainTap: Bool = false
     ) -> BuiltAudioMix {
         let descriptors = audioTracks.enumerated().map { index, track in
             let role: AudioTrackRole
@@ -438,8 +450,32 @@ public enum AudioMixHelper {
             settings: settings,
             duckingRamps: duckingRamps,
             loudnessGainDB: loudnessGainDB,
-            totalDuration: totalDuration
+            totalDuration: totalDuration,
+            applyPostMixGainTap: applyPostMixGainTap
         )
+    }
+
+    /// Builds a live-preview `AVMutableAudioMix` that applies `postMixGain > 1.0` via
+    /// `MTAudioProcessingTap` so gains above 100% preview identically to exported audio.
+    public static func buildLivePreviewAudioMix(
+        for audioTracks: [AVAssetTrack],
+        trackRoles: [AudioTrackRole]? = nil,
+        settings: AudioMixSettings = .default,
+        duckingRamps: [AudioVolumeRamp] = [],
+        loudnessGainDB: Double? = nil,
+        preservesPitch: Bool = true,
+        totalDuration: TimeInterval? = nil
+    ) -> AVMutableAudioMix? {
+        buildAudioMix(
+            for: audioTracks,
+            trackRoles: trackRoles,
+            settings: settings,
+            duckingRamps: duckingRamps,
+            loudnessGainDB: loudnessGainDB,
+            preservesPitch: preservesPitch,
+            totalDuration: totalDuration,
+            applyPostMixGainTap: true
+        ).audioMix
     }
 
     /// Maps source-time ducking ramps through compiled timeline slices (handling trims,
@@ -680,7 +716,111 @@ public enum AudioMixHelper {
         return sampleBuffer
     }
 
+    /// Applies `gain` in-place to Float32 PCM buffers in an `AudioBufferList` (supporting both
+    /// non-interleaved and interleaved channel layouts) and clips samples to `[-1.0, 1.0]`.
+    public static func applyPostMixGain(
+        _ gain: Float,
+        to bufferList: UnsafeMutablePointer<AudioBufferList>,
+        frameCount: Int
+    ) {
+        guard gain.isFinite, abs(gain - 1.0) > 1e-4, frameCount > 0 else { return }
+
+        var multiplier = gain
+        var low: Float = -1.0
+        var high: Float = 1.0
+        let buffers = UnsafeMutableAudioBufferListPointer(bufferList)
+        for buffer in buffers {
+            guard let rawData = buffer.mData else { continue }
+            let availableFloats = Int(buffer.mDataByteSize) / MemoryLayout<Float>.size
+            let channels = max(1, Int(buffer.mNumberChannels))
+            let sampleCount = min(availableFloats, frameCount * channels)
+            guard sampleCount > 0 else { continue }
+
+            let floatPtr = rawData.assumingMemoryBound(to: Float.self)
+            vDSP_vsmul(floatPtr, 1, &multiplier, floatPtr, 1, vDSP_Length(sampleCount))
+            vDSP_vclip(floatPtr, 1, &low, &high, floatPtr, 1, vDSP_Length(sampleCount))
+        }
+    }
+
     // MARK: - Private Helpers
+
+    private final class PostMixGainTapContext {
+        let gain: Float
+        var isFloat32: Bool = true
+
+        init(gain: Float) {
+            self.gain = gain
+        }
+    }
+
+    private static func makePostMixGainTap(gain: Float) -> MTAudioProcessingTap? {
+        guard gain.isFinite, gain > 1.0001 else { return nil }
+
+        let context = PostMixGainTapContext(gain: gain)
+        let tapInit: MTAudioProcessingTapInitCallback = { _, clientInfo, tapStorageOut in
+            guard let clientInfo else { return }
+            _ = Unmanaged<PostMixGainTapContext>.fromOpaque(clientInfo).retain()
+            tapStorageOut.pointee = clientInfo
+        }
+        let tapFinalize: MTAudioProcessingTapFinalizeCallback = { tap in
+            let storage = MTAudioProcessingTapGetStorage(tap)
+            Unmanaged<PostMixGainTapContext>.fromOpaque(storage).release()
+        }
+        let tapPrepare: MTAudioProcessingTapPrepareCallback = { tap, _, processingFormat in
+            let storage = MTAudioProcessingTapGetStorage(tap)
+            let ctx = Unmanaged<PostMixGainTapContext>.fromOpaque(storage).takeUnretainedValue()
+            let asbd = processingFormat.pointee
+            ctx.isFloat32 = (asbd.mFormatID == kAudioFormatLinearPCM)
+                && ((asbd.mFormatFlags & kAudioFormatFlagIsFloat) != 0)
+                && (asbd.mBitsPerChannel == 32)
+        }
+        let tapProcess: MTAudioProcessingTapProcessCallback = { tap, numberFrames, _, bufferListInOut, numberFramesOut, flagsOut in
+            var sourceFlags: MTAudioProcessingTapFlags = 0
+            var sourceFrames: CMItemCount = 0
+            let status = MTAudioProcessingTapGetSourceAudio(
+                tap,
+                numberFrames,
+                bufferListInOut,
+                &sourceFlags,
+                nil,
+                &sourceFrames
+            )
+            numberFramesOut.pointee = sourceFrames
+            flagsOut.pointee = sourceFlags
+            guard status == noErr, sourceFrames > 0 else { return }
+
+            let storage = MTAudioProcessingTapGetStorage(tap)
+            let ctx = Unmanaged<PostMixGainTapContext>.fromOpaque(storage).takeUnretainedValue()
+            guard ctx.isFloat32 else { return }
+
+            AudioMixHelper.applyPostMixGain(
+                ctx.gain,
+                to: bufferListInOut,
+                frameCount: Int(sourceFrames)
+            )
+        }
+
+        return withExtendedLifetime(context) {
+            var callbacks = MTAudioProcessingTapCallbacks(
+                version: kMTAudioProcessingTapCallbacksVersion_0,
+                clientInfo: Unmanaged.passUnretained(context).toOpaque(),
+                init: tapInit,
+                finalize: tapFinalize,
+                prepare: tapPrepare,
+                unprepare: nil,
+                process: tapProcess
+            )
+            var tapOut: MTAudioProcessingTap?
+            let status = MTAudioProcessingTapCreate(
+                kCFAllocatorDefault,
+                &callbacks,
+                kMTAudioProcessingTapCreationFlag_PostEffects,
+                &tapOut
+            )
+            guard status == noErr else { return nil }
+            return tapOut
+        }
+    }
 
     private static func sanitizeRamps(
         _ ramps: [AudioVolumeRamp],

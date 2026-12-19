@@ -66,13 +66,14 @@ public enum M4AExporter {
             throw ExportError.exportSessionFailed("Source file contains no audio tracks.")
         }
 
-        try? FileManager.default.removeItem(at: destination)
+        let staging = try ExportStagingFile.prepare(for: destination, fallbackExtension: "m4a")
+        defer { staging.cleanup() }
 
         let reader: AVAssetReader
         let writer: AVAssetWriter
         do {
             reader = try AVAssetReader(asset: built.composition)
-            writer = try AVAssetWriter(outputURL: destination, fileType: .m4a)
+            writer = try AVAssetWriter(outputURL: staging.stagingURL, fileType: .m4a)
         } catch {
             throw ExportError.exportSessionFailed(error.localizedDescription)
         }
@@ -112,29 +113,33 @@ public enum M4AExporter {
         let totalDuration = max(0.001, built.outputDuration)
         let postMixGain = built.postMixAudioGain
 
-        try await AssetReaderWriterDrainer.drain(
-            reader: reader,
-            writer: writer,
-            videoPair: nil,
-            audioPair: (audioOutput, audioInput),
-            postMixAudioGain: postMixGain,
-            startSeconds: 0.0,
-            totalDuration: totalDuration,
-            stage: .encoding,
-            tracker: tracker,
-            queueLabel: "com.capso.m4aexporter.drain"
-        )
+        do {
+            try await AssetReaderWriterDrainer.drain(
+                reader: reader,
+                writer: writer,
+                videoPair: nil,
+                audioPair: (audioOutput, audioInput),
+                postMixAudioGain: postMixGain,
+                startSeconds: 0.0,
+                totalDuration: totalDuration,
+                stage: .encoding,
+                tracker: tracker,
+                queueLabel: "com.capso.m4aexporter.drain"
+            )
+        } catch {
+            reader.cancelReading()
+            writer.cancelWriting()
+            throw error
+        }
 
         if Task.isCancelled {
             reader.cancelReading()
             writer.cancelWriting()
-            try? FileManager.default.removeItem(at: destination)
             throw ExportError.cancelled
         }
 
         if reader.status == .failed {
             writer.cancelWriting()
-            try? FileManager.default.removeItem(at: destination)
             throw ExportError.exportSessionFailed(reader.error?.localizedDescription ?? "M4A audio reader failed.")
         }
 
@@ -144,6 +149,7 @@ public enum M4AExporter {
             throw ExportError.exportSessionFailed(writer.error?.localizedDescription ?? "M4A writer did not complete.")
         }
 
+        try staging.commit()
         tracker.finish()
         return destination
     }

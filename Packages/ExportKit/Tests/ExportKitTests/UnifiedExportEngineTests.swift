@@ -1376,4 +1376,422 @@ struct UnifiedExportEngineTests {
         #expect(maxChannelDiff(startPx, midPx) <= 15, "Midpoint pixel \(midPx) must match start pixel \(startPx)")
         #expect(maxChannelDiff(startPx, endPx) <= 15, "End pixel \(endPx) must match start pixel \(startPx) without jumping to frame 31")
     }
+
+    // MARK: - Codex Review Regression Tests
+
+    @Test("Exporting in-place (destination == source) succeeds across MP4, Cut, Compositor, M4A, and GIF without deleting source", .timeLimit(.minutes(1)))
+    func inPlaceExportOverwritesSourceSafely() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-inplace-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 1. MP4Exporter passthrough path (destination == source)
+        let passthroughSeed = try await ExportTestFixtures.makeToneVideo(
+            durationSeconds: 0.6,
+            trackAmplitudes: [0.25]
+        )
+        let passthroughURL = dir.appendingPathComponent("clip-passthrough.mp4")
+        _ = try await MP4Exporter.export(source: passthroughSeed, quality: .maximum, destination: passthroughURL)
+        try? FileManager.default.removeItem(at: passthroughSeed)
+
+        let passthroughOut = try await MP4Exporter.export(
+            source: passthroughURL,
+            quality: .maximum,
+            destination: passthroughURL
+        )
+        #expect(passthroughOut == passthroughURL)
+        let passthroughAsset = AVURLAsset(url: passthroughURL)
+        let passthroughDuration = try await passthroughAsset.load(.duration).seconds
+        #expect(passthroughDuration > 0.3)
+
+        // 2. MP4Exporter merged-audio / re-encode path (destination == source)
+        let mergedSource = try await ExportTestFixtures.makeToneVideo(
+            durationSeconds: 0.8,
+            trackAmplitudes: [0.3, 0.3]
+        )
+        let mergedURL = dir.appendingPathComponent("clip-merged.mp4")
+        try FileManager.default.moveItem(at: mergedSource, to: mergedURL)
+
+        _ = try await MP4Exporter.export(
+            source: mergedURL,
+            quality: .maximum,
+            destination: mergedURL,
+            audioMix: AudioMixSettings(systemVolume: 1.0, microphoneMuted: true)
+        )
+        let mergedAsset = AVURLAsset(url: mergedURL)
+        #expect(try await mergedAsset.loadTracks(withMediaType: .audio).count == 1)
+        #expect(try await mergedAsset.load(.duration).seconds > 0.5)
+
+        // 3. CutExporter with trim (destination == source)
+        _ = try await CutExporter.exportMP4(
+            source: mergedURL,
+            trimRegions: [TrimRegion(startTime: 0.0, endTime: 0.3)],
+            quality: .maximum,
+            destination: mergedURL
+        )
+        let trimmedDuration = try await AVURLAsset(url: mergedURL).load(.duration).seconds
+        #expect(trimmedDuration > 0.25 && trimmedDuration < 0.7)
+
+        // 4. CompositorExporter (destination == source)
+        let project = RecordingProject(
+            sourceVideoURL: mergedURL,
+            showsCursor: false,
+            videoDuration: trimmedDuration,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120)
+        )
+        _ = try await CompositorExporter.export(
+            source: mergedURL,
+            project: project,
+            cursorTimeline: nil,
+            zoomInterpolator: nil,
+            destination: mergedURL,
+            quality: .maximum
+        )
+        #expect(try await AVURLAsset(url: mergedURL).loadTracks(withMediaType: .video).count == 1)
+
+        // 5. M4AExporter (destination == source on an existing .m4a file)
+        let m4aURL = dir.appendingPathComponent("audio-inplace.m4a")
+        _ = try await M4AExporter.export(source: mergedURL, destination: m4aURL)
+        _ = try await M4AExporter.export(
+            source: m4aURL,
+            destination: m4aURL,
+            audioMix: AudioMixSettings(systemVolume: 0.5)
+        )
+        #expect(try await AVURLAsset(url: m4aURL).loadTracks(withMediaType: .audio).count == 1)
+
+        // 6. GIFExporter overwriting an existing destination file
+        let gifURL = dir.appendingPathComponent("anim-overwrite.gif")
+        try Data("preexisting-placeholder".utf8).write(to: gifURL)
+        _ = try await GIFExporter.export(source: mergedURL, quality: .web, destination: gifURL)
+        let gifData = try Data(contentsOf: gifURL)
+        #expect(gifData.starts(with: Data("GIF8".utf8)))
+
+        // Verify zero leftover hidden staging files remain in directory.
+        let leftoverStaging = try FileManager.default.contentsOfDirectory(atPath: dir.path)
+            .filter { $0.hasPrefix(".capso-export-") }
+        #expect(leftoverStaging.isEmpty, "Found leftover staging files: \(leftoverStaging)")
+    }
+
+    @Test("Failing or cancelled export with destination == source preserves original bytes untouched", .timeLimit(.minutes(1)))
+    func failingOrCancelledInPlaceExportPreservesSourceBytes() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-inplace-fail-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let seed = try await ExportTestFixtures.makeToneVideo(
+            durationSeconds: 0.8,
+            trackAmplitudes: [0.3]
+        )
+        let sourceURL = dir.appendingPathComponent("source.mp4")
+        _ = try await MP4Exporter.export(source: seed, quality: .maximum, destination: sourceURL)
+        try? FileManager.default.removeItem(at: seed)
+
+        let originalBytes = try Data(contentsOf: sourceURL)
+        #expect(!originalBytes.isEmpty)
+
+        // 1. Failing export (trim removes entire duration) leaves source intact.
+        var threwTrimError = false
+        do {
+            _ = try await CutExporter.exportMP4(
+                source: sourceURL,
+                trimRegions: [TrimRegion(startTime: 0.0, endTime: 10.0)],
+                quality: .maximum,
+                destination: sourceURL
+            )
+        } catch {
+            threwTrimError = true
+        }
+        #expect(threwTrimError)
+        #expect(try Data(contentsOf: sourceURL) == originalBytes)
+
+        // 2. Failing MP4 export (invalid zero/out-of-bounds timeRange) leaves source intact.
+        var threwRangeError = false
+        do {
+            _ = try await MP4Exporter.export(
+                source: sourceURL,
+                quality: .web,
+                destination: sourceURL,
+                timeRange: CMTimeRange(
+                    start: CMTime(seconds: 5.0, preferredTimescale: 600),
+                    duration: CMTime(seconds: 1.0, preferredTimescale: 600)
+                ),
+                audioMix: AudioMixSettings(systemVolume: 0.8)
+            )
+        } catch {
+            threwRangeError = true
+        }
+        #expect(threwRangeError)
+        #expect(try Data(contentsOf: sourceURL) == originalBytes)
+
+        // 3. Pre-cancelled task exporting in-place (both MP4 and GIF) leaves source intact.
+        let cancelledTask = Task {
+            try await MP4Exporter.export(
+                source: sourceURL,
+                quality: .maximum,
+                destination: sourceURL,
+                audioMix: AudioMixSettings(systemVolume: 0.9)
+            )
+        }
+        cancelledTask.cancel()
+        var threwCancel = false
+        do {
+            _ = try await cancelledTask.value
+        } catch {
+            threwCancel = true
+        }
+        #expect(threwCancel)
+        #expect(try Data(contentsOf: sourceURL) == originalBytes)
+
+        let leftoverStaging = try FileManager.default.contentsOfDirectory(atPath: dir.path)
+            .filter { $0.hasPrefix(".capso-export-") }
+        #expect(leftoverStaging.isEmpty, "No staging files should remain after failed/cancelled exports")
+    }
+
+    @Test("Downscaling a 90-degree rotated portrait video scales layer transform instead of cropping edges", .timeLimit(.minutes(1)))
+    func downscalingRotatedPortraitVideoPreservesAllFourCorners() async throws {
+        // Natural landscape buffer 1920x1440 with 90° clockwise preferredTransform -> 1440x1920 displayed portrait.
+        // Exporting at .web quality (maxWidth = 1280) downscales 1440x1920 -> 1280x1706.
+        // Paint 4 distinct bright corner blocks in raw coordinates (top-left Red, top-right Green,
+        // bottom-left Blue, bottom-right Yellow) on a dark gray background.
+        let naturalW = 1920
+        let naturalH = 1440
+        let markerSize = 240
+        let sourceURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-rotated-portrait-\(UUID().uuidString).mov")
+        let destURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-rotated-portrait-web-\(UUID().uuidString).mp4")
+        defer {
+            try? FileManager.default.removeItem(at: sourceURL)
+            try? FileManager.default.removeItem(at: destURL)
+        }
+
+        let writer = try AVAssetWriter(outputURL: sourceURL, fileType: .mov)
+        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: naturalW,
+            AVVideoHeightKey: naturalH,
+        ])
+        videoInput.expectsMediaDataInRealTime = false
+        // 90° clockwise portrait transform: (x, y) -> (naturalH - y, x)
+        videoInput.transform = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: CGFloat(naturalH), ty: 0)
+        writer.add(videoInput)
+
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: videoInput,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: naturalW,
+                kCVPixelBufferHeightKey as String: naturalH,
+            ]
+        )
+        #expect(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+
+        // Build one marked BGRA pixel buffer and append 4 frames at 10fps (0.4s).
+        var pbOpt: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            naturalW,
+            naturalH,
+            kCVPixelFormatType_32BGRA,
+            [kCVPixelBufferCGImageCompatibilityKey: true,
+             kCVPixelBufferCGBitmapContextCompatibilityKey: true] as CFDictionary,
+            &pbOpt
+        )
+        #expect(status == kCVReturnSuccess)
+        let pb = try #require(pbOpt)
+        CVPixelBufferLockBaseAddress(pb, [])
+        if let basePtr = CVPixelBufferGetBaseAddress(pb)?.assumingMemoryBound(to: UInt8.self) {
+            let bpr = CVPixelBufferGetBytesPerRow(pb)
+            for y in 0..<naturalH {
+                let row = basePtr.advanced(by: y * bpr)
+                let isTop = y < markerSize
+                let isBottom = y >= naturalH - markerSize
+                for x in 0..<naturalW {
+                    let isLeft = x < markerSize
+                    let isRight = x >= naturalW - markerSize
+                    let off = x * 4
+                    if isTop && isLeft {
+                        // Raw top-left -> Red (BGRA)
+                        row[off] = 0; row[off + 1] = 0; row[off + 2] = 255; row[off + 3] = 255
+                    } else if isTop && isRight {
+                        // Raw top-right -> Green (BGRA)
+                        row[off] = 0; row[off + 1] = 255; row[off + 2] = 0; row[off + 3] = 255
+                    } else if isBottom && isLeft {
+                        // Raw bottom-left -> Blue (BGRA)
+                        row[off] = 255; row[off + 1] = 0; row[off + 2] = 0; row[off + 3] = 255
+                    } else if isBottom && isRight {
+                        // Raw bottom-right -> Yellow (BGRA)
+                        row[off] = 0; row[off + 1] = 255; row[off + 2] = 255; row[off + 3] = 255
+                    } else {
+                        // Dark neutral background
+                        row[off] = 30; row[off + 1] = 30; row[off + 2] = 30; row[off + 3] = 255
+                    }
+                }
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(pb, [])
+
+        for i in 0..<4 {
+            while !videoInput.isReadyForMoreMediaData {
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            #expect(adaptor.append(pb, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: 10)))
+        }
+        videoInput.markAsFinished()
+        await writer.finishWriting()
+        #expect(writer.status == .completed)
+
+        // Export with .web quality -> triggers downscaling from 1440x1920 to 1280x1706.
+        let exported = try await MP4Exporter.export(
+            source: sourceURL,
+            quality: .web,
+            destination: destURL,
+            codec: .h264
+        )
+
+        let outAsset = AVURLAsset(url: exported)
+        let outTrack = try #require(try await outAsset.loadTracks(withMediaType: .video).first)
+        let outNatural = try await outTrack.load(.naturalSize)
+        let outTransform = try await outTrack.load(.preferredTransform)
+        let outOriented = VideoCodecSettings.orientedSize(naturalSize: outNatural, preferredTransform: outTransform)
+
+        #expect(abs(outOriented.width - 1280) < 2.0, "Expected downscaled portrait width 1280, got \(outOriented.width)")
+        #expect(abs(outOriented.height - 1706) < 2.0, "Expected downscaled portrait height 1706, got \(outOriented.height)")
+        #expect(outOriented.height > outOriented.width, "Exported video must remain portrait")
+
+        let generator = AVAssetImageGenerator(asset: outAsset)
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = CMTime(seconds: 0.2, preferredTimescale: 600)
+        let frame = try await generator.image(at: .zero).image
+        #expect(frame.width == 1280)
+        #expect(frame.height == 1706)
+
+        func samplePixel(in image: CGImage, x: Int, y: Int) -> (r: UInt8, g: UInt8, b: UInt8) {
+            var pixel = [UInt8](repeating: 0, count: 4)
+            let cs = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+            let ctx = CGContext(
+                data: &pixel,
+                width: 1,
+                height: 1,
+                bitsPerComponent: 8,
+                bytesPerRow: 4,
+                space: cs,
+                bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+            )!
+            // CGContext origin is bottom-left, so convert top-left (x, y) to CGContext coordinates.
+            let cgY = image.height - 1 - y
+            ctx.draw(image, in: CGRect(x: -x, y: -cgY, width: image.width, height: image.height))
+            return (pixel[0], pixel[1], pixel[2])
+        }
+
+        let inset = 60
+        let topLeft = samplePixel(in: frame, x: inset, y: inset)
+        let topRight = samplePixel(in: frame, x: frame.width - inset, y: inset)
+        let bottomRight = samplePixel(in: frame, x: frame.width - inset, y: frame.height - inset)
+        let bottomLeft = samplePixel(in: frame, x: inset, y: frame.height - inset)
+
+        // Under 90° clockwise rotation:
+        //   displayed top-left     = raw bottom-left  (Blue)
+        //   displayed top-right    = raw top-left     (Red)
+        //   displayed bottom-right = raw top-right    (Green)
+        //   displayed bottom-left  = raw bottom-right (Yellow)
+        #expect(topLeft.b > 170 && topLeft.r < 70 && topLeft.g < 70, "Top-left must be Blue, got \(topLeft)")
+        #expect(topRight.r > 170 && topRight.g < 70 && topRight.b < 70, "Top-right must be Red (not cropped), got \(topRight)")
+        #expect(bottomRight.g > 170 && bottomRight.r < 70 && bottomRight.b < 70, "Bottom-right must be Green (not cropped), got \(bottomRight)")
+        #expect(bottomLeft.r > 170 && bottomLeft.g > 170 && bottomLeft.b < 70, "Bottom-left must be Yellow (not cropped), got \(bottomLeft)")
+    }
+
+    @Test("AudioMixHelper attaches MTAudioProcessingTap for live preview when volume > 100% and amplifies/clamps Float32 buffers")
+    func livePreviewPostMixGainTapAndBufferScaling() async throws {
+        let source = try await ExportTestFixtures.makeToneVideo(
+            durationSeconds: 0.5,
+            trackAmplitudes: [0.25, 0.25]
+        )
+        defer { try? FileManager.default.removeItem(at: source) }
+
+        let asset = AVURLAsset(url: source)
+        let tracks = try await asset.loadTracks(withMediaType: .audio)
+        #expect(tracks.count == 2)
+
+        // 1. Boosted (> 100%) live preview mix attaches audioTapProcessor on every track.
+        let boostedSettings = AudioMixSettings(systemVolume: 2.0, microphoneVolume: 1.0)
+        let liveBoosted = try #require(
+            AudioMixHelper.buildLivePreviewAudioMix(for: tracks, settings: boostedSettings)
+        )
+        #expect(liveBoosted.inputParameters.count == 2)
+        for params in liveBoosted.inputParameters {
+            #expect(params.audioTapProcessor != nil, "Live preview mix with volume > 100% must attach MTAudioProcessingTap")
+        }
+
+        // 2. Non-boosted (<= 100%) live preview mix leaves audioTapProcessor == nil.
+        let unitySettings = AudioMixSettings(systemVolume: 1.0, microphoneVolume: 0.75)
+        let liveUnity = try #require(
+            AudioMixHelper.buildLivePreviewAudioMix(for: tracks, settings: unitySettings)
+        )
+        for params in liveUnity.inputParameters {
+            #expect(params.audioTapProcessor == nil, "Live preview mix with volume <= 100% must not attach a tap")
+        }
+
+        // 3. Default export buildAudioMix (applyPostMixGainTap == false) leaves audioTapProcessor == nil.
+        let exportBuilt = AudioMixHelper.buildAudioMix(for: tracks, settings: boostedSettings)
+        #expect(abs(exportBuilt.postMixGain - 2.0) < 1e-4)
+        for params in try #require(exportBuilt.audioMix).inputParameters {
+            #expect(params.audioTapProcessor == nil)
+        }
+
+        // 4. Direct verification of Float32 gain + [-1, 1] clamp on non-interleaved stereo AudioBufferList.
+        var leftChannel: [Float] = [0.25, -0.30, 0.70, -0.80]
+        var rightChannel: [Float] = [0.10, 0.55, -0.50, -0.95]
+        let nonInterleavedByteSize = UInt32(leftChannel.count * MemoryLayout<Float>.size)
+
+        let rawListPtr = AudioBufferList.allocate(maximumBuffers: 2)
+        defer { free(rawListPtr.unsafeMutablePointer) }
+
+        leftChannel.withUnsafeMutableBytes { leftBytes in
+            rightChannel.withUnsafeMutableBytes { rightBytes in
+                rawListPtr[0] = AudioBuffer(
+                    mNumberChannels: 1,
+                    mDataByteSize: nonInterleavedByteSize,
+                    mData: leftBytes.baseAddress
+                )
+                rawListPtr[1] = AudioBuffer(
+                    mNumberChannels: 1,
+                    mDataByteSize: nonInterleavedByteSize,
+                    mData: rightBytes.baseAddress
+                )
+                AudioMixHelper.applyPostMixGain(2.0, to: rawListPtr.unsafeMutablePointer, frameCount: 4)
+            }
+        }
+
+        let expectedLeft: [Float] = [0.50, -0.60, 1.00, -1.00]
+        let expectedRight: [Float] = [0.20, 1.00, -1.00, -1.00]
+        for i in 0..<4 {
+            #expect(abs(leftChannel[i] - expectedLeft[i]) < 1e-5)
+            #expect(abs(rightChannel[i] - expectedRight[i]) < 1e-5)
+        }
+
+        // 5. Direct verification of Float32 gain + [-1, 1] clamp on interleaved stereo AudioBufferList.
+        var interleaved: [Float] = [0.20, 0.60, -0.40, -0.90, 0.50, -0.50]
+        let interleavedByteSize = UInt32(interleaved.count * MemoryLayout<Float>.size)
+        interleaved.withUnsafeMutableBytes { bytes in
+            var singleBufferList = AudioBufferList(
+                mNumberBuffers: 1,
+                mBuffers: AudioBuffer(
+                    mNumberChannels: 2,
+                    mDataByteSize: interleavedByteSize,
+                    mData: bytes.baseAddress
+                )
+            )
+            AudioMixHelper.applyPostMixGain(2.0, to: &singleBufferList, frameCount: 3)
+        }
+        let expectedInterleaved: [Float] = [0.40, 1.00, -0.80, -1.00, 1.00, -1.00]
+        for i in interleaved.indices {
+            #expect(abs(interleaved[i] - expectedInterleaved[i]) < 1e-5)
+        }
+    }
 }

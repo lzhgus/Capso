@@ -600,6 +600,52 @@ final class W9CrossPackageIntegrationTests: XCTestCase {
         XCTAssertGreaterThan(sysMutedRMS, 0.1, "Muting system audio must leave a single-track Microphone recording audible")
     }
 
+    func testLiveAudioMixAttachesPostMixGainTapWhenVolumeExceeds100Percent() async throws {
+        let sourceURL = try makeDualTrackAudioVideoFixture(duration: 1.0)
+        defer { try? FileManager.default.removeItem(at: sourceURL) }
+
+        let asset = AVURLAsset(url: sourceURL)
+
+        // 200% System + 100% Mic -> normalized track gains 1.0 & 0.5 plus post-mix gain tap (2.0x).
+        let boostedSettings = AudioMixSettings(
+            systemVolume: 2.0,
+            systemMuted: false,
+            microphoneVolume: 1.0,
+            microphoneMuted: false
+        )
+        let rawBoostedMix = await DefaultEditorServices.buildLiveAudioMix(asset: asset, settings: boostedSettings)
+        let boostedMix = try XCTUnwrap(rawBoostedMix)
+        XCTAssertEqual(boostedMix.inputParameters.count, 2)
+
+        for (index, params) in boostedMix.inputParameters.enumerated() {
+            XCTAssertNotNil(
+                params.audioTapProcessor,
+                "Track \(index) must attach post-mix MTAudioProcessingTap when volume > 100%"
+            )
+            var startVol: Float = -1
+            var endVol: Float = -1
+            XCTAssertTrue(
+                params.getVolumeRamp(for: .zero, startVolume: &startVol, endVolume: &endVol, timeRange: nil)
+            )
+            let expectedNormalized: Float = index == 0 ? 1.0 : 0.5
+            XCTAssertEqual(startVol, expectedNormalized, accuracy: 1e-4)
+        }
+
+        // <= 100% volumes must NOT attach a processing tap.
+        let unitySettings = AudioMixSettings(
+            systemVolume: 1.0,
+            systemMuted: false,
+            microphoneVolume: 0.6,
+            microphoneMuted: false
+        )
+        let rawUnityMix = await DefaultEditorServices.buildLiveAudioMix(asset: asset, settings: unitySettings)
+        let unityMix = try XCTUnwrap(rawUnityMix)
+        XCTAssertEqual(unityMix.inputParameters.count, 2)
+        for params in unityMix.inputParameters {
+            XCTAssertNil(params.audioTapProcessor)
+        }
+    }
+
     // MARK: - Synthetic Audio+Video Fixture Helpers
 
     private struct SyntheticAudioTrackSpec {
