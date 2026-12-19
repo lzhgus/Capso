@@ -1,6 +1,5 @@
 import AVKit
 import CaptureKit
-import KeyboardShortcuts
 import SwiftUI
 
 struct SubtitleCaptureView: View {
@@ -11,28 +10,17 @@ struct SubtitleCaptureView: View {
     private var stack: SubtitleStack { session.stack }
 
     var body: some View {
-        if controller.isCompact {
-            HStack(spacing: 12) {
-                stripCount
-                Spacer()
-                captureButton
-                compactButton
-            }
-            .padding(.horizontal, 12)
-            .frame(maxHeight: .infinity)
-        } else {
-            VStack(spacing: 0) {
-                HStack(spacing: 0) {
-                    sourcePane
-                        .frame(maxWidth: .infinity)
-                    Divider()
-                    SubtitlePreview(session: session, editable: idle)
-                        .frame(minWidth: 264, idealWidth: 320, maxWidth: 340)
-                        .background(.quaternary.opacity(0.35))
-                }
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                sourcePane
+                    .frame(maxWidth: .infinity)
                 Divider()
-                footer
+                SubtitlePreview(session: session, editable: idle)
+                    .frame(minWidth: 264, idealWidth: 320, maxWidth: 340)
+                    .background(.quaternary.opacity(0.35))
             }
+            Divider()
+            footer
         }
     }
 
@@ -40,21 +28,14 @@ struct SubtitleCaptureView: View {
         @Bindable var session = session
         return VStack(spacing: 14) {
             HStack {
-                Label(
-                    controller.isLive ? String(localized: "Screen Area") : String(localized: "Video"),
-                    systemImage: controller.isLive ? "display" : "film"
-                )
-                .font(.headline)
+                Label("Video", systemImage: "film")
+                    .font(.headline)
                 Spacer()
                 Button(action: controller.replaceFirstFrame) {
-                    Label(
-                        controller.isLive ? String(localized: "Retake First Frame") : String(localized: "Set First Frame"),
-                        systemImage: "photo.badge.plus"
-                    )
+                    Label("Set First Frame", systemImage: "photo.badge.plus")
                 }
                 .disabled(!idle || !stack.strips.isEmpty)
                 .help("Set the first frame before adding any subtitles.")
-                if controller.isLive { compactButton }
             }
 
             ZStack {
@@ -104,10 +85,6 @@ struct SubtitleCaptureView: View {
                 .labelsHidden()
                 .disabled(!idle && !scanning)
                 Spacer()
-                if controller.mode == .manual && controller.isLive,
-                   let shortcut = KeyboardShortcuts.getShortcut(for: .appendSubtitle) {
-                    Text(shortcut.description).foregroundStyle(.secondary)
-                }
                 captureButton
             }
             .controlSize(.large)
@@ -132,29 +109,7 @@ struct SubtitleCaptureView: View {
                 ? String(localized: "No new subtitles found. Check the strip and seek back to try again.")
                 : String(localized: "Scan complete. Review the image before saving.")
         }
-        if controller.isLive {
-            return String(localized: "Play the video in the selected area. New subtitles are detected on this Mac.")
-        }
         return String(localized: "Scan visible subtitles from the current position to the end of the video.")
-    }
-
-    private var stripCount: some View {
-        HStack(spacing: 5) {
-            if controller.message != nil {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange).help(controller.message ?? "")
-            } else {
-                Image(systemName: "captions.bubble")
-            }
-            Text("\(stack.strips.count)").monospacedDigit()
-        }
-    }
-
-    private var compactButton: some View {
-        Button(action: controller.toggleCompact) {
-            Image(systemName: controller.isCompact ? "arrow.up.left.and.arrow.down.right" : "arrow.down.right.and.arrow.up.left")
-        }
-        .help(controller.isCompact ? String(localized: "Show Editor") : String(localized: "Compact Controls"))
     }
 
     private var captureButton: some View {
@@ -184,7 +139,7 @@ struct SubtitleCaptureView: View {
             Group {
                 Button { controller.finish(.copy) } label: { Label("Copy", systemImage: "doc.on.doc") }
                     .keyboardShortcut("c", modifiers: .command)
-                Button("Save PNG…", action: controller.savePNG)
+                Button("Save PNG…") { controller.savePNG() }
                     .keyboardShortcut("s", modifiers: .command)
                 Button("Done") { controller.finish(.done) }
                     .help("Use your usual screenshot actions.")
@@ -196,7 +151,7 @@ struct SubtitleCaptureView: View {
     }
 }
 
-private struct SubtitleBandOverlay: View {
+struct SubtitleBandOverlay: View {
     @Binding var band: SubtitleBand
     @State private var initialBand: SubtitleBand?
 
@@ -232,23 +187,26 @@ private struct SubtitleBandOverlay: View {
     }
 }
 
-private struct SubtitlePreview: View {
+struct SubtitlePreview: View {
     let session: SubtitleSession
     let editable: Bool
+    var compact = false
     @State private var selection: UUID?
 
     private var strips: [SubtitleStack.Strip] { session.stack.strips }
     private var index: Int? { strips.firstIndex { $0.id == selection } }
 
     var body: some View {
-        VStack(spacing: 14) {
-            HStack {
-                Label("Preview", systemImage: "photo.stack").font(.headline)
-                Spacer()
-                Text("\(strips.count)").monospacedDigit().foregroundStyle(.secondary)
-                Image(systemName: "captions.bubble").foregroundStyle(.secondary)
+        VStack(spacing: compact ? 6 : 14) {
+            if !compact {
+                HStack {
+                    Label("Preview", systemImage: "photo.stack").font(.headline)
+                    Spacer()
+                    Text("\(strips.count)").monospacedDigit().foregroundStyle(.secondary)
+                    Image(systemName: "captions.bubble").foregroundStyle(.secondary)
+                }
+                .frame(height: 22)
             }
-            .frame(height: 22)
 
             ScrollViewReader { proxy in
                 ScrollView {
@@ -272,6 +230,9 @@ private struct SubtitlePreview: View {
                         }
                     }
                 }
+                .onAppear {
+                    if compact, let last = strips.last { selection = last.id }
+                }
                 .onChange(of: strips.count) { previous, current in
                     if current > previous || index == nil { selection = strips.last?.id }
                 }
@@ -283,20 +244,30 @@ private struct SubtitlePreview: View {
                 }
             }
 
-            HStack(spacing: 14) {
-                Button { move(-1) } label: { Image(systemName: "arrow.up") }
-                    .disabled(index == nil || index == 0).help("Move Up")
-                Button { move(1) } label: { Image(systemName: "arrow.down") }
-                    .disabled(index == nil || index == strips.count - 1).help("Move Down")
-                Spacer()
-                Button(role: .destructive) {
-                    if let selection { session.stack.remove(id: selection) }
-                } label: { Label("Delete", systemImage: "trash") }
-                .disabled(selection == nil)
+            if compact && strips.isEmpty {
+                Label("First Frame", systemImage: "photo")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } else {
+                HStack(spacing: compact ? 6 : 14) {
+                    Button { move(-1) } label: { Image(systemName: "arrow.up") }
+                        .disabled(index == nil || index == 0).help("Move Up")
+                    Button { move(1) } label: { Image(systemName: "arrow.down") }
+                        .disabled(index == nil || index == strips.count - 1).help("Move Down")
+                    Spacer()
+                    Button(role: .destructive) {
+                        if let selection { session.stack.remove(id: selection) }
+                    } label: {
+                        if compact { Image(systemName: "trash").accessibilityLabel("Delete") }
+                        else { Label("Delete", systemImage: "trash") }
+                    }
+                    .help("Delete")
+                    .disabled(selection == nil)
+                }
+                .disabled(!editable)
             }
-            .disabled(!editable)
         }
-        .padding(20)
+        .padding(compact ? 8 : 20)
     }
 
     private func move(_ offset: Int) {

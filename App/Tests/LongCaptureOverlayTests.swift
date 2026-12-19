@@ -1,0 +1,288 @@
+import AppKit
+import CaptureKit
+import SharedKit
+import SwiftUI
+import XCTest
+@testable import Capso
+
+@MainActor
+final class LongCaptureOverlayTests: XCTestCase {
+    private let rect = CGRect(x: 220, y: 180, width: 420, height: 240)
+
+    private func frame(width: Int = 420, height: Int = 240, shade: CGFloat = 0.2) -> CGImage {
+        let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )!
+        context.setFillColor(CGColor(gray: shade, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()!
+    }
+
+    private func liveWindow() async throws -> SubtitleCaptureWindow {
+        let first = frame()
+        let next = frame(shade: 0.8)
+        let source = SubtitleSource(duration: nil, frameInterval: 0) { _ in next }
+        return try await SubtitleCaptureWindow(session: SubtitleSession(source: source, firstFrame: first))
+    }
+
+    private func coordinator() throws -> CaptureCoordinator {
+        let name = "LongCaptureOverlayTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: name) }
+        let settings = AppSettings(defaults: defaults)
+        settings.playShutterSound = false
+        settings.screenshotShowPreview = false
+        settings.screenshotAutoSave = false
+        return CaptureCoordinator(settings: settings, capturePasteboard: .withUniqueName())
+    }
+
+    private func waitUntil(_ predicate: () -> Bool) async throws {
+        let clock = ContinuousClock()
+        let timeout = clock.now + .seconds(3)
+        while !predicate() && clock.now < timeout {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(predicate())
+    }
+
+    func testScreenSelectionOpensNonactivatingOverlayAndFinishesWithFrozenFrame() async throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let coordinator = try coordinator()
+        let screenImage = frame(width: Int(screen.frame.width), height: Int(screen.frame.height))
+        let toolbar = try XCTUnwrap(coordinator.showAllInOneToolbarForTesting(
+            selectionRect: rect, screen: screen, frozenImage: screenImage
+        ))
+        defer { coordinator.dismissAllInOneForTesting() }
+        toolbar.startLongCapture(.subtitles)
+        try await waitUntil { coordinator.longCaptureOverlay != nil }
+        let overlay = try XCTUnwrap(coordinator.longCaptureOverlay)
+        defer { overlay.close() }
+        let window = try XCTUnwrap(coordinator.subtitleWindow)
+        XCTAssertTrue(overlay.model.subtitles === window)
+        XCTAssertTrue(coordinator.isCaptureSelectionActive)
+        XCTAssertTrue(overlay.bandIsInteractive)
+        XCTAssertFalse(overlay.model.canUseAppendShortcut)
+        XCTAssertTrue(window.session.stack.strips.isEmpty)
+        XCTAssertEqual(window.session.stack.firstFrame.width, Int(rect.width))
+        XCTAssertEqual(window.session.stack.firstFrame.height, Int(rect.height))
+        XCTAssertFalse(NSApp.windows.contains { $0.isVisible && $0.contentView is NSHostingView<SubtitleCaptureView> })
+        coordinator.captureScrolling()
+        coordinator.captureSubtitles()
+        XCTAssertTrue(coordinator.longCaptureOverlay === overlay)
+
+        overlay.pressKey(36)
+        XCTAssertFalse(overlay.bandIsInteractive)
+        XCTAssertTrue(overlay.model.canUseAppendShortcut)
+        XCTAssertFalse(overlay.handlesKey(36))
+        overlay.model.finish()
+        await window.operation?.value
+        XCTAssertNil(coordinator.subtitleWindow)
+        XCTAssertNil(coordinator.longCaptureOverlay)
+        XCTAssertFalse(coordinator.isCaptureSelectionActive)
+        XCTAssertEqual(overlay.model.phase, .closed)
+        XCTAssertFalse(overlay.model.canUseAppendShortcut)
+        XCTAssertEqual(coordinator.lastCaptureResult?.mode, .subtitles)
+        XCTAssertEqual(coordinator.lastCaptureResult?.captureRect, CGRect(
+            x: rect.minX, y: screen.frame.height - rect.maxY, width: rect.width, height: rect.height
+        ))
+    }
+
+    func testLiveAdjustmentCancelRestoresBandAndDiscardRequiresConfirmation() async throws {
+        let window = try await liveWindow()
+        let overlay = LongCaptureOverlay(subtitles: window)
+        let model = overlay.model
+        var closed = 0
+        window.onClose = { closed += 1 }
+        defer { overlay.close() }
+        overlay.show(selectionRect: rect, screen: try XCTUnwrap(NSScreen.main))
+        let original = window.session.band
+        let edited = original.dragged(from: 90, to: 60, previewHeight: 100)
+        XCTAssertNotEqual(original, edited)
+        model.start()
+        window.capture()
+        await window.operation?.value
+        XCTAssertEqual(window.session.stack.strips.count, 1)
+        model.adjustBand()
+        XCTAssertTrue(overlay.bandIsInteractive)
+        XCTAssertFalse(model.canUseAppendShortcut)
+        window.session.band = edited
+        overlay.pressKey(53)
+        XCTAssertEqual(window.session.band, original)
+        XCTAssertFalse(overlay.bandIsInteractive)
+        model.adjustBand()
+        window.session.band = edited
+        overlay.pressKey(76)
+        XCTAssertEqual(window.session.band, edited)
+        XCTAssertTrue(model.canUseAppendShortcut)
+        model.cancel()
+        XCTAssertEqual(model.phase, .confirmingDiscard)
+        XCTAssertFalse(model.canUseAppendShortcut)
+        XCTAssertEqual(closed, 0)
+        overlay.pressKey(53)
+        XCTAssertTrue(model.canUseAppendShortcut)
+        XCTAssertEqual(window.session.stack.strips.count, 1)
+        model.cancel()
+        model.discard()
+        XCTAssertEqual(closed, 1)
+    }
+
+    func testAutomaticCaptureFinishesWithoutAnExtraPauseAndPreservesEdits() async throws {
+        let window = try await liveWindow()
+        let model = LongCaptureModel(subtitles: window)
+        try await window.session.append()
+        var output: CGImage?
+        window.onOutput = { image, _ in output = image }
+        model.setMode(.automatic)
+        model.start()
+        XCTAssertEqual(window.activity, .scanning)
+        XCTAssertFalse(model.canUseAppendShortcut)
+        model.setMode(.manual)
+        XCTAssertEqual(window.activity, .idle)
+        XCTAssertTrue(model.canUseAppendShortcut)
+        model.setMode(.automatic)
+        XCTAssertEqual(window.activity, .scanning)
+        model.finish()
+        await window.operation?.value
+        XCTAssertEqual(output?.height, 288)
+    }
+
+    func testCancellingAnAppendIgnoresTheFrameThatArrivesAfterDismissal() async throws {
+        var pending: CheckedContinuation<CGImage, Never>?
+        let source = SubtitleSource(duration: nil, frameInterval: 0) { _ in
+            await withCheckedContinuation { pending = $0 }
+        }
+        let session = try await SubtitleSession(source: source, firstFrame: frame())
+        let window = SubtitleCaptureWindow(session: session)
+        let model = LongCaptureModel(subtitles: window)
+        window.onClose = { model.close() }
+        model.start()
+        window.capture()
+        let operation = try XCTUnwrap(window.operation)
+        try await waitUntil { pending != nil }
+        model.cancel()
+        XCTAssertEqual(model.phase, .closed)
+        pending?.resume(returning: frame(shade: 0.8))
+        await operation.value
+        XCTAssertTrue(session.stack.strips.isEmpty)
+        XCTAssertNil(window.message)
+    }
+
+    func testFailedOutputKeepsStripsAndSavePanelReleasesTheScreenUntilDismissed() async throws {
+        let window = try await liveWindow()
+        let overlay = LongCaptureOverlay(subtitles: window)
+        defer { overlay.close() }
+        let model = overlay.model
+        overlay.show(selectionRect: rect, screen: try XCTUnwrap(NSScreen.main))
+        window.onClose = { [weak overlay] in overlay?.close() }
+        window.onOutput = { _, _ in throw CocoaError(.fileWriteUnknown) }
+        model.start()
+        window.capture()
+        await window.operation?.value
+        model.copy()
+        await window.operation?.value
+        XCTAssertNotNil(window.message)
+        XCTAssertEqual(model.phase, .capturing)
+        XCTAssertTrue(model.canUseAppendShortcut)
+        XCTAssertEqual(window.session.stack.strips.count, 1)
+
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).png")
+        defer { try? FileManager.default.removeItem(at: file) }
+        var target: URL?
+        window.savePanelPresentation = SavePanelPresentation(schedule: { $0() }, chooseURL: { _ in
+            XCTAssertNil(overlay.previewFrameForTesting)
+            XCTAssertFalse(overlay.handlesKey(53))
+            XCTAssertFalse(model.canUseAppendShortcut)
+            return target
+        })
+        model.savePNG()
+        XCTAssertTrue(model.canUseAppendShortcut)
+        XCTAssertNotNil(overlay.previewFrameForTesting)
+        XCTAssertTrue(overlay.handlesKey(53))
+        target = file
+        window.onOutput = { _, output in
+            guard case .png(let url) = output else { return XCTFail("Expected PNG output") }
+            XCTAssertEqual(url, file)
+        }
+        model.savePNG()
+        await window.operation?.value
+        XCTAssertEqual(model.phase, .closed)
+        let saved = try XCTUnwrap(CGImageSourceCreateWithURL(file as CFURL, nil))
+        XCTAssertEqual(CGImageSourceCreateImageAtIndex(saved, 0, nil)?.height, 288)
+    }
+
+    func testFullScreenPreviewCanBeOpenedAndHiddenWithoutCoveringControls() async throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let subtitles = try await liveWindow()
+        for overlay in [LongCaptureOverlay(), LongCaptureOverlay(subtitles: subtitles)] {
+            defer { overlay.close() }
+            overlay.show(selectionRect: CGRect(origin: .zero, size: screen.frame.size), screen: screen)
+            XCTAssertNil(overlay.previewFrameForTesting)
+            overlay.model.togglePreview()
+            let preview = try XCTUnwrap(overlay.previewFrameForTesting)
+            let controls = try XCTUnwrap(overlay.controlsFrameForTesting)
+            XCTAssertTrue(screen.visibleFrame.contains(preview))
+            XCTAssertFalse(preview.intersects(controls))
+            overlay.model.togglePreview()
+            XCTAssertNil(overlay.previewFrameForTesting)
+        }
+    }
+
+    func testCancelledScrollCannotDeliverAnImageOrCloseItsReplacement() async throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let coordinator = try coordinator()
+        let image = frame()
+        weak var worker: ScrollCaptureController?
+        coordinator.makeScrollCaptureController = { config in
+            let controller = ScrollCaptureController(config: config, frameProvider: { image })
+            worker = controller
+            return controller
+        }
+        func open() throws -> LongCaptureOverlay {
+            let toolbar = try XCTUnwrap(coordinator.showAllInOneToolbarForTesting(
+                selectionRect: rect, screen: screen, frozenImage: nil
+            ))
+            toolbar.startLongCapture(.scrolling)
+            return try XCTUnwrap(coordinator.longCaptureOverlay)
+        }
+        defer {
+            coordinator.longCaptureOverlay?.model.cancel()
+            coordinator.dismissAllInOneForTesting()
+        }
+        let first = try open()
+        first.pressKey(36)
+        try await waitUntil { first.model.frameCount == 1 }
+        first.pressKey(53)
+        XCTAssertNil(coordinator.longCaptureOverlay)
+        let replacement = try open()
+        try await waitUntil { worker == nil }
+        XCTAssertNil(coordinator.lastCaptureResult)
+        XCTAssertTrue(coordinator.longCaptureOverlay === replacement)
+        XCTAssertEqual(replacement.model.phase, .ready)
+        XCTAssertFalse(first.handlesKey(53))
+
+        replacement.model.start()
+        try await waitUntil { replacement.model.frameCount == 1 }
+        replacement.model.finish()
+        try await waitUntil { coordinator.longCaptureOverlay == nil }
+        XCTAssertEqual(coordinator.lastCaptureResult?.mode, .scrolling)
+        XCTAssertEqual(coordinator.lastCaptureResult?.image.height, image.height)
+        XCTAssertFalse(coordinator.isCaptureSelectionActive)
+    }
+
+    func testMissingFirstScrollFrameEndsTheCaptureWithoutAnImage() async throws {
+        let coordinator = try coordinator()
+        coordinator.makeScrollCaptureController = { ScrollCaptureController(config: $0) { nil } }
+        let toolbar = try XCTUnwrap(coordinator.showAllInOneToolbarForTesting(
+            selectionRect: rect, screen: try XCTUnwrap(NSScreen.main), frozenImage: nil
+        ))
+        defer { coordinator.dismissAllInOneForTesting() }
+        toolbar.startLongCapture(.scrolling)
+        let overlay = try XCTUnwrap(coordinator.longCaptureOverlay)
+        overlay.model.start()
+        try await waitUntil { coordinator.longCaptureOverlay == nil }
+        XCTAssertEqual(overlay.model.phase, .closed)
+        XCTAssertNil(coordinator.lastCaptureResult)
+        XCTAssertFalse(coordinator.isCaptureSelectionActive)
+    }
+}

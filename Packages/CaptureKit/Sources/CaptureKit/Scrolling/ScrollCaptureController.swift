@@ -1,6 +1,7 @@
 // Packages/CaptureKit/Sources/CaptureKit/Scrolling/ScrollCaptureController.swift
 import CoreGraphics
 import Foundation
+import Synchronization
 import Vision
 @preconcurrency import ScreenCaptureKit
 
@@ -37,7 +38,9 @@ public struct ScrollCaptureProgress: Sendable {
 public final class ScrollCaptureController: @unchecked Sendable {
     private let config: ScrollCaptureConfig
     private let stitcher = ScrollStitcher()
-    private var isCancelled = false
+    private enum StopRequest { case finish, discard }
+    private let stopRequest = Mutex<StopRequest?>(nil)
+    private let frameProvider: (@Sendable () async -> CGImage?)?
     private var frameCount = 0
 
     /// A/B frame model. `shotA` is the last frame that was stitched.
@@ -47,29 +50,39 @@ public final class ScrollCaptureController: @unchecked Sendable {
     private var fixedRegions: FixedRegions?
 
     /// Cached ScreenCaptureKit objects (created once, reused)
-    private var cachedFilter: SCContentFilter?
-    private var cachedStreamConfig: SCStreamConfiguration?
+    private var cachedCapture: (filter: SCContentFilter, configuration: SCStreamConfiguration)?
 
     public var currentMergedImage: CGImage? { stitcher.mergedImage }
     public var currentPreviewImage: CGImage? { stitcher.previewImage }
 
-    public init(config: ScrollCaptureConfig) {
+    public init(config: ScrollCaptureConfig, frameProvider: (@Sendable () async -> CGImage?)? = nil) {
         self.config = config
+        self.frameProvider = frameProvider
     }
 
+    @discardableResult
     public func start(
         onProgress: @escaping @Sendable (ScrollCaptureProgress) -> Void,
         onComplete: @escaping @Sendable (CGImage?) -> Void
-    ) {
+    ) -> Task<Void, Never> {
         Task.detached(priority: .utility) { [self] in
             let result = await self.runCaptureLoop(onProgress: onProgress)
+            guard !isDiscarded else { return }
             onComplete(result)
         }
     }
 
+    /// Finish with the stitched image. Discard always wins if both actions arrive.
     public func stop() {
-        isCancelled = true
+        stopRequest.withLock { if $0 == nil { $0 = .finish } }
     }
+
+    public func cancel() {
+        stopRequest.withLock { $0 = .discard }
+    }
+
+    private var isStopped: Bool { Task.isCancelled || stopRequest.withLock { $0 != nil } }
+    private var isDiscarded: Bool { Task.isCancelled || stopRequest.withLock { $0 == .discard } }
 
     // MARK: - Capture Loop
 
@@ -77,9 +90,7 @@ public final class ScrollCaptureController: @unchecked Sendable {
         onProgress: @escaping @Sendable (ScrollCaptureProgress) -> Void
     ) async -> CGImage? {
         // Capture initial frame
-        guard let firstFrame = await captureFrame() else {
-            return nil
-        }
+        guard !isDiscarded, let firstFrame = await captureFrame(), !isDiscarded else { return nil }
         stitcher.setInitialFrame(firstFrame)
         shotA = firstFrame
         shotAData = firstFrame.dataProvider?.data
@@ -92,15 +103,15 @@ public final class ScrollCaptureController: @unchecked Sendable {
             frameCount: frameCount
         ))
 
-        // Main capture loop — runs until user clicks Done (isCancelled)
-        // or max height is reached. No auto-stop on pause/jitter.
-        while !isCancelled {
+        // A pause in scrolling keeps the capture open.
+        while !isStopped {
             if stitcher.totalHeight >= config.maxHeight { break }
 
             try? await Task.sleep(for: .milliseconds(150))
-            guard !isCancelled else { break }
+            guard !isStopped else { break }
 
             guard let shotB = await captureFrame() else { continue }
+            guard !isStopped else { break }
 
             // Skip if identical (user not scrolling); reuse cached shotA bytes.
             let dataB = shotB.dataProvider?.data
@@ -146,39 +157,41 @@ public final class ScrollCaptureController: @unchecked Sendable {
             }
         }
 
-        return stitcher.mergedImage
+        return isDiscarded ? nil : stitcher.mergedImage
     }
 
     // MARK: - Frame Capture
 
     private func captureFrame() async -> CGImage? {
+        if let frameProvider { return await frameProvider() }
         do {
-            if cachedFilter == nil {
+            let filter: SCContentFilter
+            let streamConfig: SCStreamConfiguration
+            if let cachedCapture {
+                (filter, streamConfig) = cachedCapture
+            } else {
                 let content = try await SCShareableContent.excludingDesktopWindows(
-                    false, onScreenWindowsOnly: true
+                    false, onScreenWindowsOnly: false
                 )
                 guard let display = content.displays.first(where: {
                     $0.displayID == config.displayID
-                }) ?? content.displays.first else {
+                }) else {
                     return nil
                 }
 
                 let excludedBundleIDs: Set<String> = [
-                    Bundle.main.bundleIdentifier ?? "",
                     "com.apple.dock",
                     "com.apple.controlcenter",
                     "com.apple.notificationcenterui",
                     "com.apple.Spotlight",
                 ]
-                let excludedWindows = content.windows.filter { window in
-                    guard let bundleID = window.owningApplication?.bundleIdentifier else {
-                        return false
-                    }
-                    return excludedBundleIDs.contains(bundleID)
+                // The user can show a preview window after the first capture.
+                let pid = ProcessInfo.processInfo.processIdentifier
+                let excludedApps = content.applications.filter {
+                    $0.processID == pid || excludedBundleIDs.contains($0.bundleIdentifier)
                 }
-
-                let filter = SCContentFilter(display: display, excludingWindows: excludedWindows)
-                let streamConfig = SCStreamConfiguration()
+                filter = SCContentFilter(display: display, excludingApplications: excludedApps, exceptingWindows: [])
+                streamConfig = SCStreamConfiguration()
                 streamConfig.captureResolution = .best
                 streamConfig.showsCursor = false
                 streamConfig.sourceRect = config.captureRect
@@ -186,18 +199,12 @@ public final class ScrollCaptureController: @unchecked Sendable {
                 streamConfig.width = Int(config.captureRect.width * scale)
                 streamConfig.height = Int(config.captureRect.height * scale)
 
-                cachedFilter = filter
-                cachedStreamConfig = streamConfig
+                if excludedApps.contains(where: { $0.processID == pid }) {
+                    cachedCapture = (filter, streamConfig)
+                }
             }
 
-            guard let filter = cachedFilter, let cfg = cachedStreamConfig else {
-                return nil
-            }
-
-            return try await SCScreenshotManager.captureImage(
-                contentFilter: filter,
-                configuration: cfg
-            )
+            return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: streamConfig)
         } catch {
             return nil
         }
