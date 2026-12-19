@@ -4,21 +4,9 @@ import SwiftUI
 import TranslationKit
 import UniformTypeIdentifiers
 
-struct SubtitlePanelView: View {
+struct SubtitlePanelView: EditorInspectorStyling {
     @Bindable var coordinator: EditorCoordinator
     @State private var srtStatusMessage: String?
-
-    private static let speechLocaleOptions: [(id: String, name: String)] = [
-        ("en-US", "English (US)"),
-        ("en-GB", "English (UK)"),
-        ("zh-Hans-CN", "Chinese (Simplified)"),
-        ("zh-Hant-TW", "Chinese (Traditional)"),
-        ("ja-JP", "Japanese"),
-        ("ko-KR", "Korean"),
-        ("es-ES", "Spanish"),
-        ("fr-FR", "French"),
-        ("de-DE", "German"),
-    ]
 
     private var translationLanguages: [(code: String, name: String)] {
         LanguagePreference.sortedLanguages()
@@ -47,7 +35,7 @@ struct SubtitlePanelView: View {
                         .font(.system(size: 12.5))
                     Spacer()
                     Picker("", selection: $coordinator.transcriptionLocaleID) {
-                        ForEach(Self.speechLocaleOptions, id: \.id) { item in
+                        ForEach(EditorCoordinator.speechLocaleOptions, id: \.id) { item in
                             Text(item.name).tag(item.id)
                         }
                     }
@@ -101,9 +89,21 @@ struct SubtitlePanelView: View {
                     .disabled(coordinator.isTranscribing)
 
                     if let error = coordinator.transcriptionError {
-                        Text(error)
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.orange)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(error)
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.orange)
+                            if coordinator.transcriptionNeedsPermissionSettings {
+                                Button {
+                                    coordinator.openSpeechRecognitionSettings()
+                                } label: {
+                                    Label("Open Speech Recognition Settings", systemImage: "gearshape")
+                                        .font(.system(size: 10.5, weight: .medium))
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            }
+                        }
                     }
                 }
                 .padding(.horizontal, 14)
@@ -478,32 +478,5 @@ struct SubtitlePanelView: View {
                 srtStatusMessage = error.localizedDescription
             }
         }
-    }
-
-    // MARK: - Shared UI
-
-    private func sectionLabel(_ title: LocalizedStringKey) -> some View {
-        Text(title)
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(.tertiary)
-            .textCase(.uppercase)
-            .tracking(0.8)
-            .padding(.leading, 2)
-    }
-
-    private var cardDivider: some View {
-        Divider().background(Color.white.opacity(0.06))
-    }
-
-    private func settingCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        VStack(spacing: 0) {
-            content()
-        }
-        .background(Color.white.opacity(0.04))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(Color.white.opacity(0.08), lineWidth: 0.5)
-        )
     }
 }

@@ -101,6 +101,39 @@ public enum RecordingEffectPayload: Codable, Sendable, Equatable {
         }
     }
 
+    /// Normalized region rectangle for region-based effects (`blur`, `spotlight`, `sticker`,
+    /// `htmlOverlay`), or `nil` for non-region effects (`zoom`, `motion3d`).
+    public var regionRect: NormalizedRect? {
+        get {
+            switch self {
+            case .blur(let payload): payload.rect
+            case .spotlight(let payload): payload.rect
+            case .sticker(let payload): payload.rect
+            case .htmlOverlay(let payload): payload.rect
+            case .zoom, .motion3d: nil
+            }
+        }
+        set {
+            guard let rect = newValue else { return }
+            switch self {
+            case .blur(var payload):
+                payload.rect = rect
+                self = .blur(payload)
+            case .spotlight(var payload):
+                payload.rect = rect
+                self = .spotlight(payload)
+            case .sticker(var payload):
+                payload.rect = rect
+                self = .sticker(payload)
+            case .htmlOverlay(var payload):
+                payload.rect = rect
+                self = .htmlOverlay(payload)
+            case .zoom, .motion3d:
+                break
+            }
+        }
+    }
+
     private enum CodingKeys: String, CodingKey {
         case type
         case payload

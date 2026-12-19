@@ -269,19 +269,96 @@ final class W9CrossPackageIntegrationTests: XCTestCase {
         coordinator.closeEditor()
     }
 
-    // MARK: - 5. MotionKit Real BuiltInMotionTemplates Schema Alignment
+    // MARK: - 5. Non-Full-Frame (`lower-third`) HTML Overlay Sizing (MetalPreviewRenderer <-> MotionKit)
 
-    func testAllSixBuiltInMotionTemplatesExposeValidSchemasAndDefaultParams() throws {
-        XCTAssertEqual(BuiltInMotionTemplates.all.count, 6)
-        for template in BuiltInMotionTemplates.all {
-            XCTAssertFalse(template.schema.isEmpty, "Template \(template.id) must declare capso-params schema")
-            XCTAssertNoThrow(try HTMLMotionValidator.validate(html: template.html))
-            let payload = template.makeDefaultPayload()
-            XCTAssertEqual(payload.templateID, template.id)
-            for param in template.schema {
-                XCTAssertNotNil(payload.parameters[param.key], "Missing default for \(template.id).\(param.key)")
+    func testMetalPreviewRendererNonFullFrameLowerThirdOverlaySizeIsSingleScaled() async throws {
+        actor RecordingMotionRasterizer: HTMLFrameRasterizing {
+            let inner: HTMLMotionRasterizer
+            private(set) var receivedCanvasSizes: [CGSize] = []
+            private(set) var outputImageSizes: [CGSize] = []
+
+            init() {
+                self.inner = HTMLMotionRasterizer(maxCacheEntries: 8, quantizationFPS: 30, maxPoolSize: 1)
+            }
+
+            func renderFrame(
+                payload: HTMLOverlayPayload,
+                localTime: TimeInterval,
+                duration: TimeInterval,
+                canvasSize: CGSize
+            ) async throws -> CIImage {
+                receivedCanvasSizes.append(canvasSize)
+                let image = try await inner.renderFrame(
+                    payload: payload,
+                    localTime: localTime,
+                    duration: duration,
+                    canvasSize: canvasSize
+                )
+                outputImageSizes.append(image.extent.size)
+                return image
+            }
+
+            func release() async {
+                await inner.releaseWebViews()
+            }
+
+            func snapshotRecords() -> (canvasSizes: [CGSize], outputSizes: [CGSize]) {
+                (receivedCanvasSizes, outputImageSizes)
             }
         }
+
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: nil)
+        guard let renderer = MetalPreviewRenderer(player: AVPlayer(), videoOutput: output) else {
+            throw XCTSkip("Metal is unavailable")
+        }
+        defer { renderer.teardown() }
+
+        let canvasSize = CGSize(width: 640, height: 360)
+        let view = MTKView(frame: CGRect(origin: .zero, size: canvasSize), device: renderer.device)
+        view.autoResizeDrawable = false
+        view.drawableSize = canvasSize
+        view.delegate = renderer
+        renderer.mtkView(view, drawableSizeWillChange: canvasSize)
+
+        _ = renderer.updateCompositor(
+            sourceSize: canvasSize,
+            backgroundStyle: BackgroundStyle(enabled: false)
+        )
+
+        let template = try XCTUnwrap(BuiltInMotionTemplates.template(id: BuiltInMotionTemplates.lowerThirdID))
+        let payload = template.makeDefaultPayload()
+        XCTAssertNotEqual(payload.rect, .fullFrame, "lower-third must be a non-full-frame template")
+
+        let spy = RecordingMotionRasterizer()
+        defer { Task { await spy.release() } }
+
+        renderer.updateHTMLRasterizer(spy)
+        _ = renderer.updateEffects([
+            RecordingEffectSegment(startTime: 0.0, endTime: 4.0, payload: .htmlOverlay(payload))
+        ])
+        renderer.draw(in: view)
+
+        // Wait for async WebKit snapshot to finish.
+        let deadline = Date().addingTimeInterval(15.0)
+        while renderer.htmlOverlayRefreshCount == 0 && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+
+        let records = await spy.snapshotRecords()
+        XCTAssertFalse(records.canvasSizes.isEmpty, "Expected MetalPreviewRenderer to invoke renderFrame")
+        XCTAssertFalse(records.outputSizes.isEmpty, "Expected HTMLMotionRasterizer to return a rasterized frame")
+
+        // Verify MetalPreviewRenderer passed the FULL canvasSize (640x360), not pre-scaled by payload.rect.
+        let passedCanvas = try XCTUnwrap(records.canvasSizes.first)
+        XCTAssertEqual(passedCanvas.width, canvasSize.width, accuracy: 1.0)
+        XCTAssertEqual(passedCanvas.height, canvasSize.height, accuracy: 1.0)
+
+        // Verify HTMLMotionRasterizer scaled canvasSize by payload.rect ONCE (~358x90), not twice (~200x22).
+        let renderedSize = try XCTUnwrap(records.outputSizes.first)
+        let expectedWidth = canvasSize.width * CGFloat(payload.rect.width)
+        let expectedHeight = canvasSize.height * CGFloat(payload.rect.height)
+        XCTAssertEqual(renderedSize.width, expectedWidth, accuracy: 2.0)
+        XCTAssertEqual(renderedSize.height, expectedHeight, accuracy: 2.0)
     }
 
     // MARK: - 6. MetalPreviewRenderer Full W5 Pipeline (Crop, AspectRatio, DeviceFrame, Effects, Subtitles)

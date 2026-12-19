@@ -1044,4 +1044,121 @@ struct FrameCompositorTests {
         }
         #expect(brightSubtitlePixels > 40, "Expected visible subtitle pixels in lower third, got \(brightSubtitlePixels)")
     }
+
+    @Test("normalizedVideoContentRect aligns inner video area under padding + 9:16 + macOS Window frame")
+    func normalizedVideoContentRectWithPadding9x16AndMacOSWindow() {
+        // 1. Plain identity layout maps to full frame.
+        let plain = FrameCompositor(
+            sourceSize: CGSize(width: 640, height: 360),
+            backgroundStyle: BackgroundStyle(enabled: false),
+            outputScale: 1.0,
+            aspectRatio: .auto,
+            deviceFrame: .none
+        )
+        #expect(abs(plain.normalizedVideoContentRect.x - 0.0) < 1e-6)
+        #expect(abs(plain.normalizedVideoContentRect.y - 0.0) < 1e-6)
+        #expect(abs(plain.normalizedVideoContentRect.width - 1.0) < 1e-6)
+        #expect(abs(plain.normalizedVideoContentRect.height - 1.0) < 1e-6)
+
+        // 2. Background padding + 9:16 portrait aspect ratio + macOS Window device frame.
+        var bg = BackgroundStyle.default
+        bg.enabled = true
+        bg.padding = 40
+        bg.colorType = .solid
+        bg.solidColor = CodableColor(red: 0.05, green: 0.1, blue: 0.9, alpha: 1.0) // blue backdrop
+        bg.shadowEnabled = false
+
+        let sourceSize = CGSize(width: 640, height: 360)
+        let compositor = FrameCompositor(
+            sourceSize: sourceSize,
+            backgroundStyle: bg,
+            outputScale: 1.0,
+            aspectRatio: .ratio9x16,
+            deviceFrame: .macOSWindowDark
+        )
+
+        let rect = compositor.normalizedVideoContentRect
+        let out = compositor.outputSize
+        let frameRect = compositor.debugFrameRect
+
+        // Verify exact mathematical relationship with frameRect and DeviceFrameLayout.
+        let deviceLayout = DeviceFrameRenderer.shared.layout(
+            for: sourceSize,
+            style: .macOSWindowDark,
+            scale: 1.0,
+            preferredCornerRadius: CGFloat(bg.clampedCornerRadius(for: sourceSize))
+        )
+        let sx = frameRect.width / deviceLayout.outerSize.width
+        let sy = frameRect.height / deviceLayout.outerSize.height
+        let expectedX = Double((frameRect.origin.x + deviceLayout.contentRect.origin.x * sx) / out.width)
+        let expectedW = Double((deviceLayout.contentRect.width * sx) / out.width)
+        let expectedH = Double((deviceLayout.contentRect.height * sy) / out.height)
+        let expectedTopCI = frameRect.origin.y + deviceLayout.contentRect.maxY * sy
+        let expectedY = Double((out.height - expectedTopCI) / out.height)
+
+        #expect(abs(rect.x - expectedX) < 1e-6)
+        #expect(abs(rect.y - expectedY) < 1e-6)
+        #expect(abs(rect.width - expectedW) < 1e-6)
+        #expect(abs(rect.height - expectedH) < 1e-6)
+
+        // With padding + 9:16 + macOS Window titlebar, video content sits strictly inset from all 4 edges,
+        // and the top inset is strictly larger than the bottom inset due to the window titlebar.
+        #expect(rect.x > 0.02)
+        #expect(rect.y > 0.15)
+        #expect(rect.width < 0.96)
+        #expect(rect.height < 0.6)
+        let bottomInset = 1.0 - (rect.y + rect.height)
+        #expect(rect.y > bottomInset)
+
+        // Verify actual rendered pixels: bright red video fills the center of normalizedVideoContentRect,
+        // while the titlebar strip immediately above rect.y is dark window chrome (NOT red video).
+        let outputImage = compositor.compose(
+            frame: makeTestImage(width: 640, height: 360, color: .red),
+            zoomTransform: .identity,
+            cursorPosition: nil,
+            cursorImage: nil
+        )
+        let w = Int(out.width)
+        let h = Int(out.height)
+        let bytes = renderedBytes(outputImage, width: w, height: h)
+
+        let centerX = Int((rect.x + rect.width * 0.5) * Double(w))
+        let centerTopRow = Int((rect.y + rect.height * 0.5) * Double(h))
+        let centerIdx = (centerTopRow * w + centerX) * 4
+        #expect(bytes[centerIdx] > 220 && bytes[centerIdx + 1] < 30 && bytes[centerIdx + 2] < 30)
+
+        // Just above the top edge of normalizedVideoContentRect lies the dark macOS titlebar.
+        let titleBarRow = max(0, Int((rect.y - 0.015) * Double(h)))
+        let titleIdx = (titleBarRow * w + centerX) * 4
+        #expect(bytes[titleIdx] < 100, "Expected dark macOS titlebar above normalizedVideoContentRect.y")
+    }
+
+    @Test("RecordingEffectPayload.regionRect reads and writes all region-based payloads")
+    func effectPayloadRegionRect() {
+        let custom = NormalizedRect(x: 0.1, y: 0.2, width: 0.3, height: 0.4)
+
+        var blur = RecordingEffectPayload.blur(BlurEffectPayload())
+        blur.regionRect = custom
+        #expect(blur.regionRect == custom)
+
+        var spotlight = RecordingEffectPayload.spotlight(SpotlightEffectPayload())
+        spotlight.regionRect = custom
+        #expect(spotlight.regionRect == custom)
+
+        var sticker = RecordingEffectPayload.sticker(StickerEffectPayload())
+        sticker.regionRect = custom
+        #expect(sticker.regionRect == custom)
+
+        var html = RecordingEffectPayload.htmlOverlay(HTMLOverlayPayload(templateID: "lower-third"))
+        html.regionRect = custom
+        #expect(html.regionRect == custom)
+
+        var zoom = RecordingEffectPayload.zoom(ZoomEffectPayload())
+        #expect(zoom.regionRect == nil)
+        zoom.regionRect = custom
+        #expect(zoom.regionRect == nil)
+
+        let motion = RecordingEffectPayload.motion3d(Motion3DEffectPayload())
+        #expect(motion.regionRect == nil)
+    }
 }

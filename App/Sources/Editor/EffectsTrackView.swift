@@ -179,7 +179,7 @@ struct EffectsTrackView: View {
         let endX = timeToX(segment.endTime, in: trackWidth)
         let width = max(26, endX - startX)
         let isSelected = coordinator.selectedEffectSegmentID == segment.id
-        let color = color(for: segment.kind)
+        let color = segment.kind.accentColor
 
         return ZStack {
             RoundedRectangle(cornerRadius: 4)
@@ -693,17 +693,6 @@ struct EffectsTrackView: View {
     private func timeDelta(for xDelta: Double, in width: Double) -> TimeInterval {
         guard width > 0, coordinator.duration > 0 else { return 0 }
         return (xDelta / width) * coordinator.duration
-    }
-
-    private func color(for kind: RecordingEffectKind) -> Color {
-        switch kind {
-        case .zoom: .blue
-        case .blur: .red
-        case .spotlight: .yellow
-        case .motion3d: .purple
-        case .sticker: .pink
-        case .htmlOverlay: .teal
-        }
     }
 
     private func icon(for segment: RecordingEffectSegment) -> String {

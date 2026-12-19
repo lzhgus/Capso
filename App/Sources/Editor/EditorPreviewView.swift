@@ -12,8 +12,8 @@ struct EditorPreviewView: View {
         coordinator.isCropModeActive ? nil : coordinator.project.cropRect
     }
 
-    private var compositeAspectRatio: CGFloat {
-        let previewCompositor = FrameCompositor(
+    private func makePreviewCompositor() -> FrameCompositor {
+        FrameCompositor(
             sourceSize: coordinator.project.videoSize,
             backgroundStyle: coordinator.project.backgroundStyle,
             outputScale: 1.0,
@@ -21,7 +21,10 @@ struct EditorPreviewView: View {
             aspectRatio: coordinator.project.aspectRatio,
             deviceFrame: coordinator.project.deviceFrame
         )
-        let outSize = previewCompositor.outputSize
+    }
+
+    private func compositeAspectRatio(for compositor: FrameCompositor) -> CGFloat {
+        let outSize = compositor.outputSize
         guard outSize.width > 0, outSize.height > 0 else {
             let size = coordinator.project.videoSize
             return size.height > 0 ? size.width / size.height : 16.0 / 9.0
@@ -30,6 +33,7 @@ struct EditorPreviewView: View {
     }
 
     var body: some View {
+        let compositor = makePreviewCompositor()
         ZStack {
             MetalPreviewView(
                 player: coordinator.player,
@@ -53,8 +57,11 @@ struct EditorPreviewView: View {
                 htmlFrameRasterizer: coordinator.htmlFrameRasterizer
             )
 
-            RegionEffectOverlay(coordinator: coordinator)
+            RegionEffectOverlay(
+                coordinator: coordinator,
+                videoContentRect: compositor.normalizedVideoContentRect
+            )
         }
-        .aspectRatio(compositeAspectRatio, contentMode: .fit)
+        .aspectRatio(compositeAspectRatio(for: compositor), contentMode: .fit)
     }
 }

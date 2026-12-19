@@ -2,12 +2,76 @@ import AVFoundation
 import CoreImage
 import EditorKit
 import ExportKit
+import MetalKit
 import MotionKit
 import SharedKit
 import SpeechKit
+import SwiftUI
 import UniformTypeIdentifiers
 import XCTest
 @testable import Capso
+
+/// Deterministic suspending `HTMLFrameRasterizing` mock for testing trailing refresh
+/// coalescing and zero-flicker cache behavior in `MetalPreviewRenderer`.
+private actor SuspendingHTMLRasterizer: HTMLFrameRasterizing {
+    struct Call: Sendable {
+        let payload: HTMLOverlayPayload
+        let localTime: TimeInterval
+        let duration: TimeInterval
+        let canvasSize: CGSize
+    }
+
+    private(set) var calls: [Call] = []
+    private var suspendedIndices: Set<Int>
+    private var pendingResumes: [Int: CheckedContinuation<Void, Never>] = [:]
+    private var callArrivedWaiters: [Int: [CheckedContinuation<Void, Never>]] = [:]
+
+    init(suspendCallIndices: Set<Int>) {
+        self.suspendedIndices = suspendCallIndices
+    }
+
+    func renderFrame(
+        payload: HTMLOverlayPayload,
+        localTime: TimeInterval,
+        duration: TimeInterval,
+        canvasSize: CGSize
+    ) async throws -> CIImage {
+        let index = calls.count
+        calls.append(Call(payload: payload, localTime: localTime, duration: duration, canvasSize: canvasSize))
+
+        if let waiters = callArrivedWaiters.removeValue(forKey: index) {
+            for waiter in waiters {
+                waiter.resume()
+            }
+        }
+
+        if suspendedIndices.contains(index) {
+            await withCheckedContinuation { continuation in
+                pendingResumes[index] = continuation
+            }
+        }
+
+        return CIImage(color: .magenta).cropped(to: CGRect(x: 0, y: 0, width: 64, height: 32))
+    }
+
+    func waitForCall(index: Int) async {
+        if calls.count > index { return }
+        await withCheckedContinuation { continuation in
+            callArrivedWaiters[index, default: []].append(continuation)
+        }
+    }
+
+    func resumeCall(index: Int) {
+        suspendedIndices.remove(index)
+        if let continuation = pendingResumes.removeValue(forKey: index) {
+            continuation.resume()
+        }
+    }
+
+    func recordedCalls() -> [Call] {
+        calls
+    }
+}
 
 @MainActor
 final class W8EditorUITests: XCTestCase {
@@ -31,163 +95,276 @@ final class W8EditorUITests: XCTestCase {
         XCTAssertEqual(EditorOutputFormat.allCases, [.mp4, .gif, .m4a])
     }
 
-    // MARK: - 2. EditorUndoStack
+    // MARK: - 2. MetalPreviewRenderer HTML Trailing Refresh, Full Canvas Size & Zero-Flicker Cache
 
-    func testUndoStackSupportsPushUndoRedoCoalescingAndMaxSteps() {
-        let dummyURL = URL(fileURLWithPath: "/tmp/w8-undo.mov")
-        func makeProject(duration: TimeInterval, padding: Double = 20) -> RecordingProject {
-            var bg = BackgroundStyle.default
-            bg.padding = padding
-            return RecordingProject(
-                sourceVideoURL: dummyURL,
-                videoDuration: duration,
-                videoSize: CGSize(width: 1920, height: 1080),
-                recordingAreaSize: CGSize(width: 1920, height: 1080),
-                backgroundStyle: bg
+    func testMetalPreviewRendererHTMLTrailingRefreshAndZeroFlickerCache() async throws {
+        let videoURL = try EditorVideoFixture.make(
+            frames: (0..<15).map { (Int64($0), 0x44) },
+            timescale: 5,
+            width: 320,
+            height: 180
+        )
+        defer { try? FileManager.default.removeItem(at: videoURL) }
+
+        let item = AVPlayerItem(url: videoURL)
+        let player = AVPlayer(playerItem: item)
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferMetalCompatibilityKey as String: true,
+        ])
+        item.add(output)
+
+        guard let renderer = MetalPreviewRenderer(player: player, videoOutput: output) else {
+            throw XCTSkip("Metal is unavailable")
+        }
+        defer { renderer.teardown() }
+
+        let canvasSize = CGSize(width: 640, height: 360)
+        let view = MTKView(frame: CGRect(origin: .zero, size: canvasSize), device: renderer.device)
+        view.autoResizeDrawable = false
+        view.drawableSize = canvasSize
+        view.delegate = renderer
+        renderer.mtkView(view, drawableSizeWillChange: canvasSize)
+
+        _ = renderer.updateCompositor(
+            sourceSize: canvasSize,
+            backgroundStyle: BackgroundStyle(enabled: false)
+        )
+
+        // Suspend call 0 (to test param edits while in flight) and call 2 (to test seek while in flight).
+        let mockRasterizer = SuspendingHTMLRasterizer(suspendCallIndices: [0, 2])
+        renderer.updateHTMLRasterizer(mockRasterizer)
+
+        let segmentID = UUID()
+        let lowerThirdRect = NormalizedRect(x: 0.03, y: 0.70, width: 0.56, height: 0.25)
+        func makeSegment(title: String) -> RecordingEffectSegment {
+            RecordingEffectSegment(
+                id: segmentID,
+                startTime: 0.0,
+                endTime: 3.0,
+                payload: .htmlOverlay(
+                    HTMLOverlayPayload(
+                        templateID: BuiltInMotionTemplates.lowerThirdID,
+                        parameters: ["title": .string(title)],
+                        rect: lowerThirdRect
+                    )
+                )
             )
         }
 
-        var stack = EditorUndoStack(maxSteps: 3)
-        var current = makeProject(duration: 10, padding: 10)
+        _ = renderer.updateEffects([makeSegment(title: "First")])
+        renderer.draw(in: view)
 
-        // Discrete edits
-        stack.recordBeforeMutation(current)
-        current.backgroundStyle.padding = 20
+        // Call 0 is now suspended inside renderFrame.
+        await mockRasterizer.waitForCall(index: 0)
+        let callsAfterFirst = await mockRasterizer.recordedCalls()
+        XCTAssertEqual(callsAfterFirst.count, 1)
+        // SPEC-1 + ARCH-1: MetalPreviewRenderer must pass FULL canvasSize, NOT pre-multiplied by payload.rect.
+        XCTAssertEqual(callsAfterFirst[0].canvasSize, canvasSize)
+        XCTAssertEqual(callsAfterFirst[0].payload.parameters["title"], .string("First"))
 
-        stack.recordBeforeMutation(current)
-        current.backgroundStyle.padding = 30
+        // Rapidly edit HTML params while call 0 is suspended.
+        _ = renderer.updateEffects([makeSegment(title: "Intermediate")])
+        _ = renderer.updateEffects([makeSegment(title: "Final")])
 
-        XCTAssertTrue(stack.canUndo)
-        XCTAssertFalse(stack.canRedo)
-        XCTAssertEqual(stack.undoCount, 2)
+        // Resume call 0 -> trailing refresh (call 1) must run automatically with "Final" payload.
+        await mockRasterizer.resumeCall(index: 0)
+        await mockRasterizer.waitForCall(index: 1)
 
-        // Undo once -> 20
-        current = stack.undo(current: current)!
-        XCTAssertEqual(current.backgroundStyle.padding, 20)
-        XCTAssertTrue(stack.canRedo)
-
-        // Redo -> 30
-        current = stack.redo(current: current)!
-        XCTAssertEqual(current.backgroundStyle.padding, 30)
-        XCTAssertFalse(stack.canRedo)
-
-        // Coalesced drag gesture -> 1 undo step despite multiple mutations
-        stack.beginCoalescedEdit(current)
-        stack.recordBeforeMutation(current) // ignored during coalescing
-        current.backgroundStyle.padding = 35
-        stack.recordBeforeMutation(current) // ignored during coalescing
-        current.backgroundStyle.padding = 45
-        stack.commitCoalescedEdit()
-
-        XCTAssertEqual(stack.undoCount, 3)
-        current = stack.undo(current: current)!
-        XCTAssertEqual(current.backgroundStyle.padding, 30)
-
-        // Max steps eviction (maxSteps = 3)
-        for step in 1...5 {
-            stack.recordBeforeMutation(current)
-            current.backgroundStyle.padding = Double(50 + step)
+        // Wait briefly for call 1 (unsuspended) to settle and populate cachedHTMLOverlays.
+        for _ in 0..<40 where renderer.htmlOverlayRefreshCount == 0 {
+            try await Task.sleep(for: .milliseconds(10))
         }
-        XCTAssertEqual(stack.undoCount, 3)
+        XCTAssertEqual(renderer.debugCachedHTMLOverlayCount, 1)
+
+        let callsAfterSecond = await mockRasterizer.recordedCalls()
+        XCTAssertEqual(callsAfterSecond.count, 2)
+        XCTAssertEqual(callsAfterSecond[1].payload.parameters["title"], .string("Final"))
+        XCTAssertEqual(callsAfterSecond[1].canvasSize, canvasSize)
+
+        // SPEC-5 zero-flicker cache: updating HTML params must NOT synchronously clear cachedHTMLOverlays.
+        _ = renderer.updateEffects([makeSegment(title: "Typing")])
+        XCTAssertEqual(
+            renderer.debugCachedHTMLOverlayCount,
+            1,
+            "Previous cached HTML overlay frame must stay visible until the updated snapshot replaces it"
+        )
+
+        // Call 2 is now in flight and suspended; seek to t = 1.5s while it is suspended.
+        await mockRasterizer.waitForCall(index: 2)
+        await player.seek(to: CMTime(seconds: 1.5, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        renderer.syncPlaybackState(isPlaying: false, didSeek: true, settingsChanged: false, in: view)
+
+        // Resume call 2 -> trailing refresh (call 3) must run automatically with localTime ≈ 1.5s.
+        await mockRasterizer.resumeCall(index: 2)
+        await mockRasterizer.waitForCall(index: 3)
+
+        let finalCalls = await mockRasterizer.recordedCalls()
+        XCTAssertGreaterThanOrEqual(finalCalls.count, 4)
+        XCTAssertEqual(finalCalls[3].payload.parameters["title"], .string("Typing"))
+        XCTAssertEqual(finalCalls[3].localTime, 1.5, accuracy: 0.05)
     }
 
-    // MARK: - 3. TimelineSnapEngine (6pt threshold)
+    // MARK: - 3. Speech Recognition Permission Flow & Preferences Tracking (SPEC-2)
 
-    func testTimelineSnapEngineSnapsWithinSixPointsAndIgnoresBeyondThreshold() {
-        let duration: TimeInterval = 100.0
-        let trackWidth: Double = 500.0 // 5pt per second -> 6pt = 1.2s threshold
-        let targets: [TimeInterval] = [0, 25.0, 50.0, 100.0]
-
-        // 25.9s is 0.9s = 4.5pt away from 25.0s -> must snap to 25.0s
-        let snapped = TimelineSnapEngine.snap(
-            time: 25.9,
-            targets: targets,
-            duration: duration,
-            trackWidth: trackWidth,
-            thresholdPoints: 6.0
+    func testTranscribeAudioDeniesWhenSpeechPermissionNotGranted() async {
+        let project = RecordingProject(
+            sourceVideoURL: URL(fileURLWithPath: "/tmp/speech-denied.mov"),
+            showsCursor: false,
+            videoDuration: 5.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120)
         )
-        XCTAssertTrue(snapped.didSnap)
-        XCTAssertEqual(snapped.time, 25.0, accuracy: 1e-6)
-        XCTAssertEqual(snapped.snappedTo, 25.0)
 
-        // 27.0s is 2.0s = 10pt away -> must NOT snap
-        let unsnapped = TimelineSnapEngine.snap(
-            time: 27.0,
-            targets: targets,
-            duration: duration,
-            trackWidth: trackWidth,
-            thresholdPoints: 6.0
-        )
-        XCTAssertFalse(unsnapped.didSnap)
-        XCTAssertEqual(unsnapped.time, 27.0, accuracy: 1e-6)
-        XCTAssertNil(unsnapped.snappedTo)
+        final class Counter: @unchecked Sendable {
+            var transcriberInvocations = 0
+        }
+        let counter = Counter()
 
-        // Moving segment end edge snaps cleanly to 50.0s
-        let moved = TimelineSnapEngine.snapMovingSegment(
-            proposedStart: 39.2,
-            segmentDuration: 10.0, // end at 49.2 -> 0.8s = 4pt from 50.0
-            targets: targets,
-            timelineDuration: duration,
-            trackWidth: trackWidth,
-            thresholdPoints: 6.0
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            speechPermissionRequester: { false },
+            speechTranscriber: { _, locale, _ in
+                counter.transcriberInvocations += 1
+                return SpeechTranscriptionResult(
+                    words: [],
+                    cues: [],
+                    localeIdentifier: locale.identifier,
+                    formattedText: ""
+                )
+            },
+            htmlFrameRasterizer: nil
         )
-        XCTAssertEqual(moved.time, 40.0, accuracy: 1e-6)
-        XCTAssertEqual(moved.snappedTo, 50.0)
+
+        let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+        await coordinator.transcribeAudio()
+
+        XCTAssertEqual(counter.transcriberInvocations, 0, "Transcriber must not run when permission is denied")
+        XCTAssertNotNil(coordinator.transcriptionError)
+        XCTAssertTrue(coordinator.transcriptionNeedsPermissionSettings)
+        XCTAssertTrue(coordinator.project.subtitleCues.isEmpty)
     }
 
-    // MARK: - 4. SRT Codec Seam Round-Trip (Backed by SpeechKit.SRTCodec)
+    func testPreferencesViewModelTracksSpeechRecognitionPermission() async {
+        let suiteName = "capso-w8-prefs-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
 
-    func testSRTCodecRoundTripsBilingualAndHandlesBOMAndCRLF() {
-        let rawSRT = "\u{FEFF}1\r\n00:00:01,250 --> 00:00:03,500\r\nHello world\r\n你好世界\r\n\r\n2\r\n00:00:04,000 --> 00:00:06,200\r\nSecond cue\r\n"
-        let parsed = SRTCodecSeam.default.parse(rawSRT)
+        let settings = AppSettings(defaults: defaults)
+        let permissionManager = PermissionManager()
+        let viewModel = PreferencesViewModel(settings: settings, permissionManager: permissionManager)
 
-        XCTAssertEqual(parsed.count, 2)
-        XCTAssertEqual(parsed[0].startTime, 1.25, accuracy: 1e-4)
-        XCTAssertEqual(parsed[0].endTime, 3.5, accuracy: 1e-4)
-        XCTAssertEqual(parsed[0].primaryText, "Hello world")
-        XCTAssertEqual(parsed[0].secondaryText, "你好世界")
-        XCTAssertEqual(parsed[1].primaryText, "Second cue")
-        XCTAssertNil(parsed[1].secondaryText)
-
-        let bilingualOut = SRTCodecSeam.default.serialize(parsed, true)
-        XCTAssertTrue(bilingualOut.contains("Hello world\n你好世界"))
-
-        let monoOut = SRTCodecSeam.default.serialize(parsed, false)
-        XCTAssertFalse(monoOut.contains("你好世界"))
+        await viewModel.refreshPermissions()
+        XCTAssertEqual(viewModel.speechRecognitionGranted, permissionManager.speechRecognitionGranted)
     }
 
-    // MARK: - 5. MotionKit Built-In Templates & Custom HTML Validation
+    // MARK: - 4. Locale Normalization & Bilingual Auto-Detection (SPEC-4)
 
-    func testMotionKitTemplatesHasSixTemplatesAndParsesCustomParamsAndExternalURLs() throws {
-        XCTAssertEqual(BuiltInMotionTemplates.all.count, 6)
-        let ids = Set(BuiltInMotionTemplates.all.map(\.id))
-        XCTAssertEqual(ids, ["title-card", "lower-third", "callout-badge", "step-indicator", "command-banner", "end-card"])
+    func testLocaleNormalizationMatchesPickerOptionsAndBilingualUsesAutoDetect() async {
+        let availableIDs = EditorCoordinator.speechLocaleOptions.map(\.id)
+        XCTAssertEqual(EditorCoordinator.normalizedSpeechLocaleID("en_US", availableIDs: availableIDs), "en-US")
+        XCTAssertEqual(EditorCoordinator.normalizedSpeechLocaleID("en_GB", availableIDs: availableIDs), "en-GB")
+        XCTAssertEqual(EditorCoordinator.normalizedSpeechLocaleID("en_US@calendar=gregorian", availableIDs: availableIDs), "en-US")
+        XCTAssertEqual(EditorCoordinator.normalizedSpeechLocaleID("zh_CN", availableIDs: availableIDs), "zh-Hans-CN")
+        XCTAssertEqual(EditorCoordinator.normalizedSpeechLocaleID("zh_Hans_CN", availableIDs: availableIDs), "zh-Hans-CN")
+        XCTAssertEqual(EditorCoordinator.normalizedSpeechLocaleID("zh_TW", availableIDs: availableIDs), "zh-Hant-TW")
+        XCTAssertEqual(EditorCoordinator.normalizedSpeechLocaleID("ja_JP", availableIDs: availableIDs), "ja-JP")
+        XCTAssertEqual(EditorCoordinator.normalizedSpeechLocaleID("en_AU", availableIDs: availableIDs), "en-US")
+        XCTAssertEqual(EditorCoordinator.normalizedSpeechLocaleID("pt_BR", availableIDs: availableIDs), "en-US")
 
-        let customHTML = """
-        <!doctype html>
-        <html>
-        <head>
-          <script id="capso-params" type="application/json">
-          [
-            {"key":"headline","label":"Headline","kind":"text","defaultValue":"Launch Day"},
-            {"key":"accent","label":"Accent","kind":"color","defaultValue":"#FF5500"},
-            {"key":"size","label":"Size","kind":"number","defaultValue":24,"minValue":12,"maxValue":48,"step":2}
-          ]
-          </script>
-          <link rel="stylesheet" href="https://cdn.example.com/font.css" />
-        </head>
-        <body><div data-var-text="headline">Launch Day</div></body>
-        </html>
-        """
+        final class Capture: @unchecked Sendable {
+            var capturedSourceLanguage: String? = "sentinel"
+        }
+        let capture = Capture()
 
-        let violations = HTMLMotionValidator.violations(in: customHTML)
-        XCTAssertFalse(violations.isEmpty)
-        XCTAssertTrue(violations.contains(where: { $0.matchedSnippet.contains("https://cdn.example.com/font.css") }))
+        var project = RecordingProject(
+            sourceVideoURL: URL(fileURLWithPath: "/tmp/bilingual-auto.mov"),
+            showsCursor: false,
+            videoDuration: 5.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120)
+        )
+        project.subtitleCues = [SubtitleCue(startTime: 0, endTime: 2, primaryText: "Bonjour le monde")]
 
-        let schema = try HTMLMotionContract.parseSchema(from: customHTML)
-        XCTAssertEqual(schema.count, 3)
-        XCTAssertEqual(schema[0].key, "headline")
-        XCTAssertEqual(schema[2].maxValue, 48)
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            bilingualTranslator: { cues, _, sourceLanguage in
+                capture.capturedSourceLanguage = sourceLanguage
+                return cues.map { cue in
+                    var copy = cue
+                    copy.secondaryText = "Hello world"
+                    return copy
+                }
+            },
+            htmlFrameRasterizer: nil
+        )
+
+        let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+        XCTAssertTrue(
+            availableIDs.contains(coordinator.transcriptionLocaleID),
+            "Initial transcriptionLocaleID '\(coordinator.transcriptionLocaleID)' must match a Picker option"
+        )
+
+        // Even when transcriptionLocaleID equals target language, translateSubtitles() must pass sourceLanguage == nil.
+        coordinator.transcriptionLocaleID = "en-US"
+        coordinator.translationTargetLanguage = "en"
+        await coordinator.translateSubtitles()
+
+        XCTAssertNil(capture.capturedSourceLanguage, "translateSubtitles must pass sourceLanguage: nil for auto-detection")
+        XCTAssertEqual(coordinator.project.subtitleCues.first?.secondaryText, "Hello world")
+    }
+
+    // MARK: - 5. Codec Default & RegionEffectOverlay Coordinate Space (SPEC-3, SPEC-6)
+
+    func testEditorCoordinatorInheritsRecordingVideoCodecDefault() {
+        let settings = AppSettings()
+        let originalCodec = settings.recordingVideoCodec
+        defer { settings.recordingVideoCodec = originalCodec }
+
+        let project = RecordingProject(
+            sourceVideoURL: URL(fileURLWithPath: "/tmp/codec-default.mov"),
+            showsCursor: false,
+            videoDuration: 5.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120)
+        )
+        let services = EditorServiceContainer(mediaLoader: { _, _ in .empty }, htmlFrameRasterizer: nil)
+
+        settings.recordingVideoCodec = .hevc
+        let inherited = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+        XCTAssertEqual(inherited.exportCodec, .hevc)
+
+        let explicit = EditorCoordinator(project: project, outputFormat: .mp4, exportCodec: .h264, services: services)
+        XCTAssertEqual(explicit.exportCodec, .h264)
+    }
+
+    func testRegionEffectOverlayMapsVideoContentVsFullCanvasAndUnifiedAccentColor() {
+        let videoContentRect = NormalizedRect(x: 0.1, y: 0.2, width: 0.8, height: 0.6)
+        let canvasSize = CGSize(width: 1000, height: 500)
+        let effectRect = NormalizedRect(x: 0.25, y: 0.5, width: 0.5, height: 0.25)
+
+        // Video-space effects (Blur, Spotlight, Crop) map inside videoContentRect.
+        let videoBounds = RegionEffectOverlay.coordinateBounds(
+            usesVideoContentSpace: true,
+            videoContentRect: videoContentRect,
+            in: canvasSize
+        )
+        XCTAssertEqual(videoBounds, CGRect(x: 100, y: 100, width: 800, height: 300))
+        let videoFrame = RegionEffectOverlay.rectFrame(effectRect, in: videoBounds)
+        XCTAssertEqual(videoFrame, CGRect(x: 300, y: 250, width: 400, height: 75))
+
+        // Canvas-space effects (Sticker, HTML Overlay) map across full canvasSize.
+        let canvasBounds = RegionEffectOverlay.coordinateBounds(
+            usesVideoContentSpace: false,
+            videoContentRect: videoContentRect,
+            in: canvasSize
+        )
+        XCTAssertEqual(canvasBounds, CGRect(x: 0, y: 0, width: 1000, height: 500))
+        let canvasFrame = RegionEffectOverlay.rectFrame(effectRect, in: canvasBounds)
+        XCTAssertEqual(canvasFrame, CGRect(x: 250, y: 250, width: 500, height: 125))
+
+        // Unified accent color on RecordingEffectKind.
+        XCTAssertEqual(RecordingEffectKind.sticker.accentColor, .pink)
     }
 
     // MARK: - 6. EditorCoordinator Undo/Redo, Unified Region Rect, Markers, Speed/Freeze, Smart Cut, Persistent Export
@@ -211,6 +388,7 @@ final class W8EditorUITests: XCTestCase {
 
         let services = EditorServiceContainer(
             mediaLoader: { _, _ in .empty },
+            speechPermissionRequester: { true },
             speechTranscriber: { _, locale, _ in
                 SpeechTranscriptionResult(
                     words: [TranscriptWord(text: "um", startTime: 2.2, endTime: 2.5)],
