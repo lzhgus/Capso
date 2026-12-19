@@ -18,6 +18,11 @@ final class LongCaptureOverlay {
     private let appendShortcutEvents: () -> AsyncStream<KeyboardShortcuts.EventType>
     private var appendShortcutTask: Task<Void, Never>?
     private var consumedKeys = Set<UInt16>()
+    var enableKeyTap: (CFMachPort?) -> Bool = { tap in
+        guard let tap else { return false }
+        CGEvent.tapEnable(tap: tap, enable: true)
+        return CGEvent.tapIsEnabled(tap: tap)
+    }
     nonisolated(unsafe) private var localKeyMonitor: Any?
     nonisolated(unsafe) private var globalKeyMonitor: Any?
     nonisolated(unsafe) private var keyEventTap: CFMachPort?
@@ -33,7 +38,7 @@ final class LongCaptureOverlay {
         guard let bandWindow, let controlsWindow, let previewWindow else { return nil }
         return (bandWindow.level.rawValue, controlsWindow.level.rawValue, previewWindow.level.rawValue)
     }
-    var hasGlobalEscapeMonitor: Bool { globalKeyMonitor != nil }
+    var globalEscapeMonitorForTesting: AnyObject? { globalKeyMonitor as AnyObject? }
     var bandIsInteractive: Bool { bandWindow?.isVisible == true }
 
     init(
@@ -242,15 +247,12 @@ final class LongCaptureOverlay {
 
     private func enableTapOrMonitorEscape() {
         guard model.phase != .closed else { return }
-        if let tap = keyEventTap {
-            CGEvent.tapEnable(tap: tap, enable: true)
-            if CGEvent.tapIsEnabled(tap: tap) {
-                if let globalKeyMonitor {
-                    NSEvent.removeMonitor(globalKeyMonitor)
-                    self.globalKeyMonitor = nil
-                }
-                return
+        if enableKeyTap(keyEventTap) {
+            if let globalKeyMonitor {
+                NSEvent.removeMonitor(globalKeyMonitor)
+                self.globalKeyMonitor = nil
             }
+            return
         }
         guard globalKeyMonitor == nil else { return }
         globalKeyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in

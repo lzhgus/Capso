@@ -102,6 +102,24 @@ final class LongCaptureOverlayTests: XCTestCase {
         XCTAssertEqual(window.session.stack.strips.count, 1)
     }
 
+    func testDisabledKeyboardTapRetriesAndRemovesTheFallbackOnRecovery() throws {
+        let overlay = LongCaptureOverlay()
+        defer { overlay.close() }
+        let event = try XCTUnwrap(CGEvent(source: nil))
+        var attempts = 0
+        overlay.enableKeyTap = { _ in
+            attempts += 1
+            return attempts.isMultiple(of: 2)
+        }
+        for reason in [CGEventType.tapDisabledByTimeout, .tapDisabledByUserInput] {
+            XCTAssertFalse(overlay.handleKeyTapEvent(reason, event: event))
+            XCTAssertNotNil(overlay.globalEscapeMonitorForTesting)
+            XCTAssertFalse(overlay.handleKeyTapEvent(reason, event: event))
+            XCTAssertNil(overlay.globalEscapeMonitorForTesting)
+        }
+        XCTAssertEqual(attempts, 4)
+    }
+
     func testDisabledTapWithoutAWorkingPortFallsBackToOneGlobalEscape() async throws {
         for reason in [CGEventType.tapDisabledByTimeout, .tapDisabledByUserInput] {
             let overlay = LongCaptureOverlay()
@@ -111,17 +129,18 @@ final class LongCaptureOverlayTests: XCTestCase {
             overlay.model.start()
             let event = try XCTUnwrap(CGEvent(source: nil))
             XCTAssertFalse(overlay.handleKeyTapEvent(reason, event: event))
-            XCTAssertTrue(overlay.hasGlobalEscapeMonitor)
+            let monitor = try XCTUnwrap(overlay.globalEscapeMonitorForTesting)
             XCTAssertFalse(overlay.handleKeyTapEvent(reason, event: event))
+            XCTAssertTrue(overlay.globalEscapeMonitorForTesting === monitor)
             overlay.handleGlobalKeyEvent(try key(53, flags: .command))
             overlay.handleGlobalKeyEvent(try key(53, repeat: true))
             overlay.handleGlobalKeyEvent(try key(53))
             try await waitUntil { cancellations > 0 }
             XCTAssertEqual(cancellations, 1)
             overlay.close()
-            XCTAssertFalse(overlay.hasGlobalEscapeMonitor)
+            XCTAssertNil(overlay.globalEscapeMonitorForTesting)
             XCTAssertFalse(overlay.handleKeyTapEvent(reason, event: event))
-            XCTAssertFalse(overlay.hasGlobalEscapeMonitor)
+            XCTAssertNil(overlay.globalEscapeMonitorForTesting)
         }
     }
 
@@ -245,10 +264,14 @@ final class LongCaptureOverlayTests: XCTestCase {
         first.yield(.keyUp)
         try await waitUntil { window.session.stack.strips.count == 1 && window.activity == .idle }
 
+        // Queue a press, then replace its subscription before the main actor can process it.
+        first.yield(.keyDown)
         overlay?.model.adjustBand()
         overlay?.model.applyBand()
         try await waitUntil { terminated.withLock { $0 } == 1 }
         XCTAssertEqual(sources.count, 2)
+        XCTAssertEqual(window.session.stack.strips.count, 1)
+        XCTAssertEqual(window.activity, .idle)
         first.yield(.keyDown)
         sources.last?.yield(.keyDown)
         try await waitUntil { window.session.stack.strips.count == 2 && window.activity == .idle }
