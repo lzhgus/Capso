@@ -638,6 +638,22 @@ final class EditorCoordinator {
         isHoldingFreezeFrame = false
     }
 
+    private func triggerTerminalFreezeIfNeeded(mapper: TimelineMap) -> Bool {
+        let pendingFreeze = mapper.crossedFreezeSegment(
+            from: lastObservedPlaybackTime,
+            to: effectiveEndTime,
+            excluding: triggeredFreezeIDs
+        ) ?? mapper.freezeSegment(
+            at: effectiveEndTime,
+            excluding: triggeredFreezeIDs
+        )
+        guard let pendingFreeze else { return false }
+        currentTime = pendingFreeze.sourceTime
+        lastObservedPlaybackTime = pendingFreeze.sourceTime
+        triggerFreezeHold(for: pendingFreeze)
+        return true
+    }
+
     private func triggerFreezeHold(for segment: FreezeFrameSegment) {
         freezeHoldTask?.cancel()
         freezeHoldTask = nil
@@ -686,6 +702,9 @@ final class EditorCoordinator {
             }
             let resumeTarget = self.skipTrimRegions(from: segment.sourceTime)
             if resumeTarget >= self.effectiveEndTime - 0.03 {
+                if self.triggerTerminalFreezeIfNeeded(mapper: mapper) {
+                    return
+                }
                 self.pause()
                 self.currentTime = self.effectiveEndTime
                 return
@@ -2333,6 +2352,9 @@ final class EditorCoordinator {
                         return
                     }
                     if adjusted >= self.effectiveEndTime - 0.03 {
+                        if self.triggerTerminalFreezeIfNeeded(mapper: mapper) {
+                            return
+                        }
                         self.pause()
                         self.currentTime = self.effectiveEndTime
                         return
@@ -2372,6 +2394,9 @@ final class EditorCoordinator {
                 self.lastObservedPlaybackTime = time
                 self.currentTime = time
                 if time >= self.effectiveEndTime - 0.03 {
+                    if self.triggerTerminalFreezeIfNeeded(mapper: mapper) {
+                        return
+                    }
                     self.pause()
                     self.currentTime = self.effectiveEndTime
                 }
@@ -2387,7 +2412,13 @@ final class EditorCoordinator {
         ) { [weak self] _ in
             guard let self else { return }
             Task { @MainActor in
+                guard self.isPlaying, !self.isHoldingFreezeFrame else { return }
+                let mapper = TimelineMap(project: self.project)
+                if self.triggerTerminalFreezeIfNeeded(mapper: mapper) {
+                    return
+                }
                 self.pause()
+                self.currentTime = self.effectiveEndTime
             }
         }
     }

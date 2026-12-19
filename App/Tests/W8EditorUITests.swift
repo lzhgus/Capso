@@ -2112,6 +2112,154 @@ final class W8EditorUITests: XCTestCase {
         XCTAssertGreaterThan(coordinator.player.currentTime().seconds, 0.0)
     }
 
+    func testLivePlaybackHoldsTerminalFreezeFrameAtVideoEndAndIgnoresEndNotification() async throws {
+        let videoURL = try await makeAudioVideoFixture(duration: 1.5)
+        defer { try? FileManager.default.removeItem(at: videoURL) }
+
+        let project = RecordingProject(
+            sourceVideoURL: videoURL,
+            showsCursor: false,
+            videoDuration: 1.5,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120)
+        )
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            liveAudioMixBuilder: { _, _ in nil },
+            htmlFrameRasterizer: nil
+        )
+
+        let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+        defer { coordinator.pause() }
+
+        coordinator.addFreezeFrame(at: 1.5, duration: 0.35)
+        XCTAssertEqual(coordinator.effectiveEndTime, 1.5, accuracy: 1e-4)
+
+        // 1. Play into the terminal freeze at duration (1.5s) and verify an end notification during
+        //    the hold does not cancel it.
+        let initialSeekRevision = coordinator.seekRevision
+        coordinator.play(from: 1.1)
+
+        try await waitUntil(timeout: 5.0) {
+            coordinator.isHoldingFreezeFrame && coordinator.seekRevision > initialSeekRevision
+        }
+        let holdEnteredAt = ContinuousClock.now
+        XCTAssertTrue(coordinator.isPlaying)
+        XCTAssertEqual(coordinator.currentTime, 1.5, accuracy: 1e-4)
+        XCTAssertEqual(coordinator.player.rate, 0.0, accuracy: 1e-4)
+
+        // Simulate AVPlayerItemDidPlayToEndTime firing while the terminal freeze hold is active.
+        NotificationCenter.default.post(name: .AVPlayerItemDidPlayToEndTime, object: coordinator.playerItem)
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertTrue(
+            coordinator.isHoldingFreezeFrame,
+            "AVPlayerItemDidPlayToEndTime must not cancel an active terminal freeze hold"
+        )
+        XCTAssertTrue(coordinator.isPlaying)
+        XCTAssertEqual(coordinator.currentTime, 1.5, accuracy: 1e-4)
+        XCTAssertEqual(coordinator.player.rate, 0.0, accuracy: 1e-4)
+
+        try await waitUntil(timeout: 5.0) {
+            !coordinator.isHoldingFreezeFrame && !coordinator.isPlaying
+        }
+        let holdElapsed = holdEnteredAt.duration(to: .now)
+        let holdSeconds = Double(holdElapsed.components.seconds)
+            + Double(holdElapsed.components.attoseconds) / 1e18
+        XCTAssertGreaterThanOrEqual(
+            holdSeconds,
+            0.30,
+            "Terminal freeze at 1.5s (0.35s) must complete its hold before pausing, got \(holdSeconds)s"
+        )
+        XCTAssertFalse(coordinator.isHoldingFreezeFrame)
+        XCTAssertFalse(coordinator.isPlaying)
+        XCTAssertEqual(coordinator.currentTime, 1.5, accuracy: 1e-4)
+        XCTAssertEqual(coordinator.player.rate, 0.0, accuracy: 1e-4)
+
+        // 2. If AVPlayerItemDidPlayToEndTime arrives before the periodic observer crosses
+        //    effectiveEndTime - 0.03, setupEndObserver must still trigger the pending terminal freeze.
+        let secondSeekRevision = coordinator.seekRevision
+        coordinator.play(from: 0.8)
+        try await waitUntil(timeout: 5.0) {
+            coordinator.isPlaying && !coordinator.isHoldingFreezeFrame
+        }
+        NotificationCenter.default.post(name: .AVPlayerItemDidPlayToEndTime, object: coordinator.playerItem)
+
+        try await waitUntil(timeout: 5.0) {
+            coordinator.isHoldingFreezeFrame && coordinator.seekRevision > secondSeekRevision
+        }
+        let secondHoldEnteredAt = ContinuousClock.now
+        XCTAssertTrue(coordinator.isPlaying)
+        XCTAssertEqual(coordinator.currentTime, 1.5, accuracy: 1e-4)
+        XCTAssertEqual(coordinator.player.rate, 0.0, accuracy: 1e-4)
+
+        try await waitUntil(timeout: 5.0) {
+            !coordinator.isHoldingFreezeFrame && !coordinator.isPlaying
+        }
+        let secondHoldElapsed = secondHoldEnteredAt.duration(to: .now)
+        let secondHoldSeconds = Double(secondHoldElapsed.components.seconds)
+            + Double(secondHoldElapsed.components.attoseconds) / 1e18
+        XCTAssertGreaterThanOrEqual(
+            secondHoldSeconds,
+            0.30,
+            "End-notification terminal freeze (0.35s) must hold before pausing, got \(secondHoldSeconds)s"
+        )
+        XCTAssertFalse(coordinator.isHoldingFreezeFrame)
+        XCTAssertFalse(coordinator.isPlaying)
+        XCTAssertEqual(coordinator.currentTime, 1.5, accuracy: 1e-4)
+    }
+
+    func testLivePlaybackHoldsTerminalFreezeFrameAtTailTrimEffectiveEndTime() async throws {
+        let videoURL = try await makeAudioVideoFixture(duration: 2.5)
+        defer { try? FileManager.default.removeItem(at: videoURL) }
+
+        let project = RecordingProject(
+            sourceVideoURL: videoURL,
+            showsCursor: false,
+            videoDuration: 2.5,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120)
+        )
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            liveAudioMixBuilder: { _, _ in nil },
+            htmlFrameRasterizer: nil
+        )
+
+        let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+        defer { coordinator.pause() }
+
+        coordinator.setTailTrim(to: 1.5)
+        XCTAssertEqual(coordinator.effectiveEndTime, 1.5, accuracy: 1e-4)
+        coordinator.addFreezeFrame(at: 1.5, duration: 0.3)
+
+        let initialSeekRevision = coordinator.seekRevision
+        coordinator.play(from: 1.1)
+
+        try await waitUntil(timeout: 5.0) {
+            coordinator.isHoldingFreezeFrame && coordinator.seekRevision > initialSeekRevision
+        }
+        let holdEnteredAt = ContinuousClock.now
+        XCTAssertTrue(coordinator.isPlaying)
+        XCTAssertEqual(coordinator.currentTime, 1.5, accuracy: 1e-4)
+        XCTAssertEqual(coordinator.player.rate, 0.0, accuracy: 1e-4)
+
+        try await waitUntil(timeout: 5.0) {
+            !coordinator.isHoldingFreezeFrame && !coordinator.isPlaying
+        }
+        let holdElapsed = holdEnteredAt.duration(to: .now)
+        let holdSeconds = Double(holdElapsed.components.seconds)
+            + Double(holdElapsed.components.attoseconds) / 1e18
+        XCTAssertGreaterThanOrEqual(
+            holdSeconds,
+            0.25,
+            "Tail-trimmed terminal freeze at 1.5s (0.3s) must complete its hold before pausing, got \(holdSeconds)s"
+        )
+        XCTAssertFalse(coordinator.isHoldingFreezeFrame)
+        XCTAssertFalse(coordinator.isPlaying)
+        XCTAssertEqual(coordinator.currentTime, 1.5, accuracy: 1e-4)
+        XCTAssertEqual(coordinator.player.rate, 0.0, accuracy: 1e-4)
+    }
+
     func testAudioSliderDragCoalescesIntoSingleUndoStepAndClearsRedoHistory() {
         let project = RecordingProject(
             sourceVideoURL: URL(fileURLWithPath: "/tmp/audio-undo-drag.mov"),
