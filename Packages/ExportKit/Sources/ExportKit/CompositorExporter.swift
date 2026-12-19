@@ -46,6 +46,7 @@ public enum CompositorExporter {
         quality: ExportQuality,
         codec: VideoCodec = .h264,
         audioMix: [AudioTrackMix] = [],
+        normalizeAudio: Bool = false,
         progress: (@Sendable (Double) -> Void)? = nil,
         status: (@Sendable (ExportStatus) -> Void)? = nil
     ) async throws -> URL {
@@ -72,6 +73,7 @@ public enum CompositorExporter {
             quality: quality,
             codec: codec,
             audioMix: audioMix,
+            normalizeAudio: normalizeAudio,
             destination: destination,
             progress: progress,
             status: status

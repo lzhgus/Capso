@@ -21,6 +21,7 @@ enum SinglePassMP4Pipeline {
         quality: ExportQuality,
         codec: VideoCodec,
         audioMix: [AudioTrackMix] = [],
+        normalizeAudio: Bool = false,
         destination: URL,
         progress: ProgressHandler?,
         status: StatusHandler?
@@ -56,6 +57,7 @@ enum SinglePassMP4Pipeline {
                     asset: asset,
                     video: video,
                     audioTracks: audioTracks,
+                    normalizeAudio: normalizeAudio,
                     range: playRange,
                     isFullRange: playRange == fullRange,
                     quality: quality,
@@ -68,6 +70,7 @@ enum SinglePassMP4Pipeline {
                     asset: asset,
                     video: video,
                     audioTracks: audioTracks,
+                    normalizeAudio: normalizeAudio,
                     keptRanges: clip(keptRanges, to: playRange),
                     speedSegments: speedSegments,
                     isFullRange: isUncut && playRange == fullRange,
@@ -103,6 +106,7 @@ enum SinglePassMP4Pipeline {
         asset: AVURLAsset,
         video: SourceVideo,
         audioTracks: [MixTrack],
+        normalizeAudio: Bool,
         range: CMTimeRange,
         isFullRange: Bool,
         quality: ExportQuality,
@@ -112,7 +116,7 @@ enum SinglePassMP4Pipeline {
     ) async throws {
         status?(ExportStatus(stage: .encoding, fractionCompleted: 0.05))
 
-        if audioTracks.count <= 1, !hasCustomVolume(audioTracks) {
+        if audioTracks.count <= 1, !hasCustomVolume(audioTracks), !normalizeAudio {
             guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough) else {
                 throw ExportError.exportSessionFailed("Could not create passthrough export session")
             }
@@ -130,7 +134,7 @@ enum SinglePassMP4Pipeline {
 
         // Recordings with system audio + microphone carry two audio tracks, but most
         // consumer tools only read the first. Copy the video and mix the audio. (issue #55)
-        // Custom volumes need the same treatment, since a copied track can't be attenuated.
+        // Custom volumes and normalizing need the same treatment, since a copied track can't be changed.
         let videoOutput = AVAssetReaderTrackOutput(track: video.track, outputSettings: nil)
         let videoInput = AVAssetWriterInput(
             mediaType: .video,
@@ -139,12 +143,15 @@ enum SinglePassMP4Pipeline {
         )
         videoInput.transform = video.preferredTransform
 
+        let readRange = isFullRange ? nil : range
         try await transcode(
             asset: asset,
-            readRange: isFullRange ? nil : range,
+            readRange: readRange,
             sessionRange: range,
             video: (videoOutput, videoInput),
             audioTracks: audioTracks,
+            normalizationGain: normalizeAudio
+                ? normalizationGain(for: asset, audioTracks: audioTracks, timeRange: readRange) : nil,
             quality: quality,
             destination: destination,
             stage: .encoding,
@@ -159,6 +166,7 @@ enum SinglePassMP4Pipeline {
         asset: AVURLAsset,
         video: SourceVideo,
         audioTracks: [MixTrack],
+        normalizeAudio: Bool,
         keptRanges: [TrimRegion.TimeRange],
         speedSegments: [RecordingEffectSegment],
         isFullRange: Bool,
@@ -249,6 +257,8 @@ enum SinglePassMP4Pipeline {
             sessionRange: CMTimeRange(start: .zero, duration: totalDuration),
             video: (output, input),
             audioTracks: workingAudio,
+            normalizationGain: normalizeAudio
+                ? normalizationGain(for: workingAsset, audioTracks: workingAudio, timeRange: nil) : nil,
             quality: quality,
             destination: destination,
             stage: effects == nil ? .encoding : .compositing,
@@ -292,6 +302,7 @@ enum SinglePassMP4Pipeline {
         sessionRange: CMTimeRange,
         video: (output: AVAssetReaderOutput, input: AVAssetWriterInput),
         audioTracks: [MixTrack],
+        normalizationGain: Float?,
         quality: ExportQuality,
         destination: URL,
         stage: ExportStage,
@@ -315,8 +326,9 @@ enum SinglePassMP4Pipeline {
         if audioTracks.contains(where: { $0.volume > 0 }) {
             lanes.append(audioLane(tracks: audioTracks, quality: quality))
         }
-        for lane in lanes {
-            lane.output.alwaysCopiesSampleData = false
+        for (index, lane) in lanes.enumerated() {
+            // Audio is changed in place, so it can't share memory with the reader.
+            lane.output.alwaysCopiesSampleData = index > 0 && normalizationGain != nil
             lane.input.expectsMediaDataInRealTime = false
             guard reader.canAdd(lane.output), writer.canAdd(lane.input) else {
                 throw ExportError.exportSessionFailed("Unsupported media configuration")
@@ -325,10 +337,29 @@ enum SinglePassMP4Pipeline {
             writer.add(lane.input)
         }
 
-        let job = TranscodeJob(reader: reader, writer: writer, lanes: lanes, sessionRange: sessionRange)
+        let job = TranscodeJob(
+            reader: reader, writer: writer, lanes: lanes, sessionRange: sessionRange, audioGain: normalizationGain
+        )
         try await job.run { fraction in
             progress?(fraction)
             status?(ExportStatus(stage: stage, fractionCompleted: fraction))
+        }
+    }
+
+    /// - Returns: `nil` if the audio is already fine as it is, or none is audible.
+    private static func normalizationGain(
+        for asset: AVAsset, audioTracks: [MixTrack], timeRange: CMTimeRange?
+    ) async throws -> Float? {
+        guard audioTracks.contains(where: { $0.volume > 0 }) else { return nil }
+        let mix = audioTracks.enumerated().map { index, entry in
+            AudioTrackMix(id: index, label: "", volume: Double(entry.volume))
+        }
+        do {
+            let plan = try await AudioNormalizer.analyze(asset: asset, audioTracks: mix, timeRange: timeRange)
+            return plan.isIdentity ? nil : plan.linearGain
+        } catch {
+            if Task.isCancelled || error is CancellationError { throw ExportError.cancelled }
+            throw ExportError.exportSessionFailed(error.localizedDescription)
         }
     }
 
@@ -452,14 +483,19 @@ private final class TranscodeJob: @unchecked Sendable {
     /// The video lane comes first; its timestamps drive progress.
     private let lanes: [Lane]
     private let sessionRange: CMTimeRange
+    /// Applied, with limiting, to every lane but the video's.
+    private let audioGain: Float?
     private let queue = DispatchQueue(label: "com.capso.export.drain", qos: .userInitiated)
     private let cancelled = OSAllocatedUnfairLock(initialState: false)
 
-    init(reader: AVAssetReader, writer: AVAssetWriter, lanes: [Lane], sessionRange: CMTimeRange) {
+    init(
+        reader: AVAssetReader, writer: AVAssetWriter, lanes: [Lane], sessionRange: CMTimeRange, audioGain: Float?
+    ) {
         self.reader = reader
         self.writer = writer
         self.lanes = lanes
         self.sessionRange = sessionRange
+        self.audioGain = audioGain
     }
 
     func run(onProgress: @escaping @Sendable (Double) -> Void) async throws {
@@ -525,6 +561,7 @@ private final class TranscodeJob: @unchecked Sendable {
                         active.remove(index)
                         return
                     }
+                    if index > 0, let audioGain { try applyGainAndLimiter(to: sample, gain: audioGain) }
                     guard lane.input.append(sample) else { throw writerError() }
                     guard index == 0 else { return }
                     let elapsed = CMSampleBufferGetPresentationTimeStamp(sample) - sessionRange.start
@@ -536,6 +573,25 @@ private final class TranscodeJob: @unchecked Sendable {
                 }
             }
             if idle { Thread.sleep(forTimeInterval: 0.001) }
+        }
+    }
+
+    /// Changes the Float32 samples in place, keeping the buffer's timing and format.
+    private func applyGainAndLimiter(to sample: CMSampleBuffer, gain: Float) throws {
+        guard let data = CMSampleBufferGetDataBuffer(sample) else { return }
+        var samples = [Float](repeating: 0, count: CMBlockBufferGetDataLength(data) / MemoryLayout<Float>.size)
+        guard !samples.isEmpty else { return }
+        let byteCount = samples.count * MemoryLayout<Float>.size
+        var status = CMBlockBufferCopyDataBytes(data, atOffset: 0, dataLength: byteCount, destination: &samples)
+        guard status == kCMBlockBufferNoErr else {
+            throw ExportError.exportSessionFailed("Could not read audio samples")
+        }
+        samples.withUnsafeMutableBufferPointer { AudioGainLimiter.processBuffer($0, gain: gain) }
+        status = CMBlockBufferReplaceDataBytes(
+            with: samples, blockBuffer: data, offsetIntoDestination: 0, dataLength: byteCount
+        )
+        guard status == kCMBlockBufferNoErr else {
+            throw ExportError.exportSessionFailed("Could not write audio samples")
         }
     }
 }

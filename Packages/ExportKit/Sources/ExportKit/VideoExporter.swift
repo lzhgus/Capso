@@ -23,6 +23,7 @@ public enum VideoExporter {
                 destination: options.destination,
                 timeRange: options.timeRange,
                 audioMix: options.audioMix,
+                normalizeAudio: options.normalizeAudio,
                 progress: progress,
                 status: status
             )

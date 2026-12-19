@@ -11,6 +11,7 @@ public enum CutExporter {
         quality: ExportQuality,
         codec: VideoCodec = .h264,
         audioMix: [AudioTrackMix] = [],
+        normalizeAudio: Bool = false,
         destination: URL,
         progress: (@Sendable (Double) -> Void)? = nil,
         status: (@Sendable (ExportStatus) -> Void)? = nil
@@ -22,6 +23,7 @@ public enum CutExporter {
             quality: quality,
             codec: codec,
             audioMix: audioMix,
+            normalizeAudio: normalizeAudio,
             destination: destination,
             progress: progress,
             status: status

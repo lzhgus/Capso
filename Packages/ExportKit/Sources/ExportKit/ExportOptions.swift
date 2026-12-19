@@ -19,6 +19,8 @@ public struct ExportOptions: Sendable {
     public let timeRange: CMTimeRange?
     /// Per-track volume and mute for MP4 exports. Tracks without an entry play at full volume.
     public let audioMix: [AudioTrackMix]
+    /// Evens out the loudness of MP4 exports and keeps their peaks from clipping.
+    public let normalizeAudio: Bool
 
     public init(
         format: ExportFormat,
@@ -26,7 +28,8 @@ public struct ExportOptions: Sendable {
         codec: VideoCodec = .h264,
         destination: URL,
         timeRange: CMTimeRange? = nil,
-        audioMix: [AudioTrackMix] = []
+        audioMix: [AudioTrackMix] = [],
+        normalizeAudio: Bool = false
     ) {
         self.format = format
         self.quality = quality
@@ -34,6 +37,7 @@ public struct ExportOptions: Sendable {
         self.destination = destination
         self.timeRange = timeRange
         self.audioMix = audioMix
+        self.normalizeAudio = normalizeAudio
     }
 }
 
