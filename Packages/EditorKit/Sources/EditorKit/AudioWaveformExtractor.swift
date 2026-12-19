@@ -49,9 +49,10 @@ public enum AudioWaveformExtractor {
         let bucketsPerFrame = Double(bucketCount) / (duration * PCMReader.sampleRate)
         var trackPeaks: [[Float]] = []
         for track in tracks {
-            var peaks = [Float](repeating: 0, count: bucketCount)
             let output = AVAssetReaderTrackOutput(track: track, outputSettings: PCMReader.outputSettings(channels: channels))
-            try PCMReader.read(output, of: asset) { firstFrame, samples in
+            let peaks = try await PCMReader.read(
+                output, of: asset, initialState: [Float](repeating: 0, count: bucketCount)
+            ) { peaks, firstFrame, samples in
                 for (offset, sample) in samples.enumerated() where sample.isFinite {
                     let position = firstFrame + offset / channels
                     guard position >= 0 else { continue }

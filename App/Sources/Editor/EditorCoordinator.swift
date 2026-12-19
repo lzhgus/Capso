@@ -97,6 +97,7 @@ final class EditorCoordinator {
     @ObservationIgnored var onRestoreFocus: (() -> Void)?
 
     func closeEditor() {
+        sourcePropertiesTask?.cancel()
         waveformTask?.cancel()
         normalizationTask?.cancel()
         flushPendingProjectSave()
@@ -140,7 +141,7 @@ final class EditorCoordinator {
 
         setupTimeObserver()
         setupEndObserver()
-        Task { [weak self] in await self?.loadSourceProperties(of: asset) }
+        sourcePropertiesTask = Task { [weak self] in await self?.loadSourceProperties(of: asset) }
     }
 
     private func loadSourceProperties(of asset: AVURLAsset) async {
@@ -158,6 +159,7 @@ final class EditorCoordinator {
                     label: title ?? Self.fallbackAudioLabel(index: index, count: tracks.count)
                 ))
             }
+            guard !Task.isCancelled else { return }
             sourceAudioTracks = tracks
             if project.audioTracks.isEmpty { project.audioTracks = mixes }
             refreshAudioNormalization()
@@ -183,6 +185,7 @@ final class EditorCoordinator {
     }
 
     deinit {
+        sourcePropertiesTask?.cancel()
         waveformTask?.cancel()
         normalizationTask?.cancel()
         if let timeObserver {
@@ -397,6 +400,7 @@ final class EditorCoordinator {
     private(set) var waveformData: AudioWaveformData = .empty
     private(set) var normalizationPlan: AudioNormalizationPlan = .identity
     private(set) var isAnalyzingNormalization: Bool = false
+    @ObservationIgnored private var sourcePropertiesTask: Task<Void, Never>?
     @ObservationIgnored private var waveformTask: Task<Void, Never>?
     @ObservationIgnored private var normalizationTask: Task<Void, Never>?
 

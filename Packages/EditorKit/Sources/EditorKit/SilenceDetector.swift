@@ -70,25 +70,32 @@ public enum SilenceDetector {
         let duration = try await asset.load(.duration).seconds
         guard duration.isFinite, duration > 0, config.windowDuration > 0 else { return [] }
 
+        struct Accumulator: Sendable {
+            var energies: [Double]
+            var counts: [Int]
+        }
+
         // Parts without any samples, such as after a track that ends early, stay silent.
         let samplesPerWindow = config.windowDuration * PCMReader.sampleRate
         let windowCount = Int((duration / config.windowDuration).rounded(.up))
-        var energies = [Double](repeating: 0, count: windowCount)
-        var counts = [Int](repeating: 0, count: windowCount)
+        let initial = Accumulator(
+            energies: [Double](repeating: 0, count: windowCount),
+            counts: [Int](repeating: 0, count: windowCount)
+        )
 
-        let hasAudio = try await PCMReader.readMix(
-            of: asset, audioTracks: audioTracks, channels: 1
-        ) { firstSample, samples in
+        let maybeResult = try await PCMReader.readMix(
+            of: asset, audioTracks: audioTracks, channels: 1, initialState: initial
+        ) { state, firstSample, samples in
             for (offset, sample) in samples.enumerated() {
                 let window = Int((Double(firstSample + offset) / samplesPerWindow).rounded(.down))
-                guard energies.indices.contains(window) else { continue }
-                energies[window] += Double(sample) * Double(sample)
-                counts[window] += 1
+                guard state.energies.indices.contains(window) else { continue }
+                state.energies[window] += Double(sample) * Double(sample)
+                state.counts[window] += 1
             }
         }
-        guard hasAudio else { return [] }
+        guard let result = maybeResult else { return [] }
 
-        let decibels = zip(energies, counts).map { energy, count in
+        let decibels = zip(result.energies, result.counts).map { energy, count in
             energy > 0 ? max(silentDecibels, 20 * log10((energy / Double(count)).squareRoot())) : silentDecibels
         }
         return detectSilences(windowDecibels: decibels, totalDuration: duration, config: config)

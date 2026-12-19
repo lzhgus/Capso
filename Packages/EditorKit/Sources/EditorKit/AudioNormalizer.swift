@@ -97,14 +97,27 @@ public enum AudioNormalizer {
         }
         guard !keptFrames.isEmpty else { return .identity }
 
-        let windowCount = frameCount / framesPerWindow + 1
-        var energies = [Double](repeating: 0, count: windowCount)
-        var counts = [Int](repeating: 0, count: windowCount)
-        var peak: Float = 0
+        struct Accumulator: Sendable {
+            var energies: [Double]
+            var counts: [Int]
+            var peak: Float = 0
+        }
 
-        let hasAudio = try await PCMReader.readMix(
-            of: asset, audioTracks: audioTracks, channels: channels, timeRange: timeRange
-        ) { firstFrame, samples in
+        let windowCount = frameCount / framesPerWindow + 1
+        let initial = Accumulator(
+            energies: [Double](repeating: 0, count: windowCount),
+            counts: [Int](repeating: 0, count: windowCount)
+        )
+        let channels = Self.channels
+        let framesPerWindow = Self.framesPerWindow
+
+        let maybeResult = try await PCMReader.readMix(
+            of: asset,
+            audioTracks: audioTracks,
+            channels: channels,
+            timeRange: timeRange,
+            initialState: initial
+        ) { state, firstFrame, samples in
             let available = firstFrame..<(firstFrame + samples.count / channels)
             for kept in keptFrames where kept.overlaps(available) {
                 let part = kept.clamped(to: available)
@@ -112,19 +125,19 @@ public enum AudioNormalizer {
                     let sample = samples[index]
                     let window = (firstFrame + index / channels) / framesPerWindow
                     guard sample.isFinite, window < windowCount else { continue }
-                    energies[window] += Double(sample) * Double(sample)
-                    counts[window] += 1
-                    peak = max(peak, abs(sample))
+                    state.energies[window] += Double(sample) * Double(sample)
+                    state.counts[window] += 1
+                    state.peak = max(state.peak, abs(sample))
                 }
             }
         }
-        guard hasAudio else { return .identity }
+        guard let result = maybeResult else { return .identity }
 
         var decibels: [Double] = []
-        for (energy, count) in zip(energies, counts) where energy > 0 {
+        for (energy, count) in zip(result.energies, result.counts) where energy > 0 {
             decibels.append(10 * log10(energy / Double(count)))
         }
-        return plan(windowDecibels: decibels, peakLinear: peak)
+        return plan(windowDecibels: decibels, peakLinear: result.peak)
     }
 
     public static func analyze(
