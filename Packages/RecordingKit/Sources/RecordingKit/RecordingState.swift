@@ -94,6 +94,26 @@ public struct RecordingConfig: Sendable {
         self.captureMicrophone = captureMicrophone
         self.showCursor = showCursor
     }
+
+    public init(
+        cameraDeviceID: String,
+        format: RecordingFormat = .video,
+        resolution: RecordingResolution = .original,
+        fps: Int = 30,
+        captureMicrophone: Bool = true,
+        microphoneDeviceID: String? = nil,
+        codec: VideoCodec = .h264
+    ) {
+        self.target = .cameraOnly(deviceID: cameraDeviceID)
+        self.format = format
+        self.resolution = resolution
+        self.fps = fps
+        self.codec = codec
+        self.captureSystemAudio = false
+        self.captureMicrophone = format == .video && captureMicrophone
+        self.microphoneDeviceID = microphoneDeviceID
+        self.showCursor = false
+    }
 }
 
 public struct RecordingResult: Sendable {
