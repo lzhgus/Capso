@@ -16,6 +16,18 @@ public enum AnnotationRenderer {
         }
     }
 
+    /// The whole-pixel part of `cropRect` inside the image, or nil when they don't overlap.
+    public static func pixelCropRect(_ cropRect: CGRect, imageSize: CGSize) -> CGRect? {
+        // Round to the nearest pixel; `CGImage.cropping(to:)` would otherwise round outward.
+        let rounded = CGRect(
+            x: cropRect.minX.rounded(), y: cropRect.minY.rounded(),
+            width: cropRect.maxX.rounded() - cropRect.minX.rounded(),
+            height: cropRect.maxY.rounded() - cropRect.minY.rounded()
+        )
+        let clipped = rounded.intersection(CGRect(origin: .zero, size: imageSize))
+        return clipped.isEmpty ? nil : clipped
+    }
+
     /// Renders the source image with annotations drawn on top, optionally cropped.
     /// `cropRect` is in image coordinates with top-left origin (y grows down),
     /// matching AnnotationObject.bounds. `CGImage.cropping(to:)` uses the same
@@ -65,17 +77,9 @@ public enum AnnotationRenderer {
 
         guard var outputImage = ctx.makeImage() else { return nil }
 
-        if let crop = cropRect {
-            // Round to the nearest pixel; `cropping(to:)` would otherwise round outward.
-            let rounded = CGRect(
-                x: crop.minX.rounded(), y: crop.minY.rounded(),
-                width: crop.maxX.rounded() - crop.minX.rounded(),
-                height: crop.maxY.rounded() - crop.minY.rounded()
-            )
-            let clipped = rounded.intersection(CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
-            if !clipped.isEmpty, let cropped = outputImage.cropping(to: clipped) {
-                outputImage = cropped
-            }
+        if let crop = cropRect.flatMap({ pixelCropRect($0, imageSize: canvas.size) }),
+           let cropped = outputImage.cropping(to: crop) {
+            outputImage = cropped
         }
 
         return outputImage
