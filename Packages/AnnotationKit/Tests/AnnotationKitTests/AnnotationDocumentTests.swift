@@ -124,6 +124,25 @@ struct AnnotationDocumentTests {
         #expect(doc.objects.count == 0)
     }
 
+    @Test("Undo and redo keep objects on their content after the image shifts")
+    @MainActor
+    func undoAndRedoFollowImageShift() throws {
+        let doc = AnnotationDocument(imageSize: CGSize(width: 400, height: 300))
+        doc.addObject(RectangleObject(rect: CGRect(x: 100, y: 80, width: 50, height: 40)))
+        doc.addObject(RectangleObject(rect: CGRect(x: 10, y: 20, width: 30, height: 30)))
+        doc.undo()
+
+        let size = CGSize(width: 420, height: 310)
+        doc.updateImageSizePreservingObjects(size: size, objectOffset: CGSize(width: -80, height: 60))
+        doc.redo()
+        #expect(doc.objects.map(\.bounds.origin) == [CGPoint(x: 20, y: 140), CGPoint(x: -70, y: 80)])
+        #expect(doc.imageSize == size)
+        doc.updateImageSizePreservingObjects(size: size, objectOffset: CGSize(width: 5, height: 0))
+        doc.undo()
+        #expect(doc.objects.map(\.bounds.origin) == [CGPoint(x: 25, y: 140)])
+        #expect(doc.imageSize == size)
+    }
+
     @Test("Fresh document has no unsaved changes")
     @MainActor
     func freshDocumentIsClean() {

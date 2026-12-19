@@ -1,4 +1,5 @@
 import AppKit
+import CaptureKit
 import XCTest
 @testable import Capso
 import SharedKit
@@ -583,6 +584,207 @@ final class CaptureOverlayInteractionTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(previews.last), CGRect(x: 200, y: 160, width: 300, height: 170))
     }
 
+    // MARK: - Magnifier
+
+    func testTabTogglesColorFormatWhileAiming() throws {
+        let (view, settings, suite) = try makeMagnifierView()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let tab = try makeKeyEvent(keyCode: 48, characters: "\t", modifierFlags: [])
+
+        XCTAssertFalse(view.handleMagnifierKeyEvent(tab), "No pointer on this display yet")
+        view.mouseMoved(with: try makeMouseEvent(.mouseMoved, at: NSPoint(x: 300, y: 400)))
+        XCTAssertFalse(view.handleMagnifierKeyEvent(try makeKeyEvent(keyCode: 48, characters: "\t", modifierFlags: .shift)))
+        XCTAssertEqual(settings.magnifierColorFormat, "hex")
+
+        XCTAssertTrue(view.handleMagnifierKeyEvent(tab))
+        XCTAssertEqual(AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite))).magnifierColorFormat, "rgb")
+        view.keyDown(with: tab)
+        XCTAssertEqual(settings.magnifierColorFormat, "hex")
+    }
+
+    func testCommandCCopiesTheColorUnderTheCursor() throws {
+        let (view, settings, suite) = try makeMagnifierView()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        view.pasteboard = pasteboard
+        var picked: [String] = []
+        view.onColorPicked = { value, color in
+            picked.append(value)
+            XCTAssertEqual(color.redComponent, 30.0 / 255, accuracy: 0.001)
+        }
+        view.mouseMoved(with: try makeMouseEvent(.mouseMoved, at: NSPoint(x: 300, y: 400)))
+
+        XCTAssertTrue(view.handleMagnifierKeyEvent(try makeKeyEvent(keyCode: 8, characters: "c", modifierFlags: .command)))
+        XCTAssertEqual(pasteboard.string(forType: .string), "#1E293B")
+
+        settings.magnifierColorFormat = "rgb"
+        XCTAssertTrue(view.handleMagnifierKeyEvent(
+            try makeKeyEvent(keyCode: 8, characters: "c", modifierFlags: [.command, .shift])
+        ))
+        XCTAssertEqual(pasteboard.string(forType: .string), "rgb(30, 41, 59)")
+        XCTAssertEqual(picked, ["#1E293B", "rgb(30, 41, 59)"])
+    }
+
+    func testMagnifierLeavesOtherKeysAlone() throws {
+        let (view, _, suite) = try makeMagnifierView()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        view.onColorPicked = { _, _ in XCTFail("Must not pick a color") }
+        view.mouseMoved(with: try makeMouseEvent(.mouseMoved, at: NSPoint(x: 300, y: 400)))
+
+        for (keyCode, characters) in [(UInt16(8), "c"), (15, "r"), (49, " "), (53, "\u{1B}")] {
+            XCTAssertFalse(view.handleMagnifierKeyEvent(
+                try makeKeyEvent(keyCode: keyCode, characters: characters, modifierFlags: [])
+            ), characters)
+        }
+        view.keyDown(with: try makeKeyEvent(keyCode: 8, characters: "c", modifierFlags: []))
+    }
+
+    func testMagnifierKeysAreInactiveWhenTheMagnifierIsHidden() throws {
+        let (view, settings, suite) = try makeMagnifierView()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let keys = [
+            try makeKeyEvent(keyCode: 48, characters: "\t", modifierFlags: []),
+            try makeKeyEvent(keyCode: 8, characters: "c", modifierFlags: .command),
+        ]
+        func assertInactive(_ message: String) {
+            for key in keys { XCTAssertFalse(view.handleMagnifierKeyEvent(key), message) }
+        }
+        let move = try makeMouseEvent(.mouseMoved, at: NSPoint(x: 300, y: 400))
+        view.mouseMoved(with: move)
+
+        settings.showMagnifier = false
+        assertInactive("setting off")
+        settings.showMagnifier = true
+
+        let image = view.frozenBackground
+        view.frozenBackground = nil
+        assertInactive("live desktop")
+        view.frozenBackground = image
+
+        view.setMode(.windowSelection([]))
+        assertInactive("window mode")
+        view.setMode(.area)
+
+        view.mouseDown(with: try makeMouseEvent(.leftMouseDown, at: NSPoint(x: 100, y: 100)))
+        view.mouseDragged(with: try makeMouseEvent(.leftMouseDragged, at: NSPoint(x: 300, y: 300)))
+        assertInactive("dragging")
+    }
+
+    func testColorKeysGoToTheOverlayUnderThePointer() throws {
+        let (settings, suite) = makeSettings()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let screen = try XCTUnwrap(NSScreen.main)
+        let overlays = [true, false].map {
+            CaptureOverlayWindow(screen: screen, settings: settings, handlesGlobalKeyEvents: $0)
+        }
+        let image = try makeSolidImage()
+        overlays.forEach { $0.setFrozenBackground(image) }
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let pointerView = try XCTUnwrap(overlays[0].contentView as? CaptureOverlayView)
+        pointerView.pasteboard = pasteboard
+        pointerView.mouseMoved(with: try makeMouseEvent(.mouseMoved, at: NSPoint(x: 50, y: 50)))
+        var picked: [String] = []
+        overlays[0].onColorPicked = { value, _ in picked.append(value) }
+        overlays[1].onColorPicked = { _, _ in XCTFail("The pointer is on the other overlay") }
+
+        // The second overlay is the key one.
+        let tab = try makeKeyEvent(
+            keyCode: 48, characters: "\t", modifierFlags: [], windowNumber: overlays[1].windowNumber
+        )
+        XCTAssertTrue(overlays[1].handleLocalKeyEvent(tab) === tab)
+        XCTAssertNil(overlays[0].handleLocalKeyEvent(tab))
+        XCTAssertEqual(settings.magnifierColorFormat, "rgb")
+
+        let copy = try makeKeyEvent(
+            keyCode: 8, characters: "c", modifierFlags: .command, windowNumber: overlays[1].windowNumber
+        )
+        XCTAssertTrue(overlays[1].handleLocalKeyEvent(copy) === copy)
+        XCTAssertNil(overlays[0].handleLocalKeyEvent(copy))
+        XCTAssertEqual(picked, ["rgb(30, 41, 59)"])
+
+        // Keys typed in an unrelated window stay there.
+        let other = NSWindow(contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: false)
+        let foreign = try makeKeyEvent(keyCode: 48, characters: "\t", modifierFlags: [], windowNumber: other.windowNumber)
+        XCTAssertTrue(overlays[0].handleLocalKeyEvent(foreign) === foreign)
+    }
+
+    func testMagnifierIsDrawnWhileAimingAndDragging() throws {
+        let (view, settings, suite) = try makeMagnifierView()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+
+        /// Alpha just inside the top-left cell of the loupe for a cursor at (300, 400).
+        func loupeAlpha() throws -> CGFloat {
+            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            let scale = CGFloat(bitmap.pixelsWide) / view.bounds.width
+            let loupe = view.magnifierFrame(at: NSPoint(x: 300, y: 400))
+            let point = CGPoint(x: loupe.minX + 11, y: view.bounds.height - loupe.maxY + 11)
+            return try XCTUnwrap(
+                bitmap.colorAt(x: Int(point.x * scale), y: Int(point.y * scale))
+            ).alphaComponent
+        }
+
+        view.mouseMoved(with: try makeMouseEvent(.mouseMoved, at: NSPoint(x: 300, y: 400)))
+        XCTAssertEqual(try loupeAlpha(), 1, accuracy: 0.01)
+        settings.showMagnifier = false
+        XCTAssertEqual(try loupeAlpha(), 0.38, accuracy: 0.01)
+        settings.showMagnifier = true
+
+        view.mouseDown(with: try makeMouseEvent(.leftMouseDown, at: NSPoint(x: 100, y: 500)))
+        view.mouseDragged(with: try makeMouseEvent(.leftMouseDragged, at: NSPoint(x: 300, y: 400)))
+        XCTAssertEqual(try loupeAlpha(), 1, accuracy: 0.01)
+    }
+
+    func testMagnifierStaysOffTheSelectionAndItsSizeLabelWhileDragging() throws {
+        let (view, _, suite) = try makeMagnifierView()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+
+        func assertClear(from start: NSPoint, to end: NSPoint) throws {
+            view.mouseDown(with: try makeMouseEvent(.leftMouseDown, at: start))
+            view.mouseDragged(with: try makeMouseEvent(.leftMouseDragged, at: end))
+            let frame = view.magnifierFrame(at: end)
+            let label = view.dimensionLabelFrame(for: view.selectionRect)
+            XCTAssertFalse(frame.intersects(view.selectionRect), "selection, \(start) to \(end)")
+            XCTAssertFalse(frame.intersects(label), "size label, \(start) to \(end)")
+            XCTAssertTrue(view.bounds.contains(frame), "\(start) to \(end)")
+            view.mouseUp(with: try makeMouseEvent(.leftMouseUp, at: end))
+        }
+
+        let center = NSPoint(x: 400, y: 300)
+        // The second size is narrower than its label.
+        for (width, height) in [(CGFloat(150), CGFloat(100)), (10, 60)] {
+            for (dx, dy) in [(width, -height), (width, height), (-width, height), (-width, -height)] {
+                try assertClear(from: center, to: NSPoint(x: center.x + dx, y: center.y + dy))
+            }
+        }
+        // One display edge in the way: right, left, bottom, top.
+        try assertClear(from: NSPoint(x: 600, y: 400), to: NSPoint(x: 780, y: 300))
+        try assertClear(from: NSPoint(x: 200, y: 400), to: NSPoint(x: 20, y: 300))
+        try assertClear(from: NSPoint(x: 300, y: 200), to: NSPoint(x: 450, y: 20))
+        try assertClear(from: NSPoint(x: 300, y: 400), to: NSPoint(x: 450, y: 580))
+    }
+
+    private func makeMagnifierView() throws -> (CaptureOverlayView, AppSettings, String) {
+        let (settings, suite) = makeSettings()
+        let view = makeAreaOverlayView(settings: settings)
+        view.frozenBackground = try makeSolidImage()
+        return (view, settings, suite)
+    }
+
+    /// Every pixel is #1E293B.
+    private func makeSolidImage() throws -> CGImage {
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: 160, height: 120, bitsPerComponent: 8, bytesPerRow: 0,
+            space: try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.setFillColor(NSColor(srgbRed: 30 / 255, green: 41 / 255, blue: 59 / 255, alpha: 1).cgColor)
+        context.fill(CGRect(x: 0, y: 0, width: 160, height: 120))
+        return try XCTUnwrap(context.makeImage())
+    }
+
     private func makeAreaOverlayView(
         settings: AppSettings,
         allowsMultiWindowSelection: Bool = true
@@ -729,14 +931,15 @@ final class CaptureOverlayInteractionTests: XCTestCase {
         type: NSEvent.EventType = .keyDown,
         keyCode: UInt16,
         characters: String,
-        modifierFlags: NSEvent.ModifierFlags
+        modifierFlags: NSEvent.ModifierFlags,
+        windowNumber: Int = 0
     ) throws -> NSEvent {
         try XCTUnwrap(NSEvent.keyEvent(
             with: type,
             location: .zero,
             modifierFlags: modifierFlags,
             timestamp: 0,
-            windowNumber: 0,
+            windowNumber: windowNumber,
             context: nil,
             characters: characters,
             charactersIgnoringModifiers: characters,

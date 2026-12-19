@@ -88,9 +88,13 @@ struct ScreenshotSettingsView: View {
                             .toggleStyle(.switch)
                             .controlSize(.small)
                     }
-                    // TODO: Re-enable the rows below once underlying
-                    // behaviors are implemented (showMagnifier,
-                    // rememberLastCaptureArea).
+                    SettingRow(label: "Show Magnifier", sublabel: "Show pixel magnifier and color value while selecting", showDivider: true) {
+                        Toggle("", isOn: $viewModel.showMagnifier)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                    }
+                    // TODO: Add a row for rememberLastCaptureArea once the
+                    // behavior is implemented.
                 }
             }
 

@@ -977,8 +977,14 @@ public final class AppSettings: @unchecked Sendable {
     }
 
     public var showMagnifier: Bool {
-        get { defaults.object(forKey: "showMagnifier") as? Bool ?? false }
+        get { defaults.object(forKey: "showMagnifier") as? Bool ?? true }
         set { defaults.set(newValue, forKey: "showMagnifier") }
+    }
+
+    /// Raw value of CaptureKit's `MagnifierColorFormat`.
+    public var magnifierColorFormat: String {
+        get { defaults.string(forKey: "magnifierColorFormat") ?? "hex" }
+        set { defaults.set(newValue, forKey: "magnifierColorFormat") }
     }
 
     public var lastCaptureSelection: StoredCaptureSelection? {

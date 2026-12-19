@@ -12,13 +12,14 @@ final class CaptureAllInOneAnnotationOverlay {
     private let screen: NSScreen
     private(set) var canvasWindow: NSPanel?
     private(set) var session: AllInOneAnnotationSession?
-    private var currentSelectionRect: CGRect?
+    /// Top-left pixel of the current source image within the frozen screenshot.
+    private var currentCropOrigin: CGPoint?
 
     init(screen: NSScreen) {
         self.screen = screen
     }
 
-    func show(sourceImage: CGImage, selectionRect: CGRect) {
+    func show(sourceImage: CGImage, cropOrigin: CGPoint, selectionRect: CGRect) {
         let session = AllInOneAnnotationSession(
             sourceImage: sourceImage,
             displayScale: displayScale(for: sourceImage, selectionRect: selectionRect)
@@ -27,17 +28,19 @@ final class CaptureAllInOneAnnotationOverlay {
             self?.focusCanvas()
         }
         self.session = session
-        currentSelectionRect = selectionRect
+        currentCropOrigin = cropOrigin
 
         showCanvas(session: session, selectionRect: selectionRect)
     }
 
-    func update(sourceImage: CGImage, selectionRect: CGRect) {
+    func update(sourceImage: CGImage, cropOrigin: CGPoint, selectionRect: CGRect) {
         guard let session else { return }
-        let objectOffset = objectOffset(
-            from: currentSelectionRect,
-            to: selectionRect,
-            sourceImage: session.sourceImage
+        // Objects are in image pixels, so shift them by the whole pixels the crop
+        // moved. Converting from points would drift, and uncover redacted content.
+        let previousOrigin = currentCropOrigin ?? cropOrigin
+        let objectOffset = CGSize(
+            width: previousOrigin.x - cropOrigin.x,
+            height: previousOrigin.y - cropOrigin.y
         )
         session.replaceSourceImage(
             sourceImage,
@@ -45,14 +48,14 @@ final class CaptureAllInOneAnnotationOverlay {
             objectOffset: objectOffset
         )
         canvasWindow?.setFrame(canvasFrame(for: selectionRect), display: true)
-        currentSelectionRect = selectionRect
+        currentCropOrigin = cropOrigin
     }
 
     func close() {
         canvasWindow?.close()
         canvasWindow = nil
         session = nil
-        currentSelectionRect = nil
+        currentCropOrigin = nil
     }
 
     func renderImage(
@@ -148,15 +151,6 @@ final class CaptureAllInOneAnnotationOverlay {
             imageSize: CGSize(width: image.width, height: image.height),
             screenRect: selectionRect
         ) ?? 1
-    }
-
-    private func objectOffset(from oldRect: CGRect?, to newRect: CGRect, sourceImage: CGImage) -> CGSize {
-        guard let oldRect else { return .zero }
-        let scale = displayScale(for: sourceImage, selectionRect: oldRect)
-        return CGSize(
-            width: (oldRect.minX - newRect.minX) * scale,
-            height: (newRect.maxY - oldRect.maxY) * scale
-        )
     }
 }
 
