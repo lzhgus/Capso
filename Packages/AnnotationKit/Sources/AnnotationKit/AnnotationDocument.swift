@@ -41,6 +41,22 @@ public final class AnnotationDocument {
         selectedObjectID = object.id
     }
 
+    /// Adds several objects as a single undo step, leaving the selection as it is.
+    public func addObjects(_ newObjects: [any AnnotationObject]) {
+        guard !newObjects.isEmpty else { return }
+        pushUndo()
+        objects.append(contentsOf: newObjects)
+    }
+
+    /// Drops the rects an existing redaction already covers almost exactly
+    /// (intersection over union of at least `threshold`).
+    public func rectsNotYetRedacted(_ rects: [CGRect], threshold: CGFloat = 0.8) -> [CGRect] {
+        let redacted = objects.compactMap { ($0 as? PixelateObject)?.rect }
+        return rects.filter { rect in
+            !redacted.contains { AnnotationGeometry.intersectionOverUnion($0, rect) >= threshold }
+        }
+    }
+
     public func removeObject(id: ObjectID) {
         pushUndo()
         objects.removeAll { $0.id == id }

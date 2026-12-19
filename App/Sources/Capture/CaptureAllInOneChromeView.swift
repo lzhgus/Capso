@@ -294,6 +294,10 @@ private struct AllInOneAnnotationChrome: View {
                 AnnotationToolbarRedactionModeControl(
                     selection: persisted(\.redactionMode, key: "annotationRedactionMode", raw: \.rawValue)
                 )
+                AnnotationToolbarAutoRedactButton(
+                    isRunning: session.autoRedactor.isRunning,
+                    action: { session.autoRedact() }
+                )
             default:
                 if session.showsFillToggle {
                     let filled = persisted(\.filled, key: "annotationFilled", raw: \.self)

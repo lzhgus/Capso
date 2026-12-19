@@ -8,6 +8,7 @@ import SharedKit
 final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
     /// Internal (not private) so tests can assert on document state.
     let document: AnnotationDocument
+    private(set) lazy var autoRedactor = AutoRedactor(screen: { [weak self] in self?.screen })
     /// Centered frame for this capture, resolved once the SwiftUI tree's own
     /// minimum size is known. Re-applied on first `show()` because AppKit can
     /// still nudge `.titled` panels between init and presentation.
@@ -95,6 +96,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         let view = AnnotationEditorView(
             sourceImage: image,
             document: document,
+            autoRedactor: autoRedactor,
             sourceAppName: sourceAppName,
             sourceWindowTitle: sourceWindowTitle,
             captureDate: captureDate,
@@ -155,7 +157,13 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
 
         let hostingView = NSHostingView(rootView: view)
         self.contentView = hostingView
-        resizeAndCenter(preferredContentSize: imageContentSize, hostingView: hostingView)
+        var redactionToolbar = view
+        redactionToolbar.measuresRedactionToolbar = true
+        resizeAndCenter(
+            preferredContentSize: imageContentSize,
+            minimumToolbarWidth: NSHostingView(rootView: redactionToolbar).fittingSize.width,
+            hostingView: hostingView
+        )
     }
 
     /// Grows the window to whatever the SwiftUI tree wants before centering it.
@@ -165,14 +173,23 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
     /// the window from its existing origin and dragging it off-center. Sizing
     /// to it up front means the frame we center is the frame that survives
     /// (issue #236).
-    private func resizeAndCenter(preferredContentSize: CGSize, hostingView: NSHostingView<AnnotationEditorView>) {
+    ///
+    /// The toolbar's width follows the current tool, and the window doesn't grow when
+    /// the tool changes. `minimumToolbarWidth` leaves room for the Pixelate options.
+    private func resizeAndCenter(
+        preferredContentSize: CGSize,
+        minimumToolbarWidth: CGFloat,
+        hostingView: NSHostingView<AnnotationEditorView>
+    ) {
         // `contentMinSize` is still zero at this point; the hosting view's own
         // fitting size is what AppKit will eventually derive the window's
         // preferred width from.
         hostingView.layoutSubtreeIfNeeded()
+        var fittingSize = hostingView.fittingSize
+        fittingSize.width = max(fittingSize.width, minimumToolbarWidth)
         let resolvedContentSize = AnnotationEditorWindowGeometry.resolvedContentSize(
             preferred: preferredContentSize,
-            fitting: hostingView.fittingSize,
+            fitting: fittingSize,
             visibleSize: anchorVisibleFrame.size
         )
         preferredFrame = Self.centeredFrame(contentSize: resolvedContentSize, in: anchorVisibleFrame)
@@ -210,6 +227,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        autoRedactor.cancel()
         onCloseCallback()
     }
 

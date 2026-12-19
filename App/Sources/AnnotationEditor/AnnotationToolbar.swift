@@ -14,6 +14,8 @@ struct AnnotationToolbar: View {
     @Binding var textOutlineEnabled: Bool
     @Binding var textStrokeEnabled: Bool
     @Binding var redactionMode: RedactionMode
+    let isAutoRedacting: Bool
+    let onAutoRedact: () -> Void
     @Binding var showBeautifyPanel: Bool
     /// True when an inline text edit is active (either via the text tool or
     /// by double-clicking an existing TextObject in select mode). When set,
@@ -112,6 +114,7 @@ struct AnnotationToolbar: View {
 
             if currentTool == .pixelate && !isFontSizeMode {
                 AnnotationToolbarRedactionModeControl(selection: $redactionMode)
+                AnnotationToolbarAutoRedactButton(isRunning: isAutoRedacting, showsLabel: false, action: onAutoRedact)
             }
 
             if currentTool == .arrow || currentTool == .line {

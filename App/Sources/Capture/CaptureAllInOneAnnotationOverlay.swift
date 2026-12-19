@@ -22,7 +22,8 @@ final class CaptureAllInOneAnnotationOverlay {
     func show(sourceImage: CGImage, cropOrigin: CGPoint, selectionRect: CGRect) {
         let session = AllInOneAnnotationSession(
             sourceImage: sourceImage,
-            displayScale: displayScale(for: sourceImage, selectionRect: selectionRect)
+            displayScale: displayScale(for: sourceImage, selectionRect: selectionRect),
+            screen: screen
         )
         session.onRequestCanvasFocus = { [weak self] in
             self?.focusCanvas()
@@ -54,6 +55,7 @@ final class CaptureAllInOneAnnotationOverlay {
     func close() {
         canvasWindow?.close()
         canvasWindow = nil
+        session?.autoRedactor.cancel()
         session = nil
         currentCropOrigin = nil
     }
@@ -201,6 +203,7 @@ final class AllInOneAnnotationSession: ObservableObject {
     @Published var beautifyEnabled: Bool
 
     let document: AnnotationDocument
+    let autoRedactor: AutoRedactor
     var onRequestCanvasFocus: (() -> Void)?
     private let settings: AppSettings
 
@@ -209,8 +212,14 @@ final class AllInOneAnnotationSession: ObservableObject {
         set { UserDefaults.standard.set(newValue, forKey: "annotationShapeWidth") }
     }
 
-    init(sourceImage: CGImage, displayScale: CGFloat, settings: AppSettings = AppSettings()) {
+    init(
+        sourceImage: CGImage,
+        displayScale: CGFloat,
+        settings: AppSettings = AppSettings(),
+        screen: NSScreen? = nil
+    ) {
         self.settings = settings
+        self.autoRedactor = AutoRedactor(toastLevel: CaptureAllInOneToolbarWindow.colorPanelLevel, screen: { screen })
         self.beautifyEnabled = settings.autoBeautifyScreenshots
         self.sourceImage = sourceImage
         self.displayScale = displayScale
@@ -367,6 +376,18 @@ final class AllInOneAnnotationSession: ObservableObject {
             }
             refreshTrigger += 1
         }
+    }
+
+    /// Covers sensitive data in the capture, using the current redaction style.
+    func autoRedact() {
+        autoRedactor.run(
+            // The scan is canceled when the session ends, so the fallback is never scanned.
+            image: { [weak self, sourceImage] in self?.sourceImage ?? sourceImage },
+            document: document,
+            mode: redactionMode,
+            style: currentStyle,
+            onAdded: { [weak self] in self?.markChanged() }
+        )
     }
 
     func renderedOutputImage(for purpose: RenderPurpose) -> CGImage? {

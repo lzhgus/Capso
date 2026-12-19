@@ -138,7 +138,7 @@ struct OCROverlayView: View {
     }
 
     private func copyAll() {
-        let allText = regions.map(\.text).joined(separator: "\n")
+        let allText = OCRContent.joinedText(regions, separator: "\n")
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(allText, forType: .string)
@@ -188,6 +188,16 @@ private struct TextBlockView: View {
 
     var body: some View {
         HStack {
+            if region.isQRCode {
+                Text(verbatim: "QR")
+                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(Color.accentColor))
+                    .accessibilityLabel(Text("QR Code"))
+            }
+
             Text(region.text)
                 .font(.system(size: 13))
                 .lineLimit(nil)
@@ -197,6 +207,18 @@ private struct TextBlockView: View {
                 Text("COPIED ✓")
                     .font(.system(size: 9, weight: .medium, design: .monospaced))
                     .foregroundStyle(.green)
+            }
+
+            if region.isQRCode, region.isURL, let url = URL(string: region.text) {
+                Button {
+                    NSWorkspace.shared.open(url)
+                } label: {
+                    Image(systemName: "arrow.up.right.square")
+                        .font(.system(size: 13, weight: .medium))
+                }
+                .buttonStyle(.borderless)
+                .help("Open Link")
+                .accessibilityLabel(Text("Open Link"))
             }
         }
         .padding(10)

@@ -37,7 +37,7 @@ public enum TextRecognizer {
             languages: languages,
             level: level,
             detectURLs: detectURLs,
-            allowsFastFallback: { fastSupports(Locale.preferredLanguages, fastLanguages: fastLanguages()) },
+            allowsFastFallback: fastReadsPreferredLanguages,
             run: recognizeWithVision
         )
     }
@@ -52,8 +52,18 @@ public enum TextRecognizer {
         allowsFastFallback: () -> Bool = { true },
         run: @Sendable (CGImage, [String]?, RecognitionLevel, Bool) async throws -> [TextRegion]
     ) async throws -> [TextRegion] {
+        try await withFastFallback(level: level, allowsFastFallback: allowsFastFallback) { level in
+            try await run(image, languages, level, detectURLs)
+        }
+    }
+
+    static func withFastFallback<Region: Sendable>(
+        level: RecognitionLevel,
+        allowsFastFallback: () -> Bool,
+        run: @Sendable (RecognitionLevel) async throws -> [Region]
+    ) async throws -> [Region] {
         do {
-            return try await run(image, languages, level, detectURLs)
+            return try await run(level)
         } catch let accurateError {
             // Only `.accurate` has a fallback; an explicit `.fast` failure is
             // the underlying error and must propagate unchanged.
@@ -64,11 +74,15 @@ public enum TextRecognizer {
                 \(accurateError.localizedDescription, privacy: .public)
                 """)
             do {
-                return try await run(image, languages, .fast, detectURLs)
+                return try await run(.fast)
             } catch {
                 throw accurateError
             }
         }
+    }
+
+    static func fastReadsPreferredLanguages() -> Bool {
+        fastSupports(Locale.preferredLanguages, fastLanguages: fastLanguages())
     }
 
     /// True when every preferred language is one the `.fast` level can read.
@@ -91,64 +105,69 @@ public enum TextRecognizer {
         level: RecognitionLevel,
         detectURLs: Bool
     ) async throws -> [TextRegion] {
-        let imageWidth = CGFloat(image.width)
-        let imageHeight = CGFloat(image.height)
+        let imageSize = CGSize(width: image.width, height: image.height)
+        return try await performRequest(image: image, languages: languages, level: level) { observations in
+            let urlPattern = try? NSRegularExpression(
+                pattern: #"https?://[^\s]+"#,
+                options: .caseInsensitive
+            )
 
-        return try await withCheckedThrowingContinuation { continuation in
+            var regions: [TextRegion] = []
+            for observation in observations {
+                guard let candidate = observation.topCandidates(1).first else { continue }
+
+                let text = candidate.string
+                var isURL = false
+                if detectURLs, let urlPattern {
+                    let range = NSRange(text.startIndex..., in: text)
+                    isURL = urlPattern.firstMatch(in: text, range: range) != nil
+                }
+
+                regions.append(TextRegion(
+                    text: text,
+                    boundingBox: pixelRect(fromVision: observation.boundingBox, imageSize: imageSize),
+                    confidence: candidate.confidence,
+                    isURL: isURL
+                ))
+            }
+
+            // Sort top-to-bottom, then left-to-right
+            regions.sort { a, b in
+                if abs(a.boundingBox.minY - b.boundingBox.minY) < 10 {
+                    return a.boundingBox.minX < b.boundingBox.minX
+                }
+                return a.boundingBox.minY < b.boundingBox.minY
+            }
+            return regions
+        }
+    }
+
+    /// Converts Vision's bottom-left normalized coords to top-left image coords.
+    static func pixelRect(fromVision box: CGRect, imageSize: CGSize) -> CGRect {
+        CGRect(
+            x: box.origin.x * imageSize.width,
+            y: (1 - box.origin.y - box.height) * imageSize.height,
+            width: box.width * imageSize.width,
+            height: box.height * imageSize.height
+        )
+    }
+
+    /// Runs one Vision text request and maps its observations.
+    static func performRequest<Region: Sendable>(
+        image: CGImage,
+        languages: [String]?,
+        level: RecognitionLevel,
+        usesLanguageCorrection: Bool = true,
+        transform: @escaping @Sendable ([VNRecognizedTextObservation]) -> [Region]
+    ) async throws -> [Region] {
+        try await withCheckedThrowingContinuation { continuation in
             let oneShot = OneShotContinuation(continuation)
             nonisolated(unsafe) let request = VNRecognizeTextRequest { request, error in
                 if let error {
                     oneShot.resume(throwing: error)
                     return
                 }
-
-                guard let observations = request.results as? [VNRecognizedTextObservation] else {
-                    oneShot.resume(returning: [])
-                    return
-                }
-
-                let urlPattern = try? NSRegularExpression(
-                    pattern: #"https?://[^\s]+"#,
-                    options: .caseInsensitive
-                )
-
-                var regions: [TextRegion] = []
-                for observation in observations {
-                    guard let candidate = observation.topCandidates(1).first else { continue }
-
-                    // Convert Vision's bottom-left normalized coords to top-left image coords
-                    let vnBox = observation.boundingBox
-                    let pixelRect = CGRect(
-                        x: vnBox.origin.x * imageWidth,
-                        y: (1 - vnBox.origin.y - vnBox.height) * imageHeight,
-                        width: vnBox.width * imageWidth,
-                        height: vnBox.height * imageHeight
-                    )
-
-                    let text = candidate.string
-                    var isURL = false
-                    if detectURLs, let urlPattern {
-                        let range = NSRange(text.startIndex..., in: text)
-                        isURL = urlPattern.firstMatch(in: text, range: range) != nil
-                    }
-
-                    regions.append(TextRegion(
-                        text: text,
-                        boundingBox: pixelRect,
-                        confidence: candidate.confidence,
-                        isURL: isURL
-                    ))
-                }
-
-                // Sort top-to-bottom, then left-to-right
-                regions.sort { a, b in
-                    if abs(a.boundingBox.minY - b.boundingBox.minY) < 10 {
-                        return a.boundingBox.minX < b.boundingBox.minX
-                    }
-                    return a.boundingBox.minY < b.boundingBox.minY
-                }
-
-                oneShot.resume(returning: regions)
+                oneShot.resume(returning: transform(request.results as? [VNRecognizedTextObservation] ?? []))
             }
 
             request.recognitionLevel = level == .fast
@@ -157,7 +176,7 @@ public enum TextRecognizer {
                 request.recognitionLanguages = languages
             }
             request.automaticallyDetectsLanguage = languages == nil
-            request.usesLanguageCorrection = true
+            request.usesLanguageCorrection = usesLanguageCorrection
 
             nonisolated(unsafe) let handler = VNImageRequestHandler(cgImage: image, options: [:])
             // perform blocks; keep it off the Swift concurrency thread pool.
