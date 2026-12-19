@@ -200,7 +200,8 @@ enum SinglePassMP4Pipeline {
 
         let contentSize = effects?.compositor.outputSize ?? video.displaySize
         let targetSize = ExportEncodingProfile.targetDimensions(sourceSize: contentSize, quality: quality)
-        let fps = timeline.hasSpeedChanges ? video.steadyFPS : video.fps
+        let fps = effects?.frameRate(for: video, timeline: timeline)
+            ?? (timeline.hasSpeedChanges ? video.steadyFPS : video.fps)
         let output: AVAssetReaderOutput
         var encodedSize = targetSize
         var transform = CGAffineTransform.identity

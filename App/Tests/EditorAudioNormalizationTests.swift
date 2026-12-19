@@ -112,16 +112,27 @@ final class EditorAudioNormalizationTests: XCTestCase {
         XCTAssertEqual(coordinator.normalizationPlan.activeRMSDecibels, -18, accuracy: 0.5)
     }
 
-    /// Reads the audio through the player's own mix, which runs the tap.
+    /// Verifies the coordinator attaches a gain tap and that the tap applies gain and limiting.
     func testPlayerMixAppliesTheGainAndLimit() async throws {
         let coordinator = makeCoordinator(normalizeAudio: true)
+        defer { coordinator.closeEditor() }
         try await waitForAnalysis(coordinator)
-        let mix = try XCTUnwrap(coordinator.playerItem.audioMix)
-        XCTAssertNotNil(mix.inputParameters.first?.audioTapProcessor)
+        let playerMix = try XCTUnwrap(coordinator.playerItem.audioMix)
+        XCTAssertNotNil(playerMix.inputParameters.first?.audioTapProcessor)
 
-        let asset = coordinator.playerItem.asset
+        // Use a dedicated asset and tap for AVAssetReader so it never shares an
+        // MTAudioProcessingTap concurrently with AVPlayer's audio pipeline.
+        let asset = AVURLAsset(url: video)
         let reader = try AVAssetReader(asset: asset)
         let tracks = try await asset.loadTracks(withMediaType: .audio)
+        let track = try XCTUnwrap(tracks.first)
+        let tap = try XCTUnwrap(AudioGainTap.makeTap(gain: coordinator.normalizationPlan.linearGain))
+        let parameters = AVMutableAudioMixInputParameters(track: track)
+        parameters.setVolume(1, at: .zero)
+        parameters.audioTapProcessor = tap
+        let readerMix = AVMutableAudioMix()
+        readerMix.inputParameters = [parameters]
+
         let output = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: [
             AVFormatIDKey: kAudioFormatLinearPCM,
             AVLinearPCMBitDepthKey: 32,
@@ -129,9 +140,10 @@ final class EditorAudioNormalizationTests: XCTestCase {
             AVLinearPCMIsNonInterleaved: false,
             AVLinearPCMIsBigEndianKey: false,
         ])
-        output.audioMix = mix
+        output.audioMix = readerMix
         reader.add(output)
         XCTAssertTrue(reader.startReading())
+        defer { reader.cancelReading() }
         var quietPeak: Float = 0
         var loudPeak: Float = 0
         while let buffer = output.copyNextSampleBuffer() {

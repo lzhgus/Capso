@@ -21,6 +21,8 @@ public final class CursorTelemetry: @unchecked Sendable {
     private let lock = NSLock()
     /// Events stamped with the host time they happened at, in seconds.
     private var events: [CursorEvent] = []
+    /// Stamped like `events`. Empty unless the user shows keystrokes.
+    private var keystrokes: [KeystrokeEvent] = []
 
     /// The channel an event came in on. Both normally report the same physical input.
     enum EventSource {
@@ -45,7 +47,7 @@ public final class CursorTelemetry: @unchecked Sendable {
     static let incrementalSaveInterval: TimeInterval = 5
     private let saveQueue = DispatchQueue(label: "com.capso.cursortelemetry.save", qos: .utility)
     private var saveTimer: DispatchSourceTimer?
-    /// -1 forces the next save, even with no events.
+    /// Counts keystrokes too. -1 forces the next save, even with no events.
     private var lastSavedEventCount = -1
 
     private static let shapeSampleInterval: TimeInterval = 0.05
@@ -182,6 +184,23 @@ public final class CursorTelemetry: @unchecked Sendable {
             && hypot(event.x - other.x, event.y - other.y) <= Self.mirrorDistance
     }
 
+    // MARK: - Keystrokes
+
+    /// Records a key press happening now. Ignored unless telemetry is running and not paused.
+    public func recordKeystroke(label: String, isCommand: Bool) {
+        guard lock.withLock({ isStarted && !isStopping }) else { return }
+        addKeystroke(timestamp: ProcessInfo.processInfo.systemUptime, label: label, isCommand: isCommand)
+    }
+
+    /// `timestamp` is a host time in seconds. Keys pressed during a pause are dropped.
+    func addKeystroke(timestamp: TimeInterval, label: String, isCommand: Bool) {
+        guard !label.isEmpty else { return }
+        lock.withLock {
+            if let pause = pauses.last, pause.end == nil, timestamp >= pause.start { return }
+            keystrokes.append(KeystrokeEvent(timestamp: timestamp, label: label, isCommand: isCommand))
+        }
+    }
+
     // MARK: - Cursor shape
 
     private func startShapeSampling() {
@@ -272,8 +291,8 @@ public final class CursorTelemetry: @unchecked Sendable {
     ///   so that a crash loses no more than the last of them.
     public func start(incrementalSaveURL: URL? = nil) {
         guard !isStarted else { return }
-        isStarted = true
         lock.withLock {
+            isStarted = true
             isStopping = false
             hasStartSample = false
         }
@@ -488,8 +507,10 @@ public final class CursorTelemetry: @unchecked Sendable {
 
     /// Stops the event tap and releases the retained self reference taken in `start()`.
     public func stop() {
-        lock.withLock { isStopping = true }
-        isStarted = false
+        lock.withLock {
+            isStopping = true
+            isStarted = false
+        }
         Self.debugLog("stop() called; tap_total=\(receivedEventCount) ns_total=\(nsEventCount)")
         watchdogTimer?.cancel()
         watchdogTimer = nil
@@ -542,8 +563,9 @@ public final class CursorTelemetry: @unchecked Sendable {
     func saveIfChanged(to url: URL) -> Bool {
         // Marked as saved up front, so an origin change during the write still triggers another save.
         let changed = lock.withLock {
-            defer { lastSavedEventCount = events.count }
-            return events.count != lastSavedEventCount
+            let count = events.count + keystrokes.count
+            defer { lastSavedEventCount = count }
+            return count != lastSavedEventCount
         }
         guard changed else { return false }
         do {
@@ -560,7 +582,9 @@ public final class CursorTelemetry: @unchecked Sendable {
     /// Returns a snapshot of all events collected so far, thread-safely, with
     /// timestamps relative to the start of the video and paused time removed.
     public func exportData() -> CursorTelemetryData {
-        let (events, pauses, origin) = lock.withLock { (self.events, self.pauses, self.origin) }
+        let (events, keystrokes, pauses, origin) = lock.withLock {
+            (self.events, self.keystrokes, self.pauses, self.origin)
+        }
 
         func videoTime(_ hostTime: TimeInterval) -> TimeInterval? {
             guard hostTime >= origin else { return nil }
@@ -570,6 +594,10 @@ public final class CursorTelemetry: @unchecked Sendable {
                 paused += max(0, end - max(pause.start, origin))
             }
             return hostTime - origin - paused
+        }
+
+        let videoKeystrokes = keystrokes.compactMap { key in
+            videoTime(key.timestamp).map { KeystrokeEvent(timestamp: $0, label: key.label, isCommand: key.isCommand) }
         }
 
         // Shapes are only recorded when they change, so one on an event left out here moves to the next.
@@ -585,7 +613,8 @@ public final class CursorTelemetry: @unchecked Sendable {
                 }
                 skippedShape = nil
                 return CursorEvent(timestamp: time, x: event.x, y: event.y, type: event.type, shape: shape)
-            }
+            },
+            keystrokes: videoKeystrokes.isEmpty ? nil : videoKeystrokes
         )
     }
 

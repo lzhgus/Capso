@@ -43,6 +43,9 @@ final class MetalPreviewRenderer: NSObject {
     private var motionBlur: MotionBlurLevel = .off
     private var sourceFPS: Double = 30
     private var cameraOverlay = CameraOverlayStyle.default
+    private var keystrokeTimeline = KeystrokeTimeline(events: [])
+    private var keystrokeOverlay = KeystrokeOverlayStyle.default
+    private var lastKeystrokeDisplay: ActiveKeystrokeDisplay?
     /// The newest camera frame, kept for when the camera is paused or has ended.
     private var lastCameraFrame: CIImage?
 
@@ -140,6 +143,13 @@ final class MetalPreviewRenderer: NSObject {
         needsRecomposite = true
     }
 
+    func updateKeystrokes(timeline: KeystrokeTimeline, style: KeystrokeOverlayStyle) {
+        guard timeline != keystrokeTimeline || style != keystrokeOverlay else { return }
+        keystrokeTimeline = timeline
+        keystrokeOverlay = style
+        needsRecomposite = true
+    }
+
     // MARK: - Frame rendering
 
     /// Click squeeze and idle fade are baked into the image; `nil` when the cursor is hidden.
@@ -179,6 +189,15 @@ final class MetalPreviewRenderer: NSObject {
         pullCameraFrame()
         let currentTime = player.currentTime()
         var rawFrame: CIImage?
+
+        // Keystrokes also come and go while the recording has no new frames.
+        let keystrokeDisplay = keystrokeOverlay.enabled
+            ? keystrokeTimeline.activeDisplay(at: currentTime.seconds, shortcutsOnly: keystrokeOverlay.shortcutsOnly)
+            : nil
+        if keystrokeDisplay != lastKeystrokeDisplay {
+            lastKeystrokeDisplay = keystrokeDisplay
+            needsRecomposite = true
+        }
 
         if videoOutput.hasNewPixelBuffer(forItemTime: currentTime),
            let pixelBuffer = videoOutput.copyPixelBuffer(forItemTime: currentTime, itemTimeForDisplay: nil) {
@@ -237,7 +256,9 @@ final class MetalPreviewRenderer: NSObject {
                     time: time,
                     motionBlur: blurParams,
                     cameraFrame: lastCameraFrame,
-                    cameraOverlay: cameraOverlay
+                    cameraOverlay: cameraOverlay,
+                    keystrokeDisplay: keystrokeDisplay,
+                    keystrokeStyle: keystrokeOverlay
                 )
             } else {
                 frameImage = raw

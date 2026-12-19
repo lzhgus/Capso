@@ -41,6 +41,8 @@ public enum CompositorExporter {
         cursorImage: SendableCIImage = SendableCIImage(nil),
         cursorSprites: CursorSpriteBank? = nil,
         cursorOverlayProvider: CursorOverlayProvider? = nil,
+        keystrokeTimeline: KeystrokeTimeline? = nil,
+        keystrokeOverlay: KeystrokeOverlayStyle = .default,
         applyTrimRegions: Bool = true,
         destination: URL,
         quality: ExportQuality,
@@ -68,7 +70,9 @@ public enum CompositorExporter {
                 cursorOverlayProvider: cursorOverlayProvider,
                 motionBlur: project.motionBlur,
                 camera: await cameraSampler(for: project),
-                cameraOverlay: project.cameraOverlay
+                cameraOverlay: project.cameraOverlay,
+                keystrokeTimeline: keystrokeTimeline,
+                keystrokeOverlay: keystrokeOverlay
             ),
             quality: quality,
             codec: codec,
@@ -89,6 +93,8 @@ public enum CompositorExporter {
         cursorImage: SendableCIImage = SendableCIImage(nil),
         cursorSprites: CursorSpriteBank? = nil,
         cursorOverlayProvider: CursorOverlayProvider? = nil,
+        keystrokeTimeline: KeystrokeTimeline? = nil,
+        keystrokeOverlay: KeystrokeOverlayStyle = .default,
         applyTrimRegions: Bool = true,
         destination: URL,
         quality: ExportQuality,
@@ -113,7 +119,9 @@ public enum CompositorExporter {
                 cursorOverlayProvider: cursorOverlayProvider,
                 motionBlur: project.motionBlur,
                 camera: await cameraSampler(for: project),
-                cameraOverlay: project.cameraOverlay
+                cameraOverlay: project.cameraOverlay,
+                keystrokeTimeline: keystrokeTimeline,
+                keystrokeOverlay: keystrokeOverlay
             ),
             quality: quality,
             destination: destination,
@@ -169,6 +177,9 @@ struct FrameEffects: Sendable {
     let motionBlur: MotionBlurLevel
     let camera: CameraFrameSampler?
     let cameraOverlay: CameraOverlayStyle
+    /// `nil` when no keystrokes would be visible.
+    let keystrokeTimeline: KeystrokeTimeline?
+    let keystrokeOverlay: KeystrokeOverlayStyle
 
     init(
         sourceSize: CGSize,
@@ -181,7 +192,9 @@ struct FrameEffects: Sendable {
         cursorOverlayProvider: CursorOverlayProvider?,
         motionBlur: MotionBlurLevel,
         camera: CameraFrameSampler?,
-        cameraOverlay: CameraOverlayStyle
+        cameraOverlay: CameraOverlayStyle,
+        keystrokeTimeline: KeystrokeTimeline?,
+        keystrokeOverlay: KeystrokeOverlayStyle
     ) {
         self.sourceSize = sourceSize
         self.compositor = FrameCompositor(
@@ -198,6 +211,20 @@ struct FrameEffects: Sendable {
         self.motionBlur = motionBlur
         self.camera = camera
         self.cameraOverlay = cameraOverlay
+        let showsKeystrokes = keystrokeOverlay.enabled
+            && keystrokeTimeline?.hasVisibleEvents(shortcutsOnly: keystrokeOverlay.shortcutsOnly) == true
+        self.keystrokeTimeline = showsKeystrokes ? keystrokeTimeline : nil
+        self.keystrokeOverlay = keystrokeOverlay
+    }
+
+    /// Keystrokes come and go while the screen is still, when a recording has no frames to draw them on.
+    private func rendersAtFixedRate(_ timeline: CompositionTimeline) -> Bool {
+        timeline.hasSpeedChanges || keystrokeTimeline != nil
+    }
+
+    func frameRate(for video: SourceVideo, timeline: CompositionTimeline) -> Double {
+        guard rendersAtFixedRate(timeline) else { return video.fps }
+        return keystrokeTimeline == nil ? video.steadyFPS : max(30, video.steadyFPS)
     }
 
     /// Rendered frames are Rec. 709; the writer has to tag them the same way.
@@ -232,7 +259,7 @@ struct FrameEffects: Sendable {
             }
         )
         composition.renderSize = targetSize
-        if timeline.hasSpeedChanges {
+        if rendersAtFixedRate(timeline) {
             composition.useFixedFrameRate(fps)
         } else {
             composition.frameDuration = CMTime(fps: fps)
@@ -298,7 +325,9 @@ struct FrameEffects: Sendable {
             time: time,
             motionBlur: blurParams,
             cameraFrame: camera?.frame(at: time),
-            cameraOverlay: cameraOverlay
+            cameraOverlay: cameraOverlay,
+            keystrokeDisplay: keystrokeTimeline?.activeDisplay(at: time, shortcutsOnly: keystrokeOverlay.shortcutsOnly),
+            keystrokeStyle: keystrokeOverlay
         )
 
         let outputSize = compositor.outputSize

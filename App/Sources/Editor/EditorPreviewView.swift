@@ -10,8 +10,8 @@ import AVKit
 ///
 /// The FrameCompositor in the Metal renderer is configured with background DISABLED
 /// so it only applies timeline effects. Background styling is handled by the SwiftUI layer.
-/// A visible camera is the exception: it may sit on the background's padding, so the
-/// compositor then draws the whole canvas, exactly as the export does.
+/// A visible camera or keystrokes are the exception: they may sit on the background's padding,
+/// so the compositor then draws the whole canvas, exactly as the export does.
 struct EditorPreviewView: View {
     let coordinator: EditorCoordinator
 
@@ -116,6 +116,8 @@ struct EditorPreviewView: View {
                 sourceFPS: coordinator.sourceFPS,
                 cameraPlayer: coordinator.cameraPlayer,
                 cameraOverlay: coordinator.project.cameraOverlay,
+                keystrokeTimeline: coordinator.keystrokeTimeline,
+                keystrokeOverlay: coordinator.project.keystrokeOverlay,
                 cornerRadius: cornerRadius
             )
 
@@ -141,7 +143,7 @@ struct EditorPreviewView: View {
             trailing: (canvasSize.width - frameRect.maxX) * displayScale
         )
         let scaledShadowRadius = bg.shadowRadius * displayScale
-        let drawsWholeCanvas = coordinator.project.hasVisibleCameraOverlay
+        let drawsWholeCanvas = coordinator.project.hasVisibleCameraOverlay || coordinator.hasVisibleKeystrokeOverlay
         let showsShadow = bg.shadowEnabled && !drawsWholeCanvas
 
         return ZStack {
