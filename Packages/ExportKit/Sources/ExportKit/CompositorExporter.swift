@@ -26,7 +26,7 @@ public struct SendableCIImage: @unchecked Sendable {
     public init(_ image: CIImage?) { self.image = image }
 }
 
-/// Exports a recording with visual effects and cuts baked in, in a single pass.
+/// Exports a recording with visual effects, cuts and speed changes baked in, in a single pass.
 ///
 /// The cursor is drawn from `cursorSprites`, which follow its recorded shape. Without them a
 /// `cursorImage` is used for every shape, and without either the sprites are made from the project.
@@ -53,6 +53,7 @@ public enum CompositorExporter {
         return try await SinglePassMP4Pipeline.export(
             source: source,
             trimRegions: applyTrimRegions ? project.trimRegions : [],
+            speedSegments: project.effectSegments.speedSegments,
             effects: FrameEffects(
                 sourceSize: video.displaySize,
                 backgroundStyle: project.backgroundStyle,
@@ -96,6 +97,7 @@ public enum CompositorExporter {
         return try await GIFExporter.export(
             source: source,
             trimRegions: applyTrimRegions ? project.trimRegions : [],
+            speedSegments: project.effectSegments.speedSegments,
             effects: FrameEffects(
                 sourceSize: video.displaySize,
                 backgroundStyle: project.backgroundStyle,
@@ -135,6 +137,20 @@ private func cameraSampler(for project: RecordingProject) async -> CameraFrameSa
     } catch {
         NSLog("[Capso] Exporting without the camera: %@", String(describing: error))
         return nil
+    }
+}
+
+extension AVMutableVideoComposition {
+    /// Renders evenly spaced frames instead of following the timing of the source's frames.
+    func useFixedFrameRate(_ fps: Double) {
+        sourceTrackIDForFrameTiming = kCMPersistentTrackID_Invalid
+        frameDuration = CMTime(fps: fps)
+    }
+}
+
+private extension CMTime {
+    init(fps: Double) {
+        self.init(value: 1, timescale: max(1, CMTimeScale(fps.rounded())))
     }
 }
 
@@ -214,7 +230,11 @@ struct FrameEffects: Sendable {
             }
         )
         composition.renderSize = targetSize
-        composition.frameDuration = CMTime(value: 1, timescale: max(1, CMTimeScale(fps.rounded())))
+        if timeline.hasSpeedChanges {
+            composition.useFixedFrameRate(fps)
+        } else {
+            composition.frameDuration = CMTime(fps: fps)
+        }
         composition.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
         composition.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
         composition.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2

@@ -95,6 +95,13 @@ final class RecordingEditorWindow: NSPanel {
                 break
             }
         }
+        let deleteKeys: Set<String> = ["\u{7F}", "\u{F728}"]
+        if !coordinator.isExporting, !isEditingText,
+           event.modifierFlags.intersection([.command, .shift, .option, .control]).isEmpty,
+           let key = event.charactersIgnoringModifiers, deleteKeys.contains(key),
+           coordinator.removeSelectedSegment() {
+            return true
+        }
         return super.performKeyEquivalent(with: event)
     }
 

@@ -25,16 +25,25 @@ public enum ExportEncodingProfile: Sendable {
         )
     }
 
-    /// Output pixel size: fitted to the quality's box, never upscaled, always even.
+    /// Limits of H.264 and HEVC level 6.2, rounded down.
+    static let maxEncodedPixels: CGFloat = 35_000_000
+    static let maxEncodedEdge: CGFloat = 8192
+
+    /// Output pixel size: fitted to the quality's box, or to what the encoders accept at
+    /// maximum quality. Never upscaled, always even.
     public static func targetDimensions(sourceSize: CGSize, quality: ExportQuality) -> CGSize {
         guard sourceSize.width > 0, sourceSize.height > 0 else { return CGSize(width: 2, height: 2) }
-        let box: CGSize? = switch quality {
-        case .maximum: nil
+        let box = switch quality {
+        case .maximum: CGSize(width: maxEncodedEdge, height: maxEncodedEdge)
         case .social: CGSize(width: 1920, height: 1080)
         case .web: CGSize(width: 1280, height: 720)
         }
-        let scale = box.map { min(1, $0.width / sourceSize.width, $0.height / sourceSize.height) } ?? 1
-        let rounding: FloatingPointRoundingRule = scale < 1 ? .toNearestOrAwayFromZero : .down
+        var scale = min(1, box.width / sourceSize.width, box.height / sourceSize.height)
+        if quality == .maximum {
+            scale = min(scale, (maxEncodedPixels / (sourceSize.width * sourceSize.height)).squareRoot())
+        }
+        let rounding: FloatingPointRoundingRule =
+            scale < 1 && quality != .maximum ? .toNearestOrAwayFromZero : .down
         func even(_ value: CGFloat) -> CGFloat {
             max(2, (value * scale / 2).rounded(rounding) * 2)
         }

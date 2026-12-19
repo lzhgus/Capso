@@ -30,6 +30,7 @@ struct EffectsTrackView: View {
                 cutLane(trackWidth: trackWidth)
                 effectLane(.zoom, title: "Zoom", trackWidth: trackWidth)
                 effectLane(.blur, title: "Blur", trackWidth: trackWidth)
+                effectLane(.speed, title: "Speed", trackWidth: trackWidth)
             }
             .padding(6)
             .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
@@ -39,7 +40,7 @@ struct EffectsTrackView: View {
                 coordinator.selectedCutRegionID = nil
             }
         }
-        .frame(height: laneHeight * 3 + laneGap * 2 + 12)
+        .frame(height: laneHeight * 4 + laneGap * 3 + 12)
         .animation(.default, value: coordinator.project.effectSegments.map(\.id))
         .animation(.default, value: coordinator.timelineCuts.map(\.id))
     }
@@ -66,7 +67,7 @@ struct EffectsTrackView: View {
         }
     }
 
-    private func effectLane(_ kind: RecordingEffectKind, title: String, trackWidth: Double) -> some View {
+    private func effectLane(_ kind: RecordingEffectKind, title: LocalizedStringKey, trackWidth: Double) -> some View {
         ZStack(alignment: .leading) {
             RoundedRectangle(cornerRadius: 4)
                 .fill(Color.black.opacity(0.08))
@@ -95,6 +96,8 @@ struct EffectsTrackView: View {
                 coordinator.addZoomSegment(at: time)
             case .blur:
                 coordinator.addBlurEffect(at: time)
+            case .speed:
+                coordinator.addSpeedSegment(at: time)
             }
         }
     }
@@ -123,6 +126,10 @@ struct EffectsTrackView: View {
                 Text(label(for: segment))
                     .font(.system(size: 10, weight: .semibold, design: .rounded))
                     .lineLimit(1)
+                if case .speed(let payload) = segment.payload, payload.muteAudio {
+                    Image(systemName: "speaker.slash.fill")
+                        .font(.system(size: 8, weight: .semibold))
+                }
             }
             .foregroundStyle(.white)
             .allowsHitTesting(false)
@@ -325,6 +332,7 @@ struct EffectsTrackView: View {
         switch kind {
         case .zoom: .blue
         case .blur: .red
+        case .speed: .teal
         }
     }
 
@@ -334,6 +342,8 @@ struct EffectsTrackView: View {
             payload.zoomLevel > 1.6 ? "wand.and.stars" : "magnifyingglass"
         case .blur:
             "drop.fill"
+        case .speed:
+            "speedometer"
         }
     }
 
@@ -343,6 +353,8 @@ struct EffectsTrackView: View {
             String(format: "%.1fx", payload.zoomLevel)
         case .blur:
             "Blur"
+        case .speed(let payload):
+            payload.formattedRate
         }
     }
 

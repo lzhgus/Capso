@@ -115,4 +115,13 @@ struct AspectRatioExportTests {
         #expect(CGSize(width: image.width, height: image.height) == CGSize(width: 2920, height: 5192))
         try expectLayout(of: image, .vertical9x16, source: size)
     }
+
+    @Test("A 5K recording in 9:16 encodes at maximum quality", arguments: VideoCodec.allCases)
+    func fiveKVertical(codec: VideoCodec) async throws {
+        let image = try await export(
+            .vertical9x16, size: CGSize(width: 5120, height: 2880), as: .mp4, codec: codec, duration: 0.1
+        )
+        #expect(image.width * image.height <= 35_000_000 && image.width * image.height > 34_000_000)
+        #expect(abs(Double(image.width) / Double(image.height) - 9.0 / 16) < 0.001)
+    }
 }

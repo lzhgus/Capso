@@ -52,7 +52,7 @@ struct EditorSettingsPanel: View {
                     cardDivider
 
                     // Color type picker
-                    settingPickerRow("Style", selection: discreteBinding(\.backgroundStyle.colorType)) {
+                    settingPickerRow("Style", selection: discreteBinding(\.backgroundStyle.colorType), width: 130) {
                         Text("Solid").tag(BackgroundColorType.solid)
                         Text("Gradient").tag(BackgroundColorType.gradient)
                         Text("Liquid Glass").tag(BackgroundColorType.liquidGlass)
@@ -690,7 +690,7 @@ struct EditorSettingsPanel: View {
                     Button(role: .destructive) {
                         coordinator.removeEffectSegment(id: segment.id)
                     } label: {
-                        Label("Delete Effect", systemImage: "trash")
+                        Label(segment.kind == .speed ? deleteSpeedTitle : deleteEffectTitle, systemImage: "trash")
                             .font(.system(size: 12))
                     }
                     .buttonStyle(.plain)
@@ -710,6 +710,9 @@ struct EditorSettingsPanel: View {
         }
     }
 
+    private let deleteEffectTitle: LocalizedStringKey = "Delete Effect"
+    private let deleteSpeedTitle: LocalizedStringKey = "Delete Speed"
+
     private var addEffectMenu: some View {
         Menu {
             Button {
@@ -728,6 +731,12 @@ struct EditorSettingsPanel: View {
                 coordinator.addBlurEffect(at: coordinator.currentTime)
             } label: {
                 Label("Blur", systemImage: "drop.fill")
+            }
+
+            Button {
+                coordinator.addSpeedSegment(at: coordinator.currentTime)
+            } label: {
+                Label("Speed", systemImage: "speedometer")
             }
         } label: {
             HStack(spacing: 4) {
@@ -798,6 +807,29 @@ struct EditorSettingsPanel: View {
                 precision: 0,
                 step: 1
             )
+        case .speed(let payload):
+            settingPickerRow("Speed", selection: speedRateBinding(for: segment.id)) {
+                ForEach(speedRates(including: payload.rate), id: \.self) { rate in
+                    Text(verbatim: SpeedEffectPayload(rate: rate).formattedRate).tag(rate)
+                }
+            }
+
+            if coordinator.outputFormat == .mp4 && coordinator.hasAudio {
+                settingToggleRow("Mute Audio", isOn: speedMuteBinding(for: segment.id))
+            }
+
+            HStack {
+                Text("Duration")
+                    .font(.system(size: 13))
+                Spacer()
+                Text(verbatim: String(
+                    format: "%.1fs → %.1fs", segment.duration, segment.duration / payload.clampedRate
+                ))
+                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
         }
     }
 
@@ -904,6 +936,31 @@ struct EditorSettingsPanel: View {
                 return payload.radius
             },
             set: { coordinator.setBlurRadius(id: id, radius: $0) }
+        )
+    }
+
+    /// A project may hold a rate that isn't one of the presets.
+    private func speedRates(including rate: Double) -> [Double] {
+        Set(SpeedEffectPayload.ratePresets + [rate]).sorted()
+    }
+
+    private func speedPayload(for id: UUID) -> SpeedEffectPayload {
+        guard let segment = coordinator.project.effectSegments.first(where: { $0.id == id }),
+              case .speed(let payload) = segment.payload else { return SpeedEffectPayload() }
+        return payload
+    }
+
+    private func speedRateBinding(for id: UUID) -> Binding<Double> {
+        Binding(
+            get: { speedPayload(for: id).rate },
+            set: { coordinator.updateSpeedRate(id: id, rate: $0) }
+        )
+    }
+
+    private func speedMuteBinding(for id: UUID) -> Binding<Bool> {
+        Binding(
+            get: { speedPayload(for: id).muteAudio },
+            set: { coordinator.updateSpeedMuteAudio(id: id, muteAudio: $0) }
         )
     }
 

@@ -53,6 +53,12 @@ struct EditorPlaybackControls: View {
                 } label: {
                     Label("Blur", systemImage: "drop.fill")
                 }
+
+                Button {
+                    coordinator.addSpeedSegment(at: coordinator.currentTime)
+                } label: {
+                    Label("Speed", systemImage: "speedometer")
+                }
             } label: {
                 Label("Add Effect", systemImage: "plus")
                     .labelStyle(.titleAndIcon)

@@ -239,6 +239,54 @@ struct RecordingProjectTests {
         #expect(decoded.showsCursor == true)
     }
 
+    @Test("Speed segments survive a JSON round trip")
+    func speedRoundTrip() throws {
+        var project = makeProject(zoomSegments: [ZoomSegment(startTime: 1, endTime: 3)])
+        project.effectSegments.append(RecordingEffectSegment(
+            startTime: 10, endTime: 20, payload: .speed(SpeedEffectPayload(rate: 1.25, muteAudio: true))
+        ))
+        let decoded = try JSONDecoder().decode(RecordingProject.self, from: JSONEncoder().encode(project))
+        #expect(decoded == project)
+        #expect(decoded.effectSegments.speedSegments.count == 1)
+        #expect(decoded.zoomSegments.count == 1)
+        #expect(decoded.effectiveDuration == 58)
+
+        // Replacing the zooms, as auto-zoom does, keeps the speeds.
+        project.zoomSegments = []
+        #expect(project.effectSegments.map(\.kind) == [.speed])
+    }
+
+    @Test("A speed segment without a mute setting keeps its audio")
+    func speedWithoutMute() throws {
+        let json = #"{"type": "speed", "payload": {"rate": 4}}"#
+        let payload = try JSONDecoder().decode(RecordingEffectPayload.self, from: Data(json.utf8))
+        #expect(payload == .speed(SpeedEffectPayload(rate: 4, muteAudio: false)))
+    }
+
+    @Test("Rates are clamped and formatted")
+    func speedPayload() {
+        #expect(SpeedEffectPayload().rate == 2)
+        #expect(SpeedEffectPayload.ratePresets.map { SpeedEffectPayload(rate: $0).formattedRate }
+            == ["0.5×", "1.25×", "1.5×", "2×", "4×"])
+        #expect(SpeedEffectPayload(rate: 0).clampedRate == 0.25)
+        #expect(SpeedEffectPayload(rate: 100).clampedRate == 8)
+        #expect(SpeedEffectPayload(rate: .nan).clampedRate == 0.25)
+    }
+
+    @Test("hasSpeedChanges only counts what plays differently")
+    func hasSpeedChanges() {
+        func project(_ payload: SpeedEffectPayload, trims: [TrimRegion] = []) -> RecordingProject {
+            var project = makeProject(trimRegions: trims)
+            project.effectSegments = [RecordingEffectSegment(startTime: 10, endTime: 20, payload: .speed(payload))]
+            return project
+        }
+        #expect(!makeProject().hasSpeedChanges)
+        #expect(project(SpeedEffectPayload(rate: 2)).hasSpeedChanges)
+        #expect(project(SpeedEffectPayload(rate: 1, muteAudio: true)).hasSpeedChanges)
+        #expect(!project(SpeedEffectPayload(rate: 1.0005)).hasSpeedChanges)
+        #expect(!project(SpeedEffectPayload(rate: 2), trims: [TrimRegion(startTime: 5, endTime: 25)]).hasSpeedChanges)
+    }
+
     @Test("effectiveDuration subtracts trim regions")
     func effectiveDurationSubtractsTrim() {
         let trims = [

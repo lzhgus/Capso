@@ -7,13 +7,28 @@ public struct CompositionTimeline: Sendable, Equatable {
     public struct Segment: Sendable, Equatable {
         public let compositionStart: TimeInterval
         public let sourceStart: TimeInterval
+        /// Length in the composition, after the speed change.
         public let duration: TimeInterval
+        public let speed: Double
+        public let muteAudio: Bool
 
-        public init(compositionStart: TimeInterval, sourceStart: TimeInterval, duration: TimeInterval) {
+        public init(
+            compositionStart: TimeInterval,
+            sourceStart: TimeInterval,
+            duration: TimeInterval,
+            speed: Double = 1.0,
+            muteAudio: Bool = false
+        ) {
             self.compositionStart = compositionStart
             self.sourceStart = sourceStart
             self.duration = duration
+            self.speed = speed
+            self.muteAudio = muteAudio
         }
+
+        public var sourceDuration: TimeInterval { duration * speed }
+
+        var hasNormalSpeed: Bool { abs(speed - 1.0) < 0.001 }
     }
 
     /// Non-overlapping segments in playback order.
@@ -25,12 +40,18 @@ public struct CompositionTimeline: Sendable, Equatable {
         self.totalDuration = self.segments.last.map { $0.compositionStart + $0.duration } ?? 0
     }
 
-    public init(keptRanges: [TrimRegion.TimeRange]) {
+    public init(keptRanges: [TrimRegion.TimeRange], speedSegments: [RecordingEffectSegment] = []) {
         var cursor: TimeInterval = 0
         var segments: [Segment] = []
-        for range in keptRanges where range.duration > 0 {
-            segments.append(Segment(compositionStart: cursor, sourceStart: range.start, duration: range.duration))
-            cursor += range.duration
+        for piece in TimelineSpeedMap(keptRanges: keptRanges, speedSegments: speedSegments).pieces {
+            segments.append(Segment(
+                compositionStart: cursor,
+                sourceStart: piece.sourceStart,
+                duration: piece.effectiveDuration,
+                speed: piece.rate,
+                muteAudio: piece.muteAudio
+            ))
+            cursor += piece.effectiveDuration
         }
         self.init(segments: segments)
     }
@@ -39,11 +60,11 @@ public struct CompositionTimeline: Sendable, Equatable {
     /// frame following it samples effects from its own source moment.
     public func sourceTime(forCompositionTime t: TimeInterval) -> TimeInterval {
         guard let segment = segment(at: t) else { return 0 }
-        return segment.sourceStart + min(max(0, t - segment.compositionStart), segment.duration)
+        return segment.sourceStart + min(max(0, t - segment.compositionStart), segment.duration) * segment.speed
     }
 
     /// Source time one frame before `t`, held at the start of `t`'s segment so that
-    /// movement is never measured across a cut.
+    /// movement is never measured across a cut or a speed change.
     public func previousSourceTime(forCompositionTime t: TimeInterval, frameDuration: TimeInterval) -> TimeInterval {
         guard let segment = segment(at: t) else { return 0 }
         return sourceTime(forCompositionTime: max(segment.compositionStart, t - max(0, frameDuration)))
@@ -57,6 +78,11 @@ public struct CompositionTimeline: Sendable, Equatable {
     public func isFullUnmodified(sourceDuration: TimeInterval) -> Bool {
         guard segments.count == 1, let segment = segments.first else { return false }
         return abs(segment.sourceStart) < 0.01 && abs(segment.duration - sourceDuration) < 0.01
+            && segment.hasNormalSpeed && !segment.muteAudio
+    }
+
+    var hasSpeedChanges: Bool {
+        segments.contains { !$0.hasNormalSpeed }
     }
 }
 
@@ -72,11 +98,13 @@ extension CompositionTimeline {
     }
 
     /// Builds a composition holding only `keptRanges` of the first video track and
-    /// every audio track that overlaps them. The returned timeline is derived from the
-    /// `CMTime`s that were actually inserted, so it can't drift from the composition.
+    /// every audio track that overlaps them, played at the speeds of `speedSegments`. The
+    /// returned timeline is derived from the `CMTime`s that were actually inserted, so it
+    /// can't drift from the composition.
     static func buildComposition(
         from asset: AVURLAsset,
-        keptRanges: [TrimRegion.TimeRange]
+        keptRanges: [TrimRegion.TimeRange],
+        speedSegments: [RecordingEffectSegment] = []
     ) async throws -> BuiltComposition {
         let assetDuration = try await asset.load(.duration)
         guard let sourceVideo = try await asset.loadTracks(withMediaType: .video).first else {
@@ -84,20 +112,23 @@ extension CompositionTimeline {
         }
 
         var segments: [Segment] = []
-        var placements: [(range: CMTimeRange, at: CMTime)] = []
+        var placements: [(range: CMTimeRange, at: CMTime, rate: Double, muteAudio: Bool)] = []
         var cursor = CMTime.zero
-        for kept in keptRanges {
-            let start = CMTime(seconds: kept.start, preferredTimescale: 600)
-            let end = CMTimeMinimum(CMTime(seconds: kept.end, preferredTimescale: 600), assetDuration)
+        for piece in TimelineSpeedMap(keptRanges: keptRanges, speedSegments: speedSegments).pieces {
+            let start = CMTime(seconds: piece.sourceStart, preferredTimescale: 600)
+            let end = CMTimeMinimum(CMTime(seconds: piece.sourceEnd, preferredTimescale: 600), assetDuration)
             guard end > start else { continue }
             let range = CMTimeRange(start: start, end: end)
-            placements.append((range, cursor))
+            let duration = scaled(range.duration, rate: piece.rate)
+            placements.append((range, cursor, piece.rate, piece.muteAudio))
             segments.append(Segment(
                 compositionStart: cursor.seconds,
                 sourceStart: start.seconds,
-                duration: range.duration.seconds
+                duration: duration.seconds,
+                speed: piece.rate == 1 ? 1 : range.duration.seconds / duration.seconds,
+                muteAudio: piece.muteAudio
             ))
-            cursor = cursor + range.duration
+            cursor = cursor + duration
         }
         guard !placements.isEmpty else {
             throw ExportError.exportSessionFailed("The trims remove the entire recording")
@@ -120,10 +151,16 @@ extension CompositionTimeline {
             // sync by only inserting the part that exists, at its own offset.
             let available = try await sourceTrack.load(.timeRange)
             var isEmpty = true
-            for (range, at) in placements {
+            for (range, at, rate, muteAudio) in placements {
+                if muteAudio, audioIndex != nil { continue }
                 let part = range.intersection(available)
                 guard part.duration > .zero else { continue }
-                try track.insertTimeRange(part, of: sourceTrack, at: at + (part.start - range.start))
+                let start = at + scaled(part.start - range.start, rate: rate)
+                let end = at + scaled(part.end - range.start, rate: rate)
+                try track.insertTimeRange(part, of: sourceTrack, at: start)
+                if rate != 1 {
+                    track.scaleTimeRange(CMTimeRange(start: start, duration: part.duration), toDuration: end - start)
+                }
                 isEmpty = false
             }
             guard let audioIndex else { continue }
@@ -140,5 +177,10 @@ extension CompositionTimeline {
             timeline: CompositionTimeline(segments: segments),
             duration: cursor
         )
+    }
+
+    /// Finer than the 600 units per second of cuts, so that short pieces keep their length.
+    private static func scaled(_ duration: CMTime, rate: Double) -> CMTime {
+        rate == 1 ? duration : CMTime(seconds: duration.seconds / rate, preferredTimescale: 90_000)
     }
 }

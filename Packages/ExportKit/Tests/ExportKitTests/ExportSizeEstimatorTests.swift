@@ -38,6 +38,26 @@ struct ExportSizeEstimatorTests {
         #expect(ExportEncodingProfile.targetDimensions(sourceSize: source, quality: quality) == expected)
     }
 
+    @Test("Maximum quality stays within what the encoders accept", arguments: [
+        CGSize(width: 5200, height: 9246), CGSize(width: 6096, height: 10838),
+        CGSize(width: 10838, height: 6096), CGSize(width: 20000, height: 100),
+    ])
+    func encoderLimit(source: CGSize) {
+        let size = ExportEncodingProfile.targetDimensions(sourceSize: source, quality: .maximum)
+        #expect(size.width * size.height <= 35_000_000 && max(size.width, size.height) <= 8192, "\(size)")
+        #expect(size.width * size.height > 30_000_000 || max(size.width, size.height) > 8180, "\(size)")
+        #expect(Int(size.width) % 2 == 0 && Int(size.height) % 2 == 0)
+        #expect(abs(size.height - size.width * source.height / source.width) <= 4, "\(size)")
+    }
+
+    @Test("Sizes up to 4K, also reframed, are left alone", arguments: [
+        CGSize(width: 3840, height: 2160), CGSize(width: 2920, height: 5192), CGSize(width: 3920, height: 6968),
+        CGSize(width: 5120, height: 2880),
+    ])
+    func belowEncoderLimit(source: CGSize) {
+        #expect(ExportEncodingProfile.targetDimensions(sourceSize: source, quality: .maximum) == source)
+    }
+
     @Test("Bitrate follows the profile and stays within limits")
     func bitrate() {
         let hd = CGSize(width: 1920, height: 1080)
