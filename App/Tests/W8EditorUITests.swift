@@ -205,6 +205,167 @@ final class W8EditorUITests: XCTestCase {
         XCTAssertEqual(finalCalls[3].localTime, 1.5, accuracy: 0.05)
     }
 
+    func testMetalPreviewRendererPausedHTMLOverlaySettlesWithZeroIdleLoop() async throws {
+        let videoURL = try EditorVideoFixture.make(
+            frames: (0..<15).map { (Int64($0), 0x44) },
+            timescale: 5,
+            width: 320,
+            height: 180
+        )
+        defer { try? FileManager.default.removeItem(at: videoURL) }
+
+        let item = AVPlayerItem(url: videoURL)
+        let player = AVPlayer()
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferMetalCompatibilityKey as String: true,
+        ])
+        item.add(output)
+        defer { item.remove(output) }
+
+        guard let renderer = MetalPreviewRenderer(player: player, videoOutput: output) else {
+            throw XCTSkip("Metal is unavailable")
+        }
+        defer { renderer.teardown() }
+
+        let canvasSize = CGSize(width: 320, height: 180)
+        let view = MTKView(frame: CGRect(origin: .zero, size: canvasSize), device: renderer.device)
+        let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = view
+        defer { window.contentView = nil }
+        view.framebufferOnly = false
+        view.autoResizeDrawable = false
+        view.drawableSize = canvasSize
+        view.delegate = renderer
+        renderer.mtkView(view, drawableSizeWillChange: canvasSize)
+        _ = renderer.updateCompositor(
+            sourceSize: canvasSize,
+            backgroundStyle: BackgroundStyle(enabled: false)
+        )
+        renderer.syncPlaybackState(isPlaying: false, didSeek: false, settingsChanged: false, in: view)
+
+        // Prime an initial video frame so lastRawFrame is populated and recomposites execute.
+        player.replaceCurrentItem(with: item)
+        let primeDeadline = Date().addingTimeInterval(5.0)
+        while renderer.renderedFrameCount == 0 && Date() < primeDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertGreaterThan(renderer.renderedFrameCount, 0, "Expected initial paused frame to render")
+
+        let mockRasterizer = SuspendingHTMLRasterizer(suspendCallIndices: [])
+        renderer.updateHTMLRasterizer(mockRasterizer)
+
+        let segment = RecordingEffectSegment(
+            startTime: 0.0,
+            endTime: 3.0,
+            payload: .htmlOverlay(
+                HTMLOverlayPayload(
+                    templateID: BuiltInMotionTemplates.lowerThirdID,
+                    parameters: ["title": .string("Settled")],
+                    rect: NormalizedRect(x: 0.03, y: 0.70, width: 0.56, height: 0.25)
+                )
+            )
+        )
+        _ = renderer.updateEffects([segment])
+
+        // Wait for the single HTML overlay refresh to commit and trigger its paused redraw.
+        let settleDeadline = Date().addingTimeInterval(5.0)
+        while renderer.htmlOverlayRefreshCount == 0 && Date() < settleDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try await Task.sleep(for: .milliseconds(25))
+
+        let settledCalls = await mockRasterizer.recordedCalls().count
+        let settledRefreshCount = renderer.htmlOverlayRefreshCount
+        let settledRecompositeCount = renderer.recompositeCount
+
+        XCTAssertEqual(settledCalls, 1)
+        XCTAssertEqual(settledRefreshCount, 1)
+        XCTAssertEqual(renderer.debugCachedHTMLOverlayCount, 1)
+        XCTAssertGreaterThanOrEqual(settledRecompositeCount, 2)
+
+        // Wait >120ms while paused and idle — must produce zero additional refreshes or recomposites.
+        try await Task.sleep(for: .milliseconds(180))
+
+        let afterIdleCalls = await mockRasterizer.recordedCalls().count
+        XCTAssertEqual(afterIdleCalls, settledCalls, "Paused idle preview must not re-invoke renderFrame")
+        XCTAssertEqual(renderer.htmlOverlayRefreshCount, settledRefreshCount, "Paused idle preview must not increment htmlOverlayRefreshCount")
+        XCTAssertEqual(renderer.recompositeCount, settledRecompositeCount, "Paused idle preview must not increment recompositeCount")
+    }
+
+    func testMetalPreviewRendererSeekingOutsideOverlayRangeDropsInFlightStaleSnapshot() async throws {
+        let videoURL = try EditorVideoFixture.make(
+            frames: (0..<25).map { (Int64($0), 0x44) },
+            timescale: 5,
+            width: 320,
+            height: 180
+        )
+        defer { try? FileManager.default.removeItem(at: videoURL) }
+
+        let item = AVPlayerItem(url: videoURL)
+        let player = AVPlayer(playerItem: item)
+        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferMetalCompatibilityKey as String: true,
+        ])
+        item.add(output)
+        defer { item.remove(output) }
+
+        guard let renderer = MetalPreviewRenderer(player: player, videoOutput: output) else {
+            throw XCTSkip("Metal is unavailable")
+        }
+        defer { renderer.teardown() }
+
+        let canvasSize = CGSize(width: 320, height: 180)
+        let view = MTKView(frame: CGRect(origin: .zero, size: canvasSize), device: renderer.device)
+        let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = view
+        defer { window.contentView = nil }
+        view.framebufferOnly = false
+        view.autoResizeDrawable = false
+        view.drawableSize = canvasSize
+        view.delegate = renderer
+        renderer.mtkView(view, drawableSizeWillChange: canvasSize)
+        _ = renderer.updateCompositor(
+            sourceSize: canvasSize,
+            backgroundStyle: BackgroundStyle(enabled: false)
+        )
+
+        // Suspend call 0 while inside [0.0, 1.5].
+        let mockRasterizer = SuspendingHTMLRasterizer(suspendCallIndices: [0])
+        renderer.updateHTMLRasterizer(mockRasterizer)
+
+        let segment = RecordingEffectSegment(
+            startTime: 0.0,
+            endTime: 1.5,
+            payload: .htmlOverlay(
+                HTMLOverlayPayload(
+                    templateID: BuiltInMotionTemplates.titleCardID,
+                    parameters: ["title": .string("In-Flight")],
+                    rect: .fullFrame
+                )
+            )
+        )
+        _ = renderer.updateEffects([segment])
+        renderer.draw(in: view)
+
+        await mockRasterizer.waitForCall(index: 0)
+
+        // Seek outside the overlay's [0.0, 1.5] range while call 0 is still in flight.
+        let outsideTime = CMTime(seconds: 3.5, preferredTimescale: 600)
+        _ = await player.seek(to: outsideTime, toleranceBefore: .zero, toleranceAfter: .zero)
+        renderer.syncPlaybackState(isPlaying: false, didSeek: true, settingsChanged: false, in: view)
+
+        // Complete the stale in-flight snapshot; it must be dropped and never commit.
+        await mockRasterizer.resumeCall(index: 0)
+        try await Task.sleep(for: .milliseconds(120))
+
+        XCTAssertEqual(renderer.debugCachedHTMLOverlayCount, 0, "Stale in-flight snapshot must not commit after seeking outside overlay range")
+        XCTAssertEqual(renderer.htmlOverlayRefreshCount, 0, "Dropped stale snapshot must not increment htmlOverlayRefreshCount")
+        let calls = await mockRasterizer.recordedCalls()
+        XCTAssertEqual(calls.count, 1, "No follow-up renderFrame should run while outside overlay range")
+    }
+
     // MARK: - 3. Speech Recognition Permission Flow & Preferences Tracking (SPEC-2)
 
     func testTranscribeAudioDeniesWhenSpeechPermissionNotGranted() async {
@@ -261,16 +422,16 @@ final class W8EditorUITests: XCTestCase {
     // MARK: - 4. Locale Normalization & Bilingual Auto-Detection (SPEC-4)
 
     func testLocaleNormalizationMatchesPickerOptionsAndBilingualUsesAutoDetect() async {
-        let availableIDs = EditorCoordinator.speechLocaleOptions.map(\.id)
-        XCTAssertEqual(EditorCoordinator.normalizedSpeechLocaleID("en_US", availableIDs: availableIDs), "en-US")
-        XCTAssertEqual(EditorCoordinator.normalizedSpeechLocaleID("en_GB", availableIDs: availableIDs), "en-GB")
-        XCTAssertEqual(EditorCoordinator.normalizedSpeechLocaleID("en_US@calendar=gregorian", availableIDs: availableIDs), "en-US")
-        XCTAssertEqual(EditorCoordinator.normalizedSpeechLocaleID("zh_CN", availableIDs: availableIDs), "zh-Hans-CN")
-        XCTAssertEqual(EditorCoordinator.normalizedSpeechLocaleID("zh_Hans_CN", availableIDs: availableIDs), "zh-Hans-CN")
-        XCTAssertEqual(EditorCoordinator.normalizedSpeechLocaleID("zh_TW", availableIDs: availableIDs), "zh-Hant-TW")
-        XCTAssertEqual(EditorCoordinator.normalizedSpeechLocaleID("ja_JP", availableIDs: availableIDs), "ja-JP")
-        XCTAssertEqual(EditorCoordinator.normalizedSpeechLocaleID("en_AU", availableIDs: availableIDs), "en-US")
-        XCTAssertEqual(EditorCoordinator.normalizedSpeechLocaleID("pt_BR", availableIDs: availableIDs), "en-US")
+        let availableIDs = LocalSpeechTranscriber.speechLocaleOptions.map(\.id)
+        XCTAssertEqual(LocalSpeechTranscriber.normalizedSpeechLocaleID("en_US", availableIDs: availableIDs), "en-US")
+        XCTAssertEqual(LocalSpeechTranscriber.normalizedSpeechLocaleID("en_GB", availableIDs: availableIDs), "en-GB")
+        XCTAssertEqual(LocalSpeechTranscriber.normalizedSpeechLocaleID("en_US@calendar=gregorian", availableIDs: availableIDs), "en-US")
+        XCTAssertEqual(LocalSpeechTranscriber.normalizedSpeechLocaleID("zh_CN", availableIDs: availableIDs), "zh-Hans-CN")
+        XCTAssertEqual(LocalSpeechTranscriber.normalizedSpeechLocaleID("zh_Hans_CN", availableIDs: availableIDs), "zh-Hans-CN")
+        XCTAssertEqual(LocalSpeechTranscriber.normalizedSpeechLocaleID("zh_TW", availableIDs: availableIDs), "zh-Hant-TW")
+        XCTAssertEqual(LocalSpeechTranscriber.normalizedSpeechLocaleID("ja_JP", availableIDs: availableIDs), "ja-JP")
+        XCTAssertEqual(LocalSpeechTranscriber.normalizedSpeechLocaleID("en_AU", availableIDs: availableIDs), "en-US")
+        XCTAssertEqual(LocalSpeechTranscriber.normalizedSpeechLocaleID("pt_BR", availableIDs: availableIDs), "en-US")
 
         final class Capture: @unchecked Sendable {
             var capturedSourceLanguage: String? = "sentinel"

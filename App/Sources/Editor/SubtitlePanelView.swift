@@ -1,5 +1,6 @@
 import AppKit
 import EditorKit
+import SpeechKit
 import SwiftUI
 import TranslationKit
 import UniformTypeIdentifiers
@@ -35,7 +36,7 @@ struct SubtitlePanelView: EditorInspectorStyling {
                         .font(.system(size: 12.5))
                     Spacer()
                     Picker("", selection: $coordinator.transcriptionLocaleID) {
-                        ForEach(EditorCoordinator.speechLocaleOptions, id: \.id) { item in
+                        ForEach(LocalSpeechTranscriber.speechLocaleOptions) { item in
                             Text(item.name).tag(item.id)
                         }
                     }

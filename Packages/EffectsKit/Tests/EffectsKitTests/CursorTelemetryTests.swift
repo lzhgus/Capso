@@ -454,7 +454,7 @@ struct CursorTelemetryHotpathTests {
         // Pause at t = 2.0s for 3.0s (until t = 5.0s). Calling pause twice is idempotent.
         telemetry.pause(at: 102.0)
         telemetry.pause(at: 103.5)
-        #expect(telemetry.debugIsPaused)
+        #expect(telemetry.isPaused)
 
         // Events during pause (mouse moves, clicks, mouseUp, keyDown) must all be dropped.
         #expect(!telemetry.recordCapturedEvent(
@@ -489,7 +489,7 @@ struct CursorTelemetryHotpathTests {
         // Resume at t = 5.0s (accumulatedPauseDuration = 3.0s). Extra resume is a no-op.
         telemetry.resume(at: 105.0)
         telemetry.resume(at: 105.5)
-        #expect(!telemetry.debugIsPaused)
+        #expect(!telemetry.isPaused)
         #expect(abs(telemetry.debugAccumulatedPauseDuration - 3.0) < 1e-9)
 
         // Post-resume event at uptime 105.5 should be recorded at relative t = 2.5s (within 1 frame).

@@ -193,10 +193,21 @@ public struct ProjectUndoStack: Sendable {
 
     /// Steps backward one snapshot using an externally managed `current` project state,
     /// pushing `current` onto the redo stack and returning the restored snapshot.
+    ///
+    /// When a coalesced edit is active, restores `coalescingBaseline` if `currentProject`
+    /// has diverged from it (clearing coalescing state); otherwise clears coalescing state
+    /// and falls back to popping from the undo stack.
     @discardableResult
     public mutating func undo(current currentProject: RecordingProject) -> RecordingProject? {
         if isCoalescingEdit {
-            _ = cancelCoalescedEdit()
+            isCoalescingEdit = false
+            let baseline = coalescingBaseline
+            coalescingBaseline = nil
+            if let baseline, baseline != currentProject {
+                redoEntries.append(currentProject)
+                current = baseline
+                return baseline
+            }
         }
         current = currentProject
         return undo()

@@ -478,84 +478,63 @@ private final class MainActorRasterEngine {
         slot.resizeIfNeeded(to: targetSize)
 
         if slot.loadedTemplateHash != templateHash {
-            guard !slot.isTornDown else {
-                throw HTMLMotionRasterizerError.webViewReleased
-            }
-            do {
+            try await performOnLiveSlot(slot) {
                 try await slot.delegate.waitForLoad {
                     slot.webView.loadHTMLString(html, baseURL: nil)
                 }
-            } catch {
-                if slot.isTornDown {
-                    throw HTMLMotionRasterizerError.webViewReleased
-                }
-                throw error
-            }
-            guard !slot.isTornDown else {
-                throw HTMLMotionRasterizerError.webViewReleased
             }
             slot.loadedTemplateHash = templateHash
             slot.appliedParamsHash = nil
         }
 
         if slot.appliedParamsHash != paramsHash {
-            guard !slot.isTornDown else {
-                throw HTMLMotionRasterizerError.webViewReleased
-            }
-            do {
+            try await performOnLiveSlot(slot) {
                 try await applyParameters(paramsJSON: paramsJSON, in: slot.webView)
-            } catch {
-                if slot.isTornDown {
-                    throw HTMLMotionRasterizerError.webViewReleased
-                }
-                throw error
-            }
-            guard !slot.isTornDown else {
-                throw HTMLMotionRasterizerError.webViewReleased
             }
             slot.appliedParamsHash = paramsHash
         }
 
-        guard !slot.isTornDown else {
-            throw HTMLMotionRasterizerError.webViewReleased
-        }
-        do {
+        try await performOnLiveSlot(slot) {
             try await seekAndSettle(
                 localTime: quantizedTime,
                 duration: sanitizedDuration,
                 in: slot.webView
             )
-        } catch {
-            if slot.isTornDown {
-                throw HTMLMotionRasterizerError.webViewReleased
-            }
-            throw error
         }
 
-        guard !slot.isTornDown else {
-            throw HTMLMotionRasterizerError.webViewReleased
-        }
-        let snapshotImage: CGImage
-        do {
-            snapshotImage = try await captureSnapshot(
+        let snapshotImage = try await performOnLiveSlot(slot) {
+            try await captureSnapshot(
                 from: slot.webView,
                 targetWidth: targetWidth,
                 targetHeight: targetHeight
             )
-        } catch {
-            if slot.isTornDown {
-                throw HTMLMotionRasterizerError.webViewReleased
-            }
-            throw error
-        }
-
-        guard !slot.isTornDown else {
-            throw HTMLMotionRasterizerError.webViewReleased
         }
 
         snapshotCount += 1
         frameCache.set(snapshotImage, for: cacheKey)
         return snapshotImage
+    }
+
+    private func performOnLiveSlot<T>(
+        _ slot: WebViewSlot,
+        operation: () async throws -> T
+    ) async throws -> T {
+        guard !slot.isTornDown else {
+            throw HTMLMotionRasterizerError.webViewReleased
+        }
+        let result: T
+        do {
+            result = try await operation()
+        } catch {
+            if slot.isTornDown {
+                throw HTMLMotionRasterizerError.webViewReleased
+            }
+            throw error
+        }
+        guard !slot.isTornDown else {
+            throw HTMLMotionRasterizerError.webViewReleased
+        }
+        return result
     }
 
     // MARK: - Pool Management

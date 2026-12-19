@@ -22,7 +22,7 @@ public enum CursorSmoothingPreset: String, Codable, CaseIterable, Sendable {
 }
 
 /// Spring physics parameters for smoothing cursor movement during playback/export.
-public struct CursorSmoothingConfig: Codable, Sendable {
+public struct CursorSmoothingConfig: Codable, Sendable, Equatable {
     /// When `false`, raw cursor positions are used without smoothing.
     public var enabled: Bool
     /// Spring stiffness coefficient. Higher = snappier response.
@@ -78,7 +78,7 @@ public struct CursorSmoothingConfig: Codable, Sendable {
 ///
 /// `CGSize` does not conform to `Codable`, so this type provides manual encoding/decoding
 /// that stores width and height as separate JSON keys.
-public struct RecordingProject: Codable, Sendable {
+public struct RecordingProject: Codable, Sendable, Equatable {
     public var id: UUID
     /// URL of the source `.mov` or `.mp4` file from the recorder.
     public var sourceVideoURL: URL

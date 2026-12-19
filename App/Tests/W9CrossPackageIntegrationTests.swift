@@ -12,6 +12,46 @@ import UniformTypeIdentifiers
 import XCTest
 @testable import Capso
 
+/// Spy wrapper around a real `HTMLMotionRasterizer` recording canvas and output image sizes.
+private actor RecordingMotionRasterizer: HTMLFrameRasterizing {
+    let inner: HTMLMotionRasterizer
+    private(set) var receivedCanvasSizes: [CGSize] = []
+    private(set) var outputImageSizes: [CGSize] = []
+
+    init(maxCacheEntries: Int = 16, quantizationFPS: Double = 30, maxPoolSize: Int = 1) {
+        self.inner = HTMLMotionRasterizer(
+            maxCacheEntries: maxCacheEntries,
+            quantizationFPS: quantizationFPS,
+            maxPoolSize: maxPoolSize
+        )
+    }
+
+    func renderFrame(
+        payload: HTMLOverlayPayload,
+        localTime: TimeInterval,
+        duration: TimeInterval,
+        canvasSize: CGSize
+    ) async throws -> CIImage {
+        receivedCanvasSizes.append(canvasSize)
+        let image = try await inner.renderFrame(
+            payload: payload,
+            localTime: localTime,
+            duration: duration,
+            canvasSize: canvasSize
+        )
+        outputImageSizes.append(image.extent.size)
+        return image
+    }
+
+    func release() async {
+        await inner.releaseWebViews()
+    }
+
+    func snapshotRecords() -> (canvasSizes: [CGSize], outputSizes: [CGSize]) {
+        (receivedCanvasSizes, outputImageSizes)
+    }
+}
+
 /// End-to-end W9 cross-package integration tests verifying real wiring across
 /// `EditorKit` (W4/W5), `ExportKit` (W3), `SpeechKit` (W6), `MotionKit` (W7),
 /// `TranslationKit`, and `App/Sources/Editor` (W8).
@@ -272,41 +312,6 @@ final class W9CrossPackageIntegrationTests: XCTestCase {
     // MARK: - 5. Non-Full-Frame (`lower-third`) HTML Overlay Sizing (MetalPreviewRenderer <-> MotionKit)
 
     func testMetalPreviewRendererNonFullFrameLowerThirdOverlaySizeIsSingleScaled() async throws {
-        actor RecordingMotionRasterizer: HTMLFrameRasterizing {
-            let inner: HTMLMotionRasterizer
-            private(set) var receivedCanvasSizes: [CGSize] = []
-            private(set) var outputImageSizes: [CGSize] = []
-
-            init() {
-                self.inner = HTMLMotionRasterizer(maxCacheEntries: 8, quantizationFPS: 30, maxPoolSize: 1)
-            }
-
-            func renderFrame(
-                payload: HTMLOverlayPayload,
-                localTime: TimeInterval,
-                duration: TimeInterval,
-                canvasSize: CGSize
-            ) async throws -> CIImage {
-                receivedCanvasSizes.append(canvasSize)
-                let image = try await inner.renderFrame(
-                    payload: payload,
-                    localTime: localTime,
-                    duration: duration,
-                    canvasSize: canvasSize
-                )
-                outputImageSizes.append(image.extent.size)
-                return image
-            }
-
-            func release() async {
-                await inner.releaseWebViews()
-            }
-
-            func snapshotRecords() -> (canvasSizes: [CGSize], outputSizes: [CGSize]) {
-                (receivedCanvasSizes, outputImageSizes)
-            }
-        }
-
         let output = AVPlayerItemVideoOutput(pixelBufferAttributes: nil)
         guard let renderer = MetalPreviewRenderer(player: AVPlayer(), videoOutput: output) else {
             throw XCTSkip("Metal is unavailable")
@@ -329,7 +334,7 @@ final class W9CrossPackageIntegrationTests: XCTestCase {
         let payload = template.makeDefaultPayload()
         XCTAssertNotEqual(payload.rect, .fullFrame, "lower-third must be a non-full-frame template")
 
-        let spy = RecordingMotionRasterizer()
+        let spy = RecordingMotionRasterizer(maxCacheEntries: 8)
         defer { Task { await spy.release() } }
 
         renderer.updateHTMLRasterizer(spy)
@@ -445,41 +450,6 @@ final class W9CrossPackageIntegrationTests: XCTestCase {
     }
 
     func testCompositorExporterNonFullFrameLowerThirdSizingWithRealHTMLMotionRasterizer() async throws {
-        actor ExportRecordingMotionRasterizer: HTMLFrameRasterizing {
-            let inner: HTMLMotionRasterizer
-            private(set) var receivedCanvasSizes: [CGSize] = []
-            private(set) var outputImageSizes: [CGSize] = []
-
-            init() {
-                self.inner = HTMLMotionRasterizer(maxCacheEntries: 16, quantizationFPS: 30, maxPoolSize: 1)
-            }
-
-            func renderFrame(
-                payload: HTMLOverlayPayload,
-                localTime: TimeInterval,
-                duration: TimeInterval,
-                canvasSize: CGSize
-            ) async throws -> CIImage {
-                receivedCanvasSizes.append(canvasSize)
-                let image = try await inner.renderFrame(
-                    payload: payload,
-                    localTime: localTime,
-                    duration: duration,
-                    canvasSize: canvasSize
-                )
-                outputImageSizes.append(image.extent.size)
-                return image
-            }
-
-            func release() async {
-                await inner.releaseWebViews()
-            }
-
-            func snapshotRecords() -> (canvasSizes: [CGSize], outputSizes: [CGSize]) {
-                (receivedCanvasSizes, outputImageSizes)
-            }
-        }
-
         let sourceSize = CGSize(width: 640, height: 360)
         let sourceURL = try EditorVideoFixture.make(
             frames: (0..<6).map { (Int64($0), 0x20) },
@@ -514,7 +484,7 @@ final class W9CrossPackageIntegrationTests: XCTestCase {
             )
         ]
 
-        let spy = ExportRecordingMotionRasterizer()
+        let spy = RecordingMotionRasterizer()
         defer { Task { await spy.release() } }
 
         let exported = try await CompositorExporter.export(
@@ -630,96 +600,59 @@ final class W9CrossPackageIntegrationTests: XCTestCase {
         XCTAssertGreaterThan(sysMutedRMS, 0.1, "Muting system audio must leave a single-track Microphone recording audible")
     }
 
-    // MARK: - Synthetic Dual-Track Audio+Video Fixture Helpers
+    // MARK: - Synthetic Audio+Video Fixture Helpers
+
+    private struct SyntheticAudioTrackSpec {
+        let title: String?
+        let frequency: Double
+        let amplitudeAtChunkStart: (TimeInterval) -> Float
+    }
 
     private func makeSingleTrackTaggedMicrophoneFixture(duration: TimeInterval) throws -> URL {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-w9-mic-only-\(UUID().uuidString).mov")
-        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
-
-        let width = 160
-        let height = 120
-        let fps = 15
-        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.h264,
-            AVVideoWidthKey: width,
-            AVVideoHeightKey: height,
-        ])
-        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
-            assetWriterInput: videoInput,
-            sourcePixelBufferAttributes: [
-                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-                kCVPixelBufferWidthKey as String: width,
-                kCVPixelBufferHeightKey as String: height,
+        try makeSyntheticAudioVideoFixture(
+            prefix: "capso-w9-mic-only",
+            duration: duration,
+            videoFillByte: 0x44,
+            audioTracks: [
+                SyntheticAudioTrackSpec(
+                    title: "Microphone",
+                    frequency: 660,
+                    amplitudeAtChunkStart: { _ in 0.45 }
+                )
             ]
         )
-
-        let micAudioInput = AVAssetWriterInput(mediaType: .audio, outputSettings: [
-            AVFormatIDKey: kAudioFormatMPEG4AAC,
-            AVSampleRateKey: 48_000,
-            AVNumberOfChannelsKey: 2,
-            AVEncoderBitRateKey: 128_000,
-        ])
-        let titleItem = AVMutableMetadataItem()
-        titleItem.identifier = .commonIdentifierTitle
-        titleItem.value = "Microphone" as NSString
-        titleItem.extendedLanguageTag = "und"
-        micAudioInput.metadata = [(titleItem.copy() as? AVMetadataItem) ?? titleItem]
-
-        writer.add(videoInput)
-        writer.add(micAudioInput)
-        guard writer.startWriting() else {
-            throw NSError(domain: "W9Test", code: 3)
-        }
-        writer.startSession(atSourceTime: .zero)
-
-        let totalFrames = Int((duration * Double(fps)).rounded())
-        for i in 0..<totalFrames {
-            while !videoInput.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.001) }
-            var pb: CVPixelBuffer?
-            CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, nil, &pb)
-            if let pb {
-                CVPixelBufferLockBaseAddress(pb, [])
-                if let ptr = CVPixelBufferGetBaseAddress(pb) {
-                    memset(ptr, 0x44, CVPixelBufferGetDataSize(pb))
-                }
-                CVPixelBufferUnlockBaseAddress(pb, [])
-                adaptor.append(pb, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: CMTimeScale(fps)))
-            }
-        }
-        videoInput.markAsFinished()
-
-        let sampleRate = 48_000
-        let chunkFrames = 4800
-        let totalChunks = Int((duration / 0.1).rounded())
-        for chunk in 0..<totalChunks {
-            let pts = CMTime(value: CMTimeValue(chunk * chunkFrames), timescale: CMTimeScale(sampleRate))
-            while !micAudioInput.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.001) }
-            if let micBuf = makeStereoSineBuffer(
-                frameCount: chunkFrames,
-                sampleRate: Double(sampleRate),
-                frequency: 660,
-                amplitude: 0.45,
-                pts: pts
-            ) {
-                micAudioInput.append(micBuf)
-            }
-        }
-        micAudioInput.markAsFinished()
-
-        let group = DispatchGroup()
-        group.enter()
-        writer.finishWriting { group.leave() }
-        group.wait()
-        guard writer.status == .completed else {
-            throw writer.error ?? NSError(domain: "W9Test", code: 4)
-        }
-        return url
     }
 
     private func makeDualTrackAudioVideoFixture(duration: TimeInterval) throws -> URL {
+        // Track 0 (System): continuous 440Hz tone at 0.4 amplitude across full duration.
+        // Track 1 (Mic): silent 0.0..0.6s, active 880Hz speech tone 0.6..1.5s at 0.5 amplitude, silent 1.5..end.
+        try makeSyntheticAudioVideoFixture(
+            prefix: "capso-w9-dualaudio",
+            duration: duration,
+            videoFillByte: 0x55,
+            audioTracks: [
+                SyntheticAudioTrackSpec(
+                    title: nil,
+                    frequency: 440,
+                    amplitudeAtChunkStart: { _ in 0.4 }
+                ),
+                SyntheticAudioTrackSpec(
+                    title: nil,
+                    frequency: 880,
+                    amplitudeAtChunkStart: { ($0 >= 0.6 && $0 < 1.5) ? 0.5 : 0.0 }
+                ),
+            ]
+        )
+    }
+
+    private func makeSyntheticAudioVideoFixture(
+        prefix: String,
+        duration: TimeInterval,
+        videoFillByte: Int32,
+        audioTracks: [SyntheticAudioTrackSpec]
+    ) throws -> URL {
         let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-w9-dualaudio-\(UUID().uuidString).mov")
+            .appendingPathComponent("\(prefix)-\(UUID().uuidString).mov")
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
 
         let width = 160
@@ -738,6 +671,7 @@ final class W9CrossPackageIntegrationTests: XCTestCase {
                 kCVPixelBufferHeightKey as String: height,
             ]
         )
+        writer.add(videoInput)
 
         let audioSettings: [String: Any] = [
             AVFormatIDKey: kAudioFormatMPEG4AAC,
@@ -745,12 +679,19 @@ final class W9CrossPackageIntegrationTests: XCTestCase {
             AVNumberOfChannelsKey: 2,
             AVEncoderBitRateKey: 128_000,
         ]
-        let systemAudioInput = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
-        let micAudioInput = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
+        let audioInputs: [(input: AVAssetWriterInput, spec: SyntheticAudioTrackSpec)] = audioTracks.map { spec in
+            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
+            if let title = spec.title {
+                let titleItem = AVMutableMetadataItem()
+                titleItem.identifier = .commonIdentifierTitle
+                titleItem.value = title as NSString
+                titleItem.extendedLanguageTag = "und"
+                input.metadata = [(titleItem.copy() as? AVMetadataItem) ?? titleItem]
+            }
+            writer.add(input)
+            return (input, spec)
+        }
 
-        writer.add(videoInput)
-        writer.add(systemAudioInput)
-        writer.add(micAudioInput)
         guard writer.startWriting() else {
             throw NSError(domain: "W9Test", code: 1)
         }
@@ -764,7 +705,7 @@ final class W9CrossPackageIntegrationTests: XCTestCase {
             if let pb {
                 CVPixelBufferLockBaseAddress(pb, [])
                 if let ptr = CVPixelBufferGetBaseAddress(pb) {
-                    memset(ptr, 0x55, CVPixelBufferGetDataSize(pb))
+                    memset(ptr, videoFillByte, CVPixelBufferGetDataSize(pb))
                 }
                 CVPixelBufferUnlockBaseAddress(pb, [])
                 adaptor.append(pb, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: CMTimeScale(fps)))
@@ -772,41 +713,28 @@ final class W9CrossPackageIntegrationTests: XCTestCase {
         }
         videoInput.markAsFinished()
 
-        // Track 0 (System): continuous 440Hz tone at 0.4 amplitude across full duration.
-        // Track 1 (Mic): silent 0.0..0.6s, active 880Hz speech tone 0.6..1.5s at 0.5 amplitude, silent 1.5..end.
         let sampleRate = 48_000
         let chunkFrames = 4800 // 100ms chunks
         let totalChunks = Int((duration / 0.1).rounded())
-
         for chunk in 0..<totalChunks {
             let chunkStart = Double(chunk) * 0.1
             let pts = CMTime(value: CMTimeValue(chunk * chunkFrames), timescale: CMTimeScale(sampleRate))
-
-            while !systemAudioInput.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.001) }
-            if let sysBuf = makeStereoSineBuffer(
-                frameCount: chunkFrames,
-                sampleRate: Double(sampleRate),
-                frequency: 440,
-                amplitude: 0.4,
-                pts: pts
-            ) {
-                systemAudioInput.append(sysBuf)
-            }
-
-            let micAmp: Float = (chunkStart >= 0.6 && chunkStart < 1.5) ? 0.5 : 0.0
-            while !micAudioInput.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.001) }
-            if let micBuf = makeStereoSineBuffer(
-                frameCount: chunkFrames,
-                sampleRate: Double(sampleRate),
-                frequency: 880,
-                amplitude: micAmp,
-                pts: pts
-            ) {
-                micAudioInput.append(micBuf)
+            for (input, spec) in audioInputs {
+                while !input.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.001) }
+                if let buf = makeStereoSineBuffer(
+                    frameCount: chunkFrames,
+                    sampleRate: Double(sampleRate),
+                    frequency: spec.frequency,
+                    amplitude: spec.amplitudeAtChunkStart(chunkStart),
+                    pts: pts
+                ) {
+                    input.append(buf)
+                }
             }
         }
-        systemAudioInput.markAsFinished()
-        micAudioInput.markAsFinished()
+        for (input, _) in audioInputs {
+            input.markAsFinished()
+        }
 
         let group = DispatchGroup()
         group.enter()

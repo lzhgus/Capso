@@ -245,4 +245,53 @@ struct ProjectUndoStackTests {
         }
         #expect(stack.undoCount == 3)
     }
+
+    @Test("Mid-drag undo(current:) restores coalescingBaseline consistently with canUndo")
+    func midDragUndoCurrentRestoresBaseline() throws {
+        let dummyURL = URL(fileURLWithPath: "/tmp/undo-middrag.mov")
+        func makePadded(_ padding: Double, id: UUID) -> RecordingProject {
+            var bg = BackgroundStyle.default
+            bg.padding = padding
+            return RecordingProject(
+                id: id,
+                sourceVideoURL: dummyURL,
+                videoDuration: 10,
+                videoSize: CGSize(width: 1920, height: 1080),
+                recordingAreaSize: CGSize(width: 1920, height: 1080),
+                backgroundStyle: bg
+            )
+        }
+
+        let projectID = UUID()
+        var stack = ProjectUndoStack(capacity: 10)
+        let baseline = makePadded(10, id: projectID)
+        var current = baseline
+
+        // 1. Empty undo stack + active coalesced drag where current diverged from baseline.
+        stack.beginCoalescedEdit(baseline)
+        #expect(stack.canUndo)
+        current.backgroundStyle.padding = 42
+
+        let restoredMidDrag = stack.undo(current: current)
+        current = try #require(restoredMidDrag)
+        #expect(!stack.isCoalescing)
+        #expect(current.backgroundStyle.padding == 10)
+        #expect(!stack.canUndo)
+        #expect(stack.canRedo)
+
+        // Redo restores the dragged value.
+        let redoneMidDrag = stack.redo(current: current)
+        current = try #require(redoneMidDrag)
+        #expect(current.backgroundStyle.padding == 42)
+        #expect(stack.undoCount == 1)
+
+        // 2. Active coalesced edit where current has NOT changed falls back to stack undo.
+        stack.beginCoalescedEdit(current)
+        #expect(stack.canUndo)
+        let fellBack = stack.undo(current: current)
+        current = try #require(fellBack)
+        #expect(!stack.isCoalescing)
+        #expect(current.backgroundStyle.padding == 10)
+        #expect(!stack.canUndo)
+    }
 }

@@ -126,6 +126,10 @@ final class MetalPreviewRenderer: NSObject {
     private var htmlRefreshGeneration: UInt64 = 0
     private var inFlightHTMLGeneration: UInt64 = 0
     private var inFlightHTMLTime: TimeInterval = .nan
+    private var inFlightHTMLCanvasSize: CGSize = .zero
+    private var lastCommittedHTMLGeneration: UInt64?
+    private var lastCommittedHTMLTime: TimeInterval?
+    private var lastCommittedHTMLCanvasSize: CGSize?
     private var needsTrailingHTMLRefresh = false
     private var pendingHTMLRefreshTime: TimeInterval?
     private var htmlRefreshTask: Task<Void, Never>?
@@ -216,6 +220,8 @@ final class MetalPreviewRenderer: NSObject {
         htmlThrottleTimerTask = nil
         isHTMLRefreshInFlight = false
         inFlightHTMLTime = .nan
+        inFlightHTMLCanvasSize = .zero
+        clearCommittedHTMLSnapshotKey()
         needsTrailingHTMLRefresh = false
         pendingHTMLRefreshTime = nil
         htmlRefreshGeneration &+= 1
@@ -363,6 +369,7 @@ final class MetalPreviewRenderer: NSObject {
                 pendingHTMLRefreshTime = nil
                 htmlThrottleTimerTask?.cancel()
                 htmlThrottleTimerTask = nil
+                clearCommittedHTMLSnapshotKey()
             } else if isHTMLRefreshInFlight {
                 needsTrailingHTMLRefresh = true
                 pendingHTMLRefreshTime = pendingHTMLRefreshTime ?? lastFrameTime
@@ -404,12 +411,15 @@ final class MetalPreviewRenderer: NSObject {
 
     func updateHTMLRasterizer(_ rasterizer: (any HTMLFrameRasterizing)?) {
         htmlFrameRasterizer = rasterizer
+        clearCommittedHTMLSnapshotKey()
         if rasterizer == nil {
             htmlRefreshTask?.cancel()
             htmlRefreshTask = nil
             htmlThrottleTimerTask?.cancel()
             htmlThrottleTimerTask = nil
             isHTMLRefreshInFlight = false
+            inFlightHTMLTime = .nan
+            inFlightHTMLCanvasSize = .zero
             needsTrailingHTMLRefresh = false
             pendingHTMLRefreshTime = nil
             htmlRefreshGeneration &+= 1
@@ -447,6 +457,16 @@ final class MetalPreviewRenderer: NSObject {
         cachedRasterizedFrame = nil
     }
 
+    private func clearCommittedHTMLSnapshotKey() {
+        lastCommittedHTMLGeneration = nil
+        lastCommittedHTMLTime = nil
+        lastCommittedHTMLCanvasSize = nil
+    }
+
+    private func currentHTMLCanvasSize(for view: MTKView) -> CGSize {
+        compositor?.outputSize ?? (lastSourceSize.width > 0 ? lastSourceSize : view.drawableSize)
+    }
+
     /// Schedules an asynchronous HTML overlay rasterization pass throttled to at most 30fps,
     /// coalescing any edits or seeks that arrive while a snapshot is in flight or throttled
     /// into an immediate trailing refresh with the latest payload and timestamp.
@@ -458,10 +478,14 @@ final class MetalPreviewRenderer: NSObject {
 
         let activeSegments = htmlOverlayEffects.filter { $0.contains(time) }
         if activeSegments.isEmpty {
+            if isHTMLRefreshInFlight {
+                htmlRefreshGeneration &+= 1
+            }
             needsTrailingHTMLRefresh = false
             pendingHTMLRefreshTime = nil
             htmlThrottleTimerTask?.cancel()
             htmlThrottleTimerTask = nil
+            clearCommittedHTMLSnapshotKey()
             if !cachedHTMLOverlays.isEmpty {
                 cachedHTMLOverlays.removeAll()
                 markCompositingDirty()
@@ -469,10 +493,20 @@ final class MetalPreviewRenderer: NSObject {
             return
         }
 
+        let currentCanvasSize = currentHTMLCanvasSize(for: view)
+        if !isHTMLRefreshInFlight,
+           !needsTrailingHTMLRefresh,
+           lastCommittedHTMLGeneration == htmlRefreshGeneration,
+           lastCommittedHTMLTime.map({ abs(time - $0) <= 1e-4 }) == true,
+           lastCommittedHTMLCanvasSize == currentCanvasSize {
+            return
+        }
+
         if isHTMLRefreshInFlight {
             let timeChanged = !inFlightHTMLTime.isFinite || abs(time - inFlightHTMLTime) > 1e-4
             let generationChanged = htmlRefreshGeneration != inFlightHTMLGeneration
-            if timeChanged || generationChanged {
+            let canvasSizeChanged = inFlightHTMLCanvasSize != currentCanvasSize
+            if timeChanged || generationChanged || canvasSizeChanged {
                 needsTrailingHTMLRefresh = true
                 pendingHTMLRefreshTime = time
             }
@@ -515,6 +549,7 @@ final class MetalPreviewRenderer: NSObject {
 
         let activeSegments = htmlOverlayEffects.filter { $0.contains(time) }
         if activeSegments.isEmpty {
+            clearCommittedHTMLSnapshotKey()
             if !cachedHTMLOverlays.isEmpty {
                 cachedHTMLOverlays.removeAll()
                 markCompositingDirty()
@@ -526,7 +561,7 @@ final class MetalPreviewRenderer: NSObject {
             return
         }
 
-        let canvasSize = compositor?.outputSize ?? (lastSourceSize.width > 0 ? lastSourceSize : view.drawableSize)
+        let canvasSize = currentHTMLCanvasSize(for: view)
         guard canvasSize.width > 0, canvasSize.height > 0 else {
             return
         }
@@ -536,6 +571,7 @@ final class MetalPreviewRenderer: NSObject {
         let generation = htmlRefreshGeneration
         inFlightHTMLGeneration = generation
         inFlightHTMLTime = time
+        inFlightHTMLCanvasSize = canvasSize
 
         let workItems: [(id: UUID, payload: HTMLOverlayPayload, localTime: TimeInterval, duration: TimeInterval)] = activeSegments.compactMap { seg in
             guard case .htmlOverlay(let payload) = seg.payload else { return nil }
@@ -560,10 +596,14 @@ final class MetalPreviewRenderer: NSObject {
             guard let self, !Task.isCancelled else { return }
             self.isHTMLRefreshInFlight = false
             self.inFlightHTMLTime = .nan
+            self.inFlightHTMLCanvasSize = .zero
             self.htmlRefreshTask = nil
 
             if self.htmlRefreshGeneration == generation {
                 self.cachedHTMLOverlays = rendered
+                self.lastCommittedHTMLGeneration = generation
+                self.lastCommittedHTMLTime = time
+                self.lastCommittedHTMLCanvasSize = canvasSize
                 self.htmlOverlayRefreshCount += 1
                 self.markCompositingDirty()
                 self.needsDrawableRedraw = true

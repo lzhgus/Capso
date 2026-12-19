@@ -705,6 +705,72 @@ public final class LocalSpeechTranscriber: Sendable {
         self.engine = engine
     }
 
+    /// Curated BCP-47 speech locale option for language picker UIs.
+    public struct LocaleOption: Identifiable, Sendable, Equatable, Hashable {
+        public let id: String
+        public let name: String
+
+        public init(id: String, name: String) {
+            self.id = id
+            self.name = name
+        }
+    }
+
+    public static let speechLocaleOptions: [LocaleOption] = [
+        LocaleOption(id: "en-US", name: "English (US)"),
+        LocaleOption(id: "en-GB", name: "English (UK)"),
+        LocaleOption(id: "zh-Hans-CN", name: "Chinese (Simplified)"),
+        LocaleOption(id: "zh-Hant-TW", name: "Chinese (Traditional)"),
+        LocaleOption(id: "ja-JP", name: "Japanese"),
+        LocaleOption(id: "ko-KR", name: "Korean"),
+        LocaleOption(id: "es-ES", name: "Spanish"),
+        LocaleOption(id: "fr-FR", name: "French"),
+        LocaleOption(id: "de-DE", name: "German"),
+    ]
+
+    /// Normalizes a macOS locale identifier (e.g. `en_US`, `zh_CN`, `zh_Hans_CN@calendar=gregorian`)
+    /// into a matching BCP-47 tag from `availableIDs` so language pickers match reliably on first open.
+    public static func normalizedSpeechLocaleID(
+        _ rawIdentifier: String,
+        availableIDs: [String] = speechLocaleOptions.map(\.id)
+    ) -> String {
+        let stripped = rawIdentifier
+            .split(separator: "@", maxSplits: 1)
+            .first
+            .map(String.init) ?? rawIdentifier
+        let normalized = stripped
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "_", with: "-")
+
+        if let exact = availableIDs.first(where: { $0.caseInsensitiveCompare(normalized) == .orderedSame }) {
+            return exact
+        }
+
+        let lower = normalized.lowercased()
+        if lower == "zh-cn" || lower == "zh-sg" || lower == "zh-hans" || lower.hasPrefix("zh-hans-") {
+            if let match = availableIDs.first(where: { $0.lowercased().hasPrefix("zh-hans") }) {
+                return match
+            }
+        }
+        if lower == "zh-tw" || lower == "zh-hk" || lower == "zh-mo" || lower == "zh-hant" || lower.hasPrefix("zh-hant-") {
+            if let match = availableIDs.first(where: { $0.lowercased().hasPrefix("zh-hant") }) {
+                return match
+            }
+        }
+
+        if let languageCode = lower.split(separator: "-").first, !languageCode.isEmpty {
+            let prefix = "\(languageCode)-"
+            if let match = availableIDs.first(where: {
+                let candidate = $0.lowercased()
+                return candidate == languageCode || candidate.hasPrefix(prefix)
+            }) {
+                return match
+            }
+        }
+
+        return availableIDs.first ?? "en-US"
+    }
+
     /// Returns all speech recognition locales supported by macOS along with their
     /// `supportsOnDeviceRecognition` and `isAvailable` capabilities.
     public static func supportedLocales(displayLocale: Locale = .current) -> [SpeechLocaleInfo] {

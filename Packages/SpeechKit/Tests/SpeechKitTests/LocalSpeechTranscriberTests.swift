@@ -318,4 +318,23 @@ struct LocalSpeechTranscriberTests {
         #expect(!locales.isEmpty)
         #expect(locales.allSatisfy { !$0.identifier.isEmpty && !$0.displayName.isEmpty })
     }
+
+    @Test("normalizedSpeechLocaleID maps macOS locale identifiers to curated BCP-47 picker options")
+    func normalizedSpeechLocaleIDMapping() {
+        let availableIDs = LocalSpeechTranscriber.speechLocaleOptions.map(\.id)
+        #expect(!availableIDs.isEmpty)
+        #expect(LocalSpeechTranscriber.normalizedSpeechLocaleID("en_US", availableIDs: availableIDs) == "en-US")
+        #expect(LocalSpeechTranscriber.normalizedSpeechLocaleID("en_GB", availableIDs: availableIDs) == "en-GB")
+        #expect(LocalSpeechTranscriber.normalizedSpeechLocaleID("en_US@calendar=gregorian", availableIDs: availableIDs) == "en-US")
+        #expect(LocalSpeechTranscriber.normalizedSpeechLocaleID("zh_CN", availableIDs: availableIDs) == "zh-Hans-CN")
+        #expect(LocalSpeechTranscriber.normalizedSpeechLocaleID("zh_SG", availableIDs: availableIDs) == "zh-Hans-CN")
+        #expect(LocalSpeechTranscriber.normalizedSpeechLocaleID("zh_Hans_CN", availableIDs: availableIDs) == "zh-Hans-CN")
+        #expect(LocalSpeechTranscriber.normalizedSpeechLocaleID("zh_TW", availableIDs: availableIDs) == "zh-Hant-TW")
+        #expect(LocalSpeechTranscriber.normalizedSpeechLocaleID("zh_HK", availableIDs: availableIDs) == "zh-Hant-TW")
+        #expect(LocalSpeechTranscriber.normalizedSpeechLocaleID("ja_JP", availableIDs: availableIDs) == "ja-JP")
+        #expect(LocalSpeechTranscriber.normalizedSpeechLocaleID("en_AU", availableIDs: availableIDs) == "en-US")
+        #expect(LocalSpeechTranscriber.normalizedSpeechLocaleID("pt_BR", availableIDs: availableIDs) == "en-US")
+        #expect(LocalSpeechTranscriber.normalizedSpeechLocaleID("  fr_FR ", availableIDs: availableIDs) == "fr-FR")
+        #expect(LocalSpeechTranscriber.normalizedSpeechLocaleID("unknown", availableIDs: []) == "en-US")
+    }
 }

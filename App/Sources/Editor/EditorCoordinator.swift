@@ -111,7 +111,7 @@ final class EditorCoordinator {
 
     private var undoStack = ProjectUndoStack(capacity: 60)
 
-    var canUndo: Bool { undoStack.undoCount > 0 }
+    var canUndo: Bool { undoStack.canUndo }
     var canRedo: Bool { undoStack.canRedo }
 
     func recordUndoSnapshot() {
@@ -1141,65 +1141,10 @@ final class EditorCoordinator {
 
     // MARK: - Subtitles, Bilingual Translation, Smart Cut & SRT
 
-    static let speechLocaleOptions: [(id: String, name: String)] = [
-        ("en-US", "English (US)"),
-        ("en-GB", "English (UK)"),
-        ("zh-Hans-CN", "Chinese (Simplified)"),
-        ("zh-Hant-TW", "Chinese (Traditional)"),
-        ("ja-JP", "Japanese"),
-        ("ko-KR", "Korean"),
-        ("es-ES", "Spanish"),
-        ("fr-FR", "French"),
-        ("de-DE", "German"),
-    ]
-
-    /// Normalizes a macOS locale identifier (e.g. `en_US`, `zh_CN`, `zh_Hans_CN@calendar=gregorian`)
-    /// into a matching BCP-47 tag from `availableIDs` so the Language Picker is always matched on first open.
-    static func normalizedSpeechLocaleID(
-        _ rawIdentifier: String,
-        availableIDs: [String] = speechLocaleOptions.map(\.id)
-    ) -> String {
-        let stripped = rawIdentifier
-            .split(separator: "@", maxSplits: 1)
-            .first
-            .map(String.init) ?? rawIdentifier
-        let normalized = stripped
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "_", with: "-")
-
-        if let exact = availableIDs.first(where: { $0.caseInsensitiveCompare(normalized) == .orderedSame }) {
-            return exact
-        }
-
-        let lower = normalized.lowercased()
-        if lower == "zh-cn" || lower == "zh-sg" || lower == "zh-hans" || lower.hasPrefix("zh-hans-") {
-            if let match = availableIDs.first(where: { $0.lowercased().hasPrefix("zh-hans") }) {
-                return match
-            }
-        }
-        if lower == "zh-tw" || lower == "zh-hk" || lower == "zh-mo" || lower == "zh-hant" || lower.hasPrefix("zh-hant-") {
-            if let match = availableIDs.first(where: { $0.lowercased().hasPrefix("zh-hant") }) {
-                return match
-            }
-        }
-
-        if let languageCode = lower.split(separator: "-").first, !languageCode.isEmpty {
-            let prefix = "\(languageCode)-"
-            if let match = availableIDs.first(where: {
-                let candidate = $0.lowercased()
-                return candidate == languageCode || candidate.hasPrefix(prefix)
-            }) {
-                return match
-            }
-        }
-
-        return availableIDs.first ?? "en-US"
-    }
-
     var isTranscribing: Bool = false
     var transcriptionError: String?
     var transcriptionNeedsPermissionSettings: Bool = false
-    var transcriptionLocaleID: String = EditorCoordinator.normalizedSpeechLocaleID(Locale.current.identifier)
+    var transcriptionLocaleID: String = LocalSpeechTranscriber.normalizedSpeechLocaleID(Locale.current.identifier)
     var transcriptionSource: SpeechTranscriptionSource = .auto
     var transcriptWords: [TranscriptWord] = []
 
