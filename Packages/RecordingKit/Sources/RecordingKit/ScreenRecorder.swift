@@ -113,7 +113,7 @@ public final class ScreenRecorder {
             outputFileURL = fileURL
 
             if case .cameraOnly(let deviceID) = config.target {
-                let (_, normalized) = try CameraOnlyRecorder.normalizedConfig(from: config)
+                let (_, normalized) = try CameraCapturePipeline.normalizedConfig(from: config)
                 let wr = writer
                 let monitor = audioMonitor
                 let pipeline = CameraCapturePipeline(
@@ -526,6 +526,8 @@ public enum RecordingVideoGeometry {
 /// - Pause/resume PTS offset compensation across video and both audio tracks
 final class RecordingWriter: @unchecked Sendable {
     static let hevcBitrateFactor: Float = 0.65
+    static let systemAudioTrackTitle = "System Audio"
+    static let microphoneTrackTitle = "Microphone"
 
     private let lock = NSLock()
     private var assetWriter: AVAssetWriter?
@@ -653,12 +655,14 @@ final class RecordingWriter: @unchecked Sendable {
         if config.captureSystemAudio {
             let ai = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
             ai.expectsMediaDataInRealTime = true
+            ai.metadata = [Self.makeTrackTitleMetadataItem(Self.systemAudioTrackTitle)]
             if w.canAdd(ai) { w.add(ai); sysAudioInput = ai }
         } else { sysAudioInput = nil }
 
         if config.captureMicrophone {
             let ai = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
             ai.expectsMediaDataInRealTime = true
+            ai.metadata = [Self.makeTrackTitleMetadataItem(Self.microphoneTrackTitle)]
             if w.canAdd(ai) { w.add(ai); micAudioInput = ai }
         } else { micAudioInput = nil }
 
@@ -983,6 +987,14 @@ final class RecordingWriter: @unchecked Sendable {
             )
         }
         return newSampleBuf
+    }
+
+    private static func makeTrackTitleMetadataItem(_ title: String) -> AVMetadataItem {
+        let item = AVMutableMetadataItem()
+        item.identifier = .commonIdentifierTitle
+        item.value = title as NSString
+        item.extendedLanguageTag = "und"
+        return (item.copy() as? AVMetadataItem) ?? item
     }
 
     private struct Refs { let w: AVAssetWriter?; let v: AVAssetWriterInput?; let sa: AVAssetWriterInput?; let ma: AVAssetWriterInput? }

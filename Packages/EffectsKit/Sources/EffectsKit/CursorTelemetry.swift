@@ -59,6 +59,9 @@ public final class CursorTelemetry: @unchecked Sendable {
     private var watchdogTimer: DispatchSourceTimer?
     private var receivedEventCount: Int = 0
     private var isStopped: Bool = false
+    private var _isPaused: Bool = false
+    private var pauseStartUptime: TimeInterval?
+    private var accumulatedPauseDuration: TimeInterval = 0
 
     // NSEvent monitors — installed ON DEMAND only when CGEventTap fails to
     // create or becomes disabled (e.g. Secure Input mode), and removed once
@@ -148,6 +151,18 @@ public final class CursorTelemetry: @unchecked Sendable {
         stateLock.withLock { nsEventCount }
     }
 
+    public var isPaused: Bool {
+        stateLock.withLock { _isPaused }
+    }
+
+    var debugIsPaused: Bool {
+        stateLock.withLock { _isPaused }
+    }
+
+    var debugAccumulatedPauseDuration: TimeInterval {
+        stateLock.withLock { accumulatedPauseDuration }
+    }
+
     // MARK: - Coordinate normalization
 
     /// Returns true when `globalPoint` falls within `recordingRect` (inclusive
@@ -214,6 +229,9 @@ public final class CursorTelemetry: @unchecked Sendable {
             }
             isStarting = true
             isStopped = false
+            _isPaused = false
+            pauseStartUptime = nil
+            accumulatedPauseDuration = 0
             isTapActive = false
             tapActiveFlag.store(false, ordering: .releasing)
             tapThreadStarted = false
@@ -645,6 +663,51 @@ public final class CursorTelemetry: @unchecked Sendable {
         )
     }
 
+    /// Pauses telemetry collection while the recording is paused.
+    /// Incoming mouse, click, scroll, and key events are dropped until `resume()` is called.
+    public func pause() {
+        pause(at: ProcessInfo.processInfo.systemUptime)
+    }
+
+    /// Resumes telemetry collection after a pause, shifting all subsequent event timestamps
+    /// backward by the elapsed paused duration so they stay aligned with the retimed media clock.
+    public func resume() {
+        resume(at: ProcessInfo.processInfo.systemUptime)
+    }
+
+    func pause(at uptime: TimeInterval) {
+        let didPause: Bool = stateLock.withLock {
+            guard !isStopped, !_isPaused else { return false }
+            _isPaused = true
+            pauseStartUptime = uptime
+            return true
+        }
+        if didPause {
+            Self.debugLog("pause() called at uptime=\(uptime)")
+        }
+    }
+
+    func resume(at uptime: TimeInterval) {
+        let pauseSummary: (resumed: Bool, delta: TimeInterval, total: TimeInterval) = stateLock.withLock {
+            guard !isStopped, _isPaused else { return (false, 0, accumulatedPauseDuration) }
+            let delta: TimeInterval
+            if let pausedAt = pauseStartUptime {
+                delta = max(0, uptime - pausedAt)
+                accumulatedPauseDuration += delta
+            } else {
+                delta = 0
+            }
+            pauseStartUptime = nil
+            _isPaused = false
+            return (true, delta, accumulatedPauseDuration)
+        }
+        if pauseSummary.resumed {
+            Self.debugLog(
+                "resume() called; pauseDelta=\(pauseSummary.delta)s totalPauseOffset=\(pauseSummary.total)s"
+            )
+        }
+    }
+
     /// Stops the event tap and tears down capture resources.
     public func stop() {
         let (tapTotal, nsTotal) = stateLock.withLock { (receivedEventCount, nsEventCount) }
@@ -664,6 +727,8 @@ public final class CursorTelemetry: @unchecked Sendable {
                 fallbackRetain: UnsafeMutableRawPointer?
             ) in
             isStopped = true
+            _isPaused = false
+            pauseStartUptime = nil
             isTapActive = false
             tapActiveFlag.store(false, ordering: .releasing)
             nsMonitorsInstallPending = false
@@ -819,9 +884,10 @@ public final class CursorTelemetry: @unchecked Sendable {
                 guard !isTapActive else { return (false, false) }
             }
 
+            guard !_isPaused else { return (false, shouldDeactivateFallback) }
             guard isInside else { return (false, shouldDeactivateFallback) }
 
-            let timestamp = max(0, uptime - startTime)
+            let timestamp = max(0, uptime - startTime - accumulatedPauseDuration)
             if throttleMove,
                moveThrottleInterval > 0,
                let lastMove = lastMoveTimestamp,

@@ -110,6 +110,8 @@ final class RecordingCoordinator {
     var markerHUDWindowForTesting: RecordingMarkerHUDWindow? { markerHUDWindow }
     var selectionBorderWindowForTesting: SelectionBorderWindow? { selectionBorderWindow }
     var toolbarWindowForTesting: RecordingToolbarWindow? { toolbarWindow }
+    var controlsWindowForTesting: RecordingControlsWindow? { controlsWindow }
+    var cursorTelemetryForTesting: CursorTelemetry? { cursorTelemetry }
     var selectedRectForTesting: CGRect { selectedRect }
     var selectedTargetForTesting: RecordingTarget? { selectedTarget }
 
@@ -848,7 +850,7 @@ final class RecordingCoordinator {
         }
 
         // Start camera PiP if not already running from toolbar preview (screen recordings only).
-        // Camera-only mode lets CameraOnlyRecorder own the camera AVCaptureSession directly.
+        // Camera-only mode lets ScreenRecorder's CameraCapturePipeline own the camera AVCaptureSession directly.
         if cameraEnabled && cameraPiPWindow == nil {
             try? cameraManager.start()
             showCameraPiP(restorationState: restoredCameraPiPState)
@@ -1025,6 +1027,18 @@ final class RecordingCoordinator {
 
     // MARK: - Step 4: During Recording
 
+    func pauseRecording() {
+        guard recorder.state == .recording else { return }
+        recorder.pause()
+        cursorTelemetry?.pause()
+    }
+
+    func resumeRecording() {
+        guard recorder.state == .paused else { return }
+        recorder.resume()
+        cursorTelemetry?.resume()
+    }
+
     /// `afterStop` runs only once the recording was stopped and saved.
     func stopRecording(afterStop: (@MainActor () -> Void)? = nil) {
         if isStartingRecording, recorder.state == .idle {
@@ -1070,14 +1084,15 @@ final class RecordingCoordinator {
     ) async -> URL? {
         let url = result.fileURL
         let format = result.format
+        let codec = resolvedExportCodec()
         let isCameraOnly: Bool
         if case .cameraOnly = selectedTarget {
             isCameraOnly = true
         } else {
             isCameraOnly = false
         }
-        startAutomaticClipboardCopyIfNeeded(url: url, format: format)
-        startAutomaticUploadIfNeeded(url: url, format: format)
+        startAutomaticClipboardCopyIfNeeded(url: url, format: format, codec: codec)
+        startAutomaticUploadIfNeeded(url: url, format: format, codec: codec)
         switch completion {
         case .edit:
             openEditor(
@@ -1091,7 +1106,7 @@ final class RecordingCoordinator {
             )
             return nil
         case .save:
-            if let saved = await exportRecording(url, format: format) {
+            if let saved = await exportRecording(url, format: format, codec: codec) {
                 if let cursorTelemetryURL {
                     try? FileManager.default.removeItem(at: cursorTelemetryURL)
                 }
@@ -1108,6 +1123,7 @@ final class RecordingCoordinator {
             fileSize: VideoThumbnail.formattedFileSize(VideoThumbnail.fileSize(at: url)),
             tempURL: url,
             format: format,
+            codec: codec,
             cursorTelemetryURL: cursorTelemetryURL,
             recordingAreaSize: result.size,
             markers: markers
@@ -1233,14 +1249,33 @@ final class RecordingCoordinator {
         }
     }
 
+    func resolvedExportCodec(override codec: VideoCodec? = nil) -> VideoCodec {
+        codec ?? currentRequest?.codec ?? settings.recordingVideoCodec
+    }
+
+    func makeExportOptions(
+        format: RecordingKit.RecordingFormat,
+        destination: URL,
+        codec: VideoCodec? = nil
+    ) -> ExportOptions {
+        let exportFormat: ExportFormat = format == .gif ? .gif : .mp4
+        return ExportOptions(
+            format: exportFormat,
+            // ScreenRecorder has already encoded the session's selected dimensions and frame rate.
+            quality: .maximum,
+            destination: destination,
+            codec: resolvedExportCodec(override: codec)
+        )
+    }
+
     private func exportRecording(
         _ tempURL: URL,
         format: RecordingKit.RecordingFormat,
+        codec: VideoCodec? = nil,
         destinationOverride: URL? = nil,
         deleteSourceOnSuccess: Bool = true,
         progress: (@Sendable (Double) -> Void)? = nil
     ) async -> URL? {
-        let exportFormat: ExportFormat = format == .gif ? .gif : .mp4
         let fileFormat: FileFormat = format == .gif ? .gif : .mp4
         let destURL = destinationOverride ?? FileNaming.generateFileURL(
             in: settings.exportLocation, type: .recording, format: fileFormat
@@ -1250,12 +1285,7 @@ final class RecordingCoordinator {
         let stagingURL = exportDir.appendingPathComponent(".capso-\(UUID().uuidString)")
             .appendingPathExtension(destURL.pathExtension)
         defer { try? FileManager.default.removeItem(at: stagingURL) }
-        let options = ExportOptions(
-            format: exportFormat,
-            // ScreenRecorder has already encoded the session's selected dimensions and frame rate.
-            quality: .maximum,
-            destination: stagingURL
-        )
+        let options = makeExportOptions(format: format, destination: stagingURL, codec: codec)
 
         do {
             try FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
@@ -1447,6 +1477,7 @@ final class RecordingCoordinator {
         fileSize: String,
         tempURL: URL,
         format: RecordingKit.RecordingFormat,
+        codec: VideoCodec? = nil,
         cursorTelemetryURL: URL? = nil,
         recordingAreaSize: CGSize = .zero,
         markers: [RecordingMarker] = []
@@ -1508,7 +1539,8 @@ final class RecordingCoordinator {
             Task { @MainActor in
                 let copied = await self.copyRecordingToClipboard(
                     tempURL,
-                    format: format
+                    format: format,
+                    codec: codec
                 ) { progress in
                     Task { @MainActor in state.saveProgress = progress }
                 }
@@ -1550,7 +1582,7 @@ final class RecordingCoordinator {
             window?.cancelAutoDismissForSave()
 
             Task { @MainActor in
-                let result = await self.exportRecording(tempURL, format: format) { progress in
+                let result = await self.exportRecording(tempURL, format: format, codec: codec) { progress in
                     // VideoExporter calls this from background contexts;
                     // hop to MainActor to mutate Observable state safely.
                     Task { @MainActor in
@@ -1621,7 +1653,8 @@ final class RecordingCoordinator {
 
     private func startAutomaticClipboardCopyIfNeeded(
         url: URL,
-        format: RecordingKit.RecordingFormat
+        format: RecordingKit.RecordingFormat,
+        codec: VideoCodec? = nil
     ) {
         guard settings.recordingAutoCopy else { return }
 
@@ -1630,6 +1663,7 @@ final class RecordingCoordinator {
             let copied = await copyRecordingToClipboard(
                 url,
                 format: format,
+                codec: codec,
                 deleteSourceOnSuccess: false
             )
             return AutomaticClipboardCopyResult(copied: copied, fileURL: automaticClipboardCopyState[url]?.copiedFileURL)
@@ -1651,6 +1685,7 @@ final class RecordingCoordinator {
     private func exportRecordingToClipboard(
         _ tempURL: URL,
         format: RecordingKit.RecordingFormat,
+        codec: VideoCodec? = nil,
         deleteSourceOnSuccess: Bool = true,
         progress: (@Sendable (Double) -> Void)? = nil
     ) async -> URL? {
@@ -1663,6 +1698,7 @@ final class RecordingCoordinator {
         return await exportRecording(
             tempURL,
             format: format,
+            codec: codec,
             destinationOverride: destinationURL,
             deleteSourceOnSuccess: deleteSourceOnSuccess,
             progress: progress
@@ -1672,6 +1708,7 @@ final class RecordingCoordinator {
     private func copyRecordingToClipboard(
         _ tempURL: URL,
         format: RecordingKit.RecordingFormat,
+        codec: VideoCodec? = nil,
         deleteSourceOnSuccess: Bool = true,
         progress: (@Sendable (Double) -> Void)? = nil
     ) async -> Bool {
@@ -1704,6 +1741,7 @@ final class RecordingCoordinator {
         guard let clipboardURL = await exportRecordingToClipboard(
             tempURL,
             format: format,
+            codec: codec,
             deleteSourceOnSuccess: deleteSourceOnSuccess,
             progress: progress
         ) else {
@@ -1931,7 +1969,9 @@ final class RecordingCoordinator {
             onStop: { [weak self] in self?.stopRecording() },
             onRestart: { [weak self] in self?.restartRecording() },
             onDelete: { [weak self] in self?.confirmDeleteRecording() },
-            onAddMarker: { [weak self] in self?.addRecordingMarker() }
+            onAddMarker: { [weak self] in self?.addRecordingMarker() },
+            onPause: { [weak self] in self?.pauseRecording() },
+            onResume: { [weak self] in self?.resumeRecording() }
         )
         controlsWindow?.show()
     }
@@ -2013,12 +2053,14 @@ final class RecordingCoordinator {
 
     private func startAutomaticUploadIfNeeded(
         url: URL,
-        format: RecordingKit.RecordingFormat
+        format: RecordingKit.RecordingFormat,
+        codec: VideoCodec? = nil
     ) {
         guard settings.cloudShareAutoUploadEnabled,
               let shareCoordinator else {
             return
         }
+        let exportCodec = resolvedExportCodec(override: codec)
 
         let sourceTask = Task.detached(priority: .utility) { () -> URL? in
             let stagedURL = FileManager.default.temporaryDirectory
@@ -2060,6 +2102,7 @@ final class RecordingCoordinator {
                 let cloudURL = try await Self.uploadRecording(
                     url: stagedURL,
                     format: format,
+                    codec: exportCodec,
                     using: shareCoordinator
                 )
                 if let copyTask = automaticClipboardCopyTasks[url] {
@@ -2088,6 +2131,7 @@ final class RecordingCoordinator {
     static func uploadRecording(
         url: URL,
         format: RecordingKit.RecordingFormat,
+        codec: VideoCodec = .h264,
         using shareCoordinator: ShareCoordinator
     ) async throws -> URL {
         let exportFormat: ExportFormat = format == .gif ? .gif : .mp4
@@ -2104,7 +2148,8 @@ final class RecordingCoordinator {
             options: ExportOptions(
                 format: exportFormat,
                 quality: .maximum,
-                destination: temporaryURL
+                destination: temporaryURL,
+                codec: codec
             )
         )
 

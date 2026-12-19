@@ -65,18 +65,4 @@ struct RecordingStateTests {
         #expect(gif.format == .gif && gif.resolution == .gif720 && gif.fps == 10)
         #expect(!gif.captureSystemAudio && !gif.captureMicrophone)
     }
-
-    @Test("RecordingConfig defaults to H.264 and accepts HEVC and cameraOnly target")
-    func codecAndCameraOnlyContract() {
-        let config = RecordingConfig(
-            target: .cameraOnly(deviceID: "cam-1"),
-            profile: .init(format: .mp4, resolution: .hd1080, fps: 30),
-            captureSystemAudio: false,
-            captureMicrophone: true,
-            showCursor: false,
-            codec: .hevc
-        )
-        #expect(config.target == .cameraOnly(deviceID: "cam-1"))
-        #expect(config.codec == .hevc)
-    }
 }

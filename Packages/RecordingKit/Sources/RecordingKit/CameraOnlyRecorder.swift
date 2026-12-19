@@ -4,7 +4,6 @@
 import CoreMedia
 import CoreVideo
 import Foundation
-import Observation
 import enum SharedKit.RecordingResolution
 
 // MARK: - Camera Format Selection
@@ -30,57 +29,40 @@ struct CameraCaptureSetup: Sendable {
     let hasMicrophoneInput: Bool
 }
 
-// MARK: - CameraOnlyRecorder
+// MARK: - CameraCapturePipeline
 
-/// Captures video from a selected `AVCaptureDevice` (NV12) and optional microphone audio
-/// into the shared `RecordingWriter`, supporting pause/resume PTS offset compensation,
-/// HEVC/H.264 encoding, elapsed time tracking, disk space monitoring, and crash recovery.
-@MainActor
-@Observable
-public final class CameraOnlyRecorder {
-    public internal(set) var state: RecordingState = .idle
-    public private(set) var elapsedTime: TimeInterval = 0
-    public private(set) var error: Error?
+/// Manages `AVCaptureSession` + NV12 `AVCaptureVideoDataOutput` + optional microphone
+/// `AVCaptureAudioDataOutput`, routing sample buffers into `RecordingWriter` on a dedicated
+/// serial recording queue. Used by `ScreenRecorder` for `.cameraOnly` targets.
+final class CameraCapturePipeline: @unchecked Sendable {
+    private let sessionQueue = DispatchQueue(label: "com.capso.camera-session", qos: .userInitiated)
+    let recordingQueue = DispatchQueue(label: "com.capso.camera-recording", qos: .userInteractive)
 
-    /// Fires at most once per recording when the capture session is interrupted or errors out.
-    @ObservationIgnored
-    public var onStreamInterrupted: (@MainActor (Error) -> Void)?
+    private let writer: RecordingWriter
+    private let audioMonitor: AudioActivityMonitor
+    private let onInterrupted: @Sendable (Error) -> Void
 
-    /// Fires at most once per recording when free disk space drops below `DiskSpace.minimumToKeepRecording`.
-    @ObservationIgnored
-    public var onDiskSpaceLow: (@MainActor () -> Void)?
+    private let lock = NSLock()
+    private var session: AVCaptureSession?
+    private var outputDelegate: CameraCaptureOutput?
+    private var observers: [NSObjectProtocol] = []
 
-    /// Fires at most once per recording for each kind of audio problem.
-    @ObservationIgnored
-    public var onAudioIssue: (@MainActor (AudioIssue) -> Void)?
+    init(
+        writer: RecordingWriter,
+        audioMonitor: AudioActivityMonitor,
+        onInterrupted: @escaping @Sendable (Error) -> Void
+    ) {
+        self.writer = writer
+        self.audioMonitor = audioMonitor
+        self.onInterrupted = onInterrupted
+    }
 
-    @ObservationIgnored
-    let audioMonitor = AudioActivityMonitor()
-
-    public static var recordingDirectory: URL { ScreenRecorder.recordingDirectory }
-    static let diskSpaceCheckInterval: TimeInterval = ScreenRecorder.diskSpaceCheckInterval
-    static let audioIssueCheckInterval: TimeInterval = ScreenRecorder.audioIssueCheckInterval
-
-    @ObservationIgnored
-    var availableDiskBytes: (URL) -> Int64? = DiskSpace.availableBytes(at:)
-    private var lastDiskSpaceCheck: TimeInterval = 0
-    private var lastAudioIssueCheck: TimeInterval = 0
-    private var diskSpaceLowReported = false
-
-    private var pipeline: CameraCapturePipeline?
-    private let writer = RecordingWriter()
-    private var elapsedTimer: Timer?
-    private var recordingStartTime: Date?
-    private var elapsedTimeBase: TimeInterval = 0
-    var outputFileURL: URL?
-    private var recordingConfig: RecordingConfig?
-    private var recordingSourceSize: CGSize?
-    private var captureInterrupted = false
-
-    public init() {}
+    deinit {
+        removeObservers()
+    }
 
     /// Lists video capture devices available on this Mac.
-    nonisolated public static func availableVideoDevices() -> [AVCaptureDevice] {
+    static func availableVideoDevices() -> [AVCaptureDevice] {
         AVCaptureDevice.DiscoverySession(
             deviceTypes: [.builtInWideAngleCamera, .external, .continuityCamera],
             mediaType: .video,
@@ -89,9 +71,9 @@ public final class CameraOnlyRecorder {
     }
 
     /// Normalizes a `RecordingConfig` for camera-only capture (system audio & cursor are always off).
-    nonisolated static func normalizedConfig(from config: RecordingConfig) throws -> (deviceID: String, config: RecordingConfig) {
+    static func normalizedConfig(from config: RecordingConfig) throws -> (deviceID: String, config: RecordingConfig) {
         guard case .cameraOnly(let deviceID) = config.target else {
-            throw RecordingError.writerSetupFailed("CameraOnlyRecorder requires a .cameraOnly recording target.")
+            throw RecordingError.writerSetupFailed("CameraCapturePipeline requires a .cameraOnly recording target.")
         }
         var normalized = config
         normalized.captureSystemAudio = false
@@ -103,7 +85,7 @@ public final class CameraOnlyRecorder {
     }
 
     /// Resolves output video dimensions for a camera's natural pixel dimensions and requested resolution.
-    nonisolated static func resolvedDimensions(
+    static func resolvedDimensions(
         naturalSize: CGSize,
         resolution: RecordingResolution
     ) -> RecordingVideoDimensions {
@@ -115,7 +97,7 @@ public final class CameraOnlyRecorder {
     }
 
     /// Selects the best candidate format index for the desired resolution and frame rate.
-    nonisolated static func selectBestFormatIndex(
+    static func selectBestFormatIndex(
         from candidates: [CameraFormatCandidate],
         resolution: RecordingResolution,
         targetFPS: Int
@@ -162,244 +144,10 @@ public final class CameraOnlyRecorder {
         })?.index
     }
 
-    public func startRecording(config: RecordingConfig) async throws {
-        capsoLog("CameraOnlyRecorder.startRecording target=\(config.target)")
-        guard state == .idle else { throw RecordingError.alreadyRecording }
-
-        let (deviceID, normalized) = try Self.normalizedConfig(from: config)
-
-        state = .preparing
-        error = nil
-        elapsedTime = 0
-        elapsedTimeBase = 0
-        recordingConfig = normalized
-
-        do {
-            let fileURL = Self.recordingDirectory
-                .appendingPathComponent("capso_camera_\(UUID().uuidString).mov")
-            outputFileURL = fileURL
-
-            let wr = writer
-            let monitor = audioMonitor
-            let capturePipeline = CameraCapturePipeline(
-                writer: wr,
-                audioMonitor: monitor,
-                onInterrupted: { [weak self] interruptionError in
-                    Task { @MainActor [weak self] in
-                        self?.handleCaptureInterrupted(error: interruptionError)
-                    }
-                }
-            )
-            self.pipeline = capturePipeline
-
-            let setup = try await capturePipeline.configure(deviceID: deviceID, config: normalized)
-            recordingSourceSize = setup.sourceSize
-
-            var writerConfig = normalized
-            writerConfig.captureMicrophone = normalized.captureMicrophone && setup.hasMicrophoneInput
-            recordingConfig = writerConfig
-
-            try await capturePipeline.setupWriter(
-                outputURL: fileURL,
-                config: writerConfig,
-                dimensions: setup.dimensions
-            )
-
-            await capturePipeline.startRunning()
-            writer.activate()
-            InterruptedRecording.mark(fileURL)
-            audioMonitor.start(
-                expectMicrophone: writerConfig.captureMicrophone,
-                expectSystemAudio: false,
-                at: Date()
-            )
-
-            state = .recording
-            startElapsedTimer()
-            capsoLog("Camera-only recording started")
-        } catch {
-            state = .idle
-            self.error = error
-            await cleanupAsync(removeOutputFile: true)
-            throw error
-        }
-    }
-
-    public func pause() {
-        guard state == .recording else { return }
-        state = .paused
-        writer.pause()
-        stopElapsedTimer()
-    }
-
-    public func resume() {
-        guard state == .paused else { return }
-        state = .recording
-        writer.resume()
-        startElapsedTimer()
-    }
-
-    public func stopRecording() async throws -> RecordingResult {
-        capsoLog("CameraOnlyRecorder.stopRecording state=\(state.rawValue)")
-        guard state == .recording || state == .paused else { throw RecordingError.notRecording }
-
-        state = .stopping
-        stopElapsedTimer()
-        writer.deactivate()
-
-        if let activePipeline = pipeline {
-            await activePipeline.stopRunning()
-        }
-
-        guard writer.hasWrittenFrames else {
-            capsoLog("CameraOnlyRecorder: No frames written")
-            await cleanupAsync(removeOutputFile: true)
-            state = .idle
-            throw RecordingError.noFramesCaptured
-        }
-
-        await writer.finalize()
-
-        if let e = writer.error {
-            capsoLog("CameraOnlyRecorder writer error: \(e)")
-            await cleanupAsync(removeOutputFile: true)
-            state = .idle
-            throw RecordingError.writerFailed(e)
-        }
-
-        guard let url = outputFileURL, let cfg = recordingConfig else {
-            await cleanupAsync()
-            state = .idle
-            throw RecordingError.notRecording
-        }
-
-        let result = RecordingResult(
-            fileURL: url,
-            duration: elapsedTime,
-            format: cfg.format,
-            size: recordingSourceSize ?? .zero
-        )
-        capsoLog("CameraOnlyRecorder done: \(url.lastPathComponent) \(elapsedTime)s")
-        await cleanupAsync()
-        state = .idle
-        return result
-    }
-
-    func handleCaptureInterrupted(error: Error) {
-        guard state.isActive, !captureInterrupted else {
-            capsoLog("Ignoring camera interruption in state=\(state.rawValue)")
-            return
-        }
-        capsoLog("Camera capture interrupted: \(error)")
-        captureInterrupted = true
-        writer.deactivate()
-        stopElapsedTimer()
-        onStreamInterrupted?(error)
-    }
-
-    private func startElapsedTimer() {
-        recordingStartTime = Date()
-        elapsedTimeBase = elapsedTime
-        elapsedTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, let start = self.recordingStartTime else { return }
-                let now = Date()
-                self.elapsedTime = self.elapsedTimeBase + now.timeIntervalSince(start)
-                self.checkDiskSpaceIfDue(elapsed: self.elapsedTime)
-                if self.elapsedTime - self.lastAudioIssueCheck >= Self.audioIssueCheckInterval {
-                    self.lastAudioIssueCheck = self.elapsedTime
-                    self.reportAudioIssues(at: now)
-                }
-            }
-        }
-    }
-
-    func reportAudioIssues(at now: Date) {
-        guard state == .recording else { return }
-        for issue in audioMonitor.newIssues(at: now) {
-            capsoLog("Camera audio issue: \(issue)")
-            onAudioIssue?(issue)
-        }
-    }
-
-    func checkDiskSpaceIfDue(elapsed: TimeInterval) {
-        guard state == .recording, !diskSpaceLowReported,
-              elapsed - lastDiskSpaceCheck >= Self.diskSpaceCheckInterval else { return }
-        lastDiskSpaceCheck = elapsed
-        guard let available = availableDiskBytes(Self.recordingDirectory),
-              available < DiskSpace.minimumToKeepRecording else { return }
-        capsoLog("Free disk space low (\(available) bytes), stopping camera recording")
-        diskSpaceLowReported = true
-        onDiskSpaceLow?()
-    }
-
-    private func stopElapsedTimer() {
-        if let start = recordingStartTime {
-            elapsedTime = elapsedTimeBase + Date().timeIntervalSince(start)
-        }
-        elapsedTimer?.invalidate()
-        elapsedTimer = nil
-        recordingStartTime = nil
-    }
-
-    private func cleanupAsync(removeOutputFile: Bool = false) async {
-        if let activePipeline = pipeline {
-            await activePipeline.stopRunning()
-            pipeline = nil
-        }
-        if removeOutputFile, let url = outputFileURL {
-            try? FileManager.default.removeItem(at: url)
-        }
-        outputFileURL = nil
-        recordingConfig = nil
-        recordingSourceSize = nil
-        captureInterrupted = false
-        lastDiskSpaceCheck = 0
-        lastAudioIssueCheck = 0
-        diskSpaceLowReported = false
-        elapsedTimeBase = 0
-        writer.reset()
-        stopElapsedTimer()
-        InterruptedRecording.clear()
-    }
-}
-
-// MARK: - CameraCapturePipeline
-
-/// Manages `AVCaptureSession` + NV12 `AVCaptureVideoDataOutput` + optional microphone
-/// `AVCaptureAudioDataOutput`, routing sample buffers into `RecordingWriter` on a dedicated
-/// serial recording queue. Shared by both `CameraOnlyRecorder` and `ScreenRecorder`.
-final class CameraCapturePipeline: @unchecked Sendable {
-    private let sessionQueue = DispatchQueue(label: "com.capso.camera-session", qos: .userInitiated)
-    let recordingQueue = DispatchQueue(label: "com.capso.camera-recording", qos: .userInteractive)
-
-    private let writer: RecordingWriter
-    private let audioMonitor: AudioActivityMonitor
-    private let onInterrupted: @Sendable (Error) -> Void
-
-    private let lock = NSLock()
-    private var session: AVCaptureSession?
-    private var outputDelegate: CameraCaptureOutput?
-    private var observers: [NSObjectProtocol] = []
-
-    init(
-        writer: RecordingWriter,
-        audioMonitor: AudioActivityMonitor,
-        onInterrupted: @escaping @Sendable (Error) -> Void
-    ) {
-        self.writer = writer
-        self.audioMonitor = audioMonitor
-        self.onInterrupted = onInterrupted
-    }
-
-    deinit {
-        removeObservers()
-    }
-
     static func resolveVideoDevice(deviceID: String) -> AVCaptureDevice? {
         let trimmed = deviceID.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty || trimmed == "default" {
-            return AVCaptureDevice.default(for: .video) ?? CameraOnlyRecorder.availableVideoDevices().first
+            return AVCaptureDevice.default(for: .video) ?? Self.availableVideoDevices().first
         }
         return AVCaptureDevice(uniqueID: trimmed)
     }
@@ -504,7 +252,7 @@ final class CameraCapturePipeline: @unchecked Sendable {
 
         // Configure best camera format and frame rate if possible.
         let naturalSize = configureVideoDevice(videoDevice, resolution: config.resolution, fps: config.fps)
-        let dimensions = CameraOnlyRecorder.resolvedDimensions(
+        let dimensions = Self.resolvedDimensions(
             naturalSize: naturalSize,
             resolution: config.resolution
         )
@@ -600,7 +348,7 @@ final class CameraCapturePipeline: @unchecked Sendable {
             )
         }
 
-        if let bestIndex = CameraOnlyRecorder.selectBestFormatIndex(
+        if let bestIndex = Self.selectBestFormatIndex(
             from: candidates,
             resolution: resolution,
             targetFPS: fps

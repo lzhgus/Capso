@@ -3,7 +3,7 @@ import AVFoundation
 import CaptureKit
 import EditorKit
 import KeyboardShortcuts
-import RecordingKit
+@testable import RecordingKit
 import SharedKit
 import XCTest
 @testable import Capso
@@ -422,6 +422,82 @@ final class W2RecordingUXTests: XCTestCase {
 
         XCTAssertEqual(coordinator.openEditorCountForTesting, 0)
         XCTAssertTrue(FileManager.default.fileExists(atPath: localVideo.path))
+    }
+
+    // MARK: - 6. Pause/Resume Telemetry Coordination & HEVC Export Preservation
+
+    func testControlsPauseResumeRoutesThroughCoordinatorAndPausesCursorTelemetry() async throws {
+        let suite = "W2RecordingUXTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            closeAllRecordingWindows()
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        let settings = AppSettings(defaults: defaults)
+        settings.showCountdown = false
+
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        let coordinator = RecordingCoordinator(settings: settings)
+        coordinator.startRecorderForTesting = { [weak coordinator] _, _ in
+            coordinator?.recorder.state = .recording
+        }
+
+        coordinator.startRecordingFlow(withSelectedArea: CGRect(x: 100, y: 100, width: 400, height: 300), screen: screen)
+        let request = try XCTUnwrap(coordinator.toolbarWindowForTesting).toolbarState.request()
+        coordinator.startRecordingForTesting(request)
+        await coordinator.recordingStartupTaskForTesting?.value
+
+        let controls = try XCTUnwrap(coordinator.controlsWindowForTesting)
+        let telemetry = try XCTUnwrap(coordinator.cursorTelemetryForTesting)
+        XCTAssertEqual(coordinator.recorder.state, .recording)
+        XCTAssertFalse(telemetry.isPaused)
+
+        controls.onPauseForTesting()
+        XCTAssertEqual(coordinator.recorder.state, .paused)
+        XCTAssertTrue(telemetry.isPaused)
+
+        controls.onResumeForTesting()
+        XCTAssertEqual(coordinator.recorder.state, .recording)
+        XCTAssertFalse(telemetry.isPaused)
+
+        coordinator.recorder.state = .idle
+        coordinator.hideRecordingUIForTesting()
+    }
+
+    func testExportOptionsPreserveHEVCCodecFromCurrentRequestAndSettings() async throws {
+        let suite = "W2RecordingUXTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            closeAllRecordingWindows()
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        let settings = AppSettings(defaults: defaults)
+        settings.showCountdown = false
+        settings.recordingVideoCodec = .hevc
+
+        let coordinator = RecordingCoordinator(settings: settings)
+        let dest = FileManager.default.temporaryDirectory.appendingPathComponent("\(suite).mp4")
+
+        // Falls back to settings.recordingVideoCodec when no active request exists
+        let settingsOptions = coordinator.makeExportOptions(format: .video, destination: dest)
+        XCTAssertEqual(settingsOptions.codec, .hevc)
+
+        // Uses currentRequest.codec when set, even if settings changed afterward
+        coordinator.availableCameraDeviceIDsProviderForTesting = { ["studio-cam"] }
+        coordinator.selectCameraOnlyForRecording()
+        coordinator.startRecorderForTesting = { _, _ in }
+
+        let toolbar = try XCTUnwrap(coordinator.toolbarWindowForTesting)
+        toolbar.toolbarState.codec = .hevc
+        let req = toolbar.toolbarState.request()
+        coordinator.startRecordingForTesting(req)
+        await coordinator.recordingStartupTaskForTesting?.value
+
+        settings.recordingVideoCodec = .h264
+        let requestOptions = coordinator.makeExportOptions(format: .video, destination: dest)
+        XCTAssertEqual(requestOptions.codec, .hevc)
+
+        coordinator.hideRecordingUIForTesting()
     }
 
     // MARK: - Helpers

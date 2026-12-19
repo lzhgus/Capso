@@ -7,11 +7,9 @@ import enum SharedKit.RecordingResolution
 import enum SharedKit.VideoCodec
 @testable import RecordingKit
 
-@Suite("CameraOnlyRecorder config and state")
+@Suite("CameraCapturePipeline config and ScreenRecorder .cameraOnly")
 @MainActor
 struct CameraOnlyRecorderTests {
-    private struct CameraError: Error {}
-
     @Test("RecordingConfig camera convenience initializer sets camera-only defaults")
     func cameraConvenienceConfig() {
         let videoConfig = RecordingConfig(
@@ -53,7 +51,7 @@ struct CameraOnlyRecorderTests {
             showCursor: true,
             codec: .hevc
         )
-        let (deviceID, normalized) = try CameraOnlyRecorder.normalizedConfig(from: raw)
+        let (deviceID, normalized) = try CameraCapturePipeline.normalizedConfig(from: raw)
         #expect(deviceID == "cam-abc")
         #expect(normalized.captureSystemAudio == false)
         #expect(normalized.showCursor == false)
@@ -62,7 +60,7 @@ struct CameraOnlyRecorderTests {
 
         let windowConfig = RecordingConfig(windowID: 99)
         do {
-            _ = try CameraOnlyRecorder.normalizedConfig(from: windowConfig)
+            _ = try CameraCapturePipeline.normalizedConfig(from: windowConfig)
             Issue.record("Expected normalizedConfig to reject non-camera targets")
         } catch RecordingError.writerSetupFailed {
             // Expected
@@ -72,25 +70,25 @@ struct CameraOnlyRecorderTests {
     @Test("resolvedDimensions fits resolution bounds and rounds to even encoder dimensions")
     func dimensionResolution() {
         #expect(
-            CameraOnlyRecorder.resolvedDimensions(
+            CameraCapturePipeline.resolvedDimensions(
                 naturalSize: CGSize(width: 1920, height: 1080),
                 resolution: .original
             ) == RecordingVideoDimensions(w: 1920, h: 1080)
         )
         #expect(
-            CameraOnlyRecorder.resolvedDimensions(
+            CameraCapturePipeline.resolvedDimensions(
                 naturalSize: CGSize(width: 1920, height: 1080),
                 resolution: .hd720
             ) == RecordingVideoDimensions(w: 1280, h: 720)
         )
         #expect(
-            CameraOnlyRecorder.resolvedDimensions(
+            CameraCapturePipeline.resolvedDimensions(
                 naturalSize: CGSize(width: 1280, height: 720),
                 resolution: .uhd4K
             ) == RecordingVideoDimensions(w: 1280, h: 720)
         )
         #expect(
-            CameraOnlyRecorder.resolvedDimensions(
+            CameraCapturePipeline.resolvedDimensions(
                 naturalSize: CGSize(width: 1279, height: 719),
                 resolution: .original
             ) == RecordingVideoDimensions(w: 1280, h: 720)
@@ -109,111 +107,13 @@ struct CameraOnlyRecorderTests {
         ]
 
         // 1080p @ 30fps prefers 1920x1080 NV12 over non-NV12 and 4K
-        #expect(CameraOnlyRecorder.selectBestFormatIndex(from: candidates, resolution: .hd1080, targetFPS: 30) == 4)
+        #expect(CameraCapturePipeline.selectBestFormatIndex(from: candidates, resolution: .hd1080, targetFPS: 30) == 4)
         // 720p @ 60fps picks the 60fps format
-        #expect(CameraOnlyRecorder.selectBestFormatIndex(from: candidates, resolution: .hd720, targetFPS: 60) == 2)
+        #expect(CameraCapturePipeline.selectBestFormatIndex(from: candidates, resolution: .hd720, targetFPS: 60) == 2)
         // Original @ 30fps picks highest resolution supporting 30fps
-        #expect(CameraOnlyRecorder.selectBestFormatIndex(from: candidates, resolution: .original, targetFPS: 30) == 5)
+        #expect(CameraCapturePipeline.selectBestFormatIndex(from: candidates, resolution: .original, targetFPS: 30) == 5)
         // Empty returns nil
-        #expect(CameraOnlyRecorder.selectBestFormatIndex(from: [], resolution: .hd1080, targetFPS: 30) == nil)
-    }
-
-    @Test("Idle state guards pause, resume, stopRecording, and alreadyRecording")
-    func stateGuards() async {
-        let recorder = CameraOnlyRecorder()
-        #expect(recorder.state == .idle)
-        #expect(recorder.elapsedTime == 0)
-        #expect(recorder.error == nil)
-
-        recorder.pause()
-        #expect(recorder.state == .idle)
-        recorder.resume()
-        #expect(recorder.state == .idle)
-
-        do {
-            _ = try await recorder.stopRecording()
-            Issue.record("Expected stopRecording while idle to throw notRecording")
-        } catch RecordingError.notRecording {
-            // Expected
-        } catch {
-            Issue.record("Unexpected error: \(error)")
-        }
-
-        recorder.state = .recording
-        do {
-            try await recorder.startRecording(config: RecordingConfig(cameraDeviceID: "any"))
-            Issue.record("Expected startRecording while recording to throw alreadyRecording")
-        } catch RecordingError.alreadyRecording {
-            // Expected
-        } catch {
-            Issue.record("Unexpected error: \(error)")
-        }
-    }
-
-    @Test("Starting with a nonexistent camera throws cameraNotFound and returns cleanly to idle")
-    func missingCameraThrowsAndCleansUp() async {
-        let recorder = CameraOnlyRecorder()
-        let fakeID = "capso-nonexistent-camera-\(UUID().uuidString)"
-        let config = RecordingConfig(cameraDeviceID: fakeID, captureMicrophone: false)
-
-        do {
-            try await recorder.startRecording(config: config)
-            Issue.record("Expected cameraNotFound error")
-        } catch RecordingError.cameraNotFound(let reportedID) {
-            #expect(reportedID == fakeID)
-        } catch {
-            Issue.record("Unexpected error: \(error)")
-        }
-
-        #expect(recorder.state == .idle)
-        #expect(recorder.outputFileURL == nil)
-        #expect(recorder.error != nil)
-    }
-
-    @Test("Camera interruption and disk space callbacks follow recording state lifecycle")
-    func interruptionAndDiskSpaceLifecycle() async throws {
-        let recorder = CameraOnlyRecorder()
-        var interruptions = 0
-        recorder.onStreamInterrupted = { _ in interruptions += 1 }
-
-        // Ignored while idle
-        recorder.handleCaptureInterrupted(error: CameraError())
-        #expect(interruptions == 0)
-
-        // Fires once while recording
-        recorder.state = .recording
-        recorder.handleCaptureInterrupted(error: CameraError())
-        recorder.handleCaptureInterrupted(error: CameraError())
-        #expect(interruptions == 1)
-
-        // Stopping with no frames deletes temp file and resets to idle
-        let tempFile = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso_cam_empty_\(UUID().uuidString).mov")
-        try Data([0x01]).write(to: tempFile)
-        defer { try? FileManager.default.removeItem(at: tempFile) }
-        recorder.outputFileURL = tempFile
-
-        do {
-            _ = try await recorder.stopRecording()
-            Issue.record("Expected noFramesCaptured")
-        } catch RecordingError.noFramesCaptured {
-            // Expected
-        }
-        #expect(!FileManager.default.fileExists(atPath: tempFile.path))
-        #expect(recorder.state == .idle)
-
-        // Disk space check fires once while recording, never while paused
-        var lowSpaceCount = 0
-        recorder.availableDiskBytes = { _ in DiskSpace.minimumToKeepRecording - 1 }
-        recorder.onDiskSpaceLow = { lowSpaceCount += 1 }
-        recorder.state = .paused
-        recorder.checkDiskSpaceIfDue(elapsed: 60)
-        #expect(lowSpaceCount == 0)
-
-        recorder.state = .recording
-        recorder.checkDiskSpaceIfDue(elapsed: CameraOnlyRecorder.diskSpaceCheckInterval)
-        recorder.checkDiskSpaceIfDue(elapsed: CameraOnlyRecorder.diskSpaceCheckInterval * 3)
-        #expect(lowSpaceCount == 1)
+        #expect(CameraCapturePipeline.selectBestFormatIndex(from: [], resolution: .hd1080, targetFPS: 30) == nil)
     }
 
     @Test("ScreenRecorder routes .cameraOnly targets through CameraCapturePipeline")

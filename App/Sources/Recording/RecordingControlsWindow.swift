@@ -5,6 +5,9 @@ import RecordingKit
 
 @MainActor
 final class RecordingControlsWindow: NSPanel {
+    let onPauseForTesting: () -> Void
+    let onResumeForTesting: () -> Void
+
     init(
         recordingFrame: CGRect,
         screen: NSScreen,
@@ -12,8 +15,12 @@ final class RecordingControlsWindow: NSPanel {
         onStop: @escaping () -> Void,
         onRestart: @escaping () -> Void,
         onDelete: @escaping () -> Void,
-        onAddMarker: @escaping () -> Void = {}
+        onAddMarker: @escaping () -> Void = {},
+        onPause: @escaping () -> Void = {},
+        onResume: @escaping () -> Void = {}
     ) {
+        self.onPauseForTesting = onPause
+        self.onResumeForTesting = onResume
         let width: CGFloat = 292
         let height: CGFloat = 52
 
@@ -49,6 +56,8 @@ final class RecordingControlsWindow: NSPanel {
         let view = RecordingControlsView(
             recorder: recorder,
             onStop: onStop,
+            onPause: onPause,
+            onResume: onResume,
             onRestart: onRestart,
             onDelete: onDelete,
             onAddMarker: onAddMarker
@@ -167,6 +176,8 @@ private struct RecordingMarkerHUDView: View {
 private struct RecordingControlsView: View {
     let recorder: ScreenRecorder
     let onStop: () -> Void
+    let onPause: () -> Void
+    let onResume: () -> Void
     let onRestart: () -> Void
     let onDelete: () -> Void
     let onAddMarker: () -> Void
@@ -193,9 +204,9 @@ private struct RecordingControlsView: View {
 
             Button(action: {
                 if recorder.state == .recording {
-                    recorder.pause()
+                    onPause()
                 } else if recorder.state == .paused {
-                    recorder.resume()
+                    onResume()
                 }
             }) {
                 Image(systemName: recorder.state == .paused ? "play.fill" : "pause.fill")
