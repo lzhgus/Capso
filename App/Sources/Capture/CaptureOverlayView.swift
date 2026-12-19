@@ -1179,8 +1179,8 @@ final class CaptureOverlayView: NSView {
 
         let key = PresetBadgeCacheKey(preset: activePreset, scale: scale)
         if cachedPresetBadgeKey != key {
-            let presetName = activePreset.displayName
-            let hintText = "   R to change"
+            let presetName = activePreset.localizedDisplayName
+            let hintText = "   " + String(localized: "R to change")
 
             let combined = NSMutableAttributedString(
                 string: presetName,
@@ -1457,7 +1457,7 @@ final class CaptureOverlayView: NSView {
     private func updateDimensionLabel(for rect: CGRect, scale: CGFloat) {
         let widthInt = Int(rect.width.rounded())
         let heightInt = Int(rect.height.rounded())
-        let badgeText = activePreset.badgeText
+        let badgeText = activePreset.isFixedSize ? String(localized: "Fixed") : activePreset.badgeText
         let isFixedSize = activePreset.isFixedSize
 
         let key = DimensionLabelCacheKey(
@@ -1469,7 +1469,7 @@ final class CaptureOverlayView: NSView {
         )
 
         if cachedDimensionLabelKey != key {
-            let text = "\(widthInt) x \(heightInt)" as NSString
+            let text = CaptureDimensions.selection(rect.size) as NSString
             let size = text.size(withAttributes: Self.dimensionTextAttributes)
             let padding: CGFloat = 6
             let textLabelWidth = size.width + padding * 2
@@ -2115,7 +2115,7 @@ final class CaptureOverlayView: NSView {
 
             for preset in ratioPresets {
                 let item = NSMenuItem(
-                    title: preset.displayName,
+                    title: preset.localizedDisplayName,
                     action: #selector(presetMenuItemSelected(_:)),
                     keyEquivalent: ""
                 )
@@ -2138,7 +2138,7 @@ final class CaptureOverlayView: NSView {
 
             for preset in fixedPresets {
                 let item = NSMenuItem(
-                    title: preset.displayName,
+                    title: preset.localizedDisplayName,
                     action: #selector(presetMenuItemSelected(_:)),
                     keyEquivalent: ""
                 )

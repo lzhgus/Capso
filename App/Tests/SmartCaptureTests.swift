@@ -176,6 +176,24 @@ final class SmartCaptureTests: XCTestCase {
         XCTAssertEqual(subtitles, expected)
     }
 
+    func testRecordingHelpMatchesTheCaptureModeAndSelectionUnits() throws {
+        let suite = "CaptureModeHelp.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        let setup = RecordingToolbarState(settings: settings, sourceSize: .init(width: 641, height: 359),
+                                          availableMicDeviceIDs: [])
+        setup.format = .mp4
+        XCTAssertTrue(setup.recordingShortcutHelp.contains("GIF"))
+        setup.format = .gif
+        XCTAssertEqual(setup.recordingShortcutHelp, String(localized: "Press Return to record a silent GIF."))
+        setup.format = .mp4
+        setup.isCameraOnly = true
+        XCTAssertEqual(setup.request(forceGIF: true).profile.format, .mp4)
+        XCTAssertFalse(setup.recordingShortcutHelp.contains("GIF"))
+        XCTAssertTrue(CaptureDimensions.selection(setup.sourceSize).contains("641 × 359 pt"))
+        XCTAssertTrue(CaptureDimensions.output(width: 1282, height: 718).contains("1282 × 718 px"))
+    }
+
     func testReturnKeepsChosenRecordingOptionsAndOptionReturnUsesSilentGIF() throws {
         let suite = "SmartCaptureTests.\(UUID().uuidString)"
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }

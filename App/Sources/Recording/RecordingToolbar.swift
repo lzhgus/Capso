@@ -85,7 +85,7 @@ struct RecordingToolbarView: View {
                             pointPixelScale: displayScale, resolution: state.profile.resolution
                         )
                         Label {
-                            Text(verbatim: "\(size.w) × \(size.h) px")
+                            Text(CaptureDimensions.output(width: size.w, height: size.h))
                                 .monospacedDigit()
                         } icon: {
                             Image(systemName: "viewfinder")
@@ -94,7 +94,11 @@ struct RecordingToolbarView: View {
                 }
                 .buttonStyle(.plain)
                 .font(.system(size: 13, weight: .semibold))
-                .help(state.isCameraOnly ? "Switch Recording Mode" : "Change Area")
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .help(state.isCameraOnly
+                      ? String(localized: "Switch Recording Mode")
+                      : String(localized: "Change Area") + " · " + CaptureDimensions.selection(state.sourceSize))
                 Spacer()
                 if state.format == .mp4 {
                     micMenuButton
@@ -112,11 +116,7 @@ struct RecordingToolbarView: View {
                 cameraMenuButton
                 teleprompterButton
                 Divider().frame(height: 16)
-                Button(action: onCancel) {
-                    Image(systemName: "xmark").frame(width: 24, height: 28)
-                }
-                .buttonStyle(.plain)
-                .help("Cancel")
+                CaptureIconButton(symbol: "xmark", title: String(localized: "Cancel"), shortcut: "Esc", action: onCancel)
             }
             HStack(spacing: 8) {
                 if !state.isCameraOnly {
@@ -145,7 +145,7 @@ struct RecordingToolbarView: View {
                       ? "Long GIFs may use fewer frames to stay within the 600-frame limit."
                       : "Maximum frames per second. Static content may use fewer frames.")
                 if state.format == .mp4 {
-                    Picker("Codec", selection: $state.codec) {
+                    Picker("Video Codec", selection: $state.codec) {
                         Text("H.264").tag(VideoCodec.h264)
                         if VideoCodec.hevc.isHardwareSupported {
                             Text("HEVC").tag(VideoCodec.hevc)
@@ -189,18 +189,15 @@ struct RecordingToolbarView: View {
                 }
                 .buttonStyle(.plain)
                 .fixedSize()
-                .help("Return to record the selected format · ⌥Return for GIF")
+                .help(state.recordingShortcutHelp)
             }
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 15)
         .padding(.vertical, 12)
         .frame(width: 506)
-        .background(Color(white: 0.115).opacity(0.97), in: RoundedRectangle(cornerRadius: 15))
-        .overlay(RoundedRectangle(cornerRadius: 15).stroke(.white.opacity(0.16), lineWidth: 1))
-        .shadow(color: .black.opacity(0.34), radius: 10, y: 4)
+        .captureSurface()
         .padding(12)
-        .environment(\.colorScheme, .dark)
         .onChange(of: state.cameraEnabled) { _, enabled in
             guard !state.isCameraOnly else { return }
             updateCamera(enabled: enabled, deviceID: state.selectedCameraID)
@@ -274,10 +271,11 @@ struct RecordingToolbarView: View {
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .frame(width: 36, height: 30)
+        .frame(width: 36, height: 32)
         .background(state.micEnabled ? .white.opacity(0.15) : .clear)
         .clipShape(RoundedRectangle(cornerRadius: 6))
         .help("Microphone")
+        .accessibilityLabel("Microphone")
     }
 
     private func persistMicSelection() {
@@ -346,10 +344,11 @@ struct RecordingToolbarView: View {
         .id(cameraMenuRevision)
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .frame(width: 36, height: 30)
+        .frame(width: 36, height: 32)
         .background(state.cameraEnabled ? .white.opacity(0.15) : .clear)
         .clipShape(RoundedRectangle(cornerRadius: 6))
         .help("Camera")
+        .accessibilityLabel("Camera")
     }
 
     @ViewBuilder
@@ -386,12 +385,13 @@ struct RecordingToolbarView: View {
             Image(systemName: "text.justify.left")
                 .font(.system(size: 14))
                 .foregroundStyle(state.teleprompterEnabled ? .white : .white.opacity(0.4))
-                .frame(width: 36, height: 30)
+                .frame(width: 36, height: 32)
                 .background(state.teleprompterEnabled ? .white.opacity(0.15) : .clear)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
         }
         .buttonStyle(.plain)
         .help("Teleprompter")
+        .accessibilityLabel("Teleprompter")
     }
 
     @ViewBuilder
@@ -440,12 +440,14 @@ struct RecordingToolbarView: View {
             Image(systemName: icon)
                 .font(.system(size: 14))
                 .foregroundStyle(isOn.wrappedValue ? .white : .white.opacity(0.4))
-                .frame(width: 36, height: 30)
+                .frame(width: 36, height: 32)
                 .background(isOn.wrappedValue ? .white.opacity(0.15) : .clear)
                 .clipShape(RoundedRectangle(cornerRadius: 6))
         }
         .buttonStyle(.plain)
         .help(tooltip)
+        .accessibilityLabel(tooltip)
+        .accessibilityAddTraits(isOn.wrappedValue ? .isSelected : [])
     }
 
     private func micDevices() -> [AVCaptureDevice] {

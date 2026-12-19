@@ -1528,14 +1528,9 @@ private struct AnchoredToolbarStackLayout: Layout {
 // MARK: - Unified Main Bar + Anchored Caret Subbar View
 
 private struct AllInOneUnifiedToolbarView: View {
-    private enum UtilityButtonID: Hashable {
-        case pin, save, close, copy
-    }
-
     @ObservedObject var session: AllInOneAnnotationSession
 
     @State private var slotCenters: [AllInOneToolSlot: CGFloat] = [:]
-    @State private var hoveredUtility: UtilityButtonID?
     @State private var showsColorPopover = false
     @State private var showsSizePopover = false
     @State private var hexDraft = ""
@@ -1671,45 +1666,17 @@ private struct AllInOneUnifiedToolbarView: View {
 
                 barDivider
 
-                utilityIconButton(
-                    id: .pin,
-                    systemName: "pin",
-                    shortcut: "⌘P",
-                    help: String(localized: "Pin selected area (\("⌘P"))"),
-                    action: actions.onPin
+                SelectionResultActions(
+                    hasCanvas: true, onPin: actions.onPin, onSave: actions.onSave,
+                    onCancel: actions.onCancel, onCopy: actions.onCopy
                 )
-                utilityIconButton(
-                    id: .save,
-                    systemName: "square.and.arrow.down",
-                    shortcut: "⌘S",
-                    help: String(localized: "Save selected area (\("⌘S"))"),
-                    action: actions.onSave
-                )
-                utilityIconButton(
-                    id: .close,
-                    systemName: "xmark",
-                    shortcut: "Esc",
-                    help: String(localized: "Cancel (\("Esc"))"),
-                    action: actions.onCancel
-                )
-
-                primaryCopyButton(action: actions.onCopy)
-                    .padding(.leading, 3)
             }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
         .frame(height: 44)
         .fixedSize(horizontal: true, vertical: false)
-        .background(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .fill(.thinMaterial)
-                .shadow(color: .black.opacity(0.32), radius: 10, y: 4)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .stroke(Color.white.opacity(0.16), lineWidth: 0.5)
-        )
+        .captureSurface()
         .coordinateSpace(name: mainBarSpaceName)
         .onPreferenceChange(ToolSlotCenterPreferenceKey.self) { centers in
             slotCenters = centers
@@ -1854,91 +1821,6 @@ private struct AllInOneUnifiedToolbarView: View {
         .focusEffectDisabled()
         .disabled(!isEnabled)
         .help(help)
-    }
-
-    private func utilityIconButton(
-        id: UtilityButtonID,
-        systemName: String,
-        shortcut: String,
-        help: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        let isHovered = hoveredUtility == id
-        return Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 30, height: 30)
-                .background(
-                    RoundedRectangle(cornerRadius: 7.5, style: .continuous)
-                        .fill(isHovered ? Color.white.opacity(0.16) : Color.white.opacity(0.001))
-                )
-                .overlay(alignment: .topTrailing) {
-                    if isHovered {
-                        shortcutPill(shortcut)
-                            .offset(x: 4, y: -6)
-                            .transition(.opacity)
-                    }
-                }
-        }
-        .buttonStyle(.plain)
-        .focusEffectDisabled()
-        .onHover { entering in
-            if entering {
-                hoveredUtility = id
-            } else if hoveredUtility == id {
-                hoveredUtility = nil
-            }
-        }
-        .help(help)
-    }
-
-    private func primaryCopyButton(action: @escaping () -> Void) -> some View {
-        let isHovered = hoveredUtility == .copy
-        return Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: "checkmark")
-                    .font(.system(size: 12, weight: .bold))
-                Text(String(localized: "Copy"))
-                    .font(.system(size: 12, weight: .semibold))
-                    .lineLimit(1)
-            }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 11)
-            .frame(height: 30)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.accentColor.opacity(isHovered ? 0.92 : 1.0))
-            )
-            .overlay(alignment: .topTrailing) {
-                if isHovered {
-                    shortcutPill("⌘C")
-                        .offset(x: 4, y: -6)
-                        .transition(.opacity)
-                }
-            }
-        }
-        .buttonStyle(.plain)
-        .focusEffectDisabled()
-        .onHover { entering in
-            if entering {
-                hoveredUtility = .copy
-            } else if hoveredUtility == .copy {
-                hoveredUtility = nil
-            }
-        }
-        .help(String(localized: "Copy selected area (\("⌘C · ⏎ · ⌘⇧C"))"))
-    }
-
-    private func shortcutPill(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 4)
-            .frame(height: 14)
-            .background(Color.black.opacity(0.72), in: Capsule())
-            .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.5))
-            .allowsHitTesting(false)
     }
 
     // MARK: Anchored Caret Subbar

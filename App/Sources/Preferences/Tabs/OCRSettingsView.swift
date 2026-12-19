@@ -47,7 +47,7 @@ struct TextAndTranslationSettingsView: View {
                     ) {
                         Picker("", selection: $viewModel.translationProvider) {
                             ForEach(TranslationProviderKind.allCases, id: \.rawValue) { provider in
-                                Text(provider.displayName).tag(provider)
+                                Text(provider.captureDisplayName).tag(provider)
                             }
                         }
                         .frame(width: 180)

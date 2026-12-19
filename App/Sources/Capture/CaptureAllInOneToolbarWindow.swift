@@ -8,7 +8,7 @@ import SwiftUI
 @MainActor
 final class CaptureAllInOneToolbarWindow {
     private static let minimumSelectionSize = CGSize(width: 24, height: 24)
-    private static let toolbarCornerRadius: CGFloat = 16
+    private static let toolbarCornerRadius: CGFloat = 13
 
     private(set) var selectionOverlayWindow: NSPanel?
     private(set) weak var selectionOverlayView: AllInOneSelectionOverlayView?
@@ -256,8 +256,8 @@ final class CaptureAllInOneToolbarWindow {
 
     private func toolbarFrame(for selectionRect: CGRect, isLiveDrag: Bool) -> CGRect {
         let margin: CGFloat = 12
-        let toolbarWidth = min(676, screen.visibleFrame.width - margin * 2)
-        let toolbarHeight: CGFloat = 78
+        let toolbarWidth = min(620, screen.visibleFrame.width - margin * 2)
+        let toolbarHeight: CGFloat = 44
 
         let placement = CaptureChromeLayout.unifiedToolbarPlacement(
             selectionRect: selectionRect,
@@ -790,7 +790,7 @@ extension CapturePreset {
             }
             return ratio
         case .fixedSize(let width, let height, let name):
-            let size = "\(width) x \(height)"
+            let size = "\(width) × \(height) px"
             if let name {
                 let localized = name == "Square" ? String(localized: "Square") : name
                 return "\(size) (\(localized))"
@@ -802,10 +802,6 @@ extension CapturePreset {
 
 private struct CaptureAllInOneToolbarView: View {
     private enum ModeAction { case ocr, longCapture, more }
-
-    private enum UtilityAction: Hashable {
-        case annotate, copy, save, pin, cancel
-    }
 
     let state: CaptureAllInOneToolbarState
     let onArea: () -> Void
@@ -827,40 +823,25 @@ private struct CaptureAllInOneToolbarView: View {
     let onCancel: () -> Void
 
     @State private var hoveredMode: ModeAction?
-    @State private var hoveredUtility: UtilityAction?
 
     var body: some View {
         horizontalBar
     }
 
     private var horizontalBar: some View {
-        HStack(spacing: 12) {
-            HStack(spacing: 3) {
-                iconButton("pencil.tip", kind: .annotate, help: "Annotate", action: onAnnotate)
-                selectionActions
-            }
-
+        HStack(spacing: 8) {
+            CaptureIconButton(symbol: "pencil.tip", title: String(localized: "Annotate"), action: onAnnotate)
+            selectionActions
             divider
-
-            HStack(spacing: 8) {
-                dimensionPill
-                presetMenu
-                iconButton("doc.on.doc", kind: .copy, help: "Copy Image and Close", action: onCopy)
-                iconButton("square.and.arrow.down", kind: .save, help: "Save selected area", action: onSave)
-                iconButton("pin", kind: .pin, help: "Pin selected area", action: onPin)
-                iconButton("xmark", kind: .cancel, help: "Cancel", action: onCancel)
-            }
+            dimensionPill
+            presetMenu
+            Spacer(minLength: 0)
+            divider
+            SelectionResultActions(hasCanvas: false, onPin: onPin, onSave: onSave, onCancel: onCancel, onCopy: onCopy)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(toolbarBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(Color.white.opacity(0.16), lineWidth: 0.5)
-        )
-        .environment(\.colorScheme, .dark)
+        .padding(.horizontal, 8)
+        .frame(height: 44)
+        .captureSurface()
         .focusEffectDisabled()
         .onHover { hovering in
             if hovering {
@@ -869,15 +850,10 @@ private struct CaptureAllInOneToolbarView: View {
         }
     }
 
-    private var toolbarBackground: some View {
-        RoundedRectangle(cornerRadius: 16, style: .continuous)
-            .fill(.thinMaterial)
-    }
-
     private var divider: some View {
         Rectangle()
             .fill(Color.white.opacity(0.13))
-            .frame(width: 1, height: 44)
+            .frame(width: 1, height: 20)
     }
 
     private var presetMenu: some View {
@@ -908,7 +884,7 @@ private struct CaptureAllInOneToolbarView: View {
                     .foregroundStyle(.secondary)
             }
             .foregroundStyle(.white)
-            .frame(width: 74, height: 36)
+            .frame(width: 76, height: 32)
             .background(Color.white.opacity(0.11), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -926,18 +902,18 @@ private struct CaptureAllInOneToolbarView: View {
         case .aspectRatio(let width, let height, _):
             return "\(width):\(height)"
         case .fixedSize(let width, let height, let name):
-            return name ?? "\(width)x\(height)"
+            return name ?? "\(width) × \(height)"
         }
     }
 
     private var dimensionPill: some View {
-        Text("\(state.width) x \(state.height)")
-            .font(.system(size: 14, weight: .semibold, design: .monospaced))
+        Text(verbatim: "\(state.width) × \(state.height) pt")
+            .font(.system(size: 12, weight: .medium, design: .monospaced))
             .foregroundStyle(.white)
             .lineLimit(1)
             .minimumScaleFactor(0.75)
             .padding(.horizontal, 10)
-            .frame(width: 132, height: 36)
+            .frame(minWidth: 102, idealWidth: 140, maxWidth: 156, minHeight: 32, maxHeight: 32)
             .background(Color.white.opacity(0.11), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -991,118 +967,13 @@ private struct CaptureAllInOneToolbarView: View {
     }
 
     private func actionLabel(_ kind: ModeAction, icon: String, title: LocalizedStringKey) -> some View {
-        VStack(spacing: 3) {
-            Image(systemName: icon)
-                .font(.system(size: 15, weight: .semibold))
-                .frame(height: 17)
-            Text(title)
-                .font(.system(size: 10, weight: .medium))
-                .lineLimit(1)
-                .allowsTightening(true)
-                .minimumScaleFactor(0.7)
-        }
-        .foregroundStyle(.white)
-        .frame(width: 72, height: 50)
-        .background(hoveredMode == kind ? Color.white.opacity(0.16) : .clear,
-                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .contentShape(Rectangle())
-    }
-
-    private func iconButton(
-        _ systemName: String,
-        kind: UtilityAction,
-        help: LocalizedStringKey,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 36, height: 36)
-                .background(utilityBackground(kind), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(Color.white.opacity(0.08), lineWidth: 0.5)
-                )
-                .overlay(alignment: .topTrailing) {
-                    if hoveredUtility == kind, let shortcut = utilityShortcut(for: kind) {
-                        UtilityShortcutBadge(text: shortcut)
-                            .offset(x: 5, y: -5)
-                            .transition(.opacity)
-                    }
-                }
-        }
-        .buttonStyle(.plain)
-        .onHover { hoveredUtility = $0 ? kind : nil }
-        .help(utilityHelp(for: kind, fallback: help))
-    }
-
-    private func utilityBackground(_ kind: UtilityAction) -> Color {
-        hoveredUtility == kind ? Color.white.opacity(0.18) : Color.white.opacity(0.11)
-    }
-
-    private func utilityShortcut(for kind: UtilityAction) -> String? {
-        switch kind {
-        case .copy:
-            return "⌘C"
-        case .save:
-            return "⌘S"
-        case .pin:
-            return "⌘P"
-        case .cancel:
-            return "Esc"
-        case .annotate:
-            return nil
-        }
-    }
-
-    /// Shortcut string used inside the hover tooltip. Copy advertises every
-    /// binding that maps to copy-and-close — ⌘C (falls back when no annotation
-    /// object is selected), Return, and ⌘⇧C — so users can discover the
-    /// alternatives without having to guess (issue #237).
-    private func utilityHelpShortcut(for kind: UtilityAction) -> String? {
-        switch kind {
-        case .copy:
-            return "⌘C · ⏎ · ⌘⇧C"
-        case .save, .pin, .cancel, .annotate:
-            return utilityShortcut(for: kind)
-        }
-    }
-
-    private func utilityHelp(for kind: UtilityAction, fallback: LocalizedStringKey) -> Text {
-        guard let shortcut = utilityHelpShortcut(for: kind) else {
-            return Text(fallback)
-        }
-
-        switch kind {
-        case .copy:
-            return Text(String(localized: "Copy selected area (\(shortcut))"))
-        case .save:
-            return Text(String(localized: "Save selected area (\(shortcut))"))
-        case .pin:
-            return Text(String(localized: "Pin selected area (\(shortcut))"))
-        case .cancel:
-            return Text(String(localized: "Cancel (\(shortcut))"))
-        case .annotate:
-            return Text(fallback)
-        }
-    }
-
-}
-
-private struct UtilityShortcutBadge: View {
-    let text: String
-
-    var body: some View {
-        Text(text)
-            .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+        Image(systemName: icon)
+            .font(.system(size: 14, weight: .medium))
             .foregroundStyle(.white)
-            .lineLimit(1)
-            .padding(.horizontal, 4)
-            .frame(height: 14)
-            .background(Color.black.opacity(0.62), in: Capsule())
-            .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.5))
-            .allowsHitTesting(false)
+            .frame(width: 32, height: 32)
+            .background(hoveredMode == kind ? Color.white.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
+            .accessibilityLabel(title)
     }
 }
 
@@ -1252,7 +1123,7 @@ final class AllInOneSelectionOverlayView: NSView {
     }
 
     private func updateAccessibilityValue(postNotification: Bool) {
-        setAccessibilityValue(CaptureSelectionChromeLayout.dimensionText(for: selectionRect.size))
+        setAccessibilityValue(CaptureDimensions.selection(selectionRect.size))
         if postNotification {
             NSAccessibility.post(element: self, notification: .valueChanged)
         }
@@ -1784,7 +1655,7 @@ final class AllInOneSelectionOverlayView: NSView {
     }
 
     private func syncDimensionHUDLayers(selectionRect: CGRect, backingScale: CGFloat) {
-        let text = CaptureSelectionChromeLayout.dimensionText(for: selectionRect.size)
+        let text = CaptureDimensions.selection(selectionRect.size)
         let font = NSFont.safeMonospacedDigitSystemFont(ofSize: 12, weight: .semibold)
         let attributes: [NSAttributedString.Key: Any] = [
             .font: font,

@@ -1,5 +1,6 @@
 // App/Sources/Translation/TranslationCoordinator.swift
 import AppKit
+import KeyboardShortcuts
 import SwiftUI
 import Foundation
 import Observation
@@ -35,7 +36,7 @@ struct TranslationRequestGeneration {
 final class TranslationCoordinator {
     private let settings: AppSettings
     private var overlayWindows: [CaptureOverlayWindow] = []
-    private var onboardingWindow: TranslationOnboardingWindow?
+    private var onboardingWindow: CaptureGuideWindow?
     private var typedInputWindow: TypedTranslationInputWindow?
     private var resultWindow: TranslationResultWindow?
     private var toastWindow: ToastWindow?
@@ -50,7 +51,7 @@ final class TranslationCoordinator {
 
     func startCaptureAndTranslate() {
         if !settings.translationOnboardingShown {
-            showOnboarding { [weak self] in self?.beginCaptureFlow() }
+            showOnboarding(.capture) { [weak self] in self?.beginCaptureFlow() }
         } else {
             beginCaptureFlow()
         }
@@ -58,7 +59,7 @@ final class TranslationCoordinator {
 
     func translateSelectedText() {
         if !settings.translationOnboardingShown {
-            showOnboarding { [weak self] in self?.beginSelectedTextFlow() }
+            showOnboarding(.selection) { [weak self] in self?.beginSelectedTextFlow() }
         } else {
             beginSelectedTextFlow()
         }
@@ -88,7 +89,7 @@ final class TranslationCoordinator {
     ///   card back to the primary.
     func translate(image: CGImage, anchorScreen: NSScreen? = nil) {
         if !settings.translationOnboardingShown {
-            showOnboarding { [weak self] in
+            showOnboarding(.image) { [weak self] in
                 self?.startImageTranslation(image: image, anchor: nil, anchorScreen: anchorScreen)
             }
         } else {
@@ -391,17 +392,33 @@ final class TranslationCoordinator {
 
     // MARK: - Onboarding
 
-    private func showOnboarding(then action: @escaping () -> Void) {
-        onboardingWindow = TranslationOnboardingWindow(onDismiss: { [weak self] in
+    private func guide(for input: CaptureGuide.TextInput) -> CaptureGuide {
+        let shortcut: KeyboardShortcuts.Name? = switch input {
+        case .capture: .captureAndTranslate
+        case .selection: .translateSelectedText
+        case .image: nil
+        }
+        return .translation(
+            input, provider: settings.translationProvider, autoCopy: settings.translationAutoCopy,
+            shortcut: shortcut.flatMap { KeyboardShortcuts.getShortcut(for: $0)?.description }
+        )
+    }
+
+    private func showOnboarding(_ input: CaptureGuide.TextInput, then action: @escaping () -> Void) {
+        onboardingWindow?.close()
+        let current = guide(for: input)
+        let window = CaptureGuideWindow(guide: current) { [weak self] in
             guard let self else { return }
-            self.settings.translationOnboardingShown = true
-            self.onboardingWindow?.close()
-            self.onboardingWindow = nil
-            DispatchQueue.main.async {
-                action()
+            guard current == guide(for: input) else {
+                showOnboarding(input, then: action)
+                return
             }
-        })
-        onboardingWindow?.show()
+            settings.translationOnboardingShown = true
+            DispatchQueue.main.async { action() }
+        }
+        window.onClose = { [weak self] in self?.onboardingWindow = nil }
+        onboardingWindow = window
+        window.show()
     }
 
     // MARK: - Helpers

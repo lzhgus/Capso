@@ -4,11 +4,6 @@ import SwiftUI
 import SharedKit
 
 /// Floating countdown overlay shown during a Self-Timer capture.
-///
-/// Visual design (see docs / design spec): rounded-square HUD using
-/// `.regularMaterial` vibrancy, monochrome progress ring draining clockwise,
-/// SF Rounded numeric digit driven by `.contentTransition(.numericText)`.
-/// Adapts to light / dark with the system; never branded with accent color.
 @MainActor
 final class SelfTimerHUD {
     private var panel: SelfTimerPanel?
@@ -73,7 +68,7 @@ final class SelfTimerHUD {
 
         showSelectionBorder(rect: selectionRect, screen: screen)
 
-        let size = NSSize(width: 108, height: 108)
+        let size = CountdownView.size
         let origin = Self.resolveOrigin(savedPosition: savedPosition, screen: screen, hudSize: size)
 
         let panel = SelfTimerPanel(
@@ -94,7 +89,6 @@ final class SelfTimerHUD {
 
         let host = NSHostingView(rootView: SelfTimerHUDView(
             viewModel: viewModel,
-            hudSize: size,
             onCancel: { [weak self] in self?.cancelByUser() },
             onDragEnded: { [weak self] newOrigin in
                 self?.positionPersist?(newOrigin)
@@ -110,7 +104,7 @@ final class SelfTimerHUD {
         panel.alphaValue = 0
         panel.orderFrontRegardless()
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.18
+            ctx.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.18
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
             panel.animator().alphaValue = 1.0
         }
@@ -123,9 +117,7 @@ final class SelfTimerHUD {
                 try? await Task.sleep(for: .seconds(1))
                 if Task.isCancelled || self.panel == nil { return }
                 let next = duration - tick
-                withAnimation(.snappy(duration: 0.28)) {
-                    self.viewModel.remaining = next
-                }
+                self.viewModel.remaining = next
                 // Tick on every beat *except* the final one — at t=0 the
                 // shutter sound from CaptureCoordinator takes over.
                 if next > 0 && self.playTickSound {
@@ -222,7 +214,7 @@ final class SelfTimerHUD {
         }
         let border = borderPanel
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.14
+            ctx.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.14
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
             panel.animator().alphaValue = 0
             border?.animator().alphaValue = 0
@@ -365,7 +357,6 @@ final class SelfTimerViewModel {
 
 private struct SelfTimerHUDView: View {
     let viewModel: SelfTimerViewModel
-    let hudSize: NSSize
     let onCancel: () -> Void
     /// Called when a drag finishes, with the new bottom-left origin in screen
     /// coordinates (matching NSWindow.frame.origin convention).
@@ -374,59 +365,14 @@ private struct SelfTimerHUDView: View {
     @State private var isHovering = false
 
     var body: some View {
-        ZStack {
-            // Backdrop: rounded square with vibrancy + thin inner edge.
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .fill(.regularMaterial)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
-                )
-                .shadow(color: Color.black.opacity(0.18), radius: 20, x: 0, y: 8)
-
-            // Progress ring + digit.
-            TimelineView(.animation) { context in
-                let elapsed = context.date.timeIntervalSince(viewModel.startDate)
-                let progress = max(0, min(1, 1 - elapsed / viewModel.totalDuration))
-
-                ZStack {
-                    Circle()
-                        .stroke(Color.primary.opacity(0.12), lineWidth: 3)
-                        .frame(width: 80, height: 80)
-
-                    Circle()
-                        .trim(from: 0, to: progress)
-                        .stroke(
-                            Color.primary.opacity(0.85),
-                            style: StrokeStyle(lineWidth: 3, lineCap: .round)
-                        )
-                        .frame(width: 80, height: 80)
-                        .rotationEffect(.degrees(-90))
-
-                    Group {
-                        if isHovering {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 28, weight: .semibold))
-                                .foregroundStyle(.primary.opacity(0.6))
-                        } else {
-                            Text("\(viewModel.remaining)")
-                                .font(.system(size: 44, weight: .semibold, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundStyle(.primary)
-                                .contentTransition(.numericText(countsDown: true))
-                        }
-                    }
-                    .transition(.opacity)
-                }
-            }
-        }
-        .frame(width: hudSize.width, height: hudSize.height)
+        CountdownView(
+            value: viewModel.remaining, duration: viewModel.totalDuration,
+            startDate: viewModel.startDate, isRecording: false, showCancel: isHovering
+        )
         .overlay(WindowDragHandle(onTap: onCancel, onDragEnded: onDragEnded))
-        .onHover { hovering in
-            withAnimation(.easeOut(duration: 0.12)) { isHovering = hovering }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text("Self-timer countdown"))
-        .accessibilityValue(Text("\(viewModel.remaining) seconds remaining"))
+        .onHover { isHovering = $0 }
+        .accessibilityAddTraits(.isButton)
+        .accessibilityHint("Click to cancel")
+        .accessibilityAction { onCancel() }
     }
 }

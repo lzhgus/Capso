@@ -11,32 +11,33 @@ final class CountdownWindow: NSPanel {
     init(selectionRect: CGRect, screen: NSScreen) {
         self.value = ValueHolder(value: 3)
 
-        let windowSize: CGFloat = 120
+        let size = CountdownView.size
         let screenFrame = screen.frame
 
         // Position centered horizontally on the selection, just above it.
         // selectionRect uses CG (top-left origin) coordinates relative to the screen.
         let viewY = screenFrame.height - selectionRect.minY  // top of selection in NS coords
-        let x = screenFrame.origin.x + selectionRect.midX - windowSize / 2
+        let x = screenFrame.origin.x + selectionRect.midX - size.width / 2
         let y = screenFrame.origin.y + viewY + 20  // 20pt above selection top
 
         // Clamp to screen bounds
-        let clampedX = max(screenFrame.minX + 8, min(x, screenFrame.maxX - windowSize - 8))
-        let clampedY = max(screenFrame.minY + 8, min(y, screenFrame.maxY - windowSize - 8))
+        let clampedX = max(screenFrame.minX + 8, min(x, screenFrame.maxX - size.width - 8))
+        let clampedY = max(screenFrame.minY + 8, min(y, screenFrame.maxY - size.height - 8))
 
         super.init(
-            contentRect: NSRect(x: clampedX, y: clampedY, width: windowSize, height: windowSize),
+            contentRect: NSRect(x: clampedX, y: clampedY, width: size.width, height: size.height),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
 
+        self.animationBehavior = .none
         self.level = .floating
         self.isOpaque = false
         self.backgroundColor = .clear
         self.hasShadow = false
         self.ignoresMouseEvents = true
-        self.collectionBehavior = [.canJoinAllSpaces, .transient]
+        self.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         self.sharingType = .none
         self.hidesOnDeactivate = false
 
@@ -48,6 +49,8 @@ final class CountdownWindow: NSPanel {
     /// Each tick takes ~1 second.
     func runCountdown(completion: @escaping @MainActor () -> Void) {
         countdownTask?.cancel()
+        value.startDate = Date()
+        value.value = 3
         self.orderFrontRegardless()
 
         countdownTask = Task { @MainActor [weak self] in
@@ -55,9 +58,7 @@ final class CountdownWindow: NSPanel {
 
             do {
                 for number in [3, 2, 1] {
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
-                        self.value.value = number
-                    }
+                    self.value.value = number
                     try await Task.sleep(for: .seconds(1))
                 }
             } catch {
@@ -80,6 +81,7 @@ final class CountdownWindow: NSPanel {
 
     @MainActor
     final class ValueHolder: ObservableObject {
+        @Published var startDate = Date()
         @Published var value: Int
         init(value: Int) { self.value = value }
     }
@@ -89,6 +91,6 @@ private struct CountdownContent: View {
     @ObservedObject var holder: CountdownWindow.ValueHolder
 
     var body: some View {
-        CountdownView(value: holder.value)
+        CountdownView(value: holder.value, startDate: holder.startDate)
     }
 }

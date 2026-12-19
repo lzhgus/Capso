@@ -143,8 +143,7 @@ final class PanelFocusPolicyTests: XCTestCase {
 
         let panels: [(String, NSPanel)] = [
             ("OCROverlayWindow", OCROverlayWindow(image: try makeCGImage(), regions: [], anchorScreen: context.screen)),
-            ("OCROnboardingWindow", OCROnboardingWindow(onDismiss: {})),
-            ("TranslationOnboardingWindow", TranslationOnboardingWindow(onDismiss: {})),
+            ("CaptureGuideWindow", CaptureGuideWindow(guide: .recognition(.instant), onContinue: {})),
         ]
 
         for (name, panel) in panels {
@@ -153,6 +152,32 @@ final class PanelFocusPolicyTests: XCTestCase {
             XCTAssertTrue(panel.styleMask.contains(.titled), "\(name) should remain a titled panel")
             XCTAssertTrue(panel.canBecomeKey, "\(name) should be able to become key")
         }
+    }
+
+    func testGuideMatchesInputProviderShortcutAndCopyPolicy() {
+        for provider in TranslationProviderKind.allCases {
+            let manual = CaptureGuide.translation(.capture, provider: provider, autoCopy: false, shortcut: nil)
+            let auto = CaptureGuide.translation(.selection, provider: provider, autoCopy: true, shortcut: "⇧⌘7")
+            let image = CaptureGuide.translation(.image, provider: provider, autoCopy: false, shortcut: "⇧⌘7")
+            XCTAssertNil(manual.shortcut)
+            XCTAssertEqual(auto.shortcut, "⇧⌘7")
+            XCTAssertNil(image.shortcut)
+            XCTAssertNotEqual(manual.steps[0], image.steps[0])
+            XCTAssertNotEqual(manual.steps[0], auto.steps[0])
+            XCTAssertEqual(manual.steps[1].title, provider.captureDisplayName)
+            XCTAssertEqual(manual.steps[1].symbol, provider == .apple ? "cpu" : provider == .custom ? "network" : "cloud")
+            XCTAssertEqual(manual.steps[1], auto.steps[1])
+            XCTAssertNotEqual(manual.steps[2].detail, auto.steps[2].detail)
+            if provider != .apple {
+                XCTAssertNotEqual(manual.steps[1].detail, String(localized: "Translation runs on this Mac."))
+            }
+        }
+        let instant = CaptureGuide.recognition(.instant, shortcut: "⌘8")
+        let visual = CaptureGuide.recognition(.visual, shortcut: "⌘8")
+        XCTAssertEqual(instant.shortcut, "⌘8")
+        XCTAssertNil(visual.shortcut)
+        XCTAssertEqual(instant.steps[1], visual.steps[1])
+        XCTAssertNotEqual(instant.steps[2], visual.steps[2])
     }
 
     // MARK: - Helpers

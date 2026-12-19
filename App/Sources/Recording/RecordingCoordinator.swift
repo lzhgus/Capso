@@ -1012,7 +1012,7 @@ final class RecordingCoordinator {
     func recordMarker(at time: TimeInterval) -> RecordingMarker {
         let clampedTime = max(0, time)
         let index = recordedMarkers.count + 1
-        let marker = RecordingMarker(time: clampedTime, label: "Marker \(index)")
+        let marker = RecordingMarker(time: clampedTime, label: String(localized: "Marker \(index)"))
         recordedMarkers.append(marker)
         flashMarkerHUD(index: index, timestamp: clampedTime)
         return marker

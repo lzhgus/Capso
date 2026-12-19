@@ -70,8 +70,8 @@ final class RecordingSelectionModeWindow: NSPanel {
         self.canUseLastArea = canUseLastArea
         self.selectedMode = selectedMode
 
-        let size = NSSize(width: 630, height: 68)
         let visible = screen.visibleFrame
+        let size = NSSize(width: min(630, visible.width - 24), height: 48)
         let frame = NSRect(
             x: visible.midX - size.width / 2,
             y: visible.maxY - size.height - 24,
@@ -94,7 +94,10 @@ final class RecordingSelectionModeWindow: NSPanel {
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
 
-        contentView = makeContentView()
+        let host = makeContentView()
+        contentView = host
+        let width = min(visible.width - 24, max(size.width, ceil(host.fittingSize.width)))
+        setFrame(NSRect(x: visible.midX - width / 2, y: frame.minY, width: width, height: size.height), display: false)
     }
 
     override var canBecomeKey: Bool { true }
@@ -157,6 +160,7 @@ final class RecordingSelectionModeWindow: NSPanel {
             canUseLastArea: canUseLastArea,
             onSelect: { [weak self] mode in self?.selectMode(mode) }
         ))
+        view.sizingOptions = []
         view.addTrackingArea(NSTrackingArea(
             rect: .zero,
             options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
@@ -178,43 +182,45 @@ private struct RecordingSelectionModeRail: View {
     let onSelect: (RecordingSelectionMode) -> Void
 
     var body: some View {
+        ViewThatFits(in: .horizontal) {
+            modes(showTitle: true)
+            modes(showTitle: false)
+        }
+        .padding(8)
+        .captureSurface()
+    }
+
+    private func modes(showTitle: Bool) -> some View {
         HStack(spacing: 4) {
             ForEach(RecordingSelectionMode.allCases, id: \.self) { mode in
-                let isSelected = selectedMode == mode
-                let foregroundColor: Color = isSelected ? .white : .primary
-                let shortcutColor: Color = isSelected ? .white.opacity(0.72) : .secondary
-                let backgroundColor: Color = isSelected ? .accentColor : .clear
-
-                Button {
-                    onSelect(mode)
-                } label: {
-                    HStack(spacing: 7) {
+                let selected = selectedMode == mode
+                let unavailable = mode == .lastArea && !canUseLastArea
+                Button { onSelect(mode) } label: {
+                    HStack(spacing: 6) {
                         Image(systemName: mode.systemImage)
                             .font(.system(size: 13, weight: .semibold))
-                        Text(mode.title)
-                            .font(.system(size: 12, weight: .medium))
-                            .lineLimit(1)
-                        Text(mode.shortcut)
+                        if showTitle {
+                            Text(mode.title).font(.system(size: 12, weight: .medium)).fixedSize()
+                        }
+                        Text(verbatim: mode.shortcut)
+                            .fixedSize()
                             .font(.system(size: 10, weight: .medium, design: .monospaced))
-                            .foregroundStyle(shortcutColor)
+                            .foregroundStyle(.white.opacity(0.72))
                     }
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .foregroundStyle(foregroundColor)
-                    .background(
-                        backgroundColor,
-                        in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    )
-                    .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .padding(.horizontal, 10)
+                    .frame(maxWidth: .infinity, minHeight: 32)
+                    .foregroundStyle(.white)
+                    .background(selected ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 8))
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(RecordingModeButtonStyle())
-                .disabled(mode == .lastArea && !canUseLastArea)
-                .help(mode == .lastArea && !canUseLastArea ? "Record an area once to enable Last Area" : "")
+                .disabled(unavailable)
+                .opacity(unavailable ? 0.42 : 1)
+                .accessibilityLabel(mode.title)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .help(unavailable ? Text("Record an area once to enable Last Area") : Text(mode.title))
             }
         }
-        .padding(6)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .shadow(color: .black.opacity(0.24), radius: 18, y: 6)
-        .padding(.horizontal, 2)
     }
 }
 
@@ -225,6 +231,6 @@ private struct RecordingModeButtonStyle: ButtonStyle {
         configuration.label
             .opacity(configuration.isPressed ? 0.86 : 1)
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }

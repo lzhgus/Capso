@@ -1,5 +1,6 @@
 // App/Sources/OCR/OCRCoordinator.swift
 import AppKit
+import KeyboardShortcuts
 import Observation
 import os.log
 import CaptureKit
@@ -13,7 +14,7 @@ private let logger = Logger(subsystem: "com.awesomemacapps.capso", category: "OC
 final class OCRCoordinator {
     private let settings: AppSettings
     private var overlayWindows: [CaptureOverlayWindow] = []
-    private var onboardingWindow: OCROnboardingWindow?
+    private var onboardingWindow: CaptureGuideWindow?
     private var ocrOverlayWindow: OCROverlayWindow?
     private var toastWindow: ToastWindow?
 
@@ -25,7 +26,7 @@ final class OCRCoordinator {
 
     func startInstantOCR() {
         if !settings.ocrOnboardingShown {
-            showOnboarding { [weak self] in
+            showOnboarding(.instant) { [weak self] in
                 self?.beginInstantOCRFlow()
             }
         } else {
@@ -115,7 +116,7 @@ final class OCRCoordinator {
     ///   (e.g. menu-bar invocation with no prior anchor).
     func startVisualOCR(image: CGImage, anchorScreen: NSScreen? = nil) {
         if !settings.ocrOnboardingShown {
-            showOnboarding { [weak self] in
+            showOnboarding(.visual) { [weak self] in
                 self?.beginVisualOCR(image: image, anchorScreen: anchorScreen)
             }
         } else {
@@ -155,20 +156,16 @@ final class OCRCoordinator {
 
     // MARK: - Onboarding
 
-    private func showOnboarding(then action: @escaping () -> Void) {
-        // Tear down any existing panel first (same pattern as showOCROverlay):
-        // re-triggering OCR while onboarding is still open would otherwise
-        // orphan the old panel with its repeatForever animations running.
+    private func showOnboarding(_ mode: CaptureGuide.RecognitionMode, then action: @escaping () -> Void) {
         onboardingWindow?.close()
-        onboardingWindow = OCROnboardingWindow(onDismiss: { [weak self] in
+        let shortcut = KeyboardShortcuts.getShortcut(for: .captureText)?.description
+        let window = CaptureGuideWindow(guide: .recognition(mode, shortcut: shortcut)) { [weak self] in
             self?.settings.ocrOnboardingShown = true
-            self?.onboardingWindow?.close()
             action()
-        })
-        onboardingWindow?.onClose = { [weak self] in
-            self?.onboardingWindow = nil
         }
-        onboardingWindow?.show()
+        window.onClose = { [weak self] in self?.onboardingWindow = nil }
+        onboardingWindow = window
+        window.show()
     }
 
     // MARK: - Helpers

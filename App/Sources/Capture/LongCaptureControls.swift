@@ -46,9 +46,7 @@ struct LongCaptureControls: View {
         .multilineTextAlignment(.center)
         .padding(8)
         .fixedSize()
-        .background(.ultraThinMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .environment(\.colorScheme, .dark)
+        .captureSurface()
         .onGeometryChange(for: CGSize.self, of: { $0.size }) { onSizeChange($0) }
     }
 
@@ -224,8 +222,7 @@ struct LongCapturePreview: View {
                     .background(.bar)
             }
         }
-        .background(.ultraThinMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .environment(\.colorScheme, .dark)
+        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .captureSurface()
     }
 }

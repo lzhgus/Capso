@@ -349,6 +349,7 @@ final class LongCaptureBorderView: NSView {
 
         updateBorderPath()
 
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
         let dashAnimation = CABasicAnimation(keyPath: "lineDashPhase")
         dashAnimation.fromValue = 0
         dashAnimation.toValue = -10

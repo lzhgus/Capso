@@ -109,6 +109,12 @@ final class RecordingToolbarState {
         }
     }
 
+    var recordingShortcutHelp: String {
+        if isCameraOnly { return String(localized: "Press Return to record the camera in MP4.") }
+        if format == .gif { return String(localized: "Press Return to record a silent GIF.") }
+        return String(localized: "Return to record the selected format · ⌥Return for GIF")
+    }
+
     func request(forceGIF: Bool = false) -> RecordingRequest {
         let chosen = (forceGIF && !isCameraOnly) ? gif : profile
         let withAudio = chosen.format == .mp4

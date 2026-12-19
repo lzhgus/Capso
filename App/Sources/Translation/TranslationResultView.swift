@@ -281,7 +281,7 @@ struct TranslationResultView: View {
 
     private func footer(copiedMessage: String?) -> some View {
         HStack {
-            Text(provider.displayName)
+            Text(provider.captureDisplayName)
                 .font(.system(size: 10))
                 .foregroundStyle(.tertiary)
             if let copiedMessage {
