@@ -224,7 +224,7 @@ struct ScreenshotSettingsView: View {
                     ForEach(Array(aspectRatios.enumerated()), id: \.element.id) { index, preset in
                         let isHidden = viewModel.hiddenBuiltinPresets.contains(preset)
                         SettingRow(
-                            label: LocalizedStringKey(preset.displayName),
+                            label: "\(preset.localizedDisplayName(isBuiltIn: true))",
                             showDivider: index > 0
                         ) {
                             Toggle("", isOn: Binding(
@@ -246,7 +246,7 @@ struct ScreenshotSettingsView: View {
                     ForEach(Array(CapturePreset.builtinFixedSizes.enumerated()), id: \.element.id) { index, preset in
                         let isHidden = viewModel.hiddenBuiltinPresets.contains(preset)
                         SettingRow(
-                            label: LocalizedStringKey(preset.displayName),
+                            label: "\(preset.localizedDisplayName(isBuiltIn: true))",
                             showDivider: true
                         ) {
                             Toggle("", isOn: Binding(
@@ -265,13 +265,15 @@ struct ScreenshotSettingsView: View {
                     }
 
                     // Custom presets
-                    ForEach(viewModel.customCapturePresets) { preset in
+                    ForEach(Array(viewModel.customCapturePresets.enumerated()), id: \.offset) { _, preset in
                         SettingRow(
-                            label: LocalizedStringKey(preset.displayName),
+                            label: "\(preset.localizedDisplayName(isBuiltIn: false))",
                             showDivider: true
                         ) {
                             Button {
-                                viewModel.customCapturePresets.removeAll { $0.id == preset.id }
+                                if let index = viewModel.customCapturePresets.firstIndex(of: preset) {
+                                    viewModel.customCapturePresets.remove(at: index)
+                                }
                             } label: {
                                 Image(systemName: "minus.circle.fill")
                                     .foregroundStyle(.red)

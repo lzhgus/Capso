@@ -1332,8 +1332,8 @@ final class CaptureCoordinator {
         dismissAllInOneToolbar()
         isAllInOneActionInFlight = false
 
-        let visiblePresets = settings.capturePresetsEnabled ? settings.visiblePresets : [.freeform]
-        let activePreset = settings.capturePresetsEnabled ? settings.capturePreset : .freeform
+        let visiblePresets = settings.capturePresetsEnabled ? settings.visiblePresetChoices : [.freeform]
+        let activePreset = settings.capturePresetsEnabled ? settings.capturePresetChoice : .freeform
         let toolbar = CaptureAllInOneToolbarWindow(
             selectionRect: selectionRect,
             screen: screen,
@@ -1343,7 +1343,7 @@ final class CaptureCoordinator {
         )
         toolbar.onPresetChanged = { [weak self] preset in
             guard let self, self.settings.capturePresetsEnabled else { return }
-            self.settings.capturePreset = preset
+            self.settings.capturePresetChoice = preset
         }
         toolbar.onArea = { [weak self] _ in
             guard let self, !self.isAllInOneActionInFlight else { return }

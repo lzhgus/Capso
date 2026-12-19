@@ -956,7 +956,10 @@ public final class AppSettings: @unchecked Sendable {
 
     public var capturePreset: CapturePreset {
         get { codable(CapturePreset.self, forKey: "capturePreset") ?? .freeform }
-        set { setCodable(newValue, forKey: "capturePreset") }
+        set {
+            defaults.removeObject(forKey: "capturePresetCustomIndex")
+            setCodable(newValue, forKey: "capturePreset")
+        }
     }
 
     public var customCapturePresets: [CapturePreset] {
@@ -969,11 +972,32 @@ public final class AppSettings: @unchecked Sendable {
         set { setCodable(newValue, forKey: "hiddenBuiltinPresets") }
     }
 
-    /// All visible presets in display order: visible built-ins then custom.
     public var visiblePresets: [CapturePreset] {
+        visiblePresetChoices.map(\.preset)
+    }
+
+    public var visiblePresetChoices: [CapturePreset.Choice] {
         let hidden = hiddenBuiltinPresets
         let builtins = CapturePreset.allBuiltins.filter { !hidden.contains($0) }
-        return builtins + customCapturePresets
+        return builtins.map { .init(preset: $0, customIndex: nil) }
+            + customCapturePresets.enumerated().map { .init(preset: $0.element, customIndex: $0.offset) }
+    }
+
+    /// Keep the original value for older settings. The index disambiguates identical menu items.
+    public var capturePresetChoice: CapturePreset.Choice {
+        get {
+            let preset = capturePreset
+            let choices = visiblePresetChoices.filter { $0.preset == preset }
+            if let index = defaults.object(forKey: "capturePresetCustomIndex") as? Int,
+               let custom = choices.first(where: { $0.customIndex == index }) ?? choices.first(where: { !$0.isBuiltIn }) {
+                return custom
+            }
+            return choices.first ?? .init(preset: preset, customIndex: nil)
+        }
+        set {
+            defaults.set(newValue.customIndex, forKey: "capturePresetCustomIndex")
+            setCodable(newValue.preset, forKey: "capturePreset")
+        }
     }
 
     /// Extra key that, with Shift, grows a 1:1 selection from the click center.

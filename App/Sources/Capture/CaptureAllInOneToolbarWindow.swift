@@ -21,14 +21,14 @@ final class CaptureAllInOneToolbarWindow {
     private var localSelectionMouseMonitor: Any?
     private var screenLocalSelectionRect: CGRect
     private let toolbarState: CaptureAllInOneToolbarState
-    private let presets: [CapturePreset]
-    private var activePreset: CapturePreset
+    private let presets: [CapturePreset.Choice]
+    private var activePreset: CapturePreset.Choice
     private let frozenImage: CGImage?
     private var fallbackToolbarEdge: CaptureToolbarEdge?
 
     let screen: NSScreen
 
-    var onPresetChanged: ((CapturePreset) -> Void)?
+    var onPresetChanged: ((CapturePreset.Choice) -> Void)?
     var onArea: ((CGRect) -> Void)?
     enum LongCapture { case scrolling, subtitles }
     enum ImageAction { case translate, share }
@@ -53,8 +53,8 @@ final class CaptureAllInOneToolbarWindow {
     init(
         selectionRect: CGRect,
         screen: NSScreen,
-        presets: [CapturePreset],
-        activePreset: CapturePreset,
+        presets: [CapturePreset.Choice],
+        activePreset: CapturePreset.Choice,
         frozenImage: CGImage? = nil
     ) {
         let visiblePresets = presets.isEmpty ? [.freeform] : presets
@@ -158,7 +158,7 @@ final class CaptureAllInOneToolbarWindow {
             frame: CGRect(origin: .zero, size: screen.frame.size),
             selectionRect: screenLocalSelectionRect,
             minSelectionSize: Self.minimumSelectionSize,
-            activePreset: activePreset
+            activePreset: activePreset.preset
         )
         // Start idle (no tool selected): dragging inside moves the selection directly.
         // Switches to pass-through once the user activates any annotation tool.
@@ -338,12 +338,12 @@ final class CaptureAllInOneToolbarWindow {
         }
     }
 
-    private func applyPreset(_ preset: CapturePreset) {
+    private func applyPreset(_ preset: CapturePreset.Choice) {
         activePreset = preset
         toolbarState.activePreset = preset
-        selectionOverlayView?.setActivePreset(preset)
+        selectionOverlayView?.setActivePreset(preset.preset)
 
-        let fittedRect = alignedSelectionRect(fittedSelectionRect(for: preset))
+        let fittedRect = alignedSelectionRect(fittedSelectionRect(for: preset.preset))
         screenLocalSelectionRect = fittedRect
         selectionOverlayView?.setSelectionRect(fittedRect)
         updateToolbarState()
@@ -771,10 +771,10 @@ private final class AllInOneToolbarHostingView<Content: View>: NSHostingView<Con
 private final class CaptureAllInOneToolbarState {
     var width: Int
     var height: Int
-    let presets: [CapturePreset]
-    var activePreset: CapturePreset
+    let presets: [CapturePreset.Choice]
+    var activePreset: CapturePreset.Choice
 
-    init(selectionRect: CGRect, presets: [CapturePreset], activePreset: CapturePreset) {
+    init(selectionRect: CGRect, presets: [CapturePreset.Choice], activePreset: CapturePreset.Choice) {
         self.width = max(1, Int(selectionRect.width.rounded()))
         self.height = max(1, Int(selectionRect.height.rounded()))
         self.presets = presets
@@ -782,19 +782,19 @@ private final class CaptureAllInOneToolbarState {
     }
 }
 
+extension CapturePreset.Choice {
+    var localizedDisplayName: String { preset.localizedDisplayName(isBuiltIn: isBuiltIn) }
+}
+
 extension CapturePreset {
-    var localizedDisplayName: String {
+    func localizedDisplayName(isBuiltIn: Bool) -> String {
         switch self {
         case .freeform:
             return String(localized: "Free")
-        case .aspectRatio(let width, let height, let name):
-            let ratio = "\(width):\(height)"
-            if let name {
-                let localized = CapturePreset.builtinAspectRatios.contains(self) && name == "Square"
-                    ? String(localized: "Square") : name
-                return "\(ratio) (\(localized))"
-            }
-            return ratio
+        case .aspectRatio(1, 1, "Square") where isBuiltIn:
+            return "1:1 (\(String(localized: "Square")))"
+        case .aspectRatio:
+            return displayName
         case .fixedSize(let width, let height, let name):
             let size = "\(width) × \(height) px"
             if let name { return "\(size) (\(name))" }
@@ -822,7 +822,7 @@ private struct CaptureAllInOneToolbarView: View {
     let onCopy: () -> Void
     let onSave: () -> Void
     let onPin: () -> Void
-    let onPresetSelected: (CapturePreset) -> Void
+    let onPresetSelected: (CapturePreset.Choice) -> Void
     let onCancel: () -> Void
 
     @State private var hoveredMode: ModeAction?
@@ -903,7 +903,7 @@ private struct CaptureAllInOneToolbarView: View {
     }
 
     private var presetLabel: String {
-        switch state.activePreset {
+        switch state.activePreset.preset {
         case .freeform:
             return String(localized: "Free")
         case .aspectRatio(let width, let height, _):

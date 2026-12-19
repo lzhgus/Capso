@@ -957,6 +957,38 @@ final class CaptureOverlayInteractionTests: XCTestCase {
         XCTAssertEqual(view.bottomHintBadgeRenderCount, initialBottomHintRenders)
     }
 
+    func testOnlyTheBuiltInSquarePresetTranslatesItsName() throws {
+        let (settings, suite) = makeSettings()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let builtIn = CapturePreset.aspectRatio(width: 1, height: 1, name: "Square")
+        let customRatio = CapturePreset.aspectRatio(width: 7, height: 3, name: "Square")
+        let customSize = CapturePreset.fixedSize(width: 800, height: 450, name: "Square")
+        settings.capturePreset = builtIn
+        settings.hiddenBuiltinPresets = [builtIn]
+        settings.customCapturePresets = [customRatio, customSize, builtIn]
+        XCTAssertEqual(settings.visiblePresetChoices.suffix(3).map(\.localizedDisplayName), [
+            "7:3 (Square)", "800 × 450 px (Square)", "1:1 (Square)"
+        ])
+        XCTAssertEqual(settings.capturePresetChoice.localizedDisplayName, "1:1 (Square)")
+
+        settings.hiddenBuiltinPresets = Set(CapturePreset.allBuiltins).subtracting([.freeform, builtIn])
+        settings.customCapturePresets = [builtIn]
+        let choices = settings.visiblePresetChoices.filter { $0.preset == builtIn }
+        XCTAssertEqual(choices.map(\.localizedDisplayName), ["1:1 (\(String(localized: "Square")))", "1:1 (Square)"])
+        XCTAssertEqual(Set(choices.map(\.id)).count, 2)
+
+        settings.capturePresetChoice = try XCTUnwrap(choices.first)
+        let view = makeAreaOverlayView(settings: settings)
+        let initialRenders = view.presetBadgeRenderCount
+        view.keyDown(with: try makeKeyEvent(keyCode: 15, characters: "r", modifierFlags: []))
+        XCTAssertEqual(settings.capturePresetChoice, choices.last)
+        XCTAssertEqual(settings.capturePresetChoice.localizedDisplayName, "1:1 (Square)")
+        XCTAssertEqual(view.presetBadgeRenderCount, initialRenders + 1)
+        view.keyDown(with: try makeKeyEvent(keyCode: 15, characters: "r", modifierFlags: [.shift]))
+        XCTAssertEqual(settings.capturePresetChoice, choices.first)
+        XCTAssertEqual(view.presetBadgeRenderCount, initialRenders + 2)
+    }
+
     func testFixedSizePresetPreviewReusesDimensionLabelCacheAcrossMouseMoves() throws {
         let (settings, defaultsSuiteName) = makeSettings()
         defer { UserDefaults.standard.removePersistentDomain(forName: defaultsSuiteName) }

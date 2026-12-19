@@ -61,7 +61,8 @@ final class CaptureOverlayView: NSView {
 
     /// The currently active capture preset. Starts from settings and can be
     /// changed at runtime via R-key cycling or the right-click context menu.
-    private var activePreset: CapturePreset
+    private var activeChoice: CapturePreset.Choice
+    private var activePreset: CapturePreset { activeChoice.preset }
 
     // Window selection state
     private var hoveredWindowID: CGWindowID?
@@ -179,7 +180,7 @@ final class CaptureOverlayView: NSView {
     }
 
     private struct PresetBadgeCacheKey: Equatable {
-        let preset: CapturePreset
+        let preset: CapturePreset.Choice
         let scale: CGFloat
     }
 
@@ -242,7 +243,7 @@ final class CaptureOverlayView: NSView {
     // MARK: - Context menu
 
     /// Maps NSMenuItem tag values to presets for the right-click menu.
-    private var presetMenuMap: [Int: CapturePreset] = [:]
+    private var presetMenuMap: [Int: CapturePreset.Choice] = [:]
 
     nonisolated(unsafe) private var presetObserver: Any?
     nonisolated(unsafe) private var multiWindowSelectionObserver: Any?
@@ -262,7 +263,7 @@ final class CaptureOverlayView: NSView {
         // the user has turned off the feature in Settings.
         self.presetsDisabled = presetsDisabled || !settings.capturePresetsEnabled
         self.allowsMultiWindowSelection = allowsMultiWindowSelection
-        self.activePreset = self.presetsDisabled ? .freeform : settings.capturePreset
+        self.activeChoice = self.presetsDisabled ? .freeform : settings.capturePresetChoice
         super.init(frame: frame)
         wantsLayer = true
         layerContentsRedrawPolicy = .never
@@ -300,9 +301,9 @@ final class CaptureOverlayView: NSView {
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self else { return }
-                    let newPreset = self.settings.capturePreset
-                    guard newPreset != self.activePreset else { return }
-                    self.activePreset = newPreset
+                    let newChoice = self.settings.capturePresetChoice
+                    guard newChoice != self.activeChoice else { return }
+                    self.activeChoice = newChoice
                     guard self.window?.isVisible == true else { return }
 
                     if self.activePreset.isFixedSize {
@@ -467,17 +468,17 @@ final class CaptureOverlayView: NSView {
 
     /// Cycle through visible presets. `forward == true` means +1, `false` means -1.
     private func cyclePreset(forward: Bool) {
-        let presets = settings.visiblePresets
+        let presets = settings.visiblePresetChoices
         guard !presets.isEmpty else { return }
 
-        let currentIndex = presets.firstIndex(of: activePreset) ?? 0
+        let currentIndex = presets.firstIndex(of: activeChoice) ?? 0
         let count = presets.count
         let newIndex = forward
             ? (currentIndex + 1) % count
             : (currentIndex - 1 + count) % count
 
-        activePreset = presets[newIndex]
-        settings.capturePreset = activePreset
+        activeChoice = presets[newIndex]
+        settings.capturePresetChoice = activeChoice
 
         // Update cursor visibility: fixed-size shows system cursor, others hide it
         if activePreset.isFixedSize {
@@ -1177,9 +1178,9 @@ final class CaptureOverlayView: NSView {
             return
         }
 
-        let key = PresetBadgeCacheKey(preset: activePreset, scale: scale)
+        let key = PresetBadgeCacheKey(preset: activeChoice, scale: scale)
         if cachedPresetBadgeKey != key {
-            let presetName = activePreset.localizedDisplayName
+            let presetName = activeChoice.localizedDisplayName
             let hintText = "   " + String(localized: "R to change")
 
             let combined = NSMutableAttributedString(
@@ -2096,17 +2097,10 @@ final class CaptureOverlayView: NSView {
         presetMenuMap.removeAll()
         var tagCounter = 1
 
-        let presets = settings.visiblePresets
+        let presets = settings.visiblePresetChoices
 
-        // Collect visible ratios (freeform + aspect ratios) and fixed sizes
-        let ratioPresets = presets.filter {
-            if case .fixedSize = $0 { return false }
-            return true
-        }
-        let fixedPresets = presets.filter {
-            if case .fixedSize = $0 { return true }
-            return false
-        }
+        let ratioPresets = presets.filter { !$0.preset.isFixedSize }
+        let fixedPresets = presets.filter { $0.preset.isFixedSize }
 
         // --- Aspect Ratios section ---
         if !ratioPresets.isEmpty {
@@ -2121,7 +2115,7 @@ final class CaptureOverlayView: NSView {
                 )
                 item.target = self
                 item.tag = tagCounter
-                if preset == activePreset {
+                if preset == activeChoice {
                     item.state = .on
                 }
                 presetMenuMap[tagCounter] = preset
@@ -2144,7 +2138,7 @@ final class CaptureOverlayView: NSView {
                 )
                 item.target = self
                 item.tag = tagCounter
-                if preset == activePreset {
+                if preset == activeChoice {
                     item.state = .on
                 }
                 presetMenuMap[tagCounter] = preset
@@ -2181,8 +2175,8 @@ final class CaptureOverlayView: NSView {
 
     @objc private func presetMenuItemSelected(_ sender: NSMenuItem) {
         guard let preset = presetMenuMap[sender.tag] else { return }
-        activePreset = preset
-        settings.capturePreset = preset
+        activeChoice = preset
+        settings.capturePresetChoice = preset
 
         // Update cursor visibility after preset change
         if activePreset.isFixedSize {

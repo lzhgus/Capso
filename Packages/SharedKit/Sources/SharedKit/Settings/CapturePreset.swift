@@ -8,6 +8,18 @@ public enum CapturePreset: Codable, Hashable, Sendable {
     case fixedSize(width: Int, height: Int, name: String?)
 }
 
+extension CapturePreset {
+    /// A custom preset may have the same dimensions and name as a built-in.
+    public struct Choice: Hashable, Identifiable, Sendable {
+        public let preset: CapturePreset
+        let customIndex: Int?
+
+        public var id: Self { self }
+        public var isBuiltIn: Bool { customIndex == nil }
+        public static let freeform = Self(preset: .freeform, customIndex: nil)
+    }
+}
+
 // MARK: - Identifiable
 
 extension CapturePreset: Identifiable {

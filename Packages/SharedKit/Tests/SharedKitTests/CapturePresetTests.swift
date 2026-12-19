@@ -117,6 +117,30 @@ struct CapturePresetTests {
         #expect(settings2.capturePreset == .aspectRatio(width: 16, height: 9, name: nil))
     }
 
+    @Test("Selection keeps the chosen source when a custom preset matches a built-in")
+    func matchingCustomPreset() throws {
+        let suite = "test-presets-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        let square = CapturePreset.aspectRatio(width: 1, height: 1, name: "Square")
+        settings.capturePreset = square
+        settings.customCapturePresets = [.fixedSize(width: 256, height: 256, name: nil), square]
+        #expect(settings.capturePresetChoice.isBuiltIn)
+
+        let custom = try #require(settings.visiblePresetChoices.last)
+        settings.capturePresetChoice = custom
+        #expect(AppSettings(defaults: defaults).capturePresetChoice == custom)
+        #expect(settings.capturePreset == square)
+        settings.customCapturePresets.removeFirst()
+        #expect(!settings.capturePresetChoice.isBuiltIn)
+
+        settings.capturePreset = square
+        #expect(settings.capturePresetChoice.isBuiltIn)
+        settings.hiddenBuiltinPresets = [square]
+        #expect(!settings.capturePresetChoice.isBuiltIn)
+    }
+
     @Test("visiblePresets excludes hidden built-ins")
     func visiblePresetsFiltering() {
         let suite = UserDefaults(suiteName: "test-presets-\(UUID())")!

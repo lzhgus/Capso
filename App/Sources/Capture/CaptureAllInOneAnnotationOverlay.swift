@@ -8,8 +8,8 @@ import SwiftUI
 // MARK: - Unified Toolbar Actions Bridge
 
 struct CaptureAllInOneToolbarActions {
-    let presets: [CapturePreset]
-    let activePreset: CapturePreset
+    let presets: [CapturePreset.Choice]
+    let activePreset: CapturePreset.Choice
     let canCaptureSubtitles: Bool
     let canShareToCloud: Bool
     let canRecordSelection: Bool
@@ -21,7 +21,7 @@ struct CaptureAllInOneToolbarActions {
     let onFullscreen: () -> Void
     let onWindow: () -> Void
     let onArea: () -> Void
-    let onPresetSelected: (CapturePreset) -> Void
+    let onPresetSelected: (CapturePreset.Choice) -> Void
     let onPin: () -> Void
     let onSave: () -> Void
     let onCopy: () -> Void

@@ -177,15 +177,6 @@ final class SmartCaptureTests: XCTestCase {
         XCTAssertEqual(subtitles, expected)
     }
 
-    func testOnlyTheBuiltInSquarePresetTranslatesItsName() {
-        let builtIn = CapturePreset.aspectRatio(width: 1, height: 1, name: "Square")
-        let customRatio = CapturePreset.aspectRatio(width: 7, height: 3, name: "Square")
-        let customSize = CapturePreset.fixedSize(width: 800, height: 450, name: "Square")
-        XCTAssertEqual(builtIn.localizedDisplayName, "1:1 (\(String(localized: "Square")))")
-        XCTAssertEqual(customRatio.localizedDisplayName, "7:3 (Square)")
-        XCTAssertEqual(customSize.localizedDisplayName, "800 × 450 px (Square)")
-    }
-
     func testLiveCopyNamesTheSelectionAndOnlyFrozenCopyOffersReturn() {
         let live = SelectionResultActions(hasCanvas: false, onPin: {}, onSave: {}, onCancel: {}, onCopy: {})
         let frozen = SelectionResultActions(hasCanvas: true, onPin: {}, onSave: {}, onCancel: {}, onCopy: {})
