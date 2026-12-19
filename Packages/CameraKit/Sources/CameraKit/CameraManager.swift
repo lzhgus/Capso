@@ -4,6 +4,7 @@ import AVFoundation
 import CoreImage
 import AppKit
 import Observation
+import os
 
 public enum CameraClipShape: String, CaseIterable, Sendable {
     case circle
@@ -54,6 +55,9 @@ public final class CameraManager {
     private var captureSession: AVCaptureSession?
     private var videoOutput: AVCaptureVideoDataOutput?
     private var frameDelegate: CameraFrameDelegate?
+    /// Shared with the capture queue. Holds a recorder while the camera is being recorded.
+    @ObservationIgnored
+    private nonisolated let trackRecorder = OSAllocatedUnfairLock<CameraTrackRecorder?>(initialState: nil)
 
     public init() {}
 
@@ -104,7 +108,7 @@ public final class CameraManager {
         output.videoSettings = [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
         ]
-        let delegate = CameraFrameDelegate { [weak self] image in
+        let delegate = CameraFrameDelegate(session: session, trackRecorder: trackRecorder) { [weak self] image in
             Task { @MainActor in
                 self?.currentFrame = image
             }
@@ -134,17 +138,65 @@ public final class CameraManager {
         currentFrame = nil
         isRunning = false
     }
+
+    // MARK: - Recording
+
+    /// Records the camera to its own movie. Frames are kept from `setRecordingOrigin(hostTime:)` on.
+    public func startRecording(to url: URL) {
+        discardRecording()
+        trackRecorder.withLock { $0 = CameraTrackRecorder(url: url) }
+    }
+
+    /// Lines the camera movie up with the screen recording's first frame. Host time is in seconds.
+    public nonisolated func setRecordingOrigin(hostTime: TimeInterval) {
+        trackRecorder.withLock { $0 }?.setOrigin(hostTime: hostTime)
+    }
+
+    public nonisolated func pauseRecording(at hostTime: TimeInterval) {
+        trackRecorder.withLock { $0 }?.pause(at: hostTime)
+    }
+
+    public nonisolated func resumeRecording(at hostTime: TimeInterval) {
+        trackRecorder.withLock { $0 }?.resume(at: hostTime)
+    }
+
+    /// Returns the finished movie, or `nil` if the camera wasn't recorded or delivered no frames.
+    public func stopRecording() async -> URL? {
+        await takeTrackRecorder()?.finish()
+    }
+
+    /// Stops recording the camera and deletes its movie.
+    public func discardRecording() {
+        takeTrackRecorder()?.discard()
+    }
+
+    private func takeTrackRecorder() -> CameraTrackRecorder? {
+        trackRecorder.withLock { current in
+            defer { current = nil }
+            return current
+        }
+    }
 }
 
 private final class CameraFrameDelegate: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
     private let onFrame: (CGImage) -> Void
     private let context = CIContext()
+    private weak var session: AVCaptureSession?
+    private let trackRecorder: OSAllocatedUnfairLock<CameraTrackRecorder?>
 
-    init(onFrame: @escaping (CGImage) -> Void) {
+    init(
+        session: AVCaptureSession,
+        trackRecorder: OSAllocatedUnfairLock<CameraTrackRecorder?>,
+        onFrame: @escaping (CGImage) -> Void
+    ) {
+        self.session = session
+        self.trackRecorder = trackRecorder
         self.onFrame = onFrame
     }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        trackRecorder.withLock { $0 }?.append(sampleBuffer, clock: session?.synchronizationClock)
+
         guard let imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let ciImage = CIImage(cvImageBuffer: imageBuffer)
         guard let cgImage = context.createCGImage(ciImage, from: ciImage.extent) else { return }

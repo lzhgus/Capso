@@ -174,6 +174,7 @@ public final class ScreenRecorder {
             InterruptedRecording.mark(
                 fileURL,
                 cursorTelemetryURL: config.cursorTelemetryURL,
+                cameraVideoURL: config.cameraVideoURL,
                 showsCursor: config.showsCursorInEditor ?? config.showCursor,
                 recordingAreaSize: streamSetup.sourceSize
             )

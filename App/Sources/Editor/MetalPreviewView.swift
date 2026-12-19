@@ -25,6 +25,8 @@ struct MetalPreviewView: NSViewRepresentable {
     let cursorOverlayProvider: CursorOverlayProvider?
     var motionBlur: MotionBlurLevel = .off
     var sourceFPS: Double = 30
+    var cameraPlayer: AVPlayer?
+    var cameraOverlay: CameraOverlayStyle = .default
     /// Corner radius applied directly to the MTKView's CALayer so the
     /// Metal texture itself is clipped evenly on all four sides. SwiftUI's
     /// `.clipShape` on an `NSViewRepresentable` backed by `CAMetalLayer`
@@ -84,14 +86,22 @@ struct MetalPreviewView: NSViewRepresentable {
         playerItem.add(videoOutput)
         context.coordinator.videoOutput = videoOutput
 
+        var camera: (player: AVPlayer, output: AVPlayerItemVideoOutput)?
+        if let cameraPlayer, let cameraItem = cameraPlayer.currentItem {
+            let output = AVPlayerItemVideoOutput(pixelBufferAttributes: pixelBufferAttributes)
+            cameraItem.add(output)
+            camera = (cameraPlayer, output)
+        }
+
         // Create the renderer; if Metal is unavailable, leave delegate nil (black view).
-        if let renderer = MetalPreviewRenderer(player: player, videoOutput: videoOutput) {
+        if let renderer = MetalPreviewRenderer(player: player, videoOutput: videoOutput, camera: camera) {
             renderer.updateCompositor(sourceSize: videoSize, backgroundStyle: backgroundStyle)
             renderer.updateZoom(segments: zoomSegments, frameSize: videoSize)
             renderer.updateEffects(effectSegments)
             renderer.updateCursorTimeline(cursorTimeline)
             renderer.updateCursor(image: cursorCIImage, provider: cursorOverlayProvider)
             renderer.updateMotionBlur(motionBlur, sourceFPS: sourceFPS)
+            renderer.updateCameraOverlay(cameraOverlay)
             view.device = MTLCreateSystemDefaultDevice()
             view.delegate = renderer
             context.coordinator.renderer = renderer
@@ -120,6 +130,7 @@ struct MetalPreviewView: NSViewRepresentable {
         renderer.updateCursorTimeline(cursorTimeline)
         renderer.updateCursor(image: cursorCIImage, provider: cursorOverlayProvider)
         renderer.updateMotionBlur(motionBlur, sourceFPS: sourceFPS)
+        renderer.updateCameraOverlay(cameraOverlay)
         // Keep container-level rounding in sync with the slider value.
         nsView.layer?.cornerRadius = cornerRadius
         nsView.layer?.masksToBounds = true

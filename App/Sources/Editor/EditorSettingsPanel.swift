@@ -24,6 +24,9 @@ struct EditorSettingsPanel: View {
                 backgroundSection
                 timelineEffectsSection
                 cursorSection
+                if coordinator.project.cameraVideoURL != nil {
+                    cameraSection
+                }
                 if coordinator.outputFormat == .mp4 && !coordinator.project.audioTracks.isEmpty {
                     audioSection
                 }
@@ -294,6 +297,70 @@ struct EditorSettingsPanel: View {
                     isOn: discreteBinding(\.hidesIdleCursor)
                 )
             }
+        }
+    }
+
+    // MARK: - Camera Section
+
+    private var cameraSection: some View {
+        let overlay = coordinator.project.cameraOverlay
+        return VStack(alignment: .leading, spacing: 8) {
+            sectionLabel("Camera")
+
+            settingCard {
+                settingToggleRow("Show Camera", isOn: discreteBinding(\.cameraOverlay.enabled))
+
+                if overlay.enabled {
+                    cardDivider
+
+                    settingPickerRow("Position", selection: discreteBinding(\.cameraOverlay.position), width: 130) {
+                        Text("Top Left").tag(CameraOverlayPosition.topLeft)
+                        Text("Top Right").tag(CameraOverlayPosition.topRight)
+                        Text("Bottom Left").tag(CameraOverlayPosition.bottomLeft)
+                        Text("Bottom Right").tag(CameraOverlayPosition.bottomRight)
+                    }
+
+                    cardDivider
+
+                    settingPickerRow("Shape", selection: discreteBinding(\.cameraOverlay.shape), width: 130) {
+                        Text("Rounded").tag(CameraOverlayShape.roundedRect)
+                        Text("Circle").tag(CameraOverlayShape.circle)
+                        Text("Square").tag(CameraOverlayShape.square)
+                    }
+
+                    cardDivider
+
+                    verticalSliderRow(
+                        "Size",
+                        value: continuousBinding(\.cameraOverlay.sizePercent),
+                        range: 10...40,
+                        unit: "%"
+                    )
+
+                    if overlay.shape == .roundedRect {
+                        verticalSliderRow(
+                            "Corner Radius",
+                            value: continuousBinding(\.cameraOverlay.cornerRadius),
+                            range: CameraOverlayStyle.cornerRadiusRange,
+                            unit: "px"
+                        )
+                    }
+
+                    cardDivider
+
+                    settingToggleRow("Mirror", isOn: discreteBinding(\.cameraOverlay.mirrored))
+
+                    cardDivider
+
+                    settingToggleRow("Shadow", isOn: discreteBinding(\.cameraOverlay.shadowEnabled))
+
+                    cardDivider
+
+                    settingToggleRow("Shrink on Zoom", isOn: discreteBinding(\.cameraOverlay.shrinkOnZoom))
+                }
+            }
+            .animation(.easeInOut(duration: 0.2), value: overlay.enabled)
+            .animation(.easeInOut(duration: 0.15), value: overlay.shape)
         }
     }
 
@@ -865,6 +932,14 @@ struct EditorSettingsPanel: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
+    }
+}
+
+private extension CameraOverlayStyle {
+    /// Rounded, so that a whole percentage is never displayed as the one below it.
+    var sizePercent: Double {
+        get { (sizeFraction * 100).rounded() }
+        set { sizeFraction = newValue / 100 }
     }
 }
 

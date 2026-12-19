@@ -27,6 +27,7 @@ final class MetalPreviewRenderer: NSObject {
 
     private let player: AVPlayer
     private let videoOutput: AVPlayerItemVideoOutput
+    private let camera: (player: AVPlayer, output: AVPlayerItemVideoOutput)?
 
     // MARK: - Compositing state (mutated only on MainActor)
 
@@ -40,6 +41,9 @@ final class MetalPreviewRenderer: NSObject {
     private var cursorOverlayProvider: CursorOverlayProvider?
     private var motionBlur: MotionBlurLevel = .off
     private var sourceFPS: Double = 30
+    private var cameraOverlay = CameraOverlayStyle.default
+    /// The newest camera frame, kept for when the camera is paused or has ended.
+    private var lastCameraFrame: CIImage?
 
     /// Last raw (unprocessed) frame — kept so we can re-composite when settings change while paused.
     private var lastRawFrame: CIImage?
@@ -51,7 +55,11 @@ final class MetalPreviewRenderer: NSObject {
     // MARK: - Init
 
     /// Returns `nil` when no Metal device is available (e.g., CI simulator).
-    init?(player: AVPlayer, videoOutput: AVPlayerItemVideoOutput) {
+    init?(
+        player: AVPlayer,
+        videoOutput: AVPlayerItemVideoOutput,
+        camera: (player: AVPlayer, output: AVPlayerItemVideoOutput)? = nil
+    ) {
         guard
             let device = MTLCreateSystemDefaultDevice(),
             let commandQueue = device.makeCommandQueue()
@@ -61,6 +69,7 @@ final class MetalPreviewRenderer: NSObject {
         self.commandQueue = commandQueue
         self.player = player
         self.videoOutput = videoOutput
+        self.camera = camera
 
         // GPU-backed CIContext — shares the same Metal device as the MTKView so we can
         // render directly into the drawable texture without any extra copy.
@@ -122,7 +131,23 @@ final class MetalPreviewRenderer: NSObject {
         needsRecomposite = true
     }
 
+    func updateCameraOverlay(_ style: CameraOverlayStyle) {
+        guard style != cameraOverlay else { return }
+        cameraOverlay = style
+        needsRecomposite = true
+    }
+
     // MARK: - Frame rendering
+
+    private func pullCameraFrame() {
+        guard let camera else { return }
+        let time = camera.player.currentTime()
+        guard camera.output.hasNewPixelBuffer(forItemTime: time),
+              let pixelBuffer = camera.output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil)
+        else { return }
+        lastCameraFrame = CIImage(cvPixelBuffer: pixelBuffer)
+        if cameraOverlay.enabled { needsRecomposite = true }
+    }
 
     /// Core rendering work — pulls a pixel buffer, composites it, and blits it to the drawable.
     /// Must be called on the main thread.
@@ -137,6 +162,7 @@ final class MetalPreviewRenderer: NSObject {
         guard drawableSize.width > 0, drawableSize.height > 0 else { return }
 
         // 2. Pull a fresh CVPixelBuffer from the video output, if one is available.
+        pullCameraFrame()
         let currentTime = player.currentTime()
         var rawFrame: CIImage?
 
@@ -194,7 +220,9 @@ final class MetalPreviewRenderer: NSObject {
                     clickRipple: cursorCIImage.flatMap { cursorOverlayProvider?.rippleImage(at: time, fullRadius: $0.extent.height * 1.3) },
                     blurEffects: blurEffects,
                     time: time,
-                    motionBlur: blurParams
+                    motionBlur: blurParams,
+                    cameraFrame: lastCameraFrame,
+                    cameraOverlay: cameraOverlay
                 )
             } else {
                 frameImage = raw

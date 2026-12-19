@@ -37,6 +37,8 @@ public struct RecordingConfig: Sendable {
     public var exportDirectoryURL: URL?
     /// Where cursor data is saved while recording, kept for recovery after a crash.
     public var cursorTelemetryURL: URL?
+    /// Where the camera is being recorded separately, kept for recovery after a crash.
+    public var cameraVideoURL: URL?
     /// Whether the editor should draw a cursor; `nil` means the same as `showCursor`.
     public var showsCursorInEditor: Bool?
 

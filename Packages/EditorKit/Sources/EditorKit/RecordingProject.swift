@@ -84,6 +84,8 @@ public struct RecordingProject: Codable, Sendable, Equatable {
     public var sourceVideoURL: URL
     /// Optional URL of the cursor telemetry JSON file written by the recorder.
     public var cursorTelemetryURL: URL?
+    /// Optional URL of the camera video recorded in sync with the source video.
+    public var cameraVideoURL: URL?
     /// Whether the final preview/export should display a cursor overlay.
     public var showsCursor: Bool
     /// Total duration of the source video in seconds.
@@ -109,6 +111,8 @@ public struct RecordingProject: Codable, Sendable, Equatable {
     public var hidesIdleCursor: Bool
     /// Blur applied while the view zooms or pans.
     public var motionBlur: MotionBlurLevel
+    /// How the camera video, if there is one, is drawn over the recording.
+    public var cameraOverlay: CameraOverlayStyle
     /// Per-track volume and mute. Empty until the source's audio tracks have been read.
     public var audioTracks: [AudioTrackMix] = []
     public var createdAt: Date
@@ -117,6 +121,7 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         id: UUID = UUID(),
         sourceVideoURL: URL,
         cursorTelemetryURL: URL? = nil,
+        cameraVideoURL: URL? = nil,
         showsCursor: Bool = true,
         videoDuration: TimeInterval,
         videoSize: CGSize,
@@ -127,12 +132,14 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         cursorSmoothing: CursorSmoothingConfig = .smooth,
         hidesIdleCursor: Bool = true,
         motionBlur: MotionBlurLevel = .off,
+        cameraOverlay: CameraOverlayStyle = .default,
         audioTracks: [AudioTrackMix] = [],
         createdAt: Date = Date()
     ) {
         self.id = id
         self.sourceVideoURL = sourceVideoURL
         self.cursorTelemetryURL = cursorTelemetryURL
+        self.cameraVideoURL = cameraVideoURL
         self.showsCursor = showsCursor
         self.videoDuration = videoDuration
         self.videoSize = videoSize
@@ -143,6 +150,7 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         self.cursorSmoothing = cursorSmoothing
         self.hidesIdleCursor = hidesIdleCursor
         self.motionBlur = motionBlur
+        self.cameraOverlay = cameraOverlay
         self.audioTracks = audioTracks
         self.createdAt = createdAt
     }
@@ -153,6 +161,10 @@ public struct RecordingProject: Codable, Sendable, Equatable {
     public var effectiveDuration: TimeInterval {
         TrimRegion.keptRanges(duration: videoDuration, removing: trimRegions)
             .reduce(0.0) { $0 + $1.duration }
+    }
+
+    public var hasVisibleCameraOverlay: Bool {
+        cameraVideoURL != nil && cameraOverlay.enabled
     }
 
     public var hasCustomAudioMix: Bool {
@@ -166,10 +178,10 @@ public struct RecordingProject: Codable, Sendable, Equatable {
     // MARK: - Codable (manual — CGSize is not Codable)
 
     private enum CodingKeys: String, CodingKey {
-        case id, sourceVideoURL, cursorTelemetryURL, showsCursor, videoDuration
+        case id, sourceVideoURL, cursorTelemetryURL, cameraVideoURL, showsCursor, videoDuration
         case videoSizeWidth, videoSizeHeight
         case recordingAreaWidth, recordingAreaHeight
-        case trimRegions, zoomSegments, effectSegments, backgroundStyle, cursorSmoothing, hidesIdleCursor, motionBlur, audioTracks, createdAt
+        case trimRegions, zoomSegments, effectSegments, backgroundStyle, cursorSmoothing, hidesIdleCursor, motionBlur, cameraOverlay, audioTracks, createdAt
     }
 
     public init(from decoder: any Decoder) throws {
@@ -177,6 +189,7 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         id = try c.decode(UUID.self, forKey: .id)
         sourceVideoURL = try c.decode(URL.self, forKey: .sourceVideoURL)
         cursorTelemetryURL = try c.decodeIfPresent(URL.self, forKey: .cursorTelemetryURL)
+        cameraVideoURL = try c.decodeIfPresent(URL.self, forKey: .cameraVideoURL)
         showsCursor = try c.decodeIfPresent(Bool.self, forKey: .showsCursor) ?? true
         videoDuration = try c.decode(TimeInterval.self, forKey: .videoDuration)
         let vsW = try c.decode(Double.self, forKey: .videoSizeWidth)
@@ -196,6 +209,7 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         cursorSmoothing = try c.decode(CursorSmoothingConfig.self, forKey: .cursorSmoothing)
         hidesIdleCursor = try c.decodeIfPresent(Bool.self, forKey: .hidesIdleCursor) ?? true
         motionBlur = try c.decodeIfPresent(MotionBlurLevel.self, forKey: .motionBlur) ?? .off
+        cameraOverlay = try c.decodeIfPresent(CameraOverlayStyle.self, forKey: .cameraOverlay) ?? .default
         audioTracks = try c.decodeIfPresent([AudioTrackMix].self, forKey: .audioTracks) ?? []
         createdAt = try c.decode(Date.self, forKey: .createdAt)
     }
@@ -205,6 +219,7 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         try c.encode(id, forKey: .id)
         try c.encode(sourceVideoURL, forKey: .sourceVideoURL)
         try c.encodeIfPresent(cursorTelemetryURL, forKey: .cursorTelemetryURL)
+        try c.encodeIfPresent(cameraVideoURL, forKey: .cameraVideoURL)
         try c.encode(showsCursor, forKey: .showsCursor)
         try c.encode(videoDuration, forKey: .videoDuration)
         try c.encode(videoSize.width, forKey: .videoSizeWidth)
@@ -218,6 +233,7 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         try c.encode(cursorSmoothing, forKey: .cursorSmoothing)
         try c.encode(hidesIdleCursor, forKey: .hidesIdleCursor)
         try c.encode(motionBlur, forKey: .motionBlur)
+        try c.encode(cameraOverlay, forKey: .cameraOverlay)
         try c.encode(audioTracks, forKey: .audioTracks)
         try c.encode(createdAt, forKey: .createdAt)
     }

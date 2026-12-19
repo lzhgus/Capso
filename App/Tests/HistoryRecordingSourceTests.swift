@@ -33,5 +33,13 @@ final class HistoryRecordingSourceTests: XCTestCase {
         let source = HistoryRecordingSource(entry: entry(.recording), videoURL: dir.appendingPathComponent("rec.mp4"))
         XCTAssertNil(source.info)
         XCTAssertNil(source.cursorTelemetryURL)
+        XCTAssertNil(source.cameraVideoURL)
+    }
+
+    func testFindsTheCameraVideoSavedNextToTheRecording() throws {
+        let camera = dir.appendingPathComponent("camera.mov")
+        try Data("camera".utf8).write(to: camera)
+        let source = HistoryRecordingSource(entry: entry(.recording), videoURL: dir.appendingPathComponent("rec.mp4"))
+        XCTAssertEqual(source.cameraVideoURL?.path, camera.path)
     }
 }

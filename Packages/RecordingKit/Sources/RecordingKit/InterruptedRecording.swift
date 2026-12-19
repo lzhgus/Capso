@@ -7,6 +7,7 @@ public struct InterruptedRecording: Sendable, Equatable {
     struct Details: Codable, Sendable, Equatable {
         var videoPath: String
         var cursorTelemetryPath: String?
+        var cameraVideoPath: String?
         var showsCursor: Bool
         var recordingAreaWidth: Double
         var recordingAreaHeight: Double
@@ -14,6 +15,8 @@ public struct InterruptedRecording: Sendable, Equatable {
 
     public let videoURL: URL
     public let cursorTelemetryURL: URL?
+    /// The separately recorded camera video, if there is one.
+    public let cameraVideoURL: URL?
     public let showsCursor: Bool?
     public let recordingAreaSize: CGSize?
 
@@ -23,6 +26,7 @@ public struct InterruptedRecording: Sendable, Equatable {
     static func mark(
         _ url: URL,
         cursorTelemetryURL: URL? = nil,
+        cameraVideoURL: URL? = nil,
         showsCursor: Bool = true,
         recordingAreaSize: CGSize = .zero,
         defaults: UserDefaults = .standard
@@ -30,6 +34,7 @@ public struct InterruptedRecording: Sendable, Equatable {
         let details = Details(
             videoPath: url.path,
             cursorTelemetryPath: cursorTelemetryURL?.path,
+            cameraVideoPath: cameraVideoURL?.path,
             showsCursor: showsCursor,
             recordingAreaWidth: recordingAreaSize.width,
             recordingAreaHeight: recordingAreaSize.height
@@ -55,10 +60,14 @@ public struct InterruptedRecording: Sendable, Equatable {
         guard FileManager.default.fileExists(atPath: path) else { return nil }
         return InterruptedRecording(
             videoURL: URL(fileURLWithPath: path),
-            cursorTelemetryURL: details?.cursorTelemetryPath
-                .flatMap { FileManager.default.fileExists(atPath: $0) ? URL(fileURLWithPath: $0) : nil },
+            cursorTelemetryURL: details?.cursorTelemetryPath.flatMap(existingFile),
+            cameraVideoURL: details?.cameraVideoPath.flatMap(existingFile),
             showsCursor: details?.showsCursor,
             recordingAreaSize: details.map { CGSize(width: $0.recordingAreaWidth, height: $0.recordingAreaHeight) }
         )
+    }
+
+    private static func existingFile(atPath path: String) -> URL? {
+        FileManager.default.fileExists(atPath: path) ? URL(fileURLWithPath: path) : nil
     }
 }
