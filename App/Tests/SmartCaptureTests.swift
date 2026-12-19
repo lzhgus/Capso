@@ -413,13 +413,30 @@ final class SmartCaptureTests: XCTestCase {
         try await waitForDelivery()
         XCTAssertEqual(preview.state.delivery.failed, .save)
         XCTAssertNotNil(preview.state.delivery.failureReason)
-        coordinator.previewSavePresentation = .init(schedule: { $0() }, chooseURL: { _ in nil })
+        let blocked = source.appendingPathComponent("chosen.mp4")
+        var choices = 0
+        coordinator.previewSavePresentation = .init(schedule: { $0() }, chooseURL: { panel in
+            choices += 1
+            if choices == 1 { return blocked }
+            XCTAssertEqual(panel.nameFieldStringValue, blocked.lastPathComponent)
+            return choices == 2 ? nil : destination
+        })
+        func retry() {
+            preview.state.delivery.retry(
+                copy: { XCTFail("Unexpected copy") }, save: { XCTFail("Unexpected default save") },
+                saveAs: preview.onSaveAs
+            )
+        }
         preview.onSaveAs?()
+        try await waitForDelivery()
+        XCTAssertEqual(preview.state.delivery.failed, .save)
+        retry()
+        XCTAssertEqual(choices, 2)
         XCTAssertEqual(preview.state.delivery.failed, .save)
         XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
         try Data([0]).write(to: destination)
-        coordinator.previewSavePresentation = .init(schedule: { $0() }, chooseURL: { _ in destination })
-        preview.onSaveAs?()
+        retry()
+        XCTAssertEqual(choices, 3)
         try await waitForDelivery()
         XCTAssertNil(coordinator.recordingPreviewWindow)
         XCTAssertGreaterThan(try Data(contentsOf: destination).count, 1)

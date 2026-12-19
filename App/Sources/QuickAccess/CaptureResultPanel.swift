@@ -173,13 +173,7 @@ class CaptureResultPanel: NSPanel {
         // No hover exit arrives while the modal panel owns the events, so the
         // flag still says "inside" from the click that opened it. Ask where the
         // pointer actually is.
-        isPointerInside = frame.contains(pointerLocation())
-        guard !isClosing, alphaValueBeforeDrag == nil else { return }
-        if isPointerInside {
-            stopAutoDismissTimer()
-        } else {
-            scheduleAutoDismissTimerIfNeeded()
-        }
+        hoverChanged(frame.contains(pointerLocation()))
     }
 
     private func showAfterExternalDrag() {
@@ -307,12 +301,8 @@ class CaptureResultPanel: NSPanel {
         )
     }
 
-    func show() {
-        show(from: nil)
-    }
-
-    override func close() {
-        guard !isClosing else { return }
+    private func beginClosing() -> UUID? {
+        guard !isClosing else { return nil }
         isClosing = true
         isTemporarilyHidden = false
         pendingPanelTargetFrame = nil
@@ -321,9 +311,12 @@ class CaptureResultPanel: NSPanel {
         let animationID = UUID()
         closeAnimationID = animationID
         stopAutoDismissTimer()
-
         cancelEntranceTransition()
+        return animationID
+    }
 
+    override func close() {
+        guard let animationID = beginClosing() else { return }
         let currentFrame = frame
         var endFrame = currentFrame
         let screenFrame = targetScreen.frame
@@ -416,20 +409,11 @@ class CaptureResultPanel: NSPanel {
 
     /// Evict this preview off-screen to the left with a slide animation.
     func slideOffLeftAndClose() {
-        guard !isClosing else { return }
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             close()
             return
         }
-        isClosing = true
-        isTemporarilyHidden = false
-        pendingPanelTargetFrame = nil
-        ignoresMouseEvents = true
-        alphaValueBeforeDrag = nil
-        let animationID = UUID()
-        closeAnimationID = animationID
-        stopAutoDismissTimer()
-        cancelEntranceTransition()
+        guard let animationID = beginClosing() else { return }
         var target = frame
         target.origin.x = targetScreen.frame.minX - target.width - 40
         NSAnimationContext.runAnimationGroup({ ctx in

@@ -89,7 +89,8 @@ struct RecordingPreviewView: View {
             page: page,
             confirmingDiscard: state.isConfirmingDiscard,
             onSaveAs: onSaveAs,
-            onRetry: { $0 == .save ? onSave() : onCopy() },
+            onCopy: onCopy,
+            onSave: onSave,
             onClose: onClose,
             onKeep: { state.isConfirmingDiscard = false },
             onDiscard: onDiscard

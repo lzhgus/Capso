@@ -71,7 +71,8 @@ struct QuickAccessView: View {
                 onHoverChanged(hovering)
                 if hovering { prepareDragFileIfNeeded() }
             },
-            onRetry: { $0 == .save ? onSave() : onCopy() },
+            onCopy: onCopy,
+            onSave: onSave,
             onClose: onClose
         ) {
             Image(nsImage: thumbnail)

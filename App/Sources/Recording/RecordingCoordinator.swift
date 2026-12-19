@@ -1597,7 +1597,7 @@ final class RecordingCoordinator {
                             tempURL, format: format, codec: codec, destinationOverride: destination, progress: progress
                         )
                     } catch {
-                        state.delivery.fail(error.localizedDescription)
+                        state.delivery.fail(error.localizedDescription, destination: destination)
                         return
                     }
                 }
@@ -1617,7 +1617,7 @@ final class RecordingCoordinator {
             panel.allowedContentTypes = [output.contentType]
             panel.nameFieldStringValue = output.defaultFilename
             panel.canCreateDirectories = true
-            self.previewSavePresentation.present(panel) { url in
+            self.previewSavePresentation.present(panel, retrying: state.delivery.failure?.destination) { url in
                 if let url { deliver(.save, url) }
             }
         }

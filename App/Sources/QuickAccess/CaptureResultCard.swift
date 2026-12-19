@@ -27,10 +27,17 @@ final class CaptureDelivery {
         }
     }
 
+    struct Failure {
+        let action: Action
+        let reason: String?
+        let destination: URL?
+    }
+
     private(set) var active: Action?
     private(set) var succeeded: Action?
-    private(set) var failed: Action?
-    private(set) var failureReason: String?
+    private(set) var failure: Failure?
+    var failed: Action? { failure?.action }
+    var failureReason: String? { failure?.reason }
     private(set) var progress: Double?
     private var attempt = 0
     var isBusy: Bool { active != nil }
@@ -57,11 +64,25 @@ final class CaptureDelivery {
         progress = nil
     }
 
-    func fail(_ reason: String? = nil) {
-        failed = active
-        failureReason = reason
-        active = nil
-        progress = nil
+    func fail(_ reason: String? = nil, destination: URL? = nil) {
+        guard let active else { return }
+        failure = Failure(action: active, reason: reason, destination: destination)
+        finish(showSuccess: false)
+    }
+
+    func cancel(restoring previous: Failure?) {
+        finish(showSuccess: false)
+        failure = previous
+    }
+
+    func retry(copy: () -> Void, save: () -> Void, saveAs: (() -> Void)?) {
+        guard let failure else { return }
+        switch failure.action {
+        case .copy: copy()
+        case .save:
+            // Ask again before replacing a file that may have changed since the failed write.
+            if failure.destination != nil { saveAs?() } else { save() }
+        }
     }
 
     func clearSuccess() {
@@ -69,8 +90,7 @@ final class CaptureDelivery {
     }
 
     func clearFailure() {
-        failed = nil
-        failureReason = nil
+        failure = nil
     }
 }
 
@@ -81,7 +101,8 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
     var onSaveAs: (() -> Void)?
     var onBack: () -> Void = {}
     var onHoverChanged: (Bool) -> Void = { _ in }
-    let onRetry: (CaptureDelivery.Action) -> Void
+    let onCopy: () -> Void
+    let onSave: () -> Void
     let onClose: () -> Void
     var onKeep: () -> Void = {}
     var onDiscard: () -> Void = {}
@@ -91,9 +112,10 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
 
     @State private var isHovering = false
     @FocusState private var isFocused: Bool
+    @Environment(\.appearsActive) private var appearsActive
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
-    private var revealed: Bool { isHovering || isFocused || voiceOver }
+    private var revealed: Bool { isHovering || (appearsActive && isFocused) || voiceOver }
     private let shape = RoundedRectangle(cornerRadius: CaptureResultMetrics.radius, style: .continuous)
     private let mediaShape = RoundedRectangle(cornerRadius: 7, style: .continuous)
 
@@ -212,13 +234,13 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
             Text(failed.failure).font(.callout).lineLimit(2)
             Spacer(minLength: 0)
-            if failed == .save, let onSaveAs {
+            if failed == .save, delivery.failure?.destination == nil, let onSaveAs {
                 Button(action: onSaveAs) {
                     Label("Save As…", systemImage: "folder").labelStyle(.iconOnly)
                 }
                 .help("Save As…")
             }
-            Button { onRetry(failed) } label: {
+            Button { delivery.retry(copy: onCopy, save: onSave, saveAs: onSaveAs) } label: {
                 Label("Retry", systemImage: "arrow.clockwise")
             }
             .help("Retry")
@@ -239,7 +261,7 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
                 Button("Discard", role: .destructive, action: onDiscard)
                 Spacer(minLength: 0)
                 Button("Keep", action: onKeep).keyboardShortcut(.defaultAction)
-                Button("Save") { onRetry(.save) }
+                Button("Save", action: onSave)
                     .keyboardShortcut("s", modifiers: .command)
             }
             .controlSize(.small)

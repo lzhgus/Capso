@@ -84,8 +84,25 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         if hostWasKey {
             XCTAssertTrue(hostWindow.isKeyWindow, "Existing key window should keep focus")
         }
+    }
 
-        // Explicit focus (e.g. clicking the card) still allows key status for shortcuts.
+    func testExplicitFocusMakesPreviewKeyForShortcuts() throws {
+        let control = KeyablePanel(
+            contentRect: NSRect(x: 100, y: 100, width: 200, height: 120),
+            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false
+        )
+        defer { control.orderOut(nil) }
+        control.makeKeyAndOrderFront(nil)
+        try XCTSkipUnless(control.isKeyWindow, "The desktop cannot give a nonactivating panel focus.")
+
+        let (window, suite) = try makeWindow(autoClose: false)
+        defer {
+            window.orderOut(nil)
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        window.show()
+        settleRunLoop(for: 0.4)
+        XCTAssertTrue(control.isKeyWindow)
         window.makeKey()
         XCTAssertTrue(window.isKeyWindow)
         settleRunLoop(for: 0.3)

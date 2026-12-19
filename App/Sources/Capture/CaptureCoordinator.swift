@@ -49,6 +49,7 @@ final class CaptureCoordinator {
     @ObservationIgnored var makeScrollCaptureController: (ScrollCaptureConfig) -> ScrollCaptureController = {
         ScrollCaptureController(config: $0)
     }
+    @ObservationIgnored var previewSavePresentation = SavePanelPresentation.live
     @ObservationIgnored var scheduleScrollUpdate: @Sendable (@escaping @MainActor @Sendable () -> Void) -> Void = { update in
         Task { @MainActor in update() }
     }
@@ -2942,7 +2943,7 @@ final class CaptureCoordinator {
         }
         window.onSaveAs = { [weak self, weak window] in
             guard let self, let window, !window.isClosing, !SavePanelPresentation.isPresenting else { return }
-            let previousFailure = window.delivery.failureReason
+            let previousFailure = window.delivery.failure
             guard window.delivery.begin(.save) != nil else { return }
             // The card's auto-dismiss timer does not fire during the modal
             // session, then becomes overdue and closes the card the moment
@@ -2956,16 +2957,16 @@ final class CaptureCoordinator {
                 sourceAppName: result.appName,
                 sourceWindowTitle: result.windowName,
                 template: self.settings.screenshotFilenameTemplate,
-                onFailure: { [weak window] error in window?.delivery.fail(error.localizedDescription) }
+                presentation: self.previewSavePresentation,
+                retrying: previousFailure?.destination,
+                onFailure: { [weak window] error, url in
+                    window?.delivery.fail(error.localizedDescription, destination: url)
+                }
             ) { [weak self, weak window] savedFileURL in
                 guard let self, let window, !window.isClosing else { return }
                 guard let savedFileURL else {
-                    if let previousFailure {
-                        window.delivery.fail(previousFailure)
-                    } else {
-                        window.delivery.finish(showSuccess: false)
-                        window.resumeAutoDismiss()
-                    }
+                    window.delivery.cancel(restoring: previousFailure)
+                    if previousFailure == nil { window.resumeAutoDismiss() }
                     return
                 }
                 window.delivery.finish()
@@ -3284,25 +3285,12 @@ final class CaptureCoordinator {
         )
     }
 
-    /// If the currently-focused Quick Access panel can handle the Translate
-    /// action, fire it and return true. Otherwise return false so the caller
-    /// (a global shortcut handler) can fall through to its default behavior.
-    ///
-    /// This exists because the `KeyboardShortcuts` package registers a
-    /// SYSTEM-wide hotkey for the Capture & Translate shortcut, which always
-    /// wins over a SwiftUI `.keyboardShortcut` attached to the Translate button
-    /// in the Quick Access panel. Without this fall-through, pressing the
-    /// global shortcut while hovering a Quick Access preview would trigger a
-    /// fresh capture-and-translate flow instead of translating the capture the
-    /// user was already looking at.
-    @discardableResult
-    func invokeQuickAccessTranslateIfKey() -> Bool {
-        guard let key = NSApp.keyWindow as? QuickAccessWindow,
-              quickAccessWindows.contains(where: { $0 === key }), !key.delivery.isBusy,
-              let handler = key.onTranslate else {
-            return false
-        }
-        handler()
+    /// The global shortcut wins over SwiftUI's local shortcut. A busy preview
+    /// still owns the keystroke, so it must not start a new capture.
+    func handleQuickAccessTranslation(keyWindow: NSWindow?) -> Bool {
+        guard let key = keyWindow as? QuickAccessWindow,
+              quickAccessWindows.contains(where: { $0 === key }) else { return false }
+        if !key.delivery.isBusy { key.onTranslate?() }
         return true
     }
 

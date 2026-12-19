@@ -35,9 +35,17 @@ struct SavePanelPresentation {
     /// pending are dropped without calling their completion.
     private(set) static var isPresenting = false
 
-    func present(_ panel: NSSavePanel, completion: @escaping @MainActor (URL?) -> Void) {
+    func present(
+        _ panel: NSSavePanel,
+        retrying destination: URL? = nil,
+        completion: @escaping @MainActor (URL?) -> Void
+    ) {
         guard !Self.isPresenting else { return }
         Self.isPresenting = true
+        if let destination {
+            panel.directoryURL = destination.deletingLastPathComponent()
+            panel.nameFieldStringValue = destination.lastPathComponent
+        }
         let chooseURL = chooseURL
         schedule {
             let url = chooseURL(panel)
