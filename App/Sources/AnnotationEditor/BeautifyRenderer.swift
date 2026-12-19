@@ -1,18 +1,32 @@
+import AnnotationKit
 import AppKit
 import CoreGraphics
 import CoreImage
 import SwiftUI
 
 enum BeautifyRenderer {
-    static func render(image: CGImage, settings: BeautifySettings) -> CGImage? {
+    /// `precomputedBalanceRect` is the Auto Balance crop in `image` pixels (top-left origin);
+    /// without one, the image is scanned here.
+    static func render(
+        image: CGImage,
+        settings: BeautifySettings,
+        precomputedBalanceRect: CGRect? = nil
+    ) -> CGImage? {
         guard settings.isEnabled else { return image }
 
-        let padding = max(0, settings.padding)
-        let cornerRadius = max(0, settings.cornerRadius)
-        let shadowRadius = settings.shadowEnabled ? max(0, settings.shadowRadius) : 0
-        let shadowInset = settings.shadowEnabled ? shadowRadius + 6 : 0
-        let outputWidth = Int(CGFloat(image.width) + (padding + shadowInset) * 2)
-        let outputHeight = Int(CGFloat(image.height) + (padding + shadowInset) * 2)
+        var contentImage = image
+        if settings.autoBalance,
+           let rect = precomputedBalanceRect ?? ImageAutoBalancer.balancedCropRect(in: image),
+           let cropped = image.cropping(to: rect) {
+            contentImage = cropped
+        }
+
+        let layout = BeautifyLayout.compute(
+            contentSize: CGSize(width: contentImage.width, height: contentImage.height),
+            settings: settings
+        )
+        let outputWidth = Int(layout.canvasSize.width)
+        let outputHeight = Int(layout.canvasSize.height)
 
         guard let ctx = CGContext(
             data: nil,
@@ -32,12 +46,26 @@ enum BeautifyRenderer {
             ctx.setFillColor(bgColor)
             ctx.fill(canvasRect)
 
+        case .gradient:
+            if let gradient = CGGradient(
+                colorsSpace: CGColorSpace(name: CGColorSpace.sRGB),
+                colors: settings.gradientPreset.cgColors as CFArray,
+                locations: nil
+            ) {
+                ctx.drawLinearGradient(
+                    gradient,
+                    start: CGPoint(x: 0, y: canvasRect.maxY),
+                    end: CGPoint(x: canvasRect.maxX, y: 0),
+                    options: []
+                )
+            }
+
         case .liquidGlass:
             // Fall back to a dark fill if CI fails for any reason.
             ctx.setFillColor(NSColor(calibratedWhite: 0.1, alpha: 1).cgColor)
             ctx.fill(canvasRect)
 
-            if let backdrop = liquidGlassBackdrop(from: image, targetSize: canvasRect.size) {
+            if let backdrop = liquidGlassBackdrop(from: contentImage, targetSize: canvasRect.size) {
                 // CGContext.draw(_:in:) renders CGImages right-side-up in a
                 // bottom-left CGBitmapContext — no y-flip required. Same as
                 // AnnotationRenderer does with the source image.
@@ -52,27 +80,54 @@ enum BeautifyRenderer {
             break
         }
 
+        // The layout has a top-left origin, the context a bottom-left one.
         let imageRect = CGRect(
-            x: padding + shadowInset,
-            y: padding + shadowInset,
-            width: CGFloat(image.width),
-            height: CGFloat(image.height)
+            x: layout.imageRect.minX,
+            y: layout.canvasSize.height - layout.imageRect.maxY,
+            width: layout.imageRect.width,
+            height: layout.imageRect.height
         )
 
-        // The shadow is cast by the clipped image itself, so it follows the
+        // The shadows are cast by the clipped image itself, so they follow the
         // screenshot's own transparent corners instead of a filled shape
         // that can show through them.
-        ctx.saveGState()
-        if settings.shadowEnabled {
-            ctx.setShadow(offset: CGSize(width: 0, height: -6), blur: shadowRadius, color: NSColor.black.withAlphaComponent(0.25).cgColor)
+        func drawImage() {
+            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+            ctx.addPath(Path(
+                roundedRect: imageRect, cornerRadius: settings.clampedCornerRadius, style: .continuous
+            ).cgPath)
+            ctx.clip()
+            // No y-flip: CGContext.draw(_:in:) already renders CGImages right-side-up
+            // in a bottom-left CGBitmapContext. (AnnotationRenderer does the same.)
+            ctx.draw(contentImage, in: imageRect)
+            ctx.endTransparencyLayer()
         }
-        ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-        ctx.addPath(Path(roundedRect: imageRect, cornerRadius: cornerRadius, style: .continuous).cgPath)
-        ctx.clip()
-        // No y-flip: CGContext.draw(_:in:) already renders CGImages right-side-up
-        // in a bottom-left CGBitmapContext. (AnnotationRenderer does the same.)
-        ctx.draw(image, in: imageRect)
-        ctx.endTransparencyLayer()
+
+        func setShadow(_ layer: BeautifyShadowLayer, shift: CGFloat = 0) {
+            ctx.setShadow(
+                offset: CGSize(width: 0, height: -(shift + layer.offsetY)),
+                blur: layer.blur,
+                color: CGColor(srgbRed: 0, green: 0, blue: 0, alpha: layer.opacity)
+            )
+        }
+
+        let shadowRadius = settings.clampedShadowRadius
+        if shadowRadius > 0 {
+            // Drawn with the image above the canvas so only its shadow lands here;
+            // drawing the image twice would darken translucent pixels.
+            let shift = canvasRect.height * 2
+            ctx.saveGState()
+            ctx.translateBy(x: 0, y: shift)
+            setShadow(.ambient(radius: shadowRadius), shift: shift)
+            drawImage()
+            ctx.restoreGState()
+        }
+
+        ctx.saveGState()
+        if shadowRadius > 0 {
+            setShadow(.contact(radius: shadowRadius))
+        }
+        drawImage()
         ctx.restoreGState()
 
         return ctx.makeImage()

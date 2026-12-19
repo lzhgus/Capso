@@ -98,6 +98,7 @@ struct AnnotationEditorView: View {
     @State private var showBeautifyPanel = false
     @State private var refreshTrigger = 0
     @State private var zoomScale: CGFloat = 1.0
+    @State private var canvasViewportSize: CGSize = .zero
     @State private var isCropMode = false
     @State private var outputSize: CGSize?
     @State private var commitEditingTrigger = 0
@@ -106,6 +107,27 @@ struct AnnotationEditorView: View {
     @State private var dragRenderCache: DragRenderCache?
     /// Cached text line bounding boxes for smart highlighter snapping.
     @State private var textRegions: [CGRect] = []
+
+    @State private var autoBalanceCache = AutoBalanceCache()
+
+    /// Remembers the last border scan so the pixels are read once per image and crop, not per frame.
+    @MainActor
+    private final class AutoBalanceCache {
+        private var image: CGImage?
+        private var crop: CGRect?
+        private var result: CGRect?
+
+        /// The balanced crop of `image` (within `crop`, if any), in image coordinates.
+        func rect(for image: CGImage, crop: CGRect?) -> CGRect? {
+            if image === self.image, crop == self.crop { return result }
+            self.image = image
+            self.crop = crop
+            let visible = crop.flatMap { image.cropping(to: $0) } ?? image
+            result = ImageAutoBalancer.balancedCropRect(in: visible)?
+                .offsetBy(dx: crop?.minX ?? 0, dy: crop?.minY ?? 0)
+            return result
+        }
+    }
 
     private struct DragRenderCache {
         let renderedImage: CGImage
@@ -120,37 +142,55 @@ struct AnnotationEditorView: View {
         return AnnotationRenderer.canvasRect(imageSize: imageSize, objects: document.objects)
     }
 
-    /// Visible image width after applying any committed crop. The canvas view
-    /// is still rendered at full image size but clipped+offset to show only
-    /// this region, so annotations stay in full-image coordinates while layout
-    /// and Save output reflect the crop.
-    private var effectiveImageWidth: CGFloat {
-        document.cropRect?.width ?? canvasRect.width
+    /// The committed crop in whole pixels, as the export applies it.
+    private var pixelCropRect: CGRect? {
+        document.cropRect.flatMap {
+            AnnotationRenderer.pixelCropRect($0, imageSize: CGSize(width: sourceImage.width, height: sourceImage.height))
+        }
     }
 
-    private var effectiveImageHeight: CGFloat {
-        document.cropRect?.height ?? canvasRect.height
+    /// What a plain export covers, before Auto Balance.
+    private var exportRect: CGRect {
+        pixelCropRect ?? canvasRect
     }
+
+    /// The Auto Balance crop, grown to keep annotations. Nil when off or nothing needs trimming.
+    private var autoBalanceRect: CGRect? {
+        guard beautifySettings.isEnabled, beautifySettings.autoBalance,
+              let balanced = autoBalanceCache.rect(for: sourceImage, crop: pixelCropRect) else { return nil }
+        return ImageAutoBalancer.expand(balanced, toInclude: document.objects, within: exportRect)
+    }
+
+    /// Region shown after the committed crop and Auto Balance, in image
+    /// coordinates. The canvas view is still rendered at full image size but
+    /// clipped+offset to show only this region, so annotations stay in
+    /// full-image coordinates while layout and Save output reflect the crop.
+    private var visibleRect: CGRect {
+        autoBalanceRect ?? exportRect
+    }
+
+    private var effectiveImageWidth: CGFloat { visibleRect.width }
+
+    private var effectiveImageHeight: CGFloat { visibleRect.height }
 
     private var cropOffsetX: CGFloat {
-        -(document.cropRect?.minX ?? 0) * zoomScale
+        (canvasRect.minX - visibleRect.minX) * zoomScale
     }
 
     private var cropOffsetY: CGFloat {
-        -(document.cropRect?.minY ?? 0) * zoomScale
+        (canvasRect.minY - visibleRect.minY) * zoomScale
     }
 
-    private var previewContentWidth: CGFloat {
-        beautifySettings.isEnabled ? effectiveImageWidth + beautifySettings.outerInset * 2 : effectiveImageWidth
+    private var previewLayout: BeautifyLayout {
+        let size = visibleRect.size
+        return beautifySettings.isEnabled
+            ? BeautifyLayout.compute(contentSize: size, settings: beautifySettings)
+            : BeautifyLayout(canvasSize: size, imageRect: CGRect(origin: .zero, size: size))
     }
 
-    private var previewContentHeight: CGFloat {
-        beautifySettings.isEnabled ? effectiveImageHeight + beautifySettings.outerInset * 2 : effectiveImageHeight
-    }
+    private var previewContentWidth: CGFloat { previewLayout.canvasSize.width }
 
-    private var previewOuterInset: CGFloat {
-        beautifySettings.isEnabled ? beautifySettings.outerInset * zoomScale : 0
-    }
+    private var previewContentHeight: CGFloat { previewLayout.canvasSize.height }
 
     private var previewWidth: CGFloat {
         previewContentWidth * zoomScale
@@ -216,7 +256,7 @@ struct AnnotationEditorView: View {
         }
     }
 
-    /// Live preview of the Beautify background. For solid, just a filled Rect.
+    /// Live preview of the Beautify background. Solid and gradient just fill a Rect.
     /// For liquid glass, a blurred & saturation-boosted copy of the screenshot
     /// scaled to fill the background area — mirrors what `BeautifyRenderer`
     /// produces on export. Blur radius is scaled by `zoomScale` so that the
@@ -228,8 +268,11 @@ struct AnnotationEditorView: View {
         case .solid:
             Rectangle()
                 .fill(beautifySettings.backgroundColor)
+        case .gradient:
+            Rectangle()
+                .fill(beautifySettings.gradientPreset.linearGradient)
         case .liquidGlass:
-            Image(decorative: sourceImage, scale: 1.0)
+            Image(decorative: sourceImage.cropping(to: visibleRect) ?? sourceImage, scale: 1.0)
                 .resizable()
                 .scaledToFill()
                 .saturation(1.9)
@@ -389,18 +432,18 @@ struct AnnotationEditorView: View {
     }
 
     private var previewCanvas: some View {
-        ZStack {
+        let imageOrigin = previewLayout.imageRect.origin
+        return ZStack(alignment: .topLeading) {
             if beautifySettings.isEnabled {
                 beautifyBackground
                     .frame(width: previewWidth, height: previewHeight)
+                    .clipped()
             }
 
             annotationCanvas
+                .offset(x: imageOrigin.x * zoomScale, y: imageOrigin.y * zoomScale)
         }
-        .frame(
-            width: beautifySettings.isEnabled ? previewWidth : effectiveImageWidth * zoomScale,
-            height: beautifySettings.isEnabled ? previewHeight : effectiveImageHeight * zoomScale
-        )
+        .frame(width: previewWidth, height: previewHeight, alignment: .topLeading)
     }
 
     private var annotationCanvas: some View {
@@ -433,8 +476,10 @@ struct AnnotationEditorView: View {
         )
         .clipped()
         .clipShape(RoundedRectangle(cornerRadius: canvasCornerRadius, style: .continuous))
-        .shadow(color: canvasShadowColor, radius: canvasShadowRadius, y: canvasShadowOffsetY)
-        .padding(previewOuterInset)
+        .modifier(BeautifyShadow(
+            radius: beautifySettings.isEnabled ? beautifySettings.clampedShadowRadius : 0,
+            scale: zoomScale
+        ))
     }
 
     private var zoomBar: some View {
@@ -471,25 +516,17 @@ struct AnnotationEditorView: View {
         beautifySettings.isEnabled ? beautifySettings.clampedCornerRadius * zoomScale : 0
     }
 
-    private var canvasShadowColor: Color {
-        .black.opacity(beautifySettings.isEnabled && beautifySettings.shadowEnabled ? 0.25 : 0)
-    }
-
-    private var canvasShadowRadius: CGFloat {
-        beautifySettings.clampedShadowRadius * zoomScale
-    }
-
-    private var canvasShadowOffsetY: CGFloat {
-        beautifySettings.isEnabled && beautifySettings.shadowEnabled ? 6 * zoomScale : 0
-    }
-
     private var beautifySettingsBinding: Binding<BeautifySettings> {
         Binding(
             get: { beautifySettings },
             set: { newValue in
+                let aspectRatioChanged = newValue.aspectRatio != beautifySettings.aspectRatio
                 beautifySettings = newValue
                 newValue.saveStyle()
                 invalidateDragCache()
+                if aspectRatioChanged, canvasViewportSize.width > 0, canvasViewportSize.height > 0 {
+                    fitToWindow(availableSize: canvasViewportSize)
+                }
             }
         )
     }
@@ -512,6 +549,7 @@ struct AnnotationEditorView: View {
     }
 
     private func handleCanvasAppear(size: CGSize) {
+        canvasViewportSize = size
         fitToWindow(availableSize: size)
         lineWidth = savedWidth(for: currentTool)
         strokePattern = savedStrokePattern
@@ -576,7 +614,7 @@ struct AnnotationEditorView: View {
     }
 
     private func handleCanvasSizeChange(oldSize: CGSize, newSize: CGSize) {
-        if zoomScale == fitScale(for: newSize) { return }
+        canvasViewportSize = newSize
     }
 
     private func handleDocumentChanged() {
@@ -611,6 +649,10 @@ struct AnnotationEditorView: View {
     }
 
     private func refitToCurrentWindow() {
+        if canvasViewportSize.width > 0, canvasViewportSize.height > 0 {
+            fitToWindow(availableSize: canvasViewportSize)
+            return
+        }
         if let window = NSApp.keyWindow {
             let toolbarH: CGFloat = 90
             let available = CGSize(
@@ -622,11 +664,10 @@ struct AnnotationEditorView: View {
     }
 
     private func fitScale(for size: CGSize) -> CGFloat {
-        guard previewContentWidth > 0, previewContentHeight > 0 else { return 1 }
-        let viewportPadding: CGFloat = 20
-        let scaleX = (size.width - viewportPadding) / previewContentWidth
-        let scaleY = (size.height - viewportPadding) / previewContentHeight
-        return min(scaleX, scaleY, 1.0) // Never zoom above 100%
+        BeautifyLayout.fitScale(
+            contentSize: CGSize(width: previewContentWidth, height: previewContentHeight),
+            viewportSize: size
+        )
     }
 
     private func fitToWindow(availableSize: CGSize) {
@@ -673,7 +714,13 @@ struct AnnotationEditorView: View {
         ) else {
             return nil
         }
-        guard let rendered = BeautifyRenderer.render(image: annotated, settings: beautifySettings) else {
+        // Reuse the preview's crop, so without one the renderer must not look for its own.
+        let balanceRect = autoBalanceRect?.offsetBy(dx: -exportRect.minX, dy: -exportRect.minY)
+        var settings = beautifySettings
+        settings.autoBalance = balanceRect != nil
+        guard let rendered = BeautifyRenderer.render(
+            image: annotated, settings: settings, precomputedBalanceRect: balanceRect
+        ) else {
             return nil
         }
         guard let outputSize else { return rendered }
@@ -779,5 +826,23 @@ struct AnnotationEditorView: View {
                 onPin(rendered)
             }
         }
+    }
+}
+
+/// SwiftUI version of the shadows `BeautifyRenderer` draws.
+private struct BeautifyShadow: ViewModifier {
+    let radius: CGFloat
+    let scale: CGFloat
+
+    func body(content: Content) -> some View {
+        let contact = BeautifyShadowLayer.contact(radius: radius)
+        let ambient = BeautifyShadowLayer.ambient(radius: radius)
+        content
+            .shadow(color: color(contact), radius: contact.blur / 2 * scale, y: contact.offsetY * scale)
+            .shadow(color: color(ambient), radius: ambient.blur / 2 * scale, y: ambient.offsetY * scale)
+    }
+
+    private func color(_ layer: BeautifyShadowLayer) -> Color {
+        .black.opacity(radius > 0 ? layer.opacity : 0)
     }
 }
