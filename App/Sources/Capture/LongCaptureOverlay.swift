@@ -7,6 +7,7 @@ import SwiftUI
 /// Nonactivating panels shared by scrolling and live subtitle captures.
 @MainActor
 final class LongCaptureOverlay {
+    private static let controlsLevel = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1)
     let model: LongCaptureModel
     private var borderWindow: NSPanel?
     private var controlsWindow: NSPanel?
@@ -14,7 +15,8 @@ final class LongCaptureOverlay {
     private var bandWindow: NSPanel?
     private var selection = CGRect.zero
     private var visibleFrame = CGRect.zero
-    private var appendShortcutInstalled = false
+    private let appendShortcutEvents: () -> AsyncStream<KeyboardShortcuts.EventType>
+    private var appendShortcutTask: Task<Void, Never>?
     private var consumedKeys = Set<UInt16>()
     nonisolated(unsafe) private var localKeyMonitor: Any?
     nonisolated(unsafe) private var globalKeyMonitor: Any?
@@ -27,14 +29,25 @@ final class LongCaptureOverlay {
         (borderWindow?.contentView as? LongCaptureBorderView)?.strokeRectForTesting
     }
     var previewFrameForTesting: CGRect? { previewWindow?.isVisible == true ? previewWindow?.frame : nil }
+    var panelLevelsForTesting: (band: Int, controls: Int, preview: Int)? {
+        guard let bandWindow, let controlsWindow, let previewWindow else { return nil }
+        return (bandWindow.level.rawValue, controlsWindow.level.rawValue, previewWindow.level.rawValue)
+    }
     var hasGlobalEscapeMonitor: Bool { globalKeyMonitor != nil }
     var bandIsInteractive: Bool { bandWindow?.isVisible == true }
 
-    init(subtitles: SubtitleCaptureWindow? = nil) {
+    init(
+        subtitles: SubtitleCaptureWindow? = nil,
+        appendShortcutEvents: @escaping () -> AsyncStream<KeyboardShortcuts.EventType> = {
+            KeyboardShortcuts.events(for: .appendSubtitle)
+        }
+    ) {
         model = LongCaptureModel(subtitles: subtitles)
+        self.appendShortcutEvents = appendShortcutEvents
     }
 
     deinit {
+        appendShortcutTask?.cancel()
         tearDownKeyHandlers()
     }
 
@@ -62,6 +75,8 @@ final class LongCaptureOverlay {
         }
 
         let controls = makePanel(frame: .zero, interactive: true)
+        // On a full-screen selection the draggable band covers both floating panels.
+        if model.subtitles != nil { controls.level = Self.controlsLevel }
         let host = CaptureHostingView(rootView: LongCaptureControls(
             model: model, availableWidth: visibleFrame.width - 2 * ScrollCaptureOverlayPlacement.defaultMargin
         ) { [weak self] size in
@@ -138,6 +153,7 @@ final class LongCaptureOverlay {
         }
         if previewWindow == nil {
             let panel = makePanel(frame: frame, interactive: model.subtitles != nil)
+            panel.level = controlsWindow.level
             let host = CaptureHostingView(rootView: LongCapturePreview(model: model))
             host.sizingOptions = []
             panel.contentView = host
@@ -164,18 +180,19 @@ final class LongCaptureOverlay {
     }
 
     private func updateShortcut() {
-        guard model.subtitles != nil else { return }
-        let enable = model.phase == .capturing && model.subtitles?.mode == .manual
-            && model.subtitles?.activity != .choosingFile
-        guard enable != appendShortcutInstalled else { return }
-        appendShortcutInstalled = enable
-        if enable {
-            KeyboardShortcuts.onKeyDown(for: .appendSubtitle) { [weak model] in
-                guard let model, model.canUseAppendShortcut else { return }
-                model.subtitles?.capture()
+        guard model.phase == .capturing, model.subtitles?.mode == .manual,
+              model.subtitles?.activity != .choosingFile else {
+            appendShortcutTask?.cancel()
+            appendShortcutTask = nil
+            return
+        }
+        guard appendShortcutTask == nil else { return }
+        let events = appendShortcutEvents()
+        appendShortcutTask = Task { @MainActor [weak model] in
+            for await event in events {
+                guard !Task.isCancelled, let model else { return }
+                if event == .keyDown, model.canUseAppendShortcut { model.captureSubtitle() }
             }
-        } else {
-            KeyboardShortcuts.removeHandler(for: .appendSubtitle)
         }
     }
 

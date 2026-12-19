@@ -44,6 +44,11 @@ final class LongCaptureModel {
         phase == .capturing && subtitles?.mode == .manual && subtitles?.activity == .idle
     }
 
+    var canRetakeFirstFrame: Bool {
+        guard let subtitles, phase == .ready || phase == .capturing else { return false }
+        return subtitles.activity == .idle && subtitles.session.stack.strips.isEmpty
+    }
+
     var isBusy: Bool {
         switch subtitles?.activity {
         case .choosingFile, .exporting, .reading: return true
@@ -95,6 +100,21 @@ final class LongCaptureModel {
         phase = .adjusting(subtitles.session.band)
     }
 
+    func resetBand() {
+        guard editingBand, let session = subtitles?.session else { return }
+        session.band = SubtitleBand(frameHeight: session.stack.firstFrame.height)
+    }
+
+    func retakeFirstFrame() {
+        guard canRetakeFirstFrame else { return }
+        subtitles?.replaceFirstFrame()
+    }
+
+    func captureSubtitle() {
+        guard phase == .capturing else { return }
+        subtitles?.capture()
+    }
+
     func applyBand() {
         guard case .adjusting = phase else { return }
         phase = .capturing
@@ -102,20 +122,20 @@ final class LongCaptureModel {
 
     func copy() {
         guard phase == .ready || phase == .capturing, !isBusy else { return }
-        subtitles?.pauseScan()
+        subtitles?.stopCapture()
         subtitles?.finish(.copy)
     }
 
     func savePNG() {
         guard phase == .ready || phase == .capturing, !isBusy else { return }
-        subtitles?.pauseScan()
+        subtitles?.stopCapture()
         subtitles?.savePNG { [weak self] in self?.onPresentationChange?() }
     }
 
     func finish() {
         guard phase == .capturing, !isBusy else { return }
         if let subtitles {
-            subtitles.pauseScan()
+            subtitles.stopCapture()
             subtitles.finish(.done)
         } else {
             phase = .finishing

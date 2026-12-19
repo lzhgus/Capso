@@ -1,5 +1,6 @@
 import AppKit
 import CaptureKit
+import KeyboardShortcuts
 import SharedKit
 import SwiftUI
 import Synchronization
@@ -225,6 +226,36 @@ final class LongCaptureOverlayTests: XCTestCase {
         XCTAssertEqual(output?.height, 288)
     }
 
+    func testAppendShortcutBelongsOnlyToTheActiveManualSession() async throws {
+        let window = try await liveWindow()
+        let screen = try XCTUnwrap(NSScreen.main)
+        let terminated = Mutex(0)
+        var sources: [AsyncStream<KeyboardShortcuts.EventType>.Continuation] = []
+        var overlay: LongCaptureOverlay? = LongCaptureOverlay(subtitles: window) {
+            let (events, source) = AsyncStream<KeyboardShortcuts.EventType>.makeStream()
+            source.onTermination = { _ in terminated.withLock { $0 += 1 } }
+            sources.append(source)
+            return events
+        }
+        overlay?.show(selectionRect: rect, screen: screen)
+        XCTAssertTrue(sources.isEmpty)
+        overlay?.model.start()
+        let first = try XCTUnwrap(sources.first)
+        first.yield(.keyDown)
+        first.yield(.keyUp)
+        try await waitUntil { window.session.stack.strips.count == 1 && window.activity == .idle }
+
+        overlay?.model.adjustBand()
+        overlay?.model.applyBand()
+        try await waitUntil { terminated.withLock { $0 } == 1 }
+        XCTAssertEqual(sources.count, 2)
+        first.yield(.keyDown)
+        sources.last?.yield(.keyDown)
+        try await waitUntil { window.session.stack.strips.count == 2 && window.activity == .idle }
+        overlay = nil
+        try await waitUntil { terminated.withLock { $0 } == 2 }
+    }
+
     func testCancellingAnAppendIgnoresTheFrameThatArrivesAfterDismissal() async throws {
         var pending: CheckedContinuation<CGImage, Never>?
         let source = SubtitleSource(duration: nil, frameInterval: 0) { _ in
@@ -301,6 +332,11 @@ final class LongCaptureOverlayTests: XCTestCase {
             let controls = try XCTUnwrap(overlay.controlsFrameForTesting)
             XCTAssertTrue(screen.visibleFrame.contains(preview))
             XCTAssertFalse(preview.intersects(controls))
+            if overlay.model.subtitles != nil {
+                let levels = try XCTUnwrap(overlay.panelLevelsForTesting)
+                XCTAssertGreaterThan(levels.controls, levels.band)
+                XCTAssertGreaterThan(levels.preview, levels.band)
+            }
             overlay.model.togglePreview()
             XCTAssertNil(overlay.previewFrameForTesting)
         }

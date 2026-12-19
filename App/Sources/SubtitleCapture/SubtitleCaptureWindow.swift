@@ -18,7 +18,7 @@ final class SubtitleCaptureWindow: NSObject, NSWindowDelegate {
     var onClose: (() -> Void)?
     var mode: Mode = .manual {
         didSet {
-            if mode != oldValue, activity == .scanning { pauseScan() }
+            if mode != oldValue, activity == .scanning { stopCapture() }
         }
     }
     private(set) var activity: Activity = .idle
@@ -78,7 +78,7 @@ final class SubtitleCaptureWindow: NSObject, NSWindowDelegate {
     func capture() {
         guard canCapture, panel?.attachedSheet == nil else { return }
         if activity == .scanning {
-            pauseScan()
+            stopCapture()
         } else if mode == .manual {
             let time = currentPlayerTime
             perform(.reading) { [session] in
@@ -94,10 +94,6 @@ final class SubtitleCaptureWindow: NSObject, NSWindowDelegate {
                 }
             }
         }
-    }
-
-    func pauseScan() {
-        if activity == .scanning { stopCapture() }
     }
 
     func stopCapture() {
@@ -238,7 +234,7 @@ final class SubtitleCaptureWindow: NSObject, NSWindowDelegate {
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard activity != .exporting, activity != .choosingFile, sender.attachedSheet == nil else { return false }
-        if activity == .scanning { pauseScan() }
+        if activity == .scanning { stopCapture() }
         guard !session.stack.strips.isEmpty else { return true }
         let alert = NSAlert()
         alert.messageText = String(localized: "Discard this subtitle capture?")

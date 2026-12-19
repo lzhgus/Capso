@@ -120,8 +120,8 @@ struct LongCaptureControls: View {
                 .disabled(controller.activity != .idle)
         }
         Menu {
-            Button("Retake First Frame", systemImage: "photo.badge.plus", action: controller.replaceFirstFrame)
-                .disabled(!controller.session.stack.strips.isEmpty || controller.activity != .idle)
+            Button("Retake First Frame", systemImage: "photo.badge.plus", action: model.retakeFirstFrame)
+                .disabled(!model.canRetakeFirstFrame)
             Divider()
             Button("Copy", systemImage: "doc.on.doc", action: model.copy)
             Button("Save PNG…", systemImage: "square.and.arrow.down", action: model.savePNG)
@@ -141,23 +141,20 @@ struct LongCaptureControls: View {
                 action(
                     "Append Subtitle", icon: "plus", iconOnly: compact,
                     shortcut: KeyboardShortcuts.getShortcut(for: .appendSubtitle)?.description,
-                    perform: controller.capture
+                    perform: model.captureSubtitle
                 )
                 .disabled(!controller.canCapture)
             } else if controller.activity == .scanning {
-                action("Pause", icon: "pause.fill", iconOnly: compact, perform: controller.capture)
+                action("Pause", icon: "pause.fill", iconOnly: compact, perform: model.captureSubtitle)
             } else {
-                action("Resume", icon: "play.fill", iconOnly: compact, perform: controller.capture)
+                action("Resume", icon: "play.fill", iconOnly: compact, perform: model.captureSubtitle)
                     .disabled(!controller.canCapture)
             }
         }
     }
 
     private var resetButton: some View {
-        action("Reset", icon: "arrow.counterclockwise", iconOnly: true) {
-            guard let session = subtitles?.session else { return }
-            session.band = SubtitleBand(frameHeight: session.stack.firstFrame.height)
-        }
+        action("Reset", icon: "arrow.counterclockwise", iconOnly: true, perform: model.resetBand)
     }
 
     private func action(
