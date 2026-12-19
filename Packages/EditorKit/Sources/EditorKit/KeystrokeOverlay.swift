@@ -228,12 +228,30 @@ public final class KeystrokeOverlayRenderer: @unchecked Sendable {
         CGSize(width: max(16, canvasSize.width * 0.04), height: max(16, canvasSize.height * 0.055))
     }
 
+    /// Where a badge goes when a caption is shown along the same edge: next to it rather than over it.
+    static func badgeOrigin(
+        badgeSize: CGSize, canvasSize: CGSize, position: KeystrokeOverlayPosition, avoiding caption: CaptionPlacement?
+    ) -> CGPoint {
+        var origin = badgeOrigin(badgeSize: badgeSize, canvasSize: canvasSize, position: position)
+        guard let caption, (caption.position == .top) == (position == .topCenter) else { return origin }
+        let gap: CGFloat = 12
+        switch caption.position {
+        case .bottom: origin.y = max(origin.y, caption.frame.maxY + gap)
+        case .top: origin.y = min(origin.y, caption.frame.minY - gap - badgeSize.height)
+        }
+        origin.y = max(0, min(origin.y, canvasSize.height - badgeSize.height))
+        return origin
+    }
+
     func draw(
-        _ display: ActiveKeystrokeDisplay, style: KeystrokeOverlayStyle, over background: CIImage, canvasSize: CGSize
+        _ display: ActiveKeystrokeDisplay, style: KeystrokeOverlayStyle, over background: CIImage, canvasSize: CGSize,
+        avoiding caption: CaptionPlacement? = nil
     ) -> CIImage {
         guard display.opacity > 0,
               let badge = badge(text: display.text, style: style, canvasSize: canvasSize) else { return background }
-        let origin = Self.badgeOrigin(badgeSize: badge.size, canvasSize: canvasSize, position: style.position)
+        let origin = Self.badgeOrigin(
+            badgeSize: badge.size, canvasSize: canvasSize, position: style.position, avoiding: caption
+        )
         let center = CGPoint(x: badge.size.width / 2, y: badge.size.height / 2)
         // Whole pixels keep the text sharp.
         var image = badge.image.transformed(
@@ -296,35 +314,10 @@ public final class KeystrokeOverlayRenderer: @unchecked Sendable {
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return nil }
         context.translateBy(x: inset, y: inset)
-        let rect = CGRect(origin: .zero, size: size)
-        let radius = size.height * 0.32
-        let outline = CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
-
-        // Only outside the badge, where it can't darken the translucent fill.
-        context.saveGState()
-        context.addRect(rect.insetBy(dx: -inset, dy: -inset))
-        context.addPath(outline)
-        context.clip(using: .evenOdd)
-        context.setShadow(
-            offset: CGSize(width: 0, height: -drop), blur: blur, color: CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.35)
+        drawPanel(
+            in: context, size: size, radius: size.height * 0.32, fill: colors.fill, border: colors.border,
+            borderWidth: max(1, (fontSize * 0.03).rounded()), shadowBlur: blur, shadowDrop: drop, shadowInset: inset
         )
-        context.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1))
-        context.addPath(outline)
-        context.fillPath()
-        context.restoreGState()
-
-        context.setFillColor(colors.fill)
-        context.addPath(outline)
-        context.fillPath()
-
-        let lineWidth = max(1, (fontSize * 0.03).rounded())
-        context.setStrokeColor(colors.border)
-        context.setLineWidth(lineWidth)
-        context.addPath(CGPath(
-            roundedRect: rect.insetBy(dx: lineWidth / 2, dy: lineWidth / 2),
-            cornerWidth: max(0, radius - lineWidth / 2), cornerHeight: max(0, radius - lineWidth / 2), transform: nil
-        ))
-        context.strokePath()
 
         let metrics = measure(line)
         context.textPosition = CGPoint(
@@ -338,6 +331,43 @@ public final class KeystrokeOverlayRenderer: @unchecked Sendable {
             image: CIImage(cgImage: image).transformed(by: CGAffineTransform(translationX: -inset, y: -inset)),
             size: size
         )
+    }
+
+    /// Draws a rounded panel with a border and a shadow, its lower left corner at the origin.
+    /// - Parameter shadowInset: How far the shadow reaches beyond the panel.
+    static func drawPanel(
+        in context: CGContext, size: CGSize, radius: CGFloat, fill: CGColor, border: CGColor, borderWidth: CGFloat,
+        shadowBlur: CGFloat, shadowDrop: CGFloat, shadowInset: CGFloat
+    ) {
+        let rect = CGRect(origin: .zero, size: size)
+        let outline = CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+
+        // Only outside the panel, where it can't darken the translucent fill.
+        context.saveGState()
+        context.addRect(rect.insetBy(dx: -shadowInset, dy: -shadowInset))
+        context.addPath(outline)
+        context.clip(using: .evenOdd)
+        context.setShadow(
+            offset: CGSize(width: 0, height: -shadowDrop), blur: shadowBlur,
+            color: CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.35)
+        )
+        context.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1))
+        context.addPath(outline)
+        context.fillPath()
+        context.restoreGState()
+
+        context.setFillColor(fill)
+        context.addPath(outline)
+        context.fillPath()
+
+        context.setStrokeColor(border)
+        context.setLineWidth(borderWidth)
+        let innerRadius = max(0, radius - borderWidth / 2)
+        context.addPath(CGPath(
+            roundedRect: rect.insetBy(dx: borderWidth / 2, dy: borderWidth / 2),
+            cornerWidth: innerRadius, cornerHeight: innerRadius, transform: nil
+        ))
+        context.strokePath()
     }
 
     private struct Colors {

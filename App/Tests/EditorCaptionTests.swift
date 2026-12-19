@@ -1,0 +1,372 @@
+import AppKit
+import AVFoundation
+import EditorKit
+import XCTest
+@testable import Capso
+
+@MainActor
+final class EditorCaptionTests: XCTestCase {
+    private var dir: URL!
+    private var video: URL!
+
+    private static let srt = """
+    1
+    00:00:01,000 --> 00:00:02,000
+    Hello
+
+    2
+    00:00:03,000 --> 00:00:05,000
+    Second
+    第二行
+
+    """
+
+    override func setUp() async throws {
+        dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-caption-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        video = dir.appendingPathComponent("rec.mov")
+        try Data("video".utf8).write(to: video)
+    }
+
+    override func tearDown() async throws {
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    private func makeCoordinator(captions: [CaptionCue] = []) -> EditorCoordinator {
+        EditorCoordinator(
+            project: RecordingProject(
+                sourceVideoURL: video,
+                showsCursor: false,
+                videoDuration: 10,
+                videoSize: CGSize(width: 160, height: 120),
+                recordingAreaSize: CGSize(width: 160, height: 120),
+                backgroundStyle: BackgroundStyle(enabled: false),
+                audioTracks: [AudioTrackMix(id: 0, label: "Audio")],
+                captions: captions,
+                createdAt: Date(timeIntervalSince1970: 1_700_000_000)
+            ),
+            outputFormat: .mp4
+        )
+    }
+
+    private let cues = [
+        CaptionCue(startTime: 1, endTime: 2, text: "One"),
+        CaptionCue(startTime: 3, endTime: 5, text: "Two"),
+    ]
+
+    private func write(_ text: String, as name: String, encoding: String.Encoding = .utf8) throws -> URL {
+        let url = dir.appendingPathComponent(name)
+        try XCTUnwrap(text.data(using: encoding)).write(to: url)
+        return url
+    }
+
+    // MARK: - Building cues
+
+    /// Words of 0.2 s each, `interval` seconds apart.
+    private func words(_ text: String, from start: Double = 0, interval: Double = 0.25) -> [SpeechCaptionGenerator.Word] {
+        text.split(separator: " ").enumerated().map { (String($1), start + Double($0) * interval, 0.2) }
+    }
+
+    func testLongSpeechIsSplitByLength() {
+        let text = "this is a rather long sentence that nobody could possibly read as one single caption line"
+        let cues = SpeechCaptionGenerator.buildCues(from: words(text, interval: 0.2))
+        XCTAssertGreaterThan(cues.count, 2)
+        XCTAssertTrue(cues.allSatisfy { $0.text.count <= 42 && $0.duration <= 3.5 })
+        XCTAssertEqual(cues.map(\.text).joined(separator: " "), text)
+        for (cue, next) in zip(cues, cues.dropFirst()) {
+            XCTAssertLessThanOrEqual(cue.endTime, next.startTime + 0.0001)
+            XCTAssertGreaterThan(cue.text.count + 1 + next.text.split(separator: " ")[0].count, 42)
+        }
+    }
+
+    func testSlowSpeechIsSplitByDuration() {
+        let cues = SpeechCaptionGenerator.buildCues(from: words("a b c d e f g h i j", interval: 0.7))
+        XCTAssertEqual(cues.map(\.text), ["a b c d e", "f g h i j"])
+        XCTAssertTrue(cues.allSatisfy { $0.duration <= 3.5 })
+        XCTAssertEqual(cues[1].startTime, 3.5, accuracy: 0.0001)
+    }
+
+    func testPausesStartANewCue() {
+        let cues = SpeechCaptionGenerator.buildCues(from: words("Hello there") + words("Next part", from: 1.2))
+        XCTAssertEqual(cues.map(\.text), ["Hello there", "Next part"])
+        XCTAssertEqual(cues[0].endTime, 0.45, accuracy: 0.0001)
+        XCTAssertEqual(cues[1].startTime, 1.2, accuracy: 0.0001)
+        // 0.55 s isn't a pause yet.
+        XCTAssertEqual(SpeechCaptionGenerator.buildCues(from: words("a b") + words("c", from: 1)).count, 1)
+    }
+
+    func testUnusualWords() {
+        XCTAssertTrue(SpeechCaptionGenerator.buildCues(from: []).isEmpty)
+        let cues = SpeechCaptionGenerator.buildCues(from: [("世界。", 0.3, 0.2), (" ", 0.2, 0.1), ("你好", 0, 0.3), ("OK", 5, 0)])
+        XCTAssertEqual(cues.map(\.text), ["你好世界。", "OK"])
+        XCTAssertGreaterThan(cues[1].duration, 0)
+    }
+
+    /// The level of a file's only audio track around `time`.
+    private func level(of url: URL, at time: Double) async throws -> Float {
+        let data = try await AudioWaveformExtractor.extract(from: url, bucketCount: 40)
+        let duration = try await AVURLAsset(url: url).load(.duration).seconds
+        let amplitudes = data.mixedAmplitudes(audioTracks: [], gain: 1, applyLimiter: false)
+        return amplitudes[min(39, Int(time / duration * 40))]
+    }
+
+    func testOnlyAudibleTracksAreRecognized() async throws {
+        // The system's audio throughout, and the microphone from the first second on.
+        let source = try await DualAudioFixture.make(
+            durationSeconds: 2, audioRanges: [0...2, 1...2],
+            audio: { @Sendable _, time in Float(sin(2 * .pi * 440 * time)) * 0.5 }
+        )
+        defer { try? FileManager.default.removeItem(at: source) }
+        func tracks(muted: Set<Int>) -> [AudioTrackMix] {
+            (0...1).map { AudioTrackMix(id: $0, label: "", isMuted: muted.contains($0)) }
+        }
+
+        let microphone = try await SpeechCaptionGenerator.mixdown(of: source, audioTracks: tracks(muted: [0]))
+        defer { try? FileManager.default.removeItem(at: microphone) }
+        let before = try await level(of: microphone, at: 0.5)
+        let after = try await level(of: microphone, at: 1.5)
+        XCTAssertLessThan(before, 0.02)
+        XCTAssertGreaterThan(after, 0.1)
+
+        do {
+            _ = try await SpeechCaptionGenerator.mixdown(of: source, audioTracks: tracks(muted: [0, 1]))
+            XCTFail("Nothing is audible")
+        } catch SpeechCaptionError.noAudio {}
+    }
+
+    // MARK: - Generating
+
+    func testGeneratingIsOneUndoStep() async {
+        let coordinator = makeCoordinator()
+        coordinator.setCaptionsEnabled(false)
+        coordinator.captionGenerator = { [cues] _, tracks in
+            XCTAssertEqual(tracks.map(\.id), [0])
+            return cues
+        }
+        await coordinator.generateCaptions()
+        XCTAssertEqual(coordinator.project.captions, cues)
+        XCTAssertTrue(coordinator.hasVisibleCaptions)
+        XCTAssertFalse(coordinator.isGeneratingCaptions)
+        XCTAssertNil(coordinator.captionStatusMessage)
+
+        coordinator.undo()
+        XCTAssertTrue(coordinator.project.captions.isEmpty)
+        XCTAssertFalse(coordinator.project.captionStyle.enabled)
+    }
+
+    func testFailedGenerationKeepsTheCaptions() async {
+        let coordinator = makeCoordinator(captions: cues)
+        let failures: [(any Error)?] = [SpeechCaptionError.notAuthorized, CocoaError(.fileReadUnknown), nil]
+        for failure in failures {
+            coordinator.captionGenerator = { _, _ in
+                if let failure { throw failure }
+                return []
+            }
+            await coordinator.generateCaptions()
+            XCTAssertNotNil(coordinator.captionStatusMessage)
+            XCTAssertEqual(coordinator.project.captions, cues)
+            XCTAssertFalse(coordinator.isGeneratingCaptions)
+            XCTAssertFalse(coordinator.canUndo)
+        }
+    }
+
+    func testClosingTheEditorStopsGenerating() async throws {
+        let coordinator = makeCoordinator()
+        coordinator.captionGenerator = { _, _ in
+            try await Task.sleep(for: .seconds(60))
+            return []
+        }
+        let generation = Task { await coordinator.generateCaptions() }
+        while !coordinator.isGeneratingCaptions { await Task.yield() }
+        XCTAssertFalse(coordinator.canGenerateCaptions)
+        coordinator.closeEditor()
+        await generation.value
+        XCTAssertFalse(coordinator.isGeneratingCaptions)
+        XCTAssertNil(coordinator.captionStatusMessage)
+    }
+
+    func testMutedRecordingsHaveNothingToGenerateFrom() {
+        let coordinator = makeCoordinator()
+        XCTAssertTrue(coordinator.canGenerateCaptions)
+        coordinator.setAudioTrackMuted(id: 0, isMuted: true)
+        XCTAssertFalse(coordinator.canGenerateCaptions)
+    }
+
+    // MARK: - Editing
+
+    func testImportReplacesCaptionsInOneUndoStep() throws {
+        let coordinator = makeCoordinator(captions: cues)
+        coordinator.setCaptionsEnabled(false)
+        let before = coordinator.project
+
+        XCTAssertEqual(try coordinator.importSubtitles(from: write(Self.srt, as: "a.srt")), 2)
+        XCTAssertEqual(coordinator.project.captions.map(\.text), ["Hello", "Second\n第二行"])
+        XCTAssertTrue(coordinator.project.captionStyle.enabled)
+        XCTAssertTrue(coordinator.hasCompositingEffects)
+        let imported = coordinator.project
+
+        coordinator.undo()
+        XCTAssertEqual(coordinator.project, before)
+        coordinator.redo()
+        XCTAssertEqual(coordinator.project, imported)
+    }
+
+    func testImportReadsOtherEncodings() throws {
+        let coordinator = makeCoordinator()
+        XCTAssertEqual(try coordinator.importSubtitles(from: write(Self.srt, as: "b.srt", encoding: .utf16)), 2)
+        XCTAssertEqual(coordinator.project.captions.last?.text, "Second\n第二行")
+    }
+
+    func testUnusableFilesChangeNothing() throws {
+        let coordinator = makeCoordinator(captions: cues)
+        for url in [try write("Not subtitles", as: "c.srt"), dir.appendingPathComponent("missing.srt")] {
+            XCTAssertThrowsError(try coordinator.importSubtitles(from: url))
+            XCTAssertNotNil(coordinator.captionStatusMessage)
+            XCTAssertEqual(coordinator.project.captions, cues)
+        }
+        XCTAssertFalse(coordinator.canUndo)
+        try coordinator.importSubtitles(from: write(Self.srt, as: "d.srt"))
+        XCTAssertNil(coordinator.captionStatusMessage)
+    }
+
+    func testEveryEditIsItsOwnUndoStep() {
+        let coordinator = makeCoordinator(captions: cues)
+        let edits: [(EditorCoordinator) -> Void] = [
+            { $0.setCaptionPosition(.top) },
+            { $0.setCaptionSize(.large) },
+            { $0.setCaptionAppearance(.outline) },
+            { [cues] in $0.updateCaptionText(id: cues[0].id, text: "Uno") },
+            { [cues] in $0.updateCaptionText(id: cues[0].id, text: "Eins") },
+            { [cues] in $0.deleteCaption(id: cues[1].id) },
+            { $0.setCaptionsEnabled(false) },
+            { $0.clearCaptions() },
+        ]
+        var states = [coordinator.project]
+        for edit in edits {
+            edit(coordinator)
+            XCTAssertNotEqual(coordinator.project, states.last)
+            states.append(coordinator.project)
+        }
+        XCTAssertEqual(states[5].captions.map(\.text), ["Eins", "Two"])
+        XCTAssertEqual(states[6].captions.map(\.text), ["Eins"])
+        XCTAssertTrue(coordinator.project.captions.isEmpty)
+        XCTAssertFalse(coordinator.hasCompositingEffects)
+
+        for state in states.dropLast().reversed() {
+            coordinator.undo()
+            XCTAssertEqual(coordinator.project, state)
+        }
+        XCTAssertFalse(coordinator.canUndo)
+        for state in states.dropFirst() {
+            coordinator.redo()
+            XCTAssertEqual(coordinator.project, state)
+        }
+        XCTAssertFalse(coordinator.canRedo)
+    }
+
+    func testTypingInOneCaptionIsASingleUndoStep() {
+        let coordinator = makeCoordinator(captions: cues)
+        func type(_ text: String, in cue: CaptionCue) {
+            coordinator.beginEditTransaction(for: .captionText(cue.id))
+            coordinator.updateCaptionText(id: cue.id, text: text)
+        }
+        for text in ["One!", "One!!", "One!!!"] { type(text, in: cues[0]) }
+        for text in ["Two?", "Two??"] { type(text, in: cues[1]) }
+        coordinator.endEditTransaction()
+
+        coordinator.undo()
+        XCTAssertEqual(coordinator.project.captions.map(\.text), ["One!!!", "Two"])
+        coordinator.undo()
+        XCTAssertEqual(coordinator.project.captions, cues)
+        XCTAssertFalse(coordinator.canUndo)
+    }
+
+    /// Space plays and pauses, which mustn't happen while it is typed in a caption.
+    func testSpaceCanBeTypedInACaption() throws {
+        let coordinator = makeCoordinator(captions: cues)
+        let window = RecordingEditorWindow(coordinator: coordinator)
+        defer { window.close() }
+        let space = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49
+        ))
+        window.showCentered()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertFalse(window.firstResponder is NSTextView, "Opening the editor must not start typing in a caption")
+        XCTAssertTrue(window.performKeyEquivalent(with: space))
+
+        let text = NSTextView(frame: NSRect(x: 0, y: 0, width: 50, height: 20))
+        window.contentView?.addSubview(text)
+        XCTAssertTrue(window.makeFirstResponder(text))
+        XCTAssertFalse(window.performKeyEquivalent(with: space))
+    }
+
+    // MARK: - Saving
+
+    func testExportedTimesFollowCutsAndSpeed() throws {
+        let coordinator = makeCoordinator(captions: [
+            CaptionCue(startTime: 1, endTime: 1.5, text: "Before"),
+            CaptionCue(startTime: 2.2, endTime: 2.8, text: "Cut out"),
+            CaptionCue(startTime: 1.5, endTime: 3.5, text: "Across"),
+            CaptionCue(startTime: 4, endTime: 8, text: "Fast"),
+        ])
+        coordinator.addTrimRegion(start: 2, end: 3)
+        coordinator.addSpeedSegment(at: 5)
+        let speed = try XCTUnwrap(coordinator.selectedEffectSegment)
+        XCTAssertEqual([speed.startTime, speed.endTime], [5, 8])
+        coordinator.updateSpeedRate(id: speed.id, rate: 2)
+
+        let url = dir.appendingPathComponent("out.srt")
+        try coordinator.exportSubtitles(to: url, format: .srt)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), """
+        1
+        00:00:01,000 --> 00:00:01,500
+        Before
+
+        2
+        00:00:01,500 --> 00:00:02,500
+        Across
+
+        3
+        00:00:03,000 --> 00:00:05,500
+        Fast
+
+
+        """)
+        // The project itself keeps the source's times.
+        XCTAssertEqual(coordinator.project.captions.count, 4)
+    }
+
+    func testBundlesKeepCaptionsAndTheirStyle() throws {
+        let coordinator = makeCoordinator(captions: cues)
+        let style = CaptionStyle(enabled: false, position: .top, size: .small, appearance: .light)
+        coordinator.setCaptionPosition(.top)
+        coordinator.setCaptionSize(.small)
+        coordinator.setCaptionAppearance(.light)
+        let bundle = dir.appendingPathComponent("Captions.capso")
+        try coordinator.saveProjectBundle(to: bundle)
+        coordinator.setCaptionsEnabled(false)
+        coordinator.updateCaptionText(id: cues[0].id, text: "One\n一")
+        XCTAssertTrue(coordinator.saveCurrentProjectInPlace())
+
+        let reopened = try CapsoProjectBundle.loadBundle(at: bundle).project
+        XCTAssertEqual(reopened.captions, coordinator.project.captions)
+        XCTAssertEqual(reopened.captions.map(\.text), ["One\n一", "Two"])
+        XCTAssertEqual(reopened.captionStyle, style)
+    }
+
+    func testEditorReturnsToTheFrontAfterExporting() throws {
+        let coordinator = makeCoordinator(captions: cues)
+        var restored = 0
+        coordinator.onRestoreFocus = { restored += 1 }
+        let url = dir.appendingPathComponent("panel.srt")
+        for choice in [nil, url] {
+            coordinator.presentExportSubtitlesPanel(using: SavePanelPresentation(
+                schedule: { $0() }, chooseURL: { _ in choice }
+            ))
+        }
+        XCTAssertEqual(restored, 2)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+    }
+}

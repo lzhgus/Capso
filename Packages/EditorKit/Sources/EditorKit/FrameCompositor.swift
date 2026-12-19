@@ -60,7 +60,7 @@ public final class FrameCompositor: Sendable {
     /// 6. Optionally add a drop shadow.
     /// 7. Composite the frame onto the background canvas.
     /// 8. Draw the camera on top, unaffected by zoom, motion blur and rounded corners.
-    /// 9. Draw the keystrokes above everything, equally unaffected.
+    /// 9. Draw the caption and the keystrokes above everything, equally unaffected.
     ///
     /// - Parameters:
     ///   - frame: Raw video frame.  Its `extent` should match `sourceSize`.
@@ -78,6 +78,9 @@ public final class FrameCompositor: Sendable {
     ///   - keystrokeDisplay: The keystrokes visible at this moment, if any.
     ///   - keystrokeStyle: Where and how the keystrokes are drawn.
     ///   - keystrokeRenderer: Draws and caches the keystrokes' badges.
+    ///   - captionText: The caption visible at this moment, if any.
+    ///   - captionStyle: Where and how the caption is drawn.
+    ///   - captionRenderer: Draws and caches the captions.
     /// - Returns: The fully composited `CIImage` with extent starting at `(0, 0)` and
     ///   having dimensions equal to `outputSize`.
     public func compose(
@@ -94,7 +97,10 @@ public final class FrameCompositor: Sendable {
         cameraOverlay: CameraOverlayStyle = .default,
         keystrokeDisplay: ActiveKeystrokeDisplay? = nil,
         keystrokeStyle: KeystrokeOverlayStyle = .default,
-        keystrokeRenderer: KeystrokeOverlayRenderer = .shared
+        keystrokeRenderer: KeystrokeOverlayRenderer = .shared,
+        captionText: String? = nil,
+        captionStyle: CaptionStyle = .default,
+        captionRenderer: CaptionOverlayRenderer = .shared
     ) -> CIImage {
         // 1. Blur effects — before the zoom, so they stay on the content they hide.
         var result = applyBlurEffects(blurEffects, at: time, to: frame)
@@ -129,10 +135,19 @@ public final class FrameCompositor: Sendable {
             )
         }
 
-        // 7. Keystrokes
+        // 7. Caption
+        var captionPlacement: CaptionPlacement?
+        if captionStyle.enabled, let captionText,
+           let caption = captionRenderer.draw(captionText, style: captionStyle, over: result, canvasSize: outputSize) {
+            result = caption.image
+            captionPlacement = caption.placement
+        }
+
+        // 8. Keystrokes, moved out of the caption's way
         if keystrokeStyle.enabled, let keystrokeDisplay {
             result = keystrokeRenderer.draw(
-                keystrokeDisplay, style: keystrokeStyle, over: result, canvasSize: outputSize
+                keystrokeDisplay, style: keystrokeStyle, over: result, canvasSize: outputSize,
+                avoiding: captionPlacement
             )
         }
 
