@@ -1953,4 +1953,95 @@ struct UnifiedExportEngineTests {
         #expect(abs(dbfs(loudMP4100Stats.peak) - dbfs(loudMP4200Stats.peak)) < 0.5)
         #expect(dbfs(loudMP4200Stats.peak) < -0.5, "Peak-limited MP4 merged 200% must stay below peak ceiling without clipping, got \(dbfs(loudMP4200Stats.peak)) dBFS")
     }
+
+    @Test("AudioMixHelper.applyingAudioTimePitchAlgorithm updates every track while preserving volume ramps and MTAudioProcessingTap")
+    func applyingAudioTimePitchAlgorithmPreservesRampsAndTap() async throws {
+        let source = try await ExportTestFixtures.makeToneVideo(
+            durationSeconds: 1.0,
+            trackAmplitudes: [0.25, 0.25],
+            trackTitles: ["System Audio", "Microphone"]
+        )
+        defer { try? FileManager.default.removeItem(at: source) }
+
+        let asset = AVURLAsset(url: source)
+        let tracks = try await asset.loadTracks(withMediaType: .audio)
+        #expect(tracks.count == 2)
+
+        let roles = await AudioMixHelper.resolveTrackRoles(for: tracks)
+        let settings = AudioMixSettings(
+            systemVolume: 2.0, // > 100% triggers MTAudioProcessingTap
+            microphoneVolume: 0.75,
+            duckingEnabled: true
+        )
+        let duckingRamps = [
+            AudioVolumeRamp(startTime: 0.2, endTime: 0.5, startVolume: 1.0, endVolume: 0.25),
+            AudioVolumeRamp(startTime: 0.5, endTime: 0.8, startVolume: 0.25, endVolume: 1.0),
+        ]
+
+        let originalMix = try #require(
+            AudioMixHelper.buildLivePreviewAudioMix(
+                for: tracks,
+                trackRoles: roles,
+                settings: settings,
+                duckingRamps: duckingRamps,
+                preservesPitch: true,
+                totalDuration: 1.0
+            )
+        )
+        #expect(originalMix.inputParameters.count == 2)
+        for params in originalMix.inputParameters {
+            #expect(params.audioTimePitchAlgorithm == .timeDomain)
+            #expect(params.audioTapProcessor != nil)
+        }
+
+        // Switch to .varispeed and verify original mix is untouched while copy preserves trackID, ramps, and tap.
+        let varispeedMix = AudioMixHelper.applyingAudioTimePitchAlgorithm(.varispeed, to: originalMix)
+        #expect(varispeedMix.inputParameters.count == 2)
+        for (originalParams, updatedParams) in zip(originalMix.inputParameters, varispeedMix.inputParameters) {
+            #expect(originalParams.audioTimePitchAlgorithm == .timeDomain, "Original AVAudioMix must not be mutated")
+            #expect(updatedParams.audioTimePitchAlgorithm == .varispeed)
+            #expect(updatedParams.trackID == originalParams.trackID)
+            #expect(updatedParams.audioTapProcessor != nil, "MTAudioProcessingTap must be preserved")
+        }
+
+        // Verify system track ducking ramp is preserved on the updated mix.
+        let systemIndex = try #require(roles.firstIndex(of: .system))
+        let micIndex = try #require(roles.firstIndex(of: .microphone))
+        let systemParams = varispeedMix.inputParameters[systemIndex]
+        let micParams = varispeedMix.inputParameters[micIndex]
+
+        var rampStart: Float = 0
+        var rampEnd: Float = 0
+        var rampRange: CMTimeRange = .zero
+        let hasRamp = systemParams.getVolumeRamp(
+            for: CMTime(seconds: 0.35, preferredTimescale: 600),
+            startVolume: &rampStart,
+            endVolume: &rampEnd,
+            timeRange: &rampRange
+        )
+        #expect(hasRamp)
+        #expect(abs(rampStart - 1.0) < 1e-4)
+        #expect(abs(rampEnd - 0.25) < 1e-4)
+        #expect(abs(rampRange.start.seconds - 0.2) < 1e-2)
+        #expect(abs(rampRange.duration.seconds - 0.3) < 1e-2)
+
+        // Verify microphone normalized volume (0.75 / 2.0 = 0.375) is preserved.
+        var micStart: Float = 0
+        var micEnd: Float = 0
+        let hasMicVol = micParams.getVolumeRamp(
+            for: CMTime(seconds: 0.1, preferredTimescale: 600),
+            startVolume: &micStart,
+            endVolume: &micEnd,
+            timeRange: nil
+        )
+        #expect(hasMicVol)
+        #expect(abs(micStart - 0.375) < 1e-4)
+
+        // Switch back to .timeDomain and verify ramps and taps remain intact.
+        let restoredMix = AudioMixHelper.applyingAudioTimePitchAlgorithm(.timeDomain, to: varispeedMix)
+        for params in restoredMix.inputParameters {
+            #expect(params.audioTimePitchAlgorithm == .timeDomain)
+            #expect(params.audioTapProcessor != nil)
+        }
+    }
 }

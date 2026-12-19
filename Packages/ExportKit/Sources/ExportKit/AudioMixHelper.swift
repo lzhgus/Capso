@@ -478,6 +478,24 @@ public enum AudioMixHelper {
         ).audioMix
     }
 
+    /// Returns a mutable copy of `audioMix` with `audioTimePitchAlgorithm` updated to `algorithm`
+    /// on every track's input parameters while preserving `trackID`, volume settings/ramps, and
+    /// any attached `audioTapProcessor` (`MTAudioProcessingTap`).
+    public static func applyingAudioTimePitchAlgorithm(
+        _ algorithm: AVAudioTimePitchAlgorithm,
+        to audioMix: AVAudioMix
+    ) -> AVMutableAudioMix {
+        let updatedMix = (audioMix.mutableCopy() as? AVMutableAudioMix) ?? AVMutableAudioMix()
+        updatedMix.inputParameters = audioMix.inputParameters.map { params in
+            guard let mutableParams = params.mutableCopy() as? AVMutableAudioMixInputParameters else {
+                return params
+            }
+            mutableParams.audioTimePitchAlgorithm = algorithm
+            return mutableParams
+        }
+        return updatedMix
+    }
+
     /// Maps source-time ducking ramps through compiled timeline slices (handling trims,
     /// speed segments, and freeze frames) into output-composition-time ramps.
     public static func mapRampsToOutputTime(

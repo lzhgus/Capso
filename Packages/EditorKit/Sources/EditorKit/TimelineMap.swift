@@ -394,14 +394,21 @@ public struct TimelineMap: Sendable, Equatable {
         }
     }
 
+    private func activeVideoSlice(at sourceTime: TimeInterval) -> CompositionTimelineSlice? {
+        slices.first { slice in
+            slice.kind == .video && sourceTime >= slice.sourceStart - 1e-6 && sourceTime < slice.sourceEnd
+        }
+    }
+
     /// Playback speed multiplier active at a given source timestamp, resolved by `slices`.
     public func playbackRate(at sourceTime: TimeInterval) -> Double {
-        if let videoSlice = slices.first(where: { slice in
-            slice.kind == .video && sourceTime >= slice.sourceStart - 1e-6 && sourceTime < slice.sourceEnd
-        }) {
-            return videoSlice.rate
-        }
-        return 1.0
+        activeVideoSlice(at: sourceTime)?.rate ?? 1.0
+    }
+
+    /// Whether pitch preservation is enabled at a given source timestamp, resolved by `slices`.
+    /// Defaults to `true` outside any speed segment or when no video slice covers `sourceTime`.
+    public func preservesPitch(at sourceTime: TimeInterval) -> Bool {
+        activeVideoSlice(at: sourceTime)?.preservesPitch ?? true
     }
 
     /// Returns the first non-trimmed freeze frame segment whose `sourceTime` falls in `(previousTime, currentTime]`.

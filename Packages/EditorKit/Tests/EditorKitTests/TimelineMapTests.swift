@@ -373,4 +373,55 @@ struct TimelineMapTests {
         ])
         #expect(cutOnly.isEmpty)
     }
+
+    @Test("preservesPitch(at:) resolves per-segment pitch across multiple segments, overlaps, cuts, and bounds")
+    func preservesPitchAtSourceTime() {
+        let map = TimelineMap(
+            sourceDuration: 12.0,
+            trimRegions: [
+                TrimRegion(startTime: 9.0, endTime: 10.0),
+            ],
+            speedSegments: [
+                // [1, 4): 2x, preservesPitch = false
+                SpeedSegment(startTime: 1.0, endTime: 4.0, rate: 2.0, preservesPitch: false),
+                // Overlaps [3, 6): later startTime wins -> [3, 6) has preservesPitch = true
+                SpeedSegment(startTime: 3.0, endTime: 6.0, rate: 1.5, preservesPitch: true),
+                // Same startTime as previous [6, 8) vs [6, 8): later array index wins -> preservesPitch = false
+                SpeedSegment(startTime: 6.0, endTime: 8.0, rate: 2.0, preservesPitch: true),
+                SpeedSegment(startTime: 6.0, endTime: 8.0, rate: 2.5, preservesPitch: false),
+            ],
+            freezeFrames: [
+                FreezeFrameSegment(sourceTime: 2.0, duration: 1.0),
+            ]
+        )
+
+        // Outside speed segments -> defaults to true
+        #expect(map.preservesPitch(at: 0.0) == true)
+        #expect(map.preservesPitch(at: 0.5) == true)
+        #expect(map.preservesPitch(at: 8.5) == true)
+        #expect(map.preservesPitch(at: 11.0) == true)
+
+        // Inside first non-overlapped speed segment [1, 3) (including around freeze at 2.0) -> false
+        #expect(map.preservesPitch(at: 1.0) == false)
+        #expect(map.preservesPitch(at: 1.5) == false)
+        #expect(map.preservesPitch(at: 2.0) == false)
+        #expect(map.preservesPitch(at: 2.99) == false)
+
+        // Overlap winner [3, 6) has preservesPitch = true
+        #expect(map.preservesPitch(at: 3.0) == true)
+        #expect(map.preservesPitch(at: 4.5) == true)
+        #expect(map.preservesPitch(at: 5.99) == true)
+
+        // Tie-breaker winner [6, 8) has preservesPitch = false
+        #expect(map.preservesPitch(at: 6.0) == false)
+        #expect(map.preservesPitch(at: 7.5) == false)
+        #expect(map.preservesPitch(at: 8.0) == true)
+
+        // Inside trimmed region, past end, negative, or empty map -> defaults to true
+        #expect(map.preservesPitch(at: 9.5) == true)
+        #expect(map.preservesPitch(at: -1.0) == true)
+        #expect(map.preservesPitch(at: 12.0) == true)
+        #expect(map.preservesPitch(at: 15.0) == true)
+        #expect(TimelineMap(sourceDuration: 0).preservesPitch(at: 0.0) == true)
+    }
 }

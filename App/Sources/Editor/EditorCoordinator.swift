@@ -78,9 +78,20 @@ final class EditorCoordinator {
             if oldValue.audioMix != project.audioMix {
                 scheduleAudioMixUpdate()
             }
-            if Self.trimRegionsChanged(oldValue.trimRegions, project.trimRegions) {
+            let trimsChanged = Self.trimRegionsChanged(oldValue.trimRegions, project.trimRegions)
+            if trimsChanged {
                 rebuildTrimCache()
                 scheduleCursorTimelineRebuild()
+            }
+            if oldValue.speedSegments != project.speedSegments || trimsChanged {
+                let mapper = TimelineMap(project: project)
+                syncLivePlaybackPitch(at: currentTime, mapper: mapper)
+                if isPlaying && !isHoldingFreezeFrame {
+                    let targetRate = Float(mapper.playbackRate(at: currentTime))
+                    if abs(player.rate - targetRate) > 0.01 {
+                        player.rate = targetRate
+                    }
+                }
             }
         }
     }
@@ -269,6 +280,7 @@ final class EditorCoordinator {
     @ObservationIgnored nonisolated(unsafe) private var audioMixTask: Task<Void, Never>?
     @ObservationIgnored nonisolated(unsafe) private var candidatePreviewTask: Task<Void, Never>?
     @ObservationIgnored private var audioMixGeneration: UInt64 = 0
+    @ObservationIgnored private var appliedLiveAudioTimePitchAlgorithm: AVAudioTimePitchAlgorithm?
     @ObservationIgnored private var lastTriggeredFreezeID: UUID?
     let playerItem: AVPlayerItem
 
@@ -326,6 +338,7 @@ final class EditorCoordinator {
         )
 
         rebuildTrimCache()
+        syncLivePlaybackPitch(at: currentTime)
         setupTimeObserver()
         setupEndObserver()
         startInitialTelemetryPipeline()
@@ -398,6 +411,30 @@ final class EditorCoordinator {
         }
     }
 
+    private func syncLivePlaybackPitch(
+        at sourceTime: TimeInterval,
+        mapper: TimelineMap? = nil,
+        forceAudioMixUpdate: Bool = false
+    ) {
+        let resolvedMapper = mapper ?? TimelineMap(project: project)
+        let preservesPitch = resolvedMapper.preservesPitch(at: sourceTime)
+        let targetAlgorithm: AVAudioTimePitchAlgorithm = preservesPitch ? .timeDomain : .varispeed
+
+        if playerItem.audioTimePitchAlgorithm != targetAlgorithm {
+            playerItem.audioTimePitchAlgorithm = targetAlgorithm
+        }
+
+        if appliedLiveAudioTimePitchAlgorithm != targetAlgorithm || forceAudioMixUpdate {
+            appliedLiveAudioTimePitchAlgorithm = targetAlgorithm
+            if let currentMix = playerItem.audioMix {
+                playerItem.audioMix = AudioMixHelper.applyingAudioTimePitchAlgorithm(
+                    targetAlgorithm,
+                    to: currentMix
+                )
+            }
+        }
+    }
+
     func scheduleAudioMixUpdate() {
         audioMixTask?.cancel()
         audioMixGeneration &+= 1
@@ -409,7 +446,30 @@ final class EditorCoordinator {
         audioMixTask = Task { [weak self] in
             let mix = await builder(asset, settings)
             guard !Task.isCancelled, let self, self.audioMixGeneration == generation else { return }
-            self.playerItem.audioMix = mix
+            let targetAlgorithm: AVAudioTimePitchAlgorithm = TimelineMap(project: self.project)
+                .preservesPitch(at: self.currentTime) ? .timeDomain : .varispeed
+            if self.playerItem.audioTimePitchAlgorithm != targetAlgorithm {
+                self.playerItem.audioTimePitchAlgorithm = targetAlgorithm
+            }
+            self.appliedLiveAudioTimePitchAlgorithm = targetAlgorithm
+            if let mix {
+                self.playerItem.audioMix = AudioMixHelper.applyingAudioTimePitchAlgorithm(
+                    targetAlgorithm,
+                    to: mix
+                )
+            } else {
+                self.playerItem.audioMix = nil
+            }
+        }
+    }
+
+    /// Awaits any in-flight live audio-mix rebuild task (used by unit tests).
+    func waitForAudioMixReady() async {
+        while true {
+            let gen = audioMixGeneration
+            guard let task = audioMixTask else { break }
+            await task.value
+            if audioMixGeneration == gen { break }
         }
     }
 
@@ -456,7 +516,9 @@ final class EditorCoordinator {
                 guard self.playbackGeneration == expectedGeneration else { return }
                 self.currentTime = capturedTime
                 self.lastObservedPlaybackTime = capturedTime
-                let rate = Float(TimelineMap(project: self.project).playbackRate(at: capturedTime))
+                let mapper = TimelineMap(project: self.project)
+                self.syncLivePlaybackPitch(at: capturedTime, mapper: mapper)
+                let rate = Float(mapper.playbackRate(at: capturedTime))
                 self.player.playImmediately(atRate: rate)
                 self.isPlaying = true
             }
@@ -479,6 +541,7 @@ final class EditorCoordinator {
         currentTime = adjusted
         lastObservedPlaybackTime = adjusted
         lastTriggeredFreezeID = nil
+        syncLivePlaybackPitch(at: adjusted)
         seekCoalescer?.requestSeek(to: adjusted, exact: exact)
     }
 
@@ -533,7 +596,9 @@ final class EditorCoordinator {
             self.isHoldingFreezeFrame = false
             self.currentTime = resumeTime
             self.lastObservedPlaybackTime = resumeTime
-            let rate = Float(TimelineMap(project: self.project).playbackRate(at: resumeTime))
+            let mapper = TimelineMap(project: self.project)
+            self.syncLivePlaybackPitch(at: resumeTime, mapper: mapper)
+            let rate = Float(mapper.playbackRate(at: resumeTime))
             self.player.playImmediately(atRate: rate)
         }
     }
@@ -1228,18 +1293,55 @@ final class EditorCoordinator {
         translationError = nil
         defer { isTranslatingSubtitles = false }
 
+        let snapshotCues = project.subtitleCues
+        let targetLanguage = translationTargetLanguage
+        let snapshotTextByID: [UUID: (primaryText: String, secondaryText: String?)] = Dictionary(
+            snapshotCues.map { ($0.id, (primaryText: $0.primaryText, secondaryText: $0.secondaryText)) },
+            uniquingKeysWith: { _, latest in latest }
+        )
+
         do {
             // Pass `sourceLanguage: nil` so `SubtitleTranslator` auto-detects the actual cue
             // language via `NLLanguageRecognizer` (including imported foreign `.srt` cues).
             let translated = try await services.bilingualTranslator(
-                project.subtitleCues,
-                translationTargetLanguage,
+                snapshotCues,
+                targetLanguage,
                 nil
             )
-            recordUndoSnapshot()
-            project.subtitleCues = translated.sorted { $0.startTime < $1.startTime }
-            project.subtitleStyle.showBilingual = true
-            project.subtitleStyle.enabled = true
+
+            let translatedSecondaryByID: [UUID: String] = Dictionary(
+                translated.compactMap { cue in
+                    guard let secondaryText = cue.secondaryText else { return nil }
+                    return (cue.id, secondaryText)
+                },
+                uniquingKeysWith: { _, latest in latest }
+            )
+
+            var matchedCount = 0
+            let mergedCues: [SubtitleCue] = project.subtitleCues.map { currentCue in
+                guard let snap = snapshotTextByID[currentCue.id],
+                      currentCue.primaryText == snap.primaryText,
+                      currentCue.secondaryText == snap.secondaryText,
+                      let translatedSecondary = translatedSecondaryByID[currentCue.id] else {
+                    return currentCue
+                }
+                matchedCount += 1
+                var updated = currentCue
+                updated.secondaryText = translatedSecondary
+                return updated
+            }
+
+            guard matchedCount > 0 else { return }
+
+            let hasStateChange = mergedCues != project.subtitleCues
+                || !project.subtitleStyle.showBilingual
+                || !project.subtitleStyle.enabled
+            if hasStateChange {
+                recordUndoSnapshot()
+                project.subtitleCues = mergedCues
+                project.subtitleStyle.showBilingual = true
+                project.subtitleStyle.enabled = true
+            }
         } catch {
             translationError = error.localizedDescription
         }
@@ -2101,7 +2203,8 @@ final class EditorCoordinator {
                     return
                 }
 
-                // Dynamically apply SpeedSegment playback rate during live playback
+                // Dynamically apply SpeedSegment pitch mode and playback rate during live playback
+                self.syncLivePlaybackPitch(at: time, mapper: mapper)
                 let targetRate = Float(mapper.playbackRate(at: time))
                 if abs(self.player.rate - targetRate) > 0.01 {
                     self.player.rate = targetRate

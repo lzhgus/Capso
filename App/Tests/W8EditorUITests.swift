@@ -1,4 +1,4 @@
-import AVFoundation
+@preconcurrency import AVFoundation
 import CoreImage
 import EditorKit
 import ExportKit
@@ -70,6 +70,43 @@ private actor SuspendingHTMLRasterizer: HTMLFrameRasterizing {
 
     func recordedCalls() -> [Call] {
         calls
+    }
+}
+
+/// Deterministic async gate used to suspend and resume mock services in flight.
+private actor AsyncGate {
+    private var arrivedCalls: Set<Int> = []
+    private var arrivedWaiters: [Int: [CheckedContinuation<Void, Never>]] = [:]
+    private var releasedCalls: Set<Int> = []
+    private var releaseWaiters: [Int: CheckedContinuation<Void, Never>] = [:]
+
+    func enterAndSuspend(callIndex: Int) async {
+        arrivedCalls.insert(callIndex)
+        if let waiters = arrivedWaiters.removeValue(forKey: callIndex) {
+            for waiter in waiters {
+                waiter.resume()
+            }
+        }
+        if releasedCalls.contains(callIndex) {
+            return
+        }
+        await withCheckedContinuation { continuation in
+            releaseWaiters[callIndex] = continuation
+        }
+    }
+
+    func waitUntilArrived(callIndex: Int) async {
+        if arrivedCalls.contains(callIndex) { return }
+        await withCheckedContinuation { continuation in
+            arrivedWaiters[callIndex, default: []].append(continuation)
+        }
+    }
+
+    func release(callIndex: Int) {
+        releasedCalls.insert(callIndex)
+        if let waiter = releaseWaiters.removeValue(forKey: callIndex) {
+            waiter.resume()
+        }
     }
 }
 
@@ -927,5 +964,449 @@ final class W8EditorUITests: XCTestCase {
         XCTAssertEqual(parsed[2].primaryText, "Spans freeze")
         XCTAssertEqual(parsed[2].startTime, 3.5, accuracy: 0.01)
         XCTAssertEqual(parsed[2].endTime, 6.5, accuracy: 0.01)
+    }
+
+    // MARK: - 7. In-Flight Subtitle Translation Merge & Live Playback Pitch Sync
+
+    func testTranslateSubtitlesPreservesInterveningEditsMovesDeletionsAndAdditions() async throws {
+        let cueA = SubtitleCue(startTime: 0.0, endTime: 1.5, primaryText: "Alpha")
+        let cueB = SubtitleCue(startTime: 1.5, endTime: 3.0, primaryText: "Bravo")
+        let cueC = SubtitleCue(startTime: 3.0, endTime: 4.5, primaryText: "Charlie")
+        let cueD = SubtitleCue(startTime: 4.5, endTime: 6.0, primaryText: "Delta")
+
+        var project = RecordingProject(
+            sourceVideoURL: URL(fileURLWithPath: "/tmp/translate-merge.mov"),
+            showsCursor: false,
+            videoDuration: 10.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120)
+        )
+        project.subtitleCues = [cueA, cueB, cueC, cueD]
+        project.subtitleStyle.enabled = true
+        project.subtitleStyle.showBilingual = false
+
+        let gate = AsyncGate()
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            bilingualTranslator: { cues, _, _ in
+                await gate.enterAndSuspend(callIndex: 0)
+                return cues.map { cue in
+                    var translated = cue
+                    translated.secondaryText = "TR:\(cue.primaryText)"
+                    return translated
+                }
+            },
+            liveAudioMixBuilder: { _, _ in nil },
+            htmlFrameRasterizer: nil
+        )
+
+        let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+        let translationTask = Task {
+            await coordinator.translateSubtitles()
+        }
+        await gate.waitUntilArrived(callIndex: 0)
+        XCTAssertTrue(coordinator.isTranslatingSubtitles)
+
+        // While translation is suspended in flight:
+        // 1. Edit cue A's primaryText
+        var editedA = cueA
+        editedA.primaryText = "Alpha edited"
+        coordinator.updateSubtitleCue(editedA)
+
+        // 2. Edit cue B's secondaryText manually
+        var editedB = cueB
+        editedB.secondaryText = "Manual Bravo"
+        coordinator.updateSubtitleCue(editedB)
+
+        // 3. Move & resize cue C's timestamps (text unchanged)
+        coordinator.moveSubtitleCue(id: cueC.id, to: 3.5)
+        coordinator.resizeSubtitleCue(id: cueC.id, newEnd: 5.75)
+
+        // 4. Delete cue D
+        coordinator.removeSubtitleCue(id: cueD.id)
+
+        // 5. Add new cue E
+        coordinator.addSubtitleCue(at: 7.0, text: "Echo added")
+        let cueEID = try XCTUnwrap(coordinator.selectedSubtitleCueID)
+
+        // Resume translation and wait for merge to complete.
+        await gate.release(callIndex: 0)
+        await translationTask.value
+        XCTAssertFalse(coordinator.isTranslatingSubtitles)
+
+        let finalCues = coordinator.project.subtitleCues
+        XCTAssertEqual(finalCues.count, 4, "Deleted cue D must stay deleted and added cue E must remain")
+
+        let finalA = try XCTUnwrap(finalCues.first { $0.id == cueA.id })
+        XCTAssertEqual(finalA.primaryText, "Alpha edited")
+        XCTAssertNil(finalA.secondaryText, "Edited primaryText cue must not receive stale translation")
+
+        let finalB = try XCTUnwrap(finalCues.first { $0.id == cueB.id })
+        XCTAssertEqual(finalB.primaryText, "Bravo")
+        XCTAssertEqual(finalB.secondaryText, "Manual Bravo", "Manual secondaryText edit must not be overwritten")
+
+        let finalC = try XCTUnwrap(finalCues.first { $0.id == cueC.id })
+        XCTAssertEqual(finalC.startTime, 3.5, accuracy: 1e-4, "Moved cue startTime must be preserved")
+        XCTAssertEqual(finalC.endTime, 5.75, accuracy: 1e-4, "Resized cue endTime must be preserved")
+        XCTAssertEqual(finalC.secondaryText, "TR:Charlie", "Unchanged-text moved cue must still receive translation")
+
+        XCTAssertNil(finalCues.first { $0.id == cueD.id }, "Deleted cue D must NOT be resurrected")
+
+        let finalE = try XCTUnwrap(finalCues.first { $0.id == cueEID })
+        XCTAssertEqual(finalE.primaryText, "Echo added")
+        XCTAssertNil(finalE.secondaryText)
+
+        XCTAssertTrue(coordinator.project.subtitleStyle.showBilingual)
+        XCTAssertTrue(coordinator.project.subtitleStyle.enabled)
+
+        // Undo reverts only the translation merge on cue C while keeping intervening edits.
+        coordinator.undo()
+        let undoneC = try XCTUnwrap(coordinator.project.subtitleCues.first { $0.id == cueC.id })
+        XCTAssertNil(undoneC.secondaryText)
+        XCTAssertEqual(undoneC.startTime, 3.5, accuracy: 1e-4)
+        XCTAssertEqual(coordinator.project.subtitleCues.first { $0.id == cueA.id }?.primaryText, "Alpha edited")
+    }
+
+    func testTranslateSubtitlesIgnoresStaleResultAfterSRTImport() async throws {
+        let originalCue = SubtitleCue(startTime: 0.0, endTime: 2.0, primaryText: "Original line")
+        var project = RecordingProject(
+            sourceVideoURL: URL(fileURLWithPath: "/tmp/translate-srt-stale.mov"),
+            showsCursor: false,
+            videoDuration: 10.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120)
+        )
+        project.subtitleCues = [originalCue]
+        project.subtitleStyle.enabled = true
+        project.subtitleStyle.showBilingual = false
+
+        let srtURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-w8-monolingual-\(UUID().uuidString).srt")
+        defer { try? FileManager.default.removeItem(at: srtURL) }
+        let monolingualSRT = """
+        1
+        00:00:00,500 --> 00:00:02,500
+        Imported line one
+
+        2
+        00:00:03,000 --> 00:00:05,000
+        Imported line two
+        """
+        try monolingualSRT.write(to: srtURL, atomically: true, encoding: .utf8)
+
+        let gate = AsyncGate()
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            bilingualTranslator: { cues, _, _ in
+                await gate.enterAndSuspend(callIndex: 0)
+                return cues.map { cue in
+                    var copy = cue
+                    copy.secondaryText = "Stale translation"
+                    return copy
+                }
+            },
+            liveAudioMixBuilder: { _, _ in nil },
+            htmlFrameRasterizer: nil
+        )
+
+        let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+        let translationTask = Task {
+            await coordinator.translateSubtitles()
+        }
+        await gate.waitUntilArrived(callIndex: 0)
+
+        // Replace cues via monolingual SRT import while translation is in flight.
+        try coordinator.importSRT(from: srtURL)
+        let importedCues = coordinator.project.subtitleCues
+        XCTAssertEqual(importedCues.map(\.primaryText), ["Imported line one", "Imported line two"])
+        XCTAssertFalse(coordinator.project.subtitleStyle.showBilingual)
+
+        // Resume stale translation.
+        await gate.release(callIndex: 0)
+        await translationTask.value
+
+        // Imported cues and monolingual display state must be untouched.
+        XCTAssertEqual(coordinator.project.subtitleCues, importedCues)
+        XCTAssertFalse(
+            coordinator.project.subtitleStyle.showBilingual,
+            "Stale translation must not flip showBilingual on newly imported monolingual SRT"
+        )
+
+        // Verify no no-op undo snapshot was recorded: a single undo reverts the SRT import directly.
+        coordinator.undo()
+        XCTAssertEqual(coordinator.project.subtitleCues, [originalCue])
+    }
+
+    func testLivePlaybackPitchSyncAcrossSeekEditUndoAndAsyncAudioMixRebuild() async throws {
+        let mediaURL = try await makeAudioVideoFixture(duration: 6.0)
+        defer { try? FileManager.default.removeItem(at: mediaURL) }
+
+        var project = RecordingProject(
+            sourceVideoURL: mediaURL,
+            showsCursor: false,
+            videoDuration: 6.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120),
+            speedSegments: [
+                SpeedSegment(startTime: 2.0, endTime: 4.0, rate: 2.0, preservesPitch: false),
+            ]
+        )
+        project.audioMix.systemVolume = 1.8 // >100% attaches MTAudioProcessingTap
+
+        let gate = AsyncGate()
+        let callCounter = CounterBox()
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            liveAudioMixBuilder: { asset, settings in
+                let index = callCounter.next()
+                if index == 1 {
+                    // Suspend the second audio mix rebuild to test async completion race.
+                    await gate.enterAndSuspend(callIndex: 1)
+                }
+                return await DefaultEditorServices.buildLiveAudioMix(asset: asset, settings: settings)
+            },
+            htmlFrameRasterizer: nil
+        )
+
+        let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+        await coordinator.waitForAudioMixReady()
+
+        // Initially at t = 0.0 (outside speed segment) -> .timeDomain on both playerItem and audioMix.
+        XCTAssertEqual(coordinator.playerItem.audioTimePitchAlgorithm, .timeDomain)
+        let initialMix = try XCTUnwrap(coordinator.playerItem.audioMix)
+        XCTAssertEqual(initialMix.inputParameters.count, 1)
+        XCTAssertEqual(initialMix.inputParameters[0].audioTimePitchAlgorithm, .timeDomain)
+        XCTAssertNotNil(initialMix.inputParameters[0].audioTapProcessor)
+
+        // 1. Seek into preservesPitch == false speed segment [2, 4) -> both switch to .varispeed.
+        coordinator.seek(to: 2.5, exact: true)
+        XCTAssertEqual(coordinator.playerItem.audioTimePitchAlgorithm, .varispeed)
+        let inSegmentMix = try XCTUnwrap(coordinator.playerItem.audioMix)
+        XCTAssertEqual(inSegmentMix.inputParameters[0].audioTimePitchAlgorithm, .varispeed)
+        XCTAssertNotNil(inSegmentMix.inputParameters[0].audioTapProcessor, "MTAudioProcessingTap must survive seek pitch switch")
+
+        // 2. Seek back outside segment -> both switch back to .timeDomain.
+        coordinator.seek(to: 0.5, exact: true)
+        XCTAssertEqual(coordinator.playerItem.audioTimePitchAlgorithm, .timeDomain)
+        XCTAssertEqual(coordinator.playerItem.audioMix?.inputParameters.first?.audioTimePitchAlgorithm, .timeDomain)
+
+        // 3. Seek into segment and toggle setSpeedPreservesPitch + undo/redo.
+        coordinator.seek(to: 3.0, exact: true)
+        XCTAssertEqual(coordinator.playerItem.audioTimePitchAlgorithm, .varispeed)
+        let speedID = try XCTUnwrap(coordinator.project.speedSegments.first?.id)
+
+        coordinator.setSpeedPreservesPitch(id: speedID, preservesPitch: true)
+        XCTAssertEqual(coordinator.playerItem.audioTimePitchAlgorithm, .timeDomain)
+        XCTAssertEqual(coordinator.playerItem.audioMix?.inputParameters.first?.audioTimePitchAlgorithm, .timeDomain)
+
+        coordinator.undo()
+        XCTAssertEqual(coordinator.playerItem.audioTimePitchAlgorithm, .varispeed)
+        XCTAssertEqual(coordinator.playerItem.audioMix?.inputParameters.first?.audioTimePitchAlgorithm, .varispeed)
+
+        coordinator.redo()
+        XCTAssertEqual(coordinator.playerItem.audioTimePitchAlgorithm, .timeDomain)
+        XCTAssertEqual(coordinator.playerItem.audioMix?.inputParameters.first?.audioTimePitchAlgorithm, .timeDomain)
+
+        // Restore preservesPitch == false before testing async audioMix rebuild.
+        coordinator.undo()
+        XCTAssertEqual(coordinator.playerItem.audioTimePitchAlgorithm, .varispeed)
+
+        // 4. Trigger async audioMix rebuild (volume change > 100%) while positioned inside preservesPitch == false segment.
+        coordinator.project.audioMix.systemVolume = 2.0
+        await gate.waitUntilArrived(callIndex: 1)
+
+        // Even after the async builder returns a default .timeDomain mix, completion must apply .varispeed
+        // and preserve the >100% MTAudioProcessingTap.
+        await gate.release(callIndex: 1)
+        await coordinator.waitForAudioMixReady()
+
+        XCTAssertEqual(coordinator.playerItem.audioTimePitchAlgorithm, .varispeed)
+        let rebuiltMix = try XCTUnwrap(coordinator.playerItem.audioMix)
+        XCTAssertEqual(rebuiltMix.inputParameters.count, 1)
+        XCTAssertEqual(
+            rebuiltMix.inputParameters[0].audioTimePitchAlgorithm,
+            .varispeed,
+            "Async audioMix rebuild completing inside a preservesPitch == false segment must not revert to .timeDomain"
+        )
+        XCTAssertNotNil(
+            rebuiltMix.inputParameters[0].audioTapProcessor,
+            "Async audioMix rebuild with >100% gain must preserve MTAudioProcessingTap"
+        )
+    }
+
+    // MARK: - Helpers
+
+    private final class CounterBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+
+        func next() -> Int {
+            lock.lock()
+            defer { lock.unlock() }
+            let current = value
+            value += 1
+            return current
+        }
+    }
+
+    private func makeAudioVideoFixture(duration: TimeInterval) async throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-w8-av-\(UUID().uuidString).mov")
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+
+        let width = 160
+        let height = 120
+        let fps = 10
+        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: width,
+            AVVideoHeightKey: height,
+        ])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: videoInput,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: width,
+                kCVPixelBufferHeightKey as String: height,
+            ]
+        )
+        writer.add(videoInput)
+
+        let audioInput = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: 48_000,
+            AVNumberOfChannelsKey: 2,
+            AVEncoderBitRateKey: 128_000,
+        ])
+        writer.add(audioInput)
+
+        guard writer.startWriting() else {
+            throw writer.error ?? NSError(domain: "W8AudioVideoFixture", code: 1)
+        }
+        writer.startSession(atSourceTime: .zero)
+
+        let sampleRate = 48_000
+        let chunkFrames = sampleRate / fps // 4800 frames = 100ms, matching 1 video frame at 10fps
+        let totalSteps = max(2, Int((duration * Double(fps)).rounded()))
+
+        var asbd = AudioStreamBasicDescription(
+            mSampleRate: Double(sampleRate),
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: 8,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: 8,
+            mChannelsPerFrame: 2,
+            mBitsPerChannel: 32,
+            mReserved: 0
+        )
+        var formatDesc: CMAudioFormatDescription?
+        guard CMAudioFormatDescriptionCreate(
+            allocator: kCFAllocatorDefault,
+            asbd: &asbd,
+            layoutSize: 0,
+            layout: nil,
+            magicCookieSize: 0,
+            magicCookie: nil,
+            extensions: nil,
+            formatDescriptionOut: &formatDesc
+        ) == noErr, let audioFormat = formatDesc else {
+            throw NSError(domain: "W8AudioVideoFixture", code: 2)
+        }
+
+        // Interleave 100ms video frames and 100ms audio chunks in lockstep so AVAssetWriter never stalls.
+        for step in 0..<totalSteps {
+            while !videoInput.isReadyForMoreMediaData {
+                guard writer.status == .writing else {
+                    throw writer.error ?? NSError(domain: "W8AudioVideoFixture", code: 4)
+                }
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            var pb: CVPixelBuffer?
+            CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, nil, &pb)
+            if let pb {
+                CVPixelBufferLockBaseAddress(pb, [])
+                if let ptr = CVPixelBufferGetBaseAddress(pb) {
+                    memset(ptr, 0x44, CVPixelBufferGetDataSize(pb))
+                }
+                CVPixelBufferUnlockBaseAddress(pb, [])
+                guard adaptor.append(pb, withPresentationTime: CMTime(value: CMTimeValue(step), timescale: CMTimeScale(fps))) else {
+                    throw writer.error ?? NSError(domain: "W8AudioVideoFixture", code: 5)
+                }
+            }
+
+            while !audioInput.isReadyForMoreMediaData {
+                guard writer.status == .writing else {
+                    throw writer.error ?? NSError(domain: "W8AudioVideoFixture", code: 6)
+                }
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            let pts = CMTime(value: CMTimeValue(step * chunkFrames), timescale: CMTimeScale(sampleRate))
+            let byteCount = chunkFrames * 8
+            var samples = [Float](repeating: 0, count: chunkFrames * 2)
+            for f in 0..<chunkFrames {
+                let sample = Float(0.25 * sin(2.0 * Double.pi * 440.0 * Double(step * chunkFrames + f) / Double(sampleRate)))
+                samples[f * 2] = sample
+                samples[f * 2 + 1] = sample
+            }
+            var blockBuffer: CMBlockBuffer?
+            guard CMBlockBufferCreateWithMemoryBlock(
+                allocator: kCFAllocatorDefault,
+                memoryBlock: nil,
+                blockLength: byteCount,
+                blockAllocator: nil,
+                customBlockSource: nil,
+                offsetToData: 0,
+                dataLength: byteCount,
+                flags: kCMBlockBufferAssureMemoryNowFlag,
+                blockBufferOut: &blockBuffer
+            ) == kCMBlockBufferNoErr, let blockBuffer else {
+                throw NSError(domain: "W8AudioVideoFixture", code: 7)
+            }
+            let copyStatus = samples.withUnsafeBytes { raw in
+                CMBlockBufferReplaceDataBytes(
+                    with: raw.baseAddress!,
+                    blockBuffer: blockBuffer,
+                    offsetIntoDestination: 0,
+                    dataLength: byteCount
+                )
+            }
+            guard copyStatus == kCMBlockBufferNoErr else {
+                throw NSError(domain: "W8AudioVideoFixture", code: 8)
+            }
+            var sampleBuffer: CMSampleBuffer?
+            var timing = CMSampleTimingInfo(
+                duration: CMTime(value: 1, timescale: CMTimeScale(sampleRate)),
+                presentationTimeStamp: pts,
+                decodeTimeStamp: .invalid
+            )
+            guard CMSampleBufferCreate(
+                allocator: kCFAllocatorDefault,
+                dataBuffer: blockBuffer,
+                dataReady: true,
+                makeDataReadyCallback: nil,
+                refcon: nil,
+                formatDescription: audioFormat,
+                sampleCount: chunkFrames,
+                sampleTimingEntryCount: 1,
+                sampleTimingArray: &timing,
+                sampleSizeEntryCount: 0,
+                sampleSizeArray: nil,
+                sampleBufferOut: &sampleBuffer
+            ) == noErr, let sampleBuffer else {
+                throw NSError(domain: "W8AudioVideoFixture", code: 9)
+            }
+            guard audioInput.append(sampleBuffer) else {
+                throw writer.error ?? NSError(domain: "W8AudioVideoFixture", code: 10)
+            }
+        }
+
+        videoInput.markAsFinished()
+        audioInput.markAsFinished()
+        await writer.finishWriting()
+        guard writer.status == .completed else {
+            throw writer.error ?? NSError(domain: "W8AudioVideoFixture", code: 3)
+        }
+        return url
     }
 }
