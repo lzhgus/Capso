@@ -95,6 +95,11 @@ final class RecordingEditorWindow: NSPanel {
                 break
             }
         }
+        // The playback shortcut would otherwise take the spaces typed in a caption.
+        if isEditingText, event.charactersIgnoringModifiers == " ",
+           event.modifierFlags.intersection([.command, .option, .control]).isEmpty {
+            return false
+        }
         let deleteKeys: Set<String> = ["\u{7F}", "\u{F728}"]
         if !coordinator.isExporting, !isEditingText,
            event.modifierFlags.intersection([.command, .shift, .option, .control]).isEmpty,
@@ -111,6 +116,8 @@ final class RecordingEditorWindow: NSPanel {
         setFrameOrigin(Self.centeredOrigin(for: frame.size, in: screen.visibleFrame))
         NSApp.activate(ignoringOtherApps: true)
         makeKeyAndOrderFront(nil)
+        // The first caption's text field gets the focus by default, and with it the playback shortcut.
+        makeFirstResponder(nil)
     }
 }
 
@@ -142,6 +149,35 @@ extension EditorCoordinator {
             } catch {
                 Self.showProjectAlert(String(localized: "Failed to Save Project"), error: error)
             }
+        }
+    }
+
+    func presentImportSubtitlesPanel() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = ["srt", "vtt"].compactMap { UTType(filenameExtension: $0) }
+        panel.allowsMultipleSelection = false
+
+        SavePanelPresentation.presentOpenPanel(panel) { [weak self] urls in
+            guard let self else { return }
+            defer { onRestoreFocus?() }
+            guard let url = urls.first else { return }
+            // A failure is shown next to the button.
+            _ = try? importSubtitles(from: url)
+        }
+    }
+
+    func presentExportSubtitlesPanel(using presentation: SavePanelPresentation = .live) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "srt")].compactMap { $0 }
+        let name = projectBundleURL?.deletingPathExtension().lastPathComponent ?? "Recording"
+        panel.nameFieldStringValue = "\(name).srt"
+        panel.canCreateDirectories = true
+
+        presentation.present(panel) { [weak self] url in
+            guard let self else { return }
+            defer { onRestoreFocus?() }
+            guard let url else { return }
+            try? exportSubtitles(to: url, format: .srt)
         }
     }
 

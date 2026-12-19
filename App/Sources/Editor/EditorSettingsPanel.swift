@@ -10,6 +10,8 @@ struct EditorSettingsPanel: View {
     /// How many silences the last run cut, shown for a few seconds.
     @State private var lastSilenceCutCount: Int?
     @State private var silenceCutRevertTask: Task<Void, Never>?
+    @State private var captionListHeight: CGFloat = 180
+    @FocusState private var focusedCaptionID: UUID?
 
     private enum AutoZoomRunResult: Equatable {
         case idle
@@ -36,6 +38,7 @@ struct EditorSettingsPanel: View {
                 if coordinator.outputFormat == .mp4 && !coordinator.project.audioTracks.isEmpty {
                     audioSection
                 }
+                captionsSection
                 exportSection
             }
             .padding(16)
@@ -728,6 +731,196 @@ struct EditorSettingsPanel: View {
         }
     }
 
+    // MARK: - Captions Section
+
+    private var captionsSection: some View {
+        let style = coordinator.project.captionStyle
+        let hasCaptions = !coordinator.project.captions.isEmpty
+        return VStack(alignment: .leading, spacing: 8) {
+            sectionLabel("Captions")
+
+            settingCard {
+                VStack(alignment: .leading, spacing: 8) {
+                    // Some languages need more room than a single row has.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) { captionSourceButtons }
+                        VStack(alignment: .leading, spacing: 8) { captionSourceButtons }
+                    }
+                    if hasCaptions {
+                        Button("Export SRT…") { coordinator.presentExportSubtitlesPanel() }
+                    }
+                    if let message = coordinator.captionStatusMessage {
+                        Text(verbatim: message)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .controlSize(.small)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+
+                if hasCaptions {
+                    cardDivider
+
+                    keystrokeToggleRow("Show Captions", isOn: Binding(
+                        get: { coordinator.project.captionStyle.enabled },
+                        set: { coordinator.setCaptionsEnabled($0) }
+                    ))
+
+                    if style.enabled {
+                        cardDivider
+                        captionStyleRows
+                    }
+
+                    cardDivider
+                    captionList
+                }
+            }
+            .animation(.easeInOut(duration: 0.2), value: style.enabled)
+            .disabled(coordinator.isExporting)
+        }
+        .onChange(of: focusedCaptionID) { _, id in
+            // Typing in one caption is a single undo step.
+            if id == nil { coordinator.endEditTransaction() }
+        }
+    }
+
+    @ViewBuilder
+    private var captionSourceButtons: some View {
+        Button {
+            Task { await coordinator.generateCaptions() }
+        } label: {
+            HStack(spacing: 4) {
+                if coordinator.isGeneratingCaptions {
+                    ProgressView()
+                        .controlSize(.mini)
+                } else {
+                    Image(systemName: "captions.bubble")
+                }
+                Text("Auto-Generate")
+            }
+            .fixedSize()
+        }
+        .disabled(!coordinator.canGenerateCaptions)
+
+        Button { coordinator.presentImportSubtitlesPanel() } label: {
+            Text("Import…").fixedSize()
+        }
+        .disabled(coordinator.isGeneratingCaptions)
+    }
+
+    @ViewBuilder
+    private var captionStyleRows: some View {
+        settingPickerRow("Position", selection: Binding(
+            get: { coordinator.project.captionStyle.position },
+            set: { coordinator.setCaptionPosition($0) }
+        ), width: 146) {
+            Text("Bottom").tag(CaptionPosition.bottom)
+            Text("Top").tag(CaptionPosition.top)
+        }
+
+        cardDivider
+
+        settingPickerRow("Size", selection: Binding(
+            get: { coordinator.project.captionStyle.size },
+            set: { coordinator.setCaptionSize($0) }
+        ), width: 146) {
+            Text("Small").tag(CaptionSize.small)
+            Text("Medium").tag(CaptionSize.medium)
+            Text("Large").tag(CaptionSize.large)
+        }
+
+        cardDivider
+
+        settingPickerRow("Style", selection: Binding(
+            get: { coordinator.project.captionStyle.appearance },
+            set: { coordinator.setCaptionAppearance($0) }
+        ), width: 146) {
+            Text("Pill").tag(CaptionAppearance.pill)
+            Text("Outline").tag(CaptionAppearance.outline)
+            Text("Light").tag(CaptionAppearance.light)
+        }
+    }
+
+    private var captionList: some View {
+        let speedMap = coordinator.project.speedMap
+        return VStack(spacing: 6) {
+            HStack {
+                Text("\(coordinator.project.captions.count) cues")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+                Spacer()
+                Button("Clear") { coordinator.clearCaptions() }
+                    .controlSize(.small)
+            }
+
+            ScrollView {
+                LazyVStack(spacing: 6) {
+                    ForEach(coordinator.project.captions) { cue in
+                        captionRow(cue, time: speedMap.effectiveTime(forSourceTime: cue.startTime))
+                    }
+                }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { captionListHeight = $0 }
+            }
+            .frame(height: min(180, captionListHeight))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    /// - Parameter time: When the caption starts in the edited recording, as the playhead shows it.
+    private func captionRow(_ cue: CaptionCue, time: TimeInterval) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Button {
+                focusedCaptionID = nil
+                // Just past the start, as seeking rounds down to 1/600 s.
+                coordinator.seek(to: cue.startTime + 0.002)
+            } label: {
+                Text(verbatim: coordinator.formatTime(time))
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 3)
+                    .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 4))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .help("Go to Caption")
+            .accessibilityHint(Text("Go to Caption"))
+
+            TextField("Caption", text: Binding(
+                get: { cue.text },
+                set: { text in
+                    guard text != cue.text else { return }
+                    coordinator.beginEditTransaction(for: .captionText(cue.id))
+                    coordinator.updateCaptionText(id: cue.id, text: text)
+                }
+            ), axis: .vertical)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12))
+                .lineLimit(1...5)
+                .focused($focusedCaptionID, equals: cue.id)
+                .onSubmit { focusedCaptionID = nil }
+                .onExitCommand { focusedCaptionID = nil }
+
+            Button {
+                focusedCaptionID = nil
+                coordinator.deleteCaption(id: cue.id)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Delete Caption")
+            .accessibilityLabel(Text("Delete Caption"))
+        }
+    }
+
     // MARK: - Export Section
 
     private var exportSection: some View {
@@ -1259,8 +1452,9 @@ struct EditorSettingsPanel: View {
             Picker("", selection: selection) {
                 content()
             }
-            .frame(width: width)
             .pickerStyle(.menu)
+            // A menu may be narrower than its row's width; this keeps the right edges in line.
+            .frame(width: width, alignment: .trailing)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)

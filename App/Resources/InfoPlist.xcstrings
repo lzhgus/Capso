@@ -347,6 +347,84 @@
           }
         }
       }
+    },
+    "NSSpeechRecognitionUsageDescription" : {
+      "comment" : "Privacy - Speech Recognition Usage Description",
+      "extractionState" : "extracted_with_value",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso verwendet die Spracherkennung auf dem Gerät, um automatisch Videountertitel zu erstellen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Capso uses on-device speech recognition to automatically generate video captions."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso usa el reconocimiento de voz en el dispositivo para generar automáticamente subtítulos de vídeo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso utilise la reconnaissance vocale sur l’appareil pour générer automatiquement les sous-titres des vidéos."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso usa il riconoscimento vocale sul dispositivo per generare automaticamente i sottotitoli dei video."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso はデバイス上の音声認識を使用して、動画の字幕を自動生成します。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso는 기기 내 음성 인식을 사용하여 비디오 자막을 자동으로 생성합니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Capso usa o reconhecimento de fala no dispositivo para gerar legendas de vídeo automaticamente."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso использует распознавание речи на устройстве, чтобы автоматически создавать субтитры к видео."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso, video altyazılarını otomatik olarak oluşturmak için cihaz üzerinde konuşma tanımayı kullanır."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso 使用设备端语音识别自动生成视频字幕。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso 使用裝置端語音辨識自動產生影片字幕。"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

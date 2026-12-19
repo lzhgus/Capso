@@ -7,6 +7,12 @@ import EffectsKit
 import ExportKit
 import SharedKit
 
+enum SubtitleImportError: LocalizedError {
+    case noCaptions
+
+    var errorDescription: String? { String(localized: "No captions found in this file.") }
+}
+
 @MainActor @Observable
 final class EditorCoordinator {
 
@@ -42,10 +48,12 @@ final class EditorCoordinator {
 
     // MARK: - Undo state
 
-    enum EditTransactionSource {
+    enum EditTransactionSource: Equatable {
         case gesture
         /// Stays open for as long as the colour panel does, so any other edit ends it.
         case colorPanel
+        /// Open while the caption with this id is being typed in.
+        case captionText(UUID)
     }
 
     private(set) var history = ProjectHistory<RecordingProject>()
@@ -100,6 +108,7 @@ final class EditorCoordinator {
         sourcePropertiesTask?.cancel()
         waveformTask?.cancel()
         normalizationTask?.cancel()
+        captionGenerationTask?.cancel()
         flushPendingProjectSave()
         onClose?()
     }
@@ -1102,6 +1111,134 @@ final class EditorCoordinator {
         mutateProject { $0.keystrokeOverlay.appearance = appearance }
     }
 
+    // MARK: - Captions
+
+    private(set) var isGeneratingCaptions: Bool = false
+    /// Why the last import, export or recognition didn't work.
+    private(set) var captionStatusMessage: String?
+    @ObservationIgnored private var captionGenerationTask: Task<[CaptionCue], Error>?
+    /// Replaced in tests, as speech recognition needs the user's permission.
+    @ObservationIgnored var captionGenerator: @Sendable (URL, [AudioTrackMix]) async throws -> [CaptionCue] = {
+        try await SpeechCaptionGenerator.generate(from: $0, audioTracks: $1)
+    }
+
+    var captionTimeline: CaptionTimeline { CaptionTimeline(cues: project.captions) }
+
+    var hasVisibleCaptions: Bool { project.captionStyle.enabled && !captionTimeline.isEmpty }
+
+    var canGenerateCaptions: Bool {
+        hasAudio && !project.isAllAudioMuted && !isGeneratingCaptions && !isExporting
+    }
+
+    func setCaptionsEnabled(_ enabled: Bool) {
+        mutateProject { $0.captionStyle.enabled = enabled }
+    }
+
+    func setCaptionPosition(_ position: CaptionPosition) {
+        mutateProject { $0.captionStyle.position = position }
+    }
+
+    func setCaptionSize(_ size: CaptionSize) {
+        mutateProject { $0.captionStyle.size = size }
+    }
+
+    func setCaptionAppearance(_ appearance: CaptionAppearance) {
+        mutateProject { $0.captionStyle.appearance = appearance }
+    }
+
+    /// Replaces all captions with those of a `.srt` or `.vtt` file, unless it has none.
+    /// Returns how many there are.
+    @discardableResult
+    func importSubtitles(from url: URL) throws -> Int {
+        do {
+            let cues = SubtitleFileCodec.parse(try Self.text(of: url))
+            guard !cues.isEmpty else { throw SubtitleImportError.noCaptions }
+            replaceCaptions(with: cues)
+            captionStatusMessage = nil
+            return cues.count
+        } catch {
+            captionStatusMessage = error.localizedDescription
+            throw error
+        }
+    }
+
+    /// Older subtitle files aren't always UTF-8.
+    private static func text(of url: URL) throws -> String {
+        let data = try Data(contentsOf: url)
+        if let text = String(data: data, encoding: .utf8) { return text }
+        var text: NSString?
+        NSString.stringEncoding(for: data, encodingOptions: [.allowLossyKey: false], convertedString: &text, usedLossyConversion: nil)
+        guard let text else { throw CocoaError(.fileReadUnknownStringEncoding) }
+        return text as String
+    }
+
+    private func replaceCaptions(with cues: [CaptionCue]) {
+        mutateProject {
+            $0.captions = cues
+            $0.captionStyle.enabled = true
+        }
+    }
+
+    /// The times match the exported video, with its cuts and speed changes.
+    func exportSubtitles(to url: URL, format: SubtitleFormat) throws {
+        do {
+            let cues = SubtitleFileCodec.remapForExport(project.captions, speedMap: project.speedMap)
+            try Data(SubtitleFileCodec.serialize(cues, format: format).utf8).write(to: url, options: .atomic)
+            captionStatusMessage = nil
+        } catch {
+            captionStatusMessage = error.localizedDescription
+            throw error
+        }
+    }
+
+    /// Its own undo step, unless a transaction is open for typing in this caption.
+    func updateCaptionText(id: UUID, text: String) {
+        guard let index = project.captions.firstIndex(where: { $0.id == id }) else { return }
+        guard history.hasOpenTransaction, transactionSource == .captionText(id) else {
+            mutateProject { $0.captions[index].text = text }
+            return
+        }
+        var next = project
+        next.captions[index].text = text
+        replaceProject(with: next)
+    }
+
+    func deleteCaption(id: UUID) {
+        mutateProject { $0.captions.removeAll { $0.id == id } }
+    }
+
+    func clearCaptions() {
+        mutateProject { $0.captions = [] }
+    }
+
+    /// Replaces all captions with what is said in the recording.
+    func generateCaptions() async {
+        guard canGenerateCaptions else { return }
+        isGeneratingCaptions = true
+        captionStatusMessage = nil
+        defer {
+            isGeneratingCaptions = false
+            captionGenerationTask = nil
+        }
+
+        let task = Task { [captionGenerator, url = project.sourceVideoURL, tracks = project.audioTracks] in
+            try await captionGenerator(url, tracks)
+        }
+        captionGenerationTask = task
+        do {
+            let cues = try await task.value
+            // An export may have started in the meantime.
+            guard !task.isCancelled, !isExporting else { return }
+            guard !cues.isEmpty else { throw SpeechCaptionError.noSpeech }
+            replaceCaptions(with: cues)
+        } catch {
+            guard !task.isCancelled else { return }
+            NSLog("[Capso] Failed to generate captions: %@", String(describing: error))
+            captionStatusMessage = (error as? SpeechCaptionError)?.errorDescription
+                ?? String(localized: "Couldn't generate captions.")
+        }
+    }
+
     // MARK: - Export
 
     /// Use CompositorExporter when visual effects need to be baked into the export.
@@ -1111,6 +1248,7 @@ final class EditorCoordinator {
             || shouldRenderCursorOverlay
             || project.hasVisibleCameraOverlay
             || hasVisibleKeystrokeOverlay
+            || hasVisibleCaptions
     }
 
     /// Frame size before the export quality's scaling.
@@ -1262,6 +1400,8 @@ final class EditorCoordinator {
                 cursorOverlayProvider: cursorOverlayProvider,
                 keystrokeTimeline: keystrokeTimeline,
                 keystrokeOverlay: project.keystrokeOverlay,
+                captionTimeline: captionTimeline,
+                captionStyle: project.captionStyle,
                 applyTrimRegions: true,
                 destination: destination,
                 quality: quality,
@@ -1282,6 +1422,8 @@ final class EditorCoordinator {
                 cursorOverlayProvider: cursorOverlayProvider,
                 keystrokeTimeline: keystrokeTimeline,
                 keystrokeOverlay: project.keystrokeOverlay,
+                captionTimeline: captionTimeline,
+                captionStyle: project.captionStyle,
                 applyTrimRegions: true,
                 destination: destination,
                 quality: quality,
