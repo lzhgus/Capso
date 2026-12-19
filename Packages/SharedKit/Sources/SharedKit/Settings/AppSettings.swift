@@ -285,6 +285,18 @@ public enum ExportQuality: String, CaseIterable, Sendable {
     case web
 }
 
+public enum VideoCodec: String, CaseIterable, Sendable {
+    case h264
+    case hevc
+
+    public var displayName: String {
+        switch self {
+        case .h264: "H.264"
+        case .hevc: "HEVC (H.265)"
+        }
+    }
+}
+
 public enum CameraShape: String, CaseIterable, Sendable {
     case circle
     case square     // 1:1 with rounded corners
@@ -541,6 +553,15 @@ public final class AppSettings: @unchecked Sendable {
             return value
         }
         set { defaults.set(newValue.rawValue, forKey: "exportQuality") }
+    }
+
+    public var videoExportCodec: VideoCodec {
+        get {
+            guard let raw = defaults.string(forKey: "videoExportCodec"),
+                  let value = VideoCodec(rawValue: raw) else { return .h264 }
+            return value
+        }
+        set { defaults.set(newValue.rawValue, forKey: "videoExportCodec") }
     }
 
     // MARK: Quick Access

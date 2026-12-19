@@ -111,6 +111,22 @@ struct AppSettingsTests {
         #expect(settings.exportLocation == desktopURL)
     }
 
+    @Test("Video export codec defaults to H.264, persists HEVC and rejects unknown values")
+    func videoExportCodec() {
+        let suite = "test.videoExportCodec"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+
+        let settings = AppSettings(defaults: defaults)
+        #expect(settings.videoExportCodec == .h264)
+
+        settings.videoExportCodec = .hevc
+        #expect(AppSettings(defaults: defaults).videoExportCodec == .hevc)
+
+        defaults.set("unknown", forKey: "videoExportCodec")
+        #expect(settings.videoExportCodec == .h264)
+    }
+
     @Test("Default screenshot format is PNG")
     func defaultScreenshotFormat() {
         let settings = AppSettings()

@@ -2,13 +2,15 @@
 import Foundation
 import AVFoundation
 import CoreVideo
+import EditorKit
 import ImageIO
 import UniformTypeIdentifiers
 import CoreGraphics
 import SharedKit
 
 enum GIFExporter {
-    /// Encode a source `.mov` recording to an animated GIF.
+    /// Encode a source `.mov` recording to an animated GIF, optionally cut
+    /// and composited on the fly.
     ///
     /// Decodes the source video sequentially via `AVAssetReader`, samples
     /// the decoded stream down to a target frame rate, and writes each
@@ -28,46 +30,79 @@ enum GIFExporter {
     /// that entirely by owning the bytes ourselves.
     static func export(
         source: URL,
+        trimRegions: [TrimRegion] = [],
+        effects: FrameEffects? = nil,
         quality: ExportQuality,
         destination: URL,
         progress: (@Sendable (Double) -> Void)?,
         status: (@Sendable (ExportStatus) -> Void)?
     ) async throws -> URL {
+        try await ExportStaging.write(to: destination) { stagingURL in
+            try await encode(
+                source: source,
+                trimRegions: trimRegions,
+                effects: effects,
+                quality: quality,
+                destination: stagingURL,
+                progress: progress,
+                status: status
+            )
+        }
+        status?(ExportStatus(stage: .finalizing, fractionCompleted: 1.0))
+        progress?(1.0)
+        return destination
+    }
+
+    private static func encode(
+        source: URL,
+        trimRegions: [TrimRegion],
+        effects: FrameEffects?,
+        quality: ExportQuality,
+        destination: URL,
+        progress: (@Sendable (Double) -> Void)?,
+        status: (@Sendable (ExportStatus) -> Void)?
+    ) async throws {
         let asset = AVURLAsset(url: source)
         status?(ExportStatus(stage: .preparing, fractionCompleted: 0))
 
-        let duration: CMTime
+        let video: SourceVideo
+        var workingAsset: AVAsset = asset
+        var videoTrack: AVAssetTrack
+        var totalSeconds: Double
         do {
-            duration = try await asset.load(.duration)
+            video = try await SourceVideo.load(from: asset)
+            videoTrack = video.track
+            totalSeconds = try await asset.load(.duration).seconds
         } catch {
             throw ExportError.frameExtractionFailed
         }
-        let totalSeconds = CMTimeGetSeconds(duration)
         guard totalSeconds > 0 else { throw ExportError.frameExtractionFailed }
+
+        let keptRanges = TrimRegion.keptRanges(duration: totalSeconds, removing: trimRegions)
+        var timeline = CompositionTimeline(keptRanges: keptRanges)
+        if !timeline.isFullUnmodified(sourceDuration: totalSeconds) {
+            status?(ExportStatus(stage: .trimming, fractionCompleted: 0.02))
+            let built = try await CompositionTimeline.buildComposition(from: asset, keptRanges: keptRanges)
+            guard let track = try await built.composition.loadTracks(withMediaType: .video).first else {
+                throw ExportError.frameExtractionFailed
+            }
+            workingAsset = built.composition
+            videoTrack = track
+            timeline = built.timeline
+            totalSeconds = built.duration.seconds
+        }
 
         // Quality presets — we keep both per-frame area AND total frame
         // count bounded so the GIF encoder's colour-quantisation pass
         // (which scans every emitted frame at the end) doesn't blow up
         // on long high-resolution recordings.
-        let baseFps: Double
-        let maxWidth: CGFloat
-        switch quality {
-        case .maximum:
-            baseFps = 25
-            maxWidth = 1920
-        case .social:
-            baseFps = 20
-            maxWidth = 1080
-        case .web:
-            baseFps = 15
-            maxWidth = 720
-        }
+        let (baseFps, maxWidth) = ExportEncodingProfile.gifLimits(quality: quality)
 
         // Hard cap on total emitted frames. Beyond this, drop fps
         // proportionally so very long recordings still encode. The cap
         // is empirical: ImageIO's GIF encoder gets unstable above a few
         // thousand frames at typical Retina resolutions.
-        let maxTotalFrames = 600
+        let maxTotalFrames = ExportEncodingProfile.maxGIFFrames
         let estimatedRawFrameCount = max(1, Int(ceil(totalSeconds * baseFps)))
         let targetFps: Double
         if estimatedRawFrameCount > maxTotalFrames {
@@ -78,16 +113,10 @@ enum GIFExporter {
         let estimatedFrameCount = max(1, Int(ceil(totalSeconds * targetFps)))
         status?(ExportStatus(stage: .encoding, fractionCompleted: 0.08))
 
-        // Load the video track.
-        let videoTracks = try await asset.loadTracks(withMediaType: .video)
-        guard let videoTrack = videoTracks.first else {
-            throw ExportError.frameExtractionFailed
-        }
-
         // AVAssetReader for sequential decoding into BGRA pixel buffers.
         let reader: AVAssetReader
         do {
-            reader = try AVAssetReader(asset: asset)
+            reader = try AVAssetReader(asset: workingAsset)
         } catch {
             throw ExportError.frameExtractionFailed
         }
@@ -95,19 +124,64 @@ enum GIFExporter {
         let outputSettings: [String: Any] = [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
         ]
-        let trackOutput = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: outputSettings)
+        let frameOutput: AVAssetReaderOutput
+        if let effects {
+            let output = AVAssetReaderVideoCompositionOutput(videoTracks: [videoTrack], videoSettings: outputSettings)
+            output.videoComposition = try await effects.makeVideoComposition(
+                for: workingAsset,
+                timeline: timeline,
+                targetSize: ExportEncodingProfile.targetDimensions(
+                    sourceSize: effects.compositor.outputSize,
+                    quality: .maximum
+                ),
+                fps: video.fps
+            )
+            frameOutput = output
+        } else {
+            frameOutput = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: outputSettings)
+        }
         // Always copy: we copy the data ourselves into a malloc'd buffer
         // immediately, so this isn't strictly required, but defending in
         // depth in case the recycled IOSurface is in use during draw.
-        trackOutput.alwaysCopiesSampleData = true
-        guard reader.canAdd(trackOutput) else {
+        frameOutput.alwaysCopiesSampleData = true
+        guard reader.canAdd(frameOutput) else {
             throw ExportError.frameExtractionFailed
         }
-        reader.add(trackOutput)
+        reader.add(frameOutput)
 
+        let stage: ExportStage = effects == nil ? .encoding : .compositing
+        try await BlockingWork.run { checkCancelled in
+            try writeFrames(
+                from: reader,
+                output: frameOutput,
+                totalSeconds: totalSeconds,
+                targetFps: targetFps,
+                estimatedFrameCount: estimatedFrameCount,
+                maxWidth: maxWidth,
+                destination: destination,
+                checkCancelled: checkCancelled
+            ) { fraction in
+                progress?(fraction)
+                status?(ExportStatus(stage: stage, fractionCompleted: fraction))
+            }
+        }
+    }
+
+    private static func writeFrames(
+        from reader: AVAssetReader,
+        output: AVAssetReaderOutput,
+        totalSeconds: Double,
+        targetFps: Double,
+        estimatedFrameCount: Int,
+        maxWidth: CGFloat,
+        destination: URL,
+        checkCancelled: () throws -> Void,
+        onProgress: (Double) -> Void
+    ) throws {
         guard reader.startReading() else {
             throw ExportError.frameExtractionFailed
         }
+        defer { if reader.status == .reading { reader.cancelReading() } }
 
         // Open the GIF destination.
         let fileProperties: [String: Any] = [
@@ -129,65 +203,71 @@ enum GIFExporter {
         // presentation-time gaps as the GIF delay (so the GIF's total
         // duration always matches the source).
         let targetInterval = 1.0 / targetFps
-        let minGifDelay = 0.02
         var nextSampleTime: Double = 0
         var pendingImage: CGImage?
-        var pendingTime: Double = 0
         var emittedCount = 0
+        var emittedCentiseconds = 0
         let sRGB = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
-        while reader.status == .reading {
-            guard let sampleBuffer = trackOutput.copyNextSampleBuffer() else { break }
+        // GIF stores delays in whole centiseconds. Rounding against the running total
+        // instead of each frame keeps the error from adding up.
+        func emit(_ image: CGImage, until endTime: Double) {
+            let delay = max(2, Int((endTime * 100).rounded()) - emittedCentiseconds)
+            emittedCentiseconds += delay
+            addGifFrame(dest: dest, image: image, delay: Double(delay) / 100)
+            emittedCount += 1
+        }
 
-            let pts = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
-            guard pts.isFinite else { continue }
+        var reachedEnd = false
+        while !reachedEnd {
+            try checkCancelled()
+            autoreleasepool {
+                guard let sampleBuffer = output.copyNextSampleBuffer() else {
+                    reachedEnd = true
+                    return
+                }
 
-            // Subsample to target fps using `+= interval` (drift-tolerant
-            // greedy keep). For dense sources this gives an even subsample;
-            // for sparse sources it always emits the next available frame.
-            if pts < nextSampleTime { continue }
+                let pts = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
+                guard pts.isFinite else { return }
 
-            guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { continue }
-            guard let cgImage = makeStandaloneCGImage(
-                from: pixelBuffer,
-                maxWidth: maxWidth,
-                colorSpace: sRGB
-            ) else { continue }
+                // Subsample to target fps using `+= interval` (drift-tolerant
+                // greedy keep). For dense sources this gives an even subsample;
+                // for sparse sources it always emits the next available frame.
+                if pts < nextSampleTime { return }
 
-            // Flush the previously-held frame with its true on-screen delay.
-            if let prev = pendingImage {
-                let delay = max(minGifDelay, pts - pendingTime)
-                addGifFrame(dest: dest, image: prev, delay: delay)
-                emittedCount += 1
+                guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+                guard let cgImage = makeStandaloneCGImage(
+                    from: pixelBuffer,
+                    maxWidth: maxWidth,
+                    colorSpace: sRGB
+                ) else { return }
+
+                // Flush the previously-held frame with its true on-screen delay.
+                if let prev = pendingImage {
+                    emit(prev, until: pts)
+                }
+
+                pendingImage = cgImage
+                nextSampleTime += targetInterval
+                onProgress(min(0.99, pts / totalSeconds))
             }
-
-            pendingImage = cgImage
-            pendingTime = pts
-            nextSampleTime += targetInterval
-
-            progress?(min(0.99, pts / totalSeconds))
-            status?(ExportStatus(stage: .encoding, fractionCompleted: min(0.99, pts / totalSeconds)))
         }
 
         if reader.status == .failed {
             throw ExportError.frameExtractionFailed
         }
 
-        // Flush the final pending frame with one target-interval delay.
+        // The final frame stays on screen until the recording ends.
         if let last = pendingImage {
-            addGifFrame(dest: dest, image: last, delay: max(minGifDelay, targetInterval))
-            emittedCount += 1
+            emit(last, until: totalSeconds)
         }
 
         guard emittedCount > 0 else { throw ExportError.frameExtractionFailed }
+        try checkCancelled()
 
         guard CGImageDestinationFinalize(dest) else {
             throw ExportError.gifCreationFailed
         }
-
-        status?(ExportStatus(stage: .finalizing, fractionCompleted: 1.0))
-        progress?(1.0)
-        return destination
     }
 
     /// Convert a `CVPixelBuffer` (BGRA from AVAssetReader) into a fully

@@ -27,6 +27,11 @@ final class EditorCoordinator {
     var isExporting: Bool = false
     var exportProgress: Double = 0
     var exportStatusMessage: String?
+    var exportQuality: ExportQuality
+    var videoCodec: VideoCodec
+    private(set) var sourceFPS: Double = 30.0
+    private(set) var hasAudio: Bool = true
+    private var exportTask: Task<URL, Error>?
 
     // MARK: - Window lifecycle
 
@@ -45,9 +50,16 @@ final class EditorCoordinator {
 
     // MARK: - Init
 
-    init(project: RecordingProject, outputFormat: EditorOutputFormat) {
+    init(
+        project: RecordingProject,
+        outputFormat: EditorOutputFormat,
+        initialQuality: ExportQuality = .maximum,
+        initialCodec: VideoCodec = .h264
+    ) {
         self.project = project
         self.outputFormat = outputFormat
+        self.exportQuality = initialQuality
+        self.videoCodec = initialCodec
         let asset = AVURLAsset(url: project.sourceVideoURL)
         self.playerItem = AVPlayerItem(asset: asset)
         self.player = AVPlayer(playerItem: playerItem)
@@ -55,6 +67,17 @@ final class EditorCoordinator {
 
         setupTimeObserver()
         setupEndObserver()
+        Task { [weak self] in await self?.loadSourceProperties(of: asset) }
+    }
+
+    private func loadSourceProperties(of asset: AVURLAsset) async {
+        if let track = try? await asset.loadTracks(withMediaType: .video).first,
+           let rate = try? await track.load(.nominalFrameRate), rate > 0 {
+            sourceFPS = Double(rate)
+        }
+        if let tracks = try? await asset.loadTracks(withMediaType: .audio) {
+            hasAudio = !tracks.isEmpty
+        }
     }
 
     deinit {
@@ -523,138 +546,123 @@ final class EditorCoordinator {
         project.backgroundStyle.enabled || !project.effectSegments.isEmpty || shouldRenderCursorOverlay
     }
 
-    func exportVideo(format: ExportFormat, quality: ExportQuality, destination: URL) async throws -> URL {
+    /// Frame size before the export quality's scaling.
+    var exportOutputSize: CGSize {
+        guard project.backgroundStyle.enabled else { return project.videoSize }
+        return FrameCompositor(
+            sourceSize: project.videoSize,
+            backgroundStyle: project.backgroundStyle,
+            outputScale: 1.0
+        ).outputSize
+    }
+
+    var estimatedExportSizeText: String {
+        ExportSizeEstimator.formattedEstimate(
+            duration: project.effectiveDuration,
+            sourceSize: exportOutputSize,
+            fps: sourceFPS,
+            format: outputFormat.exportFormat,
+            quality: exportQuality,
+            codec: videoCodec,
+            hasAudio: hasAudio
+        )
+    }
+
+    func exportVideo(
+        format: ExportFormat,
+        quality: ExportQuality,
+        codec: VideoCodec = .h264,
+        destination: URL
+    ) async throws -> URL {
         isExporting = true
         exportProgress = 0
         exportStatusMessage = ExportStage.preparing.userDescription
+        let task = Task {
+            try await performExport(format: format, quality: quality, codec: codec, destination: destination)
+        }
+        exportTask = task
         defer {
+            exportTask = nil
             isExporting = false
             exportStatusMessage = nil
         }
-
-        if format == .gif {
-            return try await exportGIF(quality: quality, destination: destination)
-        }
-
-        if hasCompositingEffects {
-            let rendered = try await exportWithCompositor(quality: quality, destination: destination)
-            if !project.trimRegions.isEmpty {
-                let cutDestination = destination
-                let uncutDestination = rendered.deletingLastPathComponent()
-                    .appendingPathComponent("\(UUID().uuidString)-uncut.mp4")
-                try FileManager.default.moveItem(at: rendered, to: uncutDestination)
-                defer { try? FileManager.default.removeItem(at: uncutDestination) }
-                return try await CutExporter.exportMP4(
-                    source: uncutDestination,
-                    trimRegions: project.trimRegions,
-                    quality: quality,
-                    destination: cutDestination
-                ) { [weak self] progress in
-                    Task { @MainActor in
-                        self?.exportProgress = progress
-                    }
-                } status: { [weak self] status in
-                    Task { @MainActor in
-                        self?.exportProgress = status.fractionCompleted
-                        self?.exportStatusMessage = status.stage.userDescription
-                    }
-                }
-            }
-            return rendered
-        } else {
-            if !project.trimRegions.isEmpty {
-                return try await CutExporter.exportMP4(
-                    source: project.sourceVideoURL,
-                    trimRegions: project.trimRegions,
-                    quality: quality,
-                    destination: destination
-                ) { [weak self] progress in
-                    Task { @MainActor in
-                        self?.exportProgress = progress
-                    }
-                } status: { [weak self] status in
-                    Task { @MainActor in
-                        self?.exportProgress = status.fractionCompleted
-                        self?.exportStatusMessage = status.stage.userDescription
-                    }
-                }
-            }
-
-            let options = ExportOptions(format: .mp4, quality: quality, destination: destination)
-            return try await VideoExporter.export(
-                source: project.sourceVideoURL,
-                options: options
-            ) { [weak self] progress in
-                Task { @MainActor in
-                    self?.exportProgress = progress
-                }
-            } status: { [weak self] status in
-                Task { @MainActor in
-                    self?.exportProgress = status.fractionCompleted
-                    self?.exportStatusMessage = status.stage.userDescription
-                }
-            }
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
         }
     }
 
-    private func exportGIF(quality: ExportQuality, destination: URL) async throws -> URL {
-        var source = project.sourceVideoURL
-        var temporaryFiles: [URL] = []
-        defer {
-            for url in temporaryFiles {
-                try? FileManager.default.removeItem(at: url)
-            }
-        }
+    func cancelExport() {
+        exportTask?.cancel()
+    }
 
-        if hasCompositingEffects {
-            let compositedURL = FileManager.default.temporaryDirectory
-                .appendingPathComponent("\(UUID().uuidString)-composited")
-                .appendingPathExtension("mp4")
-            temporaryFiles.append(compositedURL)
-            source = try await exportWithCompositor(quality: quality, destination: compositedURL)
-        }
-
-        if !project.trimRegions.isEmpty {
-            let trimmedURL = FileManager.default.temporaryDirectory
-                .appendingPathComponent("\(UUID().uuidString)-trimmed")
-                .appendingPathExtension("mp4")
-            temporaryFiles.append(trimmedURL)
-            source = try await CutExporter.exportMP4(
-                source: source,
-                trimRegions: project.trimRegions,
-                quality: quality,
-                destination: trimmedURL
-            ) { [weak self] progress in
-                Task { @MainActor in
-                    self?.exportProgress = progress
-                }
-            } status: { [weak self] status in
-                Task { @MainActor in
-                    self?.exportProgress = status.fractionCompleted
-                    self?.exportStatusMessage = status.stage.userDescription
-                }
-            }
-        }
-
-        let options = ExportOptions(format: .gif, quality: quality, destination: destination)
-        return try await VideoExporter.export(
-            source: source,
-            options: options
-        ) { [weak self] progress in
+    private func performExport(
+        format: ExportFormat,
+        quality: ExportQuality,
+        codec: VideoCodec,
+        destination: URL
+    ) async throws -> URL {
+        let progress: @Sendable (Double) -> Void = { [weak self] fraction in
             Task { @MainActor in
-                self?.exportProgress = progress
+                self?.exportProgress = fraction
             }
-        } status: { [weak self] status in
+        }
+        let status: @Sendable (ExportStatus) -> Void = { [weak self] status in
             Task { @MainActor in
                 self?.exportProgress = status.fractionCompleted
                 self?.exportStatusMessage = status.stage.userDescription
             }
         }
+
+        if hasCompositingEffects {
+            return try await exportWithCompositor(
+                format: format,
+                quality: quality,
+                codec: codec,
+                destination: destination,
+                progress: progress,
+                status: status
+            )
+        }
+        if !project.trimRegions.isEmpty {
+            switch format {
+            case .mp4:
+                return try await CutExporter.exportMP4(
+                    source: project.sourceVideoURL,
+                    trimRegions: project.trimRegions,
+                    quality: quality,
+                    codec: codec,
+                    destination: destination,
+                    progress: progress,
+                    status: status
+                )
+            case .gif:
+                return try await CutExporter.exportGIF(
+                    source: project.sourceVideoURL,
+                    trimRegions: project.trimRegions,
+                    quality: quality,
+                    destination: destination,
+                    progress: progress,
+                    status: status
+                )
+            }
+        }
+        return try await VideoExporter.export(
+            source: project.sourceVideoURL,
+            options: ExportOptions(format: format, quality: quality, codec: codec, destination: destination),
+            progress: progress,
+            status: status
+        )
     }
 
     private func exportWithCompositor(
+        format: ExportFormat,
         quality: ExportQuality,
-        destination: URL
+        codec: VideoCodec,
+        destination: URL,
+        progress: @escaping @Sendable (Double) -> Void,
+        status: @escaping @Sendable (ExportStatus) -> Void
     ) async throws -> URL {
         let cursorTimeline = (!project.zoomSegments.isEmpty || shouldRenderCursorOverlay)
             ? self.cursorTimeline
@@ -672,39 +680,54 @@ final class EditorCoordinator {
 
         // Wrap `cursorCIImage` (MainActor-isolated, non-Sendable CIImage) in
         // a Sendable box so Swift 6.0's region analysis lets us cross into
-        // the nonisolated `CompositorExporter.export`. See `SendableCIImage`
-        // in ExportKit for why a plain `sending CIImage?` parameter isn't
-        // enough on CI's older toolchain.
-        return try await CompositorExporter.export(
-            source: project.sourceVideoURL,
-            project: project,
-            cursorTimeline: cursorTimeline,
-            zoomInterpolator: zoomInterpolator,
-            blurEffects: blurEffects,
-            cursorImage: SendableCIImage(cursorCIImage),
-            cursorOverlayProvider: cursorOverlayProvider,
-            applyTrimRegions: false,
-            destination: destination,
-            quality: quality
-        ) { [weak self] progress in
-            Task { @MainActor in
-                self?.exportProgress = progress
-            }
-        } status: { [weak self] status in
-            Task { @MainActor in
-                self?.exportProgress = status.fractionCompleted
-                self?.exportStatusMessage = status.stage.userDescription
-            }
+        // the nonisolated exporter. See `SendableCIImage` in ExportKit for why
+        // a plain `sending CIImage?` parameter isn't enough on older toolchains.
+        let cursorImage = SendableCIImage(cursorCIImage)
+
+        switch format {
+        case .mp4:
+            return try await CompositorExporter.export(
+                source: project.sourceVideoURL,
+                project: project,
+                cursorTimeline: cursorTimeline,
+                zoomInterpolator: zoomInterpolator,
+                blurEffects: blurEffects,
+                cursorImage: cursorImage,
+                cursorOverlayProvider: cursorOverlayProvider,
+                applyTrimRegions: true,
+                destination: destination,
+                quality: quality,
+                codec: codec,
+                progress: progress,
+                status: status
+            )
+        case .gif:
+            return try await CompositorExporter.exportGIF(
+                source: project.sourceVideoURL,
+                project: project,
+                cursorTimeline: cursorTimeline,
+                zoomInterpolator: zoomInterpolator,
+                blurEffects: blurEffects,
+                cursorImage: cursorImage,
+                cursorOverlayProvider: cursorOverlayProvider,
+                applyTrimRegions: true,
+                destination: destination,
+                quality: quality,
+                progress: progress,
+                status: status
+            )
         }
     }
 
     // MARK: - Time Formatting
 
     func formatTime(_ seconds: TimeInterval) -> String {
-        let mins = Int(seconds) / 60
-        let secs = Int(seconds) % 60
-        let frac = Int((seconds - Double(Int(seconds))) * 10)
-        return String(format: "%d:%02d.%d", mins, secs, frac)
+        // Round once up front so 0.9999… reads 1.0 and 59.99 carries into the minute.
+        let totalTenths = max(0, Int((seconds * 10).rounded()))
+        let mins = totalTenths / 600
+        let secs = (totalTenths % 600) / 10
+        let tenths = totalTenths % 10
+        return String(format: "%d:%02d.%d", mins, secs, tenths)
     }
 
     // MARK: - Private

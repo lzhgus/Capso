@@ -185,6 +185,17 @@ struct RecordingProjectTests {
         #expect(project.effectiveDuration == 50.0)
     }
 
+    @Test("effectiveDuration counts overlapping trim regions once")
+    func effectiveDurationOverlappingTrims() {
+        let trims = [
+            TrimRegion(startTime: 10, endTime: 20),
+            TrimRegion(startTime: 15, endTime: 25),
+            TrimRegion(startTime: 12, endTime: 14),
+        ]
+        let project = makeProject(duration: 60.0, trimRegions: trims)
+        #expect(project.effectiveDuration == 45.0)
+    }
+
     @Test("effectiveDuration never goes negative")
     func effectiveDurationClampedToZero() {
         let trims = [TrimRegion(startTime: 0, endTime: 100)]

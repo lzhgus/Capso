@@ -11,13 +11,22 @@ public enum ExportFormat: String, Sendable {
 public struct ExportOptions: Sendable {
     public let format: ExportFormat
     public let quality: ExportQuality
+    /// Video codec for MP4 exports. Ignored for GIF.
+    public let codec: VideoCodec
     public let destination: URL
     /// Optional time range to export. When set, only this portion of the source is exported.
     public let timeRange: CMTimeRange?
 
-    public init(format: ExportFormat, quality: ExportQuality, destination: URL, timeRange: CMTimeRange? = nil) {
+    public init(
+        format: ExportFormat,
+        quality: ExportQuality,
+        codec: VideoCodec = .h264,
+        destination: URL,
+        timeRange: CMTimeRange? = nil
+    ) {
         self.format = format
         self.quality = quality
+        self.codec = codec
         self.destination = destination
         self.timeRange = timeRange
     }

@@ -81,6 +81,13 @@ struct EditorPlaybackControls: View {
                     }
                 }
             } else {
+                Text(verbatim: coordinator.estimatedExportSizeText)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .help("Estimated Size")
+
                 Button(action: { exportToFile() }) {
                     Label("Save", systemImage: "square.and.arrow.down")
                 }
@@ -109,7 +116,8 @@ struct EditorPlaybackControls: View {
                 do {
                     _ = try await coordinator.exportVideo(
                         format: outputFormat.exportFormat,
-                        quality: .maximum,
+                        quality: coordinator.exportQuality,
+                        codec: coordinator.videoCodec,
                         destination: url
                     )
                     // Close the editor window on successful export
@@ -132,7 +140,8 @@ struct EditorPlaybackControls: View {
             do {
                 let url = try await coordinator.exportVideo(
                     format: outputFormat.exportFormat,
-                    quality: .maximum,
+                    quality: coordinator.exportQuality,
+                    codec: coordinator.videoCodec,
                     destination: tempURL
                 )
                 NSPasteboard.general.clearContents()
@@ -147,6 +156,8 @@ struct EditorPlaybackControls: View {
 
     @MainActor
     private func showExportError(_ error: Error) {
+        if error is CancellationError { return }
+        if case ExportError.cancelled = error { return }
         let alert = NSAlert()
         alert.messageText = String(localized: "Export Failed")
         alert.informativeText = String(describing: error)
