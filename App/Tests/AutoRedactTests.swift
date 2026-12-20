@@ -48,8 +48,8 @@ final class AutoRedactTests: XCTestCase {
         }
     }
 
-    /// The default width, the one a small CI display allows, and a narrower one.
-    private let editorWidths: [CGFloat?] = [nil, 800, 600]
+    /// The default width, and narrower ones where the tools scroll. At 1024 a fixed button lines up just before Auto-Redact.
+    private let editorWidths: [CGFloat?] = [nil, 800, 900, 1000, 1024]
 
     private func show(_ window: AnnotationEditorWindow, width: CGFloat?) {
         window.show()
@@ -63,7 +63,7 @@ final class AutoRedactTests: XCTestCase {
         redactor.detect = { _ in Self.regions }
         try await settle()
 
-        try await pressAutoRedact(in: window)
+        try click(autoRedactButton(in: window), in: window)
         try await wait { outcomes.values.count == 1 }
         XCTAssertEqual(outcomes.values, [.redacted(3)])
         let objects = try document.objects.map { try XCTUnwrap($0 as? PixelateObject) }
@@ -75,7 +75,7 @@ final class AutoRedactTests: XCTestCase {
         }
 
         try await settle()
-        try await pressAutoRedact(in: window)
+        try click(autoRedactButton(in: window), in: window)
         try await wait { outcomes.values.count == 2 }
         XCTAssertEqual(outcomes.values.last, .alreadyRedacted)
         XCTAssertEqual(document.objects.count, 3)
@@ -185,21 +185,24 @@ final class AutoRedactTests: XCTestCase {
 
         for width in editorWidths {
             let window = try makeEditor()
+            defer { window.close() }
             show(window, width: width)
             try await settle()
+            let button = try autoRedactButton(in: window)
+            try await settle()
             try await checkClosing(document: window.document, redactor: window.autoRedactor, start: {
-                try await self.pressAutoRedact(in: window)
+                try self.click(button, in: window)
             }, close: { window.close() })
         }
     }
 
     private func checkClosing(
-        document: AnnotationDocument, redactor: AutoRedactor, start: () async throws -> Void, close: () -> Void
+        document: AnnotationDocument, redactor: AutoRedactor, start: () throws -> Void, close: () -> Void
     ) async throws {
         let outcomes = record(redactor)
         let gate = Gate()
         redactor.detect = { _ in await gate.wait(); return Self.regions }
-        try await start()
+        try start()
         try await waitForScans(1, in: gate)
         close()
         XCTAssertFalse(redactor.isRunning)
@@ -290,33 +293,35 @@ final class AutoRedactTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(100))
     }
 
-    /// Presses the real button through accessibility, so no synthetic mouse event depends on
-    /// scroll timing. Scrolls it into view first: on a narrow display the tools don't all fit.
-    private func pressAutoRedact(in window: NSWindow) async throws {
+    /// Center of the button, found as the control after the three redaction modes.
+    /// Scrolls it into view first: on a narrow display the editor's tools don't all fit.
+    /// Looks only among the scrolling tools, as the fixed buttons can share their x positions.
+    private func autoRedactButton(in window: NSWindow) throws -> NSPoint {
         let content = try XCTUnwrap(window.contentView)
-        func button() -> AnyObject? { element("auto-redact-button", in: content) }
-        func frame() -> NSRect? { (button()?.accessibilityFrame?()).map(window.convertFromScreen) }
-        try await wait { button() != nil }
+        func frame(_ view: NSView) -> NSRect { view.convert(view.bounds, to: nil) }
+        let scope = scrollViews(in: content).first { !anchors(in: $0).isEmpty } ?? content
+        let all = anchors(in: scope)
+        let lastMode = try XCTUnwrap(all.filter { $0.bounds.width == 48 }.map(frame).max { $0.minX < $1.minX })
+        let button = try XCTUnwrap(all
+            .filter { frame($0).minX >= lastMode.maxX && abs(frame($0).midY - lastMode.midY) < 4 }
+            .min { frame($0).minX < frame($1).minX })
+        button.scrollToVisible(button.bounds.insetBy(dx: -24, dy: 0))
+        content.layoutSubtreeIfNeeded()
 
-        let start = try XCTUnwrap(frame())
-        let scroll = scrollViews(in: content).first { !anchors(in: $0).isEmpty }
-        if let document = scroll?.documentView {
-            document.scrollToVisible(document.convert(start, from: nil))
-            content.layoutSubtreeIfNeeded()
-        }
-        let clip = scroll ?? content
-        let visible = clip.convert(clip.bounds, to: nil).insetBy(dx: -1, dy: -1)
-        try await wait { frame().map(visible.contains) ?? false }
-        XCTAssertEqual(button()?.accessibilityPerformPress?(), true)
+        let visible = frame(button)
+        let clip = button.enclosingScrollView.map(frame) ?? frame(content)
+        XCTAssertTrue(clip.insetBy(dx: -1, dy: -1).contains(visible), "\(visible) is outside \(clip)")
+        return NSPoint(x: visible.midX, y: visible.midY)
     }
 
-    /// SwiftUI's nodes answer the accessibility methods without conforming to `NSAccessibilityProtocol`.
-    private func element(_ identifier: String, in root: AnyObject) -> AnyObject? {
-        if root.accessibilityIdentifier?() == identifier { return root }
-        for child in (root.accessibilityChildren?() ?? nil) ?? [] {
-            if let match = element(identifier, in: child as AnyObject) { return match }
+    private func click(_ point: NSPoint, in window: NSWindow) throws {
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            NSApp.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            )))
         }
-        return nil
     }
 
     private func makeSession() throws -> AllInOneAnnotationSession {
