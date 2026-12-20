@@ -30,6 +30,7 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
 
     private struct CachedEntry {
         let url: URL
+        let canonicalPath: String
         let format: ScreenshotOutputFormat
         let quality: Double
         var lastAccessedAt: Date
@@ -38,21 +39,54 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
     private final class InFlightOperation: @unchecked Sendable {
         private let condition = NSCondition()
         private var result: Result<URL, QuickAccessDragFileStoreError>?
-        private var asyncWaiters: [CheckedContinuation<URL, Error>] = []
+        private var asyncWaiters: [UUID: CheckedContinuation<URL, Error>] = [:]
+        private var removed = false
+
+        var isMarkedRemoved: Bool {
+            condition.lock()
+            defer { condition.unlock() }
+            return removed
+        }
+
+        func markRemoved() {
+            condition.lock()
+            removed = true
+            condition.unlock()
+        }
 
         func waitAsync() async throws -> URL {
-            try await withCheckedThrowingContinuation { continuation in
-                let immediate: Result<URL, QuickAccessDragFileStoreError>? = {
-                    condition.lock()
-                    defer { condition.unlock() }
-                    if let result { return result }
-                    asyncWaiters.append(continuation)
-                    return nil
-                }()
-                if let immediate {
-                    continuation.resume(with: immediate)
+            try Task.checkCancellation()
+            let waiterID = UUID()
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    let immediate: Result<URL, Error>? = {
+                        condition.lock()
+                        defer { condition.unlock() }
+                        if let result {
+                            return result.mapError { $0 as Error }
+                        }
+                        if Task.isCancelled {
+                            return .failure(CancellationError())
+                        }
+                        asyncWaiters[waiterID] = continuation
+                        return nil
+                    }()
+                    if let immediate {
+                        continuation.resume(with: immediate)
+                    }
                 }
+            } onCancel: {
+                self.cancelWaiter(id: waiterID)
             }
+        }
+
+        private func cancelWaiter(id: UUID) {
+            let continuation: CheckedContinuation<URL, Error>? = {
+                condition.lock()
+                defer { condition.unlock() }
+                return asyncWaiters.removeValue(forKey: id)
+            }()
+            continuation?.resume(throwing: CancellationError())
         }
 
         func waitSync() throws -> URL {
@@ -71,7 +105,7 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
                 defer { condition.unlock() }
                 guard result == nil else { return [] }
                 result = finalResult
-                let pending = asyncWaiters
+                let pending = Array(asyncWaiters.values)
                 asyncWaiters.removeAll()
                 condition.broadcast()
                 return pending
@@ -89,15 +123,23 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
     }
 
     /// Protects only in-memory metadata (`cachedEntries`, `inFlightOperations`,
-    /// `reservedPaths`, `lastAutoPruneDate`). Never held across disk I/O or encoding.
+    /// `reservedPaths`, `lastAutoPruneDate`). Never held across disk I/O, symlink
+    /// resolution, or encoding.
     private let lock = NSLock()
-    /// Dedicated serial queue for filesystem mutations and stale-file pruning.
+    /// Dedicated serial queue for urgent drag-file writes and explicit removals.
     private let fileIOQueue = DispatchQueue(
         label: "com.lifeisgoodlabs.Capso.QuickAccessDragFileStore.fileIO",
         qos: .userInitiated
     )
+    /// Dedicated low-priority serial queue for stale-file directory scans so
+    /// background pruning never head-of-line blocks urgent drag writes.
+    private let pruneQueue = DispatchQueue(
+        label: "com.lifeisgoodlabs.Capso.QuickAccessDragFileStore.prune",
+        qos: .utility
+    )
     private let fileManager: FileManager
     private let encoder: Encoder?
+    private let onPruneDirectoryScan: (@Sendable () -> Void)?
     private var cachedEntries: [UUID: CachedEntry] = [:]
     private var inFlightOperations: [CacheKey: InFlightOperation] = [:]
     private var reservedPaths: Set<String> = []
@@ -115,6 +157,21 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         self.staleFileAge = staleFileAge
         self.fileManager = fileManager
         self.encoder = encoder
+        self.onPruneDirectoryScan = nil
+    }
+
+    init(
+        directory: URL,
+        staleFileAge: TimeInterval = QuickAccessDragFileStore.defaultStaleFileAge,
+        fileManager: FileManager = .default,
+        encoder: Encoder? = nil,
+        onPruneDirectoryScan: (@Sendable () -> Void)?
+    ) {
+        self.directory = directory
+        self.staleFileAge = staleFileAge
+        self.fileManager = fileManager
+        self.encoder = encoder
+        self.onPruneDirectoryScan = onPruneDirectoryScan
     }
 
     /// Returns `true` when `fileURL` points to an existing readable file whose
@@ -180,6 +237,7 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         preEncodedData: Data? = nil,
         priority: TaskPriority = .userInitiated
     ) async throws -> URL {
+        try Task.checkCancellation()
         if let preferredFileURL,
            Self.fileURLMatchesOutput(preferredFileURL, output: output, fileManager: fileManager) {
             return preferredFileURL
@@ -252,19 +310,48 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
 
     @discardableResult
     public func pruneStaleFiles(referenceDate: Date = Date()) throws -> [URL] {
-        try fileIOQueue.sync {
-            try pruneStaleFilesOnIOQueue(referenceDate: referenceDate)
+        try pruneQueue.sync {
+            try pruneStaleFilesOnPruneQueue(referenceDate: referenceDate)
         }
     }
 
     public func removeFile(for id: UUID) throws {
+        markInFlightOperationsRemoved(for: id)
+        try fileIOQueue.sync {
+            try removeCachedFileOnIOQueue(for: id)
+        }
+    }
+
+    /// Asynchronously removes the store-managed file for `id` on `fileIOQueue`
+    /// without blocking the Swift concurrency cooperative thread pool.
+    public func removeFileAsync(for id: UUID) async throws {
+        markInFlightOperationsRemoved(for: id)
+        try await runOnFileIOQueue {
+            try self.removeCachedFileOnIOQueue(for: id)
+        }
+    }
+
+    private func markInFlightOperationsRemoved(for id: UUID) {
+        let matching: [InFlightOperation] = lock.withLock {
+            inFlightOperations.compactMap { key, operation in
+                key.id == id ? operation : nil
+            }
+        }
+        for operation in matching {
+            operation.markRemoved()
+        }
+    }
+
+    private func removeCachedFileOnIOQueue(for id: UUID) throws {
         let removedURL: URL? = lock.withLock {
             cachedEntries.removeValue(forKey: id)?.url
         }
         guard let removedURL else { return }
-        try fileIOQueue.sync {
-            if fileManager.fileExists(atPath: removedURL.path) {
+        if fileManager.fileExists(atPath: removedURL.path) {
+            do {
                 try fileManager.removeItem(at: removedURL)
+            } catch CocoaError.fileNoSuchFile {
+                // Already deleted externally; nothing left to remove.
             }
         }
     }
@@ -359,15 +446,22 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         }
 
         do {
-            try await runOnFileIOQueue {
+            let directoryExisted = try await runOnFileIOQueue {
                 try self.ensureDirectoryExistsOnIOQueue()
             }
-            if shouldAutoPrune {
-                scheduleBackgroundAutoPrune()
+
+            guard !operation.isMarkedRemoved else {
+                producedResult = .failure(.storageUnavailable)
+                return
             }
 
             guard let data = preEncodedData ?? encodedData(from: image, output: output) else {
                 producedResult = .failure(.encodingFailed)
+                return
+            }
+
+            guard !operation.isMarkedRemoved else {
+                producedResult = .failure(.storageUnavailable)
                 return
             }
 
@@ -386,10 +480,14 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
                     data: data,
                     id: id,
                     output: output,
-                    preferredURL: preferredURL
+                    preferredURL: preferredURL,
+                    operation: operation
                 )
             }
             producedResult = .success(writtenURL)
+            if shouldAutoPrune && directoryExisted {
+                scheduleBackgroundAutoPrune()
+            }
         } catch let storeError as QuickAccessDragFileStoreError {
             producedResult = .failure(storeError)
         } catch {
@@ -421,16 +519,23 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         }
 
         do {
-            try fileIOQueue.sync {
+            let directoryExisted = try fileIOQueue.sync {
                 try ensureDirectoryExistsOnIOQueue()
             }
-            if shouldAutoPrune {
-                scheduleBackgroundAutoPrune()
+
+            guard !operation.isMarkedRemoved else {
+                producedResult = .failure(.storageUnavailable)
+                throw QuickAccessDragFileStoreError.storageUnavailable
             }
 
             guard let data = preEncodedData ?? encodedData(from: image, output: output) else {
                 producedResult = .failure(.encodingFailed)
                 throw QuickAccessDragFileStoreError.encodingFailed
+            }
+
+            guard !operation.isMarkedRemoved else {
+                producedResult = .failure(.storageUnavailable)
+                throw QuickAccessDragFileStoreError.storageUnavailable
             }
 
             let preferredURL = FileNaming.generateFileURL(
@@ -448,10 +553,14 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
                     data: data,
                     id: id,
                     output: output,
-                    preferredURL: preferredURL
+                    preferredURL: preferredURL,
+                    operation: operation
                 )
             }
             producedResult = .success(writtenURL)
+            if shouldAutoPrune && directoryExisted {
+                scheduleBackgroundAutoPrune()
+            }
             return writtenURL
         } catch let storeError as QuickAccessDragFileStoreError {
             producedResult = .failure(storeError)
@@ -478,40 +587,57 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
 
     private func scheduleBackgroundAutoPrune() {
         let now = Date()
-        fileIOQueue.async { [self] in
-            _ = try? self.pruneStaleFilesOnIOQueue(referenceDate: now)
+        pruneQueue.async { [self] in
+            _ = try? self.pruneStaleFilesOnPruneQueue(referenceDate: now)
         }
     }
 
-    private func ensureDirectoryExistsOnIOQueue() throws {
+    @discardableResult
+    private func ensureDirectoryExistsOnIOQueue() throws -> Bool {
+        let existed = fileManager.fileExists(atPath: directory.path)
         do {
             try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+            return existed
         } catch {
             throw QuickAccessDragFileStoreError.storageUnavailable
         }
+    }
+
+    private static func canonicalFilePath(for url: URL) -> String {
+        let parent = url.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+        return parent.appendingPathComponent(url.lastPathComponent, isDirectory: false).path
     }
 
     private func writeFileOnIOQueue(
         data: Data,
         id: UUID,
         output: ScreenshotOutputOptions,
-        preferredURL: URL
+        preferredURL: URL,
+        operation: InFlightOperation
     ) throws -> URL {
+        guard !operation.isMarkedRemoved else {
+            throw QuickAccessDragFileStoreError.storageUnavailable
+        }
+
         if let existing = cachedFileURL(for: id, output: output) {
             return existing
         }
 
         let reservedSnapshot = lock.withLock { reservedPaths }
         let fileURL = availableFileURLOnIOQueue(for: preferredURL, reservedPaths: reservedSnapshot)
-        let standardizedPath = fileURL.resolvingSymlinksInPath().standardizedFileURL.path
+        let canonicalPath = Self.canonicalFilePath(for: fileURL)
 
         lock.withLock {
-            _ = reservedPaths.insert(standardizedPath)
+            _ = reservedPaths.insert(canonicalPath)
         }
         defer {
             lock.withLock {
-                _ = reservedPaths.remove(standardizedPath)
+                _ = reservedPaths.remove(canonicalPath)
             }
+        }
+
+        guard !operation.isMarkedRemoved else {
+            throw QuickAccessDragFileStoreError.storageUnavailable
         }
 
         do {
@@ -524,11 +650,11 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         lock.withLock {
             cachedEntries[id] = CachedEntry(
                 url: fileURL,
+                canonicalPath: canonicalPath,
                 format: output.format,
                 quality: output.quality,
                 lastAccessedAt: now
             )
-            reservedPaths.remove(standardizedPath)
         }
         return fileURL
     }
@@ -545,8 +671,8 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         reservedPaths: Set<String>
     ) -> URL {
         func isAvailable(_ url: URL) -> Bool {
-            let standardized = url.resolvingSymlinksInPath().standardizedFileURL.path
-            return !reservedPaths.contains(standardized)
+            let canonical = Self.canonicalFilePath(for: url)
+            return !reservedPaths.contains(canonical)
                 && !fileManager.fileExists(atPath: url.path)
         }
 
@@ -570,7 +696,7 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         }
     }
 
-    private func pruneStaleFilesOnIOQueue(referenceDate: Date) throws -> [URL] {
+    private func pruneStaleFilesOnPruneQueue(referenceDate: Date) throws -> [URL] {
         guard fileManager.fileExists(atPath: directory.path) else { return [] }
 
         let cutoff = referenceDate.addingTimeInterval(-staleFileAge)
@@ -594,48 +720,60 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
             }
         }
 
+        // Only copy precomputed canonical path strings under the lock; never resolve symlinks inside it.
         let initialPreservedPaths: Set<String> = lock.withLock {
             var paths = reservedPaths
             for entry in cachedEntries.values {
-                paths.insert(entry.url.resolvingSymlinksInPath().standardizedFileURL.path)
+                paths.insert(entry.canonicalPath)
             }
             return paths
         }
 
+        let resolvedDirectory = directory.resolvingSymlinksInPath()
         let fileURLs = try fileManager.contentsOfDirectory(
-            at: directory,
+            at: resolvedDirectory,
             includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
             options: [.skipsHiddenFiles]
         )
+        onPruneDirectoryScan?()
 
-        var staleCandidates: [(url: URL, standardizedPath: String)] = []
+        var staleCandidates: [(url: URL, canonicalPath: String)] = []
         for fileURL in fileURLs where Self.prunableExtensions.contains(fileURL.pathExtension.lowercased()) {
-            let standardizedPath = fileURL.resolvingSymlinksInPath().standardizedFileURL.path
-            guard !initialPreservedPaths.contains(standardizedPath) else { continue }
+            let canonicalPath = Self.canonicalFilePath(for: fileURL)
+            guard !initialPreservedPaths.contains(canonicalPath) else { continue }
 
             let values = try fileURL.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey])
             guard values.isRegularFile == true,
                   let modificationDate = values.contentModificationDate,
                   modificationDate < cutoff else { continue }
 
-            staleCandidates.append((fileURL, standardizedPath))
+            staleCandidates.append((fileURL, canonicalPath))
         }
 
         guard !staleCandidates.isEmpty else { return [] }
 
-        // Re-check active entries and reserved paths immediately before deleting.
-        let livePreservedPaths: Set<String> = lock.withLock {
-            var paths = reservedPaths
-            for entry in cachedEntries.values {
-                paths.insert(entry.url.resolvingSymlinksInPath().standardizedFileURL.path)
-            }
-            return paths
-        }
-
         var removed: [URL] = []
-        for candidate in staleCandidates where !livePreservedPaths.contains(candidate.standardizedPath) {
-            try fileManager.removeItem(at: candidate.url)
-            removed.append(candidate.url)
+        for candidate in staleCandidates {
+            let didRemove = try fileIOQueue.sync { () -> Bool in
+                let isPreserved: Bool = lock.withLock {
+                    if reservedPaths.contains(candidate.canonicalPath) {
+                        return true
+                    }
+                    return cachedEntries.values.contains { $0.canonicalPath == candidate.canonicalPath }
+                }
+                guard !isPreserved, fileManager.fileExists(atPath: candidate.url.path) else {
+                    return false
+                }
+                do {
+                    try fileManager.removeItem(at: candidate.url)
+                    return true
+                } catch CocoaError.fileNoSuchFile {
+                    return false
+                }
+            }
+            if didRemove {
+                removed.append(candidate.url)
+            }
         }
 
         return removed

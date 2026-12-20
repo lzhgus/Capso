@@ -1,23 +1,16 @@
 import Foundation
+import Synchronization
 
 private func capsoUncaughtExceptionHandler(_ exception: NSException) {
-    guard UserDefaults.standard.object(forKey: "diagnosticLoggingEnabled") as? Bool ?? false else {
-        return
-    }
-
-    DiagnosticLogger.appendSynchronouslyForCrash(
-        """
-        Uncaught NSException
-        name=\(exception.name.rawValue)
-        reason=\(exception.reason ?? "nil")
-        callStack=\(exception.callStackSymbols.joined(separator: "\n"))
-        """,
-        category: "Crash"
-    )
+    DiagnosticLogger.handleUncaughtException(exception)
 }
 
 public enum DiagnosticLogger {
     public static let maxLogBytes = 1_000_000
+
+    /// One-shot lock-free atomic guard ensuring the uncaught exception handler
+    /// executes at most once even if logging itself triggers a nested NSException.
+    private static let uncaughtExceptionHandlingStarted = Atomic<Bool>(false)
 
     private static let queueKey = DispatchSpecificKey<UInt8>()
     private static let queue: DispatchQueue = {
@@ -52,6 +45,38 @@ public enum DiagnosticLogger {
 
     public static func installUncaughtExceptionHandler() {
         NSSetUncaughtExceptionHandler(capsoUncaughtExceptionHandler)
+    }
+
+    static func handleUncaughtException(
+        _ exception: NSException,
+        isLoggingEnabled: () -> Bool = {
+            UserDefaults.standard.object(forKey: "diagnosticLoggingEnabled") as? Bool ?? false
+        },
+        writeCrash: (String) -> Void = { message in
+            DiagnosticLogger.appendSynchronouslyForCrash(message, category: "Crash")
+        }
+    ) {
+        let alreadyHandling = uncaughtExceptionHandlingStarted.exchange(
+            true,
+            ordering: .acquiringAndReleasing
+        )
+        guard !alreadyHandling else { return }
+
+        guard isLoggingEnabled() else { return }
+
+        writeCrash(
+            """
+            Uncaught NSException
+            name=\(exception.name.rawValue)
+            reason=\(exception.reason ?? "nil")
+            callStack=\(exception.callStackSymbols.joined(separator: "\n"))
+            """
+        )
+    }
+
+    /// Resets the one-shot uncaught exception re-entrancy guard for unit tests.
+    static func resetUncaughtExceptionGuardForTesting() {
+        uncaughtExceptionHandlingStarted.store(false, ordering: .releasing)
     }
 
     public static func append(

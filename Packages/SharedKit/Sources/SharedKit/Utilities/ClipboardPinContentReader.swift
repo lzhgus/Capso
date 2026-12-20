@@ -41,7 +41,8 @@ public enum ClipboardPinContentReader {
     }
 
     private struct PasteboardImageSnapshot: Sendable {
-        let candidates: [Data]
+        let primaryData: Data?
+        let remainingTypeRawValues: [String]
         let foundOversizedData: Bool
     }
 
@@ -277,15 +278,33 @@ public enum ClipboardPinContentReader {
         return .image(image)
     }
 
-    /// Asynchronous variant of `render(from:visibleFrame:)` that snapshots
-    /// immutable raw pasteboard payloads on `@MainActor` and performs ImageIO
-    /// decoding and file inspection off the main thread.
+    /// Asynchronous variant of `render(from:visibleFrame:)` that freezes
+    /// immutable pasteboard payloads and `changeCount` on `@MainActor` before
+    /// crossing any `await`, then performs ImageIO decoding and file inspection
+    /// off the main thread without re-reading changed pasteboard contents.
     public static func renderAsync(
         from pasteboard: NSPasteboard = .general,
         visibleFrame: CGRect? = nil,
         priority: TaskPriority = .userInitiated
     ) async -> ClipboardPinContentResult {
+        await renderAsync(
+            from: pasteboard,
+            visibleFrame: visibleFrame,
+            priority: priority,
+            readFileOverride: nil,
+            decodeDataOverride: nil
+        )
+    }
+
+    static func renderAsync(
+        from pasteboard: NSPasteboard = .general,
+        visibleFrame: CGRect? = nil,
+        priority: TaskPriority = .userInitiated,
+        readFileOverride: (@Sendable (URL) async -> CGImage?)?,
+        decodeDataOverride: (@Sendable (Data) async -> CGImage?)?
+    ) async -> ClipboardPinContentResult {
         let resolvedVisibleFrame = visibleFrame ?? NSScreen.main?.visibleFrame
+        let initialChangeCount = pasteboard.changeCount
         let rtfdData = pasteboard.data(forType: .rtfd)
         let rtfData = pasteboard.data(forType: .rtf)
         let htmlData = pasteboard.data(forType: .html)
@@ -298,12 +317,28 @@ public enum ClipboardPinContentReader {
             return .tooLarge
         }
 
+        // Freeze HTML fallback string before crossing any `await`.
+        let htmlString = htmlData.flatMap { String(data: $0, encoding: .utf8) }
+            ?? pasteboard.string(forType: .html)
         let urls = fileURLs(from: pasteboard)
+        guard pasteboard.changeCount == initialChangeCount else {
+            return .unsupported
+        }
+
         if urls.count == 1, ImageFileReader.isSupported(urls[0]) {
             let fileURL = urls[0]
-            let imageResult = await Task.detached(priority: priority) {
-                Self.readImage(at: fileURL)
-            }.value
+            let imageResult: ImageReadResult
+            if let readFileOverride {
+                if let image = await readFileOverride(fileURL) {
+                    imageResult = .image(image)
+                } else {
+                    imageResult = .unsupported
+                }
+            } else {
+                imageResult = await Task.detached(priority: priority) {
+                    Self.readImage(at: fileURL)
+                }.value
+            }
             switch imageResult {
             case let .image(image): return .image(image)
             case .tooLarge: return .tooLarge
@@ -326,19 +361,56 @@ public enum ClipboardPinContentReader {
             }
         }
 
-        let imageSnapshot = snapshotImageCandidates(from: pasteboard)
-        if !imageSnapshot.candidates.isEmpty || imageSnapshot.foundOversizedData {
-            let imageResult = await Task.detached(priority: priority) {
-                Self.decodeImage(from: imageSnapshot)
-            }.value
-            switch imageResult {
-            case let .image(image): return .image(image)
-            case .tooLarge: return .tooLarge
-            case .unsupported: break
+        // Only snapshot pasteboard image representations if the pasteboard has not
+        // changed since our initial snapshot.
+        if pasteboard.changeCount == initialChangeCount,
+           let imageSnapshot = snapshotPrimaryImageCandidate(
+               from: pasteboard,
+               initialChangeCount: initialChangeCount
+           ) {
+            var foundOversizedData = imageSnapshot.foundOversizedData
+
+            if let primaryData = imageSnapshot.primaryData {
+                let primaryResult = await decodeImageDataAsync(
+                    primaryData,
+                    priority: priority,
+                    decodeDataOverride: decodeDataOverride
+                )
+                switch primaryResult {
+                case let .image(image): return .image(image)
+                case .tooLarge: foundOversizedData = true
+                case .unsupported: break
+                }
+            }
+
+            // Fallback to lower-priority representations only while changeCount is unchanged.
+            for rawType in imageSnapshot.remainingTypeRawValues {
+                guard pasteboard.changeCount == initialChangeCount else { break }
+                let type = NSPasteboard.PasteboardType(rawType)
+                guard let data = pasteboard.data(forType: type) else { continue }
+                guard pasteboard.changeCount == initialChangeCount else { break }
+                guard data.count <= maxEncodedImageSize else {
+                    foundOversizedData = true
+                    continue
+                }
+                let fallbackResult = await decodeImageDataAsync(
+                    data,
+                    priority: priority,
+                    decodeDataOverride: decodeDataOverride
+                )
+                switch fallbackResult {
+                case let .image(image): return .image(image)
+                case .tooLarge: foundOversizedData = true
+                case .unsupported: continue
+                }
+            }
+
+            if foundOversizedData {
+                return .tooLarge
             }
         }
 
-        if let html = htmlData.flatMap({ String(data: $0, encoding: .utf8) }) ?? pasteboard.string(forType: .html),
+        if let html = htmlString,
            let text = htmlText(fromHTML: html) {
             guard text.utf16.count <= maxTextLength else { return .tooLarge }
             if let image = renderCard(plainAttributedString(text), visibleFrame: resolvedVisibleFrame) {
@@ -353,9 +425,18 @@ public enum ClipboardPinContentReader {
 
         let pathURL = URL(fileURLWithPath: text)
         if text.hasPrefix("/"), ImageFileReader.isSupported(pathURL) {
-            let imageResult = await Task.detached(priority: priority) {
-                Self.readImage(at: pathURL)
-            }.value
+            let imageResult: ImageReadResult
+            if let readFileOverride {
+                if let image = await readFileOverride(pathURL) {
+                    imageResult = .image(image)
+                } else {
+                    imageResult = .unsupported
+                }
+            } else {
+                imageResult = await Task.detached(priority: priority) {
+                    Self.readImage(at: pathURL)
+                }.value
+            }
             switch imageResult {
             case let .image(image): return .image(image)
             case .tooLarge: return .tooLarge
@@ -374,19 +455,52 @@ public enum ClipboardPinContentReader {
         return .image(image)
     }
 
-    private static func snapshotImageCandidates(from pasteboard: NSPasteboard) -> PasteboardImageSnapshot {
+    private static func snapshotPrimaryImageCandidate(
+        from pasteboard: NSPasteboard,
+        initialChangeCount: Int
+    ) -> PasteboardImageSnapshot? {
+        guard pasteboard.changeCount == initialChangeCount else { return nil }
         let available = Set(pasteboard.types ?? [])
-        var candidates: [Data] = []
+        let matchingTypes = supportedImagePasteboardTypes.filter { available.isEmpty || available.contains($0) }
+        var primaryData: Data?
+        var remainingTypeRawValues: [String] = []
         var foundOversizedData = false
-        for type in supportedImagePasteboardTypes where available.isEmpty || available.contains(type) {
+
+        for (index, type) in matchingTypes.enumerated() {
+            guard pasteboard.changeCount == initialChangeCount else { return nil }
             guard let data = pasteboard.data(forType: type) else { continue }
+            guard pasteboard.changeCount == initialChangeCount else { return nil }
             guard data.count <= maxEncodedImageSize else {
                 foundOversizedData = true
                 continue
             }
-            candidates.append(data)
+            primaryData = data
+            remainingTypeRawValues = matchingTypes.dropFirst(index + 1).map(\.rawValue)
+            break
         }
-        return PasteboardImageSnapshot(candidates: candidates, foundOversizedData: foundOversizedData)
+
+        guard pasteboard.changeCount == initialChangeCount else { return nil }
+        return PasteboardImageSnapshot(
+            primaryData: primaryData,
+            remainingTypeRawValues: remainingTypeRawValues,
+            foundOversizedData: foundOversizedData
+        )
+    }
+
+    private static func decodeImageDataAsync(
+        _ data: Data,
+        priority: TaskPriority,
+        decodeDataOverride: (@Sendable (Data) async -> CGImage?)?
+    ) async -> ImageReadResult {
+        if let decodeDataOverride {
+            if let image = await decodeDataOverride(data) {
+                return .image(image)
+            }
+            return .unsupported
+        }
+        return await Task.detached(priority: priority) {
+            Self.decodeImageData(data)
+        }.value
     }
 
     nonisolated private static func readImage(at url: URL) -> ImageReadResult {
@@ -403,20 +517,28 @@ public enum ClipboardPinContentReader {
     }
 
     private static func readImage(from pasteboard: NSPasteboard) -> ImageReadResult {
-        decodeImage(from: snapshotImageCandidates(from: pasteboard))
-    }
-
-    nonisolated private static func decodeImage(from snapshot: PasteboardImageSnapshot) -> ImageReadResult {
-        var foundOversizedData = snapshot.foundOversizedData
-        for data in snapshot.candidates {
-            guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { continue }
-            switch readImage(from: source) {
+        let available = Set(pasteboard.types ?? [])
+        var foundOversizedData = false
+        for type in supportedImagePasteboardTypes where available.isEmpty || available.contains(type) {
+            guard let data = pasteboard.data(forType: type) else { continue }
+            guard data.count <= maxEncodedImageSize else {
+                foundOversizedData = true
+                continue
+            }
+            switch decodeImageData(data) {
             case let .image(image): return .image(image)
             case .tooLarge: foundOversizedData = true
             case .unsupported: continue
             }
         }
         return foundOversizedData ? .tooLarge : .unsupported
+    }
+
+    nonisolated private static func decodeImageData(_ data: Data) -> ImageReadResult {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
+            return .unsupported
+        }
+        return readImage(from: source)
     }
 
     nonisolated private static func readImage(from source: CGImageSource) -> ImageReadResult {

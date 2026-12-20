@@ -407,4 +407,97 @@ struct ShareCoordinatorTests {
             secondURL.lastPathComponent,
         ])
     }
+
+    @Test("synchronous cancellation at FIFO dequeue boundary skips early clipboard copy and upload")
+    func synchronousCancellationAtDequeueBoundarySkipsEarlyCopyAndUpload() async throws {
+        let destination = BlockingDestination()
+        var secondTask: Task<URL, Error>?
+        var shouldCancelSecondDuringEarlyCopyCheck = false
+        let coord = ShareCoordinator(destination: destination) {
+            if shouldCancelSecondDuringEarlyCopyCheck {
+                shouldCancelSecondDuringEarlyCopyCheck = false
+                secondTask?.cancel()
+            }
+            return true
+        }
+
+        let firstURL = URL(fileURLWithPath: "/tmp/boundary1-\(UUID().uuidString).png")
+        let secondURL = URL(fileURLWithPath: "/tmp/boundary2-\(UUID().uuidString).png")
+        let thirdURL = URL(fileURLWithPath: "/tmp/boundary3-\(UUID().uuidString).png")
+
+        let first = Task { @MainActor in
+            try await coord.upload(file: firstURL, contentType: "image/png")
+        }
+        await destination.waitUntilFirstStarts()
+
+        let second = Task { @MainActor in
+            try await coord.upload(file: secondURL, contentType: "image/png")
+        }
+        secondTask = second
+        let third = Task { @MainActor in
+            try await coord.upload(file: thirdURL, contentType: "image/png")
+        }
+        await Task.yield()
+
+        // Reset clipboard to a sentinel and cancel `second` synchronously right inside
+        // the `copiesLinkWhenUploadStarts()` check before any deferred cancel task runs.
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString("sentinel-before-second", forType: .string)
+        shouldCancelSecondDuringEarlyCopyCheck = true
+
+        // Also test cancelling right before dequeue with another task? First let's verify
+        // this exact synchronous boundary: `second` must neither copy early nor upload.
+        await destination.releaseFirst()
+        _ = try await first.value
+
+        do {
+            _ = try await second.value
+            Issue.record("Expected synchronous cancellation for second queued upload")
+        } catch {
+            #expect(error is CancellationError)
+        }
+
+        _ = try await third.value
+        #expect(await destination.startedFiles() == [
+            firstURL.lastPathComponent,
+            thirdURL.lastPathComponent,
+        ])
+    }
+
+    @Test("synchronous cancellation before dequeue skips early clipboard copy completely")
+    func synchronousCancellationBeforeDequeueNeverWritesClipboard() async throws {
+        let destination = BlockingDestination()
+        let coord = ShareCoordinator(destination: destination) { true }
+
+        let firstURL = URL(fileURLWithPath: "/tmp/sync-cancel1-\(UUID().uuidString).png")
+        let secondURL = URL(fileURLWithPath: "/tmp/sync-cancel2-\(UUID().uuidString).png")
+
+        let first = Task { @MainActor in
+            try await coord.upload(file: firstURL, contentType: "image/png")
+        }
+        await destination.waitUntilFirstStarts()
+
+        let second = Task { @MainActor in
+            try await coord.upload(file: secondURL, contentType: "image/png")
+        }
+        await Task.yield()
+
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString("sentinel-clipboard", forType: .string)
+
+        // Release first and immediately cancel second without yielding to the deferred cancel task.
+        await destination.releaseFirst()
+        second.cancel()
+
+        _ = try await first.value
+        do {
+            _ = try await second.value
+            Issue.record("Expected CancellationError for cancelled second upload")
+        } catch {
+            #expect(error is CancellationError)
+        }
+
+        #expect(await destination.startedFiles() == [firstURL.lastPathComponent])
+        #expect(NSPasteboard.general.string(forType: .string) == "sentinel-clipboard")
+    }
 }

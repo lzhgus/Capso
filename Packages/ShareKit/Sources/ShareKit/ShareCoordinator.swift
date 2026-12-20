@@ -47,22 +47,42 @@ public final class ShareCoordinator {
         }
     }
 
+    private final class CancellationFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cancelled = false
+
+        var isCancelled: Bool {
+            lock.withLock { cancelled }
+        }
+
+        func cancel() {
+            lock.withLock { cancelled = true }
+        }
+    }
+
     private struct UploadRequest {
         let id: UUID
         let file: URL
         let contentType: String
         let continuation: UploadContinuation
+        let cancellationFlag: CancellationFlag
     }
 
     @MainActor
     private final class ActiveUpload {
         let id: UUID
         let task: Task<URL, Error>
+        let cancellationFlag: CancellationFlag
         var wasCancelled = false
 
-        init(id: UUID, task: Task<URL, Error>) {
+        var isCancelled: Bool {
+            wasCancelled || cancellationFlag.isCancelled
+        }
+
+        init(id: UUID, task: Task<URL, Error>, cancellationFlag: CancellationFlag) {
             self.id = id
             self.task = task
+            self.cancellationFlag = cancellationFlag
         }
     }
 
@@ -71,18 +91,25 @@ public final class ShareCoordinator {
         self.copiesLinkWhenUploadStarts = copiesLinkWhenUploadStarts
     }
 
-    /// Uploads `file` and copies its URL to the clipboard — on success, or as soon
-    /// as the upload starts when `copiesLinkWhenUploadStarts` says so.
+    /// Uploads `file` and copies its URL to the clipboard.
+    ///
+    /// - When `copiesLinkWhenUploadStarts` returns `false` (the default), the URL is copied
+    ///   only after the upload succeeds; the clipboard is never written on failure or cancellation.
+    /// - When `copiesLinkWhenUploadStarts` returns `true`, the precomputed public URL is copied
+    ///   as soon as the upload begins (after passing cancellation checks); if the upload later
+    ///   fails or is cancelled while in flight, the already-copied clipboard link is not reverted.
+    ///   Requests cancelled before starting never write to the clipboard or invoke `destination`.
+    ///
     /// Returns the URL on success; throws on failure or cancellation. Updates `state` for observers.
-    /// Clipboard is **never** written on failure or cancellation.
     @discardableResult
     public func upload(file: URL, contentType: String) async throws -> URL {
         try Task.checkCancellation()
         let requestID = UUID()
+        let cancellationFlag = CancellationFlag()
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                if cancelledPendingIDs.remove(requestID) != nil || Task.isCancelled {
+                if cancellationFlag.isCancelled || cancelledPendingIDs.remove(requestID) != nil || Task.isCancelled {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
@@ -91,7 +118,8 @@ public final class ShareCoordinator {
                         id: requestID,
                         file: file,
                         contentType: contentType,
-                        continuation: UploadContinuation(continuation)
+                        continuation: UploadContinuation(continuation),
+                        cancellationFlag: cancellationFlag
                     )
                 )
                 guard !isProcessingQueue else { return }
@@ -99,6 +127,7 @@ public final class ShareCoordinator {
                 Task { await processUploadQueue() }
             }
         } onCancel: {
+            cancellationFlag.cancel()
             Task { @MainActor [weak self] in
                 self?.cancelUpload(id: requestID)
             }
@@ -134,11 +163,24 @@ public final class ShareCoordinator {
 
         while !uploadQueue.isEmpty {
             let request = uploadQueue.removeFirst()
-            state = .uploading
+            if request.cancellationFlag.isCancelled {
+                request.continuation.resume(throwing: CancellationError())
+                continue
+            }
+
             let id = IDGenerator.shortID()
             let ext = request.file.pathExtension
             let key = ext.isEmpty ? id : "\(id).\(ext)"
             let copiedEarly = copiesLinkWhenUploadStarts()
+
+            // Re-check synchronous cancellation immediately before mutating state,
+            // writing an early link to the clipboard, or starting destination upload.
+            if request.cancellationFlag.isCancelled {
+                request.continuation.resume(throwing: CancellationError())
+                continue
+            }
+
+            state = .uploading
             if copiedEarly {
                 copyToClipboard(destination.publicURL(for: key))
             }
@@ -153,13 +195,21 @@ public final class ShareCoordinator {
                     contentType: contentType
                 )
             }
-            let active = ActiveUpload(id: request.id, task: uploadTask)
+            let active = ActiveUpload(
+                id: request.id,
+                task: uploadTask,
+                cancellationFlag: request.cancellationFlag
+            )
             activeUpload = active
+            if active.isCancelled {
+                active.wasCancelled = true
+                uploadTask.cancel()
+            }
 
             do {
                 let url = try await uploadTask.value
                 activeUpload = nil
-                if active.wasCancelled {
+                if active.isCancelled {
                     if uploadQueue.isEmpty { state = .idle }
                     request.continuation.resume(throwing: CancellationError())
                     continue
@@ -171,13 +221,13 @@ public final class ShareCoordinator {
                 activeUpload = nil
                 if uploadQueue.isEmpty { state = .idle }
                 request.continuation.resume(throwing: CancellationError())
-            } catch let urlError as URLError where urlError.code == .cancelled && active.wasCancelled {
+            } catch let urlError as URLError where urlError.code == .cancelled && active.isCancelled {
                 activeUpload = nil
                 if uploadQueue.isEmpty { state = .idle }
                 request.continuation.resume(throwing: CancellationError())
             } catch let error as ShareError {
                 activeUpload = nil
-                if active.wasCancelled {
+                if active.isCancelled {
                     if uploadQueue.isEmpty { state = .idle }
                     request.continuation.resume(throwing: CancellationError())
                     continue
@@ -186,7 +236,7 @@ public final class ShareCoordinator {
                 request.continuation.resume(throwing: error)
             } catch {
                 activeUpload = nil
-                if active.wasCancelled {
+                if active.isCancelled {
                     if uploadQueue.isEmpty { state = .idle }
                     request.continuation.resume(throwing: CancellationError())
                     continue

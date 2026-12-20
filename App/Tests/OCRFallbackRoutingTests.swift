@@ -292,6 +292,15 @@ final class OCRFallbackRoutingTests: XCTestCase {
         let maxObserved = await tracker.maxConcurrent
         XCTAssertEqual(maxObserved, 1)
     }
+
+    func testHelperTimedOutUsesDedicatedLocalizedErrorDescription() {
+        let description = OCRProcessFallbackError.helperTimedOut.errorDescription
+        XCTAssertEqual(description, String(localized: "OCR retry process timed out."))
+        XCTAssertNotEqual(
+            description,
+            OCRProcessFallbackError.helperFailed(1).errorDescription
+        )
+    }
 }
 
 private actor ConcurrencyTracker {

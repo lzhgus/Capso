@@ -130,42 +130,64 @@ enum SelectedTextReader {
         let clearedChangeCount = pasteboard.changeCount
         postCopy()
 
-        // Wait in bounded increments until the frontmost app writes the selection
-        // or the deadline/cancellation arrives.
+        // Once Cmd+C has been posted, finish the bounded wait inside `copyGate` even
+        // if the caller cancels so a delayed write from the foreground app cannot
+        // clobber the restored clipboard or leak into the next translation request.
         let deadline = ContinuousClock.now + maxWait
         var observedCopyChangeCount: Int?
+        var wasCancelled = Task.isCancelled
         while ContinuousClock.now < deadline {
             if pasteboard.changeCount != clearedChangeCount {
                 observedCopyChangeCount = pasteboard.changeCount
                 break
             }
-            do {
-                try await Task.sleep(for: pollInterval)
-            } catch {
-                // Task cancelled during wait: still run safe restore below.
-                break
+            let remaining = deadline - ContinuousClock.now
+            guard remaining > .zero else { break }
+            let step = remaining < pollInterval ? remaining : pollInterval
+            if wasCancelled || Task.isCancelled {
+                wasCancelled = true
+                await sleepUncancelled(for: step)
+            } else {
+                do {
+                    try await Task.sleep(for: step)
+                } catch {
+                    wasCancelled = true
+                    let postCancelRemaining = deadline - ContinuousClock.now
+                    if postCancelRemaining > .zero, pasteboard.changeCount == clearedChangeCount {
+                        let settleStep = postCancelRemaining < pollInterval ? postCancelRemaining : pollInterval
+                        await sleepUncancelled(for: settleStep)
+                    }
+                }
             }
         }
         if observedCopyChangeCount == nil, pasteboard.changeCount != clearedChangeCount {
             observedCopyChangeCount = pasteboard.changeCount
         }
+        wasCancelled = wasCancelled || Task.isCancelled
 
-        let wasCancelled = Task.isCancelled
-        let currentChangeCount = pasteboard.changeCount
+        // Require a single trusted pasteboard change (`clearedChangeCount + 1`) for
+        // both reading and restoring, and re-verify `changeCount` after reading the
+        // string so concurrent user copies are never returned or overwritten.
+        let expectedCopyChangeCount = clearedChangeCount + 1
+        let preReadChangeCount = pasteboard.changeCount
         let copied: String?
-        if !wasCancelled, let observedCopyChangeCount, currentChangeCount == observedCopyChangeCount {
-            copied = cleaned(pasteboard.string(forType: .string))
+        if !wasCancelled,
+           observedCopyChangeCount == expectedCopyChangeCount,
+           preReadChangeCount == expectedCopyChangeCount {
+            let candidate = cleaned(pasteboard.string(forType: .string))
+            if pasteboard.changeCount == expectedCopyChangeCount {
+                copied = candidate
+            } else {
+                copied = nil
+            }
         } else {
             copied = nil
         }
 
-        // Only restore if the pasteboard still reflects this transaction (either
-        // untouched since clear, or a single copy event from our Cmd+C). If another
-        // concurrent write occurred, preserve the newer clipboard content.
-        let expectedFinalChangeCount = observedCopyChangeCount ?? clearedChangeCount
-        let isSingleCopyTransaction = currentChangeCount == clearedChangeCount
-            || (currentChangeCount == expectedFinalChangeCount && currentChangeCount == clearedChangeCount + 1)
-        if isSingleCopyTransaction {
+        let finalChangeCount = pasteboard.changeCount
+        let canSafelyRestore = finalChangeCount == clearedChangeCount
+            || (observedCopyChangeCount == expectedCopyChangeCount && finalChangeCount == expectedCopyChangeCount)
+        if canSafelyRestore {
             pasteboard.clearContents()
             if !backup.items.isEmpty {
                 pasteboard.writeObjects(backup.items)
@@ -173,6 +195,12 @@ enum SelectedTextReader {
         }
 
         return wasCancelled ? nil : copied
+    }
+
+    private static func sleepUncancelled(for duration: Duration) async {
+        await Task {
+            try? await Task.sleep(for: duration)
+        }.value
     }
 
     private struct PasteboardBackup {
@@ -187,6 +215,9 @@ enum SelectedTextReader {
     ) -> PasteboardBackup? {
         let initialChangeCount = pasteboard.changeCount
         let sourceItems = pasteboard.pasteboardItems ?? []
+        if sourceItems.isEmpty, !(pasteboard.types ?? []).isEmpty {
+            return nil
+        }
         var savedItems: [NSPasteboardItem] = []
         savedItems.reserveCapacity(sourceItems.count)
         var totalBytes = 0
@@ -199,12 +230,14 @@ enum SelectedTextReader {
             let copy = NSPasteboardItem()
             for type in types {
                 guard pasteboard.changeCount == initialChangeCount else { return nil }
-                guard let data = item.data(forType: type) else { continue }
+                // Abort simulated copy if any representation cannot be read or written
+                // into the backup so the user's clipboard never loses representations.
+                guard let data = item.data(forType: type) else { return nil }
                 totalBytes += data.count
                 if totalBytes > maxBytes {
                     return nil
                 }
-                copy.setData(data, forType: type)
+                guard copy.setData(data, forType: type) else { return nil }
             }
             savedItems.append(copy)
         }

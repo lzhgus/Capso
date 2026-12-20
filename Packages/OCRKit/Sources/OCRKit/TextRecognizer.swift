@@ -134,10 +134,31 @@ public enum TextRecognizer {
         detectURLs: Bool,
         qos: DispatchQoS.QoSClass
     ) async throws -> [TextRegion] {
+        try await recognizeWithVision(
+            image: image,
+            languages: languages,
+            level: level,
+            detectURLs: detectURLs,
+            qos: qos,
+            onRequestCreated: nil,
+            performRequest: nil
+        )
+    }
+
+    static func recognizeWithVision(
+        image: CGImage,
+        languages: [String]?,
+        level: RecognitionLevel,
+        detectURLs: Bool,
+        qos: DispatchQoS.QoSClass,
+        onRequestCreated: (@Sendable (VNRecognizeTextRequest, VisionRequestCancellationState) -> Void)?,
+        performRequest: (@Sendable (CGImage, VNRecognizeTextRequest) throws -> Void)?
+    ) async throws -> [TextRegion] {
         try Task.checkCancellation()
         let imageWidth = CGFloat(image.width)
         let imageHeight = CGFloat(image.height)
         let cancellationState = VisionRequestCancellationState()
+        defer { cancellationState.detach() }
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -148,6 +169,7 @@ public enum TextRecognizer {
                 }
 
                 nonisolated(unsafe) let request = VNRecognizeTextRequest { request, error in
+                    defer { cancellationState.detach() }
                     if cancellationState.isCancelled {
                         oneShot.resume(throwing: CancellationError())
                         return
@@ -206,22 +228,29 @@ public enum TextRecognizer {
                 request.automaticallyDetectsLanguage = languages == nil
                 request.usesLanguageCorrection = true
 
+                onRequestCreated?(request, cancellationState)
+
                 guard cancellationState.attach(request: request, oneShot: oneShot) else {
                     request.cancel()
+                    cancellationState.detach()
                     oneShot.resume(throwing: CancellationError())
                     return
                 }
 
-                nonisolated(unsafe) let handler = VNImageRequestHandler(cgImage: image, options: [:])
+                let runner: @Sendable (CGImage, VNRecognizeTextRequest) throws -> Void = performRequest ?? { image, request in
+                    let handler = VNImageRequestHandler(cgImage: image, options: [:])
+                    try handler.perform([request])
+                }
                 // perform blocks; keep it off the Swift concurrency thread pool.
                 DispatchQueue.global(qos: qos).async {
+                    defer { cancellationState.detach() }
                     if cancellationState.isCancelled {
                         request.cancel()
                         oneShot.resume(throwing: CancellationError())
                         return
                     }
                     do {
-                        try handler.perform([request])
+                        try runner(image, request)
                     } catch {
                         if cancellationState.isCancelled {
                             oneShot.resume(throwing: CancellationError())
@@ -341,10 +370,10 @@ final class OneShotContinuation<Value: Sendable>: @unchecked Sendable {
     }
 }
 
-private final class VisionRequestCancellationState: @unchecked Sendable {
+final class VisionRequestCancellationState: @unchecked Sendable {
     private let lock = NSLock()
     private var cancelled = false
-    private var request: VNRequest?
+    private weak var request: VNRequest?
     private var oneShot: OneShotContinuation<[TextRegion]>?
 
     var isCancelled: Bool {
@@ -357,6 +386,13 @@ private final class VisionRequestCancellationState: @unchecked Sendable {
             self.request = request
             self.oneShot = oneShot
             return true
+        }
+    }
+
+    func detach() {
+        lock.withLock {
+            self.request = nil
+            self.oneShot = nil
         }
     }
 

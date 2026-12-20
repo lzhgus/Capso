@@ -48,6 +48,7 @@ struct QuickAccessView: View {
     @State private var cardHoverPreparationTask: Task<Void, Never>?
     @State private var dragError: QuickAccessDragFileStoreError?
     @State private var didDropDragFile = false
+    @State private var didCleanupDragFile = false
 
     private typealias DragPreparationResult = Result<URL, QuickAccessDragFileStoreError>
 
@@ -322,12 +323,22 @@ struct QuickAccessView: View {
 
     private func readyDragFileURL() -> URL? {
         if let preferredURL = reusablePreferredFileURL() {
+            if preparedDragFileURL != preferredURL {
+                preparedDragFileURL = preferredURL
+                ownsPreparedDragFile = false
+            }
             dragError = nil
             return preferredURL
         }
-        if let preparedDragFileURL,
-           FileManager.default.isReadableFile(atPath: preparedDragFileURL.path) {
-            return preparedDragFileURL
+        if let currentPreparedURL = preparedDragFileURL {
+            if FileManager.default.isReadableFile(atPath: currentPreparedURL.path) {
+                return currentPreparedURL
+            }
+            // Clear stale cached URL and ownership when the file disappeared (e.g. moved
+            // auto-save or removed temp file) so subsequent drag preparation regenerates it.
+            preparedDragFileURL = nil
+            ownsPreparedDragFile = false
+            dragFileStore.releaseCacheEntry(for: dragFileID)
         }
         if let cachedURL = dragFileStore.cachedFileURL(for: dragFileID, output: screenshotOutput) {
             preparedDragFileURL = cachedURL
@@ -390,6 +401,12 @@ struct QuickAccessView: View {
             dragError = nil
             return
         }
+        if let currentPreparedURL = preparedDragFileURL,
+           !FileManager.default.isReadableFile(atPath: currentPreparedURL.path) {
+            preparedDragFileURL = nil
+            ownsPreparedDragFile = false
+            dragFileStore.releaseCacheEntry(for: dragFileID)
+        }
         guard ignoreAutoSavePending || !isAutoSavePendingProvider() else { return }
         guard preparedDragFileURL == nil, dragPreparationTask == nil else { return }
 
@@ -417,6 +434,9 @@ struct QuickAccessView: View {
                     preferredFileURL: preferredURL
                 )
                 result = .success(url)
+            } catch is CancellationError {
+                dragPreparationTask = nil
+                return nil
             } catch let error as QuickAccessDragFileStoreError {
                 result = .failure(error)
             } catch {
@@ -426,12 +446,13 @@ struct QuickAccessView: View {
             dragPreparationTask = nil
             let latestPreferred = preferredFileURLProvider()
             if Task.isCancelled {
-                if case .success(let url) = result {
+                // `cleanupPreparedDragFile()` already issued the single store-owned removal
+                // (or `releaseCacheEntry` if dropped); only clean up here if cancelled elsewhere.
+                if !didCleanupDragFile, !didDropDragFile, case .success(let url) = result {
                     let isReused = latestPreferred.map { $0.standardizedFileURL == url.standardizedFileURL } ?? false
                     if !isReused {
-                        Task.detached(priority: .utility) {
-                            try? store.removeFile(for: id)
-                            try? FileManager.default.removeItem(at: url)
+                        Task(priority: .utility) {
+                            try? await store.removeFileAsync(for: id)
                         }
                     }
                 }
@@ -443,8 +464,8 @@ struct QuickAccessView: View {
                 let isReused = latestPreferred.map { $0.standardizedFileURL == url.standardizedFileURL } ?? false
                 if let preparedDragFileURL, preparedDragFileURL != url {
                     if !isReused {
-                        Task.detached(priority: .utility) {
-                            try? FileManager.default.removeItem(at: url)
+                        Task(priority: .utility) {
+                            try? await store.removeFileAsync(for: id)
                         }
                     }
                     return preparedDragFileURL
@@ -461,29 +482,31 @@ struct QuickAccessView: View {
     }
 
     private func cleanupPreparedDragFile() {
+        didCleanupDragFile = true
         cardHoverPreparationTask?.cancel()
         cardHoverPreparationTask = nil
+        let hadPendingPreparation = dragPreparationTask != nil
         dragPreparationTask?.cancel()
         dragPreparationTask = nil
 
         // The app that received a dropped file may read it long after the card closes;
         // relinquish the in-memory pin so stale-file pruning removes it once it ages out.
         if didDropDragFile {
+            preparedDragFileURL = nil
+            ownsPreparedDragFile = false
             dragFileStore.releaseCacheEntry(for: dragFileID)
             return
         }
 
-        let ownedURL = ownsPreparedDragFile ? preparedDragFileURL : nil
+        let shouldRemoveManagedFile = ownsPreparedDragFile || hadPendingPreparation
         preparedDragFileURL = nil
         ownsPreparedDragFile = false
+        guard shouldRemoveManagedFile else { return }
 
         let store = dragFileStore
         let id = dragFileID
-        Task.detached(priority: .utility) {
-            if let ownedURL {
-                try? FileManager.default.removeItem(at: ownedURL)
-            }
-            try? store.removeFile(for: id)
+        Task(priority: .utility) {
+            try? await store.removeFileAsync(for: id)
         }
     }
 

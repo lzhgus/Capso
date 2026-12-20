@@ -3,6 +3,7 @@ import CaptureKit
 import os
 import RecordingKit
 import SharedKit
+import ShareKit
 import SwiftUI
 import XCTest
 @testable import Capso
@@ -1021,10 +1022,11 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         XCTAssertFalse(copyTriggered, "Promised clipboard content must abort before clearing or posting Cmd+C")
         XCTAssertEqual(pasteboard.string(forType: .string), "keep-promised")
 
-        // Concurrent external write during wait must not be clobbered by stale restore.
+        // Concurrent external write during wait must not be clobbered by stale restore,
+        // and must never be returned as the user's selected text.
         pasteboard.clearContents()
         pasteboard.setString("before-external", forType: .string)
-        _ = await SelectedTextReader.copySelectedText(
+        let doubleWriteResult = await SelectedTextReader.copySelectedText(
             pasteboard: pasteboard,
             postCopy: {
                 // Simulate our Cmd+C followed by an immediate user copy (2 changeCount bumps).
@@ -1036,7 +1038,321 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             pollInterval: .milliseconds(5),
             maxWait: .milliseconds(80)
         )
+        XCTAssertNil(doubleWriteResult, "A double clipboard write must never be treated as selected text")
         XCTAssertEqual(pasteboard.string(forType: .string), "user-new-copy")
+    }
+
+    func testSelectedTextReaderPostCopyCancellationWaitsBoundedInsideGateWithoutCrossContamination() async {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("SelectedTextReaderCancelTests.\(UUID().uuidString)"))
+        pasteboard.clearContents()
+        pasteboard.setString("original-clipboard", forType: .string)
+
+        let postCopyFired = expectation(description: "first postCopy fired")
+        let firstTask = Task { @MainActor in
+            await SelectedTextReader.copySelectedText(
+                pasteboard: pasteboard,
+                postCopy: {
+                    postCopyFired.fulfill()
+                    // Simulate delayed Cmd+C arrival 50ms after posting.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(50)) {
+                        pasteboard.clearContents()
+                        pasteboard.setString("first-delayed-copy", forType: .string)
+                    }
+                },
+                pollInterval: .milliseconds(10),
+                maxWait: .milliseconds(150)
+            )
+        }
+
+        await fulfillment(of: [postCopyFired], timeout: 1.0)
+        // Cancel after Cmd+C was already posted, then immediately launch a second request.
+        firstTask.cancel()
+
+        let secondTask = Task { @MainActor in
+            await SelectedTextReader.copySelectedText(
+                pasteboard: pasteboard,
+                postCopy: {
+                    pasteboard.clearContents()
+                    pasteboard.setString("second-selection", forType: .string)
+                },
+                pollInterval: .milliseconds(5),
+                maxWait: .milliseconds(120)
+            )
+        }
+
+        let firstResult = await firstTask.value
+        let secondResult = await secondTask.value
+
+        XCTAssertNil(firstResult, "Cancelled transaction must discard delayed copy")
+        XCTAssertEqual(secondResult, "second-selection", "Second translation must not receive first request's delayed copy")
+        XCTAssertEqual(pasteboard.string(forType: .string), "original-clipboard")
+    }
+
+    func testSelectedTextReaderAbortsWhenPasteboardBackupCannotReadAllRepresentations() async {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("SelectedTextReaderIncompleteBackup.\(UUID().uuidString)"))
+        let unreadableType = NSPasteboard.PasteboardType("com.capso.test.unreadable")
+        let failingProvider = FailingPasteboardDataProvider()
+        let item = NSPasteboardItem()
+        item.setString("keep-intact", forType: .string)
+        item.setDataProvider(failingProvider, forTypes: [unreadableType])
+
+        pasteboard.clearContents()
+        pasteboard.writeObjects([item])
+        let changeCountBefore = pasteboard.changeCount
+
+        var copyPosted = false
+        let result = await SelectedTextReader.copySelectedText(
+            pasteboard: pasteboard,
+            postCopy: { copyPosted = true },
+            pollInterval: .milliseconds(5),
+            maxWait: .milliseconds(40)
+        )
+
+        XCTAssertNil(result)
+        XCTAssertFalse(copyPosted, "Incomplete pasteboard backup must abort before clearing or posting Cmd+C")
+        XCTAssertEqual(pasteboard.changeCount, changeCountBefore)
+        XCTAssertEqual(pasteboard.string(forType: .string), "keep-intact")
+        XCTAssertTrue((pasteboard.types ?? []).contains(unreadableType))
+    }
+
+    func testQuickAccessDragRecoversWhenPreparedTempFileOrPreferredAutoSaveDisappears() async throws {
+        let suiteName = "QuickAccessDragRecoveryTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let settings = AppSettings(defaults: defaults)
+        settings.quickAccessAutoClose = false
+        settings.screenshotOutputFormat = .png
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("QuickAccessDragRecovery-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        // Scenario 1: Prepared temp drag file disappears externally.
+        let store = QuickAccessDragFileStore(directory: tempDir.appendingPathComponent("store", isDirectory: true))
+        let window1 = QuickAccessWindow(
+            result: CaptureResult(
+                image: try makeImage(width: 24, height: 18),
+                mode: .area,
+                captureRect: CGRect(x: 0, y: 0, width: 24, height: 18)
+            ),
+            settings: settings,
+            screen: try XCTUnwrap(NSScreen.main),
+            shareCoordinator: nil,
+            autoUpload: false,
+            dragFileStore: store
+        )
+        defer { window1.orderOut(nil) }
+        window1.show()
+        settleRunLoop(for: 0.4)
+
+        let dragSource1 = try XCTUnwrap(dragSourceView(in: window1))
+        let ready1 = try XCTUnwrap(dragSource1.readyFileURLProvider)
+        let async1 = try XCTUnwrap(dragSource1.asyncFileURLProvider)
+
+        let initialResolved = await async1()
+        let initialTempURL = try XCTUnwrap(initialResolved)
+        XCTAssertTrue(FileManager.default.isReadableFile(atPath: initialTempURL.path))
+
+        // Delete the prepared temp file externally.
+        try FileManager.default.removeItem(at: initialTempURL)
+        XCTAssertNil(ready1(), "Missing prepared temp file must clear stale URL")
+
+        let regeneratedResolved = await async1()
+        let regeneratedTempURL = try XCTUnwrap(regeneratedResolved)
+        XCTAssertTrue(FileManager.default.isReadableFile(atPath: regeneratedTempURL.path))
+        XCTAssertEqual(ready1()?.standardizedFileURL, regeneratedTempURL.standardizedFileURL)
+
+        // Scenario 2: Reused preferred Auto-Save file is moved/deleted externally.
+        let autoSavedURL = tempDir.appendingPathComponent("autosave.png")
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: autoSavedURL)
+        let window2 = QuickAccessWindow(
+            result: CaptureResult(
+                image: try makeImage(width: 24, height: 18),
+                mode: .area,
+                captureRect: CGRect(x: 0, y: 0, width: 24, height: 18)
+            ),
+            settings: settings,
+            screen: try XCTUnwrap(NSScreen.main),
+            shareCoordinator: nil,
+            autoUpload: false,
+            preferredFileURL: autoSavedURL,
+            dragFileStore: store
+        )
+        defer { window2.orderOut(nil) }
+        window2.show()
+        settleRunLoop(for: 0.4)
+
+        let dragSource2 = try XCTUnwrap(dragSourceView(in: window2))
+        let ready2 = try XCTUnwrap(dragSource2.readyFileURLProvider)
+        let async2 = try XCTUnwrap(dragSource2.asyncFileURLProvider)
+
+        XCTAssertEqual(ready2()?.standardizedFileURL, autoSavedURL.standardizedFileURL)
+        try FileManager.default.removeItem(at: autoSavedURL)
+        XCTAssertNil(ready2(), "Moved/deleted Auto-Save file must clear stale URL")
+
+        let fallbackResolved = await async2()
+        let fallbackTempURL = try XCTUnwrap(fallbackResolved)
+        XCTAssertTrue(FileManager.default.isReadableFile(atPath: fallbackTempURL.path))
+        XCTAssertNotEqual(fallbackTempURL.standardizedFileURL, autoSavedURL.standardizedFileURL)
+    }
+
+    func testQuickAccessCloseCleanupDoesNotDeleteReplacementFileWithSameTemplate() async throws {
+        let suiteName = "QuickAccessSameNameCleanupTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let settings = AppSettings(defaults: defaults)
+        settings.quickAccessAutoClose = false
+        settings.screenshotFilenameTemplate = "FixedDragName"
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("QuickAccessSameName-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = QuickAccessDragFileStore(directory: tempDir)
+        let fixedDate = Date(timeIntervalSince1970: 1_800)
+
+        let firstURL: URL
+        do {
+            let firstWindow = QuickAccessWindow(
+                result: CaptureResult(
+                    image: try makeImage(width: 16, height: 16),
+                    mode: .area,
+                    captureRect: CGRect(x: 0, y: 0, width: 16, height: 16),
+                    timestamp: fixedDate
+                ),
+                settings: settings,
+                screen: try XCTUnwrap(NSScreen.main),
+                shareCoordinator: nil,
+                autoUpload: false,
+                dragFileStore: store
+            )
+            firstWindow.show()
+            settleRunLoop(for: 0.4)
+            let dragSource = try XCTUnwrap(dragSourceView(in: firstWindow))
+            let firstResolved = await dragSource.asyncFileURLProvider?()
+            firstURL = try XCTUnwrap(firstResolved)
+            XCTAssertEqual(firstURL.lastPathComponent, "FixedDragName.png")
+            firstWindow.close()
+        }
+
+        // Wait briefly for card 1's serialized store removal to enqueue, then immediately
+        // prepare a second card using the identical template in the same store.
+        let secondWindow = QuickAccessWindow(
+            result: CaptureResult(
+                image: try makeImage(width: 20, height: 20),
+                mode: .area,
+                captureRect: CGRect(x: 0, y: 0, width: 20, height: 20),
+                timestamp: fixedDate
+            ),
+            settings: settings,
+            screen: try XCTUnwrap(NSScreen.main),
+            shareCoordinator: nil,
+            autoUpload: false,
+            dragFileStore: store
+        )
+        defer { secondWindow.orderOut(nil) }
+        secondWindow.show()
+        settleRunLoop(for: 0.5)
+
+        let secondDragSource = try XCTUnwrap(dragSourceView(in: secondWindow))
+        let secondResolved = await secondDragSource.asyncFileURLProvider?()
+        let secondURL = try XCTUnwrap(secondResolved)
+        settleRunLoop(for: 0.3)
+
+        XCTAssertTrue(
+            FileManager.default.isReadableFile(atPath: secondURL.path),
+            "Card 1 cleanup must never delete card 2's replacement file"
+        )
+    }
+
+    func testAppDelegateRefreshShareCoordinatorIsolatesOldTargetWhileLoadingAndDeduplicatesWaiter() async throws {
+        let suiteName = "AppDelegateShareIsolationTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let settings = AppSettings(defaults: defaults)
+        settings.cloudShareProvider = ShareProvider.r2.rawValue
+        settings.cloudShareURLPrefix = "https://cdn-a.example.com"
+        settings.cloudShareBucket = "bucket-a"
+        settings.cloudShareAccountID = "account-123"
+
+        let appDelegate = AppDelegate(settings: settings)
+        let capture = CaptureCoordinator(settings: settings)
+        let recording = RecordingCoordinator(settings: settings)
+        appDelegate.setCoordinatorsForTesting(capture: capture, recording: recording)
+
+        let gate = GatedShareDestinationLoader()
+        appDelegate.shareDestinationLoader = { snapshot in
+            await gate.load(bucket: snapshot.bucket)
+        }
+
+        var capturedBuckets: [String?] = []
+        appDelegate.captureAreaAndShareAction = { [weak appDelegate] in
+            let url = appDelegate?.shareCoordinator?.destination.publicURL(for: "shot.png").absoluteString
+            capturedBuckets.append(url)
+        }
+
+        // Load initial config A -> ready.
+        appDelegate.refreshShareCoordinator()
+        XCTAssertEqual(appDelegate.shareCoordinatorState, .loading)
+        await gate.waitUntilRequested(bucket: "bucket-a")
+        await gate.resolve(bucket: "bucket-a", destination: TestBucketShareDestination(bucket: "bucket-a"))
+        try await waitUntil { appDelegate.shareCoordinatorState == .ready }
+        XCTAssertNotNil(appDelegate.shareCoordinator)
+        XCTAssertNotNil(capture.shareCoordinator)
+        XCTAssertNotNil(recording.shareCoordinator)
+
+        // Reconfigure A -> B: entering .loading must immediately clear old A targets.
+        settings.cloudShareBucket = "bucket-b"
+        appDelegate.refreshShareCoordinator()
+        XCTAssertEqual(appDelegate.shareCoordinatorState, .loading)
+        XCTAssertNil(appDelegate.shareCoordinator, "Old shareCoordinator must be cleared immediately on .loading")
+        XCTAssertNil(capture.shareCoordinator, "CaptureCoordinator must not retain stale share target while .loading")
+        XCTAssertNil(recording.shareCoordinator, "RecordingCoordinator must not retain stale share target while .loading")
+        await gate.waitUntilRequested(bucket: "bucket-b")
+
+        // Press capture-and-share twice while loading B (must deduplicate to a single waiter).
+        appDelegate.performCaptureAreaAndShare()
+        appDelegate.performCaptureAreaAndShare()
+
+        // Switch B -> C before B finishes; resolving stale B must not complete or trigger capture.
+        settings.cloudShareBucket = "bucket-c"
+        appDelegate.refreshShareCoordinator()
+        XCTAssertEqual(appDelegate.shareCoordinatorState, .loading)
+        await gate.waitUntilRequested(bucket: "bucket-c")
+
+        await gate.resolve(bucket: "bucket-b", destination: TestBucketShareDestination(bucket: "bucket-b"))
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(appDelegate.shareCoordinatorState, .loading)
+        XCTAssertTrue(capturedBuckets.isEmpty, "Stale cancelled load B must not trigger capture-and-share")
+
+        // Resolving latest C triggers capture-and-share exactly once with C's destination.
+        await gate.resolve(bucket: "bucket-c", destination: TestBucketShareDestination(bucket: "bucket-c"))
+        try await waitUntil { !capturedBuckets.isEmpty }
+        try await Task.sleep(for: .milliseconds(30))
+
+        XCTAssertEqual(appDelegate.shareCoordinatorState, .ready)
+        XCTAssertEqual(capturedBuckets, ["https://bucket-c.example.com/shot.png"])
+        XCTAssertEqual(
+            capture.shareCoordinator?.destination.publicURL(for: "shot.png").absoluteString,
+            "https://bucket-c.example.com/shot.png"
+        )
+        XCTAssertEqual(
+            recording.shareCoordinator?.destination.publicURL(for: "shot.png").absoluteString,
+            "https://bucket-c.example.com/shot.png"
+        )
+    }
+
+    private func waitUntil(
+        timeout: Duration = .seconds(2),
+        condition: @MainActor () -> Bool
+    ) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("Timed out waiting for condition")
     }
 
     private func makeWindow(
@@ -1126,5 +1442,55 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
 
     private func settleRunLoop(for interval: TimeInterval) {
         RunLoop.current.run(until: Date().addingTimeInterval(interval))
+    }
+}
+
+private final class FailingPasteboardDataProvider: NSObject, NSPasteboardItemDataProvider {
+    func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+        // Intentionally fail to supply data so `item.data(forType:)` returns nil.
+    }
+}
+
+private struct TestBucketShareDestination: ShareDestination {
+    let bucket: String
+
+    func upload(file: URL, key: String, contentType: String) async throws -> URL {
+        publicURL(for: key)
+    }
+
+    func delete(key: String) async throws {}
+    func validateConfig() async throws {}
+
+    func publicURL(for key: String) -> URL {
+        URL(string: "https://\(bucket).example.com/\(key)")!
+    }
+}
+
+private actor GatedShareDestinationLoader {
+    private var requestedBuckets: Set<String> = []
+    private var requestWaiters: [String: [CheckedContinuation<Void, Never>]] = [:]
+    private var loadContinuations: [String: CheckedContinuation<(any ShareDestination)?, Never>] = [:]
+
+    func load(bucket: String) async -> (any ShareDestination)? {
+        requestedBuckets.insert(bucket)
+        if let waiters = requestWaiters.removeValue(forKey: bucket) {
+            for waiter in waiters {
+                waiter.resume()
+            }
+        }
+        return await withCheckedContinuation { continuation in
+            loadContinuations[bucket] = continuation
+        }
+    }
+
+    func waitUntilRequested(bucket: String) async {
+        if requestedBuckets.contains(bucket) { return }
+        await withCheckedContinuation { continuation in
+            requestWaiters[bucket, default: []].append(continuation)
+        }
+    }
+
+    func resolve(bucket: String, destination: (any ShareDestination)?) {
+        loadContinuations.removeValue(forKey: bucket)?.resume(returning: destination)
     }
 }

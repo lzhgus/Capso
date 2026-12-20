@@ -413,6 +413,148 @@ struct QuickAccessDragFileStoreTests {
         }
     }
 
+    @Test("background auto-prune on pruneQueue does not block urgent drag-file writes")
+    func backgroundAutoPruneDoesNotBlockUrgentWrites() async throws {
+        let directory = temporaryDirectory()
+        defer { remove(directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let enteredPrune = DispatchSemaphore(value: 0)
+        let releasePrune = DispatchSemaphore(value: 0)
+
+        let store = QuickAccessDragFileStore(
+            directory: directory,
+            staleFileAge: 60,
+            onPruneDirectoryScan: {
+                enteredPrune.signal()
+                _ = releasePrune.wait(timeout: .now() + 5)
+            }
+        )
+        defer { releasePrune.signal() }
+
+        let image = try makeImage()
+        // First write completes and schedules background auto-prune after write finishes.
+        let firstURL = try await store.prepareFileURL(for: image, id: UUID(), template: "First")
+        #expect(FileManager.default.isReadableFile(atPath: firstURL.path))
+
+        let pruneStarted = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: enteredPrune.wait(timeout: .now() + 5) == .success)
+            }
+        }
+        #expect(pruneStarted)
+
+        // While background prune is blocked inside directory scan, an urgent write must succeed immediately.
+        let clock = ContinuousClock()
+        let start = clock.now
+        let urgentURL = try await store.prepareFileURL(for: image, id: UUID(), template: "Urgent")
+        #expect(clock.now - start < .seconds(2))
+        #expect(FileManager.default.isReadableFile(atPath: urgentURL.path))
+    }
+
+    @Test("prepareFileURL waitAsync responds immediately to cancellation without breaking other waiters")
+    func waitAsyncRespondsToTaskCancellation() async throws {
+        let directory = temporaryDirectory()
+        defer { remove(directory) }
+        let gate = EncodeGate()
+        let store = QuickAccessDragFileStore(directory: directory, encoder: { gate.encode($0) })
+        let image = try makeImage()
+        let id = UUID()
+
+        let producer = Task {
+            try await store.prepareFileURL(for: image, id: id)
+        }
+        defer { gate.releaseFirst() }
+
+        let started = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: gate.waitForFirstStart())
+            }
+        }
+        #expect(started)
+
+        let cancelledWaiter = Task {
+            try await store.prepareFileURL(for: image, id: id)
+        }
+        try await Task.sleep(for: .milliseconds(25))
+
+        let clock = ContinuousClock()
+        let cancelStart = clock.now
+        cancelledWaiter.cancel()
+        do {
+            _ = try await cancelledWaiter.value
+            Issue.record("Expected CancellationError for cancelled waiter")
+        } catch {
+            #expect(error is CancellationError)
+        }
+        #expect(clock.now - cancelStart < .seconds(1))
+
+        gate.releaseFirst()
+        let producedURL = try await producer.value
+        #expect(FileManager.default.isReadableFile(atPath: producedURL.path))
+    }
+
+    @Test("removeFileAsync deletes managed file asynchronously and never deletes a replacement file with the same name")
+    func removeFileAsyncIsSerializedAndIdScoped() async throws {
+        let directory = temporaryDirectory()
+        defer { remove(directory) }
+        let store = QuickAccessDragFileStore(directory: directory)
+        let image = try makeImage()
+        let fixedDate = Date(timeIntervalSince1970: 1_800)
+
+        let firstID = UUID()
+        let firstURL = try await store.prepareFileURL(
+            for: image,
+            id: firstID,
+            date: fixedDate,
+            template: "SharedName"
+        )
+        #expect(firstURL.lastPathComponent == "SharedName.png")
+
+        try await store.removeFileAsync(for: firstID)
+        #expect(!FileManager.default.fileExists(atPath: firstURL.path))
+
+        let secondID = UUID()
+        let secondURL = try await store.prepareFileURL(
+            for: image,
+            id: secondID,
+            date: fixedDate,
+            template: "SharedName"
+        )
+        #expect(secondURL.lastPathComponent == "SharedName.png")
+
+        // A redundant removal for firstID must be a no-op and must never delete secondID's file.
+        try await store.removeFileAsync(for: firstID)
+        #expect(FileManager.default.isReadableFile(atPath: secondURL.path))
+        #expect(store.cachedFileURL(for: secondID)?.standardizedFileURL == secondURL.standardizedFileURL)
+    }
+
+    @Test("pruning preserves active files stored through symlinked directory using cached canonical paths")
+    func pruningPreservesActiveFilesAcrossSymlinkedDirectory() throws {
+        let base = temporaryDirectory()
+        defer { remove(base) }
+        let realDir = base.appendingPathComponent("real", isDirectory: true)
+        let symlinkDir = base.appendingPathComponent("link", isDirectory: true)
+        try FileManager.default.createDirectory(at: realDir, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: symlinkDir, withDestinationURL: realDir)
+
+        let now = Date()
+        let store = QuickAccessDragFileStore(directory: symlinkDir, staleFileAge: 60)
+        let activeID = UUID()
+        let activeURL = try store.fileURL(for: try makeImage(), id: activeID, template: "Active")
+        // Drain any initial background auto-prune before creating the test's stale file.
+        _ = try store.pruneStaleFiles(referenceDate: now)
+
+        let staleURL = realDir.appendingPathComponent("stale.png")
+        try Data([1, 2, 3]).write(to: staleURL)
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-120)], ofItemAtPath: staleURL.path)
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-120)], ofItemAtPath: activeURL.path)
+
+        let removed = try store.pruneStaleFiles(referenceDate: now)
+        #expect(removed.map(\.lastPathComponent) == ["stale.png"])
+        #expect(FileManager.default.fileExists(atPath: activeURL.path))
+        #expect(!FileManager.default.fileExists(atPath: staleURL.path))
+    }
+
     private final class EncodeGate: @unchecked Sendable {
         private let lock = NSLock()
         private var count = 0

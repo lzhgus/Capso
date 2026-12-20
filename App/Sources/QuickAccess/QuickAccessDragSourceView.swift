@@ -173,6 +173,7 @@ final class DragSourceNSView: NSView, NSDraggingSource {
                       let window = self.window,
                       window.isVisible,
                       (NSEvent.pressedMouseButtons & 1) != 0 else {
+                    self.cancelPendingDrag()
                     return
                 }
                 self.mouseDownEvent = nil
@@ -222,11 +223,11 @@ final class DragSourceNSView: NSView, NSDraggingSource {
         let draggingItem = NSDraggingItem(pasteboardWriter: fileURL as NSURL)
         draggingItem.setDraggingFrame(draggingFrame, contents: dragImage(previewImage: previewImage))
 
+        isDragging = true
+        onDragStarted()
         let session = beginDraggingSession(with: [draggingItem], event: event, source: self)
         session.animatesToStartingPositionsOnCancelOrFail = true
         session.draggingFormation = .none
-        isDragging = true
-        onDragStarted()
     }
 
     private var draggingFrame: NSRect {

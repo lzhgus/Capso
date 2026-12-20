@@ -14,7 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     static private(set) var shared: AppDelegate?
 
     private var menuBarController: MenuBarController?
-    let settings = AppSettings()
+    let settings: AppSettings
     let permissionManager = PermissionManager()
     private(set) var captureCoordinator: CaptureCoordinator?
     private(set) var recordingCoordinator: RecordingCoordinator?
@@ -31,6 +31,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) var shareCoordinatorState: ShareCoordinatorState = .unconfigured
     private var shareCoordinatorGeneration: UInt64 = 0
     private var shareCoordinatorLoadTask: Task<Void, Never>?
+    private var pendingCaptureAreaAndShareTask: Task<Void, Never>?
+    private var pendingCaptureAreaAndShareGeneration: UInt64 = 0
+    private var shareCoordinatorLoadWaiters: [(id: UUID, continuation: CheckedContinuation<Void, Never>)] = []
+    var shareDestinationLoader: @Sendable (ShareConfigSnapshot) async -> (any ShareDestination)? = { snapshot in
+        await Task.detached(priority: .userInitiated) {
+            AppDelegate.loadShareDestination(from: snapshot)
+        }.value
+    }
+    var captureAreaAndShareAction: (@MainActor () -> Void)?
     private var preferencesWindow: PreferencesWindow?
     private var dockPresenceController: DockPresenceController?
     private var automationURLRequestBuffer = AutomationURLRequestBuffer()
@@ -38,6 +47,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Sparkle update coordinator used by preferences and manual update checks.
     /// Deferred until after menu bar and global shortcuts are ready.
     let updateManager = UpdateManager(startImmediately: false)
+
+    override init() {
+        self.settings = AppSettings()
+        super.init()
+    }
+
+    init(settings: AppSettings) {
+        self.settings = settings
+        super.init()
+    }
+
+    func setCoordinatorsForTesting(
+        capture: CaptureCoordinator?,
+        recording: RecordingCoordinator?
+    ) {
+        captureCoordinator = capture
+        recordingCoordinator = recording
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // A hosted unit-test bundle only needs the AppKit run loop. Avoid
@@ -340,18 +367,76 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         preferencesWindow?.show()
     }
 
-    private func performCaptureAreaAndShare() {
-        if shareCoordinatorState == .loading, let loadTask = shareCoordinatorLoadTask {
-            Task { @MainActor [weak self] in
-                await loadTask.value
-                self?.captureCoordinator?.captureAreaAndShare()
-            }
+    func performCaptureAreaAndShare() {
+        pendingCaptureAreaAndShareTask?.cancel()
+        pendingCaptureAreaAndShareTask = nil
+        pendingCaptureAreaAndShareGeneration &+= 1
+        let requestGeneration = pendingCaptureAreaAndShareGeneration
+
+        guard shareCoordinatorState == .loading else {
+            invokeCaptureAreaAndShare()
             return
         }
-        captureCoordinator?.captureAreaAndShare()
+
+        pendingCaptureAreaAndShareTask = Task { @MainActor [weak self] in
+            while let self, !Task.isCancelled, self.shareCoordinatorState == .loading {
+                await self.waitForShareCoordinatorLoadCompletion()
+            }
+            guard let self,
+                  !Task.isCancelled,
+                  self.pendingCaptureAreaAndShareGeneration == requestGeneration else {
+                return
+            }
+            self.pendingCaptureAreaAndShareTask = nil
+            guard self.shareCoordinatorState != .loading else { return }
+            self.invokeCaptureAreaAndShare()
+        }
     }
 
-    private struct ShareConfigSnapshot: Sendable {
+    private func invokeCaptureAreaAndShare() {
+        if let captureAreaAndShareAction {
+            captureAreaAndShareAction()
+        } else {
+            captureCoordinator?.captureAreaAndShare()
+        }
+    }
+
+    private func waitForShareCoordinatorLoadCompletion() async {
+        guard shareCoordinatorState == .loading, !Task.isCancelled else { return }
+        let waiterID = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled || self.shareCoordinatorState != .loading {
+                    continuation.resume()
+                    return
+                }
+                self.shareCoordinatorLoadWaiters.append((waiterID, continuation))
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.cancelShareCoordinatorLoadWaiter(id: waiterID)
+            }
+        }
+    }
+
+    private func cancelShareCoordinatorLoadWaiter(id: UUID) {
+        guard let index = shareCoordinatorLoadWaiters.firstIndex(where: { $0.id == id }) else {
+            return
+        }
+        let waiter = shareCoordinatorLoadWaiters.remove(at: index)
+        waiter.continuation.resume()
+    }
+
+    private func resumeShareCoordinatorLoadWaiters() {
+        guard !shareCoordinatorLoadWaiters.isEmpty else { return }
+        let waiters = shareCoordinatorLoadWaiters
+        shareCoordinatorLoadWaiters.removeAll()
+        for waiter in waiters {
+            waiter.continuation.resume()
+        }
+    }
+
+    struct ShareConfigSnapshot: Sendable {
         let provider: ShareProvider
         let urlPrefix: String
         let bucket: String
@@ -366,20 +451,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         shareCoordinatorGeneration &+= 1
         let generation = shareCoordinatorGeneration
 
+        // Immediately isolate stale share targets when reconfiguring or loading
+        // so captures/recordings can never upload to a previous bucket.
+        shareCoordinator = nil
+        captureCoordinator?.shareCoordinator = nil
+        recordingCoordinator?.shareCoordinator = nil
+
         guard let snapshot = makeShareConfigSnapshot(settings: settings) else {
-            shareCoordinator = nil
             shareCoordinatorState = .unconfigured
-            captureCoordinator?.shareCoordinator = nil
-            recordingCoordinator?.shareCoordinator = nil
+            resumeShareCoordinatorLoadWaiters()
             return
         }
 
         shareCoordinatorState = .loading
         let settings = self.settings
+        let loader = self.shareDestinationLoader
         shareCoordinatorLoadTask = Task { @MainActor [weak self] in
-            let destination: (any ShareDestination)? = await Task.detached(priority: .userInitiated) {
-                Self.loadShareDestination(from: snapshot)
-            }.value
+            let destination: (any ShareDestination)? = await loader(snapshot)
 
             guard let self, self.shareCoordinatorGeneration == generation, !Task.isCancelled else {
                 return
@@ -399,6 +487,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.captureCoordinator?.shareCoordinator = nil
                 self.recordingCoordinator?.shareCoordinator = nil
             }
+            self.resumeShareCoordinatorLoadWaiters()
         }
     }
 

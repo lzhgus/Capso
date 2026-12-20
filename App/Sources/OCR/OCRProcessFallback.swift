@@ -317,7 +317,7 @@ enum OCRProcessFallbackError: LocalizedError, Equatable {
         case .invalidInputImage: String(localized: "Could not read the temporary OCR image.")
         case .cannotEncodeImage: String(localized: "Could not prepare the image for OCR retry.")
         case .helperFailed(let status): String(localized: "OCR retry process exited with status \(String(status)).")
-        case .helperTimedOut: String(localized: "OCR retry process exited with status \("timeout").")
+        case .helperTimedOut: String(localized: "OCR retry process timed out.")
         }
     }
 }
@@ -432,12 +432,12 @@ private final class ProcessWaiterState: @unchecked Sendable {
     }
 
     func markLaunched(escalationGracePeriod: TimeInterval) {
-        let pendingStop: StopReason? = lock.withLock {
+        let hasPendingStop: Bool = lock.withLock {
             launched = true
-            return stopReason
+            return stopReason != nil
         }
-        if let pendingStop {
-            terminateProcess(reason: pendingStop, escalationGracePeriod: escalationGracePeriod)
+        if hasPendingStop {
+            terminateProcess(escalationGracePeriod: escalationGracePeriod)
         }
     }
 
@@ -452,36 +452,20 @@ private final class ProcessWaiterState: @unchecked Sendable {
             return launched
         }
         if shouldTerminateNow {
-            terminateProcess(reason: reason, escalationGracePeriod: escalationGracePeriod)
+            terminateProcess(escalationGracePeriod: escalationGracePeriod)
         }
     }
 
     func didFailToLaunch(error: Error) {
-        let pendingContinuation: CheckedContinuation<Int32, Error>? = lock.withLock {
-            terminated = true
-            timeoutItem?.cancel()
-            timeoutItem = nil
-            killEscalationItem?.cancel()
-            killEscalationItem = nil
-            let c = continuation
-            continuation = nil
-            process = nil
-            return c
+        let (pendingContinuation, _) = lock.withLock {
+            finishLocked()
         }
         pendingContinuation?.resume(throwing: error)
     }
 
     func didTerminate(status: Int32) {
-        let (pendingContinuation, reason): (CheckedContinuation<Int32, Error>?, StopReason?) = lock.withLock {
-            terminated = true
-            timeoutItem?.cancel()
-            timeoutItem = nil
-            killEscalationItem?.cancel()
-            killEscalationItem = nil
-            let c = continuation
-            continuation = nil
-            process = nil
-            return (c, stopReason)
+        let (pendingContinuation, reason) = lock.withLock {
+            finishLocked()
         }
         guard let pendingContinuation else { return }
         switch reason {
@@ -494,20 +478,30 @@ private final class ProcessWaiterState: @unchecked Sendable {
         }
     }
 
-    private func terminateProcess(reason: StopReason, escalationGracePeriod: TimeInterval) {
-        let (runningProcess, shouldScheduleEscalation): (Process?, Bool) = lock.withLock {
-            guard !terminated, let proc = process else { return (nil, false) }
-            let needsEscalation = killEscalationItem == nil
-            if needsEscalation {
+    private func finishLocked() -> (CheckedContinuation<Int32, Error>?, StopReason?) {
+        terminated = true
+        timeoutItem?.cancel()
+        timeoutItem = nil
+        killEscalationItem?.cancel()
+        killEscalationItem = nil
+        let pendingContinuation = continuation
+        continuation = nil
+        process = nil
+        return (pendingContinuation, stopReason)
+    }
+
+    private func terminateProcess(escalationGracePeriod: TimeInterval) {
+        let runningProcess: Process? = lock.withLock {
+            guard !terminated, let proc = process else { return nil }
+            if killEscalationItem == nil {
                 let escalation = DispatchWorkItem { [weak self] in
                     self?.forceKillIfStillRunning()
                 }
                 killEscalationItem = escalation
                 ioQueue.asyncAfter(deadline: .now() + max(0.05, escalationGracePeriod), execute: escalation)
             }
-            return (proc, needsEscalation)
+            return proc
         }
-        _ = shouldScheduleEscalation
         if let runningProcess, runningProcess.isRunning {
             runningProcess.terminate()
         }
