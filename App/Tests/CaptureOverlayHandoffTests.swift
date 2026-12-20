@@ -1,7 +1,9 @@
 import AppKit
 import CaptureKit
 import QuartzCore
+import ShareKit
 import SharedKit
+import Synchronization
 import XCTest
 @testable import Capso
 
@@ -473,6 +475,70 @@ final class CaptureOverlayHandoffTests: XCTestCase {
         XCTAssertEqual(pinWindows.count, 1, "Duplicate click during in-flight transform must not spawn a second pin")
     }
 
+    func testOCRAndTranslateSkipTimestampRenderingEvenWhenTimestampEnabled() async throws {
+        let (settings, suiteName) = makeSettings()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+        settings.playShutterSound = false
+        settings.screenshotTimestampEnabled = true
+
+        let options = settings.screenshotTimestampOptions
+        XCTAssertFalse(CaptureCoordinator.shouldApplyTimestamp(for: .ocr, options: options))
+        XCTAssertFalse(CaptureCoordinator.shouldApplyTimestamp(for: .translate, options: options))
+        XCTAssertTrue(CaptureCoordinator.shouldApplyTimestamp(for: .pin, options: options))
+        XCTAssertTrue(CaptureCoordinator.shouldApplyTimestamp(for: .default, options: options))
+        XCTAssertTrue(CaptureCoordinator.shouldApplyTimestamp(for: .save, options: options))
+
+        let coordinator = CaptureCoordinator(settings: settings)
+        defer {
+            for window in NSApp.windows where window is PinnedScreenshotWindow {
+                window.close()
+            }
+        }
+        let screen = try XCTUnwrap(NSScreen.main)
+        let result = CaptureResult(
+            image: try makeTestImage(width: 120, height: 80),
+            mode: .area,
+            captureRect: CGRect(x: 40, y: 40, width: 120, height: 80),
+            displayID: screen.displayID
+        )
+
+        let timestampRenderCount = Mutex(0)
+        let renderSpy: @Sendable (CaptureResult, ScreenshotTimestampOptions) -> CaptureResult = { res, _ in
+            timestampRenderCount.withLock { $0 += 1 }
+            return res
+        }
+
+        let ocrTask = coordinator.deliverCaptureResultAsync(
+            result,
+            action: .ocr,
+            renderTimestamp: renderSpy
+        )
+        await ocrTask.value
+        let translateTask = coordinator.deliverCaptureResultAsync(
+            result,
+            action: .translate,
+            renderTimestamp: renderSpy
+        )
+        await translateTask.value
+        XCTAssertEqual(
+            timestampRenderCount.withLock { $0 },
+            0,
+            "OCR and Translate must skip timestamp rendering"
+        )
+
+        let pinTask = coordinator.deliverCaptureResultAsync(
+            result,
+            action: .pin,
+            renderTimestamp: renderSpy
+        )
+        await pinTask.value
+        XCTAssertEqual(
+            timestampRenderCount.withLock { $0 },
+            1,
+            "Pin must continue applying timestamp rendering when enabled"
+        )
+    }
+
     // MARK: - Window enumeration timeout race
 
     func testAwaitWindowEnumerationTimesOutWithoutWaitingForSlowTaskAndPreservesLatePickup() async throws {
@@ -699,5 +765,94 @@ final class CaptureOverlayHandoffTests: XCTestCase {
         context.setFillColor(CGColor(gray: 0.4, alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
         return try XCTUnwrap(context.makeImage())
+    }
+
+    // MARK: - STD-1 & SPEC-12: Frozen ShareCoordinator snapshot & no retained 5K image in metadata
+
+    private final class RecordingShareDestination: ShareDestination, @unchecked Sendable {
+        let name: String
+        private let uploadedKeys = Mutex<[String]>([])
+
+        init(name: String) {
+            self.name = name
+        }
+
+        var uploadCount: Int {
+            uploadedKeys.withLock { $0.count }
+        }
+
+        func upload(file: URL, key: String, contentType: String) async throws -> URL {
+            uploadedKeys.withLock { $0.append(key) }
+            return publicURL(for: key)
+        }
+
+        nonisolated func publicURL(for key: String) -> URL {
+            URL(string: "https://\(name).example.com/\(key)")!
+        }
+
+        func delete(key: String) async throws {}
+        func validateConfig() async throws {}
+    }
+
+    func testDeliverCaptureResultAsyncFreezesShareCoordinatorSnapshotAndDoesNotRetainImage() async throws {
+        let (settings, suiteName) = makeSettings()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+        settings.playShutterSound = false
+        settings.screenshotShowPreview = false
+        settings.screenshotAutoSave = false
+        settings.cloudShareAutoUploadEnabled = true
+
+        let destA = RecordingShareDestination(name: "bucket-a")
+        let destB = RecordingShareDestination(name: "bucket-b")
+        let shareA = ShareCoordinator(destination: destA)
+        let shareB = ShareCoordinator(destination: destB)
+
+        let coordinator = CaptureCoordinator(settings: settings)
+        coordinator.shareCoordinator = shareA
+
+        let screen = try XCTUnwrap(NSScreen.main)
+        let entered = Mutex(false)
+        let gateRelease = DispatchSemaphore(value: 0)
+
+        let task: Task<Void, Never>
+        weak var weakImage: CGImage?
+        do {
+            let image = try makeTestImage(width: 120, height: 80)
+            weakImage = image
+            let result = CaptureResult(
+                image: image,
+                mode: .area,
+                captureRect: CGRect(x: 10, y: 20, width: 120, height: 80),
+                displayID: screen.displayID
+            )
+            task = coordinator.deliverCaptureResultAsync(
+                result,
+                action: .share,
+                imagePreparation: { input in
+                    entered.withLock { $0 = true }
+                    _ = gateRelease.wait(timeout: .now() + 2)
+                    return input
+                }
+            )
+        }
+
+        // Wait asynchronously (without blocking @MainActor) until Task.detached runs.
+        for _ in 0..<100 where !entered.withLock({ $0 }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(entered.withLock { $0 }, "Detached imagePreparation task should have started")
+        coordinator.shareCoordinator = shareB
+        gateRelease.signal()
+
+        await task.value
+
+        XCTAssertEqual(destA.uploadCount, 1, "In-flight share must upload to the snapshot frozen before await")
+        XCTAssertEqual(destB.uploadCount, 0, "Swapping live shareCoordinator during await must not redirect an in-flight capture")
+        XCTAssertEqual(coordinator.lastCaptureMetadata?.mode, .area)
+        XCTAssertEqual(coordinator.lastCaptureMetadata?.pixelSize, CGSize(width: 120, height: 80))
+
+        // CaptureCoordinator must not keep the captured CGImage alive via lastCaptureMetadata.
+        let imageStillAlive = weakImage != nil
+        XCTAssertFalse(imageStillAlive, "CaptureCoordinator must not retain the last captured CGImage")
     }
 }

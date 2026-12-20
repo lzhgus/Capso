@@ -42,7 +42,7 @@ public struct SubtitleSource {
         @MainActor (
             _ start: TimeInterval,
             _ duration: TimeInterval,
-            _ body: @MainActor (TimeInterval, CGImage) async throws -> Void
+            _ body: @MainActor (TimeInterval, CGImage) async throws -> Bool
         ) async throws -> Void
     )?
 
@@ -162,7 +162,9 @@ public struct SubtitleSource {
                     }
                     let sampleTime = times[min(index, times.count - 1)]
                     index += 1
-                    try await body(sampleTime, image)
+                    if !(try await body(sampleTime, image)) {
+                        return
+                    }
                 }
             }
         }

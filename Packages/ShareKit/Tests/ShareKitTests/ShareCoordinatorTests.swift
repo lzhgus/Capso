@@ -291,4 +291,213 @@ struct ShareCoordinatorTests {
         let destination = try ShareDestinationFactory.make(config: config, accessKey: "AK", secretKey: "SK")
         #expect(destination.publicURL(for: "Ab3x9.png").absoluteString == "https://cdn.example.com/shots/Ab3x9.png")
     }
+
+    actor CancellableDestination: ShareDestination {
+        private var started: [String] = []
+        private var activeStopped = false
+        private var firstStarted = false
+        private var firstStartedWaiters: [CheckedContinuation<Void, Never>] = []
+
+        func upload(file: URL, key: String, contentType: String) async throws -> URL {
+            let index = started.count
+            started.append(file.lastPathComponent)
+            if index == 0 {
+                firstStarted = true
+                firstStartedWaiters.forEach { $0.resume() }
+                firstStartedWaiters.removeAll()
+                do {
+                    try await Task.sleep(for: .seconds(10))
+                } catch {
+                    activeStopped = true
+                    throw error
+                }
+            }
+            return URL(string: "https://stub/\(file.lastPathComponent)")!
+        }
+
+        func delete(key: String) async throws {}
+        func validateConfig() async throws {}
+        nonisolated func publicURL(for key: String) -> URL { URL(string: "https://stub/\(key)")! }
+
+        func waitUntilFirstStarts() async {
+            if firstStarted { return }
+            await withCheckedContinuation { continuation in
+                firstStartedWaiters.append(continuation)
+            }
+        }
+
+        func startedFiles() -> [String] { started }
+        func didActiveStop() -> Bool { activeStopped }
+    }
+
+    @Test("cancelling a queued upload removes it without disrupting FIFO order of remaining uploads")
+    func cancellingQueuedUploadRemovesItAndPreservesFIFO() async throws {
+        let destination = BlockingDestination()
+        let coord = ShareCoordinator(destination: destination)
+        let firstURL = URL(fileURLWithPath: "/tmp/q1-\(UUID().uuidString).png")
+        let secondURL = URL(fileURLWithPath: "/tmp/q2-\(UUID().uuidString).png")
+        let thirdURL = URL(fileURLWithPath: "/tmp/q3-\(UUID().uuidString).png")
+
+        let first = Task { @MainActor in
+            try await coord.upload(file: firstURL, contentType: "image/png")
+        }
+        await destination.waitUntilFirstStarts()
+
+        let second = Task { @MainActor in
+            try await coord.upload(file: secondURL, contentType: "image/png")
+        }
+        let third = Task { @MainActor in
+            try await coord.upload(file: thirdURL, contentType: "image/png")
+        }
+        await Task.yield()
+
+        second.cancel()
+        do {
+            _ = try await second.value
+            Issue.record("Expected queued upload cancellation")
+        } catch {
+            #expect(error is CancellationError)
+        }
+
+        await destination.releaseFirst()
+        _ = try await first.value
+        _ = try await third.value
+
+        #expect(await destination.startedFiles() == [
+            firstURL.lastPathComponent,
+            thirdURL.lastPathComponent,
+        ])
+    }
+
+    @Test("cancelling active upload stops underlying work before returning and advances to next queued item")
+    func cancellingActiveUploadStopsWorkAndAdvancesQueue() async throws {
+        let destination = CancellableDestination()
+        let coord = ShareCoordinator(destination: destination)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString("keep-me", forType: .string)
+
+        let firstURL = URL(fileURLWithPath: "/tmp/active1-\(UUID().uuidString).png")
+        let secondURL = URL(fileURLWithPath: "/tmp/active2-\(UUID().uuidString).png")
+
+        let first = Task { @MainActor in
+            try await coord.upload(file: firstURL, contentType: "image/png")
+        }
+        await destination.waitUntilFirstStarts()
+
+        let second = Task { @MainActor in
+            try await coord.upload(file: secondURL, contentType: "image/png")
+        }
+        await Task.yield()
+
+        first.cancel()
+        do {
+            _ = try await first.value
+            Issue.record("Expected active upload cancellation")
+        } catch {
+            #expect(error is CancellationError)
+        }
+
+        // Underlying destination must have stopped before caller resumed.
+        #expect(await destination.didActiveStop())
+
+        let secondResult = try await second.value
+        #expect(secondResult.absoluteString.hasSuffix(secondURL.lastPathComponent))
+        #expect(await destination.startedFiles() == [
+            firstURL.lastPathComponent,
+            secondURL.lastPathComponent,
+        ])
+    }
+
+    @Test("synchronous cancellation at FIFO dequeue boundary skips early clipboard copy and upload")
+    func synchronousCancellationAtDequeueBoundarySkipsEarlyCopyAndUpload() async throws {
+        let destination = BlockingDestination()
+        var secondTask: Task<URL, Error>?
+        var shouldCancelSecondDuringEarlyCopyCheck = false
+        let coord = ShareCoordinator(destination: destination) {
+            if shouldCancelSecondDuringEarlyCopyCheck {
+                shouldCancelSecondDuringEarlyCopyCheck = false
+                secondTask?.cancel()
+            }
+            return true
+        }
+
+        let firstURL = URL(fileURLWithPath: "/tmp/boundary1-\(UUID().uuidString).png")
+        let secondURL = URL(fileURLWithPath: "/tmp/boundary2-\(UUID().uuidString).png")
+        let thirdURL = URL(fileURLWithPath: "/tmp/boundary3-\(UUID().uuidString).png")
+
+        let first = Task { @MainActor in
+            try await coord.upload(file: firstURL, contentType: "image/png")
+        }
+        await destination.waitUntilFirstStarts()
+
+        let second = Task { @MainActor in
+            try await coord.upload(file: secondURL, contentType: "image/png")
+        }
+        secondTask = second
+        let third = Task { @MainActor in
+            try await coord.upload(file: thirdURL, contentType: "image/png")
+        }
+        await Task.yield()
+
+        // Reset clipboard to a sentinel and cancel `second` synchronously right inside
+        // the `copiesLinkWhenUploadStarts()` check before any deferred cancel task runs.
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString("sentinel-before-second", forType: .string)
+        shouldCancelSecondDuringEarlyCopyCheck = true
+
+        // Also test cancelling right before dequeue with another task? First let's verify
+        // this exact synchronous boundary: `second` must neither copy early nor upload.
+        await destination.releaseFirst()
+        _ = try await first.value
+
+        do {
+            _ = try await second.value
+            Issue.record("Expected synchronous cancellation for second queued upload")
+        } catch {
+            #expect(error is CancellationError)
+        }
+
+        _ = try await third.value
+        #expect(await destination.startedFiles() == [
+            firstURL.lastPathComponent,
+            thirdURL.lastPathComponent,
+        ])
+    }
+
+    @Test("synchronous cancellation before dequeue skips early clipboard copy completely")
+    func synchronousCancellationBeforeDequeueNeverWritesClipboard() async throws {
+        let destination = BlockingDestination()
+        let coord = ShareCoordinator(destination: destination) { true }
+
+        let firstURL = URL(fileURLWithPath: "/tmp/sync-cancel1-\(UUID().uuidString).png")
+        let secondURL = URL(fileURLWithPath: "/tmp/sync-cancel2-\(UUID().uuidString).png")
+
+        let first = Task { @MainActor in
+            try await coord.upload(file: firstURL, contentType: "image/png")
+        }
+        await destination.waitUntilFirstStarts()
+
+        let second = Task { @MainActor in
+            try await coord.upload(file: secondURL, contentType: "image/png")
+        }
+        await Task.yield()
+
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString("sentinel-clipboard", forType: .string)
+
+        // Release first and immediately cancel second without yielding to the deferred cancel task.
+        await destination.releaseFirst()
+        second.cancel()
+
+        _ = try await first.value
+        do {
+            _ = try await second.value
+            Issue.record("Expected CancellationError for cancelled second upload")
+        } catch {
+            #expect(error is CancellationError)
+        }
+
+        #expect(await destination.startedFiles() == [firstURL.lastPathComponent])
+        #expect(NSPasteboard.general.string(forType: .string) == "sentinel-clipboard")
+    }
 }

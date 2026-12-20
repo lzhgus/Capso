@@ -181,4 +181,14 @@ public protocol AnnotationObject: AnyObject, Sendable {
     func render(in context: CGContext)
     func move(by delta: CGSize)
     func copy() -> any AnnotationObject
+    /// Creates a snapshot copy intended for background export/drag rendering.
+    /// Unlike `copy()` (which stays bitmap-free so undo stacks stay small),
+    /// conforming objects may carry forward verified exact render caches.
+    func copyForRendering() -> any AnnotationObject
+}
+
+public extension AnnotationObject {
+    func copyForRendering() -> any AnnotationObject {
+        copy()
+    }
 }

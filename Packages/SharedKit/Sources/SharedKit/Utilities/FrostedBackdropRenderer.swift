@@ -16,6 +16,67 @@ public enum FrostedBackdropRenderer {
         contrast: CGFloat,
         blurRadius: CGFloat
     ) -> CGImage? {
+        guard let working = makeBlurredWorkingImage(
+            from: image,
+            targetSize: targetSize,
+            overshoot: overshoot,
+            saturation: saturation,
+            contrast: contrast,
+            blurRadius: blurRadius
+        ) else {
+            return nil
+        }
+
+        let finalImage: CIImage
+        if working.downsample > 1.0 {
+            let scaleX = targetSize.width / working.workSize.width
+            let scaleY = targetSize.height / working.workSize.height
+            finalImage = working.image.transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
+        } else {
+            finalImage = working.image
+        }
+
+        return sharedCIContext.createCGImage(finalImage, from: CGRect(origin: .zero, size: targetSize))
+    }
+
+    /// Renders the frosted backdrop at the downsampled working resolution
+    /// (up to 4× smaller per axis when `targetSize` is at least 320×320).
+    /// Callers drawing directly into a target `CGContext` can let Core Graphics
+    /// upscale in a single draw pass instead of materializing a full-resolution
+    /// intermediate `CGImage`.
+    public static func renderWorkingImage(
+        from image: CGImage,
+        targetSize: CGSize,
+        overshoot: CGFloat,
+        saturation: CGFloat,
+        contrast: CGFloat,
+        blurRadius: CGFloat
+    ) -> CGImage? {
+        guard let working = makeBlurredWorkingImage(
+            from: image,
+            targetSize: targetSize,
+            overshoot: overshoot,
+            saturation: saturation,
+            contrast: contrast,
+            blurRadius: blurRadius
+        ) else {
+            return nil
+        }
+
+        return sharedCIContext.createCGImage(
+            working.image,
+            from: CGRect(origin: .zero, size: working.workSize)
+        )
+    }
+
+    private static func makeBlurredWorkingImage(
+        from image: CGImage,
+        targetSize: CGSize,
+        overshoot: CGFloat,
+        saturation: CGFloat,
+        contrast: CGFloat,
+        blurRadius: CGFloat
+    ) -> (image: CIImage, workSize: CGSize, downsample: CGFloat)? {
         let srcW = CGFloat(image.width)
         let srcH = CGFloat(image.height)
         guard srcW > 0, srcH > 0, targetSize.width > 0, targetSize.height > 0 else { return nil }
@@ -53,15 +114,6 @@ public enum FrostedBackdropRenderer {
         }
 
         let croppedWork = ci.cropped(to: CGRect(origin: .zero, size: workSize))
-        let finalImage: CIImage
-        if downsample > 1.0 {
-            let scaleX = targetSize.width / workSize.width
-            let scaleY = targetSize.height / workSize.height
-            finalImage = croppedWork.transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
-        } else {
-            finalImage = croppedWork
-        }
-
-        return sharedCIContext.createCGImage(finalImage, from: CGRect(origin: .zero, size: targetSize))
+        return (croppedWork, workSize, downsample)
     }
 }

@@ -183,6 +183,29 @@ public enum AudioMixHelper {
         settings: AudioMixSettings,
         providedRamps: [AudioVolumeRamp] = []
     ) async -> [AudioVolumeRamp] {
+        do {
+            return try await resolveDuckingRampsThrowing(
+                asset: asset,
+                audioTracks: audioTracks,
+                trackRoles: trackRoles,
+                settings: settings,
+                providedRamps: providedRamps
+            )
+        } catch {
+            return []
+        }
+    }
+
+    static func resolveDuckingRampsThrowing(
+        asset: AVAsset,
+        audioTracks: [AVAssetTrack],
+        trackRoles: [AudioTrackRole]? = nil,
+        settings: AudioMixSettings,
+        providedRamps: [AudioVolumeRamp] = [],
+        waveformExtractor: (@Sendable (URL, Int) async throws -> [AudioWaveformTrack])? = nil,
+        onFallbackStarted: (@Sendable () -> Void)? = nil
+    ) async throws -> [AudioVolumeRamp] {
+        try Task.checkCancellation()
         guard settings.duckingEnabled, !settings.systemMuted, !settings.microphoneMuted else {
             return []
         }
@@ -199,6 +222,7 @@ public enum AudioMixHelper {
         } else {
             roles = await resolveTrackRoles(for: audioTracks)
         }
+        try Task.checkCancellation()
         guard roles.contains(.system),
               let micIndex = roles.firstIndex(of: .microphone) else {
             return []
@@ -206,29 +230,59 @@ public enum AudioMixHelper {
         let micAssetTrack = audioTracks[micIndex]
 
         if let urlAsset = asset as? AVURLAsset {
-            let analyzer = TimelineMediaAnalyzer()
-            if let waveforms = try? await analyzer.extractWaveforms(
-                url: urlAsset.url,
-                bucketCount: TimelineMediaAnalysisOptions.maxWaveformBucketCount
-            ), let micTrack = waveforms.first(where: { $0.trackID == micAssetTrack.trackID })
-                ?? (micIndex < waveforms.count ? waveforms[micIndex] : nil) {
-                let plan = AudioDuckingPlanner.planDucking(
-                    microphoneTrack: micTrack,
-                    settings: settings
-                )
-                return normalizedRelativeRamps(from: plan)
+            do {
+                let waveforms: [AudioWaveformTrack]
+                if let waveformExtractor {
+                    waveforms = try await waveformExtractor(
+                        urlAsset.url,
+                        TimelineMediaAnalysisOptions.maxWaveformBucketCount
+                    )
+                } else {
+                    let analyzer = TimelineMediaAnalyzer()
+                    waveforms = try await analyzer.extractWaveforms(
+                        url: urlAsset.url,
+                        bucketCount: TimelineMediaAnalysisOptions.maxWaveformBucketCount
+                    )
+                }
+                try Task.checkCancellation()
+                if let micTrack = waveforms.first(where: { $0.trackID == micAssetTrack.trackID })
+                    ?? (micIndex < waveforms.count ? waveforms[micIndex] : nil) {
+                    let plan = AudioDuckingPlanner.planDucking(
+                        microphoneTrack: micTrack,
+                        settings: settings
+                    )
+                    return normalizedRelativeRamps(from: plan)
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // Only fall back to direct PCM RMS analysis on genuine extraction errors, never on cancellation.
+                try Task.checkCancellation()
             }
         }
 
+        try Task.checkCancellation()
+        onFallbackStarted?()
+
         // Fallback for non-URL AVAssets (e.g., in-memory compositions): measure mic track directly.
-        let duration = (try? await asset.load(.duration).seconds) ?? 0
+        let duration: Double
+        do {
+            duration = try await asset.load(.duration).seconds
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            try Task.checkCancellation()
+            return []
+        }
+        try Task.checkCancellation()
         guard duration.isFinite, duration > 0 else { return [] }
-        let micBuckets = extractMicrophoneRMSBuckets(
+        let micBuckets = try extractMicrophoneRMSBuckets(
             asset: asset,
             track: micAssetTrack,
             duration: duration,
             bucketCount: TimelineMediaAnalysisOptions.maxWaveformBucketCount
         )
+        try Task.checkCancellation()
         guard !micBuckets.isEmpty else { return [] }
         let plan = AudioDuckingPlanner.planDucking(
             microphoneBuckets: micBuckets,
@@ -253,12 +307,91 @@ public enum AudioMixHelper {
         }
     }
 
-    private static func extractMicrophoneRMSBuckets(
+    struct PreMixLoudnessMeasurement: Sendable, Equatable {
+        let rms: Double
+        let peak: Double
+    }
+
+    /// Invokes `body` with a contiguous Float32 sample view of `blockBuffer`.
+    /// Uses the zero-copy `CMBlockBufferGetDataPointer` fast path only when `lengthAtOffset >= totalLength`;
+    /// otherwise safely copies into reusable `scratchBuffer` via `CMBlockBufferCopyDataBytes`
+    /// to prevent out-of-bounds reads on multi-segment / non-contiguous `CMBlockBuffer`s.
+    static func withFloat32Samples(
+        in blockBuffer: CMBlockBuffer,
+        scratchBuffer: inout [Float],
+        _ body: (UnsafeBufferPointer<Float>) -> Void
+    ) {
+        var lengthAtOffset = 0
+        var totalLength = 0
+        var dataPointer: UnsafeMutablePointer<Int8>?
+        let status = CMBlockBufferGetDataPointer(
+            blockBuffer,
+            atOffset: 0,
+            lengthAtOffsetOut: &lengthAtOffset,
+            totalLengthOut: &totalLength,
+            dataPointerOut: &dataPointer
+        )
+        if status == kCMBlockBufferNoErr,
+           let rawPtr = dataPointer,
+           totalLength >= MemoryLayout<Float>.size,
+           lengthAtOffset >= totalLength {
+            let floatCount = totalLength / MemoryLayout<Float>.size
+            rawPtr.withMemoryRebound(to: Float.self, capacity: floatCount) { floatPtr in
+                body(UnsafeBufferPointer(start: floatPtr, count: floatCount))
+            }
+            return
+        }
+
+        let byteLength = CMBlockBufferGetDataLength(blockBuffer)
+        let floatCount = byteLength / MemoryLayout<Float>.size
+        guard floatCount > 0 else { return }
+
+        if scratchBuffer.count < floatCount {
+            scratchBuffer = [Float](repeating: 0, count: floatCount)
+        }
+        let copyBytes = floatCount * MemoryLayout<Float>.size
+        let copyStatus = scratchBuffer.withUnsafeMutableBytes { rawDest -> OSStatus in
+            guard let dest = rawDest.baseAddress else { return kCMBlockBufferBadPointerParameterErr }
+            return CMBlockBufferCopyDataBytes(
+                blockBuffer,
+                atOffset: 0,
+                dataLength: copyBytes,
+                destination: dest
+            )
+        }
+        guard copyStatus == kCMBlockBufferNoErr else { return }
+        scratchBuffer.withUnsafeBufferPointer { fullBuf in
+            guard let base = fullBuf.baseAddress else { return }
+            body(UnsafeBufferPointer(start: base, count: floatCount))
+        }
+    }
+
+    /// Computes a safe loudness normalization gain in dB from measured linear RMS and peak values
+    /// without clipping above `-1.0 dBFS`, clamped to `[-24, +18] dB`.
+    public static func computeLoudnessGainDB(
+        rms: Double,
+        peak: Double,
+        targetDBFS: Double
+    ) -> Double {
+        guard rms.isFinite, peak.isFinite, targetDBFS.isFinite, rms > 1e-6, peak > 1e-6 else {
+            return 0.0
+        }
+        let rmsDBFS = 20.0 * log10(rms)
+        let peakDBFS = 20.0 * log10(peak)
+        let desiredGain = targetDBFS - rmsDBFS
+        let maxSafeGain = -1.0 - peakDBFS
+        let clampedGain = min(desiredGain, maxSafeGain)
+        return min(18.0, max(-24.0, clampedGain))
+    }
+
+    static func extractMicrophoneRMSBuckets(
         asset: AVAsset,
         track: AVAssetTrack,
         duration: TimeInterval,
-        bucketCount: Int
-    ) -> [Float] {
+        bucketCount: Int,
+        onSampleBufferRead: (@Sendable () -> Void)? = nil
+    ) throws -> [Float] {
+        try Task.checkCancellation()
         guard bucketCount > 0, let reader = try? AVAssetReader(asset: asset) else { return [] }
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM,
@@ -274,33 +407,29 @@ public enum AudioMixHelper {
         guard reader.canAdd(output) else { return [] }
         reader.add(output)
         guard reader.startReading() else { return [] }
+        defer {
+            if reader.status == .reading {
+                reader.cancelReading()
+            }
+        }
 
         var sumSquares = [Double](repeating: 0, count: bucketCount)
         var counts = [Int](repeating: 0, count: bucketCount)
+        var scratchBuffer: [Float] = []
         let bucketDuration = duration / Double(bucketCount)
         guard bucketDuration > 0 else { return [] }
 
         while reader.status == .reading {
+            try Task.checkCancellation()
             let keepGoing: Bool = autoreleasepool {
                 guard let sampleBuffer = output.copyNextSampleBuffer() else { return false }
+                onSampleBufferRead?()
                 let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds
                 guard pts.isFinite, let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else {
                     return true
                 }
-                var length = 0
-                var dataPointer: UnsafeMutablePointer<Int8>?
-                guard CMBlockBufferGetDataPointer(
-                    blockBuffer,
-                    atOffset: 0,
-                    lengthAtOffsetOut: nil,
-                    totalLengthOut: &length,
-                    dataPointerOut: &dataPointer
-                ) == kCMBlockBufferNoErr, let ptr = dataPointer, length >= MemoryLayout<Float>.size else {
-                    return true
-                }
-                let floatCount = length / MemoryLayout<Float>.size
-                ptr.withMemoryRebound(to: Float.self, capacity: floatCount) { floats in
-                    for i in 0..<floatCount {
+                withFloat32Samples(in: blockBuffer, scratchBuffer: &scratchBuffer) { floats in
+                    for i in 0..<floats.count {
                         let t = pts + Double(i) / 16_000.0
                         let idx = min(bucketCount - 1, max(0, Int(t / bucketDuration)))
                         let v = Double(floats[i])
@@ -310,9 +439,11 @@ public enum AudioMixHelper {
                 }
                 return true
             }
+            try Task.checkCancellation()
             if !keepGoing { break }
         }
 
+        try Task.checkCancellation()
         return (0..<bucketCount).map { idx in
             guard counts[idx] > 0 else { return 0 }
             return Float(sqrt(sumSquares[idx] / Double(counts[idx])))
@@ -629,70 +760,129 @@ public enum AudioMixHelper {
         targetDBFS: Double,
         preGain: Float = 1.0
     ) async -> Double {
-        guard !audioTracks.isEmpty else { return 0.0 }
+        do {
+            return try await measureLoudnessGainDBThrowing(
+                asset: asset,
+                audioTracks: audioTracks,
+                audioMix: audioMix,
+                targetDBFS: targetDBFS,
+                preGain: preGain
+            )
+        } catch {
+            return 0.0
+        }
+    }
+
+    /// Cancellable primitive measuring integrated pre-mix linear RMS and peak of `audioTracks`
+    /// through `audioMix` scaled by `preGain`, safely handling non-contiguous `CMBlockBuffer`s.
+    static func measurePreMixLoudness(
+        asset: AVAsset,
+        audioTracks: [AVAssetTrack],
+        audioMix: AVAudioMix?,
+        preGain: Float = 1.0,
+        onSampleBufferRead: (@Sendable () -> Void)? = nil
+    ) throws -> PreMixLoudnessMeasurement {
+        try Task.checkCancellation()
+        guard !audioTracks.isEmpty else {
+            return PreMixLoudnessMeasurement(rms: 0, peak: 0)
+        }
         let effectivePreGain = preGain.isFinite ? max(0.0, Double(preGain)) : 1.0
-        guard effectivePreGain > 1e-6 else { return 0.0 }
-        guard let reader = try? AVAssetReader(asset: asset) else { return 0.0 }
+        guard effectivePreGain > 1e-6 else {
+            return PreMixLoudnessMeasurement(rms: 0, peak: 0)
+        }
+        guard let reader = try? AVAssetReader(asset: asset) else {
+            return PreMixLoudnessMeasurement(rms: 0, peak: 0)
+        }
 
         let output = AVAssetReaderAudioMixOutput(audioTracks: audioTracks, audioSettings: pcmMixSettings)
         output.audioMix = audioMix
         output.alwaysCopiesSampleData = false
-        guard reader.canAdd(output) else { return 0.0 }
+        guard reader.canAdd(output) else {
+            return PreMixLoudnessMeasurement(rms: 0, peak: 0)
+        }
         reader.add(output)
-        guard reader.startReading() else { return 0.0 }
+        guard reader.startReading() else {
+            return PreMixLoudnessMeasurement(rms: 0, peak: 0)
+        }
+        defer {
+            if reader.status == .reading {
+                reader.cancelReading()
+            }
+        }
 
         var sumSquares: Double = 0.0
         var totalSamples: Int = 0
         var peak: Float = 0.0
+        var scratchBuffer: [Float] = []
 
         while reader.status == .reading {
+            try Task.checkCancellation()
             let hasMore: Bool = autoreleasepool {
                 guard let buffer = output.copyNextSampleBuffer() else { return false }
+                onSampleBufferRead?()
                 guard let blockBuffer = CMSampleBufferGetDataBuffer(buffer) else { return true }
-
-                var lengthAtOffset = 0
-                var totalLength = 0
-                var dataPointer: UnsafeMutablePointer<Int8>?
-                let status = CMBlockBufferGetDataPointer(
-                    blockBuffer,
-                    atOffset: 0,
-                    lengthAtOffsetOut: &lengthAtOffset,
-                    totalLengthOut: &totalLength,
-                    dataPointerOut: &dataPointer
+                accumulateLoudnessStats(
+                    from: blockBuffer,
+                    scratchBuffer: &scratchBuffer,
+                    sumSquares: &sumSquares,
+                    totalSamples: &totalSamples,
+                    peak: &peak
                 )
-                guard status == kCMBlockBufferNoErr, let rawPtr = dataPointer, totalLength >= MemoryLayout<Float>.size else {
-                    return true
-                }
-
-                let floatCount = totalLength / MemoryLayout<Float>.size
-                rawPtr.withMemoryRebound(to: Float.self, capacity: floatCount) { floatPtr in
-                    var chunkSumSq: Float = 0
-                    vDSP_svesq(floatPtr, 1, &chunkSumSq, vDSP_Length(floatCount))
-                    sumSquares += Double(chunkSumSq)
-                    totalSamples += floatCount
-
-                    var chunkPeak: Float = 0
-                    vDSP_maxmgv(floatPtr, 1, &chunkPeak, vDSP_Length(floatCount))
-                    if chunkPeak > peak {
-                        peak = chunkPeak
-                    }
-                }
                 return true
             }
+            try Task.checkCancellation()
             if !hasMore { break }
         }
 
-        guard totalSamples > 0 else { return 0.0 }
+        try Task.checkCancellation()
+        guard totalSamples > 0 else {
+            return PreMixLoudnessMeasurement(rms: 0, peak: 0)
+        }
         let rms = sqrt(sumSquares / Double(totalSamples)) * effectivePreGain
         let scaledPeak = Double(peak) * effectivePreGain
-        guard rms > 1e-6, scaledPeak > 1e-6 else { return 0.0 }
+        return PreMixLoudnessMeasurement(rms: rms, peak: scaledPeak)
+    }
 
-        let rmsDBFS = 20.0 * log10(rms)
-        let peakDBFS = 20.0 * log10(scaledPeak)
-        let desiredGain = targetDBFS - rmsDBFS
-        let maxSafeGain = -1.0 - peakDBFS
-        let clampedGain = min(desiredGain, maxSafeGain)
-        return min(18.0, max(-24.0, clampedGain))
+    static func accumulateLoudnessStats(
+        from blockBuffer: CMBlockBuffer,
+        scratchBuffer: inout [Float],
+        sumSquares: inout Double,
+        totalSamples: inout Int,
+        peak: inout Float
+    ) {
+        withFloat32Samples(in: blockBuffer, scratchBuffer: &scratchBuffer) { floatBuf in
+            guard let floatPtr = floatBuf.baseAddress, !floatBuf.isEmpty else { return }
+            var chunkSumSq: Float = 0
+            vDSP_svesq(floatPtr, 1, &chunkSumSq, vDSP_Length(floatBuf.count))
+            sumSquares += Double(chunkSumSq)
+            totalSamples += floatBuf.count
+
+            var chunkPeak: Float = 0
+            vDSP_maxmgv(floatPtr, 1, &chunkPeak, vDSP_Length(floatBuf.count))
+            if chunkPeak > peak {
+                peak = chunkPeak
+            }
+        }
+    }
+
+    static func measureLoudnessGainDBThrowing(
+        asset: AVAsset,
+        audioTracks: [AVAssetTrack],
+        audioMix: AVAudioMix?,
+        targetDBFS: Double,
+        preGain: Float = 1.0
+    ) async throws -> Double {
+        let measurement = try measurePreMixLoudness(
+            asset: asset,
+            audioTracks: audioTracks,
+            audioMix: audioMix,
+            preGain: preGain
+        )
+        return computeLoudnessGainDB(
+            rms: measurement.rms,
+            peak: measurement.peak,
+            targetDBFS: targetDBFS
+        )
     }
 
     /// Scales a Float32 PCM `CMSampleBuffer` in-place copy by `gain`, clamping to `[-1, 1]`.

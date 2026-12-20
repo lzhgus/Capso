@@ -7,7 +7,6 @@ import OCRKit
 import SharedKit
 
 struct AnnotationEditorView: View {
-    let initialSourceImage: CGImage
     let document: AnnotationDocument
     let sourceAppName: String?
     let sourceWindowTitle: String?
@@ -21,10 +20,12 @@ struct AnnotationEditorView: View {
     let onDragStarted: () -> Void
     let onDragEnded: () -> Void
     let onCancel: () -> Void
+    /// Internal test seam allowing tests to invoke `applyPreset(_:)` directly.
+    var onRegisterPresetApplier: ((@escaping (AnnotationStylePreset) -> Void) -> Void)? = nil
 
-    /// The working image shown in the canvas. Starts equal to
-    /// `initialSourceImage` and is swapped if a crop commit includes a
-    /// rotate or flip. Annotations live in this image's coordinate space.
+    /// The working image shown in the canvas. Starts equal to the incoming
+    /// `sourceImage` and is swapped if a crop commit includes a rotate or flip.
+    /// Annotations live in this image's coordinate space.
     @State private var sourceImage: CGImage
     @State private var cachedDragFallbackImage: NSImage
     @State private var cachedPresets: [AnnotationStylePreset]
@@ -45,9 +46,9 @@ struct AnnotationEditorView: View {
         onPin: @escaping (CGImage) -> Void,
         onDragStarted: @escaping () -> Void,
         onDragEnded: @escaping () -> Void,
-        onCancel: @escaping () -> Void
+        onCancel: @escaping () -> Void,
+        onRegisterPresetApplier: ((@escaping (AnnotationStylePreset) -> Void) -> Void)? = nil
     ) {
-        self.initialSourceImage = sourceImage
         self.document = document
         self.sourceAppName = sourceAppName
         self.sourceWindowTitle = sourceWindowTitle
@@ -61,9 +62,10 @@ struct AnnotationEditorView: View {
         self.onDragStarted = onDragStarted
         self.onDragEnded = onDragEnded
         self.onCancel = onCancel
+        self.onRegisterPresetApplier = onRegisterPresetApplier
         self._sourceImage = State(initialValue: sourceImage)
         self._cachedDragFallbackImage = State(
-            initialValue: NSImage(cgImage: sourceImage, size: NSSize(width: sourceImage.width, height: sourceImage.height))
+            initialValue: AnnotationDragController.makeDragThumbnail(from: sourceImage)
         )
         let savedPresetsData = UserDefaults.standard.data(forKey: "annotationStylePresets") ?? Data()
         self._cachedPresets = State(initialValue: AnnotationStylePreset.decodeList(savedPresetsData))
@@ -149,27 +151,26 @@ struct AnnotationEditorView: View {
     @State private var beautifySettings: BeautifySettings
     @State private var beautifyPersistence = BeautifyStylePersistenceDebouncer()
     @State private var showBeautifyPanel = false
-    @State private var refreshTrigger = 0
+    /// Monotonic edit version for export staleness guards and canvas expansion recalculation.
+    @State private var editRevision = 0
+    /// Monotonic counter for genuine external full-canvas redraws (e.g. Undo/Redo).
+    @State private var externalRedrawRevision = 0
+    /// Targeted local invalidations for external style/selection edits.
+    @State private var localInvalidation: AnnotationLocalInvalidation?
+    @State private var invalidationMailbox = AnnotationInvalidationMailbox()
+    @State private var isAdjustingSizeSlider = false
     @State private var zoomScale: CGFloat
     @State private var canvasViewportSize: CGSize = .zero
     @State private var isCropMode = false
     @State private var outputSize: CGSize?
     @State private var commitEditingTrigger = 0
-    private let dragFileStore = QuickAccessDragFileStore.shared
-    @State private var dragFileID = UUID()
-    @State private var dragRenderCache: DragRenderCache?
+    @State private var dragController = AnnotationDragController()
     @State private var liquidGlassBackdropCache: LiquidGlassBackdropCache?
     @State private var liquidGlassSourceVersion = 0
     @State private var activeCropRect: CGRect?
     @State private var exportController: AnnotationExportController
-    /// Cached text line bounding boxes for smart highlighter snapping.
-    @State private var textRegions: [CGRect] = []
-
-    private struct DragRenderCache {
-        let renderedImage: CGImage
-        let previewImage: NSImage
-        var fileURL: URL?
-    }
+    /// On-demand, cancellable OCR text-line loader for smart highlighter snapping.
+    @State private var ocrLoader = HighlighterTextRegionLoader()
 
     private struct LiquidGlassBackdropCache {
         let sourceImage: CGImage
@@ -197,13 +198,14 @@ struct AnnotationEditorView: View {
         let canUndo: Bool
         let canRedo: Bool
         let cropRect: CGRect?
-        let refreshTrigger: Int
+        let editRevision: Int
         let beautifySettings: BeautifySettings
         let outputSize: CGSize?
     }
 
     /// The image, grown to hold annotations drawn past its edges. A crop turns growing off.
     private var canvasRect: CGRect {
+        _ = editRevision
         let imageSize = CGSize(width: sourceImage.width, height: sourceImage.height)
         guard document.cropRect == nil else { return CGRect(origin: .zero, size: imageSize) }
         return AnnotationRenderer.canvasRect(imageSize: imageSize, objects: document.objects)
@@ -368,16 +370,22 @@ struct AnnotationEditorView: View {
         }
         .onAppear {
             exportController.markActive()
+            dragController.markActive()
+            ocrLoader.markActive()
+            onRegisterPresetApplier?(applyPreset)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { notification in
             if exportController.handleWindowWillClose(notification.object as? NSWindow) {
                 flushPendingBeautifyChanges()
+                ocrLoader.cancel()
+                dragController.close()
             }
         }
         .onDisappear {
             exportController.cancel()
             flushPendingBeautifyChanges()
-            invalidateDragCache()
+            ocrLoader.cancel()
+            dragController.close()
         }
     }
 
@@ -417,11 +425,41 @@ struct AnnotationEditorView: View {
         case .switchToSelectTool:
             switchToSelectTool()
         case .clearSelection:
-            document.clearSelection()
-            refreshTrigger += 1
+            clearSelectionLocally()
         case .none:
             break
         }
+    }
+
+    private func clearSelectionLocally() {
+        let previousDynamicBounds = document.selectedObject.map {
+            AnnotationCanvasNSView.interactiveBounds(
+                for: $0,
+                isSelected: true,
+                zoomScale: zoomScale
+            )
+        }
+        document.clearSelection()
+        guard let previousDynamicBounds else { return }
+        emitLocalInvalidation(dynamicPrevious: previousDynamicBounds)
+    }
+
+    private func emitLocalInvalidation(
+        staticPrevious: CGRect? = nil,
+        staticCurrent: CGRect? = nil,
+        dynamicPrevious: CGRect? = nil,
+        dynamicCurrent: CGRect? = nil,
+        requiresFullStaticCanvas: Bool = false,
+        requiresFullDynamicCanvas: Bool = false
+    ) {
+        localInvalidation = invalidationMailbox.enqueue(
+            staticPrevious: staticPrevious,
+            staticCurrent: staticCurrent,
+            dynamicPrevious: dynamicPrevious,
+            dynamicCurrent: dynamicCurrent,
+            requiresFullStaticCanvas: requiresFullStaticCanvas,
+            requiresFullDynamicCanvas: requiresFullDynamicCanvas
+        )
     }
 
     private var cropEditor: some View {
@@ -486,17 +524,24 @@ struct AnnotationEditorView: View {
             isEditingText: isEditingText,
             canUndo: document.canUndo,
             canRedo: document.canRedo,
-            onUndo: { document.undo(); handleDocumentChanged() },
-            onRedo: { document.redo(); handleDocumentChanged() },
+            onUndo: {
+                document.undo()
+                handleExternalDocumentMutation()
+            },
+            onRedo: {
+                document.redo()
+                handleExternalDocumentMutation()
+            },
             onSave: { save() },
             onCopy: { copy() },
             onPin: { pin() },
             dragThumbnail: dragFallbackImage,
-            onDragFileURL: dragFileURL,
-            onDragPreviewImage: dragPreviewImage,
-            onDragStarted: onDragStarted,
-            onDragEnded: onDragEnded,
+            dragController: dragController,
+            onPrepareDrag: prepareDragIfNeeded,
+            onDragStarted: handleDragStarted,
+            onDragEnded: handleDragEnded,
             isDragDisabled: isEditingText,
+            onSizeSliderEditingChanged: handleSizeSliderEditingChanged,
             onCancel: {
                 flushPendingBeautifyChanges()
                 onCancel()
@@ -570,14 +615,17 @@ struct AnnotationEditorView: View {
             textGlyphStrokeColor: textGlyphStrokeColor,
             zoomScale: zoomScale,
             canvasOrigin: canvasRect.origin,
-            refreshTrigger: refreshTrigger,
-            textRegions: textRegions,
+            refreshTrigger: externalRedrawRevision,
+            textRegions: ocrLoader.textRegions,
             commitEditingTrigger: commitEditingTrigger,
             isInteractionDisabled: exportController.isInteractionLocked,
             onDocumentChanged: handleDocumentChanged,
             onSwitchToSelect: switchToSelectTool,
             onTextEditingStarted: handleTextEditingStarted,
-            onTextEditingEnded: handleTextEditingEnded
+            onTextEditingEnded: handleTextEditingEnded,
+            localInvalidation: localInvalidation,
+            invalidationMailbox: invalidationMailbox,
+            isAdjustingStyle: isAdjustingSizeSlider
         )
         .frame(width: canvasRect.width * zoomScale, height: canvasRect.height * zoomScale)
         .offset(x: cropOffsetX, y: cropOffsetY)
@@ -587,9 +635,15 @@ struct AnnotationEditorView: View {
             alignment: .topLeading
         )
         .clipped()
-        .clipShape(RoundedRectangle(cornerRadius: canvasCornerRadius, style: .continuous))
-        .shadow(color: canvasShadowColor, radius: canvasShadowRadius, y: canvasShadowOffsetY)
-        .padding(previewOuterInset)
+        .modifier(BeautifyCanvasDecorationModifier(
+            isEnabled: beautifySettings.isEnabled,
+            cornerRadius: canvasCornerRadius,
+            shadowEnabled: beautifySettings.shadowEnabled,
+            shadowColor: canvasShadowColor,
+            shadowRadius: canvasShadowRadius,
+            shadowOffsetY: canvasShadowOffsetY,
+            outerInset: previewOuterInset
+        ))
     }
 
     private var zoomBar: some View {
@@ -642,10 +696,12 @@ struct AnnotationEditorView: View {
         Binding(
             get: { beautifySettings },
             set: { newValue in
+                guard newValue != beautifySettings else { return }
                 beautifySettings = newValue
-                beautifyPersistence.schedule(newValue) {
-                    invalidateDragCache()
-                }
+                // Bump drag revision immediately so persistence debouncing
+                // never delays invalidating a stale drag cache.
+                invalidateDragCache()
+                beautifyPersistence.schedule(newValue)
             }
         )
     }
@@ -678,11 +734,10 @@ struct AnnotationEditorView: View {
     private func commitCrop(newImage: CGImage?, newRect: CGRect?, newOutputSize: CGSize?) {
         if let newImage {
             sourceImage = newImage
+            liquidGlassBackdropCache = nil
             liquidGlassSourceVersion += 1
-            cachedDragFallbackImage = NSImage(
-                cgImage: newImage,
-                size: NSSize(width: newImage.width, height: newImage.height)
-            )
+            cachedDragFallbackImage = AnnotationDragController.makeDragThumbnail(from: newImage)
+            ocrLoader.bindSourceImage(newImage)
             document.replaceImage(size: CGSize(width: newImage.width, height: newImage.height))
             document.setCropRect(newRect)
         } else {
@@ -691,7 +746,11 @@ struct AnnotationEditorView: View {
         activeCropRect = document.cropRect
         outputSize = newOutputSize
         isCropMode = false
+        editRevision += 1
         invalidateDragCache()
+        if newImage != nil {
+            ocrLoader.loadIfNeeded(for: sourceImage, tool: currentTool)
+        }
     }
 
     private func handleCanvasAppear(size: CGSize) {
@@ -703,20 +762,16 @@ struct AnnotationEditorView: View {
         if strokePattern != savedStrokePattern {
             strokePattern = savedStrokePattern
         }
-        Task {
-            if let regions = try? await OCRProcessFallback.recognize(
-                image: sourceImage, level: .fast, detectURLs: false
-            ) {
-                textRegions = regions.map(\.boundingBox)
-            }
-        }
+        ocrLoader.markActive()
+        ocrLoader.loadIfNeeded(for: sourceImage, tool: currentTool)
     }
 
     private func handleToolChange(oldTool: AnnotationTool, newTool: AnnotationTool) {
-        document.clearSelection()
+        clearSelectionLocally()
         persistWidth(lineWidth, for: oldTool)
         lineWidth = pendingPresetWidth ?? savedWidth(for: newTool)
         pendingPresetWidth = nil
+        ocrLoader.loadIfNeeded(for: sourceImage, tool: newTool)
     }
 
     private var presets: [AnnotationStylePreset] { cachedPresets }
@@ -734,8 +789,9 @@ struct AnnotationEditorView: View {
     }
 
     private func applyPreset(_ preset: AnnotationStylePreset) {
-        // Switching tools deselects anyway; doing it first keeps a selection from being half restyled.
-        if preset.annotationTool != currentTool { document.clearSelection() }
+        // Switching tools deselects anyway; doing it first keeps a selection from being half restyled
+        // while still emitting the dynamic-layer invalidation for the deselected chrome.
+        if preset.annotationTool != currentTool { clearSelectionLocally() }
         currentColor = preset.color
         filled = preset.filled
         strokePattern = preset.pattern
@@ -771,12 +827,32 @@ struct AnnotationEditorView: View {
         if activeCropRect != document.cropRect {
             activeCropRect = document.cropRect
         }
-        refreshTrigger += 1
+        // Canvas-internal edits already invalidated their exact local dirty rects;
+        // bump only `editRevision` (not `externalRedrawRevision`) so `updateNSView`
+        // does not trigger a redundant full-canvas redraw.
+        editRevision += 1
         invalidateDragCache()
     }
 
+    private func handleExternalDocumentMutation() {
+        if activeCropRect != document.cropRect {
+            activeCropRect = document.cropRect
+        }
+        editRevision += 1
+        externalRedrawRevision += 1
+        invalidateDragCache()
+    }
+
+    private func handleSizeSliderEditingChanged(_ isEditing: Bool) {
+        isAdjustingSizeSlider = isEditing
+        if !isEditing, let pixelate = document.selectedObject as? PixelateObject {
+            let bounds = AnnotationCanvasNSView.renderBounds(for: pixelate)
+            emitLocalInvalidation(staticPrevious: bounds, staticCurrent: bounds)
+        }
+    }
+
     private func switchToSelectTool() {
-        document.clearSelection()
+        clearSelectionLocally()
         currentTool = .select
     }
 
@@ -836,6 +912,12 @@ struct AnnotationEditorView: View {
     /// Update the selected object's style when color/lineWidth/filled changes
     private func updateSelectedStyle() {
         if let obj = document.selectedObject {
+            let oldStaticBounds = AnnotationCanvasNSView.renderBounds(for: obj)
+            let oldDynamicBounds = AnnotationCanvasNSView.interactiveBounds(
+                for: obj,
+                isSelected: true,
+                zoomScale: zoomScale
+            )
             if let pixelate = obj as? PixelateObject {
                 pixelate.blockSize = lineWidth
                 pixelate.mode = redactionMode
@@ -851,7 +933,19 @@ struct AnnotationEditorView: View {
             } else {
                 obj.style = currentStyle
             }
-            refreshTrigger += 1
+            let newStaticBounds = AnnotationCanvasNSView.renderBounds(for: obj)
+            let newDynamicBounds = AnnotationCanvasNSView.interactiveBounds(
+                for: obj,
+                isSelected: true,
+                zoomScale: zoomScale
+            )
+            editRevision += 1
+            emitLocalInvalidation(
+                staticPrevious: oldStaticBounds,
+                staticCurrent: newStaticBounds,
+                dynamicPrevious: oldDynamicBounds,
+                dynamicCurrent: newDynamicBounds
+            )
             invalidateDragCache()
         }
     }
@@ -859,7 +953,7 @@ struct AnnotationEditorView: View {
     private func makeRenderSnapshot() -> RenderSnapshot {
         RenderSnapshot(
             sourceImage: sourceImage,
-            objects: document.objects.map { $0.copy() },
+            objects: document.objects.map { $0.copyForRendering() },
             cropRect: document.cropRect,
             beautifySettings: beautifySettings.resolvedForBackgroundRendering(),
             outputSize: outputSize
@@ -888,66 +982,32 @@ struct AnnotationEditorView: View {
         return ImageUtilities.resized(rendered, width: width, height: height) ?? rendered
     }
 
-    private func renderedOutputImage() -> CGImage? {
-        Self.renderOutputImage(from: makeRenderSnapshot())
-    }
-
-    private func dragFileURL() -> URL? {
-        guard !isEditingText else {
-            return nil
-        }
+    private func prepareDragIfNeeded() {
+        guard !isEditingText else { return }
         flushPendingBeautifyChanges()
-        if let fileURL = dragRenderCache?.fileURL,
-           FileManager.default.isReadableFile(atPath: fileURL.path) {
-            return fileURL
-        }
-        guard var cache = dragRenderCache ?? makeDragRenderCache() else {
-            return nil
-        }
-
-        do {
-            let fileURL = try dragFileStore.fileURL(
-                for: cache.renderedImage,
-                id: dragFileID,
-                output: screenshotOutput,
-                date: captureDate,
-                sourceAppName: sourceAppName,
-                sourceWindowTitle: sourceWindowTitle,
-                template: screenshotFilenameTemplate
-            )
-            cache.fileURL = fileURL
-            dragRenderCache = cache
-            return fileURL
-        } catch {
-            return nil
-        }
+        dragController.prepareIfNeeded(
+            makeSnapshot: { makeRenderSnapshot() },
+            render: { snapshot in Self.renderOutputImage(from: snapshot) },
+            output: screenshotOutput,
+            date: captureDate,
+            sourceAppName: sourceAppName,
+            sourceWindowTitle: sourceWindowTitle,
+            template: screenshotFilenameTemplate
+        )
     }
 
-    private func dragPreviewImage() -> NSImage? {
-        guard !isEditingText else { return nil }
-        flushPendingBeautifyChanges()
-        return (dragRenderCache ?? makeDragRenderCache())?.previewImage
+    private func handleDragStarted(_ fileID: UUID) {
+        dragController.handleDragStarted(fileID: fileID)
+        onDragStarted()
     }
 
-    private func makeDragRenderCache() -> DragRenderCache? {
-        guard let rendered = renderedOutputImage() else { return nil }
-        let previewImage = NSImage(cgImage: rendered, size: NSSize(width: rendered.width, height: rendered.height))
-        let cache = DragRenderCache(renderedImage: rendered, previewImage: previewImage)
-        dragRenderCache = cache
-        return cache
+    private func handleDragEnded(_ didDrop: Bool, _ fileID: UUID) {
+        dragController.handleDragEnded(didDrop: didDrop, fileID: fileID)
+        onDragEnded()
     }
 
     private func invalidateDragCache() {
-        guard let existingCache = dragRenderCache else { return }
-        let previousID = dragFileID
-        dragRenderCache = nil
-        dragFileID = UUID()
-        if existingCache.fileURL != nil {
-            let store = dragFileStore
-            Task.detached(priority: .utility) {
-                try? store.removeFile(for: previousID)
-            }
-        }
+        dragController.invalidate()
     }
 
     private func currentExportEditRevision() -> ExportEditRevision {
@@ -957,7 +1017,7 @@ struct AnnotationEditorView: View {
             canUndo: document.canUndo,
             canRedo: document.canRedo,
             cropRect: document.cropRect,
-            refreshTrigger: refreshTrigger,
+            editRevision: editRevision,
             beautifySettings: beautifySettings,
             outputSize: outputSize
         )
@@ -1143,5 +1203,288 @@ private struct AnnotationWindowAccessor: NSViewRepresentable {
             super.viewDidMoveToWindow()
             onWindowChange?(window)
         }
+    }
+}
+
+/// Applies Beautify rounded-corner clipping, shadow, and outer inset only when
+/// Beautify is enabled, removing unnecessary clip/shadow modifier overhead when
+/// Beautify is off while preserving transparent-image alpha shadows when enabled.
+private struct BeautifyCanvasDecorationModifier: ViewModifier {
+    let isEnabled: Bool
+    let cornerRadius: CGFloat
+    let shadowEnabled: Bool
+    let shadowColor: Color
+    let shadowRadius: CGFloat
+    let shadowOffsetY: CGFloat
+    let outerInset: CGFloat
+
+    func body(content: Content) -> some View {
+        if isEnabled {
+            if shadowEnabled {
+                content
+                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                    .shadow(color: shadowColor, radius: shadowRadius, y: shadowOffsetY)
+                    .padding(outerInset)
+            } else {
+                content
+                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                    .padding(outerInset)
+            }
+        } else {
+            content
+        }
+    }
+}
+
+/// Manages cancellable off-main-thread rendering, disk encoding, thumbnail
+/// generation, revision tracking, and drop-vs-cancel temporary file lifecycle
+/// for `AnnotationEditorView`'s drag handle.
+@MainActor
+@Observable
+final class AnnotationDragController {
+    struct PreparedDrag: Equatable {
+        let revision: Int
+        let fileID: UUID
+        let fileURL: URL
+        let thumbnail: NSImage
+
+        static func == (lhs: PreparedDrag, rhs: PreparedDrag) -> Bool {
+            lhs.revision == rhs.revision
+                && lhs.fileID == rhs.fileID
+                && lhs.fileURL == rhs.fileURL
+        }
+    }
+
+    nonisolated static let maxThumbnailPixelDimension: CGFloat = 480
+
+    @ObservationIgnored private let dragFileStore: QuickAccessDragFileStore
+    private(set) var revision: Int = 0
+    private(set) var preparedDrag: PreparedDrag?
+
+    @ObservationIgnored private var preparationTask: Task<Void, Never>?
+    @ObservationIgnored private var preparingRevision: Int?
+    @ObservationIgnored private var preparingFileID: UUID?
+    @ObservationIgnored private var activeDragFileID: UUID?
+    @ObservationIgnored private var deliveredFileIDs: Set<UUID> = []
+    @ObservationIgnored private var isClosed = false
+    /// Invoked directly on `@MainActor` when preparation finishes for the current
+    /// revision so an in-progress mouse drag can start immediately without waiting
+    /// for a SwiftUI layout pass.
+    @ObservationIgnored var onPreparedReady: ((PreparedDrag) -> Void)?
+
+    init(dragFileStore: QuickAccessDragFileStore = .shared) {
+        self.dragFileStore = dragFileStore
+    }
+
+    var isPreparing: Bool {
+        preparationTask != nil
+    }
+
+    func markActive() {
+        isClosed = false
+    }
+
+    /// Returns the cached drag payload only when it matches the current revision
+    /// and its backing file is still readable on disk.
+    func readyDragForCurrentRevision() -> PreparedDrag? {
+        guard !isClosed,
+              let preparedDrag,
+              preparedDrag.revision == revision,
+              FileManager.default.isReadableFile(atPath: preparedDrag.fileURL.path) else {
+            return nil
+        }
+        return preparedDrag
+    }
+
+    /// Starts (or reuses) a cancellable background preparation for the current
+    /// revision. The full-resolution rendered `CGImage` is released immediately
+    /// after encoding and thumbnail generation; only `revision + URL + thumbnail`
+    /// are retained in memory.
+    func prepareIfNeeded<Snapshot: Sendable>(
+        makeSnapshot: () -> Snapshot?,
+        render: @escaping @Sendable (Snapshot) -> CGImage?,
+        output: ScreenshotOutputOptions,
+        date: Date,
+        sourceAppName: String?,
+        sourceWindowTitle: String?,
+        template: String?
+    ) {
+        guard !isClosed else { return }
+        if let existing = readyDragForCurrentRevision() {
+            onPreparedReady?(existing)
+            return
+        }
+        if preparingRevision == revision, preparationTask != nil {
+            return
+        }
+        guard let snapshot = makeSnapshot() else { return }
+
+        let targetRevision = revision
+        let fileID = UUID()
+        let store = dragFileStore
+
+        preparationTask?.cancel()
+        preparingRevision = targetRevision
+        preparingFileID = fileID
+
+        preparationTask = Task { @MainActor [weak self] in
+            let work = Task.detached(priority: .userInitiated) { () -> (URL, CGImage)? in
+                guard !Task.isCancelled else { return nil }
+                guard let rendered = render(snapshot) else { return nil }
+                guard !Task.isCancelled else { return nil }
+                let thumbnailCG = Self.makeThumbnailCGImage(
+                    from: rendered,
+                    maxPixelDimension: Self.maxThumbnailPixelDimension
+                ) ?? rendered
+                guard !Task.isCancelled else { return nil }
+                let fileURL = try? await store.prepareFileURL(
+                    for: rendered,
+                    id: fileID,
+                    output: output,
+                    date: date,
+                    sourceAppName: sourceAppName,
+                    sourceWindowTitle: sourceWindowTitle,
+                    template: template,
+                    priority: .userInitiated
+                )
+                guard let fileURL else { return nil }
+                return (fileURL, thumbnailCG)
+            }
+
+            let result = await withTaskCancellationHandler {
+                await work.value
+            } onCancel: {
+                work.cancel()
+            }
+
+            guard let self else {
+                Task.detached(priority: .utility) {
+                    try? await store.removeFileAsync(for: fileID)
+                }
+                return
+            }
+
+            if self.preparingFileID == fileID {
+                self.preparingRevision = nil
+                self.preparingFileID = nil
+                self.preparationTask = nil
+            }
+
+            guard !Task.isCancelled,
+                  !self.isClosed,
+                  self.revision == targetRevision,
+                  let (fileURL, thumbnailCG) = result else {
+                if self.activeDragFileID != fileID,
+                   !self.deliveredFileIDs.contains(fileID) {
+                    Task.detached(priority: .utility) {
+                        try? await store.removeFileAsync(for: fileID)
+                    }
+                }
+                return
+            }
+
+            let thumbnail = NSImage(
+                cgImage: thumbnailCG,
+                size: NSSize(width: thumbnailCG.width, height: thumbnailCG.height)
+            )
+            let prepared = PreparedDrag(
+                revision: targetRevision,
+                fileID: fileID,
+                fileURL: fileURL,
+                thumbnail: thumbnail
+            )
+            self.preparedDrag = prepared
+            self.onPreparedReady?(prepared)
+        }
+    }
+
+    func invalidate() {
+        revision += 1
+        preparationTask?.cancel()
+        preparationTask = nil
+        preparingRevision = nil
+        preparingFileID = nil
+
+        if let existing = preparedDrag {
+            preparedDrag = nil
+            if existing.fileID != activeDragFileID, !deliveredFileIDs.contains(existing.fileID) {
+                let store = dragFileStore
+                let fileID = existing.fileID
+                Task.detached(priority: .utility) {
+                    try? await store.removeFileAsync(for: fileID)
+                }
+            }
+        }
+    }
+
+    func handleDragStarted(fileID: UUID) {
+        activeDragFileID = fileID
+    }
+
+    func handleDragEnded(didDrop: Bool, fileID: UUID) {
+        if activeDragFileID == fileID {
+            activeDragFileID = nil
+        }
+
+        if didDrop {
+            // Drop succeeded: keep the file on disk for the receiver app and
+            // relinquish only our in-memory cache pin.
+            deliveredFileIDs.insert(fileID)
+            dragFileStore.releaseCacheEntry(for: fileID)
+            if preparedDrag?.fileID == fileID {
+                preparedDrag = nil
+            }
+        } else {
+            // Drag cancelled: remove the temporary file and clear the entry.
+            if preparedDrag?.fileID == fileID {
+                preparedDrag = nil
+            }
+            if !deliveredFileIDs.contains(fileID) {
+                let store = dragFileStore
+                Task.detached(priority: .utility) {
+                    try? await store.removeFileAsync(for: fileID)
+                }
+            }
+        }
+    }
+
+    func close() {
+        isClosed = true
+        invalidate()
+    }
+
+    nonisolated static func makeThumbnailCGImage(
+        from image: CGImage,
+        maxPixelDimension: CGFloat = maxThumbnailPixelDimension
+    ) -> CGImage? {
+        let srcW = CGFloat(image.width)
+        let srcH = CGFloat(image.height)
+        guard srcW > 0, srcH > 0, maxPixelDimension > 0 else { return nil }
+        let longest = max(srcW, srcH)
+        let scale = longest > maxPixelDimension ? (maxPixelDimension / longest) : 1.0
+        let dstW = max(1, Int((srcW * scale).rounded()))
+        let dstH = max(1, Int((srcH * scale).rounded()))
+        guard let ctx = CGContext(
+            data: nil,
+            width: dstW,
+            height: dstH,
+            bitsPerComponent: 8,
+            bytesPerRow: dstW * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ) else {
+            return nil
+        }
+        ctx.interpolationQuality = .medium
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: dstW, height: dstH))
+        return ctx.makeImage()
+    }
+
+    static func makeDragThumbnail(
+        from image: CGImage,
+        maxPixelDimension: CGFloat = maxThumbnailPixelDimension
+    ) -> NSImage {
+        let cg = makeThumbnailCGImage(from: image, maxPixelDimension: maxPixelDimension) ?? image
+        return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
     }
 }

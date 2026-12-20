@@ -10,12 +10,19 @@ public enum AudioIssue: Sendable, Equatable {
 
 /// Fed from the recording queue; reports each audio problem at most once per recording.
 final class AudioActivityMonitor: @unchecked Sendable {
+    enum MicrophonePeakSample: Sendable, Equatable {
+        case measured(Float)
+        case unknownFormat
+        case skipped
+    }
+
     static let silenceThresholdDecibels: Float = -80
     static let silenceWindow: TimeInterval = 8
     static let stallTimeout: TimeInterval = 5
 
     private let lock = NSLock()
     private var startTime: Date?
+    private var pausedAt: Date?
     private var lastMicrophoneBuffer: Date?
     private var lastSystemAudioBuffer: Date?
     private var microphoneHeard = false
@@ -24,6 +31,7 @@ final class AudioActivityMonitor: @unchecked Sendable {
     func start(expectMicrophone: Bool, expectSystemAudio: Bool, at time: Date) {
         lock.withLock {
             startTime = time
+            pausedAt = nil
             lastMicrophoneBuffer = expectMicrophone ? time : nil
             lastSystemAudioBuffer = expectSystemAudio ? time : nil
             microphoneHeard = false
@@ -31,24 +39,66 @@ final class AudioActivityMonitor: @unchecked Sendable {
         }
     }
 
+    func pause(at time: Date) {
+        lock.withLock {
+            guard startTime != nil, pausedAt == nil else { return }
+            pausedAt = time
+        }
+    }
+
+    func resume(at time: Date) {
+        lock.withLock {
+            guard let pauseStart = pausedAt else { return }
+            let delta = max(0, time.timeIntervalSince(pauseStart))
+            if let start = startTime {
+                startTime = start.addingTimeInterval(delta)
+            }
+            if let lastMic = lastMicrophoneBuffer {
+                lastMicrophoneBuffer = lastMic.addingTimeInterval(delta)
+            }
+            if let lastSys = lastSystemAudioBuffer {
+                lastSystemAudioBuffer = lastSys.addingTimeInterval(delta)
+            }
+            pausedAt = nil
+        }
+    }
+
     var needsMicrophonePeak: Bool {
-        lock.withLock { !microphoneHeard }
+        lock.withLock { pausedAt == nil && !microphoneHeard && !reported.contains(.microphoneSilent) }
     }
 
     func microphoneBuffer(peakDecibels: Float?, at time: Date) {
+        let sample: MicrophonePeakSample = peakDecibels.map { .measured($0) } ?? .unknownFormat
+        microphoneBuffer(peak: sample, at: time)
+    }
+
+    func microphoneBuffer(peak: MicrophonePeakSample, at time: Date) {
         lock.withLock {
+            guard pausedAt == nil else { return }
             lastMicrophoneBuffer = time
-            if (peakDecibels ?? 0) > Self.silenceThresholdDecibels { microphoneHeard = true }
+            switch peak {
+            case .measured(let decibels):
+                if decibels > Self.silenceThresholdDecibels {
+                    microphoneHeard = true
+                }
+            case .unknownFormat:
+                microphoneHeard = true
+            case .skipped:
+                break
+            }
         }
     }
 
     func systemAudioBuffer(at time: Date) {
-        lock.withLock { lastSystemAudioBuffer = time }
+        lock.withLock {
+            guard pausedAt == nil else { return }
+            lastSystemAudioBuffer = time
+        }
     }
 
     func newIssues(at now: Date) -> [AudioIssue] {
         lock.withLock {
-            guard let startTime else { return [] }
+            guard let startTime, pausedAt == nil else { return [] }
             var issues: [AudioIssue] = []
             if let last = lastMicrophoneBuffer {
                 if now.timeIntervalSince(last) > Self.stallTimeout {

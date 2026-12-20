@@ -1223,6 +1223,45 @@ final class MetalPreviewRendererTests: XCTestCase {
         )
     }
 
+    func testSubtitleTextOnlyEditsDoNotRebuildSubtitleTimelineIndex() throws {
+        let player = StubCurrentTimePlayer()
+        player.stubbedTime = CMTime(seconds: 1.5, preferredTimescale: 600)
+        let output = StubVideoOutput(pixelBufferAttributes: nil)
+        guard let renderer = MetalPreviewRenderer(player: player, videoOutput: output) else {
+            throw XCTSkip("Metal is unavailable")
+        }
+        defer { renderer.teardown() }
+
+        let cue1 = SubtitleCue(startTime: 0.0, endTime: 2.0, primaryText: "First")
+        let cue2 = SubtitleCue(startTime: 2.5, endTime: 4.5, primaryText: "Second")
+        let style = SubtitleStyle.default
+
+        // 1. Initial load builds SubtitleTimelineIndex once.
+        XCTAssertTrue(renderer.updateSubtitles(cues: [cue1, cue2], style: style, timingRevision: 0, textRevision: 0))
+        XCTAssertEqual(renderer.subtitleIndexRebuildCount, 1)
+
+        // 2. Identical revisions short-circuit in O(1) without dirtying or rebuilding.
+        XCTAssertFalse(renderer.updateSubtitles(cues: [cue1, cue2], style: style, timingRevision: 0, textRevision: 0))
+        XCTAssertEqual(renderer.subtitleIndexRebuildCount, 1)
+
+        // 3. Pure text edit bumps textRevision only -> updates text & dirties preview, 0 index rebuilds.
+        var editedCue1 = cue1
+        editedCue1.primaryText = "First (edited)"
+        XCTAssertTrue(renderer.updateSubtitles(cues: [editedCue1, cue2], style: style, timingRevision: 0, textRevision: 1))
+        XCTAssertEqual(renderer.subtitleIndexRebuildCount, 1)
+
+        // 4. Pure text edit without explicit revisions also avoids rebuilding SubtitleTimelineIndex.
+        editedCue1.primaryText = "First (edited again)"
+        XCTAssertTrue(renderer.updateSubtitles(cues: [editedCue1, cue2], style: style))
+        XCTAssertEqual(renderer.subtitleIndexRebuildCount, 1)
+
+        // 5. Timing change bumps timingRevision -> rebuilds SubtitleTimelineIndex.
+        var retimedCue1 = editedCue1
+        retimedCue1.endTime = 2.2
+        XCTAssertTrue(renderer.updateSubtitles(cues: [retimedCue1, cue2], style: style, timingRevision: 1, textRevision: 2))
+        XCTAssertEqual(renderer.subtitleIndexRebuildCount, 2)
+    }
+
     private func makeFourQuadrantPixelBuffer(width: Int, height: Int) throws -> CVPixelBuffer {
         var buffer: CVPixelBuffer?
         let status = CVPixelBufferCreate(

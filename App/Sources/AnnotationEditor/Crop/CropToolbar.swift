@@ -10,6 +10,9 @@ struct CropToolbar: View {
     /// When false (e.g. document already has annotations), the rotate and flip
     /// buttons render disabled with an explanatory tooltip.
     let canTransformImage: Bool
+    /// True while a background rotate/flip transform is running; freezes crop
+    /// controls and Apply while keeping Cancel active.
+    var isTransformingImage: Bool = false
     let onRotateCCW: () -> Void
     let onFlipH: () -> Void
     let onCancel: () -> Void
@@ -37,13 +40,16 @@ struct CropToolbar: View {
 
             ratioMenu
                 .frame(width: 180)
+                .disabled(isTransformingImage)
 
             dimensionField(draft: $widthDraft, field: .width)
+                .disabled(isTransformingImage)
                 .help("Width in pixels")
             Text("×")
                 .foregroundStyle(.secondary)
                 .font(.system(size: 12))
             dimensionField(draft: $heightDraft, field: .height)
+                .disabled(isTransformingImage)
                 .help("Height in pixels")
             Text("px")
                 .foregroundStyle(.secondary)
@@ -87,6 +93,7 @@ struct CropToolbar: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.small)
+            .disabled(isTransformingImage)
             .keyboardShortcut(.defaultAction)
         }
         .padding(.horizontal, 16)
@@ -194,6 +201,7 @@ struct CropToolbar: View {
     }
 
     private func commitDraft(for field: Field) {
+        guard !isTransformingImage else { return }
         let rawW = Int(widthDraft) ?? Int(cropRect.width)
         let rawH = Int(heightDraft) ?? Int(cropRect.height)
 

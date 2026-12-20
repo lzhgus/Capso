@@ -1,5 +1,6 @@
 import AppKit
 import Carbon.HIToolbox
+import os
 import Testing
 @testable import EffectsKit
 
@@ -129,5 +130,48 @@ struct KeystrokeFormatterTests {
             modifierFlags: []
         )
         #expect(!plain.isCommand)
+    }
+
+    @Test("MainRunLoopEventTap off-main deinit deactivates synchronously and dispatches teardown to main thread")
+    func eventTapOffMainDeinitDeactivatesAndDispatchesToMain() async {
+        final class UncheckedBox<T>: @unchecked Sendable {
+            var value: T?
+            init(_ value: T) { self.value = value }
+        }
+
+        let teardownState = OSAllocatedUnfairLock<(called: Bool, onMainThread: Bool)>(
+            initialState: (false, false)
+        )
+        let teardownCompleted = DispatchSemaphore(value: 0)
+
+        let (box, isActive): (UncheckedBox<MainRunLoopEventTap>, @Sendable () -> Bool) = await MainActor.run {
+            let tap = MainRunLoopEventTap()
+            let checkActive = tap.installSyntheticContextForTesting {
+                teardownState.withLock {
+                    $0.called = true
+                    $0.onMainThread = Thread.isMainThread
+                }
+                teardownCompleted.signal()
+            }
+            #expect(checkActive() == true)
+            return (UncheckedBox(tap), checkActive)
+        }
+
+        // Release the sole remaining strong reference on a background queue so `deinit` executes off-main.
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                #expect(!Thread.isMainThread)
+                box.value = nil
+                // Context must already be deactivated synchronously inside `deinit` before main teardown runs.
+                #expect(isActive() == false)
+                _ = teardownCompleted.wait(timeout: .now() + 2.0)
+                continuation.resume()
+            }
+        }
+
+        let snapshot = teardownState.withLock { $0 }
+        #expect(snapshot.called == true)
+        #expect(snapshot.onMainThread == true)
+        #expect(isActive() == false)
     }
 }

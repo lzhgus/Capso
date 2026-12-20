@@ -35,7 +35,7 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
         XCTAssertTrue(window.activatesAppWhenShown)
     }
 
-    func testCoordinatorRoutesClipboardContentToANonactivatingPin() throws {
+    func testCoordinatorRoutesClipboardContentToANonactivatingPin() async throws {
         let suiteName = "PinnedScreenshotWindowPresentationTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
@@ -48,6 +48,7 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
         let existingWindows = Set(NSApp.windows.map(ObjectIdentifier.init))
 
         coordinator.pinFromClipboard(pasteboard: pasteboard)
+        await coordinator.waitForClipboardTasksForTesting()
 
         let window = try XCTUnwrap(NSApp.windows.first {
             $0 is PinnedScreenshotWindow && !existingWindows.contains(ObjectIdentifier($0))
@@ -56,6 +57,27 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
         XCTAssertTrue(window.isVisible)
         XCTAssertTrue(window.styleMask.contains(.nonactivatingPanel))
         XCTAssertFalse(window.activatesAppWhenShown)
+    }
+
+    func testCoordinatorEditClipboardImageDecodesAsynchronously() async throws {
+        let suiteName = "PinnedScreenshotWindowPresentationTests.Edit.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+        let coordinator = CaptureCoordinator(settings: AppSettings(defaults: defaults))
+        let pasteboard = NSPasteboard(
+            name: NSPasteboard.Name("PinnedScreenshotWindowPresentationTests.Edit.\(UUID().uuidString)")
+        )
+        pasteboard.clearContents()
+        let rep = NSBitmapImageRep(cgImage: try makeImage())
+        let pngData = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+        pasteboard.setData(pngData, forType: .png)
+
+        coordinator.editClipboardImage(pasteboard: pasteboard)
+        await coordinator.waitForClipboardTasksForTesting()
+
+        let editorWindow = try XCTUnwrap(coordinator.annotationWindow)
+        defer { editorWindow.close() }
+        XCTAssertTrue(editorWindow.isVisible)
     }
 
     func testPinLockAnnouncesTheNextActionAndCurrentState() throws {
@@ -75,6 +97,55 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
         XCTAssertEqual(button.accessibilityValue() as? String, String(localized: "Locked"))
         _ = button.accessibilityPerformPress()
         XCTAssertFalse(chrome.chromeView.isLocked)
+    }
+
+    func testLockedPinPausesHoverTimerWhileHiddenAndResumesOnUnhide() throws {
+        let before = Set(NSApp.windows.map(ObjectIdentifier.init))
+        let pin = PinnedScreenshotController(
+            image: try makeImage(),
+            anchorRect: nil,
+            activatesApp: false,
+            onCopy: {},
+            onSave: {},
+            onDidClose: { _ in }
+        )
+        pin.show()
+        let chrome = try XCTUnwrap(NSApp.windows.compactMap { $0 as? PinnedScreenshotChromeWindow }
+            .first { !before.contains(ObjectIdentifier($0)) })
+        defer { withExtendedLifetime(pin) { chrome.chromeView.closeButton.performClick(nil) } }
+
+        // Unlocked -> timer inactive.
+        XCTAssertFalse(pin.isHoverTimerActiveForTesting)
+
+        // Lock -> timer active.
+        _ = chrome.chromeView.lockButton.accessibilityPerformPress()
+        XCTAssertTrue(chrome.chromeView.isLocked)
+        XCTAssertTrue(pin.isHoverTimerActiveForTesting)
+
+        // Hide -> timer paused immediately.
+        pin.setHidden(true)
+        XCTAssertTrue(pin.isHidden)
+        XCTAssertFalse(pin.isHoverTimerActiveForTesting)
+
+        // Unhide -> timer resumes cleanly.
+        pin.setHidden(false)
+        XCTAssertFalse(pin.isHidden)
+        XCTAssertTrue(pin.isHoverTimerActiveForTesting)
+
+        // Repeated unhide keeps single valid timer.
+        pin.setHidden(false)
+        XCTAssertTrue(pin.isHoverTimerActiveForTesting)
+
+        // Unlock -> timer stopped.
+        _ = chrome.chromeView.lockButton.accessibilityPerformPress()
+        XCTAssertFalse(chrome.chromeView.isLocked)
+        XCTAssertFalse(pin.isHoverTimerActiveForTesting)
+
+        // Lock then close -> timer stopped.
+        _ = chrome.chromeView.lockButton.accessibilityPerformPress()
+        XCTAssertTrue(pin.isHoverTimerActiveForTesting)
+        chrome.chromeView.closeButton.performClick(nil)
+        XCTAssertFalse(pin.isHoverTimerActiveForTesting)
     }
 
     private func makeImage() throws -> CGImage {

@@ -82,6 +82,95 @@ struct AudioActivityMonitorTests {
         #expect(monitor.needsMicrophonePeak == true)
     }
 
+    @Test("Peak calculation stops after silence warning while stall detection continues")
+    func needsMicrophonePeakStopsAfterSilenceWarning() {
+        let monitor = AudioActivityMonitor()
+        monitor.start(expectMicrophone: true, expectSystemAudio: false, at: t0)
+        feed(monitor, mic: -140, from: 0, to: AudioActivityMonitor.silenceWindow + 0.1)
+
+        #expect(monitor.needsMicrophonePeak == true)
+        #expect(monitor.newIssues(at: t0 + AudioActivityMonitor.silenceWindow) == [.microphoneSilent])
+        #expect(monitor.needsMicrophonePeak == false)
+
+        // Feeding skipped peak samples keeps lastMicrophoneBuffer fresh without re-reporting silence.
+        monitor.microphoneBuffer(peak: .skipped, at: t0 + AudioActivityMonitor.silenceWindow + 2.0)
+        #expect(monitor.newIssues(at: t0 + AudioActivityMonitor.silenceWindow + 4.0).isEmpty)
+
+        // If mic stops arriving for > stallTimeout, stall detection still fires.
+        #expect(monitor.newIssues(at: t0 + AudioActivityMonitor.silenceWindow + 7.5) == [.microphoneStopped])
+    }
+
+    @Test("Pausing beyond stallTimeout and resuming does not trigger false stall or premature silence")
+    func pauseSuspendsStallAndSilenceTimers() {
+        let monitor = AudioActivityMonitor()
+        monitor.start(expectMicrophone: true, expectSystemAudio: true, at: t0)
+        monitor.microphoneBuffer(peak: .measured(-120), at: t0 + 1.0)
+        monitor.systemAudioBuffer(at: t0 + 1.0)
+
+        // Pause at t = 2s for 15s (well over both 5s stall and 8s silence windows).
+        monitor.pause(at: t0 + 2.0)
+        #expect(monitor.newIssues(at: t0 + 10.0).isEmpty)
+
+        monitor.resume(at: t0 + 17.0)
+        // Immediately after resume (effective active time is still ~2s), no false stall or silence!
+        #expect(monitor.newIssues(at: t0 + 17.5).isEmpty)
+
+        // Feeding buffers after resume keeps everything healthy until 8s of active silence accrues.
+        monitor.microphoneBuffer(peak: .measured(-120), at: t0 + 18.0)
+        monitor.systemAudioBuffer(at: t0 + 18.0)
+        #expect(monitor.newIssues(at: t0 + 22.0).isEmpty)
+        // Active elapsed = (23.0 - 15.0) = 8.0s -> silence fires on schedule.
+        monitor.microphoneBuffer(peak: .measured(-120), at: t0 + 22.9)
+        monitor.systemAudioBuffer(at: t0 + 22.9)
+        #expect(monitor.newIssues(at: t0 + 23.0) == [.microphoneSilent])
+    }
+
+    @Test("Late audio buffers arriving while paused do not pollute microphoneHeard or delay stall detection")
+    func lateBuffersWhilePausedAreIgnored() {
+        let monitor = AudioActivityMonitor()
+        monitor.start(expectMicrophone: true, expectSystemAudio: true, at: t0)
+        monitor.microphoneBuffer(peak: .measured(-120), at: t0 + 1.0)
+        monitor.systemAudioBuffer(at: t0 + 1.0)
+
+        // Pause at t = 2s.
+        monitor.pause(at: t0 + 2.0)
+        #expect(monitor.needsMicrophonePeak == false)
+
+        // Simulate late buffers from the stream callback race arriving AFTER pause(at:).
+        monitor.microphoneBuffer(peak: .measured(-10), at: t0 + 10.0)
+        monitor.microphoneBuffer(peak: .unknownFormat, at: t0 + 10.5)
+        monitor.systemAudioBuffer(at: t0 + 11.0)
+
+        // Resume at t = 12s (pause duration = 10s).
+        monitor.resume(at: t0 + 12.0)
+        // microphoneHeard must still be false so silence detection still works.
+        #expect(monitor.needsMicrophonePeak == true)
+
+        // Effective last buffer timestamp shifted from t=1.0 by +10.0 -> t=11.0.
+        // Without ignoring late buffers, last timestamps would have been t=20.5/t=21.0 and delayed stall alerts.
+        // At t = 16.1 (5.1s after shifted last buffer t=11.0), both sources must report stalled on time!
+        let issues = monitor.newIssues(at: t0 + 16.1)
+        #expect(issues.contains(.microphoneStopped))
+        #expect(issues.contains(.systemAudioStopped))
+    }
+
+    @Test("Late audible mic buffer while paused does not suppress microphoneSilent after resume")
+    func lateAudibleMicBufferWhilePausedDoesNotSuppressSilenceWarning() {
+        let monitor = AudioActivityMonitor()
+        monitor.start(expectMicrophone: true, expectSystemAudio: false, at: t0)
+        monitor.microphoneBuffer(peak: .measured(-120), at: t0 + 1.0)
+
+        monitor.pause(at: t0 + 2.0)
+        // Late loud buffer during pause must be ignored.
+        monitor.microphoneBuffer(peak: .measured(-5), at: t0 + 5.0)
+        monitor.resume(at: t0 + 12.0)
+
+        // Feed silent mic buffers after resume until active elapsed reaches silenceWindow (8s -> t = 18.0).
+        monitor.microphoneBuffer(peak: .measured(-120), at: t0 + 14.0)
+        monitor.microphoneBuffer(peak: .measured(-120), at: t0 + 17.5)
+        #expect(monitor.newIssues(at: t0 + 18.0) == [.microphoneSilent])
+    }
+
     @Test("Peak level of float PCM buffers", arguments: [
         (Float(1.0), Float(0)),
         (Float(-0.5), Float(-6.0206)),

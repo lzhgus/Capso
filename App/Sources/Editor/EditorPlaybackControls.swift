@@ -279,7 +279,7 @@ struct EditorPlaybackControls: View {
             .pickerStyle(.menu)
             .controlSize(.small)
             .frame(width: 86)
-            .help(coordinator.recordingText("Export quality preset"))
+            .help(coordinator.gifBudgetAdjustmentNotice ?? coordinator.recordingText("Export quality preset"))
         }
     }
 

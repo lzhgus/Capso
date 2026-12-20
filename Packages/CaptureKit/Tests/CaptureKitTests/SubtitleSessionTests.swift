@@ -177,6 +177,226 @@ struct SubtitleSessionTests {
         #expect(session.stack.height == session.stack.firstFrame.height + session.band.rows.count)
     }
 
+    @Test("SubtitleFrameGate skips identical frames ignoring row padding and forces periodic rechecks")
+    func testSubtitleFrameGateSkipsIdenticalAndPeriodicallyRechecks() throws {
+        var gate = SubtitleFrameGate(forceRecheckInterval: 3)
+        let band1 = makePaddedImage(width: 17, height: 8, paddingBytesPerRow: 12, shade: 120, paddingByte: 0xAA)
+        let band2 = makePaddedImage(width: 17, height: 8, paddingBytesPerRow: 28, shade: 120, paddingByte: 0x55)
+        let bandChanged = makePaddedImage(width: 17, height: 8, paddingBytesPerRow: 12, shade: 120, paddingByte: 0xAA, alteredPixelX: 9)
+
+        let first = gate.shouldRecognize(band1)
+        #expect(first)
+        // Different trailing padding bytes and bytesPerRow, identical visible pixels -> skipped.
+        let second = gate.shouldRecognize(band2)
+        #expect(!second)
+        let third = gate.shouldRecognize(band1)
+        #expect(!third)
+        // 3rd consecutive identical frame triggers periodic forced recheck.
+        let recheck = gate.shouldRecognize(band2)
+        #expect(recheck)
+        // After recheck, counter resets so next identical frame is skipped again.
+        let afterRecheck = gate.shouldRecognize(band1)
+        #expect(!afterRecheck)
+        // Single-pixel change triggers OCR immediately.
+        let changed = gate.shouldRecognize(bandChanged)
+        #expect(changed)
+        // Reset forces next frame to run OCR even if identical.
+        gate.reset()
+        let afterReset = gate.shouldRecognize(bandChanged)
+        #expect(afterReset)
+    }
+
+    @Test("Automatic scan skips OCR on static frames while still advancing position and resetting on seek")
+    func testAutomaticScanSkipsStaticFramesAndResetsOnSeek() async throws {
+        let staticFrame = makeFrame(0.3)
+        let source = SubtitleSource(duration: 2.0, frameInterval: 1 / 30) { _ in staticFrame }
+        let session = try await SubtitleSession(source: source)
+
+        var recognizeCalls = 0
+        // 7 samples (t = 0, 1/3, 2/3, 1, 4/3, 5/3, 2.0) + 1 initial baseline = 8 opportunities.
+        // With forceRecheckInterval = 4: baseline (1) + 4th identical sample (1) = 2 total OCR calls.
+        try await session.scan(frameGateForceRecheckInterval: 4) { _ in
+            recognizeCalls += 1
+            return "Static Line"
+        }
+
+        #expect(session.position == 2.0)
+        #expect(session.stack.strips.isEmpty)
+        #expect(recognizeCalls == 2)
+
+        // Seeking resets both lastCue and frame gate baseline.
+        try await session.seek(to: 0)
+        var afterSeekCalls = 0
+        try await session.scan(frameGateForceRecheckInterval: 10) { _ in
+            afterSeekCalls += 1
+            return "Static Line"
+        }
+        #expect(session.position == 2.0)
+        #expect(afterSeekCalls == 1)
+    }
+
+    @Test("SubtitleFrameGate two-phase evaluation never advances baseline until commit")
+    func testSubtitleFrameGateTwoPhaseDoesNotAdvanceUntilCommit() throws {
+        var gate = SubtitleFrameGate(forceRecheckInterval: 2)
+        let bandA = makePaddedImage(width: 17, height: 8, paddingBytesPerRow: 12, shade: 40, paddingByte: 0xAA)
+        let bandB = makePaddedImage(width: 17, height: 8, paddingBytesPerRow: 12, shade: 180, paddingByte: 0x55)
+
+        gate.seed(with: bandA)
+
+        // Evaluating bandB without committing must keep baseline on bandA.
+        let evalB1 = gate.evaluate(bandB)
+        #expect(evalB1.shouldRecognize)
+        let evalB2 = gate.evaluate(bandB)
+        #expect(evalB2.shouldRecognize, "Uncommitted evaluation must not suppress subsequent identical frames of B")
+
+        // bandA still matches the uncommitted baseline (1st identical -> skip).
+        let evalA1 = gate.evaluate(bandA)
+        #expect(!evalA1.shouldRecognize)
+        // 2nd identical hits forced recheck without committing yet.
+        let evalA2 = gate.evaluate(bandA)
+        #expect(evalA2.shouldRecognize)
+        // If forced recheck is cancelled before commit, next identical frame still triggers recheck.
+        let evalA3 = gate.evaluate(bandA)
+        #expect(evalA3.shouldRecognize)
+        gate.commit(evalA3)
+        // Once committed, recheck counter resets so next identical frame skips.
+        #expect(!gate.evaluate(bandA).shouldRecognize)
+
+        // Committing evalB2 advances baseline to bandB.
+        gate.commit(evalB2)
+        #expect(!gate.evaluate(bandB).shouldRecognize)
+        #expect(gate.evaluate(bandA).shouldRecognize)
+    }
+
+    @Test("Cancelling automatic scan before commit does not skip a short subtitle on restart")
+    func testCancelledScanBeforeCommitDoesNotSkipShortSubtitleOnRestart() async throws {
+        let frameA = makeFrame(0.2)
+        let frameB = makeFrame(0.8)
+        var step = 0
+        let source = SubtitleSource(duration: nil, frameInterval: 0) { _ in
+            step += 1
+            return frameB
+        }
+        let session = try await SubtitleSession(source: source, firstFrame: frameA)
+
+        // First scan cancels inside recognize(B) before compact strip/append can commit.
+        var firstScanOCRCalls = 0
+        let cancelledScan = Task {
+            try await session.scan(frameGateForceRecheckInterval: 10) { strip in
+                firstScanOCRCalls += 1
+                let shade = NSBitmapImageRep(cgImage: strip).colorAt(x: 0, y: 0)!.redComponent
+                if shade < 0.5 { return "Line A" }
+                withUnsafeCurrentTask { $0?.cancel() }
+                return "Line B"
+            }
+        }
+        do {
+            try await cancelledScan.value
+            Issue.record("Expected first scan to cancel before committing Line B")
+        } catch is CancellationError {}
+        #expect(firstScanOCRCalls == 2)
+        #expect(session.stack.strips.isEmpty)
+
+        // Immediately restarting on the same band while B is still on screen must
+        // recognize and append B exactly once instead of skipping it.
+        let resumedScan = Task {
+            try await session.scan(frameGateForceRecheckInterval: 10) { strip in
+                let shade = NSBitmapImageRep(cgImage: strip).colorAt(x: 0, y: 0)!.redComponent
+                return shade < 0.5 ? "Line A" : "Line B"
+            }
+        }
+        for _ in 0..<40 where session.stack.strips.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        resumedScan.cancel()
+        _ = try? await resumedScan.value
+
+        #expect(session.stack.strips.count == 1)
+    }
+
+    @Test("Live scan exits promptly when subtitle band changes instead of looping forever")
+    func testLiveScanExitsWhenBandChanges() async throws {
+        let frameA = makeFrame(0.2)
+        let frameB = makeFrame(0.8)
+        var frameFetches = 0
+        let source = SubtitleSource(duration: nil, frameInterval: 0) { _ in
+            frameFetches += 1
+            return frameB
+        }
+        let session = try await SubtitleSession(source: source, firstFrame: frameA)
+        let originalBand = session.band
+        let shiftedBand = originalBand.dragged(from: 90, to: 60, previewHeight: 100)
+        #expect(shiftedBand != originalBand)
+
+        let scanTask = Task {
+            try await session.scan(frameGateForceRecheckInterval: 10) { strip in
+                let shade = NSBitmapImageRep(cgImage: strip).colorAt(x: 0, y: 0)!.redComponent
+                if shade > 0.5 {
+                    session.band = shiftedBand
+                }
+                return shade < 0.5 ? "Line A" : "Line B"
+            }
+        }
+
+        // Wait bounded time; a zombie loop would never finish on its own.
+        let exited = await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                _ = try? await scanTask.value
+                return true
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(2))
+                return false
+            }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
+        }
+        scanTask.cancel()
+        #expect(exited, "Live scan must terminate when session.band changes")
+        #expect(session.stack.strips.isEmpty, "Frame processed under superseded band must not append")
+        let fetchesAtExit = frameFetches
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(frameFetches == fetchesAtExit)
+    }
+
+    private func makePaddedImage(
+        width: Int,
+        height: Int,
+        paddingBytesPerRow: Int,
+        shade: UInt8,
+        paddingByte: UInt8,
+        alteredPixelX: Int? = nil
+    ) -> CGImage {
+        let rowBytes = width * 4
+        let bytesPerRow = rowBytes + paddingBytesPerRow
+        var data = [UInt8](repeating: paddingByte, count: bytesPerRow * height)
+        for row in 0..<height {
+            for col in 0..<width {
+                let offset = row * bytesPerRow + col * 4
+                let value: UInt8 = (row == height / 2 && col == alteredPixelX) ? shade &+ 1 : shade
+                data[offset] = value
+                data[offset + 1] = value
+                data[offset + 2] = value
+                data[offset + 3] = 255
+            }
+        }
+        let provider = CGDataProvider(data: Data(data) as CFData)!
+        return CGImage(
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: bytesPerRow,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: false,
+            intent: .defaultIntent
+        )!
+    }
+
     private func makeTwoToneVideo(fps: Int32) throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("subtitle-scan-\(UUID().uuidString).mov")

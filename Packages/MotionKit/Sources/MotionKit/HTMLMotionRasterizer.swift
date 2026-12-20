@@ -6,6 +6,7 @@ import CoreImage
 import CryptoKit
 import EditorKit
 import Foundation
+import os
 import WebKit
 
 /// Errors thrown during offscreen HTML motion rasterization.
@@ -14,6 +15,7 @@ public enum HTMLMotionRasterizerError: Error, LocalizedError, Sendable, Equatabl
     case webViewLoadFailed(String)
     case webViewLoadTimedOut
     case webViewReleased
+    case rasterizerShutDown
     case scriptEvaluationFailed(String)
     case snapshotFailed(String)
     case cgImageConversionFailed
@@ -28,6 +30,8 @@ public enum HTMLMotionRasterizerError: Error, LocalizedError, Sendable, Equatabl
             return "Timed out waiting for offscreen WKWebView to finish loading HTML template."
         case .webViewReleased:
             return "Offscreen WKWebView pool was released during rasterization."
+        case .rasterizerShutDown:
+            return "HTML motion rasterizer has been permanently shut down."
         case .scriptEvaluationFailed(let reason):
             return "Failed to evaluate HTML motion runtime script: \(reason)"
         case .snapshotFailed(let reason):
@@ -38,18 +42,48 @@ public enum HTMLMotionRasterizerError: Error, LocalizedError, Sendable, Equatabl
     }
 }
 
+/// Immutable, validated HTML motion template prepared for repeated frame rendering.
+public struct PreparedHTMLTemplate: Sendable, Equatable {
+    public static let currentValidationRuleVersion = 1
+
+    public let html: String
+    public let schema: [HTMLParamSchema]
+    public let templateHash: String
+    public let validationRuleVersion: Int
+
+    public init(
+        html: String,
+        schema: [HTMLParamSchema],
+        templateHash: String,
+        validationRuleVersion: Int = PreparedHTMLTemplate.currentValidationRuleVersion
+    ) {
+        self.html = html
+        self.schema = schema
+        self.templateHash = templateHash
+        self.validationRuleVersion = validationRuleVersion
+    }
+}
+
 /// Diagnostic counters exposed by `HTMLMotionRasterizer` for profiling and testing cache behavior.
 public struct HTMLMotionRasterizerStats: Sendable, Equatable {
     public let cacheHits: Int
     public let cacheMisses: Int
     public let snapshotCount: Int
     public let cachedFrameCount: Int
+    public let cachedBytes: Int
 
-    public init(cacheHits: Int, cacheMisses: Int, snapshotCount: Int, cachedFrameCount: Int) {
+    public init(
+        cacheHits: Int,
+        cacheMisses: Int,
+        snapshotCount: Int,
+        cachedFrameCount: Int,
+        cachedBytes: Int = 0
+    ) {
         self.cacheHits = cacheHits
         self.cacheMisses = cacheMisses
         self.snapshotCount = snapshotCount
         self.cachedFrameCount = cachedFrameCount
+        self.cachedBytes = cachedBytes
     }
 }
 
@@ -57,8 +91,11 @@ public struct HTMLMotionRasterizerStats: Sendable, Equatable {
 ///
 /// Manages a pool of transparent, non-persistent offscreen `WKWebView` instances on `@MainActor`,
 /// enforces 100% offline execution via static validation + compiled `WKContentRuleList`,
-/// quantizes `localTime` to 1/60s buckets, and maintains an LRU cache of rendered frames.
+/// quantizes `localTime` to 1/60s buckets, and maintains a byte-bounded LRU cache of rendered frames.
 public final class HTMLMotionRasterizer: HTMLFrameRasterizing, Sendable {
+
+    /// Default per-instance byte budget for cached RGBA frames (128 MiB).
+    public static let defaultMaxCacheBytes: Int = 128 * 1024 * 1024
 
     typealias OfflineRuleListCompiler = @MainActor @Sendable () async throws -> WKContentRuleList
 
@@ -68,15 +105,18 @@ public final class HTMLMotionRasterizer: HTMLFrameRasterizing, Sendable {
     ///
     /// - Parameters:
     ///   - maxCacheEntries: Maximum number of quantized frames retained in the LRU cache.
+    ///   - maxCacheBytes: Hard byte budget for cached RGBA frame pixel storage (default 128 MiB).
     ///   - quantizationFPS: Frame-rate grid used to quantize `localTime` (default `60.0` = 1/60s buckets).
     ///   - maxPoolSize: Maximum number of offscreen `WKWebView` instances kept in the pool.
     public convenience init(
         maxCacheEntries: Int = 128,
+        maxCacheBytes: Int = HTMLMotionRasterizer.defaultMaxCacheBytes,
         quantizationFPS: Double = 60.0,
         maxPoolSize: Int = 2
     ) {
         self.init(
             maxCacheEntries: maxCacheEntries,
+            maxCacheBytes: maxCacheBytes,
             quantizationFPS: quantizationFPS,
             maxPoolSize: maxPoolSize,
             offlineRuleListCompiler: {
@@ -88,6 +128,7 @@ public final class HTMLMotionRasterizer: HTMLFrameRasterizing, Sendable {
 
     internal init(
         maxCacheEntries: Int = 128,
+        maxCacheBytes: Int = HTMLMotionRasterizer.defaultMaxCacheBytes,
         quantizationFPS: Double = 60.0,
         maxPoolSize: Int = 2,
         offlineRuleListCompiler: @escaping OfflineRuleListCompiler,
@@ -95,6 +136,7 @@ public final class HTMLMotionRasterizer: HTMLFrameRasterizing, Sendable {
     ) {
         self.engine = MainActorRasterEngine(
             maxCacheEntries: max(1, maxCacheEntries),
+            maxCacheBytes: max(0, maxCacheBytes),
             quantizationFPS: max(1.0, quantizationFPS),
             maxPoolSize: max(1, maxPoolSize),
             offlineRuleListCompiler: offlineRuleListCompiler,
@@ -121,7 +163,7 @@ public final class HTMLMotionRasterizer: HTMLFrameRasterizing, Sendable {
         return CIImage(cgImage: cgImage)
     }
 
-    /// Returns current cache hit/miss and snapshot statistics.
+    /// Returns current cache hit/miss, byte usage, and snapshot statistics.
     public func stats() async -> HTMLMotionRasterizerStats {
         await engine.stats()
     }
@@ -132,8 +174,217 @@ public final class HTMLMotionRasterizer: HTMLFrameRasterizing, Sendable {
     }
 
     /// Tears down all pooled offscreen `WKWebView` instances and hidden host windows.
+    /// The rasterizer remains reusable for subsequent `renderFrame` calls.
     public func releaseWebViews() async {
         await engine.releaseWebViews()
+    }
+
+    /// Permanently shuts down the rasterizer, cancelling queued work, tearing down host windows
+    /// and WebViews, clearing all caches, and rejecting any subsequent or stale writes.
+    public func shutdown() async {
+        await engine.shutdown()
+    }
+
+    /// Diagnostic counter for template preparation cache misses (tests only).
+    internal func templatePreparationCount() async -> Int {
+        await engine.templatePreparationCount
+    }
+
+    /// Triggers the memory pressure handler directly (tests only).
+    internal func simulateMemoryPressureForTesting() async {
+        await engine.handleMemoryPressure()
+    }
+
+    /// Active pooled WebView slot count (tests only).
+    internal func activeSlotCountForTesting() async -> Int {
+        await engine.activeSlotCount
+    }
+
+    /// Pending waiter count queued on busy slots (tests only).
+    internal func pendingSlotWaiterCountForTesting() async -> Int {
+        await engine.pendingSlotWaiterCount
+    }
+}
+
+// MARK: - Bounded Background RGBA Normalizer
+
+internal enum HTMLMotionImageNormalizer {
+    private static let normalizationQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "com.capso.motionkit.rgba-normalizer"
+        queue.qualityOfService = .userInitiated
+        queue.maxConcurrentOperationCount = 2
+        return queue
+    }()
+
+    /// Computes exact pixel buffer byte cost with overflow protection.
+    static func imageByteCost(_ image: CGImage) -> Int? {
+        let rowBytes = image.bytesPerRow
+        let height = image.height
+        guard rowBytes > 0, height > 0 else { return nil }
+        let (product, overflow) = rowBytes.multipliedReportingOverflow(by: height)
+        return overflow ? nil : product
+    }
+
+    /// Returns `true` when `image` already satisfies the exact RGBA8 premultipliedLast
+    /// pixel dimensions, channel layout, and RGB color space contract.
+    static func matchesExactRGBAContract(_ image: CGImage, width: Int, height: Int) -> Bool {
+        guard image.width == width,
+              image.height == height,
+              image.bitsPerComponent == 8,
+              image.bitsPerPixel == 32,
+              image.alphaInfo == .premultipliedLast,
+              !image.bitmapInfo.contains(.floatComponents)
+        else {
+            return false
+        }
+
+        let byteOrder = image.bitmapInfo.intersection(.byteOrderMask)
+        guard byteOrder == CGBitmapInfo() || byteOrder == .byteOrder32Big else {
+            return false
+        }
+
+        guard let colorSpace = image.colorSpace, colorSpace.model == .rgb else {
+            return false
+        }
+        return colorSpace == CGColorSpaceCreateDeviceRGB() || colorSpace.name == CGColorSpace.sRGB
+    }
+
+    /// Normalizes a `CGImage` to exact target dimensions with RGBA8 premultipliedLast layout.
+    /// Zero-copy returns immediately when the image already satisfies the contract.
+    static func normalizeSync(_ image: CGImage, width: Int, height: Int) throws -> CGImage {
+        if matchesExactRGBAContract(image, width: width, height: height) {
+            return image
+        }
+
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
+
+        guard let context = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo.rawValue
+        ) else {
+            throw HTMLMotionRasterizerError.cgImageConversionFailed
+        }
+
+        let drawRect = CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height))
+        context.clear(drawRect)
+        context.interpolationQuality = .high
+        context.draw(image, in: drawRect)
+
+        guard let normalized = context.makeImage() else {
+            throw HTMLMotionRasterizerError.cgImageConversionFailed
+        }
+        return normalized
+    }
+
+    /// Normalizes `image` zero-copy on fast path, or offloads CPU drawing to a bounded
+    /// background queue so `@MainActor` stays responsive.
+    static func normalize(_ image: CGImage, width: Int, height: Int) async throws -> CGImage {
+        if matchesExactRGBAContract(image, width: width, height: height) {
+            return image
+        }
+
+        return try await withCheckedThrowingContinuation { continuation in
+            normalizationQueue.addOperation {
+                do {
+                    let normalized = try normalizeSync(image, width: width, height: height)
+                    continuation.resume(returning: normalized)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Byte-Bounded LRU Frame Cache
+
+@MainActor
+internal final class LRUFrameCache<Key: Hashable> {
+    private struct Entry {
+        let image: CGImage
+        let costBytes: Int
+    }
+
+    private let capacity: Int
+    private let maxBytes: Int
+    private var storage: [Key: Entry] = [:]
+    private var order: [Key] = []
+    private(set) var currentBytes: Int = 0
+    private(set) var hits: Int = 0
+    private(set) var misses: Int = 0
+
+    init(capacity: Int, maxBytes: Int) {
+        self.capacity = max(1, capacity)
+        self.maxBytes = max(0, maxBytes)
+    }
+
+    var count: Int { storage.count }
+
+    func get(_ key: Key) -> CGImage? {
+        guard let entry = storage[key] else {
+            return nil
+        }
+        hits += 1
+        promote(key)
+        return entry.image
+    }
+
+    func recordMiss() {
+        misses += 1
+    }
+
+    @discardableResult
+    func set(_ image: CGImage, for key: Key, costBytesOverride: Int? = nil) -> Bool {
+        let resolvedCost = costBytesOverride ?? HTMLMotionImageNormalizer.imageByteCost(image)
+
+        // Remove any existing entry for this key first so cost accounting stays exact.
+        if let existing = storage.removeValue(forKey: key) {
+            currentBytes = max(0, currentBytes - existing.costBytes)
+            if let index = order.firstIndex(of: key) {
+                order.remove(at: index)
+            }
+        }
+
+        guard let cost = resolvedCost, cost >= 0, cost <= maxBytes else {
+            // Single frame exceeds hard byte budget or overflowed — skip caching.
+            return false
+        }
+
+        while !order.isEmpty && (order.count >= capacity || currentBytes > maxBytes - cost) {
+            let evictedKey = order.removeFirst()
+            if let evicted = storage.removeValue(forKey: evictedKey) {
+                currentBytes = max(0, currentBytes - evicted.costBytes)
+            }
+        }
+
+        storage[key] = Entry(image: image, costBytes: cost)
+        order.append(key)
+        currentBytes += cost
+        return true
+    }
+
+    func clear(resetStats: Bool = true) {
+        storage.removeAll()
+        order.removeAll()
+        currentBytes = 0
+        if resetStats {
+            hits = 0
+            misses = 0
+        }
+    }
+
+    private func promote(_ key: Key) {
+        if let index = order.firstIndex(of: key) {
+            order.remove(at: index)
+        }
+        order.append(key)
     }
 }
 
@@ -151,59 +402,40 @@ private final class MainActorRasterEngine {
         let targetHeight: Int
     }
 
-    @MainActor
-    private final class LRUFrameCache {
-        private let capacity: Int
-        private var storage: [FrameCacheKey: CGImage] = [:]
-        private var order: [FrameCacheKey] = []
-        private(set) var hits: Int = 0
-        private(set) var misses: Int = 0
+    private struct PreparedParamsCacheKey: Hashable {
+        let templateHash: String
+        let parameters: [String: HTMLParamValue]
+    }
 
-        init(capacity: Int) {
-            self.capacity = capacity
-        }
+    private struct PreparedParams: Sendable {
+        let paramsJSON: String
+        let paramsHash: String
+    }
 
-        var count: Int { storage.count }
+    private final class MemoryPressureToken: @unchecked Sendable {
+        private var source: DispatchSourceMemoryPressure?
 
-        func get(_ key: FrameCacheKey) -> CGImage? {
-            guard let image = storage[key] else {
-                return nil
+        init(handler: @escaping @MainActor () -> Void) {
+            let src = DispatchSource.makeMemoryPressureSource(
+                eventMask: [.warning, .critical],
+                queue: .main
+            )
+            src.setEventHandler {
+                MainActor.assumeIsolated {
+                    handler()
+                }
             }
-            hits += 1
-            promote(key)
-            return image
+            src.resume()
+            self.source = src
         }
 
-        func recordMiss() {
-            misses += 1
+        func cancel() {
+            source?.cancel()
+            source = nil
         }
 
-        func set(_ image: CGImage, for key: FrameCacheKey) {
-            if storage[key] != nil {
-                storage[key] = image
-                promote(key)
-                return
-            }
-            storage[key] = image
-            order.append(key)
-            if order.count > capacity {
-                let evicted = order.removeFirst()
-                storage.removeValue(forKey: evicted)
-            }
-        }
-
-        func clear() {
-            storage.removeAll()
-            order.removeAll()
-            hits = 0
-            misses = 0
-        }
-
-        private func promote(_ key: FrameCacheKey) {
-            if let index = order.firstIndex(of: key) {
-                order.remove(at: index)
-            }
-            order.append(key)
+        deinit {
+            source?.cancel()
         }
     }
 
@@ -332,11 +564,11 @@ private final class MainActorRasterEngine {
             webView.frame = rect
         }
 
-        func tearDown() {
+        func tearDown(error: Error = HTMLMotionRasterizerError.webViewReleased) {
             guard !isTornDown else { return }
             isTornDown = true
             isBusy = false
-            delegate.cancelPending(with: HTMLMotionRasterizerError.webViewReleased)
+            delegate.cancelPending(with: error)
             webView.navigationDelegate = nil
             webView.stopLoading()
             window.contentView = nil
@@ -345,40 +577,79 @@ private final class MainActorRasterEngine {
     }
 
     private let maxCacheEntries: Int
+    private let maxCacheBytes: Int
     private let quantizationFPS: Double
     private let maxPoolSize: Int
     private let offlineRuleListCompiler: HTMLMotionRasterizer.OfflineRuleListCompiler
     private let onSlotWaiterEnqueued: (@MainActor @Sendable () -> Void)?
 
-    private var cache: LRUFrameCache?
+    private var cache: LRUFrameCache<FrameCacheKey>?
+    private var memoryPressureToken: MemoryPressureToken?
+    private var builtInTemplateCache: [String: PreparedHTMLTemplate] = [:]
+    private var customTemplateCache: [String: PreparedHTMLTemplate] = [:]
+    private var customTemplateOrder: [String] = []
+    private let maxCustomTemplateCacheEntries = 16
+    private var preparedParamsCache: [PreparedParamsCacheKey: PreparedParams] = [:]
+    private var preparedParamsOrder: [PreparedParamsCacheKey] = []
+    private let maxPreparedParamsCacheEntries = 64
+    private(set) var templatePreparationCount: Int = 0
+
+    private struct SlotWaiter {
+        let id: UUID
+        let expectedGeneration: UInt64
+        let continuation: CheckedContinuation<WebViewSlot, Error>
+        let cancelledFlag: OSAllocatedUnfairLock<Bool>
+    }
+
     private var slots: [WebViewSlot] = []
-    private var slotWaiters: [CheckedContinuation<WebViewSlot, Error>] = []
+    private var slotWaiters: [SlotWaiter] = []
     private var usageSequence: UInt64 = 0
     private var snapshotCount: Int = 0
     private var compiledRuleList: WKContentRuleList?
     private var ruleCompilationTask: Task<WKContentRuleList, Error>?
+    private var isShutDown: Bool = false
+    private var releaseGeneration: UInt64 = 0
+    private var cacheEpoch: UInt64 = 0
+
+    var activeSlotCount: Int { slots.count }
+    var pendingSlotWaiterCount: Int { slotWaiters.count }
 
     nonisolated init(
         maxCacheEntries: Int,
+        maxCacheBytes: Int,
         quantizationFPS: Double,
         maxPoolSize: Int,
         offlineRuleListCompiler: @escaping HTMLMotionRasterizer.OfflineRuleListCompiler,
         onSlotWaiterEnqueued: (@MainActor @Sendable () -> Void)?
     ) {
         self.maxCacheEntries = maxCacheEntries
+        self.maxCacheBytes = maxCacheBytes
         self.quantizationFPS = quantizationFPS
         self.maxPoolSize = maxPoolSize
         self.offlineRuleListCompiler = offlineRuleListCompiler
         self.onSlotWaiterEnqueued = onSlotWaiterEnqueued
     }
 
-    private func ensureCache() -> LRUFrameCache {
+    private func ensureCache() -> LRUFrameCache<FrameCacheKey> {
         if let cache {
             return cache
         }
-        let created = LRUFrameCache(capacity: maxCacheEntries)
+        let created = LRUFrameCache<FrameCacheKey>(
+            capacity: maxCacheEntries,
+            maxBytes: maxCacheBytes
+        )
         self.cache = created
+        if !isShutDown && memoryPressureToken == nil {
+            memoryPressureToken = MemoryPressureToken { [weak self] in
+                self?.handleMemoryPressure()
+            }
+        }
         return created
+    }
+
+    func handleMemoryPressure() {
+        cacheEpoch &+= 1
+        cache?.clear(resetStats: false)
     }
 
     func stats() -> HTMLMotionRasterizerStats {
@@ -387,27 +658,144 @@ private final class MainActorRasterEngine {
             cacheHits: frameCache.hits,
             cacheMisses: frameCache.misses,
             snapshotCount: snapshotCount,
-            cachedFrameCount: frameCache.count
+            cachedFrameCount: frameCache.count,
+            cachedBytes: frameCache.currentBytes
         )
     }
 
     func clearCache() {
-        ensureCache().clear()
+        cacheEpoch &+= 1
+        ensureCache().clear(resetStats: true)
         snapshotCount = 0
     }
 
     func releaseWebViews() {
+        releaseGeneration &+= 1
+        tearDownSlotsAndWaiters(with: HTMLMotionRasterizerError.webViewReleased)
+    }
+
+    func shutdown() {
+        guard !isShutDown else { return }
+        isShutDown = true
+        releaseGeneration &+= 1
+        cacheEpoch &+= 1
+
+        ruleCompilationTask?.cancel()
+        ruleCompilationTask = nil
+        compiledRuleList = nil
+
+        tearDownSlotsAndWaiters(with: HTMLMotionRasterizerError.rasterizerShutDown)
+
+        memoryPressureToken?.cancel()
+        memoryPressureToken = nil
+
+        cache?.clear(resetStats: false)
+        builtInTemplateCache.removeAll()
+        customTemplateCache.removeAll()
+        customTemplateOrder.removeAll()
+        preparedParamsCache.removeAll()
+        preparedParamsOrder.removeAll()
+    }
+
+    private func tearDownSlotsAndWaiters(with error: Error) {
         let activeSlots = slots
         slots.removeAll()
         for slot in activeSlots {
-            slot.tearDown()
+            slot.tearDown(error: error)
         }
 
         let pendingWaiters = slotWaiters
         slotWaiters.removeAll()
         for waiter in pendingWaiters {
-            waiter.resume(throwing: HTMLMotionRasterizerError.webViewReleased)
+            if waiter.cancelledFlag.withLock({ $0 }) {
+                waiter.continuation.resume(throwing: CancellationError())
+            } else {
+                waiter.continuation.resume(throwing: error)
+            }
         }
+    }
+
+    private func cancelSlotWaiter(id: UUID) {
+        guard let index = slotWaiters.firstIndex(where: { $0.id == id }) else { return }
+        let waiter = slotWaiters.remove(at: index)
+        waiter.continuation.resume(throwing: CancellationError())
+    }
+
+    private func prepareTemplate(for payload: HTMLOverlayPayload) throws -> PreparedHTMLTemplate {
+        if let customHTML = payload.nonBlankCustomHTML {
+            let contentHash = sha256Hex(customHTML)
+            if let cached = customTemplateCache[contentHash],
+               cached.html == customHTML,
+               cached.validationRuleVersion == PreparedHTMLTemplate.currentValidationRuleVersion {
+                if let index = customTemplateOrder.firstIndex(of: contentHash) {
+                    customTemplateOrder.remove(at: index)
+                }
+                customTemplateOrder.append(contentHash)
+                return cached
+            }
+
+            templatePreparationCount += 1
+            try HTMLMotionValidator.validate(html: customHTML)
+            let schema = try HTMLMotionContract.parseSchema(from: customHTML)
+            let prepared = PreparedHTMLTemplate(
+                html: customHTML,
+                schema: schema,
+                templateHash: contentHash,
+                validationRuleVersion: PreparedHTMLTemplate.currentValidationRuleVersion
+            )
+            customTemplateCache[contentHash] = prepared
+            customTemplateOrder.append(contentHash)
+            if customTemplateOrder.count > maxCustomTemplateCacheEntries {
+                let evicted = customTemplateOrder.removeFirst()
+                customTemplateCache.removeValue(forKey: evicted)
+            }
+            return prepared
+        }
+
+        guard let builtIn = BuiltInMotionTemplates.template(id: payload.templateID) else {
+            throw BuiltInMotionTemplateError.templateNotFound(payload.templateID)
+        }
+        if let cached = builtInTemplateCache[builtIn.id] {
+            return cached
+        }
+
+        templatePreparationCount += 1
+        let prepared = PreparedHTMLTemplate(
+            html: builtIn.html,
+            schema: builtIn.schema,
+            templateHash: sha256Hex(builtIn.html),
+            validationRuleVersion: PreparedHTMLTemplate.currentValidationRuleVersion
+        )
+        builtInTemplateCache[builtIn.id] = prepared
+        return prepared
+    }
+
+    private func prepareParameters(
+        _ parameters: [String: HTMLParamValue],
+        template: PreparedHTMLTemplate
+    ) throws -> PreparedParams {
+        let key = PreparedParamsCacheKey(templateHash: template.templateHash, parameters: parameters)
+        if let cached = preparedParamsCache[key] {
+            if let index = preparedParamsOrder.firstIndex(of: key) {
+                preparedParamsOrder.remove(at: index)
+            }
+            preparedParamsOrder.append(key)
+            return cached
+        }
+
+        let mergedParams = HTMLMotionContract.mergedParameters(parameters, with: template.schema)
+        let paramsJSON = try HTMLMotionContract.serializeParametersJSON(mergedParams)
+        let prepared = PreparedParams(
+            paramsJSON: paramsJSON,
+            paramsHash: sha256Hex(paramsJSON)
+        )
+        preparedParamsCache[key] = prepared
+        preparedParamsOrder.append(key)
+        if preparedParamsOrder.count > maxPreparedParamsCacheEntries {
+            let evicted = preparedParamsOrder.removeFirst()
+            preparedParamsCache.removeValue(forKey: evicted)
+        }
+        return prepared
     }
 
     func renderCGImage(
@@ -416,6 +804,9 @@ private final class MainActorRasterEngine {
         duration: TimeInterval,
         canvasSize: CGSize
     ) async throws -> CGImage {
+        guard !isShutDown else {
+            throw HTMLMotionRasterizerError.rasterizerShutDown
+        }
         guard canvasSize.width.isFinite,
               canvasSize.height.isFinite,
               canvasSize.width >= 1,
@@ -429,10 +820,9 @@ private final class MainActorRasterEngine {
         let targetHeight = max(1, Int((canvasSize.height * clampedRect.height).rounded()))
         let targetSize = CGSize(width: CGFloat(targetWidth), height: CGFloat(targetHeight))
 
-        // Resolve HTML (and validate custom HTML offline safety before touching WebKit).
-        let (html, schema) = try BuiltInMotionTemplates.resolveHTML(for: payload)
-        let mergedParams = HTMLMotionContract.mergedParameters(payload.parameters, with: schema)
-        let paramsJSON = try HTMLMotionContract.serializeParametersJSON(mergedParams)
+        // Prepare & cache validated template and serialized parameters before touching WebKit.
+        let preparedTemplate = try prepareTemplate(for: payload)
+        let preparedParams = try prepareParameters(payload.parameters, template: preparedTemplate)
 
         let sanitizedTime = localTime.isFinite ? max(0, localTime) : 0
         let sanitizedDuration = duration.isFinite ? max(0, duration) : 0
@@ -440,8 +830,8 @@ private final class MainActorRasterEngine {
         let quantizedDurationBucket = Int((sanitizedDuration * quantizationFPS).rounded())
         let quantizedTime = Double(quantizedTimeBucket) / quantizationFPS
 
-        let templateHash = sha256Hex(html)
-        let paramsHash = sha256Hex(paramsJSON)
+        let templateHash = preparedTemplate.templateHash
+        let paramsHash = preparedParams.paramsHash
 
         let cacheKey = FrameCacheKey(
             templateHash: templateHash,
@@ -457,61 +847,97 @@ private final class MainActorRasterEngine {
             return cached
         }
 
-        let ruleList = try await resolveOfflineRuleList()
-        let slot = try await acquireSlot(
-            preferredTemplateHash: templateHash,
-            targetSize: targetSize,
-            contentRuleList: ruleList
-        )
-        defer { releaseSlot(slot) }
+        let startGeneration = releaseGeneration
+        let startCacheEpoch = cacheEpoch
 
-        guard !slot.isTornDown else {
+        try Task.checkCancellation()
+        let ruleList = try await resolveOfflineRuleList()
+        guard !isShutDown else {
+            throw HTMLMotionRasterizerError.rasterizerShutDown
+        }
+        guard releaseGeneration == startGeneration else {
+            throw HTMLMotionRasterizerError.webViewReleased
+        }
+        try Task.checkCancellation()
+
+        let rawSnapshotImage: CGImage
+        do {
+            let slot = try await acquireSlot(
+                preferredTemplateHash: templateHash,
+                targetSize: targetSize,
+                contentRuleList: ruleList,
+                expectedGeneration: startGeneration
+            )
+            defer { releaseSlot(slot) }
+
+            guard !isShutDown else {
+                throw HTMLMotionRasterizerError.rasterizerShutDown
+            }
+            guard !slot.isTornDown, releaseGeneration == startGeneration else {
+                throw HTMLMotionRasterizerError.webViewReleased
+            }
+            try Task.checkCancellation()
+
+            // Check cache once more after waiting on a pooled slot in case an identical frame just landed.
+            if let cached = frameCache.get(cacheKey) {
+                return cached
+            }
+            frameCache.recordMiss()
+
+            slot.resizeIfNeeded(to: targetSize)
+
+            if slot.loadedTemplateHash != templateHash {
+                try await performOnLiveSlot(slot) {
+                    try await slot.delegate.waitForLoad {
+                        slot.webView.loadHTMLString(preparedTemplate.html, baseURL: nil)
+                    }
+                }
+                slot.loadedTemplateHash = templateHash
+                slot.appliedParamsHash = nil
+            }
+
+            if slot.appliedParamsHash != paramsHash {
+                try await performOnLiveSlot(slot) {
+                    try await applyParameters(paramsJSON: preparedParams.paramsJSON, in: slot.webView)
+                }
+                slot.appliedParamsHash = paramsHash
+            }
+
+            try await performOnLiveSlot(slot) {
+                try await seekAndSettle(
+                    localTime: quantizedTime,
+                    duration: sanitizedDuration,
+                    in: slot.webView
+                )
+            }
+
+            rawSnapshotImage = try await performOnLiveSlot(slot) {
+                try await captureRawSnapshot(
+                    from: slot.webView,
+                    targetWidth: targetWidth,
+                    targetHeight: targetHeight
+                )
+            }
+        }
+
+        // Normalize off the main thread when the snapshot doesn't already satisfy the RGBA contract.
+        let snapshotImage = try await HTMLMotionImageNormalizer.normalize(
+            rawSnapshotImage,
+            width: targetWidth,
+            height: targetHeight
+        )
+
+        guard !isShutDown else {
+            throw HTMLMotionRasterizerError.rasterizerShutDown
+        }
+        guard releaseGeneration == startGeneration else {
             throw HTMLMotionRasterizerError.webViewReleased
         }
 
-        // Check cache once more after waiting on a pooled slot in case an identical frame just landed.
-        if let cached = frameCache.get(cacheKey) {
-            return cached
-        }
-        frameCache.recordMiss()
-
-        slot.resizeIfNeeded(to: targetSize)
-
-        if slot.loadedTemplateHash != templateHash {
-            try await performOnLiveSlot(slot) {
-                try await slot.delegate.waitForLoad {
-                    slot.webView.loadHTMLString(html, baseURL: nil)
-                }
-            }
-            slot.loadedTemplateHash = templateHash
-            slot.appliedParamsHash = nil
-        }
-
-        if slot.appliedParamsHash != paramsHash {
-            try await performOnLiveSlot(slot) {
-                try await applyParameters(paramsJSON: paramsJSON, in: slot.webView)
-            }
-            slot.appliedParamsHash = paramsHash
-        }
-
-        try await performOnLiveSlot(slot) {
-            try await seekAndSettle(
-                localTime: quantizedTime,
-                duration: sanitizedDuration,
-                in: slot.webView
-            )
-        }
-
-        let snapshotImage = try await performOnLiveSlot(slot) {
-            try await captureSnapshot(
-                from: slot.webView,
-                targetWidth: targetWidth,
-                targetHeight: targetHeight
-            )
-        }
-
         snapshotCount += 1
-        frameCache.set(snapshotImage, for: cacheKey)
+        if cacheEpoch == startCacheEpoch {
+            frameCache.set(snapshotImage, for: cacheKey)
+        }
         return snapshotImage
     }
 
@@ -519,6 +945,9 @@ private final class MainActorRasterEngine {
         _ slot: WebViewSlot,
         operation: () async throws -> T
     ) async throws -> T {
+        guard !isShutDown else {
+            throw HTMLMotionRasterizerError.rasterizerShutDown
+        }
         guard !slot.isTornDown else {
             throw HTMLMotionRasterizerError.webViewReleased
         }
@@ -526,10 +955,16 @@ private final class MainActorRasterEngine {
         do {
             result = try await operation()
         } catch {
+            if isShutDown {
+                throw HTMLMotionRasterizerError.rasterizerShutDown
+            }
             if slot.isTornDown {
                 throw HTMLMotionRasterizerError.webViewReleased
             }
             throw error
+        }
+        guard !isShutDown else {
+            throw HTMLMotionRasterizerError.rasterizerShutDown
         }
         guard !slot.isTornDown else {
             throw HTMLMotionRasterizerError.webViewReleased
@@ -540,6 +975,9 @@ private final class MainActorRasterEngine {
     // MARK: - Pool Management
 
     private func resolveOfflineRuleList() async throws -> WKContentRuleList {
+        guard !isShutDown else {
+            throw HTMLMotionRasterizerError.rasterizerShutDown
+        }
         if let compiledRuleList {
             return compiledRuleList
         }
@@ -555,11 +993,18 @@ private final class MainActorRasterEngine {
 
         do {
             let ruleList = try await task.value
+            guard !isShutDown else {
+                ruleCompilationTask = nil
+                throw HTMLMotionRasterizerError.rasterizerShutDown
+            }
             compiledRuleList = ruleList
             ruleCompilationTask = nil
             return ruleList
         } catch {
             ruleCompilationTask = nil
+            if isShutDown {
+                throw HTMLMotionRasterizerError.rasterizerShutDown
+            }
             if let validationError = error as? HTMLMotionValidationError {
                 throw validationError
             }
@@ -570,8 +1015,16 @@ private final class MainActorRasterEngine {
     private func acquireSlot(
         preferredTemplateHash: String,
         targetSize: CGSize,
-        contentRuleList: WKContentRuleList
+        contentRuleList: WKContentRuleList,
+        expectedGeneration: UInt64
     ) async throws -> WebViewSlot {
+        guard !isShutDown else {
+            throw HTMLMotionRasterizerError.rasterizerShutDown
+        }
+        guard releaseGeneration == expectedGeneration else {
+            throw HTMLMotionRasterizerError.webViewReleased
+        }
+        try Task.checkCancellation()
         usageSequence &+= 1
 
         // 1. Prefer an idle live slot already loaded with the same template.
@@ -597,15 +1050,41 @@ private final class MainActorRasterEngine {
             return lruSlot
         }
 
-        // 4. All slots busy: suspend until one is released or pool teardown fails waiters.
-        return try await withCheckedThrowingContinuation { continuation in
-            slotWaiters.append(continuation)
-            onSlotWaiterEnqueued?()
+        // 4. All slots busy: suspend until one is released, task cancels, or pool teardown fails waiters.
+        let waiterID = UUID()
+        let cancelledFlag = OSAllocatedUnfairLock(initialState: false)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if isShutDown {
+                    continuation.resume(throwing: HTMLMotionRasterizerError.rasterizerShutDown)
+                    return
+                }
+                if releaseGeneration != expectedGeneration {
+                    continuation.resume(throwing: HTMLMotionRasterizerError.webViewReleased)
+                    return
+                }
+                if Task.isCancelled || cancelledFlag.withLock({ $0 }) {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                slotWaiters.append(SlotWaiter(
+                    id: waiterID,
+                    expectedGeneration: expectedGeneration,
+                    continuation: continuation,
+                    cancelledFlag: cancelledFlag
+                ))
+                onSlotWaiterEnqueued?()
+            }
+        } onCancel: {
+            cancelledFlag.withLock { $0 = true }
+            Task { @MainActor [weak self] in
+                self?.cancelSlotWaiter(id: waiterID)
+            }
         }
     }
 
     private func releaseSlot(_ slot: WebViewSlot) {
-        if slot.isTornDown {
+        if slot.isTornDown || isShutDown {
             slot.isBusy = false
             slots.removeAll { $0 === slot }
             return
@@ -614,13 +1093,21 @@ private final class MainActorRasterEngine {
         usageSequence &+= 1
         slot.lastUsedSequence = usageSequence
 
-        if !slotWaiters.isEmpty {
+        while !slotWaiters.isEmpty {
             let waiter = slotWaiters.removeFirst()
+            if waiter.cancelledFlag.withLock({ $0 }) {
+                waiter.continuation.resume(throwing: CancellationError())
+                continue
+            }
+            if waiter.expectedGeneration != releaseGeneration {
+                waiter.continuation.resume(throwing: HTMLMotionRasterizerError.webViewReleased)
+                continue
+            }
             slot.isBusy = true
-            waiter.resume(returning: slot)
-        } else {
-            slot.isBusy = false
+            waiter.continuation.resume(returning: slot)
+            return
         }
+        slot.isBusy = false
     }
 
     // MARK: - JavaScript Bridge & Snapshot
@@ -675,7 +1162,7 @@ private final class MainActorRasterEngine {
         }
     }
 
-    private func captureSnapshot(
+    private func captureRawSnapshot(
         from webView: WKWebView,
         targetWidth: Int,
         targetHeight: Int
@@ -697,36 +1184,7 @@ private final class MainActorRasterEngine {
             throw HTMLMotionRasterizerError.cgImageConversionFailed
         }
 
-        // Normalize into exact target pixel dimensions with RGBA premultipliedLast alpha channel,
-        // ensuring consistent 1:1 dimensions on both 1x headless and 2x Retina displays.
-        return try normalizeToExactRGBA(rawCGImage, width: targetWidth, height: targetHeight)
-    }
-
-    private func normalizeToExactRGBA(_ image: CGImage, width: Int, height: Int) throws -> CGImage {
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
-
-        guard let context = CGContext(
-            data: nil,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width * 4,
-            space: colorSpace,
-            bitmapInfo: bitmapInfo.rawValue
-        ) else {
-            throw HTMLMotionRasterizerError.cgImageConversionFailed
-        }
-
-        let drawRect = CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height))
-        context.clear(drawRect)
-        context.interpolationQuality = .high
-        context.draw(image, in: drawRect)
-
-        guard let normalized = context.makeImage() else {
-            throw HTMLMotionRasterizerError.cgImageConversionFailed
-        }
-        return normalized
+        return rawCGImage
     }
 
     private func sha256Hex(_ string: String) -> String {

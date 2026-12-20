@@ -4,11 +4,17 @@ public actor R2Destination: ShareDestination {
     private let config: ShareConfig
     private let accessKey: String
     private let secretKey: String
+    private let session: URLSession
 
     public init(config: ShareConfig, accessKey: String, secretKey: String) {
+        self.init(config: config, accessKey: accessKey, secretKey: secretKey, session: ShareHTTP.defaultSession)
+    }
+
+    public init(config: ShareConfig, accessKey: String, secretKey: String, session: URLSession) {
         self.config = config
         self.accessKey = accessKey
         self.secretKey = secretKey
+        self.session = session
     }
 
     public nonisolated func publicURL(for key: String) -> URL {
@@ -29,7 +35,8 @@ public actor R2Destination: ShareDestination {
             region: "auto",
             accessKeyId: accessKey,
             secretAccessKey: secretKey,
-            contentType: contentType
+            contentType: contentType,
+            session: session
         )
         return config.publicURL(forObjectKey: objectKey)
     }
@@ -45,7 +52,8 @@ public actor R2Destination: ShareDestination {
             target: target,
             region: "auto",
             accessKeyId: accessKey,
-            secretAccessKey: secretKey
+            secretAccessKey: secretKey,
+            session: session
         )
     }
 }

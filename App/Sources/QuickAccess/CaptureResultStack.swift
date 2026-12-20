@@ -17,12 +17,19 @@ final class CapturePreviewPage {
 @MainActor
 @Observable
 final class CaptureResultStack {
+    private struct CachedDisplay {
+        let id: CGDirectDisplayID
+        let frame: CGRect
+        let screen: NSScreen
+    }
+
     private(set) var panels: [CaptureResultPanel] = []
     var isSelecting: () -> Bool = { false }
     private let settings: AppSettings
     private let pointerLocation: () -> NSPoint
     @ObservationIgnored private var displayTimer: Timer?
     @ObservationIgnored private var displayChanges: AnyCancellable?
+    @ObservationIgnored private var cachedDisplays: [CachedDisplay] = []
     private var captureDepth = 0
     private var pageIndices: [CGDirectDisplayID: Int] = [:]
     private var deferred: [(panel: CaptureResultPanel, sourceFrame: NSRect?)] = []
@@ -84,6 +91,7 @@ final class CaptureResultStack {
 
     private func reposition(adding newPanel: CaptureResultPanel? = nil, movingTo destination: NSScreen? = nil) {
         let screens = NSScreen.screens
+        cachedDisplays = screens.map { CachedDisplay(id: $0.displayID, frame: $0.frame, screen: $0) }
         guard let fallback = NSScreen.main ?? screens.first else { return }
         let groups = Dictionary(grouping: panels) { panel in
             destination ?? screens.first { $0.displayID == panel.targetScreen.displayID } ?? fallback
@@ -142,6 +150,7 @@ final class CaptureResultStack {
 
     private func refreshTracking() {
         let screens = NSScreen.screens
+        cachedDisplays = screens.map { CachedDisplay(id: $0.displayID, frame: $0.frame, screen: $0) }
         // With one display left, keep tracking just long enough to bring back
         // cards whose display was disconnected.
         let needsReanchor = screens.count == 1
@@ -172,6 +181,7 @@ final class CaptureResultStack {
         displayChanges = nil
         displayTimer?.invalidate()
         displayTimer = nil
+        cachedDisplays.removeAll()
     }
 
     private func updateDisplay() {
@@ -180,14 +190,16 @@ final class CaptureResultStack {
               NSEvent.pressedMouseButtons == 0,
               panels.allSatisfy({ !$0.page.isVisible || $0.canFollowPointer }) else { return }
 
-        let screens = NSScreen.screens
-        guard let destinationID = QuickAccessStackGeometry.destinationDisplayID(
-            for: pointerLocation(),
-            displays: screens.map { ($0.displayID, $0.frame) },
-            currentDisplayIDs: panels.map { $0.targetScreen.displayID }
-        ), let destination = screens.first(where: { $0.displayID == destinationID }) else { return }
-        reposition(movingTo: destination)
-        if screens.count == 1 {
+        if cachedDisplays.isEmpty {
+            let screens = NSScreen.screens
+            cachedDisplays = screens.map { CachedDisplay(id: $0.displayID, frame: $0.frame, screen: $0) }
+        }
+        let pointer = pointerLocation()
+        guard let target = cachedDisplays.first(where: { $0.frame.contains(pointer) }),
+              panels.contains(where: { $0.targetScreen.displayID != target.id }) else { return }
+
+        reposition(movingTo: target.screen)
+        if cachedDisplays.count == 1 {
             refreshTracking()
         }
     }

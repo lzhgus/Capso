@@ -1,10 +1,14 @@
 import AppKit
 import AVFoundation
+@testable import CameraKit
 import CaptureKit
 import EditorKit
+import ExportKit
 import KeyboardShortcuts
+import os
 @testable import RecordingKit
 import SharedKit
+import ShareKit
 import XCTest
 @testable import Capso
 
@@ -543,6 +547,783 @@ final class W2RecordingUXTests: XCTestCase {
         XCTAssertEqual(requestOptions.codec, .hevc)
 
         coordinator.hideRecordingUIForTesting()
+    }
+
+    // MARK: - 7. Performance Fixes (Single-Flight Export, Border Outset, Camera Menu, KeyPress HUD, Teleprompter)
+
+    func testFinishRecordingSingleFlightExportsOnceAcrossSaveClipboardAndUpload() async throws {
+        final class CountingShareDestination: ShareDestination, @unchecked Sendable {
+            private let state = OSAllocatedUnfairLock<(uploads: Int, uploadedPaths: [String])>(initialState: (0, []))
+            var uploadCount: Int { state.withLock { $0.uploads } }
+            var uploadedPaths: [String] { state.withLock { $0.uploadedPaths } }
+
+            func upload(file: URL, key: String, contentType: String) async throws -> URL {
+                XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+                state.withLock {
+                    $0.uploads += 1
+                    $0.uploadedPaths.append(file.path)
+                }
+                return publicURL(for: key)
+            }
+
+            nonisolated func publicURL(for key: String) -> URL {
+                URL(string: "https://share.example.com/\(key)")!
+            }
+
+            func delete(key: String) async throws {}
+            func validateConfig() async throws {}
+        }
+
+        let initialPasteboardChangeCount = NSPasteboard.general.changeCount
+        let suite = "W2RecordingUXTests.SingleFlight.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(suite, isDirectory: true)
+        let clipboardDir = tempDir.appendingPathComponent("clipboard", isDirectory: true)
+        let uploadLeaseDir = tempDir.appendingPathComponent("upload-leases", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let source = tempDir.appendingPathComponent("source.mov")
+        try Data("raw-recording-bytes".utf8).write(to: source)
+        defer {
+            closeAllRecordingWindows()
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let settings = AppSettings(defaults: defaults)
+        settings.setExportLocation(tempDir)
+        settings.recordingAutoCopy = true
+        settings.cloudShareAutoUploadEnabled = true
+
+        let shareDest = CountingShareDestination()
+        let coordinator = RecordingCoordinator(settings: settings)
+        coordinator.shareCoordinator = ShareCoordinator(destination: shareDest)
+        coordinator.clipboardExportDirectory = clipboardDir
+        coordinator.uploadLeaseDirectory = uploadLeaseDir
+
+        let exportCalls = OSAllocatedUnfairLock(initialState: 0)
+        let exportedArtifactPaths = OSAllocatedUnfairLock<[String]>(initialState: [])
+        coordinator.exportRecordingArtifact = { _, options, progress in
+            exportCalls.withLock { $0 += 1 }
+            try Data("exported-mp4-bytes".utf8).write(to: options.destination)
+            exportedArtifactPaths.withLock { $0.append(options.destination.path) }
+            progress?(1.0)
+            return options.destination
+        }
+
+        var clipboardEvents: [String] = []
+        var clipboardFilePath: String?
+        coordinator.copyRecordingFile = { url in
+            clipboardFilePath = url.path
+            clipboardEvents.append("file:\(url.lastPathComponent)")
+            // Verify clipboard received its own independent file inside test temp dir, never the shared staging artifact.
+            XCTAssertTrue(url.path.hasPrefix(clipboardDir.path))
+            let sharedPaths = exportedArtifactPaths.withLock { $0 }
+            XCTAssertFalse(sharedPaths.contains(url.path))
+            return FileManager.default.fileExists(atPath: url.path)
+        }
+        coordinator.copyCloudShareURL = { url in
+            clipboardEvents.append("url:\(url.absoluteString)")
+        }
+        coordinator.uploadRecordingFile = { shareCoordinator, fileURL, contentType in
+            try await shareCoordinator.destination.upload(
+                file: fileURL,
+                key: "singleflight.mp4",
+                contentType: contentType
+            )
+        }
+
+        let result = RecordingResult(
+            fileURL: source,
+            duration: 2.0,
+            format: .video,
+            size: CGSize(width: 1280, height: 720)
+        )
+        let savedURL = await coordinator.finishRecording(
+            result,
+            cursorTelemetryURL: nil,
+            completion: .save
+        )
+        await coordinator.waitForAutomaticUploadNetworkTaskForTesting(for: source)
+
+        let unwrappedSaved = try XCTUnwrap(savedURL)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unwrappedSaved.path))
+        XCTAssertEqual(exportCalls.withLock { $0 }, 1, "Save + auto-copy + auto-upload must share a single export")
+        XCTAssertNotNil(clipboardFilePath)
+        XCTAssertEqual(shareDest.uploadCount, 1)
+        let sharedPath = try XCTUnwrap(exportedArtifactPaths.withLock { $0.first })
+        let uploadedPath = try XCTUnwrap(shareDest.uploadedPaths.first)
+        XCTAssertFalse(shareDest.uploadedPaths.contains(sharedPath), "Upload must use an independent lease copy")
+        XCTAssertTrue(uploadedPath.hasPrefix(uploadLeaseDir.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: uploadedPath), "Upload lease must be cleaned up after upload")
+        XCTAssertEqual(clipboardEvents.count, 2)
+        XCTAssertTrue(clipboardEvents[0].hasPrefix("file:"))
+        XCTAssertEqual(clipboardEvents[1], "url:https://share.example.com/singleflight.mp4")
+        XCTAssertEqual(
+            NSPasteboard.general.changeCount,
+            initialPasteboardChangeCount,
+            "Unit tests must never touch the developer's real system clipboard"
+        )
+    }
+
+    // MARK: - 8. Cross-Review Fixes (STD-4, STD-5, STD-7, ARCH-3, ARCH-4, ARCH-5, ARCH-7, ARCH-15, Teleprompter Debounce)
+
+    func testEscapeMonitorSuppressesHeldRepeatsUntilKeyUpAndTimeoutAndRespectsModals() async throws {
+        var cancelCount = 0
+        var modalActive = false
+        var escapeHeld = true
+
+        let monitor = RecordingEscapeMonitor {
+            cancelCount += 1
+        }
+        monitor.isModalOrSheetActive = { modalActive }
+        monitor.isEscapeKeyStillPressed = { escapeHeld }
+        monitor.repeatSuppressionTimeout = 0.15
+        monitor.repeatSuppressionPollInterval = 0.03
+
+        // 1. STD-5: Active modal window or attached sheet always receives Escape.
+        monitor.start()
+        modalActive = true
+        XCTAssertEqual(
+            monitor.handleKeyEvent(isKeyDown: true, keyCode: RecordingEscapeMonitor.escapeKeyCode, isRepeat: false),
+            .passThrough
+        )
+        await Task.yield()
+        XCTAssertEqual(cancelCount, 0)
+        XCTAssertFalse(monitor.suppressingHeldEscape)
+
+        // 2. STD-4: Consuming Escape arms held-repeat suppression across stop() until keyUp.
+        modalActive = false
+        XCTAssertEqual(
+            monitor.handleKeyEvent(isKeyDown: true, keyCode: RecordingEscapeMonitor.escapeKeyCode, isRepeat: false),
+            .consumeAndCancel
+        )
+        XCTAssertTrue(monitor.suppressingHeldEscape)
+        await Task.yield()
+        XCTAssertEqual(cancelCount, 1)
+
+        // Transition phase: stop() ends active routing, but keeps repeat suppression alive while ESC is held.
+        monitor.stop()
+        XCTAssertFalse(monitor.isRoutingActive)
+        XCTAssertTrue(monitor.suppressingHeldEscape)
+
+        // Held autorepeats MUST be swallowed and MUST NOT trigger another cancellation.
+        XCTAssertEqual(
+            monitor.handleKeyEvent(isKeyDown: true, keyCode: RecordingEscapeMonitor.escapeKeyCode, isRepeat: true),
+            .swallow
+        )
+        XCTAssertEqual(
+            monitor.handleKeyEvent(isKeyDown: true, keyCode: RecordingEscapeMonitor.escapeKeyCode, isRepeat: true),
+            .swallow
+        )
+        await Task.yield()
+        XCTAssertEqual(cancelCount, 1)
+
+        // Matching keyUp disarms suppression and is swallowed; subsequent fresh ESC passes through.
+        XCTAssertEqual(
+            monitor.handleKeyEvent(isKeyDown: false, keyCode: RecordingEscapeMonitor.escapeKeyCode, isRepeat: false),
+            .swallow
+        )
+        XCTAssertFalse(monitor.suppressingHeldEscape)
+        XCTAssertEqual(
+            monitor.handleKeyEvent(isKeyDown: true, keyCode: RecordingEscapeMonitor.escapeKeyCode, isRepeat: false),
+            .passThrough
+        )
+
+        // 3. Safety timeout disarms suppression if keyUp is ever lost.
+        monitor.start()
+        XCTAssertEqual(
+            monitor.handleKeyEvent(isKeyDown: true, keyCode: RecordingEscapeMonitor.escapeKeyCode, isRepeat: false),
+            .consumeAndCancel
+        )
+        monitor.stop()
+        XCTAssertTrue(monitor.suppressingHeldEscape)
+        escapeHeld = false
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertFalse(monitor.suppressingHeldEscape)
+    }
+
+    func testPreflightConfirmationPausesEscapeRoutingAndCountdownResumesPriority() throws {
+        let suite = "W2RecordingUXTests.PreflightEsc.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            closeAllRecordingWindows()
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        let settings = AppSettings(defaults: defaults)
+        settings.showCountdown = true
+
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        let coordinator = RecordingCoordinator(settings: settings)
+        coordinator.startRecordingFlow(withSelectedArea: CGRect(x: 100, y: 100, width: 400, height: 300), screen: screen)
+        XCTAssertTrue(coordinator.escapeMonitorForTesting.isRoutingActive)
+
+        // Open teleprompter in edit mode so we can verify countdown still takes Escape priority over it.
+        coordinator.toggleTeleprompter()
+        let teleprompter = try XCTUnwrap(coordinator.teleprompterWindowForTesting)
+        teleprompter.state.isEditing = true
+
+        var routingDuringDiskCheck: Bool?
+        var routingDuringInputCheck: Bool?
+        coordinator.preflightLowDiskConfirmationForTesting = { [weak coordinator] in
+            routingDuringDiskCheck = coordinator?.escapeMonitorForTesting.isRoutingActive
+            return true
+        }
+        coordinator.preflightKeyPressPermissionForTesting = { [weak coordinator] in
+            routingDuringInputCheck = coordinator?.escapeMonitorForTesting.isRoutingActive
+            return .continueWithoutOverlay
+        }
+
+        let toolbar = try XCTUnwrap(coordinator.toolbarWindowForTesting)
+        let request = toolbar.toolbarState.request()
+        coordinator.startRecordingForTesting(request)
+
+        XCTAssertEqual(routingDuringDiskCheck, false, "Escape routing must be paused during low-disk confirmation")
+        XCTAssertEqual(routingDuringInputCheck, false, "Escape routing must be paused during Input Monitoring confirmation")
+        XCTAssertTrue(
+            coordinator.escapeMonitorForTesting.isRoutingActive,
+            "Escape routing must resume once entering countdown"
+        )
+
+        // Pressing Escape during countdown cancels the countdown first instead of merely exiting teleprompter editing.
+        coordinator.cancelPendingRecordingFlowForTesting()
+        XCTAssertFalse(coordinator.escapeMonitorForTesting.isRoutingActive)
+        XCTAssertNil(coordinator.selectedTargetForTesting)
+    }
+
+    func testStopRecordingFreezesDeliveryConfigurationBeforeAwaitingRecorderStop() async throws {
+        final class RecordingShareDestination: ShareDestination, @unchecked Sendable {
+            let tag: String
+            private let uploadsLock = OSAllocatedUnfairLock(initialState: 0)
+            var uploadCount: Int { uploadsLock.withLock { $0 } }
+
+            init(tag: String) { self.tag = tag }
+            func upload(file: URL, key: String, contentType: String) async throws -> URL {
+                uploadsLock.withLock { $0 += 1 }
+                return publicURL(for: key)
+            }
+            nonisolated func publicURL(for key: String) -> URL {
+                URL(string: "https://\(tag).example.com/\(key)")!
+            }
+            func delete(key: String) async throws {}
+            func validateConfig() async throws {}
+        }
+
+        let initialPasteboardChangeCount = NSPasteboard.general.changeCount
+        let suite = "W2RecordingUXTests.FrozenStop.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(suite, isDirectory: true)
+        let dirBefore = tempDir.appendingPathComponent("before", isDirectory: true)
+        let dirAfter = tempDir.appendingPathComponent("after", isDirectory: true)
+        let clipboardDir = tempDir.appendingPathComponent("clipboard", isDirectory: true)
+        let uploadLeaseDir = tempDir.appendingPathComponent("leases", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirBefore, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirAfter, withIntermediateDirectories: true)
+        let source = tempDir.appendingPathComponent("source.mov")
+        try Data("mov-bytes".utf8).write(to: source)
+        defer {
+            closeAllRecordingWindows()
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let settings = AppSettings(defaults: defaults)
+        settings.setExportLocation(dirBefore)
+        settings.recordingCompletion = .save
+        settings.recordingVideoCodec = .hevc
+        settings.recordingAutoCopy = true
+        settings.cloudShareAutoUploadEnabled = true
+
+        let shareBefore = RecordingShareDestination(tag: "before")
+        let shareAfter = RecordingShareDestination(tag: "after")
+        let coordinator = RecordingCoordinator(settings: settings)
+        coordinator.shareCoordinator = ShareCoordinator(destination: shareBefore)
+        coordinator.clipboardExportDirectory = clipboardDir
+        coordinator.uploadLeaseDirectory = uploadLeaseDir
+
+        let exportedCodecs = OSAllocatedUnfairLock<[VideoCodec]>(initialState: [])
+        coordinator.exportRecordingArtifact = { _, options, progress in
+            exportedCodecs.withLock { $0.append(options.codec) }
+            try Data("exported".utf8).write(to: options.destination)
+            progress?(1.0)
+            return options.destination
+        }
+        var copiedFiles: [URL] = []
+        var copiedURLs: [URL] = []
+        coordinator.copyRecordingFile = { url in
+            copiedFiles.append(url)
+            return true
+        }
+        coordinator.copyCloudShareURL = { url in
+            copiedURLs.append(url)
+        }
+        coordinator.uploadRecordingFile = { shareCoordinator, fileURL, contentType in
+            try await shareCoordinator.destination.upload(
+                file: fileURL,
+                key: "frozen.mp4",
+                contentType: contentType
+            )
+        }
+
+        var resumeStop: CheckedContinuation<RecordingResult, Error>?
+        coordinator.stopRecorderForTesting = {
+            try await withCheckedThrowingContinuation { continuation in
+                resumeStop = continuation
+            }
+        }
+
+        var afterStopCalled = false
+        coordinator.stopRecording {
+            afterStopCalled = true
+        }
+
+        // Wait until stopActiveRecording is suspended inside stopRecorderForTesting().
+        let waitDeadline = Date(timeIntervalSinceNow: 2.0)
+        while resumeStop == nil && Date() < waitDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNotNil(resumeStop)
+
+        // Mutate every delivery setting and shareCoordinator WHILE stopRecording() is awaiting writer finalization.
+        settings.setExportLocation(dirAfter)
+        settings.recordingCompletion = .preview
+        settings.recordingVideoCodec = .h264
+        settings.recordingAutoCopy = false
+        settings.cloudShareAutoUploadEnabled = false
+        coordinator.shareCoordinator = ShareCoordinator(destination: shareAfter)
+
+        resumeStop?.resume(returning: RecordingResult(
+            fileURL: source,
+            duration: 1.5,
+            format: .video,
+            size: CGSize(width: 640, height: 360)
+        ))
+
+        let finishDeadline = Date(timeIntervalSinceNow: 3.0)
+        while !afterStopCalled && Date() < finishDeadline {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        XCTAssertTrue(afterStopCalled)
+        await coordinator.waitForAutomaticUploadNetworkTaskForTesting(for: source)
+
+        // Verify ALL delivery outputs used the pre-stop frozen configuration!
+        let savedBeforeFiles = try FileManager.default.contentsOfDirectory(atPath: dirBefore.path)
+        let savedAfterFiles = try FileManager.default.contentsOfDirectory(atPath: dirAfter.path)
+        XCTAssertEqual(savedBeforeFiles.count, 1, "Saved recording must land in pre-stop frozen exportLocation")
+        XCTAssertTrue(savedAfterFiles.isEmpty)
+        XCTAssertEqual(exportedCodecs.withLock { $0 }, [.hevc])
+        XCTAssertEqual(copiedFiles.count, 1, "Pre-stop auto-copy must still run")
+        XCTAssertEqual(shareBefore.uploadCount, 1, "Pre-stop shareCoordinator must receive upload")
+        XCTAssertEqual(shareAfter.uploadCount, 0, "Post-stop shareCoordinator must NOT receive upload")
+        XCTAssertEqual(copiedURLs.map(\.absoluteString), ["https://before.example.com/frozen.mp4"])
+        XCTAssertEqual(NSPasteboard.general.changeCount, initialPasteboardChangeCount)
+    }
+
+    func testSlowNetworkUploadDoesNotBlockDirectSaveOrSourceCleanup() async throws {
+        let initialPasteboardChangeCount = NSPasteboard.general.changeCount
+        let suite = "W2RecordingUXTests.DecoupledUpload.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(suite, isDirectory: true)
+        let uploadLeaseDir = tempDir.appendingPathComponent("leases", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let source = tempDir.appendingPathComponent("source.mov")
+        try Data("raw-recording".utf8).write(to: source)
+        defer {
+            closeAllRecordingWindows()
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let settings = AppSettings(defaults: defaults)
+        settings.setExportLocation(tempDir)
+        settings.recordingAutoCopy = false
+        settings.cloudShareAutoUploadEnabled = true
+
+        final class DummyDestination: ShareDestination, @unchecked Sendable {
+            func upload(file: URL, key: String, contentType: String) async throws -> URL {
+                publicURL(for: key)
+            }
+            nonisolated func publicURL(for key: String) -> URL {
+                URL(string: "https://slow.example.com/\(key)")!
+            }
+            func delete(key: String) async throws {}
+            func validateConfig() async throws {}
+        }
+
+        let coordinator = RecordingCoordinator(settings: settings)
+        coordinator.shareCoordinator = ShareCoordinator(destination: DummyDestination())
+        coordinator.uploadLeaseDirectory = uploadLeaseDir
+        coordinator.exportRecordingArtifact = { _, options, progress in
+            try Data("exported-mp4".utf8).write(to: options.destination)
+            progress?(1.0)
+            return options.destination
+        }
+
+        var uploadStarted = false
+        var uploadedLeaseURL: URL?
+        var resumeUpload: CheckedContinuation<URL, Error>?
+        coordinator.uploadRecordingFile = { _, fileURL, _ in
+            uploadStarted = true
+            uploadedLeaseURL = fileURL
+            XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
+            return try await withCheckedThrowingContinuation { continuation in
+                resumeUpload = continuation
+            }
+        }
+
+        let result = RecordingResult(
+            fileURL: source,
+            duration: 1.0,
+            format: .video,
+            size: CGSize(width: 640, height: 360)
+        )
+        // Direct save MUST complete immediately without waiting for `resumeUpload`.
+        let savedURL = await coordinator.finishRecording(result, cursorTelemetryURL: nil, completion: .save)
+        let unwrappedSaved = try XCTUnwrap(savedURL)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unwrappedSaved.path))
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: source.path),
+            "Source MOV must be deleted as soon as upload lease is ready, even while network upload is still in flight"
+        )
+
+        // Wait briefly for Phase 2 network task to enter uploadRecordingFile.
+        let deadline = Date(timeIntervalSinceNow: 2.0)
+        while !uploadStarted && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(uploadStarted)
+        let leaseURL = try XCTUnwrap(uploadedLeaseURL)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: leaseURL.path))
+
+        // Unblock slow network upload and verify lease cleanup.
+        resumeUpload?.resume(returning: URL(string: "https://slow.example.com/done.mp4")!)
+        await coordinator.waitForAutomaticUploadNetworkTaskForTesting(for: source)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: leaseURL.path))
+        XCTAssertEqual(NSPasteboard.general.changeCount, initialPasteboardChangeCount)
+    }
+
+    func testDeliverySessionCopiesOffMainThreadHoldsLeaseOnInvalidateAndMulticastsProgress() async throws {
+        let suite = "W2RecordingUXTests.DeliverySession.\(UUID().uuidString)"
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(suite, isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let source = tempDir.appendingPathComponent("source.mov")
+        try Data("source-bytes".utf8).write(to: source)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        // 1. Verify cloneOrCopyItemAsync executes off MainActor (ARCH-4).
+        let asyncDest = tempDir.appendingPathComponent("cloned.mov")
+        try await RecordingDeliverySession.cloneOrCopyItemAsync(from: source, to: asyncDest)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: asyncDest.path))
+
+        // 2. Verify multicast progress forwarding + invalidate cancels in-flight exports before deleting staging dir (ARCH-15).
+        let exportEntered = OSAllocatedUnfairLock(initialState: false)
+        let exportCancelled = OSAllocatedUnfairLock(initialState: false)
+        let releaseExport = OSAllocatedUnfairLock<CheckedContinuation<Void, Never>?>(initialState: nil)
+
+        let progressSession = RecordingDeliverySession(
+            sourceURL: source,
+            exporter: { _, options, progress in
+                exportEntered.withLock { $0 = true }
+                await withCheckedContinuation { continuation in
+                    releaseExport.withLock { $0 = continuation }
+                }
+                progress?(0.25)
+                progress?(0.75)
+                try Data("shared-mp4".utf8).write(to: options.destination)
+                progress?(1.0)
+                return options.destination
+            }
+        )
+
+        let progressA = OSAllocatedUnfairLock<[Double]>(initialState: [])
+        let progressB = OSAllocatedUnfairLock<[Double]>(initialState: [])
+
+        let callerA = Task {
+            try await progressSession.sharedArtifactURL(format: .video, codec: .h264) { value in
+                progressA.withLock { $0.append(value) }
+            }
+        }
+        let enteredDeadline = Date(timeIntervalSinceNow: 2.0)
+        while !exportEntered.withLock({ $0 }) && Date() < enteredDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let callerB = Task {
+            try await progressSession.sharedArtifactURL(format: .video, codec: .h264) { value in
+                progressB.withLock { $0.append(value) }
+            }
+        }
+        await Task.yield()
+        releaseExport.withLock { $0 }?.resume()
+
+        let urlA = try await callerA.value
+        let urlB = try await callerB.value
+        XCTAssertEqual(urlA, urlB)
+        XCTAssertEqual(progressA.withLock { $0 }, [0.25, 0.75, 1.0])
+        XCTAssertEqual(progressB.withLock { $0 }, [0.25, 0.75, 1.0], "Coalesced caller must receive multicast progress updates")
+        await progressSession.invalidateAndWait()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: progressSession.stagingDirectoryForTesting.path))
+
+        // 3. Verify invalidate() cancels in-flight task AND waits for completion before removing stagingDirectory,
+        // and verify materializeSharedArtifact holds staging lease across off-main copy.
+        let copyEntered = OSAllocatedUnfairLock(initialState: false)
+        let copyRanOnMain = OSAllocatedUnfairLock(initialState: true)
+        let releaseCopy = OSAllocatedUnfairLock<CheckedContinuation<Void, Never>?>(initialState: nil)
+
+        let leaseSession = RecordingDeliverySession(
+            sourceURL: source,
+            exporter: { _, options, _ in
+                try Data("artifact".utf8).write(to: options.destination)
+                return options.destination
+            },
+            fileCopier: { src, dst in
+                try await Task.detached(priority: .userInitiated) {
+                    copyRanOnMain.withLock { $0 = Thread.isMainThread }
+                    copyEntered.withLock { $0 = true }
+                    await withCheckedContinuation { continuation in
+                        releaseCopy.withLock { $0 = continuation }
+                    }
+                    // Staging artifact MUST still exist while copy lease is active!
+                    XCTAssertTrue(FileManager.default.fileExists(atPath: src.path))
+                    try RecordingDeliverySession.cloneOrCopyItem(from: src, to: dst)
+                }.value
+            }
+        )
+
+        let materializedDest = tempDir.appendingPathComponent("materialized.mp4")
+        let materializeTask = Task {
+            try await leaseSession.materializeSharedArtifact(
+                format: .video,
+                codec: .h264,
+                to: materializedDest,
+                progress: nil
+            )
+        }
+        let copyDeadline = Date(timeIntervalSinceNow: 2.0)
+        while !copyEntered.withLock({ $0 }) && Date() < copyDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertFalse(copyRanOnMain.withLock { $0 }, "Artifact copy must run off MainActor")
+
+        // Call invalidate() while copy lease is active: staging directory MUST stay alive until copy finishes.
+        let invalidateTask = Task { await leaseSession.invalidateAndWait() }
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: leaseSession.stagingDirectoryForTesting.path))
+
+        releaseCopy.withLock { $0 }?.resume()
+        try await materializeTask.value
+        await invalidateTask.value
+        XCTAssertTrue(FileManager.default.fileExists(atPath: materializedDest.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: leaseSession.stagingDirectoryForTesting.path))
+
+        // 4. Verify invalidate() cancels an in-flight export and waits for it before deleting staging directory.
+        let cancelExportStarted = OSAllocatedUnfairLock(initialState: false)
+        let cancelSession = RecordingDeliverySession(
+            sourceURL: source,
+            exporter: { _, options, _ in
+                cancelExportStarted.withLock { $0 = true }
+                do {
+                    try await Task.sleep(for: .seconds(5))
+                } catch {
+                    exportCancelled.withLock { $0 = true }
+                    throw error
+                }
+                return options.destination
+            }
+        )
+        let inFlightExport = Task {
+            try await cancelSession.sharedArtifactURL(format: .video, codec: .h264, progress: nil)
+        }
+        let cancelStartDeadline = Date(timeIntervalSinceNow: 2.0)
+        while !cancelExportStarted.withLock({ $0 }) && Date() < cancelStartDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        await cancelSession.invalidateAndWait()
+        XCTAssertTrue(exportCancelled.withLock { $0 }, "invalidate() must cancel in-flight export tasks")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cancelSession.stagingDirectoryForTesting.path))
+        _ = await inFlightExport.result
+    }
+
+    func testEditPathCleansClipboardCopyTaskAndEvictsDeliverySessionOnCompletion() async throws {
+        let initialPasteboardChangeCount = NSPasteboard.general.changeCount
+        let suite = "W2RecordingUXTests.EditCleanup.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(suite, isDirectory: true)
+        let clipboardDir = tempDir.appendingPathComponent("clipboard", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let source = try EditorVideoFixture.make(timescale: 24)
+        defer {
+            closeAllRecordingWindows()
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: tempDir)
+            try? FileManager.default.removeItem(at: source)
+        }
+
+        let settings = AppSettings(defaults: defaults)
+        settings.recordingAutoCopy = true
+        settings.cloudShareAutoUploadEnabled = false
+
+        let coordinator = RecordingCoordinator(settings: settings)
+        coordinator.clipboardExportDirectory = clipboardDir
+        coordinator.exportRecordingArtifact = { _, options, progress in
+            try Data("exported-edit-clip".utf8).write(to: options.destination)
+            progress?(1.0)
+            return options.destination
+        }
+        coordinator.copyRecordingFile = { url in
+            FileManager.default.fileExists(atPath: url.path)
+        }
+
+        let result = RecordingResult(
+            fileURL: source,
+            duration: 0.5,
+            format: .video,
+            size: CGSize(width: 160, height: 120)
+        )
+        _ = await coordinator.finishRecording(result, cursorTelemetryURL: nil, completion: .edit)
+        let stagingDir = coordinator.deliverySessionForTesting(for: source)?.stagingDirectoryForTesting
+        await coordinator.waitForAutomaticClipboardCopyTaskForTesting(for: source)
+        // Allow main-actor defer cleanup to settle.
+        try await Task.sleep(for: .milliseconds(50))
+
+        XCTAssertFalse(
+            coordinator.hasAutomaticClipboardCopyTaskForTesting(for: source),
+            "Completed clipboard copy task handle must be cleared via defer"
+        )
+        XCTAssertTrue(
+            coordinator.hasAutomaticClipboardCopyStateForTesting(for: source),
+            "Completed clipboard copy state remains available for reuse"
+        )
+        XCTAssertFalse(
+            coordinator.hasDeliverySessionForTesting(for: source),
+            "Edit path must evict delivery session once background copy completes so staging directory does not linger"
+        )
+        if let stagingDir {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: stagingDir.path))
+        }
+        XCTAssertEqual(NSPasteboard.general.changeCount, initialPasteboardChangeCount)
+    }
+
+    func testToolbarStatePicksUpSwitchedSystemDefaultMicrophoneFromDeviceCatalog() throws {
+        let suite = "W2RecordingUXTests.DefaultMicSwitch.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        settings.recordingMicEnabled = true
+        settings.recordingMicDeviceID = nil
+
+        let activeDefaultMic = OSAllocatedUnfairLock<String?>(initialState: "mic-A")
+        let catalog = CaptureDeviceCatalog(
+            notificationCenter: NotificationCenter(),
+            defaultMicrophoneIDProvider: { activeDefaultMic.withLock { $0 } }
+        ) {
+            CaptureDeviceSnapshot(
+                microphones: [
+                    CaptureDeviceDescriptor(id: "mic-A", name: "Built-in", isBuiltIn: true),
+                    CaptureDeviceDescriptor(id: "mic-B", name: "USB Mic", isBuiltIn: false),
+                ],
+                defaultMicrophoneID: activeDefaultMic.withLock { $0 },
+                cameras: [],
+                camerasIncludingContinuity: []
+            )
+        }
+
+        let firstToolbarState = RecordingToolbarState(settings: settings, deviceCatalog: catalog)
+        XCTAssertEqual(firstToolbarState.selectedMicID, "mic-A")
+
+        // Switch system default mic without unplugging anything.
+        activeDefaultMic.withLock { $0 = "mic-B" }
+        let secondToolbarState = RecordingToolbarState(settings: settings, deviceCatalog: catalog)
+        XCTAssertEqual(secondToolbarState.selectedMicID, "mic-B")
+    }
+
+    func testTeleprompterDebouncesScriptPersistenceWhileEditingAndFlushesOnExitAndClose() async throws {
+        let suite = "W2RecordingUXTests.TeleprompterDebounce.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        settings.teleprompterText = "Initial"
+
+        // 1. Debounces rapid edits while editing, then commits immediately when exiting edit mode.
+        let state = TeleprompterState(settings: settings, scriptPersistenceDebounceInterval: 0.25)
+        state.isEditing = true
+        state.scriptText = "Draft 1"
+        state.scriptText = "Draft 2"
+        state.scriptText = "Final Draft"
+        XCTAssertEqual(settings.teleprompterText, "Initial", "Rapid keystrokes while editing must be debounced")
+
+        state.isEditing = false
+        XCTAssertEqual(settings.teleprompterText, "Final Draft", "Exiting editing must flush script immediately")
+
+        // 2. Debounce timer commits automatically if user stays in edit mode.
+        state.isEditing = true
+        state.scriptText = "Auto Flushed Draft"
+        XCTAssertEqual(settings.teleprompterText, "Final Draft")
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertEqual(settings.teleprompterText, "Auto Flushed Draft")
+
+        // 3. Closing TeleprompterWindow flushes pending edits immediately.
+        let screen = try XCTUnwrap(NSScreen.main ?? NSScreen.screens.first)
+        let window = TeleprompterWindow(screen: screen, settings: settings)
+        window.state.isEditing = true
+        window.state.scriptText = "Saved On Close"
+        XCTAssertEqual(settings.teleprompterText, "Auto Flushed Draft")
+        window.close()
+        XCTAssertEqual(settings.teleprompterText, "Saved On Close")
+    }
+
+    func testCameraMenuBuilderSkipsCameraSectionWhenSelectionHandlerIsNil() throws {
+        let suite = "W2RecordingUXTests.CameraMenu.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+
+        let builder = CameraMenuBuilder(settings: settings)
+        builder.onCameraSelected = nil
+        let menu = builder.buildMenu()
+
+        let titles = menu.items.map(\.title)
+        XCTAssertFalse(titles.contains(String(localized: "Camera").uppercased()))
+        XCTAssertFalse(titles.contains(String(localized: "None")))
+        XCTAssertTrue(titles.contains(String(localized: "Shape").uppercased()))
+    }
+
+    func testTeleprompterStateCachesHasReadableTextAndKeyPressOverlayDoesNotPolluteOffsetOnAutoLayout() throws {
+        let suite = "W2RecordingUXTests.HUD.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        settings.teleprompterText = "   \n\t  "
+
+        let teleprompterState = TeleprompterState(settings: settings)
+        XCTAssertFalse(teleprompterState.hasReadableText)
+        XCTAssertTrue(teleprompterState.isEditing)
+
+        teleprompterState.scriptText = "  Hello Capso  "
+        XCTAssertTrue(teleprompterState.hasReadableText)
+
+        teleprompterState.scriptText = "\n  "
+        XCTAssertFalse(teleprompterState.hasReadableText)
+
+        // KeyPressOverlayWindow programmatic layout should not overwrite user's saved offset
+        // and long continuous input should wrap onto new bezels within capture width.
+        settings.keyPressOverlayOffsetX = 0.25
+        settings.keyPressOverlayOffsetY = 0.25
+        let recordingFrame = CGRect(x: 0, y: 0, width: 320, height: 240)
+        let hud = KeyPressOverlayWindow(settings: settings, recordingFrame: recordingFrame)
+        defer { hud.hideAndClose() }
+
+        for _ in 0..<40 {
+            hud.appendChip("A", isCommand: false)
+        }
+        let bezelCount = hud.contentView?.subviews.count ?? 0
+        XCTAssertGreaterThan(bezelCount, 1, "Rapid typing beyond single-line cap must wrap to a new bezel")
+        XCTAssertLessThanOrEqual(hud.frame.width, recordingFrame.width)
+        XCTAssertEqual(try XCTUnwrap(settings.keyPressOverlayOffsetX), 0.25, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(settings.keyPressOverlayOffsetY), 0.25, accuracy: 0.001)
     }
 
     // MARK: - Helpers

@@ -12,6 +12,12 @@ struct EditorSettingsPanel: EditorInspectorStyling {
     @State private var autoZoomRunGeneration: UInt64 = 0
     @State private var autoZoomTask: Task<Void, Never>?
     @State private var autoZoomRevertTask: Task<Void, Never>?
+    @FocusState private var focusedDeviceField: DeviceFrameTextFieldKind?
+
+    private enum DeviceFrameTextFieldKind: Hashable {
+        case title
+        case url
+    }
 
     private enum AutoZoomRunResult: Equatable {
         case idle
@@ -43,6 +49,24 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                     }
                 }
                 .padding(14)
+            }
+
+            if let notice = coordinator.gifBudgetAdjustmentNotice {
+                Divider()
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "info.circle.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.orange)
+                        .padding(.top, 1)
+                    Text(notice)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color.orange.opacity(0.08))
             }
         }
     }
@@ -250,9 +274,16 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                             Text(coordinator.recordingText("Title"))
                                 .font(.system(size: 12))
                                 .foregroundStyle(.secondary)
-                            TextField(coordinator.recordingText("Window title"), text: coordinator.undoableBinding(\.deviceFrame.title))
-                                .textFieldStyle(.roundedBorder)
-                                .font(.system(size: 11.5))
+                            TextField(
+                                coordinator.recordingText("Window title"),
+                                text: coordinator.coalescedTextUndoBinding(\.deviceFrame.title, owner: .deviceFrameTitle)
+                            )
+                            .focused($focusedDeviceField, equals: .title)
+                            .onSubmit {
+                                coordinator.commitUndoGroup(owner: .deviceFrameTitle)
+                            }
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11.5))
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
@@ -262,9 +293,16 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                             Text(coordinator.recordingText("URL"))
                                 .font(.system(size: 12))
                                 .foregroundStyle(.secondary)
-                            TextField("https://example.com", text: coordinator.undoableBinding(\.deviceFrame.urlText))
-                                .textFieldStyle(.roundedBorder)
-                                .font(.system(size: 11.5))
+                            TextField(
+                                "https://example.com",
+                                text: coordinator.coalescedTextUndoBinding(\.deviceFrame.urlText, owner: .deviceFrameURL)
+                            )
+                            .focused($focusedDeviceField, equals: .url)
+                            .onSubmit {
+                                coordinator.commitUndoGroup(owner: .deviceFrameURL)
+                            }
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11.5))
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
@@ -272,6 +310,20 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                 }
             }
             .animation(.easeInOut(duration: 0.15), value: coordinator.project.deviceFrame.kind)
+            .onChange(of: focusedDeviceField) { previous, _ in
+                switch previous {
+                case .title:
+                    coordinator.commitUndoGroup(owner: .deviceFrameTitle)
+                case .url:
+                    coordinator.commitUndoGroup(owner: .deviceFrameURL)
+                case nil:
+                    break
+                }
+            }
+            .onDisappear {
+                coordinator.commitUndoGroup(owner: .deviceFrameTitle)
+                coordinator.commitUndoGroup(owner: .deviceFrameURL)
+            }
         }
     }
 
@@ -416,7 +468,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
 
     @MainActor
     private func openCustomColorPanel() {
-        ColorPanelBridge.shared.coordinator = coordinator
+        ColorPanelBridge.shared.attach(to: coordinator)
 
         let panel = NSColorPanel.shared
         panel.showsAlpha = false
@@ -1074,21 +1126,46 @@ struct EditorSettingsPanel: EditorInspectorStyling {
 // MARK: - NSColorPanel Bridge
 
 @MainActor
-private final class ColorPanelBridge: NSObject {
+final class ColorPanelBridge: NSObject {
     static let shared = ColorPanelBridge()
 
     weak var coordinator: EditorCoordinator?
+    private var closeObserver: NSObjectProtocol?
+
+    private override init() {
+        super.init()
+        closeObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification,
+            object: NSColorPanel.shared,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.coordinator?.commitUndoGroup(owner: .backgroundSolidColorPanel)
+            }
+        }
+    }
+
+    func attach(to newCoordinator: EditorCoordinator) {
+        if let previous = coordinator, previous !== newCoordinator {
+            previous.commitUndoGroup(owner: .backgroundSolidColorPanel)
+        }
+        coordinator = newCoordinator
+    }
+
+    func detachIfCurrent(_ closingCoordinator: EditorCoordinator) {
+        guard coordinator === closingCoordinator else { return }
+        closingCoordinator.commitUndoGroup(owner: .backgroundSolidColorPanel)
+        coordinator = nil
+    }
 
     @objc func colorPanelColorChanged(_ sender: NSColorPanel) {
-        guard let coordinator else { return }
+        guard let coordinator, !coordinator.isShutDown else { return }
         let ns = sender.color.usingColorSpace(.sRGB) ?? sender.color
         let newColor = CodableColor(
             red: Double(ns.redComponent),
             green: Double(ns.greenComponent),
             blue: Double(ns.blueComponent)
         )
-        guard coordinator.project.backgroundStyle.solidColor != newColor else { return }
-        coordinator.recordUndoSnapshot()
-        coordinator.project.backgroundStyle.solidColor = newColor
+        coordinator.updateBackgroundSolidColorFromPanel(newColor)
     }
 }

@@ -41,29 +41,224 @@ public struct PerspectiveQuad: Equatable, Sendable {
 /// state and can safely be called from any actor or thread (`Sendable`).
 public final class FrameCompositor: Sendable {
 
+    // MARK: - Pure Geometry Layout (Zero Rasterization)
+
+    /// Immutable, pure-geometry layout computed from video/canvas configuration
+    /// without allocating or rasterizing masks, shadows, or device-frame bitmaps.
+    ///
+    /// Shared by `FrameCompositor` and lightweight UI layout callers (such as
+    /// `EditorPreviewView`) so preview aspect ratios and overlay bounds match
+    /// composited output pixel-for-pixel without main-thread rasterization.
+    public struct Layout: Equatable, Sendable {
+        public let sourceSize: CGSize
+        public let normalizedCrop: NormalizedRect
+        public let croppedSourceRect: CGRect
+        public let hasCrop: Bool
+        public let renderSize: CGSize
+        public let frameScaleX: CGFloat
+        public let frameScaleY: CGFloat
+        public let effectiveScale: CGFloat
+        public let needsDownscale: Bool
+        public let scale: CGFloat
+        public let deviceFrame: DeviceFrameStyle
+        public let deviceLayout: DeviceFrameLayout
+        public let outputSize: CGSize
+        public let logicalOutputSize: CGSize
+        public let frameRect: CGRect
+        public let scaledCornerRadius: CGFloat
+        public let effectiveCornerRadius: CGFloat
+        public let normalizedVideoContentRect: NormalizedRect
+
+        public init(
+            sourceSize: CGSize,
+            backgroundStyle: BackgroundStyle,
+            outputScale: CGFloat = 1.0,
+            cropRect: NormalizedRect? = nil,
+            aspectRatio: CanvasAspectRatio = .auto,
+            deviceFrame: DeviceFrameStyle = .none
+        ) {
+            let sanitizedScale: CGFloat = (outputScale.isFinite && outputScale > 0) ? outputScale : 1.0
+            let renderScale = min(sanitizedScale, 1.0)
+
+            let resolvedCrop = FrameCompositor.resolveCrop(cropRect, in: sourceSize)
+            let croppedSourceSize = resolvedCrop.pixelRect.size
+
+            let resolvedRenderSize: CGSize
+            if renderScale < 1.0, croppedSourceSize.width > 0, croppedSourceSize.height > 0 {
+                resolvedRenderSize = CGSize(
+                    width: max(1, (croppedSourceSize.width * renderScale).rounded()),
+                    height: max(1, (croppedSourceSize.height * renderScale).rounded())
+                )
+            } else {
+                resolvedRenderSize = croppedSourceSize
+            }
+
+            let scaleX = croppedSourceSize.width > 0 ? resolvedRenderSize.width / croppedSourceSize.width : renderScale
+            let scaleY = croppedSourceSize.height > 0 ? resolvedRenderSize.height / croppedSourceSize.height : renderScale
+            let resolvedEffectiveScale = renderScale < 1.0 ? min(scaleX, scaleY) : sanitizedScale
+
+            let clampedSourceCorner = CGFloat(backgroundStyle.clampedCornerRadius(for: croppedSourceSize))
+            let computedScaledCornerRadius = clampedSourceCorner * resolvedEffectiveScale
+            let resolvedDeviceLayout = DeviceFrameRenderer.shared.layout(
+                for: resolvedRenderSize,
+                style: deviceFrame,
+                scale: resolvedEffectiveScale,
+                preferredCornerRadius: computedScaledCornerRadius
+            )
+
+            let computedOutputSize = FrameCompositor.computeOutputSize(
+                framedSize: resolvedDeviceLayout.outerSize,
+                backgroundStyle: backgroundStyle,
+                outputScale: sanitizedScale,
+                roundPadding: renderScale < 1.0,
+                aspectRatio: aspectRatio,
+                forceEven: resolvedCrop.isCropped || deviceFrame.kind != .none
+            )
+
+            let computedLogicalOutputSize: CGSize
+            if abs(sanitizedScale - 1.0) <= 1e-6 {
+                computedLogicalOutputSize = computedOutputSize
+            } else {
+                let logicalDeviceLayout = DeviceFrameRenderer.shared.layout(
+                    for: croppedSourceSize,
+                    style: deviceFrame,
+                    scale: 1.0,
+                    preferredCornerRadius: clampedSourceCorner
+                )
+                computedLogicalOutputSize = FrameCompositor.computeOutputSize(
+                    framedSize: logicalDeviceLayout.outerSize,
+                    backgroundStyle: backgroundStyle,
+                    outputScale: 1.0,
+                    roundPadding: false,
+                    aspectRatio: aspectRatio,
+                    forceEven: resolvedCrop.isCropped || deviceFrame.kind != .none
+                )
+            }
+
+            let rawPadding = backgroundStyle.enabled ? CGFloat(backgroundStyle.padding) * sanitizedScale : 0
+            let padding = (backgroundStyle.enabled && renderScale < 1.0) ? rawPadding.rounded() : rawPadding
+            let framedSize = resolvedDeviceLayout.outerSize
+            let computedFrameRect: CGRect
+
+            if aspectRatio.aspectValue == nil && deviceFrame.kind == .none {
+                if backgroundStyle.enabled {
+                    computedFrameRect = CGRect(origin: CGPoint(x: padding, y: padding), size: resolvedRenderSize)
+                } else {
+                    computedFrameRect = CGRect(
+                        x: ((computedOutputSize.width - resolvedRenderSize.width) / 2.0).rounded(),
+                        y: ((computedOutputSize.height - resolvedRenderSize.height) / 2.0).rounded(),
+                        width: resolvedRenderSize.width,
+                        height: resolvedRenderSize.height
+                    )
+                }
+            } else {
+                let innerW = max(2, computedOutputSize.width - 2 * padding)
+                let innerH = max(2, computedOutputSize.height - 2 * padding)
+                let fitScale: CGFloat
+                if framedSize.width > 0, framedSize.height > 0 {
+                    fitScale = min(1.0, min(innerW / framedSize.width, innerH / framedSize.height))
+                } else {
+                    fitScale = 1.0
+                }
+                let placedW = max(1, (framedSize.width * fitScale).rounded())
+                let placedH = max(1, (framedSize.height * fitScale).rounded())
+                computedFrameRect = CGRect(
+                    x: ((computedOutputSize.width - placedW) / 2.0).rounded(),
+                    y: ((computedOutputSize.height - placedH) / 2.0).rounded(),
+                    width: placedW,
+                    height: placedH
+                )
+            }
+
+            let placedScale = framedSize.width > 0 ? (computedFrameRect.width / framedSize.width) : 1.0
+            let computedEffectiveCornerRadius = deviceFrame.kind != .none
+                ? resolvedDeviceLayout.outerCornerRadius * placedScale
+                : computedScaledCornerRadius * placedScale
+
+            let computedNormalizedContentRect: NormalizedRect
+            if computedOutputSize.width > 0, computedOutputSize.height > 0 {
+                let contentInOutputCI: CGRect
+                let outerSize = resolvedDeviceLayout.outerSize
+                if deviceFrame.kind != .none, outerSize.width > 0, outerSize.height > 0 {
+                    let sx = computedFrameRect.width / outerSize.width
+                    let sy = computedFrameRect.height / outerSize.height
+                    contentInOutputCI = CGRect(
+                        x: computedFrameRect.origin.x + resolvedDeviceLayout.contentRect.origin.x * sx,
+                        y: computedFrameRect.origin.y + resolvedDeviceLayout.contentRect.origin.y * sy,
+                        width: resolvedDeviceLayout.contentRect.width * sx,
+                        height: resolvedDeviceLayout.contentRect.height * sy
+                    )
+                } else {
+                    contentInOutputCI = computedFrameRect
+                }
+
+                let normX = max(0.0, min(1.0, Double(contentInOutputCI.origin.x / computedOutputSize.width)))
+                let normW = max(0.0, min(1.0 - normX, Double(contentInOutputCI.width / computedOutputSize.width)))
+                let normH = max(0.0, min(1.0, Double(contentInOutputCI.height / computedOutputSize.height)))
+                let topOffset = computedOutputSize.height - contentInOutputCI.maxY
+                let normY = max(0.0, min(1.0 - normH, Double(topOffset / computedOutputSize.height)))
+                computedNormalizedContentRect = NormalizedRect(x: normX, y: normY, width: normW, height: normH)
+            } else {
+                computedNormalizedContentRect = .fullFrame
+            }
+
+            self.sourceSize = sourceSize
+            self.normalizedCrop = resolvedCrop.normalized
+            self.croppedSourceRect = resolvedCrop.pixelRect
+            self.hasCrop = resolvedCrop.isCropped
+            self.renderSize = resolvedRenderSize
+            self.frameScaleX = scaleX
+            self.frameScaleY = scaleY
+            self.effectiveScale = resolvedEffectiveScale
+            self.needsDownscale = resolvedRenderSize != croppedSourceSize
+            self.scale = sanitizedScale
+            self.deviceFrame = deviceFrame
+            self.deviceLayout = resolvedDeviceLayout
+            self.outputSize = computedOutputSize
+            self.logicalOutputSize = computedLogicalOutputSize
+            self.frameRect = computedFrameRect
+            self.scaledCornerRadius = computedScaledCornerRadius
+            self.effectiveCornerRadius = computedEffectiveCornerRadius
+            self.normalizedVideoContentRect = computedNormalizedContentRect
+        }
+
+        public init(project: RecordingProject, outputScale: CGFloat = 1.0) {
+            self.init(
+                sourceSize: project.videoSize,
+                backgroundStyle: project.backgroundStyle,
+                outputScale: outputScale,
+                cropRect: project.cropRect,
+                aspectRatio: project.aspectRatio,
+                deviceFrame: project.deviceFrame
+            )
+        }
+    }
+
     // MARK: - Stored Properties
 
     private static let cursorHotspotXRatio: CGFloat = 0.12
     private static let cursorHotspotYRatio: CGFloat = 0.88
 
-    private let sourceSize: CGSize
-    private let normalizedCrop: NormalizedRect
-    private let croppedSourceRect: CGRect
-    private let hasCrop: Bool
-    private let renderSize: CGSize
-    private let frameScaleX: CGFloat
-    private let frameScaleY: CGFloat
-    private let effectiveScale: CGFloat
-    private let needsDownscale: Bool
+    public let layout: Layout
     private let backgroundStyle: BackgroundStyle
     private let aspectRatio: CanvasAspectRatio
-    private let deviceFrame: DeviceFrameStyle
-    private let deviceLayout: DeviceFrameLayout
-    private let scale: CGFloat
-    private let frameRect: CGRect
     private let cachedRoundedRectMask: CIImage?
     private let cachedShadow: CIImage?
     private let cachedStaticCanvas: CIImage?
+
+    private var sourceSize: CGSize { layout.sourceSize }
+    private var normalizedCrop: NormalizedRect { layout.normalizedCrop }
+    private var croppedSourceRect: CGRect { layout.croppedSourceRect }
+    private var hasCrop: Bool { layout.hasCrop }
+    private var renderSize: CGSize { layout.renderSize }
+    private var frameScaleX: CGFloat { layout.frameScaleX }
+    private var frameScaleY: CGFloat { layout.frameScaleY }
+    private var effectiveScale: CGFloat { layout.effectiveScale }
+    private var needsDownscale: Bool { layout.needsDownscale }
+    private var deviceFrame: DeviceFrameStyle { layout.deviceFrame }
+    private var deviceLayout: DeviceFrameLayout { layout.deviceLayout }
+    private var scale: CGFloat { layout.scale }
+    private var frameRect: CGRect { layout.frameRect }
 
     /// Exposes the pre-rasterized shadow image for unit tests.
     var debugCachedShadow: CIImage? { cachedShadow }
@@ -103,10 +298,27 @@ public final class FrameCompositor: Sendable {
         let expansion: CGFloat
     }
 
-    private static let maskCache = BoundedCache<MaskCacheKey, CGImage>(maxEntries: 8)
-    private static let spotlightMaskCache = BoundedCache<SpotlightMaskCacheKey, CGImage>(maxEntries: 16)
-    private static let stickerCache = BoundedCache<String, CGImage>(maxEntries: 32)
-    private static let shadowCache = BoundedCache<ShadowCacheKey, CachedShadowEntry>(maxEntries: 16)
+    static let maskCacheMaxCostBytes: Int = 32 * 1024 * 1024
+    static let spotlightMaskCacheMaxCostBytes: Int = 32 * 1024 * 1024
+    static let stickerCacheMaxCostBytes: Int = 32 * 1024 * 1024
+    static let shadowCacheMaxCostBytes: Int = 64 * 1024 * 1024
+
+    private static let maskCache = BoundedCache<MaskCacheKey, CGImage>(
+        maxEntries: 8,
+        maxCost: maskCacheMaxCostBytes
+    )
+    private static let spotlightMaskCache = BoundedCache<SpotlightMaskCacheKey, CGImage>(
+        maxEntries: 16,
+        maxCost: spotlightMaskCacheMaxCostBytes
+    )
+    private static let stickerCache = BoundedCache<String, CGImage>(
+        maxEntries: 32,
+        maxCost: stickerCacheMaxCostBytes
+    )
+    private static let shadowCache = BoundedCache<ShadowCacheKey, CachedShadowEntry>(
+        maxEntries: 16,
+        maxCost: shadowCacheMaxCostBytes
+    )
     private static let shadowRasterContext = CIContext(
         options: [.cacheIntermediates: false]
     )
@@ -121,6 +333,29 @@ public final class FrameCompositor: Sendable {
         shadowCache.clear()
     }
 
+    static func spotlightMaskCacheStats() -> (hits: Int, misses: Int, count: Int) {
+        spotlightMaskCache.stats()
+    }
+
+    static func clearSpotlightMaskCache() {
+        spotlightMaskCache.clear()
+    }
+
+    public static func shrinkRenderCaches(toFraction fraction: Double = 0) {
+        let clamped = min(max(fraction, 0), 1)
+        maskCache.trim(toCost: Int(Double(maskCacheMaxCostBytes) * clamped))
+        spotlightMaskCache.trim(toCost: Int(Double(spotlightMaskCacheMaxCostBytes) * clamped))
+        stickerCache.trim(toCost: Int(Double(stickerCacheMaxCostBytes) * clamped))
+        shadowCache.trim(toCost: Int(Double(shadowCacheMaxCostBytes) * clamped))
+    }
+
+    public static func clearRenderCaches() {
+        maskCache.clear()
+        spotlightMaskCache.clear()
+        stickerCache.clear()
+        shadowCache.clear()
+    }
+
     // MARK: - Computed Properties
 
     /// The pixel dimensions of the composited output image.
@@ -129,7 +364,7 @@ public final class FrameCompositor: Sendable {
     /// Whenever any canvas/aspect/crop/device framing is active, dimensions are
     /// guaranteed to be even integers so the result can be fed directly into a
     /// video encoder.
-    public let outputSize: CGSize
+    public var outputSize: CGSize { layout.outputSize }
 
     /// The full `1.0x` logical canvas pixel dimensions, invariant across `outputScale`
     /// preview or export-quality downscales.
@@ -137,7 +372,7 @@ public final class FrameCompositor: Sendable {
     /// Layout-sensitive overlays (such as HTML motion templates) render against this
     /// consistent logical canvas size before being scaled into `outputSize`, keeping CSS
     /// typography clamps and layout identical across preview resizes and export qualities.
-    public let logicalOutputSize: CGSize
+    public var logicalOutputSize: CGSize { layout.logicalOutputSize }
 
     /// Normalized `[0, 1]` rectangle of the inner video content area inside `outputSize`,
     /// using top-left origin coordinates matching `NormalizedRect` and `RegionEffectOverlay`.
@@ -145,171 +380,28 @@ public final class FrameCompositor: Sendable {
     /// Accounts for background padding, aspect-ratio letterbox/pillarbox placement (`frameRect`),
     /// and device/window chrome (`deviceLayout.contentRect`).
     public var normalizedVideoContentRect: NormalizedRect {
-        guard outputSize.width > 0, outputSize.height > 0 else {
-            return .fullFrame
-        }
-
-        let contentInOutputCI: CGRect
-        let outerSize = deviceLayout.outerSize
-        if deviceFrame.kind != .none, outerSize.width > 0, outerSize.height > 0 {
-            let sx = frameRect.width / outerSize.width
-            let sy = frameRect.height / outerSize.height
-            contentInOutputCI = CGRect(
-                x: frameRect.origin.x + deviceLayout.contentRect.origin.x * sx,
-                y: frameRect.origin.y + deviceLayout.contentRect.origin.y * sy,
-                width: deviceLayout.contentRect.width * sx,
-                height: deviceLayout.contentRect.height * sy
-            )
-        } else {
-            contentInOutputCI = frameRect
-        }
-
-        let normX = max(0.0, min(1.0, Double(contentInOutputCI.origin.x / outputSize.width)))
-        let normW = max(0.0, min(1.0 - normX, Double(contentInOutputCI.width / outputSize.width)))
-        let normH = max(0.0, min(1.0, Double(contentInOutputCI.height / outputSize.height)))
-        let topOffset = outputSize.height - contentInOutputCI.maxY
-        let normY = max(0.0, min(1.0 - normH, Double(topOffset / outputSize.height)))
-        return NormalizedRect(x: normX, y: normY, width: normW, height: normH)
+        layout.normalizedVideoContentRect
     }
 
     // MARK: - Init
 
-    /// - Parameters:
-    ///   - sourceSize: The pixel dimensions of the raw video frames.
-    ///   - backgroundStyle: Background canvas configuration.
-    ///   - outputScale: Output scale factor (`<= 1.0` downscales both the video frame
-    ///     and all effects/decorations for lower-resolution preview compositing; `1.0`
-    ///     preserves full source resolution for export).
-    ///   - cropRect: Optional normalized crop rectangle applied before zoom.
-    ///   - aspectRatio: Target output canvas aspect ratio (`.auto` preserves source ratio).
-    ///   - deviceFrame: Decorative vector device/window frame style.
+    /// Creates a `FrameCompositor` from a precomputed pure-geometry `Layout` and visual styling.
     public init(
-        sourceSize: CGSize,
+        layout: Layout,
         backgroundStyle: BackgroundStyle,
-        outputScale: CGFloat,
-        cropRect: NormalizedRect? = nil,
-        aspectRatio: CanvasAspectRatio = .auto,
-        deviceFrame: DeviceFrameStyle = .none
+        aspectRatio: CanvasAspectRatio = .auto
     ) {
-        let sanitizedScale: CGFloat = (outputScale.isFinite && outputScale > 0) ? outputScale : 1.0
-        let renderScale = min(sanitizedScale, 1.0)
-
-        let resolvedCrop = Self.resolveCrop(cropRect, in: sourceSize)
-        let croppedSourceSize = resolvedCrop.pixelRect.size
-
-        let resolvedRenderSize: CGSize
-        if renderScale < 1.0, croppedSourceSize.width > 0, croppedSourceSize.height > 0 {
-            resolvedRenderSize = CGSize(
-                width: max(1, (croppedSourceSize.width * renderScale).rounded()),
-                height: max(1, (croppedSourceSize.height * renderScale).rounded())
-            )
-        } else {
-            resolvedRenderSize = croppedSourceSize
-        }
-
-        let scaleX = croppedSourceSize.width > 0 ? resolvedRenderSize.width / croppedSourceSize.width : renderScale
-        let scaleY = croppedSourceSize.height > 0 ? resolvedRenderSize.height / croppedSourceSize.height : renderScale
-        let resolvedEffectiveScale = renderScale < 1.0 ? min(scaleX, scaleY) : sanitizedScale
-
-        let clampedSourceCorner = CGFloat(backgroundStyle.clampedCornerRadius(for: croppedSourceSize))
-        let scaledCornerRadius = clampedSourceCorner * resolvedEffectiveScale
-        let resolvedDeviceLayout = DeviceFrameRenderer.shared.layout(
-            for: resolvedRenderSize,
-            style: deviceFrame,
-            scale: resolvedEffectiveScale,
-            preferredCornerRadius: scaledCornerRadius
-        )
-
-        self.sourceSize = sourceSize
-        self.normalizedCrop = resolvedCrop.normalized
-        self.croppedSourceRect = resolvedCrop.pixelRect
-        self.hasCrop = resolvedCrop.isCropped
-        self.renderSize = resolvedRenderSize
-        self.frameScaleX = scaleX
-        self.frameScaleY = scaleY
-        self.effectiveScale = resolvedEffectiveScale
-        self.needsDownscale = resolvedRenderSize != croppedSourceSize
+        self.layout = layout
         self.backgroundStyle = backgroundStyle
         self.aspectRatio = aspectRatio
-        self.deviceFrame = deviceFrame
-        self.deviceLayout = resolvedDeviceLayout
-        self.scale = sanitizedScale
 
-        let computedOutputSize = Self.computeOutputSize(
-            framedSize: resolvedDeviceLayout.outerSize,
-            backgroundStyle: backgroundStyle,
-            outputScale: sanitizedScale,
-            roundPadding: renderScale < 1.0,
-            aspectRatio: aspectRatio,
-            forceEven: resolvedCrop.isCropped || deviceFrame.kind != .none
-        )
-        self.outputSize = computedOutputSize
-
-        if abs(sanitizedScale - 1.0) <= 1e-6 {
-            self.logicalOutputSize = computedOutputSize
-        } else {
-            let logicalDeviceLayout = DeviceFrameRenderer.shared.layout(
-                for: croppedSourceSize,
-                style: deviceFrame,
-                scale: 1.0,
-                preferredCornerRadius: clampedSourceCorner
-            )
-            self.logicalOutputSize = Self.computeOutputSize(
-                framedSize: logicalDeviceLayout.outerSize,
-                backgroundStyle: backgroundStyle,
-                outputScale: 1.0,
-                roundPadding: false,
-                aspectRatio: aspectRatio,
-                forceEven: resolvedCrop.isCropped || deviceFrame.kind != .none
-            )
-        }
-
-        let rawPadding = backgroundStyle.enabled ? CGFloat(backgroundStyle.padding) * sanitizedScale : 0
-        let padding = (backgroundStyle.enabled && renderScale < 1.0) ? rawPadding.rounded() : rawPadding
-        let framedSize = resolvedDeviceLayout.outerSize
-        let computedFrameRect: CGRect
-
-        if aspectRatio.aspectValue == nil && deviceFrame.kind == .none {
-            if backgroundStyle.enabled {
-                computedFrameRect = CGRect(origin: CGPoint(x: padding, y: padding), size: resolvedRenderSize)
-            } else {
-                computedFrameRect = CGRect(
-                    x: ((computedOutputSize.width - resolvedRenderSize.width) / 2.0).rounded(),
-                    y: ((computedOutputSize.height - resolvedRenderSize.height) / 2.0).rounded(),
-                    width: resolvedRenderSize.width,
-                    height: resolvedRenderSize.height
-                )
-            }
-        } else {
-            let innerW = max(2, computedOutputSize.width - 2 * padding)
-            let innerH = max(2, computedOutputSize.height - 2 * padding)
-            let fitScale: CGFloat
-            if framedSize.width > 0, framedSize.height > 0 {
-                fitScale = min(1.0, min(innerW / framedSize.width, innerH / framedSize.height))
-            } else {
-                fitScale = 1.0
-            }
-            let placedW = max(1, (framedSize.width * fitScale).rounded())
-            let placedH = max(1, (framedSize.height * fitScale).rounded())
-            computedFrameRect = CGRect(
-                x: ((computedOutputSize.width - placedW) / 2.0).rounded(),
-                y: ((computedOutputSize.height - placedH) / 2.0).rounded(),
-                width: placedW,
-                height: placedH
-            )
-        }
-        self.frameRect = computedFrameRect
-
-        let canvasRect = CGRect(origin: .zero, size: computedOutputSize)
+        let canvasRect = CGRect(origin: .zero, size: layout.outputSize)
         if backgroundStyle.enabled {
-            let placedScale = framedSize.width > 0 ? (computedFrameRect.width / framedSize.width) : 1.0
-            let effectiveCornerRadius = deviceFrame.kind != .none
-                ? resolvedDeviceLayout.outerCornerRadius * placedScale
-                : scaledCornerRadius * placedScale
+            let effectiveCornerRadius = layout.effectiveCornerRadius
 
-            if deviceFrame.kind == .none && effectiveCornerRadius > 0 {
+            if layout.deviceFrame.kind == .none && effectiveCornerRadius > 0 {
                 self.cachedRoundedRectMask = Self.makeRoundedRectMask(
-                    rect: computedFrameRect,
+                    rect: layout.frameRect,
                     radius: effectiveCornerRadius
                 )
             } else {
@@ -318,9 +410,9 @@ public final class FrameCompositor: Sendable {
 
             if backgroundStyle.shadowEnabled && backgroundStyle.shadowOpacity > 0 {
                 self.cachedShadow = Self.buildShadow(
-                    frameRect: computedFrameRect,
+                    frameRect: layout.frameRect,
                     cornerRadius: effectiveCornerRadius,
-                    shadowRadius: CGFloat(backgroundStyle.shadowRadius) * resolvedEffectiveScale,
+                    shadowRadius: CGFloat(backgroundStyle.shadowRadius) * layout.effectiveScale,
                     shadowOpacity: CGFloat(backgroundStyle.shadowOpacity)
                 )
             } else {
@@ -342,6 +434,38 @@ public final class FrameCompositor: Sendable {
             self.cachedShadow = nil
             self.cachedStaticCanvas = nil
         }
+    }
+
+    /// - Parameters:
+    ///   - sourceSize: The pixel dimensions of the raw video frames.
+    ///   - backgroundStyle: Background canvas configuration.
+    ///   - outputScale: Output scale factor (`<= 1.0` downscales both the video frame
+    ///     and all effects/decorations for lower-resolution preview compositing; `1.0`
+    ///     preserves full source resolution for export).
+    ///   - cropRect: Optional normalized crop rectangle applied before zoom.
+    ///   - aspectRatio: Target output canvas aspect ratio (`.auto` preserves source ratio).
+    ///   - deviceFrame: Decorative vector device/window frame style.
+    public convenience init(
+        sourceSize: CGSize,
+        backgroundStyle: BackgroundStyle,
+        outputScale: CGFloat,
+        cropRect: NormalizedRect? = nil,
+        aspectRatio: CanvasAspectRatio = .auto,
+        deviceFrame: DeviceFrameStyle = .none
+    ) {
+        let computedLayout = Layout(
+            sourceSize: sourceSize,
+            backgroundStyle: backgroundStyle,
+            outputScale: outputScale,
+            cropRect: cropRect,
+            aspectRatio: aspectRatio,
+            deviceFrame: deviceFrame
+        )
+        self.init(
+            layout: computedLayout,
+            backgroundStyle: backgroundStyle,
+            aspectRatio: aspectRatio
+        )
     }
 
     /// Convenience initializer pulling visual compositing configuration directly from a `RecordingProject`.
@@ -863,6 +987,9 @@ public final class FrameCompositor: Sendable {
 
     /// Builds a grayscale outer-dimming mask (white = outside cutout / dimmed, black = inside cutout / bright)
     /// with continuous rounded corners and optional Gaussian feathering.
+    ///
+    /// For large feather radii, generates and blurs the mask at the downsampled resolution chosen by
+    /// `blurDownsampleScale(forRadius:rectSize:)` before smoothly upscaling back to `canvasSize`.
     private static func makeSpotlightOuterMask(
         canvasSize: CGSize,
         cutoutRect: CGRect,
@@ -873,46 +1000,83 @@ public final class FrameCompositor: Sendable {
         let h = Int(canvasSize.height.rounded())
         guard w > 0, h > 0 else { return nil }
 
+        let downsampleScale: CGFloat = feather > 0.1
+            ? blurDownsampleScale(forRadius: Double(feather), rectSize: CGSize(width: CGFloat(w), height: CGFloat(h)))
+            : 1.0
+        let maskW = downsampleScale < 1.0 ? max(1, Int((CGFloat(w) * downsampleScale).rounded())) : w
+        let maskH = downsampleScale < 1.0 ? max(1, Int((CGFloat(h) * downsampleScale).rounded())) : h
+        let scaleX = CGFloat(maskW) / CGFloat(w)
+        let scaleY = CGFloat(maskH) / CGFloat(h)
+        let effectiveDownscale = min(scaleX, scaleY)
+
+        let scaledCutout = (maskW == w && maskH == h)
+            ? cutoutRect
+            : CGRect(
+                x: cutoutRect.origin.x * scaleX,
+                y: cutoutRect.origin.y * scaleY,
+                width: cutoutRect.width * scaleX,
+                height: cutoutRect.height * scaleY
+            )
+        let scaledCornerRadius = cornerRadius * effectiveDownscale
+
         let key = SpotlightMaskCacheKey(
-            canvasWidth: w,
-            canvasHeight: h,
-            rectX: Int(cutoutRect.origin.x.rounded()),
-            rectY: Int(cutoutRect.origin.y.rounded()),
-            rectW: Int(cutoutRect.width.rounded()),
-            rectH: Int(cutoutRect.height.rounded()),
-            cornerRadiusTenths: Int((cornerRadius * 10).rounded())
+            canvasWidth: maskW,
+            canvasHeight: maskH,
+            rectX: Int(scaledCutout.origin.x.rounded()),
+            rectY: Int(scaledCutout.origin.y.rounded()),
+            rectW: Int(scaledCutout.width.rounded()),
+            rectH: Int(scaledCutout.height.rounded()),
+            cornerRadiusTenths: Int((scaledCornerRadius * 10).rounded())
         )
 
-        guard let baseCG = spotlightMaskCache.value(for: key, create: {
-            guard let ctx = CGContext(
-                data: nil,
-                width: w,
-                height: h,
-                bitsPerComponent: 8,
-                bytesPerRow: 0,
-                space: deviceGrayColorSpace,
-                bitmapInfo: CGImageAlphaInfo.none.rawValue
-            ) else { return nil }
+        guard let baseCG = spotlightMaskCache.value(
+            for: key,
+            cost: { BoundedCache<SpotlightMaskCacheKey, CGImage>.imageByteCost($0) },
+            create: {
+                guard let ctx = CGContext(
+                    data: nil,
+                    width: maskW,
+                    height: maskH,
+                    bitsPerComponent: 8,
+                    bytesPerRow: 0,
+                    space: deviceGrayColorSpace,
+                    bitmapInfo: CGImageAlphaInfo.none.rawValue
+                ) else { return nil }
 
-            let fullRect = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
-            ctx.setFillColor(gray: 1.0, alpha: 1.0)
-            ctx.fill(fullRect)
+                let fullRect = CGRect(x: 0, y: 0, width: CGFloat(maskW), height: CGFloat(maskH))
+                ctx.setFillColor(gray: 1.0, alpha: 1.0)
+                ctx.fill(fullRect)
 
-            ctx.setFillColor(gray: 0.0, alpha: 1.0)
-            let path = continuousRoundedRectPath(rect: cutoutRect, cornerRadius: cornerRadius)
-            ctx.addPath(path)
-            ctx.fillPath()
-            return ctx.makeImage()
-        }) else {
+                ctx.setFillColor(gray: 0.0, alpha: 1.0)
+                let path = continuousRoundedRectPath(rect: scaledCutout, cornerRadius: scaledCornerRadius)
+                ctx.addPath(path)
+                ctx.fillPath()
+                return ctx.makeImage()
+            }
+        ) else {
             return nil
         }
 
+        let maskViewport = CGRect(x: 0, y: 0, width: CGFloat(maskW), height: CGFloat(maskH))
         let viewport = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
         var mask = CIImage(cgImage: baseCG)
         if feather > 0.1 {
+            let scaledFeather = feather * effectiveDownscale
             mask = mask
                 .clampedToExtent()
-                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: feather])
+                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: scaledFeather])
+                .cropped(to: maskViewport)
+        }
+        if maskW != w || maskH != h {
+            mask = mask
+                .clampedToExtent()
+                .samplingLinear()
+                .transformed(
+                    by: CGAffineTransform(
+                        scaleX: CGFloat(w) / CGFloat(maskW),
+                        y: CGFloat(h) / CGFloat(maskH)
+                    )
+                )
                 .cropped(to: viewport)
         }
         return mask
@@ -1099,7 +1263,10 @@ public final class FrameCompositor: Sendable {
         if let customPath = payload.customImagePath?.trimmingCharacters(in: .whitespacesAndNewlines),
            !customPath.isEmpty {
             let key = "file:\(customPath)"
-            return stickerCache.value(for: key) {
+            return stickerCache.value(
+                for: key,
+                cost: { BoundedCache<String, CGImage>.imageByteCost($0) }
+            ) {
                 let url = URL(fileURLWithPath: customPath)
                 guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
                 return CGImageSourceCreateImageAtIndex(source, 0, nil)
@@ -1110,7 +1277,10 @@ public final class FrameCompositor: Sendable {
         guard !identifier.isEmpty else { return nil }
 
         let key = "badge:\(identifier.lowercased())"
-        return stickerCache.value(for: key) {
+        return stickerCache.value(
+            for: key,
+            cost: { BoundedCache<String, CGImage>.imageByteCost($0) }
+        ) {
             Self.renderBuiltInBadge(identifier: identifier)
         }
     }
@@ -1325,24 +1495,28 @@ public final class FrameCompositor: Sendable {
             height: h,
             radiusTenths: Int((radius * 10).rounded())
         )
-        guard let cgImage = maskCache.value(for: key, create: {
-            guard let ctx = CGContext(
-                data: nil,
-                width: w,
-                height: h,
-                bitsPerComponent: 8,
-                bytesPerRow: 0,
-                space: deviceGrayColorSpace,
-                bitmapInfo: CGImageAlphaInfo.none.rawValue
-            ) else { return nil }
+        guard let cgImage = maskCache.value(
+            for: key,
+            cost: { BoundedCache<MaskCacheKey, CGImage>.imageByteCost($0) },
+            create: {
+                guard let ctx = CGContext(
+                    data: nil,
+                    width: w,
+                    height: h,
+                    bitsPerComponent: 8,
+                    bytesPerRow: 0,
+                    space: deviceGrayColorSpace,
+                    bitmapInfo: CGImageAlphaInfo.none.rawValue
+                ) else { return nil }
 
-            ctx.setFillColor(gray: 1.0, alpha: 1.0)
-            let localRect = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
-            let path = Self.continuousRoundedRectPath(rect: localRect, cornerRadius: radius)
-            ctx.addPath(path)
-            ctx.fillPath()
-            return ctx.makeImage()
-        }) else {
+                ctx.setFillColor(gray: 1.0, alpha: 1.0)
+                let localRect = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
+                let path = Self.continuousRoundedRectPath(rect: localRect, cornerRadius: radius)
+                ctx.addPath(path)
+                ctx.fillPath()
+                return ctx.makeImage()
+            }
+        ) else {
             return CIImage.empty()
         }
 
@@ -1425,14 +1599,18 @@ public final class FrameCompositor: Sendable {
             opacityThousandths: Int((clampedOpacity * 1000).rounded())
         )
 
-        guard let entry = shadowCache.value(for: key, create: {
-            Self.rasterizeShadow(
-                size: CGSize(width: CGFloat(w), height: CGFloat(h)),
-                cornerRadius: clampedCorner,
-                blurRadius: clampedBlur,
-                opacity: clampedOpacity
-            )
-        }) else {
+        guard let entry = shadowCache.value(
+            for: key,
+            cost: { BoundedCache<ShadowCacheKey, CachedShadowEntry>.imageByteCost($0.cgImage) },
+            create: {
+                Self.rasterizeShadow(
+                    size: CGSize(width: CGFloat(w), height: CGFloat(h)),
+                    cornerRadius: clampedCorner,
+                    blurRadius: clampedBlur,
+                    opacity: clampedOpacity
+                )
+            }
+        ) else {
             return CIImage.empty()
         }
 

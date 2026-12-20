@@ -1,6 +1,7 @@
 import AppKit
 import CaptureKit
 import QuartzCore
+import Synchronization
 import XCTest
 @testable import Capso
 import SharedKit
@@ -1246,6 +1247,275 @@ final class CaptureOverlayInteractionTests: XCTestCase {
             characters: characters,
             charactersIgnoringModifiers: characters,
             isARepeat: false,
+            keyCode: keyCode
+        ))
+    }
+
+    // MARK: - P2-Capture-3: Idempotent event monitor installation and single-remove ownership
+
+    func testCaptureOverlayWindowEventMonitorsAreIdempotentAndRemovedExactlyOnce() async throws {
+        let (settings, suiteName) = makeSettings()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+
+        var nextTokenID = 0
+        var activeTokens = Set<Int>()
+        var duplicateRemoveCount = 0
+        var capturedGlobalKeyHandler: ((NSEvent) -> Void)?
+
+        let registrar = EventMonitorRegistrar(
+            addGlobal: { mask, handler in
+                nextTokenID += 1
+                activeTokens.insert(nextTokenID)
+                if mask.contains(.keyDown) {
+                    capturedGlobalKeyHandler = handler
+                }
+                return nextTokenID
+            },
+            addLocal: { _, _ in
+                nextTokenID += 1
+                activeTokens.insert(nextTokenID)
+                return nextTokenID
+            },
+            remove: { token in
+                guard let id = token as? Int else { return }
+                if activeTokens.remove(id) == nil {
+                    duplicateRemoveCount += 1
+                }
+            }
+        )
+
+        let screen = try XCTUnwrap(NSScreen.main)
+        let window = CaptureOverlayWindow(
+            screen: screen,
+            settings: settings,
+            handlesGlobalKeyEvents: true
+        )
+        window.eventMonitorRegistrar = registrar
+
+        var cancelCount = 0
+        window.onCancelled = { cancelCount += 1 }
+
+        // Repeated activate() must remove prior monitors before reinstalling.
+        window.activate(mode: .area, makeKey: false)
+        let baselineCount = activeTokens.count
+        XCTAssertEqual(baselineCount, 4)
+
+        let firstGlobalHandler = try XCTUnwrap(capturedGlobalKeyHandler)
+        window.activate(mode: .area, makeKey: false)
+        XCTAssertEqual(activeTokens.count, baselineCount)
+        XCTAssertEqual(duplicateRemoveCount, 0)
+
+        // lockForHandoff -> deactivate -> deactivate must remove each token at most once.
+        window.lockForHandoff()
+        XCTAssertTrue(activeTokens.isEmpty)
+        window.deactivate()
+        window.deactivate()
+        XCTAssertEqual(duplicateRemoveCount, 0)
+
+        // Late queued global Escape callback from an ended session must not fire onCancelled.
+        firstGlobalHandler(try makeEscapeEvent(windowNumber: 0))
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(cancelCount, 0)
+    }
+
+    func testAllInOneToolbarWindowEventMonitorsAreIdempotentAndRemovedExactlyOnce() throws {
+        var nextTokenID = 0
+        var activeTokens = Set<Int>()
+        var duplicateRemoveCount = 0
+
+        let registrar = EventMonitorRegistrar(
+            addGlobal: { _, _ in
+                nextTokenID += 1
+                activeTokens.insert(nextTokenID)
+                return nextTokenID
+            },
+            addLocal: { _, _ in
+                nextTokenID += 1
+                activeTokens.insert(nextTokenID)
+                return nextTokenID
+            },
+            remove: { token in
+                guard let id = token as? Int else { return }
+                if activeTokens.remove(id) == nil {
+                    duplicateRemoveCount += 1
+                }
+            }
+        )
+
+        let screen = try XCTUnwrap(NSScreen.main)
+        let toolbar = CaptureAllInOneToolbarWindow(
+            selectionRect: CGRect(x: 100, y: 100, width: 200, height: 150),
+            screen: screen,
+            presets: [.freeform],
+            activePreset: .freeform,
+            frozenImage: nil
+        )
+        toolbar.eventMonitorRegistrar = registrar
+        defer { toolbar.close() }
+
+        toolbar.show()
+        let activeAfterFirstShow = activeTokens.count
+        XCTAssertEqual(activeAfterFirstShow, 3)
+
+        // Repeated show() closes previous session and keeps monitor count constant.
+        toolbar.show()
+        XCTAssertEqual(activeTokens.count, activeAfterFirstShow)
+        XCTAssertEqual(duplicateRemoveCount, 0)
+
+        toolbar.setInteractionEnabled(false)
+        XCTAssertTrue(activeTokens.isEmpty)
+
+        toolbar.close()
+        toolbar.close()
+        XCTAssertTrue(activeTokens.isEmpty)
+        XCTAssertEqual(duplicateRemoveCount, 0)
+    }
+
+    func testAllInOneToolbarSuppressesEscapeAndReturnRepeatsAcrossPhaseTransitions() async throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let frozenImage = try XCTUnwrap(CGContext(
+            data: nil,
+            width: max(1, Int(screen.frame.width)),
+            height: max(1, Int(screen.frame.height)),
+            bitsPerComponent: 8,
+            bytesPerRow: max(1, Int(screen.frame.width)) * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )?.makeImage())
+
+        let toolbar = CaptureAllInOneToolbarWindow(
+            selectionRect: CGRect(x: 100, y: 100, width: 220, height: 160),
+            screen: screen,
+            presets: [.freeform],
+            activePreset: .freeform,
+            frozenImage: frozenImage
+        )
+        defer {
+            toolbar.close()
+            _ = EscapeKeyPressSwallower.shared.handle(try! makeEscapeEvent(windowNumber: 0, type: .keyUp))
+        }
+
+        var cancelCount = 0
+        var copyCount = 0
+        toolbar.onCancel = { cancelCount += 1 }
+        toolbar.onCopyRendered = { _, _ in copyCount += 1 }
+        toolbar.onCopy = { _ in copyCount += 1 }
+        toolbar.show()
+
+        let overlayWindowNumber = try XCTUnwrap(toolbar.selectionOverlayWindow?.windowNumber)
+        let session = try XCTUnwrap(toolbar.annotationOverlay?.session)
+
+        // 1. Holding Escape while exiting text editing must NOT cancel the capture on autorepeats.
+        session.handleTextEditingStarted(fontSize: 18, hasFill: false, hasOutline: false, hasStroke: false)
+        let escDown = try makeKeyEvent(type: .keyDown, keyCode: 53, characters: "\u{1B}", windowNumber: overlayWindowNumber, isARepeat: false)
+        XCTAssertNil(toolbar.handleKeyboardEvent(escDown))
+        XCTAssertEqual(cancelCount, 0)
+
+        // Text editing finishes; held Escape repeat arrives -> must be swallowed without calling onCancel.
+        session.handleTextEditingEnded()
+        let escRepeat = try makeKeyEvent(type: .keyDown, keyCode: 53, characters: "\u{1B}", windowNumber: overlayWindowNumber, isARepeat: true)
+        XCTAssertNil(toolbar.handleKeyboardEvent(escRepeat))
+        XCTAssertEqual(cancelCount, 0)
+
+        // keyUp ends suppression; a fresh Escape press cancels once and arms EscapeKeyPressSwallower.
+        let escUp = try makeKeyEvent(type: .keyUp, keyCode: 53, characters: "\u{1B}", windowNumber: overlayWindowNumber, isARepeat: false)
+        XCTAssertNil(toolbar.handleKeyboardEvent(escUp))
+
+        let freshEscDown = try makeKeyEvent(type: .keyDown, keyCode: 53, characters: "\u{1B}", windowNumber: overlayWindowNumber, isARepeat: false)
+        XCTAssertNil(toolbar.handleKeyboardEvent(freshEscDown))
+        XCTAssertEqual(cancelCount, 1)
+        XCTAssertTrue(EscapeKeyPressSwallower.shared.isSwallowing)
+        XCTAssertNil(EscapeKeyPressSwallower.shared.handle(try makeKeyEvent(type: .keyUp, keyCode: 53, characters: "\u{1B}", windowNumber: 0, isARepeat: false)))
+        XCTAssertFalse(EscapeKeyPressSwallower.shared.isSwallowing)
+        // Release Escape on toolbar so consumedPhaseKeys clears too.
+        XCTAssertNil(toolbar.handleKeyboardEvent(escUp))
+
+        // 2. Holding Return to copy/finish must fire once and swallow repeats until keyUp.
+        let returnDown = try makeKeyEvent(type: .keyDown, keyCode: 36, characters: "\r", windowNumber: overlayWindowNumber, isARepeat: false)
+        XCTAssertNil(toolbar.handleKeyboardEvent(returnDown))
+        XCTAssertTrue(EscapeKeyPressSwallower.shared.isSwallowing)
+
+        let returnRepeat = try makeKeyEvent(type: .keyDown, keyCode: 36, characters: "\r", windowNumber: overlayWindowNumber, isARepeat: true)
+        XCTAssertNil(toolbar.handleKeyboardEvent(returnRepeat))
+        XCTAssertNil(EscapeKeyPressSwallower.shared.handle(returnRepeat))
+
+        for _ in 0..<50 where copyCount == 0 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(copyCount, 1)
+
+        // Allow any stray repeat render to settle if a bug allowed it through.
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertEqual(copyCount, 1)
+
+        let returnUp = try makeKeyEvent(type: .keyUp, keyCode: 36, characters: "\r", windowNumber: overlayWindowNumber, isARepeat: false)
+        XCTAssertNil(toolbar.handleKeyboardEvent(returnUp))
+        XCTAssertNil(EscapeKeyPressSwallower.shared.handle(returnUp))
+        XCTAssertFalse(EscapeKeyPressSwallower.shared.isSwallowing)
+    }
+
+    func testOwnedEventMonitorDeinitRemovesResidualMonitorOnceIncludingOffMainThread() async throws {
+        // 1. Deallocating on main thread without invalidate() removes once.
+        var mainThreadRemoveCount = 0
+        do {
+            let monitor = OwnedEventMonitor(token: "main-token") { _ in
+                XCTAssertTrue(Thread.isMainThread)
+                mainThreadRemoveCount += 1
+            }
+            XCTAssertTrue(monitor.isActive)
+        }
+        XCTAssertEqual(mainThreadRemoveCount, 1)
+
+        // 2. Explicit invalidate() followed by deinit still removes at most once.
+        var explicitRemoveCount = 0
+        do {
+            let monitor = OwnedEventMonitor(token: "explicit-token") { _ in
+                explicitRemoveCount += 1
+            }
+            monitor.invalidate()
+            XCTAssertFalse(monitor.isActive)
+            monitor.invalidate()
+        }
+        XCTAssertEqual(explicitRemoveCount, 1)
+
+        // 3. Deallocating off main thread dispatches removal to main thread exactly once.
+        let expectation = expectation(description: "off-main deinit removes monitor on main thread")
+        let removeState = Mutex<(count: Int, onMainThread: Bool)>((0, false))
+        await Task.detached(priority: .utility) {
+            XCTAssertFalse(Thread.isMainThread)
+            let monitor = OwnedEventMonitor(token: "bg-token") { _ in
+                let isMain = Thread.isMainThread
+                removeState.withLock {
+                    $0.count += 1
+                    $0.onMainThread = isMain
+                }
+                expectation.fulfill()
+            }
+            XCTAssertTrue(monitor.isActive)
+        }.value
+        await fulfillment(of: [expectation], timeout: 2.0)
+        let result = removeState.withLock { $0 }
+        XCTAssertEqual(result.count, 1)
+        XCTAssertTrue(result.onMainThread)
+    }
+
+    private func makeKeyEvent(
+        type: NSEvent.EventType,
+        keyCode: UInt16,
+        characters: String,
+        windowNumber: Int,
+        isARepeat: Bool
+    ) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.keyEvent(
+            with: type,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: windowNumber,
+            context: nil,
+            characters: characters,
+            charactersIgnoringModifiers: characters,
+            isARepeat: isARepeat,
             keyCode: keyCode
         ))
     }

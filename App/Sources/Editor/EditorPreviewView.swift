@@ -12,8 +12,8 @@ struct EditorPreviewView: View {
         coordinator.isCropModeActive ? nil : coordinator.project.cropRect
     }
 
-    private func makePreviewCompositor() -> FrameCompositor {
-        FrameCompositor(
+    private func makePreviewLayout() -> FrameCompositor.Layout {
+        FrameCompositor.Layout(
             sourceSize: coordinator.project.videoSize,
             backgroundStyle: coordinator.project.backgroundStyle,
             outputScale: 1.0,
@@ -23,8 +23,8 @@ struct EditorPreviewView: View {
         )
     }
 
-    private func compositeAspectRatio(for compositor: FrameCompositor) -> CGFloat {
-        let outSize = compositor.outputSize
+    private func compositeAspectRatio(for layout: FrameCompositor.Layout) -> CGFloat {
+        let outSize = layout.outputSize
         guard outSize.width > 0, outSize.height > 0 else {
             let size = coordinator.project.videoSize
             return size.height > 0 ? size.width / size.height : 16.0 / 9.0
@@ -33,7 +33,7 @@ struct EditorPreviewView: View {
     }
 
     var body: some View {
-        let compositor = makePreviewCompositor()
+        let layout = makePreviewLayout()
         ZStack {
             MetalPreviewView(
                 player: coordinator.player,
@@ -55,14 +55,16 @@ struct EditorPreviewView: View {
                 deviceFrame: coordinator.project.deviceFrame,
                 subtitleCues: coordinator.project.subtitleCues,
                 subtitleStyle: coordinator.project.subtitleStyle,
+                subtitleTimingRevision: coordinator.subtitleTimingRevision,
+                subtitleTextRevision: coordinator.subtitleTextRevision,
                 htmlFrameRasterizer: coordinator.htmlFrameRasterizer
             )
 
             RegionEffectOverlay(
                 coordinator: coordinator,
-                videoContentRect: compositor.normalizedVideoContentRect
+                videoContentRect: layout.normalizedVideoContentRect
             )
         }
-        .aspectRatio(compositeAspectRatio(for: compositor), contentMode: .fit)
+        .aspectRatio(compositeAspectRatio(for: layout), contentMode: .fit)
     }
 }

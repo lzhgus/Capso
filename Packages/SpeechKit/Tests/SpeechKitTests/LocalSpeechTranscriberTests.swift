@@ -337,4 +337,162 @@ struct LocalSpeechTranscriberTests {
         #expect(LocalSpeechTranscriber.normalizedSpeechLocaleID("  fr_FR ", availableIDs: availableIDs) == "fr-FR")
         #expect(LocalSpeechTranscriber.normalizedSpeechLocaleID("unknown", availableIDs: []) == "en-US")
     }
+
+    // MARK: - P1-22 Cancellation State Machine & Partial Results Optimization Tests
+
+    @Test("LocalSpeechTranscriber passes nil progress to engine when caller omits progress handler")
+    func transcriberOmitsEngineProgressWhenCallerPassesNil() async throws {
+        final class ProgressSpyEngine: SpeechRecognitionEngine, @unchecked Sendable {
+            let receivedProgressFlags = OSAllocatedUnfairLock(initialState: [Bool]())
+
+            func recognize(
+                audioFileURL: URL,
+                options: SpeechTranscriptionOptions,
+                progress: (@Sendable (Double) -> Void)?
+            ) async throws -> SpeechRecognitionOutput {
+                receivedProgressFlags.withLock { $0.append(progress != nil) }
+                return SpeechRecognitionOutput(
+                    words: [TranscriptWord(text: "hello", startTime: 0, endTime: 0.3)],
+                    formattedText: "hello"
+                )
+            }
+        }
+
+        let tempAudio1 = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-spy-1-\(UUID().uuidString).wav")
+        let tempAudio2 = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-spy-2-\(UUID().uuidString).wav")
+        let dummyMedia = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-spy-dummy.mov")
+        defer {
+            try? FileManager.default.removeItem(at: tempAudio1)
+            try? FileManager.default.removeItem(at: tempAudio2)
+        }
+
+        let spyEngine = ProgressSpyEngine()
+        let transcriber1 = LocalSpeechTranscriber(
+            extractor: FakeAudioExtractor(createdURL: tempAudio1),
+            engine: spyEngine
+        )
+        _ = try await transcriber1.transcribe(mediaURL: dummyMedia)
+
+        let transcriber2 = LocalSpeechTranscriber(
+            extractor: FakeAudioExtractor(createdURL: tempAudio2),
+            engine: spyEngine
+        )
+        _ = try await transcriber2.transcribe(mediaURL: dummyMedia) { _ in }
+
+        let flags = spyEngine.receivedProgressFlags.withLock { $0 }
+        #expect(flags == [false, true])
+    }
+
+    @Test("SpeechRecognitionCancellationCoordinator handles pre-cancel, late-bound task cancel, and concurrent races")
+    func speechCancellationCoordinatorRaceSafety() async throws {
+        // 1. Pre-cancelled task never invokes start closure.
+        let startInvoked = OSAllocatedUnfairLock(initialState: false)
+        let preCancelledTask = Task {
+            try await SpeechRecognitionCancellationCoordinator<String>.run { _ in
+                startInvoked.withLock { $0 = true }
+                return {}
+            }
+        }
+        preCancelledTask.cancel()
+        do {
+            _ = try await preCancelledTask.value
+            Issue.record("Expected SpeechTranscriptionError.cancelled for pre-cancelled task")
+        } catch let error as SpeechTranscriptionError {
+            #expect(error == .cancelled)
+        }
+        #expect(startInvoked.withLock { $0 } == false)
+
+        // 2. Cancel racing before registerTaskCancel immediately cancels the late-bound task handle.
+        let lateCancelCount = OSAllocatedUnfairLock(initialState: 0)
+        do {
+            _ = try await SpeechRecognitionCancellationCoordinator<String>.run { coordinator in
+                // Simulate cancellation firing while recognizer.recognitionTask(...) is still constructing.
+                coordinator.cancel()
+                return {
+                    lateCancelCount.withLock { $0 += 1 }
+                }
+            }
+            Issue.record("Expected SpeechTranscriptionError.cancelled for mid-registration cancel")
+        } catch let error as SpeechTranscriptionError {
+            #expect(error == .cancelled)
+        }
+        #expect(lateCancelCount.withLock { $0 } == 1)
+
+        // 3. Cancel when recognizer never calls back resumes immediately and drops late callbacks.
+        let activeCancelCount = OSAllocatedUnfairLock(initialState: 0)
+        let capturedCoordinator = OSAllocatedUnfairLock<SpeechRecognitionCancellationCoordinator<String>?>(initialState: nil)
+        let runningTask = Task {
+            try await SpeechRecognitionCancellationCoordinator<String>.run { coordinator in
+                capturedCoordinator.withLock { $0 = coordinator }
+                return {
+                    activeCancelCount.withLock { $0 += 1 }
+                }
+            }
+        }
+        // Wait briefly for start to run.
+        while capturedCoordinator.withLock({ $0 == nil }) {
+            await Task.yield()
+        }
+        runningTask.cancel()
+        do {
+            _ = try await runningTask.value
+            Issue.record("Expected SpeechTranscriptionError.cancelled")
+        } catch let error as SpeechTranscriptionError {
+            #expect(error == .cancelled)
+        }
+        #expect(activeCancelCount.withLock { $0 } == 1)
+
+        // Late final/error callbacks after cancellation must be ignored cleanly.
+        if let coord = capturedCoordinator.withLock({ $0 }) {
+            #expect(!coord.isActive)
+            #expect(coord.finish(returning: "late") == false)
+            #expect(coord.finish(throwing: SpeechTranscriptionError.recognitionFailed("late")) == false)
+        }
+
+        // 4. Stress concurrent race between cancel(), finish(returning:), and finish(throwing:) across 50 rounds.
+        for _ in 0..<50 {
+            let cancelHits = OSAllocatedUnfairLock(initialState: 0)
+            let beforeResumeHits = OSAllocatedUnfairLock(initialState: 0)
+
+            let outcome: Result<String, Error> = await {
+                do {
+                    let value = try await SpeechRecognitionCancellationCoordinator<String>.run { coordinator in
+                        DispatchQueue.global().async {
+                            coordinator.cancel()
+                        }
+                        DispatchQueue.global().async {
+                            coordinator.finish(returning: "ok") {
+                                beforeResumeHits.withLock { $0 += 1 }
+                            }
+                        }
+                        DispatchQueue.global().async {
+                            coordinator.finish(throwing: SpeechTranscriptionError.recognitionFailed("err"))
+                        }
+                        return {
+                            cancelHits.withLock { $0 += 1 }
+                        }
+                    }
+                    return .success(value)
+                } catch {
+                    return .failure(error)
+                }
+            }()
+
+            switch outcome {
+            case .success(let value):
+                #expect(value == "ok")
+                #expect(beforeResumeHits.withLock { $0 } == 1)
+            case .failure(let error):
+                #expect(beforeResumeHits.withLock { $0 } == 0)
+                if let speechErr = error as? SpeechTranscriptionError {
+                    #expect(speechErr == .cancelled || speechErr == .recognitionFailed("err"))
+                } else {
+                    Issue.record("Unexpected error: \(error)")
+                }
+            }
+        }
+    }
 }

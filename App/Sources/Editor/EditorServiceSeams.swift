@@ -1,6 +1,5 @@
 @preconcurrency import AVFoundation
 import CoreGraphics
-import CoreImage
 import EditorKit
 import ExportKit
 import Foundation
@@ -90,7 +89,10 @@ struct AcousticAnalysisOptions: Equatable, Sendable {
         AcousticAnalysisConfig(
             minSilenceDuration: minPauseDuration,
             speechPadding: breathingBuffer,
-            trackSelection: trackSelection
+            trackSelection: trackSelection,
+            detectSilencePauses: includeSilencePauses,
+            detectFillerWords: includeFillerWords,
+            detectRepeatedTakes: includeRepeatedTakes
         )
     }
 }
@@ -121,7 +123,7 @@ typealias SpeechPermissionRequesterHandler = @Sendable () async -> Bool
 typealias SpeechTranscriberHandler = @Sendable (URL, Locale, SpeechTranscriptionSource) async throws -> SpeechTranscriptionResult
 typealias AcousticAnalyzerHandler = @Sendable (URL, [TranscriptWord], AcousticAnalysisOptions) async throws -> [AcousticCutCandidate]
 typealias BilingualTranslatorHandler = @Sendable ([SubtitleCue], String, String?) async throws -> [SubtitleCue]
-typealias LiveAudioMixBuilderHandler = @Sendable (AVAsset, AudioMixSettings) async -> AVAudioMix?
+typealias LiveAudioMixBuilderHandler = @Sendable (AVAsset, AudioMixSettings) async throws -> AVAudioMix?
 
 // MARK: - MotionKit Built-In Template Presentation Metadata
 
@@ -165,10 +167,20 @@ extension BuiltInMotionTemplate {
     }
 }
 
+// MARK: - Session-Scoped Hierarchical Audio Analysis Store
+
+/// Re-exports `ExportKit.AudioAnalysisStore` as the single source of truth for live audio mix analysis.
+typealias AudioAnalysisStore = ExportKit.AudioAnalysisStore
+
 // MARK: - Live Service Implementations (W3 + W4 + W6 + W7 + TranslationKit)
 
 enum DefaultEditorServices {
     private static let mediaAnalyzer = TimelineMediaAnalyzer()
+
+    /// Clears the shared timeline media analyzer cache (called when the last editor session closes).
+    static func clearMediaAnalyzerCache() {
+        mediaAnalyzer.clearCache()
+    }
 
     /// Extracts filmstrip thumbnails and normalized audio waveform peaks via W4 `TimelineMediaAnalyzer`.
     static func loadTimelineMedia(url: URL, duration: TimeInterval) async -> TimelineMediaData {
@@ -203,53 +215,23 @@ enum DefaultEditorServices {
     /// ramps, and optional loudness normalization via W3 `AudioMixHelper`, using
     /// metadata-resolved track roles so single-track microphone / camera-only recordings
     /// match export behavior.
-    static func buildLiveAudioMix(asset: AVAsset, settings: AudioMixSettings) async -> AVAudioMix? {
-        guard let tracks = try? await asset.loadTracks(withMediaType: .audio), !tracks.isEmpty else {
-            return nil
-        }
+    static func buildLiveAudioMix(
+        asset: AVAsset,
+        settings: AudioMixSettings,
+        store: AudioAnalysisStore? = nil
+    ) async -> AVAudioMix? {
+        let activeStore = store ?? AudioAnalysisStore()
+        return await activeStore.buildLiveAudioMix(asset: asset, settings: settings)
+    }
 
-        let duration = (try? await asset.load(.duration).seconds) ?? 0
-        let totalDuration = duration > 0 ? duration : nil
-        let trackRoles = await AudioMixHelper.resolveTrackRoles(for: tracks)
-        let duckingRamps = await AudioMixHelper.resolveDuckingRamps(
-            asset: asset,
-            audioTracks: tracks,
-            trackRoles: trackRoles,
-            settings: settings
-        )
-
-        let loudnessGainDB: Double?
-        if settings.normalizeLoudness {
-            guard !Task.isCancelled else { return nil }
-            let prelim = AudioMixHelper.buildAudioMix(
-                for: tracks,
-                trackRoles: trackRoles,
-                settings: settings,
-                duckingRamps: duckingRamps,
-                loudnessGainDB: nil,
-                totalDuration: totalDuration,
-                applyPostMixGainTap: false
-            )
-            loudnessGainDB = await AudioMixHelper.measureLoudnessGainDB(
-                asset: asset,
-                audioTracks: tracks,
-                audioMix: prelim.audioMix,
-                targetDBFS: settings.targetLoudnessDBFS,
-                preGain: prelim.postMixGain
-            )
-            guard !Task.isCancelled else { return nil }
-        } else {
-            loudnessGainDB = nil
-        }
-
-        return AudioMixHelper.buildLivePreviewAudioMix(
-            for: tracks,
-            trackRoles: trackRoles,
-            settings: settings,
-            duckingRamps: duckingRamps,
-            loudnessGainDB: loudnessGainDB,
-            totalDuration: totalDuration
-        )
+    /// Throwing variant that surfaces `CancellationError` distinctly from a legitimate `nil` mix.
+    static func buildLiveAudioMixThrowing(
+        asset: AVAsset,
+        settings: AudioMixSettings,
+        store: AudioAnalysisStore? = nil
+    ) async throws -> AVAudioMix? {
+        let activeStore = store ?? AudioAnalysisStore()
+        return try await activeStore.buildLiveAudioMixThrowing(asset: asset, settings: settings)
     }
 
     /// Transcribes recording audio on-device via W6 `SpeechKit.LocalSpeechTranscriber`.
@@ -319,6 +301,7 @@ struct EditorServiceContainer: Sendable {
     var acousticAnalyzer: AcousticAnalyzerHandler
     var bilingualTranslator: BilingualTranslatorHandler
     var liveAudioMixBuilder: LiveAudioMixBuilderHandler
+    var audioAnalysisStore: AudioAnalysisStore?
     var htmlFrameRasterizer: (any HTMLFrameRasterizing)?
 
     init(
@@ -343,9 +326,8 @@ struct EditorServiceContainer: Sendable {
                 bridge: bridge
             )
         },
-        liveAudioMixBuilder: @escaping LiveAudioMixBuilderHandler = { asset, settings in
-            await DefaultEditorServices.buildLiveAudioMix(asset: asset, settings: settings)
-        },
+        liveAudioMixBuilder: LiveAudioMixBuilderHandler? = nil,
+        audioAnalysisStore: AudioAnalysisStore? = nil,
         htmlFrameRasterizer: (any HTMLFrameRasterizing)? = HTMLMotionRasterizer()
     ) {
         self.mediaLoader = mediaLoader
@@ -353,13 +335,23 @@ struct EditorServiceContainer: Sendable {
         self.speechTranscriber = speechTranscriber
         self.acousticAnalyzer = acousticAnalyzer
         self.bilingualTranslator = bilingualTranslator
-        self.liveAudioMixBuilder = liveAudioMixBuilder
+        if let liveAudioMixBuilder {
+            self.audioAnalysisStore = audioAnalysisStore
+            self.liveAudioMixBuilder = liveAudioMixBuilder
+        } else {
+            let store = audioAnalysisStore ?? AudioAnalysisStore()
+            self.audioAnalysisStore = store
+            self.liveAudioMixBuilder = { asset, settings in
+                try await store.buildLiveAudioMixThrowing(asset: asset, settings: settings)
+            }
+        }
         self.htmlFrameRasterizer = htmlFrameRasterizer
     }
 
     @MainActor
     static func live(translationBridge: AppleTranslationSessionBridge) -> EditorServiceContainer {
-        EditorServiceContainer(
+        let store = AudioAnalysisStore()
+        return EditorServiceContainer(
             bilingualTranslator: { cues, target, source in
                 try await DefaultEditorServices.translateSubtitles(
                     cues: cues,
@@ -368,6 +360,7 @@ struct EditorServiceContainer: Sendable {
                     bridge: translationBridge
                 )
             },
+            audioAnalysisStore: store,
             htmlFrameRasterizer: HTMLMotionRasterizer()
         )
     }

@@ -2624,6 +2624,12 @@ final class W8EditorUITests: XCTestCase {
             value += 1
             return current
         }
+
+        func count() -> Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return value
+        }
     }
 
     private final class AudioVideoFixtureWriterState: @unchecked Sendable {
@@ -2910,5 +2916,803 @@ final class W8EditorUITests: XCTestCase {
             throw writer.error ?? NSError(domain: "W8AudioVideoFixture", code: 3)
         }
         return url
+    }
+
+    // MARK: - Performance Fix Verification Tests (P0-2, P1-15, P1-16, P1-17, P1-18, P1-19)
+
+    func testAudioAnalysisStoreCachesPreMixLoudnessAcrossTargetDBFSChangesAndRemeasuresOnVolumeChange() async throws {
+        let mediaURL = try await makeAudioVideoFixture(duration: 2.0, toneAmplitude: 0.4)
+        defer { try? FileManager.default.removeItem(at: mediaURL) }
+        let asset = AVURLAsset(url: mediaURL)
+        let store = AudioAnalysisStore(maxConcurrentReaders: 2)
+
+        func volumeAtZero(of mix: AVAudioMix) throws -> Float {
+            let params = try XCTUnwrap(mix.inputParameters.first)
+            var startVol: Float = -1
+            var endVol: Float = -1
+            XCTAssertTrue(params.getVolumeRamp(for: .zero, startVolume: &startVol, endVolume: &endVol, timeRange: nil))
+            return startVol
+        }
+
+        // 1. Initial loudness measurement at -14 dBFS.
+        let mix14Raw = await store.buildLiveAudioMix(
+            asset: asset,
+            settings: AudioMixSettings(systemVolume: 1.0, normalizeLoudness: true, targetLoudnessDBFS: -14.0)
+        )
+        let mix14 = try XCTUnwrap(mix14Raw)
+        let statsAfter14 = await store.stats()
+        XCTAssertEqual(statsAfter14.metadataLoadCount, 1)
+        XCTAssertEqual(statsAfter14.loudnessMeasurementCount, 1)
+
+        // 2. Changing only targetLoudnessDBFS to -20 dBFS recomputes gain in memory with 0 new AVAssetReaders.
+        let mix20Raw = await store.buildLiveAudioMix(
+            asset: asset,
+            settings: AudioMixSettings(systemVolume: 1.0, normalizeLoudness: true, targetLoudnessDBFS: -20.0)
+        )
+        let mix20 = try XCTUnwrap(mix20Raw)
+        let statsAfter20 = await store.stats()
+        XCTAssertEqual(statsAfter20.metadataLoadCount, 1)
+        XCTAssertEqual(
+            statsAfter20.loudnessMeasurementCount,
+            1,
+            "Target dBFS adjustment must reuse cached pre-mix RMS/peak without restarting AVAssetReader"
+        )
+        XCTAssertLessThan(try volumeAtZero(of: mix20), try volumeAtZero(of: mix14))
+
+        // 3. Changing systemVolume alters pre-mix peak/RMS, so it must re-measure (must NOT cache gain by asset alone).
+        let mixVolRaw = await store.buildLiveAudioMix(
+            asset: asset,
+            settings: AudioMixSettings(systemVolume: 0.5, normalizeLoudness: true, targetLoudnessDBFS: -20.0)
+        )
+        _ = try XCTUnwrap(mixVolRaw)
+        let statsAfterVol = await store.stats()
+        XCTAssertEqual(statsAfterVol.loudnessMeasurementCount, 2)
+        XCTAssertLessThanOrEqual(statsAfterVol.peakConcurrentReaders, 2)
+    }
+
+    func testAudioMixDebounceCoalescesSliderUpdatesAndCommitsImmediatelyOnRelease() async throws {
+        let mediaURL = try await makeAudioVideoFixture(duration: 2.0)
+        defer { try? FileManager.default.removeItem(at: mediaURL) }
+
+        let callCounter = CounterBox()
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            liveAudioMixBuilder: { _, _ in
+                _ = callCounter.next()
+                return nil
+            },
+            htmlFrameRasterizer: nil
+        )
+        let project = RecordingProject(
+            sourceVideoURL: mediaURL,
+            showsCursor: false,
+            videoDuration: 2.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120)
+        )
+        let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+        defer { coordinator.shutdown() }
+        coordinator.audioMixDebounceNanoseconds = 90_000_000 // 90 ms
+        await coordinator.waitForAudioMixReady()
+        let initialCalls = callCounter.count()
+
+        // Simulate rapid slider dragging while editing == true.
+        coordinator.handleAudioSliderEditingChanged(true)
+        coordinator.project.audioMix.systemVolume = 1.1
+        coordinator.project.audioMix.systemVolume = 1.2
+        coordinator.project.audioMix.systemVolume = 1.3
+        coordinator.project.audioMix.systemVolume = 1.4
+        // Release slider: must immediately commit without waiting out the debounce timer.
+        coordinator.handleAudioSliderEditingChanged(false)
+        await coordinator.waitForAudioMixReady()
+
+        XCTAssertEqual(
+            callCounter.count(),
+            initialCalls + 1,
+            "Rapid slider changes followed by release should coalesce into a single audio mix rebuild"
+        )
+    }
+
+    func testEditorShutdownIsIdempotentCancelsManagedTasksAndPreservesSharedCachesWhileAnotherWindowLives() async throws {
+        let mediaURL = try await makeAudioVideoFixture(duration: 2.0)
+        defer { try? FileManager.default.removeItem(at: mediaURL) }
+
+        let gate = AsyncGate()
+        let services1 = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            speechPermissionRequester: { true },
+            speechTranscriber: { _, _, _ in
+                await gate.enterAndSuspend(callIndex: 0)
+                return SpeechTranscriptionResult(
+                    words: [],
+                    cues: [SubtitleCue(startTime: 0, endTime: 1, primaryText: "Late result")],
+                    localeIdentifier: "en-US",
+                    formattedText: "Late result"
+                )
+            },
+            liveAudioMixBuilder: { _, _ in nil },
+            htmlFrameRasterizer: nil
+        )
+        let services2 = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            liveAudioMixBuilder: { _, _ in nil },
+            htmlFrameRasterizer: nil
+        )
+
+        let project = RecordingProject(
+            sourceVideoURL: mediaURL,
+            showsCursor: false,
+            videoDuration: 2.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120)
+        )
+
+        let coord1 = EditorCoordinator(project: project, outputFormat: .mp4, services: services1)
+        let coord2 = EditorCoordinator(project: project, outputFormat: .mp4, services: services2)
+
+        // Seed shared SubtitleRenderer cache so we can observe shrink behavior.
+        _ = SubtitleRenderer.shared.render(
+            cue: SubtitleCue(startTime: 0, endTime: 1, primaryText: "Shared cache test"),
+            style: .default,
+            canvasSize: CGSize(width: 640, height: 360),
+            scale: 1.0
+        )
+        XCTAssertGreaterThan(SubtitleRenderer.shared.cacheStats().count, 0)
+
+        // Start managed transcription on coord1 and wait until it suspends.
+        coord1.startTranscription()
+        await gate.waitUntilArrived(callIndex: 0)
+        XCTAssertTrue(coord1.isTranscribing)
+
+        // Shutdown coord1 while coord2 is still open.
+        coord1.shutdown()
+        coord1.shutdown() // idempotent
+        XCTAssertTrue(coord1.isShutDown)
+        XCTAssertFalse(coord1.isPlaying)
+        XCTAssertFalse(coord1.isTranscribing)
+        XCTAssertGreaterThan(
+            SubtitleRenderer.shared.cacheStats().count,
+            0,
+            "Closing one editor window must not evict shared caches while another editor session is active"
+        )
+
+        // Release suspended transcription; coord1 must ignore the late result.
+        await gate.release(callIndex: 0)
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertTrue(coord1.project.subtitleCues.isEmpty)
+
+        // Closing the final live editor window shrinks shared render caches.
+        coord2.shutdown()
+        if EditorCoordinator.activeEditorSessionCount == 0 {
+            XCTAssertEqual(SubtitleRenderer.shared.cacheStats().count, 0)
+        }
+    }
+
+    func testTrimAndCutMutationsAreAtomicReuseHeadTailUUIDsAndRebuildCacheOnce() async throws {
+        let mediaURL = try await makeAudioVideoFixture(duration: 10.0)
+        defer { try? FileManager.default.removeItem(at: mediaURL) }
+
+        let project = RecordingProject(
+            sourceVideoURL: mediaURL,
+            showsCursor: false,
+            videoDuration: 10.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120)
+        )
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            liveAudioMixBuilder: { _, _ in nil },
+            htmlFrameRasterizer: nil
+        )
+        let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+        defer { coordinator.shutdown() }
+
+        let baselineRebuilds = coordinator.rebuildTrimCacheCount
+
+        // First head trim -> exactly 1 rebuild.
+        coordinator.setHeadTrim(to: 1.0, exact: false)
+        XCTAssertEqual(coordinator.rebuildTrimCacheCount, baselineRebuilds + 1)
+        let headID = try XCTUnwrap(coordinator.project.trimRegions.first?.id)
+
+        // Second head trim -> reuses UUID and triggers exactly 1 rebuild (not 3).
+        coordinator.setHeadTrim(to: 2.0, exact: false)
+        XCTAssertEqual(coordinator.rebuildTrimCacheCount, baselineRebuilds + 2)
+        XCTAssertEqual(coordinator.project.trimRegions.first?.id, headID)
+
+        // Unchanged head trim -> skips write & 0 rebuilds.
+        coordinator.setHeadTrim(to: 2.0, exact: true)
+        XCTAssertEqual(coordinator.rebuildTrimCacheCount, baselineRebuilds + 2)
+
+        // Tail trim -> reuses UUID and 1 rebuild per change.
+        coordinator.setTailTrim(to: 9.0, exact: false)
+        XCTAssertEqual(coordinator.rebuildTrimCacheCount, baselineRebuilds + 3)
+        let tailID = try XCTUnwrap(coordinator.project.trimRegions.first(where: { $0.endTime >= 9.99 })?.id)
+
+        coordinator.setTailTrim(to: 8.5, exact: true)
+        XCTAssertEqual(coordinator.rebuildTrimCacheCount, baselineRebuilds + 4)
+        XCTAssertEqual(coordinator.project.trimRegions.first(where: { $0.endTime >= 9.99 })?.id, tailID)
+
+        // Add & move cut -> 1 rebuild for add, 1 rebuild for move (not 3).
+        coordinator.addCut(at: 4.0)
+        XCTAssertEqual(coordinator.rebuildTrimCacheCount, baselineRebuilds + 5)
+        let cutID = try XCTUnwrap(coordinator.timelineCuts.first?.id)
+        coordinator.moveCutRegion(id: cutID, to: 5.0, exact: true)
+        XCTAssertEqual(coordinator.rebuildTrimCacheCount, baselineRebuilds + 6)
+    }
+
+    func testTimelineMapSnapshotCachesAcrossReadsAndRebuildsOnFreezeChanges() async throws {
+        let mediaURL = try await makeAudioVideoFixture(duration: 10.0)
+        defer { try? FileManager.default.removeItem(at: mediaURL) }
+
+        let project = RecordingProject(
+            sourceVideoURL: mediaURL,
+            showsCursor: false,
+            videoDuration: 10.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120)
+        )
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            liveAudioMixBuilder: { _, _ in nil },
+            htmlFrameRasterizer: nil
+        )
+        let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+        defer { coordinator.shutdown() }
+
+        let initialBuilds = coordinator.timelineMapBuildCount
+        for _ in 0..<50 {
+            _ = coordinator.effectiveOutputDuration
+        }
+        XCTAssertEqual(coordinator.timelineMapBuildCount, initialBuilds)
+
+        // Unrelated project change (background padding) must NOT rebuild TimelineMap.
+        coordinator.project.backgroundStyle.padding = 40
+        XCTAssertEqual(coordinator.timelineMapBuildCount, initialBuilds)
+
+        // Adding a freeze frame MUST rebuild TimelineMap and update outputDuration.
+        coordinator.addFreezeFrame(at: 3.0, duration: 2.0)
+        XCTAssertEqual(coordinator.timelineMapBuildCount, initialBuilds + 1)
+        XCTAssertEqual(coordinator.effectiveOutputDuration, 12.0, accuracy: 1e-4)
+    }
+
+    func testSubtitleTextEditSkipsSortingCoalescesUndoAndOwnerScopesPreventCrossControlPollution() async throws {
+        let mediaURL = try await makeAudioVideoFixture(duration: 10.0)
+        defer { try? FileManager.default.removeItem(at: mediaURL) }
+
+        let cueLater = SubtitleCue(startTime: 5.0, endTime: 7.0, primaryText: "Later")
+        let cueEarlier = SubtitleCue(startTime: 1.0, endTime: 3.0, primaryText: "Earlier")
+        let htmlSegment = RecordingEffectSegment(
+            startTime: 0.0,
+            endTime: 4.0,
+            payload: .htmlOverlay(
+                HTMLOverlayPayload(
+                    templateID: "title-card",
+                    parameters: ["title": .string("Initial"), "size": .number(24)],
+                    rect: .fullFrame
+                )
+            )
+        )
+
+        var project = RecordingProject(
+            sourceVideoURL: mediaURL,
+            showsCursor: false,
+            videoDuration: 10.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120),
+            subtitleCues: [cueLater, cueEarlier] // deliberately unsorted to verify text edit never sorts
+        )
+        project.effectSegments = [htmlSegment]
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            liveAudioMixBuilder: { _, _ in nil },
+            htmlFrameRasterizer: nil
+        )
+        let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+        defer { coordinator.shutdown() }
+
+        let initialStructureVersion = coordinator.timelineStructureVersion
+
+        // 1. Typing in subtitle cue text preserves array order (no sorting), coalesces into 1 undo step,
+        //    and does not bump timelineStructureVersion.
+        coordinator.updateSubtitleCueText(id: cueLater.id, primaryText: "Later!")
+        coordinator.updateSubtitleCueText(id: cueLater.id, primaryText: "Later!!")
+        coordinator.updateSubtitleCueText(id: cueLater.id, primaryText: "Later!!!")
+        coordinator.commitUndoGroup(owner: .subtitleText(cueID: cueLater.id, isSecondary: false))
+
+        XCTAssertEqual(coordinator.project.subtitleCues.map(\.id), [cueLater.id, cueEarlier.id])
+        XCTAssertEqual(coordinator.timelineStructureVersion, initialStructureVersion)
+        coordinator.undo()
+        XCTAssertEqual(coordinator.project.subtitleCues[0].primaryText, "Later")
+
+        // 2. setHTMLOverlayParameter equality guard does not record no-op undo entries.
+        coordinator.setHTMLOverlayParameter(id: htmlSegment.id, key: "title", value: .string("Initial"))
+        XCTAssertFalse(coordinator.canUndo)
+
+        // 3. Coalesced HTML text edits and device frame title edits use distinct owners so they never merge.
+        coordinator.setHTMLOverlayParameter(
+            id: htmlSegment.id,
+            key: "title",
+            value: .string("Hello"),
+            coalescedOwner: .htmlParamText(segmentID: htmlSegment.id, key: "title")
+        )
+        coordinator.setHTMLOverlayParameter(
+            id: htmlSegment.id,
+            key: "title",
+            value: .string("Hello World"),
+            coalescedOwner: .htmlParamText(segmentID: htmlSegment.id, key: "title")
+        )
+        // Switch directly to editing device frame title without explicit commit -> distinct undo step.
+        let titleBinding = coordinator.coalescedTextUndoBinding(\.deviceFrame.title, owner: .deviceFrameTitle)
+        titleBinding.wrappedValue = "D"
+        titleBinding.wrappedValue = "Demo"
+        coordinator.commitUndoGroup(owner: .deviceFrameTitle)
+
+        // Undo 1 reverts device frame title only; HTML title remains "Hello World".
+        coordinator.undo()
+        XCTAssertEqual(coordinator.project.deviceFrame.title, "")
+        if case .htmlOverlay(let payload) = coordinator.project.effectSegments[0].payload {
+            XCTAssertEqual(payload.parameters["title"], .string("Hello World"))
+        } else {
+            XCTFail("Expected HTML overlay payload")
+        }
+
+        // Undo 2 reverts HTML title back to "Initial".
+        coordinator.undo()
+        if case .htmlOverlay(let payload) = coordinator.project.effectSegments[0].payload {
+            XCTAssertEqual(payload.parameters["title"], .string("Initial"))
+        } else {
+            XCTFail("Expected HTML overlay payload")
+        }
+
+        // 4. Cross-window ColorPanelBridge isolation: switching coordinators commits Window A's undo group cleanly.
+        let coordB = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+        defer { coordB.shutdown() }
+        ColorPanelBridge.shared.attach(to: coordinator)
+        coordinator.updateBackgroundSolidColorFromPanel(CodableColor(red: 0.2, green: 0.3, blue: 0.4))
+        coordinator.updateBackgroundSolidColorFromPanel(CodableColor(red: 0.5, green: 0.6, blue: 0.7))
+
+        ColorPanelBridge.shared.attach(to: coordB)
+        coordB.updateBackgroundSolidColorFromPanel(CodableColor(red: 0.8, green: 0.1, blue: 0.2))
+        coordB.commitUndoGroup(owner: .backgroundSolidColorPanel)
+
+        coordinator.undo()
+        XCTAssertEqual(coordinator.project.backgroundStyle.solidColor, project.backgroundStyle.solidColor)
+        XCTAssertEqual(
+            coordB.project.backgroundStyle.solidColor,
+            CodableColor(red: 0.8, green: 0.1, blue: 0.2)
+        )
+    }
+
+    // MARK: - Cross-Review Regression Tests (STD-6, ARCH-6, SPEC-4, SPEC-V2, STD-A2, ARCH-A2, SIMP-8)
+
+    func testColorPanelEditFollowedImmediatelyByTimelineDragUndoesEntireDragInOneStep() async throws {
+        let mediaURL = try await makeAudioVideoFixture(duration: 10.0)
+        defer { try? FileManager.default.removeItem(at: mediaURL) }
+
+        let initialCut = TrimRegion(startTime: 2.0, endTime: 4.0)
+        let project = RecordingProject(
+            sourceVideoURL: mediaURL,
+            showsCursor: false,
+            videoDuration: 10.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120),
+            trimRegions: [initialCut]
+        )
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            liveAudioMixBuilder: { _, _ in nil },
+            htmlFrameRasterizer: nil
+        )
+        let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+        defer { coordinator.shutdown() }
+
+        let originalColor = coordinator.project.backgroundStyle.solidColor
+        let updatedColor = CodableColor(red: 0.85, green: 0.25, blue: 0.15)
+
+        // 1. Implicit color-panel edit leaves an active .backgroundSolidColorPanel group (600ms idle timer).
+        coordinator.updateBackgroundSolidColorFromPanel(updatedColor)
+        XCTAssertEqual(coordinator.project.backgroundStyle.solidColor, updatedColor)
+
+        // 2. Immediately begin timeline drag with explicit .timelineDrag owner before idle timeout expires.
+        coordinator.beginUndoGroup(owner: .timelineDrag)
+        for step in 1...8 {
+            coordinator.moveCutRegion(id: initialCut.id, to: 2.0 + Double(step) * 0.25, exact: false)
+        }
+        // A late/unrelated commit for the previous owner must not prematurely close the active timeline drag group.
+        coordinator.commitUndoGroup(owner: .backgroundSolidColorPanel)
+        coordinator.moveCutRegion(id: initialCut.id, to: 4.5, exact: true)
+        coordinator.commitUndoGroup(owner: .timelineDrag)
+
+        XCTAssertEqual(coordinator.project.trimRegions.first?.startTime ?? -1, 4.5, accuracy: 1e-4)
+
+        // 3. First Undo reverts the ENTIRE timeline drag in one step while keeping the updated color.
+        coordinator.undo()
+        XCTAssertEqual(coordinator.project.trimRegions.first?.startTime ?? -1, 2.0, accuracy: 1e-4)
+        XCTAssertEqual(coordinator.project.trimRegions.first?.endTime ?? -1, 4.0, accuracy: 1e-4)
+        XCTAssertEqual(coordinator.project.backgroundStyle.solidColor, updatedColor)
+
+        // 4. Second Undo reverts the color edit.
+        coordinator.undo()
+        XCTAssertEqual(coordinator.project.backgroundStyle.solidColor, originalColor)
+        XCTAssertFalse(coordinator.canUndo)
+    }
+
+    func testEffectsTrackCutResizeAndMoveUseStableCoordinateSpaceWithoutSnapBack() async throws {
+        let mediaURL = try await makeAudioVideoFixture(duration: 10.0)
+        defer { try? FileManager.default.removeItem(at: mediaURL) }
+
+        let initialCut = TrimRegion(startTime: 2.0, endTime: 4.0)
+        let project = RecordingProject(
+            sourceVideoURL: mediaURL,
+            showsCursor: false,
+            videoDuration: 10.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120),
+            trimRegions: [initialCut]
+        )
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            liveAudioMixBuilder: { _, _ in nil },
+            htmlFrameRasterizer: nil
+        )
+        let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+        defer { coordinator.shutdown() }
+
+        let host = NSHostingView(rootView: EffectsTrackView(coordinator: coordinator))
+        host.sizingOptions = []
+        // 6pt padding on each side leaves a 600pt track -> 60pt per second.
+        let panel = NSPanel(
+            contentRect: NSRect(x: -6000, y: -6000, width: 612, height: 148),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.contentView = host
+        panel.orderFrontRegardless()
+        defer { panel.orderOut(nil) }
+        host.layoutSubtreeIfNeeded()
+
+        func sendMouse(_ type: NSEvent.EventType, x: CGFloat, y: CGFloat = 130) throws {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(
+                with: type,
+                location: NSPoint(x: x, y: y),
+                modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: panel.windowNumber,
+                context: nil,
+                eventNumber: 1,
+                clickCount: 1,
+                pressure: type == .leftMouseUp ? 0 : 1
+            ))
+            panel.sendEvent(event)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.025))
+            host.layoutSubtreeIfNeeded()
+        }
+
+        // 1. Drag trailing resize handle of cut [2.0, 4.0] (trailing edge at x = 6 + 240 = 246) right to 6.5s (x = 6 + 390).
+        let trailingHandleX: CGFloat = 6 + 240 - 4
+        try sendMouse(.leftMouseDown, x: trailingHandleX)
+        for targetSec in [4.5, 5.2, 6.0, 6.5] {
+            let dragX = trailingHandleX + CGFloat((targetSec - 4.0) * 60.0)
+            try sendMouse(.leftMouseDragged, x: dragX)
+        }
+        let finalDragX = trailingHandleX + CGFloat((6.5 - 4.0) * 60.0)
+        try sendMouse(.leftMouseUp, x: finalDragX)
+
+        // Release must stay at 6.5s with no snap-back caused by handle frame relocation.
+        let resizedCut = try XCTUnwrap(coordinator.project.trimRegions.first { $0.id == initialCut.id })
+        XCTAssertEqual(resizedCut.startTime, 2.0, accuracy: 0.05)
+        XCTAssertEqual(resizedCut.endTime, 6.5, accuracy: 0.05)
+
+        // Single undo restores [2.0, 4.0].
+        coordinator.undo()
+        let undoneCut = try XCTUnwrap(coordinator.project.trimRegions.first { $0.id == initialCut.id })
+        XCTAssertEqual(undoneCut.endTime, 4.0, accuracy: 0.01)
+
+        // 2. Drag leading resize handle of cut [2.0, 4.0] (leading edge at x = 6 + 120 = 126) left to 1.0s.
+        let leadingHandleX: CGFloat = 6 + 120 + 4
+        try sendMouse(.leftMouseDown, x: leadingHandleX)
+        for targetSec in [1.7, 1.3, 1.0] {
+            let dragX = leadingHandleX + CGFloat((targetSec - 2.0) * 60.0)
+            try sendMouse(.leftMouseDragged, x: dragX)
+        }
+        try sendMouse(.leftMouseUp, x: leadingHandleX - 60.0)
+        let leadingResized = try XCTUnwrap(coordinator.project.trimRegions.first { $0.id == initialCut.id })
+        XCTAssertEqual(leadingResized.startTime, 1.0, accuracy: 0.05)
+        XCTAssertEqual(leadingResized.endTime, 4.0, accuracy: 0.05)
+    }
+
+    func testGIFBudgetAdjustmentNoticeSurfacesDowngradedResolutionAndFPSBeforeExport() async throws {
+        let mediaURL = try await makeAudioVideoFixture(duration: 2.0)
+        defer { try? FileManager.default.removeItem(at: mediaURL) }
+
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            liveAudioMixBuilder: { _, _ in nil },
+            htmlFrameRasterizer: nil
+        )
+
+        // 1. 1920x1080 30s clip at .maximum quality triggers GIFExportPlan budget downgrade.
+        for ownsSourceFile in [true, false] {
+            let largeProject = RecordingProject(
+                sourceVideoURL: mediaURL,
+                showsCursor: false,
+                videoDuration: 30.0,
+                videoSize: CGSize(width: 1920, height: 1080),
+                recordingAreaSize: CGSize(width: 1920, height: 1080),
+                ownsSourceFile: ownsSourceFile
+            )
+            let coordinator = EditorCoordinator(project: largeProject, outputFormat: .mp4, services: services)
+            defer { coordinator.shutdown() }
+            coordinator.exportQuality = .maximum
+
+            // MP4 format must not show a GIF budget notice.
+            XCTAssertNil(coordinator.gifBudgetConstrainedPlan)
+            XCTAssertNil(coordinator.gifBudgetAdjustmentNotice)
+
+            // Switching to GIF immediately exposes the exact constrained plan and formatted notice.
+            coordinator.outputFormat = .gif
+            let plan = try XCTUnwrap(coordinator.gifBudgetConstrainedPlan)
+            XCTAssertTrue(plan.wasConstrainedByBudget)
+            XCTAssertLessThan(plan.targetWidth, 1920)
+
+            let notice = try XCTUnwrap(coordinator.gifBudgetAdjustmentNotice)
+            XCTAssertTrue(
+                notice.contains("\(plan.targetWidth)×\(plan.targetHeight)"),
+                "Notice should include adjusted resolution \(plan.targetWidth)×\(plan.targetHeight), got: \(notice)"
+            )
+            XCTAssertTrue(notice.contains("fps") || notice.contains("кадр/с"), "Notice should surface adjusted fps, got: \(notice)")
+
+            // Lowering quality to .web fits within budget -> notice clears.
+            coordinator.exportQuality = .web
+            if !coordinator.gifExportPlan().wasConstrainedByBudget {
+                XCTAssertNil(coordinator.gifBudgetConstrainedPlan)
+                XCTAssertNil(coordinator.gifBudgetAdjustmentNotice)
+            }
+        }
+    }
+
+    func testSequentialHTMLExportUsesDedicatedSmallBudgetRasterizerAndShutsItDown() async throws {
+        let mediaURL = try await makeAudioVideoFixture(duration: 0.6)
+        let mp4Output = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-w8-html-budget-\(UUID().uuidString).mp4")
+        let gifOutput = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-w8-html-budget-\(UUID().uuidString).gif")
+        defer {
+            try? FileManager.default.removeItem(at: mediaURL)
+            try? FileManager.default.removeItem(at: mp4Output)
+            try? FileManager.default.removeItem(at: gifOutput)
+        }
+
+        let previewRasterizer = HTMLMotionRasterizer(maxCacheEntries: 128, maxCacheBytes: HTMLMotionRasterizer.defaultMaxCacheBytes)
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            liveAudioMixBuilder: { _, _ in nil },
+            htmlFrameRasterizer: previewRasterizer
+        )
+        var project = RecordingProject(
+            sourceVideoURL: mediaURL,
+            showsCursor: false,
+            videoDuration: 0.6,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120)
+        )
+        let template = try XCTUnwrap(BuiltInMotionTemplates.all.first)
+        project.effectSegments = [
+            RecordingEffectSegment(
+                startTime: 0.0,
+                endTime: 0.6,
+                payload: .htmlOverlay(template.makeDefaultPayload())
+            )
+        ]
+
+        let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+        defer { coordinator.shutdown() }
+
+        var createdExportRasterizers: [HTMLMotionRasterizer] = []
+        coordinator.makeExportHTMLRasterizer = {
+            let instance = HTMLMotionRasterizer(
+                maxCacheEntries: EditorCoordinator.exportHTMLRasterizerMaxCacheEntries,
+                maxCacheBytes: EditorCoordinator.exportHTMLRasterizerMaxCacheBytes
+            )
+            createdExportRasterizers.append(instance)
+            return instance
+        }
+
+        _ = try await coordinator.exportVideo(format: .mp4, quality: .web, destination: mp4Output)
+        _ = try await coordinator.exportVideo(format: .gif, quality: .web, destination: gifOutput)
+
+        XCTAssertEqual(createdExportRasterizers.count, 2, "MP4 and GIF exports should each allocate a dedicated export rasterizer")
+        for exportRasterizer in createdExportRasterizers {
+            XCTAssertFalse(exportRasterizer === previewRasterizer)
+            let stats = await exportRasterizer.stats()
+            XCTAssertEqual(stats.cachedFrameCount, 0, "Export rasterizer must be shut down and cleared before exportVideo returns")
+            XCTAssertEqual(stats.cachedBytes, 0)
+        }
+
+        // Live preview rasterizer remains untouched (0 snapshots triggered by export).
+        let previewStats = await previewRasterizer.stats()
+        XCTAssertEqual(previewStats.snapshotCount, 0)
+    }
+
+    func testFrozenExportPredicatesAndDeinitCacheTrimFallback() async throws {
+        let mediaURL = try await makeAudioVideoFixture(duration: 2.0)
+        defer { try? FileManager.default.removeItem(at: mediaURL) }
+
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            liveAudioMixBuilder: { _, _ in nil },
+            htmlFrameRasterizer: nil
+        )
+        let cleanProject = RecordingProject(
+            sourceVideoURL: mediaURL,
+            showsCursor: false,
+            videoDuration: 2.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120)
+        )
+
+        // 1. Snapshot predicates inspect the passed project rather than mutated live coordinator state.
+        do {
+            let coordinator = EditorCoordinator(project: cleanProject, outputFormat: .mp4, services: services)
+            XCTAssertFalse(coordinator.hasCompositingEffects(for: cleanProject))
+            XCTAssertFalse(coordinator.hasTimelineEdits(for: cleanProject))
+
+            coordinator.project.backgroundStyle.enabled = true
+            coordinator.addCut(at: 0.5)
+
+            XCTAssertTrue(coordinator.hasCompositingEffects)
+            XCTAssertFalse(coordinator.hasCompositingEffects(for: cleanProject))
+            XCTAssertFalse(coordinator.hasTimelineEdits(for: cleanProject))
+
+            // Seed shared SubtitleRenderer cache and let coordinator deallocate WITHOUT calling shutdown().
+            _ = SubtitleRenderer.shared.render(
+                cue: SubtitleCue(startTime: 0, endTime: 1, primaryText: "Deinit trim test"),
+                style: .default,
+                canvasSize: CGSize(width: 640, height: 360),
+                scale: 1.0
+            )
+            XCTAssertGreaterThan(SubtitleRenderer.shared.cacheStats().count, 0)
+        }
+
+        // 2. If no other editor session is alive, deinit must have trimmed shared render caches.
+        if EditorCoordinator.activeEditorSessionCount == 0 {
+            XCTAssertEqual(
+                SubtitleRenderer.shared.cacheStats().count,
+                0,
+                "EditorCoordinator.deinit must trim shared caches when the last active session deallocates without shutdown()"
+            )
+        }
+    }
+
+    func testSubtitleTextEditOnlyBumpsTextRevisionNotTimingRevision() async throws {
+        let mediaURL = try await makeAudioVideoFixture(duration: 5.0)
+        defer { try? FileManager.default.removeItem(at: mediaURL) }
+
+        let cue = SubtitleCue(startTime: 1.0, endTime: 3.0, primaryText: "Initial")
+        let project = RecordingProject(
+            sourceVideoURL: mediaURL,
+            showsCursor: false,
+            videoDuration: 5.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120),
+            subtitleCues: [cue]
+        )
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            liveAudioMixBuilder: { _, _ in nil },
+            htmlFrameRasterizer: nil
+        )
+        let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+        defer { coordinator.shutdown() }
+
+        let initialTimingRev = coordinator.subtitleTimingRevision
+        let initialTextRev = coordinator.subtitleTextRevision
+        let initialStructureVer = coordinator.timelineStructureVersion
+
+        coordinator.updateSubtitleCueText(id: cue.id, primaryText: "Edited text")
+        XCTAssertEqual(coordinator.subtitleTimingRevision, initialTimingRev)
+        XCTAssertEqual(coordinator.subtitleTextRevision, initialTextRev + 1)
+        XCTAssertEqual(coordinator.timelineStructureVersion, initialStructureVer)
+
+        coordinator.updateSubtitleCueTiming(id: cue.id, startTime: 1.5, endTime: 3.5)
+        XCTAssertEqual(coordinator.subtitleTimingRevision, initialTimingRev + 1)
+        XCTAssertEqual(coordinator.subtitleTextRevision, initialTextRev + 2)
+    }
+
+    func testAcousticAnalysisOptionsForwardsDetectionSwitchesAndSkipsRepeatedTakesWhenDisabled() async throws {
+        var options = AcousticAnalysisOptions()
+        options.includeSilencePauses = false
+        options.includeFillerWords = false
+        options.includeRepeatedTakes = false
+
+        let config = options.makeConfig(trackSelection: .system)
+        XCTAssertEqual(config.trackSelection, .system)
+        XCTAssertFalse(config.detectSilencePauses)
+        XCTAssertFalse(config.detectFillerWords)
+        XCTAssertFalse(config.detectRepeatedTakes)
+
+        // When includeSilencePauses is false, SpeechKit skips PCM decoding entirely (even for a non-existent URL)
+        // and when includeRepeatedTakes is toggled off, repeated takes are skipped at the analyzer level.
+        let dummyURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-acoustic-switch-\(UUID().uuidString).mov")
+        let words: [TranscriptWord] = [
+            TranscriptWord(text: "hello", startTime: 0.0, endTime: 0.3, confidence: 0.95),
+            TranscriptWord(text: "world", startTime: 0.35, endTime: 0.65, confidence: 0.95),
+            TranscriptWord(text: "hello", startTime: 1.0, endTime: 1.3, confidence: 0.95),
+            TranscriptWord(text: "world", startTime: 1.35, endTime: 1.65, confidence: 0.95),
+        ]
+
+        var repeatedEnabled = options
+        repeatedEnabled.includeRepeatedTakes = true
+        let withRepeated = try await DefaultEditorServices.analyzeAcousticCuts(
+            url: dummyURL,
+            words: words,
+            options: repeatedEnabled
+        )
+        XCTAssertTrue(
+            withRepeated.contains(where: { $0.kind == .repeatedTake }),
+            "Repeated takes should be detected when includeRepeatedTakes is true"
+        )
+
+        let withoutRepeated = try await DefaultEditorServices.analyzeAcousticCuts(
+            url: dummyURL,
+            words: words,
+            options: options
+        )
+        XCTAssertTrue(
+            withoutRepeated.isEmpty,
+            "Disabling includeRepeatedTakes/includeFillerWords/includeSilencePauses must skip detection"
+        )
+    }
+
+    func testScheduleAudioMixUpdateCancellationPreservesExistingAudioMixAndAppliedSettings() async throws {
+        let mediaURL = try await makeAudioVideoFixture(duration: 2.0)
+        defer { try? FileManager.default.removeItem(at: mediaURL) }
+
+        let cancelGate = CounterBox()
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            liveAudioMixBuilder: { asset, settings in
+                if cancelGate.count() > 0 {
+                    throw CancellationError()
+                }
+                return await DefaultEditorServices.buildLiveAudioMix(asset: asset, settings: settings)
+            },
+            htmlFrameRasterizer: nil
+        )
+        let project = RecordingProject(
+            sourceVideoURL: mediaURL,
+            showsCursor: false,
+            videoDuration: 2.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120)
+        )
+        let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+        defer { coordinator.shutdown() }
+        await coordinator.waitForAudioMixReady()
+
+        let initialMix = try XCTUnwrap(coordinator.playerItem.audioMix)
+        let initialSettings = coordinator.project.audioMix
+
+        // Simulate a CancellationError thrown by AudioAnalysisStore (e.g. store.clear() or single-flight cancel).
+        _ = cancelGate.next()
+        coordinator.project.audioMix.systemVolume = 0.42
+        coordinator.scheduleAudioMixUpdate(immediate: true)
+        await coordinator.waitForAudioMixReady()
+
+        XCTAssertNotNil(
+            coordinator.playerItem.audioMix,
+            "CancellationError must never clear playerItem.audioMix to nil"
+        )
+        XCTAssertEqual(
+            coordinator.playerItem.audioMix?.inputParameters.count,
+            initialMix.inputParameters.count
+        )
+        XCTAssertEqual(
+            coordinator.lastAppliedAudioMix,
+            initialSettings,
+            "CancellationError must never mark unapplied settings as lastAppliedAudioMix"
+        )
     }
 }

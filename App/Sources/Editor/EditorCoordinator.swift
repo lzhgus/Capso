@@ -6,6 +6,7 @@ import EditorKit
 import EffectsKit
 import ExportKit
 import MotionKit
+import os
 import SharedKit
 import SpeechKit
 import SwiftUI
@@ -75,23 +76,56 @@ final class EditorCoordinator {
 
     var project: RecordingProject {
         didSet {
-            if oldValue.subtitleCues != project.subtitleCues {
+            if isSubtitleTextOnlyMutation {
                 subtitleCuesRevision &+= 1
+                subtitleTextRevision &+= 1
+                return
             }
-            handleProjectTelemetrySettingsChange(from: oldValue, to: project)
-            if oldValue.audioMix != project.audioMix {
-                scheduleAudioMixUpdate()
+
+            let subtitlesChanged = oldValue.subtitleCues != project.subtitleCues
+            var subtitleIDsChanged = false
+            if subtitlesChanged {
+                subtitleCuesRevision &+= 1
+                subtitleTextRevision &+= 1
+                subtitleIDsChanged = !Self.idsMatch(oldValue.subtitleCues, project.subtitleCues)
+                if subtitleIDsChanged || Self.subtitleTimingsChanged(oldValue.subtitleCues, project.subtitleCues) {
+                    subtitleTimingRevision &+= 1
+                }
+                if subtitleIDsChanged {
+                    subtitleCueIndexByID.removeAll(keepingCapacity: true)
+                }
             }
+
             let trimsChanged = Self.trimRegionsChanged(oldValue.trimRegions, project.trimRegions)
+            if !Self.idsMatch(oldValue.effectSegments, project.effectSegments)
+                || !Self.idsMatch(oldValue.trimRegions, project.trimRegions)
+                || !Self.idsMatch(oldValue.speedSegments, project.speedSegments)
+                || !Self.idsMatch(oldValue.freezeFrameSegments, project.freezeFrameSegments)
+                || subtitleIDsChanged {
+                timelineStructureVersion &+= 1
+            }
+
+            handleProjectTelemetrySettingsChange(from: oldValue, to: project)
+
+            if oldValue.audioMix != project.audioMix {
+                scheduleAudioMixUpdate(immediate: !shouldDebounceAudioMix(for: project.audioMix))
+            }
+
             if trimsChanged {
                 rebuildTrimCache()
-                scheduleCursorTimelineRebuild()
+                scheduleCursorTimelineRebuild(debounced: isInteractiveTrimEdit)
             }
-            if oldValue.speedSegments != project.speedSegments || trimsChanged {
-                let mapper = TimelineMap(project: project)
-                syncLivePlaybackPitch(at: currentTime, mapper: mapper)
+
+            let durationChanged = oldValue.videoDuration != project.videoDuration
+            let speedChanged = oldValue.speedSegments != project.speedSegments
+            let freezeChanged = oldValue.freezeFrameSegments != project.freezeFrameSegments
+            if durationChanged || trimsChanged || speedChanged || freezeChanged {
+                rebuildTimelineMap()
+                let mapper = timelineMap
+                let params = mapper.playbackParameters(at: currentTime)
+                syncLivePlaybackPitch(at: currentTime, mapper: mapper, precomputedParams: params)
                 if isPlaying && !isHoldingFreezeFrame && !shouldResumePlaybackAfterSeek {
-                    let targetRate = Float(mapper.playbackRate(at: currentTime))
+                    let targetRate = Float(params.rate)
                     if abs(player.rate - targetRate) > 0.01 {
                         player.rate = targetRate
                     }
@@ -104,6 +138,24 @@ final class EditorCoordinator {
         lhs.count != rhs.count || zip(lhs, rhs).contains {
             $0.id != $1.id || $0.startTime != $1.startTime || $0.endTime != $1.endTime
         }
+    }
+
+    private static func idsMatch<T: Identifiable>(_ lhs: [T], _ rhs: [T]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        for index in lhs.indices where lhs[index].id != rhs[index].id {
+            return false
+        }
+        return true
+    }
+
+    private static func subtitleTimingsChanged(_ lhs: [SubtitleCue], _ rhs: [SubtitleCue]) -> Bool {
+        guard lhs.count == rhs.count else { return true }
+        for index in lhs.indices {
+            if lhs[index].startTime != rhs[index].startTime || lhs[index].endTime != rhs[index].endTime {
+                return true
+            }
+        }
+        return false
     }
     var outputFormat: EditorOutputFormat
     var exportCodec: VideoCodec
@@ -128,27 +180,88 @@ final class EditorCoordinator {
 
     // MARK: - Undo / Redo
 
+    enum UndoGroupOwner: Hashable, Sendable {
+        case slider
+        case timelineDrag
+        case canvasRegionDrag
+        case deviceFrameTitle
+        case deviceFrameURL
+        case subtitleText(cueID: UUID, isSecondary: Bool)
+        case htmlParamText(segmentID: UUID, key: String)
+        case htmlParamColor(segmentID: UUID, key: String)
+        case backgroundSolidColorPanel
+    }
+
     private var undoStack = ProjectUndoStack(capacity: 60)
     @ObservationIgnored private var undoGroupBaseline: RecordingProject?
+    @ObservationIgnored private var activeUndoGroupOwner: UndoGroupOwner?
+    @ObservationIgnored private var isImplicitOwnedUndoGroup = false
+    @ObservationIgnored nonisolated(unsafe) private var undoCoalesceIdleTask: Task<Void, Never>?
 
     var canUndo: Bool { undoStack.canUndo }
     var canRedo: Bool { undoStack.canRedo }
 
     func recordUndoSnapshot() {
+        if isImplicitOwnedUndoGroup {
+            commitUndoGroup()
+        }
         undoStack.recordBeforeMutation(project)
     }
 
-    func beginUndoGroup() {
-        if !undoStack.isCoalescing {
-            undoGroupBaseline = project
+    func beginUndoGroup(owner: UndoGroupOwner? = nil) {
+        if undoStack.isCoalescing {
+            if isImplicitOwnedUndoGroup || activeUndoGroupOwner != owner {
+                commitUndoGroup()
+            } else {
+                return
+            }
         }
+        undoCoalesceIdleTask?.cancel()
+        undoCoalesceIdleTask = nil
+        undoGroupBaseline = project
+        activeUndoGroupOwner = owner
+        isImplicitOwnedUndoGroup = false
         undoStack.beginCoalescedEdit(project)
     }
 
-    func commitUndoGroup(changed: Bool? = nil) {
+    func commitUndoGroup(owner: UndoGroupOwner? = nil, changed: Bool? = nil) {
+        if let owner, activeUndoGroupOwner != owner {
+            return
+        }
+        undoCoalesceIdleTask?.cancel()
+        undoCoalesceIdleTask = nil
         let didChange = changed ?? (undoGroupBaseline.map { $0 != project } ?? false)
         undoGroupBaseline = nil
+        activeUndoGroupOwner = nil
+        isImplicitOwnedUndoGroup = false
         undoStack.commitCoalescedEdit(changed: didChange)
+        flushDeferredCursorTimelineRebuildIfNeeded()
+    }
+
+    func beginOrContinueOwnedUndoGroup(
+        _ owner: UndoGroupOwner,
+        idleCommitAfter: Duration? = nil
+    ) {
+        undoCoalesceIdleTask?.cancel()
+        undoCoalesceIdleTask = nil
+
+        if undoStack.isCoalescing && activeUndoGroupOwner != owner {
+            commitUndoGroup()
+        }
+        if !undoStack.isCoalescing {
+            undoGroupBaseline = project
+            activeUndoGroupOwner = owner
+            isImplicitOwnedUndoGroup = true
+            undoStack.beginCoalescedEdit(project)
+        }
+
+        if let idleCommitAfter {
+            undoCoalesceIdleTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: idleCommitAfter)
+                guard !Task.isCancelled, let self, !self.isShutDown else { return }
+                self.commitUndoGroup(owner: owner)
+            }
+        }
     }
 
     func undoableBinding<Value: Equatable>(
@@ -171,7 +284,7 @@ final class EditorCoordinator {
             get: { self.project[keyPath: keyPath] },
             set: { newValue in
                 guard self.project[keyPath: keyPath] != newValue else { return }
-                if !self.undoStack.isCoalescing {
+                if !self.undoStack.isCoalescing || self.isImplicitOwnedUndoGroup {
                     self.recordUndoSnapshot()
                 }
                 self.project[keyPath: keyPath] = newValue
@@ -179,24 +292,62 @@ final class EditorCoordinator {
         )
     }
 
+    func coalescedTextUndoBinding(
+        _ keyPath: WritableKeyPath<RecordingProject, String>,
+        owner: UndoGroupOwner
+    ) -> Binding<String> {
+        Binding(
+            get: { self.project[keyPath: keyPath] },
+            set: { newValue in
+                guard self.project[keyPath: keyPath] != newValue else { return }
+                self.beginOrContinueOwnedUndoGroup(owner)
+                self.project[keyPath: keyPath] = newValue
+            }
+        )
+    }
+
+    func updateBackgroundSolidColorFromPanel(_ newColor: CodableColor) {
+        guard project.backgroundStyle.solidColor != newColor else { return }
+        beginOrContinueOwnedUndoGroup(.backgroundSolidColorPanel, idleCommitAfter: .milliseconds(600))
+        project.backgroundStyle.solidColor = newColor
+    }
+
     func handleUndoableSliderEditingChanged(_ editing: Bool) {
         if editing {
-            beginUndoGroup()
+            beginUndoGroup(owner: .slider)
         } else {
             let didChange = undoGroupBaseline.map { $0 != project } ?? false
-            commitUndoGroup(changed: didChange)
+            commitUndoGroup(owner: .slider, changed: didChange)
+        }
+    }
+
+    func handleAudioSliderEditingChanged(_ editing: Bool) {
+        isEditingAudioMixSlider = editing
+        handleUndoableSliderEditingChanged(editing)
+        if !editing {
+            if audioMixDebouncePending || lastAppliedAudioMix != project.audioMix {
+                scheduleAudioMixUpdate(immediate: true)
+            }
         }
     }
 
     func undo() {
+        undoCoalesceIdleTask?.cancel()
+        undoCoalesceIdleTask = nil
         undoGroupBaseline = nil
+        activeUndoGroupOwner = nil
+        isImplicitOwnedUndoGroup = false
         guard let previous = undoStack.undo(current: project) else { return }
         project = previous
         reconcileSelectionsAfterProjectRestore()
     }
 
     func redo() {
+        undoCoalesceIdleTask?.cancel()
+        undoCoalesceIdleTask = nil
         undoGroupBaseline = nil
+        activeUndoGroupOwner = nil
+        isImplicitOwnedUndoGroup = false
         guard let next = undoStack.redo(current: project) else { return }
         project = next
         reconcileSelectionsAfterProjectRestore()
@@ -277,8 +428,22 @@ final class EditorCoordinator {
         }
     }
 
+    /// Monotonic structural version incremented only when timeline segment/cut/subtitle
+    /// identity lists change, avoiding per-body `.map(\.id)` array allocations in SwiftUI.
+    private(set) var timelineStructureVersion: UInt64 = 0
+
+    /// Cached immutable `TimelineMap` snapshot rebuilt only when `videoDuration`,
+    /// `trimRegions`, `speedSegments`, or `freezeFrameSegments` change.
+    private(set) var timelineMap: TimelineMap
+    private(set) var timelineMapBuildCount: Int = 0
+
+    private func rebuildTimelineMap() {
+        timelineMap = TimelineMap(project: project)
+        timelineMapBuildCount += 1
+    }
+
     var effectiveOutputDuration: TimeInterval {
-        TimelineMap(project: project).outputDuration
+        timelineMap.outputDuration
     }
 
     // MARK: - Export State & Completion Banner
@@ -335,17 +500,124 @@ final class EditorCoordinator {
     @ObservationIgnored let services: EditorServiceContainer
     var htmlFrameRasterizer: (any HTMLFrameRasterizing)?
 
-    // MARK: - Window lifecycle
+    // MARK: - Window lifecycle & Shutdown
+
+    private nonisolated static let activeSessionCounter = OSAllocatedUnfairLock(initialState: 0)
+
+    /// Exposes the count of currently live (non-shut-down) editor sessions for tests.
+    static var activeEditorSessionCount: Int {
+        activeSessionCounter.withLock { $0 }
+    }
+
+    private(set) var isShutDown: Bool = false
+    @ObservationIgnored nonisolated(unsafe) private var didDecrementSessionCounter = false
 
     /// Called when the editor should close itself (e.g. when the user closes the window).
     /// Set by the owner (RecordingCoordinator) to tear down the window.
     var onClose: (() -> Void)?
 
-    func closeEditor() {
-        translationBridge.cancelPending()
-        if let rasterizer = htmlFrameRasterizer as? HTMLMotionRasterizer {
-            Task { await rasterizer.releaseWebViews() }
+    /// Idempotent session teardown invoked on confirmed window close (`windowWillClose`).
+    /// Immediately stops playback, cancels pending seeks and all background/UI tasks,
+    /// removes observers, invalidates generations, and shrinks shared render caches when
+    /// the last live editor session closes.
+    func shutdown() {
+        guard !isShutDown else { return }
+        isShutDown = true
+
+        // Stop playback and pending seeks immediately.
+        pause()
+        seekCoalescer?.cancelPending()
+        playerItem.cancelPendingSeeks()
+
+        // Invalidate all async generations so any late completion is discarded.
+        playbackGeneration &+= 1
+        audioMixGeneration &+= 1
+        telemetryLoadGeneration &+= 1
+        cursorTimelineGeneration &+= 1
+        cursorOverlayGeneration &+= 1
+        transcriptionGeneration &+= 1
+        translationGeneration &+= 1
+        acousticAnalysisGeneration &+= 1
+
+        // Remove AVFoundation / NotificationCenter observers immediately.
+        if let timeObserver {
+            player.removeTimeObserver(timeObserver)
+            self.timeObserver = nil
         }
+        if let endObserverToken {
+            NotificationCenter.default.removeObserver(endObserverToken)
+            self.endObserverToken = nil
+        }
+
+        // Cancel and release all background and UI-triggered tasks.
+        telemetryLoadTask?.cancel()
+        telemetryLoadTask = nil
+        cursorTimelineDebounceTask?.cancel()
+        cursorTimelineDebounceTask = nil
+        cursorTimelineTask?.cancel()
+        cursorTimelineTask = nil
+        cursorOverlayProviderTask?.cancel()
+        cursorOverlayProviderTask = nil
+        mediaLoadTask?.cancel()
+        mediaLoadTask = nil
+        audioMixTask?.cancel()
+        audioMixTask = nil
+        freezeHoldTask?.cancel()
+        freezeHoldTask = nil
+        candidatePreviewTask?.cancel()
+        candidatePreviewTask = nil
+        transcriptionTask?.cancel()
+        transcriptionTask = nil
+        cancelActiveTranscription?()
+        cancelActiveTranscription = nil
+        translationTask?.cancel()
+        translationTask = nil
+        cancelActiveTranslation?()
+        cancelActiveTranslation = nil
+        acousticAnalysisTask?.cancel()
+        acousticAnalysisTask = nil
+        cancelActiveAcousticAnalysis?()
+        cancelActiveAcousticAnalysis = nil
+        undoCoalesceIdleTask?.cancel()
+        undoCoalesceIdleTask = nil
+
+        isTranscribing = false
+        isTranslatingSubtitles = false
+        isAnalyzingAcoustics = false
+        hasPendingDeferredCursorRebuild = false
+        audioMixDebouncePending = false
+        activeUndoGroupOwner = nil
+        isImplicitOwnedUndoGroup = false
+        undoGroupBaseline = nil
+
+        translationBridge.cancelPending()
+        ColorPanelBridge.shared.detachIfCurrent(self)
+
+        if let store = services.audioAnalysisStore {
+            Task { await store.clear() }
+        }
+        if let rasterizer = htmlFrameRasterizer as? HTMLMotionRasterizer {
+            Task { await rasterizer.shutdown() }
+        }
+
+        releaseSessionSlotIfNeeded()
+    }
+
+    nonisolated private func releaseSessionSlotIfNeeded() {
+        guard !didDecrementSessionCounter else { return }
+        didDecrementSessionCounter = true
+        let remaining = Self.activeSessionCounter.withLock { count -> Int in
+            count = max(0, count - 1)
+            return count
+        }
+        if remaining == 0 {
+            EditorRenderCacheManager.shared.trimAllCaches()
+            DefaultEditorServices.clearMediaAnalyzerCache()
+        }
+    }
+
+    func closeEditor() {
+        shutdown()
         onClose?()
     }
 
@@ -361,13 +633,38 @@ final class EditorCoordinator {
     @ObservationIgnored nonisolated(unsafe) private var mediaLoadTask: Task<Void, Never>?
     @ObservationIgnored nonisolated(unsafe) private var audioMixTask: Task<Void, Never>?
     @ObservationIgnored nonisolated(unsafe) private var candidatePreviewTask: Task<Void, Never>?
+    @ObservationIgnored nonisolated(unsafe) private var transcriptionTask: Task<Void, Never>?
+    @ObservationIgnored nonisolated(unsafe) private var cancelActiveTranscription: (@Sendable () -> Void)?
+    @ObservationIgnored nonisolated(unsafe) private var translationTask: Task<Void, Never>?
+    @ObservationIgnored nonisolated(unsafe) private var cancelActiveTranslation: (@Sendable () -> Void)?
+    @ObservationIgnored nonisolated(unsafe) private var acousticAnalysisTask: Task<Void, Never>?
+    @ObservationIgnored nonisolated(unsafe) private var cancelActiveAcousticAnalysis: (@Sendable () -> Void)?
     @ObservationIgnored private var audioMixGeneration: UInt64 = 0
+    @ObservationIgnored private var isEditingAudioMixSlider: Bool = false
+    @ObservationIgnored private var audioMixDebouncePending: Bool = false
+    @ObservationIgnored private(set) var lastAppliedAudioMix: AudioMixSettings?
+    @ObservationIgnored var audioMixDebounceNanoseconds: UInt64 = 100_000_000
+    @ObservationIgnored private var transcriptionGeneration: UInt64 = 0
+    @ObservationIgnored private var translationGeneration: UInt64 = 0
+    @ObservationIgnored private var acousticAnalysisGeneration: UInt64 = 0
     @ObservationIgnored private var subtitleCuesRevision: UInt64 = 0
+    /// Incremented only when subtitle cue identities, ordering, or time bounds change.
+    private(set) var subtitleTimingRevision: UInt64 = 0
+    /// Incremented on every subtitle text or timing mutation.
+    private(set) var subtitleTextRevision: UInt64 = 0
+    @ObservationIgnored private var isSubtitleTextOnlyMutation = false
+    @ObservationIgnored private var subtitleCueIndexByID: [UUID: Int] = [:]
     @ObservationIgnored private var appliedLiveAudioTimePitchAlgorithm: AVAudioTimePitchAlgorithm?
     @ObservationIgnored private var triggeredFreezeIDs: Set<UUID> = []
     let playerItem: AVPlayerItem
 
     @ObservationIgnored private var sortedTrimRegions: [TrimRegion] = []
+    @ObservationIgnored private var mergedTrimRanges: [(start: TimeInterval, end: TimeInterval)] = []
+    @ObservationIgnored private var isInteractiveTrimEdit = false
+    @ObservationIgnored private var hasPendingDeferredCursorRebuild = false
+    @ObservationIgnored nonisolated(unsafe) private var cursorTimelineDebounceTask: Task<Void, Never>?
+    @ObservationIgnored var cursorTimelineDragDebounceNanoseconds: UInt64 = 120_000_000
+    private(set) var rebuildTrimCacheCount: Int = 0
     private(set) var effectiveStartTime: TimeInterval = 0
     private(set) var effectiveEndTime: TimeInterval = 0
     private(set) var timelineCuts: [TrimRegion] = []
@@ -401,6 +698,11 @@ final class EditorCoordinator {
         self.player = AVPlayer(playerItem: playerItem)
         self.duration = project.videoDuration
         self.effectiveEndTime = project.videoDuration
+        self.timelineMap = TimelineMap(project: project)
+        self.timelineMapBuildCount = 1
+
+        EditorRenderCacheManager.shared.installIfNeeded()
+        Self.activeSessionCounter.withLock { $0 += 1 }
 
         self.seekCoalescer = SeekCoalescer(
             performSeek: { [weak player = self.player] cmTime, tolerance, completion in
@@ -416,7 +718,7 @@ final class EditorCoordinator {
                 )
             },
             onSeekSettled: { [weak self] request, _ in
-                guard let self else { return }
+                guard let self, !self.isShutDown else { return }
                 self.seekRevision &+= 1
                 guard self.shouldResumePlaybackAfterSeek,
                       self.isPlaying,
@@ -427,8 +729,9 @@ final class EditorCoordinator {
                 let targetTime = request.time
                 self.currentTime = targetTime
                 self.lastObservedPlaybackTime = targetTime
-                let mapper = TimelineMap(project: self.project)
-                self.syncLivePlaybackPitch(at: targetTime, mapper: mapper)
+                let mapper = self.timelineMap
+                let params = mapper.playbackParameters(at: targetTime)
+                self.syncLivePlaybackPitch(at: targetTime, mapper: mapper, precomputedParams: params)
                 if targetTime >= self.effectiveEndTime - 0.03 {
                     if self.triggerTerminalFreezeIfNeeded(mapper: mapper) {
                         return
@@ -445,35 +748,44 @@ final class EditorCoordinator {
                     self.lastObservedPlaybackTime = targetFreeze.sourceTime
                     self.triggerFreezeHold(for: targetFreeze)
                 } else {
-                    let rate = Float(mapper.playbackRate(at: targetTime))
+                    let rate = Float(params.rate)
                     self.player.playImmediately(atRate: rate)
                 }
             }
         )
 
         rebuildTrimCache()
-        syncLivePlaybackPitch(at: currentTime)
+        syncLivePlaybackPitch(at: currentTime, mapper: timelineMap)
         setupTimeObserver()
         setupEndObserver()
         startInitialTelemetryPipeline()
         startTimelineMediaLoad()
-        scheduleAudioMixUpdate()
+        scheduleAudioMixUpdate(immediate: true)
     }
 
     deinit {
         telemetryLoadTask?.cancel()
+        cursorTimelineDebounceTask?.cancel()
         cursorTimelineTask?.cancel()
         cursorOverlayProviderTask?.cancel()
         mediaLoadTask?.cancel()
         audioMixTask?.cancel()
         freezeHoldTask?.cancel()
         candidatePreviewTask?.cancel()
+        transcriptionTask?.cancel()
+        cancelActiveTranscription?()
+        translationTask?.cancel()
+        cancelActiveTranslation?()
+        acousticAnalysisTask?.cancel()
+        cancelActiveAcousticAnalysis?()
+        undoCoalesceIdleTask?.cancel()
         if let timeObserver {
             player.removeTimeObserver(timeObserver)
         }
         if let endObserverToken {
             NotificationCenter.default.removeObserver(endObserverToken)
         }
+        releaseSessionSlotIfNeeded()
     }
 
     private func startTimelineMediaLoad() {
@@ -528,10 +840,11 @@ final class EditorCoordinator {
     private func syncLivePlaybackPitch(
         at sourceTime: TimeInterval,
         mapper: TimelineMap? = nil,
+        precomputedParams: TimelineMap.SourcePlaybackParameters? = nil,
         forceAudioMixUpdate: Bool = false
     ) {
-        let resolvedMapper = mapper ?? TimelineMap(project: project)
-        let preservesPitch = resolvedMapper.preservesPitch(at: sourceTime)
+        let resolvedMapper = mapper ?? timelineMap
+        let preservesPitch = precomputedParams?.preservesPitch ?? resolvedMapper.preservesPitch(at: sourceTime)
         let targetAlgorithm: AVAudioTimePitchAlgorithm = preservesPitch ? .timeDomain : .varispeed
 
         if playerItem.audioTimePitchAlgorithm != targetAlgorithm {
@@ -549,18 +862,53 @@ final class EditorCoordinator {
         }
     }
 
-    func scheduleAudioMixUpdate() {
+    private func shouldDebounceAudioMix(for settings: AudioMixSettings) -> Bool {
+        isEditingAudioMixSlider || settings.duckingEnabled || settings.normalizeLoudness
+    }
+
+    func scheduleAudioMixUpdate(immediate: Bool = true) {
+        guard !isShutDown else { return }
         audioMixTask?.cancel()
         audioMixGeneration &+= 1
         let generation = audioMixGeneration
         let asset = playerItem.asset
         let settings = project.audioMix
         let builder = services.liveAudioMixBuilder
+        let debounceNanos = immediate ? 0 : audioMixDebounceNanoseconds
+        audioMixDebouncePending = debounceNanos > 0
 
         audioMixTask = Task { [weak self] in
-            let mix = await builder(asset, settings)
-            guard !Task.isCancelled, let self, self.audioMixGeneration == generation else { return }
-            let targetAlgorithm: AVAudioTimePitchAlgorithm = TimelineMap(project: self.project)
+            if debounceNanos > 0 {
+                do {
+                    try await Task.sleep(nanoseconds: debounceNanos)
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled,
+                      let self,
+                      !self.isShutDown,
+                      self.audioMixGeneration == generation else {
+                    return
+                }
+                self.audioMixDebouncePending = false
+            }
+
+            let mix: AVAudioMix?
+            do {
+                mix = try await builder(asset, settings)
+            } catch is CancellationError {
+                return
+            } catch {
+                return
+            }
+            guard !Task.isCancelled,
+                  let self,
+                  !self.isShutDown,
+                  self.audioMixGeneration == generation else {
+                return
+            }
+            self.lastAppliedAudioMix = settings
+            let targetAlgorithm: AVAudioTimePitchAlgorithm = self.timelineMap
                 .preservesPitch(at: self.currentTime) ? .timeDomain : .varispeed
             if self.playerItem.audioTimePitchAlgorithm != targetAlgorithm {
                 self.playerItem.audioTimePitchAlgorithm = targetAlgorithm
@@ -628,11 +976,12 @@ final class EditorCoordinator {
         player.seek(to: cmTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             guard let self else { return }
             Task { @MainActor [capturedTime, expectedGeneration] in
-                guard self.playbackGeneration == expectedGeneration else { return }
+                guard !self.isShutDown, self.playbackGeneration == expectedGeneration else { return }
                 self.currentTime = capturedTime
                 self.lastObservedPlaybackTime = capturedTime
-                let mapper = TimelineMap(project: self.project)
-                self.syncLivePlaybackPitch(at: capturedTime, mapper: mapper)
+                let mapper = self.timelineMap
+                let params = mapper.playbackParameters(at: capturedTime)
+                self.syncLivePlaybackPitch(at: capturedTime, mapper: mapper, precomputedParams: params)
                 self.isPlaying = true
                 if let initialFreeze = mapper.freezeSegment(
                     at: capturedTime,
@@ -642,7 +991,7 @@ final class EditorCoordinator {
                     self.lastObservedPlaybackTime = initialFreeze.sourceTime
                     self.triggerFreezeHold(for: initialFreeze)
                 } else {
-                    let rate = Float(mapper.playbackRate(at: capturedTime))
+                    let rate = Float(params.rate)
                     self.player.playImmediately(atRate: rate)
                 }
             }
@@ -757,10 +1106,10 @@ final class EditorCoordinator {
             }
 
             try? await Task.sleep(for: .seconds(holdDuration))
-            guard !Task.isCancelled, let self, self.isPlaying, self.playbackGeneration == holdGeneration else {
+            guard !Task.isCancelled, let self, !self.isShutDown, self.isPlaying, self.playbackGeneration == holdGeneration else {
                 return
             }
-            let mapper = TimelineMap(project: self.project)
+            let mapper = self.timelineMap
             if let nextSameTimeFreeze = mapper.freezeSegment(
                 at: segment.sourceTime,
                 excluding: self.triggeredFreezeIDs
@@ -801,24 +1150,26 @@ final class EditorCoordinator {
                         }
                     }
                 }
-                guard !Task.isCancelled, self.isPlaying, self.playbackGeneration == holdGeneration else {
+                guard !Task.isCancelled, !self.isShutDown, self.isPlaying, self.playbackGeneration == holdGeneration else {
                     return
                 }
                 self.isHoldingFreezeFrame = false
                 self.currentTime = resumeTarget
                 self.lastObservedPlaybackTime = resumeTarget
                 self.seekRevision &+= 1
-                let resumeMapper = TimelineMap(project: self.project)
-                self.syncLivePlaybackPitch(at: resumeTarget, mapper: resumeMapper)
-                let targetRate = Float(resumeMapper.playbackRate(at: resumeTarget))
+                let resumeMapper = self.timelineMap
+                let resumeParams = resumeMapper.playbackParameters(at: resumeTarget)
+                self.syncLivePlaybackPitch(at: resumeTarget, mapper: resumeMapper, precomputedParams: resumeParams)
+                let targetRate = Float(resumeParams.rate)
                 self.player.playImmediately(atRate: targetRate)
                 return
             }
             self.isHoldingFreezeFrame = false
             self.currentTime = segment.sourceTime
             self.lastObservedPlaybackTime = segment.sourceTime
-            self.syncLivePlaybackPitch(at: segment.sourceTime, mapper: mapper)
-            let rate = Float(mapper.playbackRate(at: segment.sourceTime))
+            let params = mapper.playbackParameters(at: segment.sourceTime)
+            self.syncLivePlaybackPitch(at: segment.sourceTime, mapper: mapper, precomputedParams: params)
+            let rate = Float(params.rate)
             self.player.playImmediately(atRate: rate)
         }
     }
@@ -929,8 +1280,23 @@ final class EditorCoordinator {
     // MARK: - Trim & Cut
 
     private func rebuildTrimCache() {
+        rebuildTrimCacheCount += 1
         let sorted = project.trimRegions.sorted { $0.startTime < $1.startTime }
         sortedTrimRegions = sorted
+
+        // Merge overlapping/adjacent trim intervals for O(log R) `skipTrimRegions` queries.
+        var merged: [(start: TimeInterval, end: TimeInterval)] = []
+        merged.reserveCapacity(sorted.count)
+        for region in sorted where region.endTime > region.startTime {
+            if let last = merged.last, region.startTime <= last.end {
+                if region.endTime > last.end {
+                    merged[merged.count - 1].end = region.endTime
+                }
+            } else {
+                merged.append((start: region.startTime, end: region.endTime))
+            }
+        }
+        mergedTrimRanges = merged
 
         var start: TimeInterval = 0
         var end: TimeInterval = duration
@@ -958,37 +1324,91 @@ final class EditorCoordinator {
     }
 
     func setHeadTrim(to time: TimeInterval, exact: Bool = true) {
-        recordUndoSnapshot()
-        project.trimRegions.removeAll { $0.startTime < 0.01 }
+        let clampedEnd = min(max(0, time), duration)
+        let existingHeadIndices = project.trimRegions.indices.filter { project.trimRegions[$0].startTime < 0.01 }
+
         if time > 0.01 {
-            project.trimRegions.append(
-                TrimRegion(startTime: 0, endTime: min(time, duration))
-            )
+            if existingHeadIndices.count == 1 {
+                let existing = project.trimRegions[existingHeadIndices[0]]
+                if abs(existing.startTime) <= 1e-9 && abs(existing.endTime - clampedEnd) <= 1e-9 {
+                    if exact { flushDeferredCursorTimelineRebuildIfNeeded() }
+                    if currentTime < time {
+                        seek(to: time, exact: exact)
+                    }
+                    return
+                }
+            }
+            let reusedID = existingHeadIndices.first.map { project.trimRegions[$0].id } ?? UUID()
+            var updated = project.trimRegions
+            updated.removeAll { $0.startTime < 0.01 }
+            updated.append(TrimRegion(id: reusedID, startTime: 0, endTime: clampedEnd))
+            recordUndoSnapshot()
+            isInteractiveTrimEdit = !exact
+            project.trimRegions = updated
+            isInteractiveTrimEdit = false
+        } else if !existingHeadIndices.isEmpty {
+            var updated = project.trimRegions
+            updated.removeAll { $0.startTime < 0.01 }
+            recordUndoSnapshot()
+            isInteractiveTrimEdit = !exact
+            project.trimRegions = updated
+            isInteractiveTrimEdit = false
         }
-        rebuildTrimCache()
+
+        if exact {
+            flushDeferredCursorTimelineRebuildIfNeeded()
+        }
         if currentTime < time {
             seek(to: time, exact: exact)
         }
     }
 
     func setTailTrim(to time: TimeInterval, exact: Bool = true) {
-        recordUndoSnapshot()
-        project.trimRegions.removeAll { $0.endTime >= duration - 0.01 }
+        let clampedStart = max(0, min(time, duration))
+        let existingTailIndices = project.trimRegions.indices.filter { project.trimRegions[$0].endTime >= duration - 0.01 }
+
         if time < duration - 0.01 {
-            project.trimRegions.append(
-                TrimRegion(startTime: max(0, time), endTime: duration)
-            )
+            if existingTailIndices.count == 1 {
+                let existing = project.trimRegions[existingTailIndices[0]]
+                if abs(existing.startTime - clampedStart) <= 1e-9 && abs(existing.endTime - duration) <= 1e-9 {
+                    if exact { flushDeferredCursorTimelineRebuildIfNeeded() }
+                    if currentTime > time {
+                        seek(to: time, exact: exact)
+                    }
+                    return
+                }
+            }
+            let reusedID = existingTailIndices.first.map { project.trimRegions[$0].id } ?? UUID()
+            var updated = project.trimRegions
+            updated.removeAll { $0.endTime >= duration - 0.01 }
+            updated.append(TrimRegion(id: reusedID, startTime: clampedStart, endTime: duration))
+            recordUndoSnapshot()
+            isInteractiveTrimEdit = !exact
+            project.trimRegions = updated
+            isInteractiveTrimEdit = false
+        } else if !existingTailIndices.isEmpty {
+            var updated = project.trimRegions
+            updated.removeAll { $0.endTime >= duration - 0.01 }
+            recordUndoSnapshot()
+            isInteractiveTrimEdit = !exact
+            project.trimRegions = updated
+            isInteractiveTrimEdit = false
         }
-        rebuildTrimCache()
+
+        if exact {
+            flushDeferredCursorTimelineRebuildIfNeeded()
+        }
         if currentTime > time {
             seek(to: time, exact: exact)
         }
     }
 
     func removeTrimRegion(id: UUID) {
+        guard project.trimRegions.contains(where: { $0.id == id }) else { return }
         recordUndoSnapshot()
-        project.trimRegions.removeAll { $0.id == id }
-        rebuildTrimCache()
+        var updated = project.trimRegions
+        updated.removeAll { $0.id == id }
+        project.trimRegions = updated
         if selectedCutRegionID == id { selectedCutRegionID = nil }
     }
 
@@ -998,7 +1418,6 @@ final class EditorCoordinator {
         recordUndoSnapshot()
         let region = TrimRegion(startTime: time, endTime: time + dur)
         project.trimRegions.append(region)
-        rebuildTrimCache()
         selectCut(region.id)
         if currentTime >= region.startTime && currentTime < region.endTime {
             seek(to: region.endTime)
@@ -1007,38 +1426,83 @@ final class EditorCoordinator {
 
     func moveCutRegion(id: UUID, to newStart: TimeInterval, exact: Bool = true) {
         guard let index = project.trimRegions.firstIndex(where: { $0.id == id }) else { return }
-        recordUndoSnapshot()
-        let dur = project.trimRegions[index].duration
+        let existing = project.trimRegions[index]
+        let dur = existing.duration
         let clamped = max(0, min(duration - dur, newStart))
-        project.trimRegions[index].startTime = clamped
-        project.trimRegions[index].endTime = clamped + dur
-        rebuildTrimCache()
-        if currentTime >= clamped && currentTime < clamped + dur {
-            seek(to: clamped + dur, exact: exact)
+        let clampedEnd = clamped + dur
+        if abs(existing.startTime - clamped) <= 1e-9 && abs(existing.endTime - clampedEnd) <= 1e-9 {
+            if exact { flushDeferredCursorTimelineRebuildIfNeeded() }
+            if currentTime >= clamped && currentTime < clampedEnd {
+                seek(to: clampedEnd, exact: exact)
+            }
+            return
+        }
+        var updated = project.trimRegions
+        updated[index].startTime = clamped
+        updated[index].endTime = clampedEnd
+        recordUndoSnapshot()
+        isInteractiveTrimEdit = !exact
+        project.trimRegions = updated
+        isInteractiveTrimEdit = false
+        if exact {
+            flushDeferredCursorTimelineRebuildIfNeeded()
+        }
+        if currentTime >= clamped && currentTime < clampedEnd {
+            seek(to: clampedEnd, exact: exact)
         }
     }
 
-    func resizeCutRegion(id: UUID, newStart: TimeInterval? = nil, newEnd: TimeInterval? = nil) {
+    func resizeCutRegion(
+        id: UUID,
+        newStart: TimeInterval? = nil,
+        newEnd: TimeInterval? = nil,
+        exact: Bool = true
+    ) {
         guard let index = project.trimRegions.firstIndex(where: { $0.id == id }) else { return }
-        recordUndoSnapshot()
+        let existing = project.trimRegions[index]
+        var nextStart = existing.startTime
+        var nextEnd = existing.endTime
         if let newStart {
-            project.trimRegions[index].startTime = max(0, min(project.trimRegions[index].endTime - 0.2, newStart))
+            nextStart = max(0, min(nextEnd - 0.2, newStart))
         }
         if let newEnd {
-            project.trimRegions[index].endTime = min(duration, max(project.trimRegions[index].startTime + 0.2, newEnd))
+            nextEnd = min(duration, max(nextStart + 0.2, newEnd))
         }
-        rebuildTrimCache()
+        if abs(existing.startTime - nextStart) <= 1e-9 && abs(existing.endTime - nextEnd) <= 1e-9 {
+            if exact { flushDeferredCursorTimelineRebuildIfNeeded() }
+            return
+        }
+        var updated = project.trimRegions
+        updated[index].startTime = nextStart
+        updated[index].endTime = nextEnd
+        recordUndoSnapshot()
+        isInteractiveTrimEdit = !exact
+        project.trimRegions = updated
+        isInteractiveTrimEdit = false
+        if exact {
+            flushDeferredCursorTimelineRebuildIfNeeded()
+        }
     }
 
     func skipTrimRegions(from time: TimeInterval) -> TimeInterval {
-        var result = time
-        for trim in sortedTrimRegions {
-            if trim.startTime > result { break }
-            if result >= trim.startTime && result < trim.endTime {
-                result = trim.endTime
+        guard !mergedTrimRanges.isEmpty else { return min(time, duration) }
+        // Binary search for the first merged trim interval with end > time.
+        var lo = 0
+        var hi = mergedTrimRanges.count
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if mergedTrimRanges[mid].end <= time {
+                lo = mid + 1
+            } else {
+                hi = mid
             }
         }
-        return min(result, duration)
+        guard lo < mergedTrimRanges.count else { return min(time, duration) }
+        let candidate = mergedTrimRanges[lo]
+        if time >= candidate.start && time < candidate.end {
+            return min(candidate.end, duration)
+        }
+        return min(time, duration)
     }
 
     // MARK: - Speed & Freeze Frame Segments
@@ -1424,10 +1888,21 @@ final class EditorCoordinator {
         project.effectSegments[index].payload = .sticker(payload)
     }
 
-    func setHTMLOverlayParameter(id: UUID, key: String, value: HTMLParamValue) {
+    func setHTMLOverlayParameter(
+        id: UUID,
+        key: String,
+        value: HTMLParamValue,
+        coalescedOwner: UndoGroupOwner? = nil,
+        idleCommitAfter: Duration? = nil
+    ) {
         guard let index = project.effectSegments.firstIndex(where: { $0.id == id }),
               case .htmlOverlay(var payload) = project.effectSegments[index].payload else { return }
-        recordUndoSnapshot()
+        guard payload.parameters[key] != value else { return }
+        if let coalescedOwner {
+            beginOrContinueOwnedUndoGroup(coalescedOwner, idleCommitAfter: idleCommitAfter)
+        } else {
+            recordUndoSnapshot()
+        }
         payload.parameters[key] = value
         project.effectSegments[index].payload = .htmlOverlay(payload)
     }
@@ -1483,43 +1958,119 @@ final class EditorCoordinator {
         NSWorkspace.shared.open(PermissionKind.speechRecognition.settingsURL)
     }
 
+    func startTranscription() {
+        guard !isShutDown, !isTranscribing else { return }
+        transcriptionTask?.cancel()
+        transcriptionTask = Task { @MainActor [weak self] in
+            await self?.transcribeAudio()
+        }
+    }
+
+    func startTranslation() {
+        guard !isShutDown, !isTranslatingSubtitles, !project.subtitleCues.isEmpty else { return }
+        translationTask?.cancel()
+        translationTask = Task { @MainActor [weak self] in
+            await self?.translateSubtitles()
+        }
+    }
+
+    func startAcousticAnalysis() {
+        guard !isShutDown, !isAnalyzingAcoustics else { return }
+        acousticAnalysisTask?.cancel()
+        acousticAnalysisTask = Task { @MainActor [weak self] in
+            await self?.analyzeAcousticCuts()
+        }
+    }
+
+    private func runManagedOperation<T: Sendable>(
+        registerCancel: ((@Sendable () -> Void)?) -> Void,
+        operation: @escaping @Sendable () async throws -> T
+    ) async -> Result<T, Error> {
+        let work = Task<Result<T, Error>, Never> {
+            do {
+                return .success(try await operation())
+            } catch {
+                return .failure(error)
+            }
+        }
+        registerCancel { work.cancel() }
+        defer { registerCancel(nil) }
+        return await withTaskCancellationHandler {
+            await work.value
+        } onCancel: {
+            work.cancel()
+        }
+    }
+
     func transcribeAudio() async {
-        guard !isTranscribing else { return }
+        guard !isShutDown, !isTranscribing else { return }
+        transcriptionGeneration &+= 1
+        let generation = transcriptionGeneration
         let initialSubtitleRevision = subtitleCuesRevision
         isTranscribing = true
         transcriptionError = nil
         transcriptionNeedsPermissionSettings = false
-        defer { isTranscribing = false }
-
-        let granted = await services.speechPermissionRequester()
-        guard granted else {
-            transcriptionError = editorErrorMessage(EditorServiceError.speechPermissionDenied)
-            transcriptionNeedsPermissionSettings = true
-            return
+        defer {
+            if transcriptionGeneration == generation {
+                isTranscribing = false
+                transcriptionTask = nil
+                cancelActiveTranscription = nil
+            }
         }
 
+        let permissionRequester = services.speechPermissionRequester
+        let transcriber = services.speechTranscriber
+        let sourceURL = project.sourceVideoURL
         let locale = Locale(identifier: transcriptionLocaleID)
-        do {
-            let result = try await services.speechTranscriber(
-                project.sourceVideoURL,
-                locale,
-                transcriptionSource
-            )
+        let source = transcriptionSource
+
+        let outcome: Result<SpeechTranscriptionResult?, Error> = await runManagedOperation(
+            registerCancel: { [weak self] cancel in
+                guard let self, self.transcriptionGeneration == generation else { return }
+                self.cancelActiveTranscription = cancel
+            },
+            operation: {
+                let granted = await permissionRequester()
+                try Task.checkCancellation()
+                guard granted else { return nil }
+                return try await transcriber(sourceURL, locale, source)
+            }
+        )
+
+        guard !isShutDown, !Task.isCancelled, transcriptionGeneration == generation else { return }
+
+        switch outcome {
+        case .success(let maybeResult):
+            guard let result = maybeResult else {
+                transcriptionError = editorErrorMessage(EditorServiceError.speechPermissionDenied)
+                transcriptionNeedsPermissionSettings = true
+                return
+            }
             guard subtitleCuesRevision == initialSubtitleRevision else { return }
             recordUndoSnapshot()
             project.subtitleCues = result.cues.sorted { $0.startTime < $1.startTime }
             project.subtitleStyle.enabled = true
             transcriptWords = result.words
-        } catch {
-            transcriptionError = editorErrorMessage(error)
+        case .failure(let error):
+            if !(error is CancellationError) {
+                transcriptionError = editorErrorMessage(error)
+            }
         }
     }
 
     func translateSubtitles() async {
-        guard !isTranslatingSubtitles, !project.subtitleCues.isEmpty else { return }
+        guard !isShutDown, !isTranslatingSubtitles, !project.subtitleCues.isEmpty else { return }
+        translationGeneration &+= 1
+        let generation = translationGeneration
         isTranslatingSubtitles = true
         translationError = nil
-        defer { isTranslatingSubtitles = false }
+        defer {
+            if translationGeneration == generation {
+                isTranslatingSubtitles = false
+                translationTask = nil
+                cancelActiveTranslation = nil
+            }
+        }
 
         let snapshotCues = project.subtitleCues
         let targetLanguage = translationTargetLanguage
@@ -1528,15 +2079,23 @@ final class EditorCoordinator {
             uniquingKeysWith: { _, latest in latest }
         )
 
-        do {
-            // Pass `sourceLanguage: nil` so `SubtitleTranslator` auto-detects the actual cue
-            // language via `NLLanguageRecognizer` (including imported foreign `.srt` cues).
-            let translated = try await services.bilingualTranslator(
-                snapshotCues,
-                targetLanguage,
-                nil
-            )
+        let translator = services.bilingualTranslator
+        let outcome: Result<[SubtitleCue], Error> = await runManagedOperation(
+            registerCancel: { [weak self] cancel in
+                guard let self, self.translationGeneration == generation else { return }
+                self.cancelActiveTranslation = cancel
+            },
+            operation: {
+                // Pass `sourceLanguage: nil` so `SubtitleTranslator` auto-detects the actual cue
+                // language via `NLLanguageRecognizer` (including imported foreign `.srt` cues).
+                try await translator(snapshotCues, targetLanguage, nil)
+            }
+        )
 
+        guard !isShutDown, !Task.isCancelled, translationGeneration == generation else { return }
+
+        switch outcome {
+        case .success(let translated):
             let translatedSecondaryByID: [UUID: String] = Dictionary(
                 translated.compactMap { cue in
                     guard let secondaryText = cue.secondaryText else { return nil }
@@ -1570,26 +2129,51 @@ final class EditorCoordinator {
                 project.subtitleStyle.showBilingual = true
                 project.subtitleStyle.enabled = true
             }
-        } catch {
-            translationError = editorErrorMessage(error)
+        case .failure(let error):
+            if !(error is CancellationError) {
+                translationError = editorErrorMessage(error)
+            }
         }
     }
 
     func analyzeAcousticCuts() async {
-        guard !isAnalyzingAcoustics else { return }
+        guard !isShutDown, !isAnalyzingAcoustics else { return }
+        acousticAnalysisGeneration &+= 1
+        let generation = acousticAnalysisGeneration
         isAnalyzingAcoustics = true
         acousticAnalysisError = nil
-        defer { isAnalyzingAcoustics = false }
+        defer {
+            if acousticAnalysisGeneration == generation {
+                isAnalyzingAcoustics = false
+                acousticAnalysisTask = nil
+                cancelActiveAcousticAnalysis = nil
+            }
+        }
 
-        do {
-            let candidates = try await services.acousticAnalyzer(
-                project.sourceVideoURL,
-                transcriptWords,
-                acousticOptions
-            )
+        let analyzer = services.acousticAnalyzer
+        let sourceURL = project.sourceVideoURL
+        let words = transcriptWords
+        let options = acousticOptions
+
+        let outcome: Result<[AcousticCutCandidate], Error> = await runManagedOperation(
+            registerCancel: { [weak self] cancel in
+                guard let self, self.acousticAnalysisGeneration == generation else { return }
+                self.cancelActiveAcousticAnalysis = cancel
+            },
+            operation: {
+                try await analyzer(sourceURL, words, options)
+            }
+        )
+
+        guard !isShutDown, !Task.isCancelled, acousticAnalysisGeneration == generation else { return }
+
+        switch outcome {
+        case .success(let candidates):
             acousticCandidates = candidates
-        } catch {
-            acousticAnalysisError = editorErrorMessage(error)
+        case .failure(let error):
+            if !(error is CancellationError) {
+                acousticAnalysisError = editorErrorMessage(error)
+            }
         }
     }
 
@@ -1603,7 +2187,6 @@ final class EditorCoordinator {
             videoDuration: duration
         )
         project.trimRegions = conversion.trimRegions
-        rebuildTrimCache()
         showingAcousticTrimSheet = false
     }
 
@@ -1620,43 +2203,143 @@ final class EditorCoordinator {
         }
     }
 
+    func subtitleCueIndex(for id: UUID) -> Int? {
+        if let cached = subtitleCueIndexByID[id],
+           cached < project.subtitleCues.count,
+           project.subtitleCues[cached].id == id {
+            return cached
+        }
+        rebuildSubtitleCueIndex()
+        return subtitleCueIndexByID[id]
+    }
+
+    private func rebuildSubtitleCueIndex() {
+        subtitleCueIndexByID.removeAll(keepingCapacity: true)
+        subtitleCueIndexByID.reserveCapacity(project.subtitleCues.count)
+        for (index, cue) in project.subtitleCues.enumerated() {
+            subtitleCueIndexByID[cue.id] = index
+        }
+    }
+
     func addSubtitleCue(at time: TimeInterval, text: String = "New subtitle") {
         let start = max(0, min(duration - 0.3, time))
         let end = min(duration, start + 2.5)
         guard end > start else { return }
         recordUndoSnapshot()
         let cue = SubtitleCue(startTime: start, endTime: end, primaryText: text)
-        project.subtitleCues.append(cue)
-        project.subtitleCues.sort { $0.startTime < $1.startTime }
+        var updated = project.subtitleCues
+        let insertIndex = updated.firstIndex(where: { $0.startTime > start }) ?? updated.endIndex
+        updated.insert(cue, at: insertIndex)
+        project.subtitleCues = updated
         project.subtitleStyle.enabled = true
         selectSubtitleCue(cue.id)
     }
 
-    func updateSubtitleCue(_ updated: SubtitleCue) {
-        guard let idx = project.subtitleCues.firstIndex(where: { $0.id == updated.id }) else { return }
+    /// Updates only the text fields of a subtitle cue in `O(1)` amortized time,
+    /// short-circuiting unchanged values, coalescing consecutive keystrokes into a single
+    /// undo step per cue field, and never re-sorting `project.subtitleCues`.
+    func updateSubtitleCueText(
+        id: UUID,
+        primaryText: String? = nil,
+        secondaryText: String?? = nil
+    ) {
+        guard let idx = subtitleCueIndex(for: id) else { return }
+        var cue = project.subtitleCues[idx]
+        var changed = false
+        var isSecondaryEdit = false
+
+        if let primaryText, cue.primaryText != primaryText {
+            cue.primaryText = primaryText
+            changed = true
+        }
+        if let secondaryText, cue.secondaryText != secondaryText {
+            cue.secondaryText = secondaryText
+            changed = true
+            isSecondaryEdit = true
+        }
+        guard changed else { return }
+
+        beginOrContinueOwnedUndoGroup(.subtitleText(cueID: id, isSecondary: isSecondaryEdit))
+        isSubtitleTextOnlyMutation = true
+        project.subtitleCues[idx] = cue
+        isSubtitleTextOnlyMutation = false
+    }
+
+    /// Updates a subtitle cue's time bounds, re-sorting only when ordering changes.
+    func updateSubtitleCueTiming(id: UUID, startTime: TimeInterval, endTime: TimeInterval) {
+        guard let idx = subtitleCueIndex(for: id) else { return }
+        let existing = project.subtitleCues[idx]
+        guard existing.startTime != startTime || existing.endTime != endTime else { return }
         recordUndoSnapshot()
-        project.subtitleCues[idx] = updated
-        project.subtitleCues.sort { $0.startTime < $1.startTime }
+        var updated = project.subtitleCues
+        updated[idx].startTime = startTime
+        updated[idx].endTime = endTime
+        let needsSort = (idx > 0 && updated[idx - 1].startTime > startTime)
+            || (idx + 1 < updated.count && startTime > updated[idx + 1].startTime)
+        if needsSort {
+            updated.sort { $0.startTime < $1.startTime }
+        }
+        project.subtitleCues = updated
+    }
+
+    func updateSubtitleCue(_ updated: SubtitleCue) {
+        guard let idx = subtitleCueIndex(for: updated.id) else { return }
+        let existing = project.subtitleCues[idx]
+        guard existing != updated else { return }
+
+        let timingChanged = existing.startTime != updated.startTime || existing.endTime != updated.endTime
+        recordUndoSnapshot()
+        if timingChanged {
+            var list = project.subtitleCues
+            list[idx] = updated
+            let needsSort = (idx > 0 && list[idx - 1].startTime > updated.startTime)
+                || (idx + 1 < list.count && updated.startTime > list[idx + 1].startTime)
+            if needsSort {
+                list.sort { $0.startTime < $1.startTime }
+            }
+            project.subtitleCues = list
+        } else {
+            isSubtitleTextOnlyMutation = true
+            project.subtitleCues[idx] = updated
+            isSubtitleTextOnlyMutation = false
+        }
     }
 
     func moveSubtitleCue(id: UUID, to newStart: TimeInterval) {
-        guard let idx = project.subtitleCues.firstIndex(where: { $0.id == id }) else { return }
-        recordUndoSnapshot()
-        let dur = project.subtitleCues[idx].duration
+        guard let idx = subtitleCueIndex(for: id) else { return }
+        let existing = project.subtitleCues[idx]
+        let dur = existing.duration
         let clamped = max(0, min(duration - dur, newStart))
-        project.subtitleCues[idx].startTime = clamped
-        project.subtitleCues[idx].endTime = clamped + dur
+        let clampedEnd = clamped + dur
+        guard abs(existing.startTime - clamped) > 1e-9 || abs(existing.endTime - clampedEnd) > 1e-9 else {
+            return
+        }
+        var updated = project.subtitleCues
+        updated[idx].startTime = clamped
+        updated[idx].endTime = clampedEnd
+        recordUndoSnapshot()
+        project.subtitleCues = updated
     }
 
     func resizeSubtitleCue(id: UUID, newStart: TimeInterval? = nil, newEnd: TimeInterval? = nil) {
-        guard let idx = project.subtitleCues.firstIndex(where: { $0.id == id }) else { return }
-        recordUndoSnapshot()
+        guard let idx = subtitleCueIndex(for: id) else { return }
+        let existing = project.subtitleCues[idx]
+        var nextStart = existing.startTime
+        var nextEnd = existing.endTime
         if let newStart {
-            project.subtitleCues[idx].startTime = max(0, min(project.subtitleCues[idx].endTime - 0.2, newStart))
+            nextStart = max(0, min(nextEnd - 0.2, newStart))
         }
         if let newEnd {
-            project.subtitleCues[idx].endTime = min(duration, max(project.subtitleCues[idx].startTime + 0.2, newEnd))
+            nextEnd = min(duration, max(nextStart + 0.2, newEnd))
         }
+        guard abs(existing.startTime - nextStart) > 1e-9 || abs(existing.endTime - nextEnd) > 1e-9 else {
+            return
+        }
+        var updated = project.subtitleCues
+        updated[idx].startTime = nextStart
+        updated[idx].endTime = nextEnd
+        recordUndoSnapshot()
+        project.subtitleCues = updated
     }
 
     func removeSubtitleCue(id: UUID) {
@@ -1684,7 +2367,7 @@ final class EditorCoordinator {
 
     func exportSRT(to url: URL) throws {
         let cuesToExport = project.videoDuration > 0
-            ? TimelineMap(project: project).remapSubtitleCues(project.subtitleCues)
+            ? timelineMap.remapSubtitleCues(project.subtitleCues)
             : project.subtitleCues
         let serialized = SRTCodec.serialize(
             cuesToExport,
@@ -1826,12 +2509,21 @@ final class EditorCoordinator {
         }
     }
 
-    private func scheduleCursorTimelineRebuild() {
+    private func flushDeferredCursorTimelineRebuildIfNeeded() {
+        guard hasPendingDeferredCursorRebuild || cursorTimelineDebounceTask != nil else { return }
+        scheduleCursorTimelineRebuild(debounced: false)
+    }
+
+    private func scheduleCursorTimelineRebuild(debounced: Bool = false) {
+        guard !isShutDown else { return }
+        cursorTimelineDebounceTask?.cancel()
+        cursorTimelineDebounceTask = nil
         if cursorTimelineTask != exportTelemetry?.timeline { cursorTimelineTask?.cancel() }
         cursorTimelineGeneration &+= 1
         let generation = cursorTimelineGeneration
 
         guard project.cursorTelemetryURL != nil else {
+            hasPendingDeferredCursorRebuild = false
             cursorTimelineTask = nil
             if cursorTimeline != nil {
                 cursorTimeline = nil
@@ -1841,6 +2533,7 @@ final class EditorCoordinator {
         }
 
         if _telemetryLoadCompleted, _telemetrySnapshot == nil {
+            hasPendingDeferredCursorRebuild = false
             cursorTimelineTask = nil
             if cursorTimeline != nil {
                 cursorTimeline = nil
@@ -1848,6 +2541,22 @@ final class EditorCoordinator {
             }
             return
         }
+
+        if debounced && cursorTimelineDragDebounceNanoseconds > 0 {
+            hasPendingDeferredCursorRebuild = true
+            let delay = cursorTimelineDragDebounceNanoseconds
+            cursorTimelineDebounceTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: delay)
+                guard !Task.isCancelled, let self, !self.isShutDown, self.cursorTimelineGeneration == generation else {
+                    return
+                }
+                self.cursorTimelineDebounceTask = nil
+                self.scheduleCursorTimelineRebuild(debounced: false)
+            }
+            return
+        }
+
+        hasPendingDeferredCursorRebuild = false
 
         let cachedSnapshot = _telemetryLoadCompleted ? _telemetrySnapshot : nil
         let loadTask = telemetryLoadTask
@@ -1866,10 +2575,10 @@ final class EditorCoordinator {
                 guard !Task.isCancelled, let snapshot else { return nil }
                 let smoother = CursorSmoother(sortedTelemetry: snapshot, config: config)
                 if trimRegions.isEmpty {
-                    return smoother.buildSmoothedTimeline(fps: 60, duration: videoDuration)
+                    return try? smoother.buildSmoothedTimelineCancellable(fps: 60, duration: videoDuration)
                 }
                 let keptRanges = TrimRegion.keptRanges(duration: videoDuration, removing: trimRegions)
-                return smoother.buildSmoothedTimeline(
+                return try? smoother.buildSmoothedTimelineCancellable(
                     fps: 60,
                     duration: videoDuration,
                     keptRanges: keptRanges
@@ -1881,7 +2590,10 @@ final class EditorCoordinator {
                 work.cancel()
             }
 
-            guard let self, !Task.isCancelled, self.cursorTimelineGeneration == generation else {
+            guard let self,
+                  !self.isShutDown,
+                  !Task.isCancelled,
+                  self.cursorTimelineGeneration == generation else {
                 return timeline
             }
             self.cursorTimeline = timeline
@@ -1971,12 +2683,14 @@ final class EditorCoordinator {
 
     /// Awaits any in-flight telemetry loading, cursor smoothing, and overlay provider
     /// rebuild tasks so exports never drop cursor overlays or follow-cursor zoom.
-    func prepareTelemetryForExport() async -> (
+    func prepareTelemetryForExport(for targetProject: RecordingProject? = nil) async -> (
         cursorTimeline: SmoothedCursorTimeline?,
         cursorOverlayProvider: CursorOverlayProvider?
     ) {
-        let needsOverlay = shouldRenderCursorOverlay
-        guard needsOverlay || !project.zoomSegments.isEmpty else { return (nil, nil) }
+        let resolvedProject = targetProject ?? project
+        flushDeferredCursorTimelineRebuildIfNeeded()
+        let needsOverlay = Self.shouldRenderCursorOverlay(for: resolvedProject)
+        guard needsOverlay || !resolvedProject.zoomSegments.isEmpty else { return (nil, nil) }
         let timeline = cursorTimelineTask
         let overlay = needsOverlay ? cursorOverlayProviderTask : nil
         exportTelemetry = (telemetryLoadTask, timeline, overlay)
@@ -1989,6 +2703,7 @@ final class EditorCoordinator {
 
     /// Awaits all in-flight background telemetry tasks (used by unit tests).
     func waitForTelemetryReady() async {
+        flushDeferredCursorTimelineRebuildIfNeeded()
         _ = await ensureTelemetrySnapshotLoaded()
         while true {
             let gen = cursorTimelineGeneration
@@ -2115,15 +2830,75 @@ final class EditorCoordinator {
 
     // MARK: - Export
 
+    /// Small-budget `HTMLMotionRasterizer` defaults for sequential offline export so export
+    /// never evicts the 128 MiB live preview cache or lingers after export completes.
+    static let exportHTMLRasterizerMaxCacheEntries = 4
+    static let exportHTMLRasterizerMaxCacheBytes = 16 * 1024 * 1024
+
+    @ObservationIgnored var makeExportHTMLRasterizer: @MainActor () -> HTMLMotionRasterizer = {
+        HTMLMotionRasterizer(
+            maxCacheEntries: EditorCoordinator.exportHTMLRasterizerMaxCacheEntries,
+            maxCacheBytes: EditorCoordinator.exportHTMLRasterizerMaxCacheBytes
+        )
+    }
+
+    private static func shouldRenderCursorOverlay(for targetProject: RecordingProject) -> Bool {
+        targetProject.showsCursor && targetProject.cursorTelemetryURL != nil
+    }
+
     /// Use CompositorExporter when visual effects need to be baked into the export.
     var hasCompositingEffects: Bool {
-        project.backgroundStyle.enabled ||
-            !project.effectSegments.isEmpty ||
-            shouldRenderCursorOverlay ||
-            project.cropRect != nil ||
-            project.aspectRatio != .auto ||
-            project.deviceFrame.kind != .none ||
-            (project.subtitleStyle.enabled && !project.subtitleCues.isEmpty)
+        hasCompositingEffects(for: project)
+    }
+
+    func hasCompositingEffects(for targetProject: RecordingProject) -> Bool {
+        targetProject.backgroundStyle.enabled ||
+            !targetProject.effectSegments.isEmpty ||
+            Self.shouldRenderCursorOverlay(for: targetProject) ||
+            targetProject.cropRect != nil ||
+            targetProject.aspectRatio != .auto ||
+            targetProject.deviceFrame.kind != .none ||
+            (targetProject.subtitleStyle.enabled && !targetProject.subtitleCues.isEmpty)
+    }
+
+    func hasTimelineEdits(for targetProject: RecordingProject) -> Bool {
+        !targetProject.trimRegions.isEmpty ||
+            !targetProject.speedSegments.isEmpty ||
+            !targetProject.freezeFrameSegments.isEmpty
+    }
+
+    private var hasTimelineEdits: Bool {
+        hasTimelineEdits(for: project)
+    }
+
+    /// Computes the effective `GIFExportPlan` (dimensions, frame rate, frame count, and
+    /// budget-constraint flag) matching the actual GIF export pipeline.
+    func gifExportPlan(
+        for targetProject: RecordingProject? = nil,
+        quality: ExportQuality? = nil
+    ) -> GIFExportPlan {
+        let resolvedProject = targetProject ?? project
+        let resolvedQuality = quality ?? exportQuality
+        let outputDuration = targetProject.map { TimelineMap(project: $0).outputDuration } ?? effectiveOutputDuration
+        let sourceSize: CGSize
+        if hasCompositingEffects(for: resolvedProject) || hasTimelineEdits(for: resolvedProject) {
+            sourceSize = FrameCompositor.Layout(project: resolvedProject, outputScale: 1.0).outputSize
+        } else {
+            sourceSize = resolvedProject.videoSize
+        }
+        return GIFExportPlan.make(
+            sourceSize: sourceSize,
+            quality: resolvedQuality,
+            totalSeconds: outputDuration
+        )
+    }
+
+    /// Returns the constrained `GIFExportPlan` when GIF is selected and memory-budget
+    /// limits adjust the output resolution or frame rate; otherwise `nil`.
+    var gifBudgetConstrainedPlan: GIFExportPlan? {
+        guard outputFormat == .gif else { return nil }
+        let plan = gifExportPlan()
+        return plan.wasConstrainedByBudget ? plan : nil
     }
 
     func exportVideo(
@@ -2133,11 +2908,12 @@ final class EditorCoordinator {
         destination: URL,
         copyToClipboard: ((URL) -> Bool)? = nil
     ) async throws -> URL {
-        if project.ownsSourceFile {
+        let exportedProject = project
+        if exportedProject.ownsSourceFile {
             lastExportBanner = nil
             // Closing the editor removes its temporary recording. Saving over
             // that file would also delete the user's completed export.
-            guard destination.resolvingSymlinksInPath() != project.sourceVideoURL.resolvingSymlinksInPath() else {
+            guard destination.resolvingSymlinksInPath() != exportedProject.sourceVideoURL.resolvingSymlinksInPath() else {
                 throw CocoaError(.fileWriteFileExists)
             }
         }
@@ -2149,7 +2925,6 @@ final class EditorCoordinator {
             exportStatusMessage = nil
         }
 
-        let exportedProject = project
         let effectiveCodec = codec ?? exportCodec
         let savingVideo = exportedProject.ownsSourceFile && copyToClipboard == nil && format != .m4a
         let staging = savingVideo ? ExportStagingFile(destination: destination, fallbackExtension: format.rawValue) : nil
@@ -2161,7 +2936,7 @@ final class EditorCoordinator {
             encodedURL = try await exportGIF(exportedProject, quality: quality, destination: output)
         case .m4a:
             do {
-                encodedURL = try await exportM4A(quality: quality, destination: output)
+                encodedURL = try await exportM4A(exportedProject, quality: quality, destination: output)
             } catch {
                 if exportedProject.ownsSourceFile, case ExportError.exportSessionFailed = error,
                    let tracks = try? await playerItem.asset.loadTracks(withMediaType: .audio), tracks.isEmpty {
@@ -2209,10 +2984,27 @@ final class EditorCoordinator {
         return exportedURL
     }
 
-    private var hasTimelineEdits: Bool {
-        !project.trimRegions.isEmpty ||
-            !project.speedSegments.isEmpty ||
-            !project.freezeFrameSegments.isEmpty
+    private func withExportHTMLRasterizer<T>(
+        hasHTMLOverlays: Bool,
+        operation: ((any HTMLFrameRasterizing)?) async throws -> T
+    ) async throws -> T {
+        guard hasHTMLOverlays else {
+            return try await operation(nil)
+        }
+        // Preserve explicitly injected test doubles while isolating production sequential exports
+        // from the 128 MiB live-preview HTMLMotionRasterizer cache.
+        if let customRasterizer = htmlFrameRasterizer, !(customRasterizer is HTMLMotionRasterizer) {
+            return try await operation(customRasterizer)
+        }
+        let exportRasterizer = makeExportHTMLRasterizer()
+        do {
+            let result = try await operation(exportRasterizer)
+            await exportRasterizer.shutdown()
+            return result
+        } catch {
+            await exportRasterizer.shutdown()
+            throw error
+        }
     }
 
     private func exportMP4(
@@ -2221,7 +3013,7 @@ final class EditorCoordinator {
         codec: VideoCodec,
         destination: URL
     ) async throws -> URL {
-        if hasCompositingEffects {
+        if hasCompositingEffects(for: project) {
             return try await exportWithCompositor(
                 project,
                 quality: quality,
@@ -2230,7 +3022,7 @@ final class EditorCoordinator {
             )
         }
 
-        if hasTimelineEdits {
+        if hasTimelineEdits(for: project) {
             return try await CutExporter.exportMP4(
                 source: project.sourceVideoURL,
                 trimRegions: project.trimRegions,
@@ -2270,7 +3062,11 @@ final class EditorCoordinator {
         }
     }
 
-    private func exportM4A(quality: ExportQuality, destination: URL) async throws -> URL {
+    private func exportM4A(
+        _ project: RecordingProject,
+        quality: ExportQuality,
+        destination: URL
+    ) async throws -> URL {
         try await M4AExporter.export(
             source: project.sourceVideoURL,
             quality: quality,
@@ -2292,41 +3088,32 @@ final class EditorCoordinator {
     }
 
     private func exportGIF(_ project: RecordingProject, quality: ExportQuality, destination: URL) async throws -> URL {
-        if hasCompositingEffects || hasTimelineEdits {
-            let cursorImage = SendableCIImage(cursorCIImage)
+        if hasCompositingEffects(for: project) || hasTimelineEdits(for: project) {
+            let cursorImage = SendableCIImage(Self.shouldRenderCursorOverlay(for: project) ? cursorCIImage : nil)
             let hasHTMLOverlays = project.effectSegments.contains { $0.kind == .htmlOverlay }
             let (cursorTimeline, overlayProvider, zoomInterpolator) = await prepareCompositorExportInputs(for: project)
-            let fallbackRasterizer: HTMLMotionRasterizer? = (hasHTMLOverlays && htmlFrameRasterizer == nil)
-                ? HTMLMotionRasterizer()
-                : nil
-            let activeRasterizer: (any HTMLFrameRasterizing)? = hasHTMLOverlays
-                ? (htmlFrameRasterizer ?? fallbackRasterizer)
-                : nil
-            defer {
-                if let fallbackRasterizer {
-                    Task { await fallbackRasterizer.releaseWebViews() }
-                }
-            }
 
-            return try await CompositorExporter.exportGIF(
-                source: project.sourceVideoURL,
-                project: project,
-                cursorTimeline: cursorTimeline,
-                zoomInterpolator: zoomInterpolator,
-                cursorImage: cursorImage,
-                cursorOverlayProvider: overlayProvider,
-                applyTrimRegions: true,
-                destination: destination,
-                quality: quality,
-                htmlRasterizer: activeRasterizer
-            ) { [weak self] progress in
-                Task { @MainActor in
-                    self?.exportProgress = progress
-                }
-            } status: { [weak self] status in
-                Task { @MainActor in
-                    self?.exportProgress = status.fractionCompleted
-                    self?.exportStatusMessage = status.stage.userDescription
+            return try await withExportHTMLRasterizer(hasHTMLOverlays: hasHTMLOverlays) { activeRasterizer in
+                try await CompositorExporter.exportGIF(
+                    source: project.sourceVideoURL,
+                    project: project,
+                    cursorTimeline: cursorTimeline,
+                    zoomInterpolator: zoomInterpolator,
+                    cursorImage: cursorImage,
+                    cursorOverlayProvider: overlayProvider,
+                    applyTrimRegions: true,
+                    destination: destination,
+                    quality: quality,
+                    htmlRasterizer: activeRasterizer
+                ) { [weak self] progress in
+                    Task { @MainActor in
+                        self?.exportProgress = progress
+                    }
+                } status: { [weak self] status in
+                    Task { @MainActor in
+                        self?.exportProgress = status.fractionCompleted
+                        self?.exportStatusMessage = status.stage.userDescription
+                    }
                 }
             }
         }
@@ -2352,7 +3139,7 @@ final class EditorCoordinator {
         overlayProvider: CursorOverlayProvider?,
         zoomInterpolator: ZoomInterpolator?
     ) {
-        let telemetryInputs = await prepareTelemetryForExport()
+        let telemetryInputs = await prepareTelemetryForExport(for: project)
         let cursorTimeline = telemetryInputs.cursorTimeline
         let overlayProvider = telemetryInputs.cursorOverlayProvider
 
@@ -2382,41 +3169,32 @@ final class EditorCoordinator {
         codec: VideoCodec,
         destination: URL
     ) async throws -> URL {
-        let cursorImage = SendableCIImage(cursorCIImage)
+        let cursorImage = SendableCIImage(Self.shouldRenderCursorOverlay(for: project) ? cursorCIImage : nil)
         let hasHTMLOverlays = project.effectSegments.contains { $0.kind == .htmlOverlay }
         let (cursorTimeline, overlayProvider, zoomInterpolator) = await prepareCompositorExportInputs(for: project)
-        let fallbackRasterizer: HTMLMotionRasterizer? = (hasHTMLOverlays && htmlFrameRasterizer == nil)
-            ? HTMLMotionRasterizer()
-            : nil
-        let activeRasterizer: (any HTMLFrameRasterizing)? = hasHTMLOverlays
-            ? (htmlFrameRasterizer ?? fallbackRasterizer)
-            : nil
-        defer {
-            if let fallbackRasterizer {
-                Task { await fallbackRasterizer.releaseWebViews() }
-            }
-        }
 
-        return try await CompositorExporter.export(
-            source: project.sourceVideoURL,
-            project: project,
-            cursorTimeline: cursorTimeline,
-            zoomInterpolator: zoomInterpolator,
-            cursorImage: cursorImage,
-            cursorOverlayProvider: overlayProvider,
-            applyTrimRegions: true,
-            destination: destination,
-            quality: quality,
-            codec: codec,
-            htmlRasterizer: activeRasterizer
-        ) { [weak self] progress in
-            Task { @MainActor in
-                self?.exportProgress = progress
-            }
-        } status: { [weak self] status in
-            Task { @MainActor in
-                self?.exportProgress = status.fractionCompleted
-                self?.exportStatusMessage = status.stage.userDescription
+        return try await withExportHTMLRasterizer(hasHTMLOverlays: hasHTMLOverlays) { activeRasterizer in
+            try await CompositorExporter.export(
+                source: project.sourceVideoURL,
+                project: project,
+                cursorTimeline: cursorTimeline,
+                zoomInterpolator: zoomInterpolator,
+                cursorImage: cursorImage,
+                cursorOverlayProvider: overlayProvider,
+                applyTrimRegions: true,
+                destination: destination,
+                quality: quality,
+                codec: codec,
+                htmlRasterizer: activeRasterizer
+            ) { [weak self] progress in
+                Task { @MainActor in
+                    self?.exportProgress = progress
+                }
+            } status: { [weak self] status in
+                Task { @MainActor in
+                    self?.exportProgress = status.fractionCompleted
+                    self?.exportStatusMessage = status.stage.userDescription
+                }
             }
         }
     }
@@ -2444,75 +3222,79 @@ final class EditorCoordinator {
             forInterval: interval,
             queue: .main
         ) { [weak self] cmTime in
-            guard let self else { return }
-            Task { @MainActor in
-                guard self.isPlaying, !self.isHoldingFreezeFrame, !self.shouldResumePlaybackAfterSeek else { return }
-                let time = cmTime.seconds
-                guard time.isFinite else { return }
-
-                let mapper = TimelineMap(project: self.project)
-                let adjusted = self.skipTrimRegions(from: time)
-                if adjusted - time > 0.05 {
-                    if let entryFreeze = mapper.crossedFreezeSegment(
-                        from: self.lastObservedPlaybackTime,
-                        to: time,
-                        excluding: self.triggeredFreezeIDs
-                    ) {
-                        self.currentTime = entryFreeze.sourceTime
-                        self.lastObservedPlaybackTime = entryFreeze.sourceTime
-                        self.triggerFreezeHold(for: entryFreeze)
-                        return
-                    }
-                    if adjusted >= self.effectiveEndTime - 0.03 {
-                        if self.triggerTerminalFreezeIfNeeded(mapper: mapper) {
-                            return
-                        }
-                        self.pause()
-                        self.currentTime = self.effectiveEndTime
-                        return
-                    }
-                    if let exitFreeze = mapper.freezeSegment(
-                        at: adjusted,
-                        excluding: self.triggeredFreezeIDs
-                    ) {
-                        self.currentTime = exitFreeze.sourceTime
-                        self.lastObservedPlaybackTime = exitFreeze.sourceTime
-                        self.triggerFreezeHold(for: exitFreeze)
-                        return
-                    }
-                    self.seek(to: adjusted, exact: true)
-                    return
-                }
-
-                // Check if playback crossed a FreezeFrameSegment
-                if let freeze = mapper.crossedFreezeSegment(
-                    from: self.lastObservedPlaybackTime,
-                    to: time,
-                    excluding: self.triggeredFreezeIDs
-                ) {
-                    self.currentTime = freeze.sourceTime
-                    self.lastObservedPlaybackTime = freeze.sourceTime
-                    self.triggerFreezeHold(for: freeze)
-                    return
-                }
-
-                // Dynamically apply SpeedSegment pitch mode and playback rate during live playback
-                self.syncLivePlaybackPitch(at: time, mapper: mapper)
-                let targetRate = Float(mapper.playbackRate(at: time))
-                if abs(self.player.rate - targetRate) > 0.01 {
-                    self.player.rate = targetRate
-                }
-
-                self.lastObservedPlaybackTime = time
-                self.currentTime = time
-                if time >= self.effectiveEndTime - 0.03 {
-                    if self.triggerTerminalFreezeIfNeeded(mapper: mapper) {
-                        return
-                    }
-                    self.pause()
-                    self.currentTime = self.effectiveEndTime
-                }
+            MainActor.assumeIsolated {
+                self?.handlePeriodicTimeObserver(cmTime)
             }
+        }
+    }
+
+    private func handlePeriodicTimeObserver(_ cmTime: CMTime) {
+        guard !isShutDown, isPlaying, !isHoldingFreezeFrame, !shouldResumePlaybackAfterSeek else { return }
+        let time = cmTime.seconds
+        guard time.isFinite else { return }
+
+        let mapper = timelineMap
+        let adjusted = skipTrimRegions(from: time)
+        if adjusted - time > 0.05 {
+            if let entryFreeze = mapper.crossedFreezeSegment(
+                from: lastObservedPlaybackTime,
+                to: time,
+                excluding: triggeredFreezeIDs
+            ) {
+                currentTime = entryFreeze.sourceTime
+                lastObservedPlaybackTime = entryFreeze.sourceTime
+                triggerFreezeHold(for: entryFreeze)
+                return
+            }
+            if adjusted >= effectiveEndTime - 0.03 {
+                if triggerTerminalFreezeIfNeeded(mapper: mapper) {
+                    return
+                }
+                pause()
+                currentTime = effectiveEndTime
+                return
+            }
+            if let exitFreeze = mapper.freezeSegment(
+                at: adjusted,
+                excluding: triggeredFreezeIDs
+            ) {
+                currentTime = exitFreeze.sourceTime
+                lastObservedPlaybackTime = exitFreeze.sourceTime
+                triggerFreezeHold(for: exitFreeze)
+                return
+            }
+            seek(to: adjusted, exact: true)
+            return
+        }
+
+        // Check if playback crossed a FreezeFrameSegment
+        if let freeze = mapper.crossedFreezeSegment(
+            from: lastObservedPlaybackTime,
+            to: time,
+            excluding: triggeredFreezeIDs
+        ) {
+            currentTime = freeze.sourceTime
+            lastObservedPlaybackTime = freeze.sourceTime
+            triggerFreezeHold(for: freeze)
+            return
+        }
+
+        // Dynamically apply SpeedSegment pitch mode and playback rate during live playback
+        let params = mapper.playbackParameters(at: time)
+        syncLivePlaybackPitch(at: time, mapper: mapper, precomputedParams: params)
+        let targetRate = Float(params.rate)
+        if abs(player.rate - targetRate) > 0.01 {
+            player.rate = targetRate
+        }
+
+        lastObservedPlaybackTime = time
+        currentTime = time
+        if time >= effectiveEndTime - 0.03 {
+            if triggerTerminalFreezeIfNeeded(mapper: mapper) {
+                return
+            }
+            pause()
+            currentTime = effectiveEndTime
         }
     }
 
@@ -2522,17 +3304,20 @@ final class EditorCoordinator {
             object: playerItem,
             queue: .main
         ) { [weak self] _ in
-            guard let self else { return }
-            Task { @MainActor in
-                guard self.isPlaying, !self.isHoldingFreezeFrame, !self.shouldResumePlaybackAfterSeek else { return }
-                let mapper = TimelineMap(project: self.project)
-                if self.triggerTerminalFreezeIfNeeded(mapper: mapper) {
-                    return
-                }
-                self.pause()
-                self.currentTime = self.effectiveEndTime
+            MainActor.assumeIsolated {
+                self?.handlePlaybackDidReachEnd()
             }
         }
+    }
+
+    private func handlePlaybackDidReachEnd() {
+        guard !isShutDown, isPlaying, !isHoldingFreezeFrame, !shouldResumePlaybackAfterSeek else { return }
+        let mapper = timelineMap
+        if triggerTerminalFreezeIfNeeded(mapper: mapper) {
+            return
+        }
+        pause()
+        currentTime = effectiveEndTime
     }
 }
 

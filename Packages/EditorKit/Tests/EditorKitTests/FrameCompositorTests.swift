@@ -1259,4 +1259,140 @@ struct FrameCompositorTests {
         let cornerIdx = (4 * w + 4) * 4
         #expect(bytes[cornerIdx] < 30 && bytes[cornerIdx + 1] < 30 && bytes[cornerIdx + 2] < 30)
     }
+
+    @Test("FrameCompositor.Layout matches FrameCompositor geometry field-by-field across configurations")
+    func layoutMatchesCompositorGeometry() {
+        let sourceSizes = [
+            CGSize(width: 1920, height: 1080),
+            CGSize(width: 1081, height: 1919),
+            CGSize(width: 3840, height: 2160),
+        ]
+        let styles = [
+            BackgroundStyle(enabled: false),
+            BackgroundStyle(enabled: true, colorType: .solid, padding: 48, cornerRadius: 16, shadowEnabled: true, shadowRadius: 20, shadowOpacity: 0.45),
+            BackgroundStyle(enabled: true, colorType: .gradient, padding: 64, cornerRadius: 24, shadowEnabled: false),
+        ]
+        let crops: [NormalizedRect?] = [
+            nil,
+            NormalizedRect(x: 0.1, y: 0.15, width: 0.72, height: 0.65),
+        ]
+        let aspectRatios: [CanvasAspectRatio] = [.auto, .ratio16x9, .ratio9x16, .ratio1x1]
+        let deviceFrames: [DeviceFrameStyle] = [.none, .macOSWindowDark, .browserBarLight, .bezelDark]
+        let scales: [CGFloat] = [1.0, 0.5, 0.25]
+
+        for sourceSize in sourceSizes {
+            for style in styles {
+                for crop in crops {
+                    for aspect in aspectRatios {
+                        for frame in deviceFrames {
+                            for scale in scales {
+                                let layout = FrameCompositor.Layout(
+                                    sourceSize: sourceSize,
+                                    backgroundStyle: style,
+                                    outputScale: scale,
+                                    cropRect: crop,
+                                    aspectRatio: aspect,
+                                    deviceFrame: frame
+                                )
+                                let compositor = FrameCompositor(
+                                    sourceSize: sourceSize,
+                                    backgroundStyle: style,
+                                    outputScale: scale,
+                                    cropRect: crop,
+                                    aspectRatio: aspect,
+                                    deviceFrame: frame
+                                )
+
+                                #expect(layout == compositor.layout)
+                                #expect(layout.outputSize == compositor.outputSize)
+                                #expect(layout.logicalOutputSize == compositor.logicalOutputSize)
+                                #expect(layout.frameRect == compositor.debugFrameRect)
+                                #expect(layout.croppedSourceRect == compositor.debugCroppedSourceRect)
+                                #expect(layout.normalizedVideoContentRect == compositor.normalizedVideoContentRect)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test("FrameCompositor.Layout performs zero shadow or device-frame rasterization")
+    func layoutPerformsZeroRasterization() {
+        FrameCompositor.clearRenderCaches()
+        DeviceFrameRenderer.shared.clearCache()
+
+        let style = BackgroundStyle(
+            enabled: true,
+            colorType: .solid,
+            padding: 60,
+            cornerRadius: 22,
+            shadowEnabled: true,
+            shadowRadius: 24,
+            shadowOpacity: 0.5
+        )
+        let layout = FrameCompositor.Layout(
+            sourceSize: CGSize(width: 3840, height: 2160),
+            backgroundStyle: style,
+            outputScale: 1.0,
+            cropRect: NormalizedRect(x: 0.05, y: 0.05, width: 0.9, height: 0.9),
+            aspectRatio: .ratio16x9,
+            deviceFrame: .macOSWindowDark
+        )
+
+        #expect(layout.outputSize.width > 0)
+        #expect(layout.outputSize.height > 0)
+        let shadowStats = FrameCompositor.shadowCacheStats()
+        let deviceStats = DeviceFrameRenderer.shared.cacheStats()
+        #expect(shadowStats.count == 0)
+        #expect(shadowStats.misses == 0)
+        #expect(deviceStats.count == 0)
+        #expect(deviceStats.misses == 0)
+    }
+
+    @Test("Spotlight large feathering downsamples grayscale mask and preserves cutout brightness and outer dimming")
+    func spotlightDownsampledFeathering() {
+        FrameCompositor.clearSpotlightMaskCache()
+        let size = CGSize(width: 640, height: 360)
+        let compositor = FrameCompositor(
+            sourceSize: size,
+            backgroundStyle: BackgroundStyle(enabled: false),
+            outputScale: 1.0
+        )
+        let source = makeTestImage(width: 640, height: 360, color: .white)
+
+        for feather in [0.0, 8.0, 30.0, 60.0] {
+            let segment = RecordingEffectSegment(
+                startTime: 0,
+                endTime: 5,
+                payload: .spotlight(
+                    SpotlightEffectPayload(
+                        rect: NormalizedRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5),
+                        dimOpacity: 0.7,
+                        cornerRadius: 12,
+                        feather: feather
+                    )
+                )
+            )
+            let output = compositor.compose(
+                frame: source,
+                zoomTransform: .identity,
+                cursorPosition: nil,
+                cursorImage: nil,
+                time: 1.0,
+                effects: [segment]
+            )
+            #expect(output.extent.size == size)
+
+            let bytes = renderedBytes(output, width: 640, height: 360)
+            // Center of cutout (320, 180) stays bright (~255).
+            let centerOffset = (180 * 640 + 320) * 4
+            #expect(bytes[centerOffset] > 235)
+            // Corner outside cutout (10, 10) is dimmed by 70% linear (~149 in sRGB).
+            let cornerOffset = (10 * 640 + 10) * 4
+            #expect(bytes[cornerOffset] < 175)
+            #expect(bytes[cornerOffset] > 110)
+            #expect(Int(bytes[centerOffset]) - Int(bytes[cornerOffset]) > 80)
+        }
+    }
 }

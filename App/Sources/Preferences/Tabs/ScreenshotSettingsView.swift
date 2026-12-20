@@ -216,13 +216,14 @@ struct ScreenshotSettingsView: View {
                     .padding(.vertical, 2)
 
                     SettingCard {
+                    let hiddenPresets = viewModel.hiddenBuiltinPresets
                     // Built-in aspect ratios (skip .freeform)
                     let aspectRatios = CapturePreset.builtinAspectRatios.filter {
                         if case .freeform = $0 { return false }
                         return true
                     }
                     ForEach(Array(aspectRatios.enumerated()), id: \.element.id) { index, preset in
-                        let isHidden = viewModel.hiddenBuiltinPresets.contains(preset)
+                        let isHidden = hiddenPresets.contains(preset)
                         SettingRow(
                             label: "\(preset.localizedDisplayName(isBuiltIn: true))",
                             showDivider: index > 0
@@ -244,7 +245,7 @@ struct ScreenshotSettingsView: View {
 
                     // Built-in fixed sizes
                     ForEach(Array(CapturePreset.builtinFixedSizes.enumerated()), id: \.element.id) { index, preset in
-                        let isHidden = viewModel.hiddenBuiltinPresets.contains(preset)
+                        let isHidden = hiddenPresets.contains(preset)
                         SettingRow(
                             label: "\(preset.localizedDisplayName(isBuiltIn: true))",
                             showDivider: true

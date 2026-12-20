@@ -651,4 +651,36 @@ struct RecordingWriterPauseOffsetTests {
         try #require(reader.status == .completed)
         return ranges
     }
+
+    @Test("createCleanAudioBuffer writes adjustedPTS in a single pass preserving PCM data and format")
+    func createCleanAudioBufferSinglePassTiming() throws {
+        let audioFormat = try #require(AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: 48_000,
+            channels: 2,
+            interleaved: true
+        ))
+        let rawPTS = CMTime(value: 100, timescale: 10) // 10.0s
+        let adjustedPTS = CMTime(value: 45, timescale: 10) // 4.5s
+        let source = try makeSilentAudioBuffer(format: audioFormat, numSamples: 4800, pts: rawPTS)
+
+        let clean = try #require(
+            RecordingWriter.createCleanAudioBuffer(source, presentationTimeStamp: adjustedPTS)
+        )
+        #expect(CMTimeCompare(CMSampleBufferGetPresentationTimeStamp(clean), adjustedPTS) == 0)
+        #expect(CMSampleBufferGetNumSamples(clean) == 4800)
+        #expect(CMSampleBufferGetFormatDescription(clean) == CMSampleBufferGetFormatDescription(source))
+        // Independent CMBlockBuffer copy (not sharing raw stream memory).
+        #expect(CMSampleBufferGetDataBuffer(clean) !== CMSampleBufferGetDataBuffer(source))
+    }
+
+    @Test("StreamOutput pause flag short-circuits callbacks before inspection")
+    func streamOutputPauseShortCircuit() throws {
+        let output = StreamOutput()
+        #expect(!output.isPaused)
+        output.setPaused(true)
+        #expect(output.isPaused)
+        output.setPaused(false)
+        #expect(!output.isPaused)
+    }
 }

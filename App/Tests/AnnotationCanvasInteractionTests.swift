@@ -1,5 +1,6 @@
 import AppKit
 import SharedKit
+import SwiftUI
 import XCTest
 @testable import Capso
 @testable import AnnotationKit
@@ -547,20 +548,532 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
 
         view.mouseUp(with: mouseEvent(.leftMouseUp, at: NSPoint(x: 120, y: 495)))
 
-        // Adding a SpotlightObject triggers safe full-canvas fallback.
-        document.addObject(SpotlightObject(rect: CGRect(x: 240, y: 180, width: 160, height: 120)))
+        // Adding the FIRST SpotlightObject requires full static invalidation, while
+        // subsequent drags of regular objects or existing Spotlights stay local!
+        let spotlight1 = SpotlightObject(rect: CGRect(x: 240, y: 180, width: 160, height: 120))
+        document.addObject(spotlight1)
         XCTAssertTrue(view.hasSpotlightOverlay)
-        XCTAssertEqual(
-            view.dirtyRectForImageMutation(previous: movedRect.rect, current: movedRect.rect.offsetBy(dx: 10, dy: 10)),
-            view.bounds
+        let localMovedDirty = view.dirtyRectForImageMutation(
+            previous: movedRect.rect,
+            current: movedRect.rect.offsetBy(dx: 10, dy: 10)
         )
+        XCTAssertNotEqual(localMovedDirty, view.bounds)
+        XCTAssertTrue(localMovedDirty.contains(movedRect.rect))
 
+        // Dragging a regular object with Spotlight active must use LOCAL invalidation (0 full-canvas invalidations).
         document.selectObject(id: movedRect.id)
         view.mouseDown(with: mouseEvent(.leftMouseDown, at: NSPoint(x: 120, y: 495)))
         view.resetInvalidationTracking()
         view.mouseDragged(with: mouseEvent(.leftMouseDragged, at: NSPoint(x: 135, y: 485)))
-        XCTAssertGreaterThan(view.fullCanvasInvalidationCount, 0)
-        XCTAssertEqual(view.lastInvalidatedOverlayRect, view.bounds)
+        XCTAssertEqual(view.fullCanvasInvalidationCount, 0)
+        XCTAssertGreaterThan(view.partialInvalidationCount, 0)
+        let spotMovedDirty = try XCTUnwrap(view.lastInvalidatedOverlayRect)
+        XCTAssertTrue(spotMovedDirty.contains(movedRect.rect))
+        XCTAssertLessThan(spotMovedDirty.width * spotMovedDirty.height, view.bounds.width * view.bounds.height * 0.25)
+        view.mouseUp(with: mouseEvent(.leftMouseUp, at: NSPoint(x: 135, y: 485)))
+
+        // SpotlightObject must have non-null renderBounds so dragging a Spotlight hole invalidates old ∪ new locally without stale residue.
+        let oldSpotlightBounds = view.renderBounds(for: spotlight1)
+        XCTAssertFalse(oldSpotlightBounds.isNull)
+        XCTAssertTrue(oldSpotlightBounds.contains(spotlight1.rect))
+        document.selectObject(id: spotlight1.id)
+        // Spotlight center (320, 240) -> flipped window y = 600 - 240 = 360.
+        view.mouseDown(with: mouseEvent(.leftMouseDown, at: NSPoint(x: 320, y: 360)))
+        view.resetInvalidationTracking()
+        view.mouseDragged(with: mouseEvent(.leftMouseDragged, at: NSPoint(x: 340, y: 350)))
+        XCTAssertEqual(view.fullCanvasInvalidationCount, 0)
+        XCTAssertGreaterThan(view.partialInvalidationCount, 0)
+        let spotlightDirty = try XCTUnwrap(view.lastInvalidatedOverlayRect)
+        XCTAssertTrue(spotlightDirty.contains(oldSpotlightBounds))
+        XCTAssertTrue(spotlightDirty.contains(view.renderBounds(for: spotlight1)))
+        view.mouseUp(with: mouseEvent(.leftMouseUp, at: NSPoint(x: 340, y: 350)))
+
+        // Adding a SECOND Spotlight via drag stays local, deleting one of two stays local,
+        // and deleting the LAST Spotlight triggers full static invalidation.
+        view.currentTool = .spotlight
+        view.resetInvalidationTracking()
+        drag(view, from: NSPoint(x: 500, y: 450), to: NSPoint(x: 620, y: 350))
+        XCTAssertEqual(view.fullCanvasInvalidationCount, 0, "Adding a second Spotlight should invalidate locally")
+        XCTAssertGreaterThan(view.partialInvalidationCount, 0)
+        XCTAssertEqual(document.objects.filter { $0 is SpotlightObject }.count, 2)
+
+        // Delete the newly selected second Spotlight -> 1 Spotlight remains -> local invalidation.
+        view.resetInvalidationTracking()
+        view.keyDown(with: keyEvent(keyCode: 51, characters: "", modifierFlags: []))
+        XCTAssertEqual(view.fullCanvasInvalidationCount, 0, "Deleting one of multiple Spotlights should invalidate locally")
+        XCTAssertGreaterThan(view.partialInvalidationCount, 0)
+        XCTAssertEqual(document.objects.filter { $0 is SpotlightObject }.count, 1)
+
+        // Delete the LAST remaining Spotlight -> 0 Spotlights remain -> full static invalidation.
+        document.selectObject(id: spotlight1.id)
+        view.resetInvalidationTracking()
+        view.keyDown(with: keyEvent(keyCode: 51, characters: "", modifierFlags: []))
+        XCTAssertGreaterThan(view.fullCanvasInvalidationCount, 0, "Deleting the last Spotlight must invalidate full static canvas")
+    }
+
+    func testSpotlightLocalRedrawMatchesFullCanvasPixelForPixel() throws {
+        let frame = NSRect(x: 0, y: 0, width: 300, height: 220)
+        let source = try makeTwoToneImage(width: 300, height: 220)
+        let document = AnnotationDocument(imageSize: frame.size)
+
+        // Two overlapping Spotlights + a regular annotation crossing the hole edge.
+        document.addObject(SpotlightObject(rect: CGRect(x: 40, y: 30, width: 100, height: 90)))
+        document.addObject(SpotlightObject(rect: CGRect(x: 95, y: 65, width: 100, height: 90)))
+        let rect = RectangleObject(
+            rect: CGRect(x: 20, y: 50, width: 140, height: 40),
+            style: StrokeStyle(color: .green, lineWidth: 4, filled: false)
+        )
+        document.addObject(rect)
+        document.clearSelection()
+
+        let view = AnnotationCanvasNSView(frame: frame)
+        view.document = document
+        view.sourceImage = source
+
+        func renderOverlay(dirtyRects: [CGRect]) throws -> [UInt8] {
+            var pixels = [UInt8](repeating: 0, count: Int(frame.width * frame.height) * 4)
+            let ctx = try XCTUnwrap(CGContext(
+                data: &pixels,
+                width: Int(frame.width),
+                height: Int(frame.height),
+                bitsPerComponent: 8,
+                bytesPerRow: Int(frame.width) * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            ctx.translateBy(x: 0, y: frame.height)
+            ctx.scaleBy(x: 1, y: -1)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
+            for dirty in dirtyRects {
+                view.drawAnnotations(in: dirty)
+            }
+            NSGraphicsContext.restoreGraphicsState()
+            return pixels
+        }
+
+        let fullPixels = try renderOverlay(dirtyRects: [frame])
+        let tiledPixels = try renderOverlay(dirtyRects: [
+            CGRect(x: 0, y: 0, width: 150, height: 110),
+            CGRect(x: 150, y: 0, width: 150, height: 110),
+            CGRect(x: 0, y: 110, width: 150, height: 110),
+            CGRect(x: 150, y: 110, width: 150, height: 110),
+        ])
+
+        var maxDiff = 0
+        for i in 0..<fullPixels.count {
+            maxDiff = max(maxDiff, abs(Int(fullPixels[i]) - Int(tiledPixels[i])))
+        }
+        XCTAssertLessThanOrEqual(maxDiff, 1, "Tiled Spotlight + annotation redraw diverged from full redraw by \(maxDiff)")
+    }
+
+    func testGeometrySyncGuardsAndBatchesRedundantInvalidations() throws {
+        let (view, _) = makeCanvas(tool: .select)
+        let image1 = try makeImage(width: 400, height: 300)
+        let image2 = try makeImage(width: 400, height: 300)
+
+        view.syncGeometry(sourceImage: image1, zoomScale: 1.0, canvasOrigin: .zero)
+        view.resetInvalidationTracking()
+
+        // Repeating identical geometry values must produce zero invalidations.
+        let unchanged = view.syncGeometry(sourceImage: image1, zoomScale: 1.0, canvasOrigin: .zero)
+        XCTAssertFalse(unchanged)
+        XCTAssertEqual(view.fullCanvasInvalidationCount, 0)
+        XCTAssertEqual(view.dynamicInvalidationCount, 0)
+
+        // Direct property setters with identical values must also no-op.
+        view.sourceImage = image1
+        view.zoomScale = 1.0
+        view.canvasOrigin = .zero
+        XCTAssertEqual(view.fullCanvasInvalidationCount, 0)
+        XCTAssertEqual(view.dynamicInvalidationCount, 0)
+
+        // Batched sync changing all three geometry properties must invalidate full canvas only once.
+        let changed = view.syncGeometry(sourceImage: image2, zoomScale: 2.0, canvasOrigin: CGPoint(x: -10, y: -12))
+        XCTAssertTrue(changed)
+        XCTAssertEqual(view.fullCanvasInvalidationCount, 1)
+        XCTAssertEqual(view.dynamicInvalidationCount, 1)
+
+        // syncSourceImageAndZoom delegates to syncGeometry, preserving current canvasOrigin with a single invalidation.
+        view.resetInvalidationTracking()
+        view.syncSourceImageAndZoom(image1, zoomScale: 1.5)
+        XCTAssertEqual(view.canvasOrigin, CGPoint(x: -10, y: -12))
+        XCTAssertEqual(view.zoomScale, 1.5)
+        XCTAssertEqual(view.fullCanvasInvalidationCount, 1)
+        XCTAssertEqual(view.dynamicInvalidationCount, 1)
+    }
+
+    func testCoalescedSameFrameLocalInvalidationsEliminateThickToThinGhostAndFallbackOnSkippedToken() throws {
+        let image = try makeImage(width: 600, height: 400)
+        let document = AnnotationDocument(imageSize: CGSize(width: 600, height: 400))
+        let rect = RectangleObject(
+            rect: CGRect(x: 120, y: 120, width: 100, height: 80),
+            style: StrokeStyle(color: .red, lineWidth: 28)
+        )
+        document.addObject(rect)
+        document.selectObject(id: rect.id)
+
+        let model = CanvasBridgeTestModel(document: document, sourceImage: image)
+        let hostingView = NSHostingView(rootView: CanvasBridgeTestHostView(model: model))
+        hostingView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = hostingView
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+        hostingView.layoutSubtreeIfNeeded()
+        pumpRunLoop()
+
+        let canvas = try XCTUnwrap(hostingView.firstSubview(of: AnnotationCanvasNSView.self))
+        canvas.resetInvalidationTracking()
+
+        // 1. Simulate multiple same-frame `.onChange` style mutations (thick red -> thin blue + fill)
+        // before `updateNSView` runs. Mailbox must union old thick bounds with subsequent small bounds.
+        let thickStaticBounds = AnnotationCanvasNSView.renderBounds(for: rect)
+        let thickDynamicBounds = AnnotationCanvasNSView.interactiveBounds(for: rect, isSelected: true, zoomScale: 1.0)
+        rect.style = StrokeStyle(color: .blue, lineWidth: 2, filled: true)
+        let thinStaticBounds = AnnotationCanvasNSView.renderBounds(for: rect)
+        let thinDynamicBounds = AnnotationCanvasNSView.interactiveBounds(for: rect, isSelected: true, zoomScale: 1.0)
+
+        _ = model.invalidationMailbox.enqueue(
+            staticPrevious: thickStaticBounds,
+            staticCurrent: thinStaticBounds,
+            dynamicPrevious: thickDynamicBounds,
+            dynamicCurrent: thinDynamicBounds
+        )
+        let merged = model.invalidationMailbox.enqueue(
+            staticPrevious: thinStaticBounds,
+            staticCurrent: thinStaticBounds,
+            dynamicPrevious: thinDynamicBounds,
+            dynamicCurrent: thinDynamicBounds
+        )
+        XCTAssertEqual(merged.firstToken, 1)
+        XCTAssertEqual(merged.token, 2)
+        XCTAssertTrue(try XCTUnwrap(merged.staticPrevious).contains(thickStaticBounds))
+
+        model.currentStyle = rect.style
+        model.localInvalidation = merged
+        XCTAssertTrue(waitUntil(window: window) { canvas.partialInvalidationCount > 0 })
+        XCTAssertEqual(canvas.fullCanvasInvalidationCount, 0, "Coalesced same-frame edits must stay local")
+        let dirtyStatic = try XCTUnwrap(canvas.lastInvalidatedOverlayRect)
+        XCTAssertTrue(
+            dirtyStatic.contains(thickStaticBounds),
+            "Dirty rect \(dirtyStatic) must cover the full previous thick stroke \(thickStaticBounds)"
+        )
+
+        // 2. Once consumed by updateNSView, the next invalidation starts a fresh batch without retaining old rects.
+        canvas.resetInvalidationTracking()
+        let farRect = CGRect(x: 450, y: 280, width: 40, height: 30)
+        let fresh = model.invalidationMailbox.enqueue(staticPrevious: farRect, staticCurrent: farRect)
+        XCTAssertEqual(fresh.firstToken, 3)
+        XCTAssertEqual(fresh.token, 3)
+        XCTAssertEqual(fresh.staticPrevious, farRect)
+        model.localInvalidation = fresh
+        XCTAssertTrue(waitUntil(window: window) { canvas.partialInvalidationCount > 0 })
+        let freshDirty = try XCTUnwrap(canvas.lastInvalidatedOverlayRect)
+        XCTAssertTrue(freshDirty.contains(farRect))
+        XCTAssertFalse(freshDirty.intersects(thickStaticBounds))
+
+        // 3. If a caller bypasses the mailbox and skips a token (`firstToken > previousToken + 1`),
+        // updateNSView must fall back to a full-canvas redraw rather than leaving ghost pixels.
+        canvas.resetInvalidationTracking()
+        model.localInvalidation = AnnotationLocalInvalidation(
+            token: 10,
+            firstToken: 10,
+            staticPrevious: farRect,
+            staticCurrent: farRect
+        )
+        XCTAssertTrue(waitUntil(window: window) { canvas.fullCanvasInvalidationCount > 0 })
+        XCTAssertGreaterThan(canvas.fullCanvasInvalidationCount, 0)
+    }
+
+    func testCounterDeselectionLocalInvalidationClearsDeleteButtonAndHandlesCompletely() throws {
+        let frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        let document = AnnotationDocument(imageSize: frame.size)
+        let counter = CounterObject(
+            center: CGPoint(x: 160, y: 140),
+            tip: nil,
+            number: 1,
+            radius: 20,
+            style: StrokeStyle(color: .red, lineWidth: 20)
+        )
+        document.addObject(counter)
+        document.selectObject(id: counter.id)
+
+        let view = AnnotationCanvasNSView(frame: frame)
+        view.document = document
+        view.sourceImage = try makeImage(width: 400, height: 300)
+
+        let width = Int(frame.width)
+        let height = Int(frame.height)
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let ctx = try XCTUnwrap(CGContext(
+            data: &pixels,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        ctx.translateBy(x: 0, y: frame.height)
+        ctx.scaleBy(x: 1, y: -1)
+
+        func paintDynamic(in dirtyRect: CGRect, clearingFirst: Bool) {
+            ctx.saveGState()
+            ctx.clip(to: dirtyRect)
+            if clearingFirst {
+                ctx.clear(dirtyRect)
+            }
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
+            view.drawDynamicInteraction(in: dirtyRect)
+            NSGraphicsContext.restoreGraphicsState()
+            ctx.restoreGState()
+        }
+
+        // Render selected counter chrome onto dynamic buffer and verify the delete button
+        // extends past bounds.maxX + 30pt (at x = 180 + 6 + 5 + 22 = 213).
+        paintDynamic(in: frame, clearingFirst: true)
+        let deleteButtonRightEdgePixel = pixelRGBA(in: pixels, width: width, x: 211, y: 114)
+        XCTAssertGreaterThan(deleteButtonRightEdgePixel.a, 0, "Counter delete button should draw beyond +30pt from counter bounds")
+
+        // Emit local invalidation using interactiveBounds (matching AnnotationEditorView.clearSelectionLocally).
+        let previousDynamic = AnnotationCanvasNSView.interactiveBounds(
+            for: counter,
+            isSelected: true,
+            zoomScale: 1.0
+        )
+        document.clearSelection()
+        view.resetInvalidationTracking()
+        view.applyLocalInvalidation(AnnotationLocalInvalidation(
+            token: 1,
+            dynamicPrevious: previousDynamic
+        ))
+
+        let dirtyDynamic = try XCTUnwrap(view.lastInvalidatedDynamicRect)
+        XCTAssertGreaterThanOrEqual(dirtyDynamic.maxX, 213, "Dynamic dirty rect must cover the full 33pt delete button")
+
+        // Repaint ONLY the locally invalidated dynamic rect and assert zero residual alpha pixels anywhere.
+        paintDynamic(in: dirtyDynamic, clearingFirst: true)
+        var nonZeroAlphaCount = 0
+        for i in stride(from: 3, to: pixels.count, by: 4) where pixels[i] != 0 {
+            nonZeroAlphaCount += 1
+        }
+        XCTAssertEqual(nonZeroAlphaCount, 0, "Counter deselection must leave zero ghost pixels in dynamic layer")
+    }
+
+    func testCrossToolPresetApplicationClearsDynamicSelectionLayerWithoutGhosts() throws {
+        let previousTool = UserDefaults.standard.object(forKey: "annotationLastTool")
+        let previousColor = UserDefaults.standard.object(forKey: "annotationLastColor")
+        let previousFilled = UserDefaults.standard.object(forKey: "annotationFilled")
+        let previousWidth = UserDefaults.standard.object(forKey: "annotationShapeWidth")
+        UserDefaults.standard.set(AnnotationTool.counter.rawValue, forKey: "annotationLastTool")
+        defer {
+            UserDefaults.standard.set(previousTool, forKey: "annotationLastTool")
+            UserDefaults.standard.set(previousColor, forKey: "annotationLastColor")
+            UserDefaults.standard.set(previousFilled, forKey: "annotationFilled")
+            UserDefaults.standard.set(previousWidth, forKey: "annotationShapeWidth")
+        }
+
+        let image = try makeImage(width: 500, height: 350)
+        let document = AnnotationDocument(imageSize: CGSize(width: 500, height: 350))
+        var applyPresetHandler: ((AnnotationStylePreset) -> Void)?
+
+        let editorView = AnnotationEditorView(
+            sourceImage: image,
+            document: document,
+            sourceAppName: nil,
+            sourceWindowTitle: nil,
+            captureDate: Date(),
+            screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
+            screenshotFilenameTemplate: "Screenshot",
+            initialZoomScale: 1.0,
+            onSave: { _ in },
+            onSaveAs: { _ in },
+            onCopy: { _ in },
+            onPin: { _ in },
+            onDragStarted: {},
+            onDragEnded: {},
+            onCancel: {},
+            onRegisterPresetApplier: { applyPresetHandler = $0 }
+        )
+        let hostingView = NSHostingView(rootView: editorView)
+        hostingView.frame = NSRect(x: 0, y: 0, width: 820, height: 520)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 820, height: 520),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = hostingView
+        window.orderBack(nil)
+        defer {
+            window.orderOut(nil)
+            window.contentView = nil
+            pumpRunLoop()
+        }
+
+        XCTAssertTrue(waitUntil(window: window) {
+            applyPresetHandler != nil
+                && window.contentView?.firstSubview(of: AnnotationCanvasNSView.self) != nil
+        })
+        let canvas = try XCTUnwrap(window.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
+        let applyPreset = try XCTUnwrap(applyPresetHandler)
+
+        // 1. Cross-tool preset while CounterObject is selected: applyPreset must call clearSelectionLocally()
+        // so the dynamic layer invalidates the full CounterObject chrome (including the 33pt delete button).
+        let counter = CounterObject(
+            center: CGPoint(x: 180, y: 140),
+            tip: nil,
+            number: 1,
+            radius: 20,
+            style: StrokeStyle(color: .red, lineWidth: 20)
+        )
+        document.addObject(counter)
+        document.selectObject(id: counter.id)
+        canvas.invalidateFullCanvas()
+        flushLayerDisplay(canvas)
+
+        let expectedCounterInteractive = canvas.interactiveBounds(for: counter, isSelected: true)
+        let arrowPreset = AnnotationStylePreset(
+            tool: AnnotationTool.arrow.rawValue,
+            color: .blue,
+            lineWidth: 4,
+            filled: false,
+            pattern: .solid,
+            arrowHead: .standard,
+            textFill: false,
+            textOutline: false,
+            textStroke: true
+        )
+
+        canvas.resetInvalidationTracking()
+        applyPreset(arrowPreset)
+        XCTAssertTrue(waitUntil(window: window) {
+            canvas.currentTool == .arrow && document.selectedObjectID == nil && canvas.dynamicInvalidationCount > 0
+        })
+        let dynamicDirty = try XCTUnwrap(canvas.lastInvalidatedDynamicRect)
+        let expectedViewMaxX = expectedCounterInteractive.maxX * canvas.zoomScale
+        XCTAssertGreaterThanOrEqual(
+            dynamicDirty.maxX,
+            expectedViewMaxX - 1,
+            "Cross-tool applyPreset must clear CounterObject's full 33pt delete button"
+        )
+
+        // 2. Same-tool multi-attribute preset (thick red arrow -> thin green dashed arrow):
+        // multiple `.onChange` callbacks in one frame must coalesce so the thick stroke's old bounds are not lost.
+        let thickArrow = ArrowObject(
+            start: CGPoint(x: 80, y: 80),
+            end: CGPoint(x: 240, y: 160),
+            style: StrokeStyle(color: .red, lineWidth: 26, pattern: .solid, arrowHead: .filled)
+        )
+        document.addObject(thickArrow)
+        document.selectObject(id: thickArrow.id)
+        let thickBounds = AnnotationCanvasNSView.renderBounds(for: thickArrow)
+        canvas.invalidateFullCanvas()
+        flushLayerDisplay(canvas)
+
+        let thinGreenPreset = AnnotationStylePreset(
+            tool: AnnotationTool.arrow.rawValue,
+            color: .green,
+            lineWidth: 2,
+            filled: true,
+            pattern: .dashed,
+            arrowHead: .standard,
+            textFill: false,
+            textOutline: false,
+            textStroke: true
+        )
+        canvas.resetInvalidationTracking()
+        applyPreset(thinGreenPreset)
+        XCTAssertTrue(waitUntil(window: window) {
+            thickArrow.style.color == .green
+                && thickArrow.style.lineWidth == 2
+                && canvas.partialInvalidationCount > 0
+        })
+        XCTAssertEqual(canvas.fullCanvasInvalidationCount, 0)
+        let staticDirty = try XCTUnwrap(canvas.lastInvalidatedOverlayRect)
+        let expectedThickViewRect = CGRect(
+            x: thickBounds.origin.x * canvas.zoomScale,
+            y: thickBounds.origin.y * canvas.zoomScale,
+            width: thickBounds.width * canvas.zoomScale,
+            height: thickBounds.height * canvas.zoomScale
+        ).intersection(canvas.bounds)
+        XCTAssertTrue(
+            staticDirty.insetBy(dx: -1, dy: -1).contains(expectedThickViewRect),
+            "Same-frame multi-attribute preset must retain thick-stroke old dirty bounds"
+        )
+    }
+
+    func testCanvasViewUpdateNSViewSkipsTextRegionsRedrawAndUsesLocalInvalidationForStyles() throws {
+        let image = try makeImage(width: 600, height: 400)
+        let document = AnnotationDocument(imageSize: CGSize(width: 600, height: 400))
+        let rect = RectangleObject(
+            rect: CGRect(x: 50, y: 50, width: 80, height: 60),
+            style: StrokeStyle(color: .red, lineWidth: 3)
+        )
+        document.addObject(rect)
+
+        let model = CanvasBridgeTestModel(document: document, sourceImage: image)
+        let hostingView = NSHostingView(rootView: CanvasBridgeTestHostView(model: model))
+        hostingView.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = hostingView
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+        hostingView.layoutSubtreeIfNeeded()
+        pumpRunLoop()
+
+        let canvas = try XCTUnwrap(hostingView.firstSubview(of: AnnotationCanvasNSView.self))
+        canvas.resetInvalidationTracking()
+
+        // 1. Updating OCR textRegions must update canvas.textRegions with ZERO repaints.
+        let regions = [CGRect(x: 20, y: 20, width: 120, height: 18)]
+        model.textRegions = regions
+        XCTAssertTrue(waitUntil(window: window) { canvas.textRegions == regions })
+        XCTAssertEqual(canvas.fullCanvasInvalidationCount, 0)
+        XCTAssertEqual(canvas.partialInvalidationCount, 0)
+        XCTAssertEqual(canvas.dynamicInvalidationCount, 0)
+
+        // 2. Targeted style change emits localInvalidation without full-canvas redraw.
+        let oldBounds = AnnotationCanvasNSView.renderBounds(for: rect)
+        rect.style = StrokeStyle(color: .blue, lineWidth: 10)
+        let newBounds = AnnotationCanvasNSView.renderBounds(for: rect)
+        model.currentStyle = rect.style
+        model.localInvalidation = AnnotationLocalInvalidation(
+            token: 1,
+            staticPrevious: oldBounds,
+            staticCurrent: newBounds,
+            dynamicPrevious: rect.bounds,
+            dynamicCurrent: rect.bounds
+        )
+        XCTAssertTrue(waitUntil(window: window) { canvas.partialInvalidationCount > 0 })
+        XCTAssertEqual(canvas.fullCanvasInvalidationCount, 0)
+        let dirty = try XCTUnwrap(canvas.lastInvalidatedOverlayRect)
+        XCTAssertTrue(dirty.contains(rect.rect))
+        XCTAssertLessThan(dirty.width * dirty.height, canvas.bounds.width * canvas.bounds.height * 0.25)
+
+        // 3. Re-evaluating SwiftUI view body with unchanged refreshTrigger/localInvalidation causes ZERO invalidations.
+        canvas.resetInvalidationTracking()
+        model.unrelatedTick += 1
+        pumpRunLoop()
+        hostingView.layoutSubtreeIfNeeded()
+        XCTAssertEqual(canvas.fullCanvasInvalidationCount, 0)
+        XCTAssertEqual(canvas.partialInvalidationCount, 0)
+        XCTAssertEqual(canvas.dynamicInvalidationCount, 0)
     }
 
     func testInlineTextTypingInvalidatesLocallyInsteadOfFullCanvas() throws {
@@ -963,5 +1476,48 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
             isARepeat: false,
             keyCode: keyCode
         )!
+    }
+}
+
+@MainActor
+private final class CanvasBridgeTestModel: ObservableObject {
+    let document: AnnotationDocument
+    let sourceImage: CGImage
+    @Published var currentTool: AnnotationTool = .select
+    @Published var currentStyle = StrokeStyle(color: .red, lineWidth: 3)
+    @Published var textRegions: [CGRect] = []
+    @Published var externalRedrawRevision = 0
+    @Published var localInvalidation: AnnotationLocalInvalidation?
+    let invalidationMailbox = AnnotationInvalidationMailbox()
+    @Published var unrelatedTick = 0
+
+    init(document: AnnotationDocument, sourceImage: CGImage) {
+        self.document = document
+        self.sourceImage = sourceImage
+    }
+}
+
+private struct CanvasBridgeTestHostView: View {
+    @ObservedObject var model: CanvasBridgeTestModel
+
+    var body: some View {
+        let _ = model.unrelatedTick
+        AnnotationCanvasView(
+            document: model.document,
+            sourceImage: model.sourceImage,
+            currentTool: model.currentTool,
+            currentStyle: model.currentStyle,
+            redactionMode: .pixelate,
+            textFontSize: 48,
+            textFillColor: nil,
+            textOutlineColor: nil,
+            textGlyphStrokeColor: .white,
+            zoomScale: 1.0,
+            refreshTrigger: model.externalRedrawRevision,
+            textRegions: model.textRegions,
+            localInvalidation: model.localInvalidation,
+            invalidationMailbox: model.invalidationMailbox
+        )
+        .frame(width: 600, height: 400)
     }
 }

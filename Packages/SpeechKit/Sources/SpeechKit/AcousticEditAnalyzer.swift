@@ -79,6 +79,12 @@ public struct AcousticAnalysisConfig: Sendable, Equatable {
     public var fillerWords: Set<String>
     /// Audio track selection when analyzing a multi-track recording.
     public var trackSelection: AudioTrackSelection
+    /// Whether to detect silence pauses (disabling skips full-track PCM decoding in `analyze(mediaURL:...)`).
+    public var detectSilencePauses: Bool
+    /// Whether to detect hesitation filler words from transcript words.
+    public var detectFillerWords: Bool
+    /// Whether to detect adjacent repeated takes from transcript words.
+    public var detectRepeatedTakes: Bool
 
     public static let defaultFillerWords: Set<String> = [
         // Chinese hesitation fillers
@@ -99,7 +105,10 @@ public struct AcousticAnalysisConfig: Sendable, Equatable {
         minRepeatedPhraseWords: Int = 2,
         maxRepeatedPhraseWords: Int = 6,
         fillerWords: Set<String> = AcousticAnalysisConfig.defaultFillerWords,
-        trackSelection: AudioTrackSelection = .microphone
+        trackSelection: AudioTrackSelection = .microphone,
+        detectSilencePauses: Bool = true,
+        detectFillerWords: Bool = true,
+        detectRepeatedTakes: Bool = true
     ) {
         self.frameDuration = max(0.002, frameDuration)
         self.minSilenceDuration = max(0.05, minSilenceDuration)
@@ -113,6 +122,9 @@ public struct AcousticAnalysisConfig: Sendable, Equatable {
         self.maxRepeatedPhraseWords = max(self.minRepeatedPhraseWords, maxRepeatedPhraseWords)
         self.fillerWords = fillerWords
         self.trackSelection = trackSelection
+        self.detectSilencePauses = detectSilencePauses
+        self.detectFillerWords = detectFillerWords
+        self.detectRepeatedTakes = detectRepeatedTakes
     }
 
     public static let `default` = AcousticAnalysisConfig()
@@ -186,18 +198,67 @@ public enum AcousticAnalysisError: Error, Sendable, Equatable, LocalizedError {
 public struct AcousticEditAnalyzer: Sendable {
     private static let analysisSampleRate: Double = 16_000.0
     private static let silenceFloorDBFS: Float = -120.0
+    private static let tokenTrimCharacterSet = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
 
-    public init() {}
+    private struct NormalizedWord {
+        let word: TranscriptWord
+        let normalized: String
+    }
+
+    private struct SendableEnvelopeContext: @unchecked Sendable {
+        let asset: AVURLAsset
+        let selectedTracks: [AVAssetTrack]
+        let frameDuration: TimeInterval
+    }
+
+    private let pcmExecutor: SpeechPCMExecutor
+    private let onSampleBufferRead: (@Sendable () -> Void)?
+
+    public init() {
+        self.pcmExecutor = .shared
+        self.onSampleBufferRead = nil
+    }
+
+    init(
+        pcmExecutor: SpeechPCMExecutor = .shared,
+        onSampleBufferRead: (@Sendable () -> Void)? = nil
+    ) {
+        self.pcmExecutor = pcmExecutor
+        self.onSampleBufferRead = onSampleBufferRead
+    }
 
     // MARK: - Media Asset Analysis
 
     /// Decodes PCM samples from `mediaURL` using `AVAssetReader`, computes 10ms RMS dBFS envelopes,
     /// and detects silence pauses, filler words, and repeated takes.
+    ///
+    /// When `config.detectSilencePauses` is `false`, full-track PCM decoding is skipped entirely.
     public func analyze(
         mediaURL: URL,
         words: [TranscriptWord] = [],
         config: AcousticAnalysisConfig = .default
     ) async throws -> AcousticAnalysisResult {
+        try Task.checkCancellation()
+
+        guard config.detectSilencePauses else {
+            let maxWordEnd = words.map(\.endTime).max() ?? 0
+            let duration: TimeInterval
+            if maxWordEnd.isFinite, maxWordEnd > 0 {
+                duration = maxWordEnd
+            } else {
+                let asset = AVURLAsset(url: mediaURL)
+                let loaded = (try? await asset.load(.duration).seconds) ?? 0
+                duration = loaded.isFinite ? max(0, loaded) : 0
+            }
+            return analyze(
+                envelopeDBFS: [],
+                frameDuration: config.frameDuration,
+                totalDuration: duration,
+                words: words,
+                config: config
+            )
+        }
+
         let (envelope, duration) = try await extractEnvelopeDBFS(
             from: mediaURL,
             frameDuration: config.frameDuration,
@@ -252,26 +313,76 @@ public struct AcousticEditAnalyzer: Sendable {
         config: AcousticAnalysisConfig = .default
     ) -> AcousticAnalysisResult {
         let effectiveDuration = totalDuration ?? (Double(envelopeDBFS.count) * frameDuration)
-        let (noiseFloor, threshold) = Self.estimateSilenceThreshold(
-            envelopeDBFS: envelopeDBFS,
-            config: config
-        )
+        let (noiseFloor, threshold): (Float, Float)
+        if config.detectSilencePauses {
+            (noiseFloor, threshold) = Self.estimateSilenceThreshold(
+                envelopeDBFS: envelopeDBFS,
+                config: config
+            )
+        } else {
+            noiseFloor = Self.silenceFloorDBFS
+            threshold = config.fixedSilenceThresholdDBFS ?? config.minAdaptiveThresholdDBFS
+        }
 
-        let fillerCandidates = Self.detectFillerWords(in: words, config: config)
-        let repeatedCandidates = Self.detectRepeatedTakes(in: words, config: config)
-        let fillerWordIDs = Set(
-            words.filter { Self.isSingleWordFiller($0.text, fillerWords: config.fillerWords) }.map(\.id)
+        let needsWords = !words.isEmpty && (
+            config.detectSilencePauses || config.detectFillerWords || config.detectRepeatedTakes
         )
-        let nonFillerWords = words.filter { !fillerWordIDs.contains($0.id) }
+        let normalizedFillerSet = needsWords ? Self.makeNormalizedFillerSet(from: config.fillerWords) : []
+        let normalizedTokens = needsWords ? words.map { Self.normalizeToken($0.text) } : []
 
-        let silenceCandidates = Self.detectSilencePauses(
-            envelopeDBFS: envelopeDBFS,
-            frameDuration: frameDuration,
-            totalDuration: effectiveDuration,
-            thresholdDBFS: threshold,
-            spokenWords: nonFillerWords,
-            config: config
-        )
+        let fillerCandidates: [AcousticCutCandidate]
+        if config.detectFillerWords && !words.isEmpty {
+            fillerCandidates = Self.detectFillerWords(
+                in: words,
+                normalizedTokens: normalizedTokens,
+                normalizedFillerSet: normalizedFillerSet
+            )
+        } else {
+            fillerCandidates = []
+        }
+
+        let repeatedCandidates: [AcousticCutCandidate]
+        if config.detectRepeatedTakes && !words.isEmpty {
+            var normalizedItems: [NormalizedWord] = []
+            normalizedItems.reserveCapacity(words.count)
+            for index in words.indices {
+                let token = normalizedTokens[index]
+                if !token.isEmpty {
+                    normalizedItems.append(NormalizedWord(word: words[index], normalized: token))
+                }
+            }
+            repeatedCandidates = Self.detectRepeatedTakes(
+                in: normalizedItems,
+                fillerSet: normalizedFillerSet,
+                config: config
+            )
+        } else {
+            repeatedCandidates = []
+        }
+
+        let silenceCandidates: [AcousticCutCandidate]
+        if config.detectSilencePauses && !envelopeDBFS.isEmpty {
+            var nonFillerWords: [TranscriptWord] = []
+            if !words.isEmpty {
+                nonFillerWords.reserveCapacity(words.count)
+                for index in words.indices {
+                    let token = normalizedTokens[index]
+                    if token.isEmpty || !normalizedFillerSet.contains(token) {
+                        nonFillerWords.append(words[index])
+                    }
+                }
+            }
+            silenceCandidates = Self.detectSilencePauses(
+                envelopeDBFS: envelopeDBFS,
+                frameDuration: frameDuration,
+                totalDuration: effectiveDuration,
+                thresholdDBFS: threshold,
+                spokenWords: nonFillerWords,
+                config: config
+            )
+        } else {
+            silenceCandidates = []
+        }
 
         let allCandidates = (silenceCandidates + fillerCandidates + repeatedCandidates).sorted { lhs, rhs in
             if lhs.startTime != rhs.startTime {
@@ -377,7 +488,9 @@ public struct AcousticEditAnalyzer: Sendable {
     ) -> [AcousticCutCandidate] {
         guard !envelopeDBFS.isEmpty else { return [] }
 
-        // 1. Collect raw contiguous low-energy intervals.
+        // 1. Collect raw contiguous low-energy intervals, pre-filtering any run already
+        // shorter than minSilenceDuration (subtracting exclusions can only shrink intervals).
+        let minRawDuration = config.minSilenceDuration - 1e-6
         var rawIntervals: [(TimeInterval, TimeInterval)] = []
         var runStartIndex: Int?
 
@@ -389,15 +502,21 @@ public struct AcousticEditAnalyzer: Sendable {
             } else if let startIdx = runStartIndex {
                 let startTime = Double(startIdx) * frameDuration
                 let endTime = min(totalDuration, Double(index) * frameDuration)
-                rawIntervals.append((startTime, endTime))
+                if endTime - startTime >= minRawDuration {
+                    rawIntervals.append((startTime, endTime))
+                }
                 runStartIndex = nil
             }
         }
         if let startIdx = runStartIndex {
             let startTime = Double(startIdx) * frameDuration
             let endTime = min(totalDuration, Double(envelopeDBFS.count) * frameDuration)
-            rawIntervals.append((startTime, endTime))
+            if endTime - startTime >= minRawDuration {
+                rawIntervals.append((startTime, endTime))
+            }
         }
+
+        guard !rawIntervals.isEmpty else { return [] }
 
         // 2. Subtract active non-filler spoken word spans so quiet consonants are never cut as silence.
         let refinedIntervals = subtractIntervals(
@@ -438,34 +557,78 @@ public struct AcousticEditAnalyzer: Sendable {
         return candidates
     }
 
-    private static func subtractIntervals(
+    /// Subtracts `exclusions` from `intervals` using a single two-pointer sweep.
+    ///
+    /// - Precondition: `intervals` MUST be sorted in non-decreasing order of `startTime`
+    ///   (monotonically increasing start boundaries). `exclusions` may be unsorted or overlapping.
+    static func subtractIntervals(
         _ intervals: [(TimeInterval, TimeInterval)],
         removing exclusions: [(TimeInterval, TimeInterval)]
     ) -> [(TimeInterval, TimeInterval)] {
-        guard !exclusions.isEmpty else { return intervals }
-        let sortedExclusions = exclusions.sorted { $0.0 < $1.0 }
+        assert(
+            zip(intervals, intervals.dropFirst()).allSatisfy { $0.0 <= $1.0 },
+            "subtractIntervals requires `intervals` to be sorted in ascending order of startTime."
+        )
+        guard !intervals.isEmpty, !exclusions.isEmpty else { return intervals }
+
+        let validExclusions = exclusions.filter { $0.1 > $0.0 }
+        guard !validExclusions.isEmpty else { return intervals }
+
+        let sortedExclusions = validExclusions.sorted { lhs, rhs in
+            if lhs.0 != rhs.0 { return lhs.0 < rhs.0 }
+            return lhs.1 < rhs.1
+        }
+
+        var mergedExclusions: [(TimeInterval, TimeInterval)] = []
+        mergedExclusions.reserveCapacity(sortedExclusions.count)
+        for (start, end) in sortedExclusions {
+            if let last = mergedExclusions.last, start <= last.1 {
+                if end > last.1 {
+                    mergedExclusions[mergedExclusions.count - 1].1 = end
+                }
+            } else {
+                mergedExclusions.append((start, end))
+            }
+        }
 
         var output: [(TimeInterval, TimeInterval)] = []
+        output.reserveCapacity(intervals.count)
+        var exIdx = 0
+        let exCount = mergedExclusions.count
+
         for (intervalStart, intervalEnd) in intervals {
-            var pieces: [(TimeInterval, TimeInterval)] = [(intervalStart, intervalEnd)]
-            for (exStart, exEnd) in sortedExclusions {
-                var nextPieces: [(TimeInterval, TimeInterval)] = []
-                for (pStart, pEnd) in pieces {
-                    if exEnd <= pStart || exStart >= pEnd {
-                        nextPieces.append((pStart, pEnd))
-                    } else {
-                        if exStart > pStart {
-                            nextPieces.append((pStart, exStart))
-                        }
-                        if exEnd < pEnd {
-                            nextPieces.append((exEnd, pEnd))
-                        }
-                    }
-                }
-                pieces = nextPieces
-                if pieces.isEmpty { break }
+            guard intervalEnd > intervalStart else { continue }
+
+            while exIdx < exCount && mergedExclusions[exIdx].1 <= intervalStart {
+                exIdx += 1
             }
-            output.append(contentsOf: pieces)
+
+            var cursor = intervalStart
+            var scanIdx = exIdx
+
+            while scanIdx < exCount {
+                let (exStart, exEnd) = mergedExclusions[scanIdx]
+                if exStart >= intervalEnd {
+                    break
+                }
+                if exStart > cursor {
+                    output.append((cursor, exStart))
+                }
+                if exEnd > cursor {
+                    cursor = exEnd
+                }
+                if cursor >= intervalEnd {
+                    break
+                }
+                scanIdx += 1
+            }
+
+            if cursor < intervalEnd {
+                output.append((cursor, intervalEnd))
+            }
+
+            // Retain any exclusion spanning past `intervalEnd` so subsequent intervals see it.
+            exIdx = scanIdx
         }
         return output
     }
@@ -477,16 +640,30 @@ public struct AcousticEditAnalyzer: Sendable {
         config: AcousticAnalysisConfig
     ) -> [AcousticCutCandidate] {
         guard !words.isEmpty, !config.fillerWords.isEmpty else { return [] }
-        let normalizedSet = Set(config.fillerWords.map { normalizeToken($0) }.filter { !$0.isEmpty })
-        let multiWordFillers = normalizedSet.filter { $0.contains(" ") }
+        let normalizedSet = makeNormalizedFillerSet(from: config.fillerWords)
+        let normalizedTokens = words.map { normalizeToken($0.text) }
+        return detectFillerWords(
+            in: words,
+            normalizedTokens: normalizedTokens,
+            normalizedFillerSet: normalizedSet
+        )
+    }
+
+    private static func detectFillerWords(
+        in words: [TranscriptWord],
+        normalizedTokens: [String],
+        normalizedFillerSet: Set<String>
+    ) -> [AcousticCutCandidate] {
+        guard !words.isEmpty, !normalizedFillerSet.isEmpty else { return [] }
+        let multiWordFillers = normalizedFillerSet.filter { $0.contains(" ") }
 
         var candidates: [AcousticCutCandidate] = []
         var index = 0
         while index < words.count {
             // Check 2-word filler expressions first (e.g., "you know").
             if !multiWordFillers.isEmpty, index + 1 < words.count {
-                let first = normalizeToken(words[index].text)
-                let second = normalizeToken(words[index + 1].text)
+                let first = normalizedTokens[index]
+                let second = normalizedTokens[index + 1]
                 let bigram = "\(first) \(second)"
                 if multiWordFillers.contains(bigram) {
                     let start = words[index].startTime
@@ -511,8 +688,8 @@ public struct AcousticEditAnalyzer: Sendable {
             }
 
             let word = words[index]
-            let token = normalizeToken(word.text)
-            if !token.isEmpty, normalizedSet.contains(token), word.endTime > word.startTime {
+            let token = normalizedTokens[index]
+            if !token.isEmpty, normalizedFillerSet.contains(token), word.endTime > word.startTime {
                 candidates.append(
                     AcousticCutCandidate(
                         kind: .fillerWord,
@@ -536,18 +713,21 @@ public struct AcousticEditAnalyzer: Sendable {
         in words: [TranscriptWord],
         config: AcousticAnalysisConfig
     ) -> [AcousticCutCandidate] {
-        struct NormalizedWord {
-            let word: TranscriptWord
-            let normalized: String
-        }
-
         let items: [NormalizedWord] = words.compactMap { word in
             let norm = normalizeToken(word.text)
             return norm.isEmpty ? nil : NormalizedWord(word: word, normalized: norm)
         }
+        let fillerSet = makeNormalizedFillerSet(from: config.fillerWords)
+        return detectRepeatedTakes(in: items, fillerSet: fillerSet, config: config)
+    }
+
+    private static func detectRepeatedTakes(
+        in items: [NormalizedWord],
+        fillerSet: Set<String>,
+        config: AcousticAnalysisConfig
+    ) -> [AcousticCutCandidate] {
         guard items.count >= 2 else { return [] }
 
-        let fillerSet = Set(config.fillerWords.map { normalizeToken($0) }.filter { !$0.isEmpty })
         var candidates: [AcousticCutCandidate] = []
         var i = 0
 
@@ -558,8 +738,7 @@ public struct AcousticEditAnalyzer: Sendable {
             if maxLen >= config.minRepeatedPhraseWords {
                 for length in stride(from: maxLen, through: config.minRepeatedPhraseWords, by: -1) {
                     if let (secondStart, cutEnd) = matchRepeatedPhrase(
-                        items: items.map(\.normalized),
-                        words: items.map(\.word),
+                        items: items,
                         start: i,
                         length: length,
                         fillerSet: fillerSet,
@@ -624,8 +803,7 @@ public struct AcousticEditAnalyzer: Sendable {
     }
 
     private static func matchRepeatedPhrase(
-        items: [String],
-        words: [TranscriptWord],
+        items: [NormalizedWord],
         start: Int,
         length: Int,
         fillerSet: Set<String>,
@@ -636,23 +814,23 @@ public struct AcousticEditAnalyzer: Sendable {
         for skip in 0...1 {
             let secondStart = start + length + skip
             guard secondStart + length <= items.count else { continue }
-            if skip == 1, !fillerSet.contains(items[start + length]) {
+            if skip == 1, !fillerSet.contains(items[start + length].normalized) {
                 continue
             }
 
             var identical = true
             for offset in 0..<length {
-                if items[start + offset] != items[secondStart + offset] {
+                if items[start + offset].normalized != items[secondStart + offset].normalized {
                     identical = false
                     break
                 }
             }
             guard identical else { continue }
 
-            let gap = words[secondStart].startTime - words[firstEndIdx].endTime
+            let gap = items[secondStart].word.startTime - items[firstEndIdx].word.endTime
             guard gap >= -0.05, gap <= maxGap else { continue }
 
-            let cutEnd = skip == 1 ? words[start + length].endTime : words[firstEndIdx].endTime
+            let cutEnd = skip == 1 ? items[start + length].word.endTime : items[firstEndIdx].word.endTime
             return (secondStart, cutEnd)
         }
         return nil
@@ -665,16 +843,48 @@ public struct AcousticEditAnalyzer: Sendable {
         frameDuration: TimeInterval,
         trackSelection: AudioTrackSelection
     ) async throws -> (envelope: [Float], duration: TimeInterval) {
+        try Task.checkCancellation()
         let asset = AVURLAsset(url: mediaURL)
         let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        try Task.checkCancellation()
         let selectedTracks = await AudioTrackSelector.selectTracks(from: audioTracks, selection: trackSelection)
+        try Task.checkCancellation()
         guard !selectedTracks.isEmpty else {
             throw AcousticAnalysisError.noAudioTrack
         }
 
+        let context = SendableEnvelopeContext(
+            asset: asset,
+            selectedTracks: selectedTracks,
+            frameDuration: frameDuration
+        )
+        let onSampleBufferRead = self.onSampleBufferRead
+        let (envelope, totalSamplesRead) = try await pcmExecutor.run { flag in
+            try Self.extractEnvelopeSynchronously(
+                context: context,
+                cancellationFlag: flag,
+                onSampleBufferRead: onSampleBufferRead
+            )
+        }
+
+        let sampleDuration = Double(totalSamplesRead) / Self.analysisSampleRate
+        if sampleDuration > 0 {
+            return (envelope, sampleDuration)
+        }
+        let loadedDuration = (try? await asset.load(.duration).seconds) ?? 0
+        return (envelope, loadedDuration.isFinite ? max(0, loadedDuration) : 0)
+    }
+
+    private static func extractEnvelopeSynchronously(
+        context: SendableEnvelopeContext,
+        cancellationFlag: SpeechCancellationFlag,
+        onSampleBufferRead: (@Sendable () -> Void)?
+    ) throws -> (envelope: [Float], totalSamplesRead: Int) {
+        try cancellationFlag.checkCancellation()
+
         let reader: AVAssetReader
         do {
-            reader = try AVAssetReader(asset: asset)
+            reader = try AVAssetReader(asset: context.asset)
         } catch {
             throw AcousticAnalysisError.audioReadFailed(error.localizedDescription)
         }
@@ -690,7 +900,7 @@ public struct AcousticEditAnalyzer: Sendable {
         ]
 
         let output = AVAssetReaderAudioMixOutput(
-            audioTracks: selectedTracks,
+            audioTracks: context.selectedTracks,
             audioSettings: readerSettings
         )
         output.alwaysCopiesSampleData = false
@@ -704,46 +914,60 @@ public struct AcousticEditAnalyzer: Sendable {
             let reason = reader.error?.localizedDescription ?? "AVAssetReader failed to start."
             throw AcousticAnalysisError.audioReadFailed(reason)
         }
+        defer {
+            if reader.status == .reading {
+                reader.cancelReading()
+            }
+        }
 
-        let frameSize = max(1, Int((Self.analysisSampleRate * frameDuration).rounded()))
+        let frameSize = max(1, Int((Self.analysisSampleRate * context.frameDuration).rounded()))
         var envelope: [Float] = []
         var remainder: [Float] = []
         remainder.reserveCapacity(frameSize * 2)
+        var scratchChunk: [Float] = []
         var totalSamplesRead = 0
 
-        while let sampleBuffer = output.copyNextSampleBuffer() {
-            try Task.checkCancellation()
-            guard let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { continue }
-            let byteLength = CMBlockBufferGetDataLength(blockBuffer)
-            let sampleCount = byteLength / MemoryLayout<Float>.size
-            guard sampleCount > 0 else { continue }
+        while reader.status == .reading {
+            try cancellationFlag.checkCancellation()
+            let hasMore: Bool = try autoreleasepool {
+                guard let sampleBuffer = output.copyNextSampleBuffer() else { return false }
+                onSampleBufferRead?()
+                guard let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return true }
+                let byteLength = CMBlockBufferGetDataLength(blockBuffer)
+                let sampleCount = byteLength / MemoryLayout<Float>.size
+                guard sampleCount > 0 else { return true }
 
-            var chunk = [Float](repeating: 0, count: sampleCount)
-            let status = chunk.withUnsafeMutableBytes { rawBuffer -> OSStatus in
-                guard let dest = rawBuffer.baseAddress else { return kCMBlockBufferBadPointerParameterErr }
-                return CMBlockBufferCopyDataBytes(blockBuffer, atOffset: 0, dataLength: byteLength, destination: dest)
-            }
-            guard status == kCMBlockBufferNoErr else {
-                reader.cancelReading()
-                throw AcousticAnalysisError.audioReadFailed("CMBlockBufferCopyDataBytes failed (\(status)).")
-            }
-
-            totalSamplesRead += sampleCount
-            remainder.append(contentsOf: chunk)
-
-            var offset = 0
-            remainder.withUnsafeBufferPointer { buffer in
-                guard let base = buffer.baseAddress else { return }
-                while offset + frameSize <= buffer.count {
-                    var rms: Float = 0
-                    vDSP_rmsqv(base.advanced(by: offset), 1, &rms, vDSP_Length(frameSize))
-                    envelope.append(Self.rmsToDBFS(rms))
-                    offset += frameSize
+                if scratchChunk.count < sampleCount {
+                    scratchChunk = [Float](repeating: 0, count: sampleCount)
                 }
+                let status = scratchChunk.withUnsafeMutableBytes { rawBuffer -> OSStatus in
+                    guard let dest = rawBuffer.baseAddress else { return kCMBlockBufferBadPointerParameterErr }
+                    return CMBlockBufferCopyDataBytes(blockBuffer, atOffset: 0, dataLength: byteLength, destination: dest)
+                }
+                guard status == kCMBlockBufferNoErr else {
+                    throw AcousticAnalysisError.audioReadFailed("CMBlockBufferCopyDataBytes failed (\(status)).")
+                }
+
+                totalSamplesRead += sampleCount
+                remainder.append(contentsOf: scratchChunk[0..<sampleCount])
+
+                var offset = 0
+                remainder.withUnsafeBufferPointer { buffer in
+                    guard let base = buffer.baseAddress else { return }
+                    while offset + frameSize <= buffer.count {
+                        var rms: Float = 0
+                        vDSP_rmsqv(base.advanced(by: offset), 1, &rms, vDSP_Length(frameSize))
+                        envelope.append(Self.rmsToDBFS(rms))
+                        offset += frameSize
+                    }
+                }
+                if offset > 0 {
+                    remainder.removeFirst(offset)
+                }
+                return true
             }
-            if offset > 0 {
-                remainder.removeFirst(offset)
-            }
+            try cancellationFlag.checkCancellation()
+            if !hasMore { break }
         }
 
         if reader.status == .failed {
@@ -762,10 +986,7 @@ public struct AcousticEditAnalyzer: Sendable {
             envelope.append(Self.rmsToDBFS(rms))
         }
 
-        let loadedDuration = (try? await asset.load(.duration).seconds) ?? 0
-        let sampleDuration = Double(totalSamplesRead) / Self.analysisSampleRate
-        let duration = sampleDuration > 0 ? sampleDuration : max(0, loadedDuration)
-        return (envelope, duration)
+        return (envelope, totalSamplesRead)
     }
 
     // MARK: - Utilities
@@ -776,14 +997,19 @@ public struct AcousticEditAnalyzer: Sendable {
         return min(0.0, max(silenceFloorDBFS, db))
     }
 
-    private static func isSingleWordFiller(_ text: String, fillerWords: Set<String>) -> Bool {
-        let norm = normalizeToken(text)
-        guard !norm.isEmpty else { return false }
-        return fillerWords.contains { normalizeToken($0) == norm }
+    private static func makeNormalizedFillerSet(from fillerWords: Set<String>) -> Set<String> {
+        var result = Set<String>()
+        result.reserveCapacity(fillerWords.count)
+        for word in fillerWords {
+            let normalized = normalizeToken(word)
+            if !normalized.isEmpty {
+                result.insert(normalized)
+            }
+        }
+        return result
     }
 
     private static func normalizeToken(_ raw: String) -> String {
-        let trimSet = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
-        return raw.trimmingCharacters(in: trimSet).lowercased()
+        raw.trimmingCharacters(in: tokenTrimCharacterSet).lowercased()
     }
 }

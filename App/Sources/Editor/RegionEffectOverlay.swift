@@ -232,7 +232,7 @@ struct RegionEffectOverlay: View {
             .onChanged { value in
                 guard size.width > 0, size.height > 0 else { return }
                 if activeGestureRect == nil {
-                    coordinator.beginUndoGroup()
+                    coordinator.beginUndoGroup(owner: .canvasRegionDrag)
                 }
                 let startRect = activeGestureRect ?? rect
                 activeGestureRect = startRect
@@ -246,7 +246,7 @@ struct RegionEffectOverlay: View {
             }
             .onEnded { _ in
                 activeGestureRect = nil
-                coordinator.commitUndoGroup()
+                coordinator.commitUndoGroup(owner: .canvasRegionDrag)
             }
     }
 
@@ -278,7 +278,7 @@ struct RegionEffectOverlay: View {
                     .onChanged { value in
                         guard size.width > 0, size.height > 0 else { return }
                         if activeGestureRect == nil {
-                            coordinator.beginUndoGroup()
+                            coordinator.beginUndoGroup(owner: .canvasRegionDrag)
                         }
                         let startRect = activeGestureRect ?? rect
                         activeGestureRect = startRect
@@ -294,7 +294,7 @@ struct RegionEffectOverlay: View {
                     }
                     .onEnded { _ in
                         activeGestureRect = nil
-                        coordinator.commitUndoGroup()
+                        coordinator.commitUndoGroup(owner: .canvasRegionDrag)
                     }
             )
     }

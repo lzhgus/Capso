@@ -360,13 +360,18 @@ public enum MP4Exporter {
         let effectiveDuration = max(0.001, totalAssetDuration)
         let trackRoles = await AudioMixHelper.resolveTrackRoles(for: audioTracks)
 
-        let effectiveDuckingRamps = await AudioMixHelper.resolveDuckingRamps(
-            asset: asset,
-            audioTracks: audioTracks,
-            trackRoles: trackRoles,
-            settings: audioMix,
-            providedRamps: duckingRamps
-        )
+        let effectiveDuckingRamps: [AudioVolumeRamp]
+        do {
+            effectiveDuckingRamps = try await AudioMixHelper.resolveDuckingRampsThrowing(
+                asset: asset,
+                audioTracks: audioTracks,
+                trackRoles: trackRoles,
+                settings: audioMix,
+                providedRamps: duckingRamps
+            )
+        } catch is CancellationError {
+            throw ExportError.cancelled
+        }
 
         let resolvedLoudnessDB: Double?
         if let loudnessGainDB {
@@ -379,13 +384,17 @@ public enum MP4Exporter {
                 duckingRamps: effectiveDuckingRamps,
                 totalDuration: totalAssetDuration
             )
-            resolvedLoudnessDB = await AudioMixHelper.measureLoudnessGainDB(
-                asset: asset,
-                audioTracks: audioTracks,
-                audioMix: prelim.audioMix,
-                targetDBFS: audioMix.targetLoudnessDBFS,
-                preGain: prelim.postMixGain
-            )
+            do {
+                resolvedLoudnessDB = try await AudioMixHelper.measureLoudnessGainDBThrowing(
+                    asset: asset,
+                    audioTracks: audioTracks,
+                    audioMix: prelim.audioMix,
+                    targetDBFS: audioMix.targetLoudnessDBFS,
+                    preGain: prelim.postMixGain
+                )
+            } catch is CancellationError {
+                throw ExportError.cancelled
+            }
         } else {
             resolvedLoudnessDB = nil
         }

@@ -384,6 +384,34 @@ struct S3CompatibleHTTPTests {
         #expect(hashed.hash == Self.sha256Hex(data))
     }
 
+    @Test("sha256File checks task cancellation and throws CancellationError")
+    func sha256FileChecksCancellation() async throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-sha-cancel-\(UUID().uuidString).bin")
+        try Data(repeating: 0xAA, count: 4096).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try S3CompatibleHTTP.sha256File(url)
+        }
+        do {
+            _ = try await task.value
+            Issue.record("Expected CancellationError")
+        } catch {
+            #expect(error is CancellationError)
+        }
+    }
+
+    @Test("ShareHTTP defaultSession configures finite request and resource timeouts")
+    func defaultSessionHasProductTimeouts() {
+        let config = ShareHTTP.defaultSession.configuration
+        #expect(config.timeoutIntervalForRequest == ShareHTTP.defaultRequestTimeout)
+        #expect(config.timeoutIntervalForResource == ShareHTTP.defaultResourceTimeout)
+        #expect(config.timeoutIntervalForResource < 24 * 60 * 60)
+        #expect(config.waitsForConnectivity == false)
+    }
+
     @Test("chunked file hash produces the same PUT signature as in-memory payload")
     func fileHashSignatureMatchesPayloadSignature() throws {
         let payload = Data(repeating: 0x5A, count: 4096)

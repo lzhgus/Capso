@@ -75,9 +75,14 @@ final class SelectionBorderWindow: NSPanel {
     func updateSelectionRect(_ newRect: CGRect) {
         currentSelectionRect = newRect
         let paddedRect = SelectionBorderGeometry.windowFrame(for: newRect)
-        setFrame(paddedRect, display: true)
-        borderView.frame = NSRect(origin: .zero, size: paddedRect.size)
-        borderView.needsDisplay = true
+        guard paddedRect != frame else { return }
+        if paddedRect.size == frame.size {
+            setFrameOrigin(paddedRect.origin)
+        } else {
+            setFrame(paddedRect, display: true)
+            borderView.frame = NSRect(origin: .zero, size: paddedRect.size)
+            borderView.needsDisplay = true
+        }
     }
 
     func show() { orderFrontRegardless() }

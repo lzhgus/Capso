@@ -28,11 +28,12 @@ struct AnnotationToolbar: View {
     let onCopy: () -> Void
     let onPin: () -> Void
     let dragThumbnail: NSImage
-    let onDragFileURL: () -> URL?
-    let onDragPreviewImage: () -> NSImage?
-    let onDragStarted: () -> Void
-    let onDragEnded: () -> Void
+    var dragController: AnnotationDragController? = nil
+    var onPrepareDrag: () -> Void = {}
+    let onDragStarted: (UUID) -> Void
+    let onDragEnded: (Bool, UUID) -> Void
     let isDragDisabled: Bool
+    var onSizeSliderEditingChanged: (Bool) -> Void = { _ in }
     let onCancel: () -> Void
     let onCrop: () -> Void
     var presets: [AnnotationStylePreset] = []
@@ -104,7 +105,8 @@ struct AnnotationToolbar: View {
                 Slider(
                     value: $lineWidth,
                     in: AnnotationToolbarChrome.sizeRange(for: currentTool, isFontSizeMode: isFontSizeMode),
-                    step: AnnotationToolbarChrome.sizeStep(for: currentTool, isFontSizeMode: isFontSizeMode)
+                    step: AnnotationToolbarChrome.sizeStep(for: currentTool, isFontSizeMode: isFontSizeMode),
+                    onEditingChanged: onSizeSliderEditingChanged
                 )
                 .frame(width: AnnotationToolbarChrome.sliderWidth)
                 .help(AnnotationToolbarChrome.sizeHelp(
@@ -251,13 +253,14 @@ struct AnnotationToolbar: View {
         ZStack {
             AnnotationToolbarIconFace(systemName: "hand.draw", isEnabled: !isDragDisabled)
 
-            QuickAccessDragSourceView(
+            AnnotationDragSourceView(
                 thumbnail: dragThumbnail,
                 dragImageSize: CGSize(width: 240, height: 160),
-                fileURLProvider: onDragFileURL,
-                dragImageProvider: onDragPreviewImage,
+                isDragDisabled: isDragDisabled,
+                dragController: dragController,
+                onPrepareDrag: onPrepareDrag,
                 onDragStarted: onDragStarted,
-                onDragEnded: { _ in onDragEnded() }
+                onDragEnded: onDragEnded
             )
             .frame(width: 30, height: 28)
             .disabled(isDragDisabled)
@@ -399,5 +402,410 @@ struct StrokePatternGlyph: View {
 
     var body: some View {
         Image(nsImage: Self.image(for: pattern))
+    }
+}
+
+/// Non-blocking drag handle for `AnnotationToolbar`.
+/// Starts asynchronous rendering + disk encoding on hover or mouseDown, never
+/// blocks `mouseDragged` on the main thread, and begins the AppKit dragging
+/// session as soon as the prepared file for the pressed revision is ready.
+struct AnnotationDragSourceView: NSViewRepresentable {
+    let thumbnail: NSImage
+    let dragImageSize: CGSize
+    let isDragDisabled: Bool
+    let dragController: AnnotationDragController?
+    let onPrepareDrag: () -> Void
+    let onDragStarted: (UUID) -> Void
+    let onDragEnded: (Bool, UUID) -> Void
+
+    func makeNSView(context: Context) -> AnnotationDragSourceNSView {
+        let view = AnnotationDragSourceNSView(
+            thumbnail: thumbnail,
+            dragImageSize: dragImageSize,
+            isDragDisabled: isDragDisabled,
+            dragController: dragController,
+            onPrepareDrag: onPrepareDrag,
+            onDragStarted: onDragStarted,
+            onDragEnded: onDragEnded
+        )
+        bindControllerCallback(view)
+        return view
+    }
+
+    func updateNSView(_ nsView: AnnotationDragSourceNSView, context: Context) {
+        nsView.thumbnail = thumbnail
+        nsView.dragImageSize = dragImageSize
+        nsView.isDragDisabled = isDragDisabled
+        nsView.dragController = dragController
+        nsView.onPrepareDrag = onPrepareDrag
+        nsView.onDragStarted = onDragStarted
+        nsView.onDragEnded = onDragEnded
+        bindControllerCallback(nsView)
+        if let ready = dragController?.readyDragForCurrentRevision() {
+            nsView.tryCompletePendingDrag(with: ready)
+        }
+    }
+
+    private func bindControllerCallback(_ view: AnnotationDragSourceNSView) {
+        dragController?.onPreparedReady = { [weak view] payload in
+            view?.tryCompletePendingDrag(with: payload)
+        }
+    }
+}
+
+@MainActor
+final class AnnotationDragSourceNSView: NSView, NSDraggingSource {
+    private static let dragStartThreshold: CGFloat = 4
+
+    var thumbnail: NSImage
+    var dragImageSize: CGSize
+    var isDragDisabled: Bool {
+        didSet {
+            if isDragDisabled {
+                clearPressState()
+            }
+        }
+    }
+    weak var dragController: AnnotationDragController?
+    var onPrepareDrag: () -> Void
+    var onDragStarted: (UUID) -> Void
+    var onDragEnded: (Bool, UUID) -> Void
+
+    /// Injectable for unit tests that synthesize mouse events without physical hardware button state.
+    internal var isPrimaryMouseButtonPressed: () -> Bool = {
+        (NSEvent.pressedMouseButtons & 1) != 0
+    }
+
+    /// Injectable hook for unit tests to observe drag session initiation without entering AppKit's nested drag loop.
+    /// Returns `true` when the session started, or `false` to simulate a failed start and exercise rollback.
+    internal var beginDragSessionHandler: ((AnnotationDragController.PreparedDrag, NSEvent, NSImage) -> Bool)?
+
+    internal var isDraggingActive: Bool { isDragging }
+    internal var currentActiveDragFileID: UUID? { activeDragFileID }
+    internal var hasPendingPressState: Bool {
+        mouseDownEvent != nil || mouseDownRevision != nil || pendingDragStart
+    }
+
+    private final class WeakImageBox {
+        weak var image: NSImage?
+        init(_ image: NSImage) { self.image = image }
+    }
+
+    private struct CachedDragPreview {
+        let source: WeakImageBox
+        let size: CGSize
+        let scale: CGFloat
+        let image: NSImage
+    }
+
+    private var mouseDownEvent: NSEvent?
+    private var mouseDownRevision: Int?
+    private var pendingDragStart = false
+    private var isDragging = false
+    private var activeDragFileID: UUID?
+    private var cachedDragPreview: CachedDragPreview?
+
+    init(
+        thumbnail: NSImage,
+        dragImageSize: CGSize,
+        isDragDisabled: Bool,
+        dragController: AnnotationDragController?,
+        onPrepareDrag: @escaping () -> Void,
+        onDragStarted: @escaping (UUID) -> Void,
+        onDragEnded: @escaping (Bool, UUID) -> Void
+    ) {
+        self.thumbnail = thumbnail
+        self.dragImageSize = dragImageSize
+        self.isDragDisabled = isDragDisabled
+        self.dragController = dragController
+        self.onPrepareDrag = onPrepareDrag
+        self.onDragStarted = onDragStarted
+        self.onDragEnded = onDragEnded
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var acceptsFirstResponder: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas {
+            removeTrackingArea(area)
+        }
+        addTrackingArea(NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        ))
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            clearPressState()
+        }
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        guard !isDragDisabled else { return }
+        onPrepareDrag()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard !isDragDisabled, !isDragging else { return }
+        mouseDownEvent = event
+        mouseDownRevision = dragController?.revision ?? 0
+        pendingDragStart = false
+        onPrepareDrag()
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard !isDragDisabled,
+              !isDragging,
+              let downEvent = mouseDownEvent,
+              let downRevision = mouseDownRevision else {
+            return
+        }
+        guard dragDistance(from: downEvent, to: event) >= Self.dragStartThreshold else {
+            return
+        }
+        let currentRevision = dragController?.revision ?? downRevision
+        guard currentRevision == downRevision else {
+            clearPressState()
+            return
+        }
+
+        if let ready = dragController?.readyDragForCurrentRevision(),
+           ready.revision == downRevision {
+            clearPressState()
+            beginDrag(for: ready, from: downEvent)
+            return
+        }
+
+        // File is still rendering/encoding off the main thread. Remember drag
+        // intent without blocking the UI thread; `tryCompletePendingDrag` will
+        // launch the drag session once ready if the press and revision still match.
+        pendingDragStart = true
+        onPrepareDrag()
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        clearPressState()
+    }
+
+    func tryCompletePendingDrag(with payload: AnnotationDragController.PreparedDrag) {
+        guard pendingDragStart else { return }
+
+        guard !isDragDisabled,
+              !isDragging,
+              let downEvent = mouseDownEvent,
+              let downRevision = mouseDownRevision,
+              let window,
+              window.isVisible,
+              isPrimaryMouseButtonPressed(),
+              (dragController?.revision ?? downRevision) == downRevision,
+              payload.revision == downRevision else {
+            clearPressState()
+            return
+        }
+        clearPressState()
+        beginDrag(for: payload, from: downEvent)
+    }
+
+    private func clearPressState() {
+        mouseDownEvent = nil
+        mouseDownRevision = nil
+        pendingDragStart = false
+    }
+
+    func draggingSession(
+        _ session: NSDraggingSession,
+        sourceOperationMaskFor context: NSDraggingContext
+    ) -> NSDragOperation {
+        .copy
+    }
+
+    func ignoreModifierKeys(for session: NSDraggingSession) -> Bool { true }
+
+    func draggingSession(
+        _ session: NSDraggingSession,
+        endedAt screenPoint: NSPoint,
+        operation: NSDragOperation
+    ) {
+        completeDragSession(didDrop: !operation.isEmpty)
+    }
+
+    internal func completeDragSession(didDrop: Bool) {
+        guard isDragging, let fileID = activeDragFileID else { return }
+        isDragging = false
+        activeDragFileID = nil
+        onDragEnded(didDrop, fileID)
+    }
+
+    private func beginDrag(for payload: AnnotationDragController.PreparedDrag, from event: NSEvent) {
+        guard !isDragging,
+              !isDragDisabled,
+              let window,
+              window.isVisible else {
+            return
+        }
+
+        let preview = dragImage(previewImage: payload.thumbnail)
+
+        // Pre-register active drag state identically across production and test
+        // paths before calling into AppKit so synchronous reentrant teardown
+        // callbacks see consistent ownership and cannot be dropped or clobbered.
+        isDragging = true
+        activeDragFileID = payload.fileID
+        onDragStarted(payload.fileID)
+
+        // Roll back if `onDragStarted` reentrantly disabled dragging, hid/closed
+        // the window, or ended the session.
+        guard isDragging,
+              activeDragFileID == payload.fileID,
+              !isDragDisabled,
+              self.window === window,
+              window.isVisible else {
+            rollbackDragSessionIfStillActive(fileID: payload.fileID)
+            return
+        }
+
+        if let beginDragSessionHandler {
+            let started = beginDragSessionHandler(payload, event, preview)
+            if !started {
+                rollbackDragSessionIfStillActive(fileID: payload.fileID)
+            }
+            return
+        }
+
+        let draggingItem = NSDraggingItem(pasteboardWriter: payload.fileURL as NSURL)
+        draggingItem.setDraggingFrame(draggingFrame, contents: preview)
+
+        let session = beginDraggingSession(with: [draggingItem], event: event, source: self)
+        session.animatesToStartingPositionsOnCancelOrFail = true
+        session.draggingFormation = .none
+    }
+
+    private func rollbackDragSessionIfStillActive(fileID: UUID) {
+        guard isDragging, activeDragFileID == fileID else { return }
+        isDragging = false
+        activeDragFileID = nil
+        onDragEnded(false, fileID)
+    }
+
+    private var draggingFrame: NSRect {
+        let size = NSSize(width: dragImageSize.width, height: dragImageSize.height)
+        let origin = NSPoint(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2)
+        return NSRect(origin: origin, size: size)
+    }
+
+    private func dragImage(previewImage: NSImage) -> NSImage {
+        let scale = max(1, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2)
+        if let cached = cachedDragPreview,
+           let cachedSource = cached.source.image,
+           cachedSource === previewImage,
+           cached.size == dragImageSize,
+           cached.scale == scale {
+            return cached.image
+        }
+
+        let size = NSSize(width: dragImageSize.width, height: dragImageSize.height)
+        let rendered = renderDragImage(previewImage: previewImage, size: size, scale: scale)
+        cachedDragPreview = CachedDragPreview(
+            source: WeakImageBox(previewImage),
+            size: dragImageSize,
+            scale: scale,
+            image: rendered
+        )
+        return rendered
+    }
+
+    private func renderDragImage(previewImage: NSImage, size: NSSize, scale: CGFloat) -> NSImage {
+        let pixelWidth = max(1, Int((size.width * scale).rounded()))
+        let pixelHeight = max(1, Int((size.height * scale).rounded()))
+
+        if let cgPreview = previewImage.cgImage(forProposedRect: nil, context: nil, hints: nil),
+           let context = CGContext(
+               data: nil,
+               width: pixelWidth,
+               height: pixelHeight,
+               bitsPerComponent: 8,
+               bytesPerRow: pixelWidth * 4,
+               space: CGColorSpaceCreateDeviceRGB(),
+               bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+           ) {
+            context.scaleBy(x: scale, y: scale)
+            let rect = CGRect(origin: .zero, size: size)
+            let clipPath = CGPath(roundedRect: rect, cornerWidth: 7, cornerHeight: 7, transform: nil)
+            context.addPath(clipPath)
+            context.clip()
+
+            context.setFillColor(CGColor(gray: 0, alpha: 0.12))
+            context.fill(rect)
+
+            context.interpolationQuality = .medium
+            let drawRect = aspectFitRect(for: previewImage.size, in: rect)
+            context.draw(cgPreview, in: drawRect)
+
+            context.setStrokeColor(CGColor(gray: 0, alpha: 0.18))
+            context.setLineWidth(1)
+            context.addPath(clipPath)
+            context.strokePath()
+
+            if let output = context.makeImage() {
+                return NSImage(cgImage: output, size: size)
+            }
+        }
+
+        return NSImage(size: size, flipped: false) { rect in
+            let clipPath = NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7)
+            clipPath.addClip()
+
+            NSColor.black.withAlphaComponent(0.12).setFill()
+            rect.fill()
+
+            previewImage.draw(
+                in: self.aspectFitRect(for: previewImage.size, in: rect),
+                from: .zero,
+                operation: .sourceOver,
+                fraction: 1,
+                respectFlipped: true,
+                hints: [.interpolation: NSImageInterpolation.medium]
+            )
+
+            NSColor.black.withAlphaComponent(0.18).setStroke()
+            clipPath.lineWidth = 1
+            clipPath.stroke()
+            return true
+        }
+    }
+
+    private func aspectFitRect(for imageSize: NSSize, in bounds: NSRect) -> NSRect {
+        guard imageSize.width > 0, imageSize.height > 0 else { return bounds }
+        let scale = min(bounds.width / imageSize.width, bounds.height / imageSize.height)
+        let size = NSSize(width: imageSize.width * scale, height: imageSize.height * scale)
+        return NSRect(
+            x: bounds.midX - size.width / 2,
+            y: bounds.midY - size.height / 2,
+            width: size.width,
+            height: size.height
+        )
+    }
+
+    private func dragDistance(from startEvent: NSEvent, to currentEvent: NSEvent) -> CGFloat {
+        let start = startEvent.locationInWindow
+        let current = currentEvent.locationInWindow
+        let dx = current.x - start.x
+        let dy = current.y - start.y
+        return sqrt(dx * dx + dy * dy)
     }
 }

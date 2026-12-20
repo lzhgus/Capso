@@ -7,6 +7,7 @@ struct CropAreaView: NSViewRepresentable {
     let zoomScale: CGFloat
     let aspectRatio: CGFloat?
     let snapEnabled: Bool
+    var isInteractionDisabled: Bool = false
     /// Called with the rect that was in effect BEFORE the gesture. The owner
     /// uses it to push a single undo entry per drag.
     var onDragEnded: ((CGRect) -> Void)?
@@ -25,6 +26,7 @@ struct CropAreaView: NSViewRepresentable {
         view.cropRect = cropRect
         view.aspectRatio = aspectRatio
         view.snapEnabled = snapEnabled
+        view.isInteractionDisabled = isInteractionDisabled
         view.onCropRectChanged = { [weak coordinator] newRect in
             guard let coordinator else { return }
             coordinator.pendingDispatchedCount += 1
@@ -48,10 +50,21 @@ struct CropAreaView: NSViewRepresentable {
     func updateNSView(_ nsView: CropAreaNSView, context: Context) {
         let coordinator = context.coordinator
         coordinator.parent = self
-        nsView.imageSize = imageSize
-        nsView.zoomScale = zoomScale
-        nsView.aspectRatio = aspectRatio
-        nsView.snapEnabled = snapEnabled
+        if nsView.imageSize != imageSize {
+            nsView.imageSize = imageSize
+        }
+        if nsView.zoomScale != zoomScale {
+            nsView.zoomScale = zoomScale
+        }
+        if nsView.aspectRatio != aspectRatio {
+            nsView.aspectRatio = aspectRatio
+        }
+        if nsView.snapEnabled != snapEnabled {
+            nsView.snapEnabled = snapEnabled
+        }
+        if nsView.isInteractionDisabled != isInteractionDisabled {
+            nsView.isInteractionDisabled = isInteractionDisabled
+        }
         nsView.onCommitRequested = onCommit
         nsView.onCancelRequested = onCancel
         // Never overwrite `nsView.cropRect` backwards with stale N-1 SwiftUI

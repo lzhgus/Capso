@@ -23,6 +23,10 @@ final class CaptureCoordinator {
     private var windowEnumerationTask: Task<Void, Never>?
     private var selectionGeneration: UInt64 = 0
     private var clipboardWriteGeneration: UInt64 = 0
+    @ObservationIgnored private var clipboardPinTask: Task<Void, Never>?
+    @ObservationIgnored private var clipboardPinGeneration: UInt64 = 0
+    @ObservationIgnored private var clipboardEditTask: Task<Void, Never>?
+    @ObservationIgnored private var clipboardEditGeneration: UInt64 = 0
     let previewStack: CaptureResultStack
     private var quickAccessWindows: [QuickAccessWindow] {
         previewStack.panels.compactMap { $0 as? QuickAccessWindow }
@@ -69,11 +73,25 @@ final class CaptureCoordinator {
             || isOpeningSubtitles
     }
 
-    var lastCaptureResult: CaptureResult?
+    struct LastCaptureMetadata: Equatable, Sendable {
+        let mode: CaptureMode
+        let captureRect: CGRect
+        let pixelSize: CGSize
+    }
+
+    private(set) var lastCaptureMetadata: LastCaptureMetadata?
     var ocrCoordinator: OCRCoordinator?
     var translationCoordinator: TranslationCoordinator?
     var recordingCoordinator: RecordingCoordinator?
     var shareCoordinator: ShareCoordinator?
+
+    private func recordLastCaptureMetadata(for result: CaptureResult) {
+        lastCaptureMetadata = LastCaptureMetadata(
+            mode: result.mode,
+            captureRect: result.captureRect,
+            pixelSize: CGSize(width: result.image.width, height: result.image.height)
+        )
+    }
 
     /// Post-capture action override. When set, ignores Settings toggles.
     private(set) var pendingAction: PostCaptureAction = .default
@@ -184,6 +202,29 @@ final class CaptureCoordinator {
         return snapshot
     }
 
+    nonisolated static func shouldApplyTimestamp(
+        for action: PostCaptureAction,
+        options: ScreenshotTimestampOptions
+    ) -> Bool {
+        action != .ocr && action != .translate && options.isEnabled
+    }
+
+    nonisolated private static func replacingImage(
+        _ result: CaptureResult,
+        with image: CGImage
+    ) -> CaptureResult {
+        CaptureResult(
+            image: image,
+            mode: result.mode,
+            captureRect: result.captureRect,
+            windowName: result.windowName,
+            appName: result.appName,
+            appBundleIdentifier: result.appBundleIdentifier,
+            timestamp: result.timestamp,
+            displayID: result.displayID
+        )
+    }
+
     nonisolated private static func timestampedResultIfNeeded(
         _ result: CaptureResult,
         options: ScreenshotTimestampOptions
@@ -197,16 +238,7 @@ final class CaptureCoordinator {
             return result
         }
 
-        return CaptureResult(
-            image: image,
-            mode: result.mode,
-            captureRect: result.captureRect,
-            windowName: result.windowName,
-            appName: result.appName,
-            appBundleIdentifier: result.appBundleIdentifier,
-            timestamp: result.timestamp,
-            displayID: result.displayID
-        )
+        return replacingImage(result, with: image)
     }
 
     private func timestampedResultIfNeeded(_ result: CaptureResult) -> CaptureResult {
@@ -264,56 +296,82 @@ final class CaptureCoordinator {
     }
 
     func pinFromClipboard(pasteboard: NSPasteboard = .general) {
+        clipboardPinTask?.cancel()
+        clipboardPinGeneration &+= 1
+        let generation = clipboardPinGeneration
         let screen = NSScreen.screens.first {
             NSMouseInRect(NSEvent.mouseLocation, $0.frame, false)
         } ?? NSScreen.main
+        let visibleFrame = screen?.visibleFrame
+        let anchorFrame = screen?.frame
+        nonisolated(unsafe) let targetPasteboard = pasteboard
 
-        switch ClipboardPinContentReader.render(
-            from: pasteboard,
-            visibleFrame: screen?.visibleFrame
-        ) {
-        case let .image(image):
-            pinRenderedImage(
-                image,
-                anchor: screen?.frame,
-                sourceAppName: String(localized: "Clipboard"),
-                activatesApp: false
+        clipboardPinTask = Task { @MainActor [weak self] in
+            let result = await ClipboardPinContentReader.renderAsync(
+                from: targetPasteboard,
+                visibleFrame: visibleFrame
             )
-        case .tooLarge:
-            showToast(
-                String(localized: "Clipboard content is too large to pin"),
-                icon: "exclamationmark.triangle",
-                iconColor: .systemYellow
-            )
-        case .unsupported:
-            showToast(
-                String(localized: "No supported content found on clipboard"),
-                icon: "doc.on.clipboard",
-                iconColor: .systemYellow
-            )
+            guard !Task.isCancelled, let self, self.clipboardPinGeneration == generation else { return }
+            self.clipboardPinTask = nil
+            switch result {
+            case let .image(image):
+                self.pinRenderedImage(
+                    image,
+                    anchor: anchorFrame,
+                    sourceAppName: String(localized: "Clipboard"),
+                    activatesApp: false
+                )
+            case .tooLarge:
+                self.showToast(
+                    String(localized: "Clipboard content is too large to pin"),
+                    icon: "exclamationmark.triangle",
+                    iconColor: .systemYellow
+                )
+            case .unsupported:
+                self.showToast(
+                    String(localized: "No supported content found on clipboard"),
+                    icon: "doc.on.clipboard",
+                    iconColor: .systemYellow
+                )
+            }
         }
     }
 
-    func editClipboardImage() {
-        guard let image = ClipboardImageReader.image() else {
-            showToast(
-                String(localized: "No image found on clipboard"),
-                icon: "photo.on.rectangle.angled",
-                iconColor: .systemYellow
-            )
-            return
-        }
-
+    func editClipboardImage(pasteboard: NSPasteboard = .general) {
+        clipboardEditTask?.cancel()
+        clipboardEditGeneration &+= 1
+        let generation = clipboardEditGeneration
         let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }
             ?? NSScreen.main
-        let result = CaptureResult(
-            image: image,
-            mode: .area,
-            captureRect: CGRect(x: 0, y: 0, width: image.width, height: image.height),
-            appName: String(localized: "Clipboard"),
-            displayID: screen?.displayID ?? CGMainDisplayID()
-        )
-        openAnnotationEditor(result, anchorScreen: screen)
+        nonisolated(unsafe) let targetPasteboard = pasteboard
+
+        clipboardEditTask = Task { @MainActor [weak self] in
+            let image = await ClipboardImageReader.imageAsync(from: targetPasteboard)
+            guard !Task.isCancelled, let self, self.clipboardEditGeneration == generation else { return }
+            self.clipboardEditTask = nil
+            guard let image else {
+                self.showToast(
+                    String(localized: "No image found on clipboard"),
+                    icon: "photo.on.rectangle.angled",
+                    iconColor: .systemYellow
+                )
+                return
+            }
+
+            let result = CaptureResult(
+                image: image,
+                mode: .area,
+                captureRect: CGRect(x: 0, y: 0, width: image.width, height: image.height),
+                appName: String(localized: "Clipboard"),
+                displayID: screen?.displayID ?? CGMainDisplayID()
+            )
+            self.openAnnotationEditor(result, anchorScreen: screen)
+        }
+    }
+
+    func waitForClipboardTasksForTesting() async {
+        await clipboardPinTask?.value
+        await clipboardEditTask?.value
     }
 
     /// Test seam — injected by tests so no real NSOpenPanel appears.
@@ -609,9 +667,21 @@ final class CaptureCoordinator {
                 }.value
             }) {
                 let fullScreenRect = CGRect(origin: .zero, size: screenFrameSize)
-                let outputImage = targetScreen.flatMap {
-                    self.cursorCompositedIfNeeded(on: image, selectionRect: fullScreenRect, screen: $0)
-                } ?? image
+                let cursorSnapshot = targetScreen.flatMap {
+                    self.captureCursorSnapshotIfNeeded(
+                        selectionRect: fullScreenRect,
+                        screen: $0,
+                        targetPixelSize: CGSize(width: image.width, height: image.height)
+                    )
+                }
+                let outputImage: CGImage
+                if let cursorSnapshot {
+                    outputImage = await Task.detached(priority: .userInitiated) {
+                        CaptureImageProcessing.compositeCursor(cursorSnapshot, onto: image)
+                    }.value
+                } else {
+                    outputImage = image
+                }
                 let result = CaptureResult(
                     image: outputImage,
                     mode: .fullscreen,
@@ -720,8 +790,24 @@ final class CaptureCoordinator {
                         rect: rect, screenSize: screen.frame.size, frozenImage: frozenImage
                     )
                     captureRect = selection.captureRect
+                    let preparedFirstFrame: CGImage?
+                    if let firstFrame = selection.firstFrame, let frozenImage {
+                        let (parentArea, overflow) = frozenImage.width.multipliedReportingOverflow(
+                            by: frozenImage.height
+                        )
+                        let resolvedParentArea = overflow ? nil : parentArea
+                        preparedFirstFrame = await Task.detached(priority: .userInitiated) {
+                            CaptureImageProcessing.compactImageIfNeeded(
+                                firstFrame,
+                                parentPixelArea: resolvedParentArea
+                            )
+                        }.value
+                    } else {
+                        preparedFirstFrame = selection.firstFrame
+                    }
                     session = try await SubtitleSession(
-                        source: .screen(displayID: displayID, selection: selection), firstFrame: selection.firstFrame
+                        source: .screen(displayID: displayID, selection: selection),
+                        firstFrame: preparedFirstFrame
                     )
                     sourceApp = app
                 case .video(let url):
@@ -756,7 +842,7 @@ final class CaptureCoordinator {
                         ) {
                             throw CocoaError(.fileWriteUnknown)
                         }
-                        self.lastCaptureResult = result
+                        self.recordLastCaptureMetadata(for: result)
                     }
                 }
                 subtitleWindow = window
@@ -1615,8 +1701,12 @@ final class CaptureCoordinator {
                         areaSelected(rect, screen, frozenImage)
                         dismissOutgoing()
                     }
-                } else if let result = self.frozenAreaResult(rect: rect, screen: screen, frozenImage: frozenImage) {
-                    self.handleCaptureResult(result, onDestinationPresented: dismissOutgoing)
+                } else if let prepared = self.frozenAreaResult(rect: rect, screen: screen, frozenImage: frozenImage) {
+                    self.handleCaptureResult(
+                        prepared.result,
+                        imagePreparation: prepared.imagePreparation,
+                        onDestinationPresented: dismissOutgoing
+                    )
                 } else {
                     dismissOutgoing()
                 }
@@ -1626,12 +1716,16 @@ final class CaptureCoordinator {
                 didCommitSelection = true
                 self.lockSelectionOverlaysForHandoff()
                 if Self.shouldUseFrozenWindowCapture(windowLayer: window.windowLayer),
-                   let result = self.frozenWindowResult(
+                   let prepared = self.frozenWindowResult(
                        window: window,
                        screen: screen,
                        frozenImage: frozenImage
                    ) {
-                    self.handleCaptureResult(result, onDestinationPresented: dismissOutgoing)
+                    self.handleCaptureResult(
+                        prepared.result,
+                        imagePreparation: prepared.imagePreparation,
+                        onDestinationPresented: dismissOutgoing
+                    )
                 } else {
                     self.dismissOverlay()
                     self.performWindowCapture(windowID: window.id)
@@ -2175,7 +2269,7 @@ final class CaptureCoordinator {
             onProgress: { [weak self] progress in
                 schedule { [weak self] in
                     guard let self, self.scrollCaptureController === controller,
-                          let image = controller.currentPreviewImage else { return }
+                          let image = progress.previewImage ?? controller.currentPreviewImage else { return }
                     self.longCaptureOverlay?.model.updatePreview(
                         image: image, height: progress.currentHeight, frameCount: progress.frameCount
                     )
@@ -2276,6 +2370,11 @@ final class CaptureCoordinator {
         }
     }
 
+    private struct PreparedFrozenCapture {
+        let result: CaptureResult
+        let imagePreparation: (@Sendable (CGImage) -> CGImage)?
+    }
+
     private func handleFrozenAllInOneAction(
         rect: CGRect,
         screen: NSScreen,
@@ -2286,7 +2385,7 @@ final class CaptureCoordinator {
             return true
         }
         guard let frozenImage,
-              let result = frozenAreaResult(rect: rect, screen: screen, frozenImage: frozenImage) else {
+              let prepared = frozenAreaResult(rect: rect, screen: screen, frozenImage: frozenImage) else {
             return false
         }
 
@@ -2295,7 +2394,11 @@ final class CaptureCoordinator {
         let dismissOutgoing = makeOutgoingAllInOneDismissHandler()
         settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
         pendingAction = action
-        handleCaptureResult(result, onDestinationPresented: dismissOutgoing)
+        handleCaptureResult(
+            prepared.result,
+            imagePreparation: prepared.imagePreparation,
+            onDestinationPresented: dismissOutgoing
+        )
         return true
     }
 
@@ -2303,7 +2406,7 @@ final class CaptureCoordinator {
         rect: CGRect,
         screen: NSScreen,
         frozenImage: CGImage
-    ) -> CaptureResult? {
+    ) -> PreparedFrozenCapture? {
         let cropRect = CaptureDisplayGeometry.frozenImageCropRect(
             screenLocalRect: rect,
             screenSize: screen.frame.size,
@@ -2320,25 +2423,48 @@ final class CaptureCoordinator {
             width: rect.width,
             height: rect.height
         )
-        let image = cursorCompositedIfNeeded(
-            on: cropped,
+        let cursorSnapshot = captureCursorSnapshotIfNeeded(
             selectionRect: rect,
-            screen: screen
-        ) ?? cropped
+            screen: screen,
+            targetPixelSize: CGSize(width: cropped.width, height: cropped.height)
+        )
+        let (parentArea, overflow) = frozenImage.width.multipliedReportingOverflow(by: frozenImage.height)
+        let resolvedParentArea = overflow ? nil : parentArea
+        let needsCompact = CaptureImageProcessing.shouldCompact(
+            cropWidth: cropped.width,
+            cropHeight: cropped.height,
+            parentPixelArea: resolvedParentArea
+        )
 
-        return CaptureResult(
-            image: image,
+        let imagePreparation: (@Sendable (CGImage) -> CGImage)?
+        if cursorSnapshot != nil || needsCompact {
+            // Single background rasterization pass handles both compact parent-image
+            // decoupling and optional cursor compositing off the main actor.
+            imagePreparation = { image in
+                CaptureImageProcessing.compactImageIfNeeded(
+                    image,
+                    parentPixelArea: resolvedParentArea,
+                    cursorOverlay: cursorSnapshot
+                )
+            }
+        } else {
+            imagePreparation = nil
+        }
+
+        let result = CaptureResult(
+            image: cropped,
             mode: .area,
             captureRect: captureRect,
             displayID: screen.displayID
         )
+        return PreparedFrozenCapture(result: result, imagePreparation: imagePreparation)
     }
 
     private func frozenWindowResult(
         window: WindowInfo,
         screen: NSScreen,
         frozenImage: CGImage
-    ) -> CaptureResult? {
+    ) -> PreparedFrozenCapture? {
         let displayBounds = CGDisplayBounds(screen.displayID)
         let displayLocalRect = CaptureDisplayGeometry.displayLocalRect(
             fromGlobalTopLeftRect: window.frame,
@@ -2368,8 +2494,8 @@ final class CaptureCoordinator {
             return nil
         }
 
-        return CaptureResult(
-            image: frozenResult.image,
+        let result = CaptureResult(
+            image: frozenResult.result.image,
             mode: .window,
             captureRect: window.frame,
             windowName: window.title,
@@ -2377,56 +2503,24 @@ final class CaptureCoordinator {
             appBundleIdentifier: window.appBundleIdentifier,
             displayID: screen.displayID
         )
+        return PreparedFrozenCapture(result: result, imagePreparation: frozenResult.imagePreparation)
     }
 
-    private func cursorCompositedIfNeeded(
-        on image: CGImage,
+    private func captureCursorSnapshotIfNeeded(
         selectionRect: CGRect,
-        screen: NSScreen
-    ) -> CGImage? {
-        guard settings.screenshotShowsCursor else { return image }
+        screen: NSScreen,
+        targetPixelSize: CGSize
+    ) -> CaptureImageProcessing.CursorOverlaySnapshot? {
+        guard settings.screenshotShowsCursor else { return nil }
 
         let mouseLocation = NSEvent.mouseLocation
-        guard screen.frame.contains(mouseLocation) else { return image }
+        guard screen.frame.contains(mouseLocation) else { return nil }
 
         let screenLocalMouse = CGPoint(
             x: mouseLocation.x - screen.frame.minX,
             y: mouseLocation.y - screen.frame.minY
         )
-        guard selectionRect.contains(screenLocalMouse) else { return image }
-
-        return Self.compositeCursor(
-            on: image,
-            cursorLocation: screenLocalMouse,
-            selectionRect: selectionRect
-        )
-    }
-
-    private static func compositeCursor(
-        on image: CGImage,
-        cursorLocation: CGPoint,
-        selectionRect: CGRect
-    ) -> CGImage? {
-        let width = image.width
-        let height = image.height
-        guard width > 0, height > 0, selectionRect.width > 0, selectionRect.height > 0 else {
-            return nil
-        }
-
-        guard let context = CGContext(
-            data: nil,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
-            return nil
-        }
-
-        let canvasRect = CGRect(x: 0, y: 0, width: width, height: height)
-        context.draw(image, in: canvasRect)
+        guard selectionRect.contains(screenLocalMouse) else { return nil }
 
         let cursor = NSCursor.arrow
         var cursorImageRect = NSRect(origin: .zero, size: cursor.image.size)
@@ -2435,26 +2529,17 @@ final class CaptureCoordinator {
             context: nil,
             hints: nil
         ) else {
-            return context.makeImage()
+            return nil
         }
 
-        let scaleX = CGFloat(width) / selectionRect.width
-        let scaleY = CGFloat(height) / selectionRect.height
-        let cursorSize = cursor.image.size
-        let cursorWidth = cursorSize.width * scaleX
-        let cursorHeight = cursorSize.height * scaleY
-        let pointX = (cursorLocation.x - selectionRect.minX) * scaleX
-        let pointY = (cursorLocation.y - selectionRect.minY) * scaleY
-        let hotSpot = cursor.hotSpot
-        let drawRect = CGRect(
-            x: pointX - hotSpot.x * scaleX,
-            y: pointY - (cursorSize.height - hotSpot.y) * scaleY,
-            width: cursorWidth,
-            height: cursorHeight
+        return CaptureImageProcessing.CursorOverlaySnapshot.make(
+            cursorImage: cursorImage,
+            cursorSize: cursor.image.size,
+            hotSpot: cursor.hotSpot,
+            cursorLocation: screenLocalMouse,
+            selectionRect: selectionRect,
+            targetPixelSize: targetPixelSize
         )
-
-        context.draw(cursorImage, in: drawRect)
-        return context.makeImage()
     }
 
     static func shouldDeferDismissalUntilDestinationPresented(
@@ -2473,6 +2558,7 @@ final class CaptureCoordinator {
     func handleCaptureResult(
         _ capturedResult: CaptureResult,
         metadataSnapshot: CaptureMetadataSnapshot? = nil,
+        imagePreparation: (@Sendable (CGImage) -> CGImage)? = nil,
         onDestinationPresented: (@MainActor () -> Void)? = nil
     ) {
         let deadline: Date?
@@ -2501,10 +2587,16 @@ final class CaptureCoordinator {
         if action == .clipboard, capturePasteboard !== NSPasteboard.general {
             // Preserve synchronous pasteboard inspection for tests injecting a
             // private NSPasteboard into CaptureCoordinator.
-            deliverCaptureResult(result, action: action, onDestinationPresented: onDestinationPresented)
+            let preparedResult = imagePreparation.map { Self.replacingImage(result, with: $0(result.image)) } ?? result
+            deliverCaptureResult(preparedResult, action: action, onDestinationPresented: onDestinationPresented)
             return
         }
-        deliverCaptureResultAsync(result, action: action, onDestinationPresented: onDestinationPresented)
+        deliverCaptureResultAsync(
+            result,
+            action: action,
+            imagePreparation: imagePreparation,
+            onDestinationPresented: onDestinationPresented
+        )
     }
 
     @discardableResult
@@ -2513,7 +2605,14 @@ final class CaptureCoordinator {
         action: PostCaptureAction,
         captureID: UUID = UUID(),
         dragFileStore: QuickAccessDragFileStore = .shared,
+        imagePreparation: (@Sendable (CGImage) -> CGImage)? = nil,
         onDestinationPresented: (@MainActor () -> Void)? = nil,
+        renderTimestamp: @escaping @Sendable (
+            CaptureResult,
+            ScreenshotTimestampOptions
+        ) -> CaptureResult = { result, options in
+            CaptureCoordinator.timestampedResultIfNeeded(result, options: options)
+        },
         prepareDelivery: @escaping @Sendable (
             CaptureResult,
             UUID,
@@ -2522,7 +2621,9 @@ final class CaptureCoordinator {
             CaptureCoordinator.prepareDeliveryPayload(for: result, captureID: captureID, config: config)
         }
     ) -> Task<Void, Never> {
-        lastCaptureResult = result
+        if imagePreparation == nil {
+            recordLastCaptureMetadata(for: result)
+        }
 
         if settings.playShutterSound, action.playsShutterSound {
             Self.shutterSound?.stop()
@@ -2530,11 +2631,12 @@ final class CaptureCoordinator {
         }
 
         let timestampOptions = settings.screenshotTimestampOptions
+        let appliesTimestamp = Self.shouldApplyTimestamp(for: action, options: timestampOptions)
         let beautifyStyle = resolvedBeautifyStyle(for: action)
-        let needsImageTransform = timestampOptions.isEnabled || beautifyStyle != nil
+        let needsImageTransform = appliesTimestamp || beautifyStyle != nil || imagePreparation != nil
 
         // Fast path for immediate UI-only actions that need no image encoding
-        // or disk I/O (and no timestamp/beautify transform).
+        // or disk I/O (and no timestamp/beautify/compact/cursor transform).
         if !needsImageTransform {
             switch action {
             case .annotate:
@@ -2570,7 +2672,8 @@ final class CaptureCoordinator {
 
         let deliveryConfig = currentDeliveryConfiguration()
         let showPreview = settings.screenshotShowPreview
-        let shouldAutoUpload = settings.cloudShareAutoUploadEnabled && shareCoordinator != nil
+        let activeShareCoordinator = shareCoordinator
+        let shouldAutoUpload = settings.cloudShareAutoUploadEnabled && activeShareCoordinator != nil
         let targetDisplayScale = previewStack.targetScreen(for: result.displayID)?.backingScaleFactor ?? 2
         let pasteboard = capturePasteboard
         let willWriteClipboard = action == .clipboard || action == .default
@@ -2595,10 +2698,11 @@ final class CaptureCoordinator {
 
             guard let self else { return }
 
-            let (outputResult, precomputedThumbnail): (CaptureResult, CGImage?) = await Task.detached(
+            let (preparedResult, outputResult, precomputedThumbnail): (CaptureResult, CaptureResult, CGImage?) = await Task.detached(
                 priority: .userInitiated
             ) {
-                let timestamped = Self.timestampedResultIfNeeded(result, options: timestampOptions)
+                let prepared = imagePreparation.map { Self.replacingImage(result, with: $0(result.image)) } ?? result
+                let timestamped = appliesTimestamp ? renderTimestamp(prepared, timestampOptions) : prepared
                 let transformed = Self.beautifiedResultIfNeeded(timestamped, style: beautifyStyle)
                 let thumbnail: CGImage? = (action == .default && showPreview)
                     ? QuickAccessWindow.makeThumbnail(
@@ -2606,8 +2710,12 @@ final class CaptureCoordinator {
                         displayScale: targetDisplayScale
                     )
                     : nil
-                return (transformed, thumbnail)
+                return (prepared, transformed, thumbnail)
             }.value
+
+            if imagePreparation != nil {
+                self.recordLastCaptureMetadata(for: preparedResult)
+            }
 
             switch action {
             case .annotate:
@@ -2620,11 +2728,11 @@ final class CaptureCoordinator {
                     dismissOutgoingOnce()
                 }
             case .translate:
-                self.translationCoordinator?.translate(image: result.image, anchorScreen: self.screenFor(result: result))
+                self.translationCoordinator?.translate(image: preparedResult.image, anchorScreen: self.screenFor(result: result))
                 CATransaction.flush()
                 dismissOutgoingOnce()
             case .ocr:
-                self.ocrCoordinator?.startVisualOCR(image: result.image, anchorScreen: self.screenFor(result: result))
+                self.ocrCoordinator?.startVisualOCR(image: preparedResult.image, anchorScreen: self.screenFor(result: result))
                 CATransaction.flush()
                 dismissOutgoingOnce()
             case .pin:
@@ -2661,7 +2769,7 @@ final class CaptureCoordinator {
                 }
             case .share:
                 self.logDiagnostic("Cloud Share capture completed mode=\(outputResult.mode) displayID=\(outputResult.displayID)")
-                if let coord = self.shareCoordinator {
+                if let coord = activeShareCoordinator {
                     await self.performShareAfterCapture(result: outputResult, coord: coord)
                 } else {
                     self.logDiagnostic("Cloud Share capture completed but coordinator is nil")
@@ -2679,6 +2787,7 @@ final class CaptureCoordinator {
                         for: outputResult,
                         captureID: captureID,
                         autoUpload: shouldAutoUpload,
+                        shareCoordinator: activeShareCoordinator,
                         preferredFileURL: nil,
                         pasteboard: pasteboard,
                         animationSourceFrame: self.quickAccessAnimationSourceFrame(for: outputResult),
@@ -2716,7 +2825,7 @@ final class CaptureCoordinator {
                         to: pasteboard,
                         request: clipboardRequest
                     )
-                    if shouldAutoUpload, let coord = self.shareCoordinator {
+                    if shouldAutoUpload, let coord = activeShareCoordinator {
                         await self.performShareAfterCapture(
                             result: outputResult,
                             coord: coord
@@ -2752,8 +2861,12 @@ final class CaptureCoordinator {
                 onDestinationPresented?()
             }
         }
-        let outputResult = beautifiedResultIfNeeded(timestampedResultIfNeeded(result), action: action)
-        lastCaptureResult = result
+        let timestamped = Self.shouldApplyTimestamp(for: action, options: settings.screenshotTimestampOptions)
+            ? timestampedResultIfNeeded(result)
+            : result
+        let outputResult = beautifiedResultIfNeeded(timestamped, action: action)
+        let activeShareCoordinator = shareCoordinator
+        recordLastCaptureMetadata(for: result)
 
         if settings.playShutterSound, action.playsShutterSound {
             Self.shutterSound?.stop()
@@ -2783,7 +2896,7 @@ final class CaptureCoordinator {
         case .share:
             // Skip Quick Access and upload in the background.
             logDiagnostic("Cloud Share capture completed mode=\(outputResult.mode) displayID=\(outputResult.displayID)")
-            if let coord = shareCoordinator {
+            if let coord = activeShareCoordinator {
                 Task { await self.performShareAfterCapture(result: outputResult, coord: coord) }
             } else {
                 logDiagnostic("Cloud Share capture completed but coordinator is nil")
@@ -2793,7 +2906,7 @@ final class CaptureCoordinator {
                 )
             }
         case .default:
-            let shouldAutoUpload = settings.cloudShareAutoUploadEnabled && shareCoordinator != nil
+            let shouldAutoUpload = settings.cloudShareAutoUploadEnabled && activeShareCoordinator != nil
             let delivery = applyDefaultPostCaptureActions(
                 outputResult,
                 captureID: captureID,
@@ -2804,6 +2917,7 @@ final class CaptureCoordinator {
                     for: outputResult,
                     captureID: captureID,
                     autoUpload: shouldAutoUpload,
+                    shareCoordinator: activeShareCoordinator,
                     preferredFileURL: delivery.savedFileURL,
                     animationSourceFrame: quickAccessAnimationSourceFrame(for: outputResult),
                     isAutoSavePending: delivery.saveFailure != nil
@@ -2811,7 +2925,7 @@ final class CaptureCoordinator {
                 if let failure = delivery.saveFailure {
                     window.finishAutoSave(url: nil, failureReason: failure)
                 }
-            } else if shouldAutoUpload, let coord = shareCoordinator {
+            } else if shouldAutoUpload, let coord = activeShareCoordinator {
                 Task {
                     await self.performShareAfterCapture(
                         result: outputResult,
@@ -2846,6 +2960,7 @@ final class CaptureCoordinator {
         for result: CaptureResult,
         captureID: UUID,
         autoUpload: Bool,
+        shareCoordinator frozenShareCoordinator: ShareCoordinator?? = nil,
         preferredFileURL: URL? = nil,
         pasteboard: NSPasteboard = .general,
         animationSourceFrame: NSRect? = nil,
@@ -2861,11 +2976,12 @@ final class CaptureCoordinator {
         }
 
         let previewScreen = previewStack.targetScreen(for: result.displayID)
+        let resolvedShareCoordinator = frozenShareCoordinator ?? shareCoordinator
         let window = QuickAccessWindow(
             result: result,
             settings: settings,
             screen: previewScreen,
-            shareCoordinator: shareCoordinator,
+            shareCoordinator: resolvedShareCoordinator,
             autoUpload: autoUpload,
             precomputedThumbnail: precomputedThumbnail,
             preferredFileURL: preferredFileURL,

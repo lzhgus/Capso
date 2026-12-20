@@ -22,6 +22,104 @@ struct ClipboardPinContentReaderTests {
         #expect(image.height == 7)
     }
 
+    @Test("renderAsync decodes clipboard images off main thread with matching dimensions")
+    @MainActor
+    func renderAsyncDecodesClipboardImage() async throws {
+        let pasteboard = makePasteboard()
+        let source = try makeImage(width: 19, height: 13)
+        let pngData = try #require(ImageUtilities.pngData(from: source))
+        pasteboard.setData(pngData, forType: .png)
+
+        let result = await ClipboardPinContentReader.renderAsync(from: pasteboard)
+
+        guard case let .image(image) = result else {
+            Issue.record("Expected the clipboard image, got \(result)")
+            return
+        }
+        #expect(image.width == 19)
+        #expect(image.height == 13)
+    }
+
+    @Test("renderAsync loads image file URLs off main thread")
+    @MainActor
+    func renderAsyncLoadsImageFileURL() async throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CapsoClipboardPinAsync-\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let source = try makeImage(width: 17, height: 11)
+        let pngData = try #require(ImageUtilities.pngData(from: source))
+        try pngData.write(to: url)
+
+        let pasteboard = makePasteboard()
+        pasteboard.writeObjects([url as NSURL])
+
+        let result = await ClipboardPinContentReader.renderAsync(from: pasteboard)
+
+        guard case let .image(image) = result else {
+            Issue.record("Expected the clipboard file image, got \(result)")
+            return
+        }
+        #expect(image.width == 17)
+        #expect(image.height == 11)
+    }
+
+    @Test("renderAsync does not read newer clipboard image B when clipboard changes mid-decode")
+    @MainActor
+    func renderAsyncDoesNotMixWithNewerClipboardImage() async throws {
+        let pasteboard = makePasteboard()
+        // Clipboard A has corrupted PNG data and a secondary TIFF type.
+        let itemA = NSPasteboardItem()
+        itemA.setData(Data([0x01, 0x02, 0x03]), forType: .png)
+        itemA.setData(Data([0x04, 0x05, 0x06]), forType: .tiff)
+        pasteboard.writeObjects([itemA])
+
+        let imageB = try makeImage(width: 23, height: 17)
+        let pngB = try #require(ImageUtilities.pngData(from: imageB))
+        nonisolated(unsafe) let targetPasteboard = pasteboard
+
+        let result = await ClipboardPinContentReader.renderAsync(
+            from: pasteboard,
+            visibleFrame: nil,
+            priority: .userInitiated,
+            readFileOverride: nil
+        ) { _ in
+            await MainActor.run {
+                targetPasteboard.clearContents()
+                targetPasteboard.setData(pngB, forType: .png)
+                targetPasteboard.setData(pngB, forType: .tiff)
+                targetPasteboard.setString("<p>new html B</p>", forType: .html)
+            }
+            return nil
+        }
+
+        guard case .unsupported = result else {
+            Issue.record("Expected .unsupported instead of mixing clipboard B, got \(result)")
+            return
+        }
+    }
+
+    @Test("renderAsync selects highest-priority PNG without materializing lazy TIFF")
+    @MainActor
+    func renderAsyncDoesNotMaterializeTIFFWhenPNGSucceeds() async throws {
+        let pasteboard = makePasteboard()
+        let source = try makeImage(width: 21, height: 15)
+        let pngData = try #require(ImageUtilities.pngData(from: source))
+        let provider = PinTrackingPasteboardProvider(pngData: pngData)
+        let item = NSPasteboardItem()
+        item.setDataProvider(provider, forTypes: [.png, .tiff])
+        pasteboard.writeObjects([item])
+
+        let result = await ClipboardPinContentReader.renderAsync(from: pasteboard)
+
+        guard case let .image(image) = result else {
+            Issue.record("Expected PNG image, got \(result)")
+            return
+        }
+        #expect(image.width == 21)
+        #expect(image.height == 15)
+        #expect(provider.requestedTypes == [.png])
+    }
+
     @Test("rejects image dimensions that exceed the clipboard pin memory budget")
     @MainActor
     func validatesImageDimensions() {
@@ -413,5 +511,21 @@ struct ClipboardPinContentReaderTests {
         let data = try #require(image.dataProvider?.data as Data?)
         let offset = y * image.bytesPerRow + x * 4
         return Array(data[offset..<(offset + 4)])
+    }
+}
+
+private final class PinTrackingPasteboardProvider: NSObject, NSPasteboardItemDataProvider {
+    let pngData: Data
+    private(set) var requestedTypes: [NSPasteboard.PasteboardType] = []
+
+    init(pngData: Data) {
+        self.pngData = pngData
+    }
+
+    func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+        requestedTypes.append(type)
+        if type == .png {
+            item.setData(pngData, forType: .png)
+        }
     }
 }

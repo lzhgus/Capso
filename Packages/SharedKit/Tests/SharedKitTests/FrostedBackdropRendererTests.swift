@@ -55,6 +55,43 @@ struct FrostedBackdropRendererTests {
         #expect(large.height == 320)
     }
 
+    @Test("renderWorkingImage returns downsampled working resolution for large targets and exact size for small targets")
+    func renderWorkingImageDimensions() throws {
+        let source = try makeCGImage(width: 64, height: 64)
+
+        let workingLarge = try #require(FrostedBackdropRenderer.renderWorkingImage(
+            from: source,
+            targetSize: CGSize(width: 400, height: 320),
+            overshoot: 1.15,
+            saturation: 1.9,
+            contrast: 0.95,
+            blurRadius: 120
+        ))
+        #expect(workingLarge.width == 100)
+        #expect(workingLarge.height == 80)
+
+        let workingSmall = try #require(FrostedBackdropRenderer.renderWorkingImage(
+            from: source,
+            targetSize: CGSize(width: 120, height: 80),
+            overshoot: 1.05,
+            saturation: 1.4,
+            contrast: 0.98,
+            blurRadius: 80
+        ))
+        #expect(workingSmall.width == 120)
+        #expect(workingSmall.height == 80)
+
+        let workingZero = FrostedBackdropRenderer.renderWorkingImage(
+            from: source,
+            targetSize: .zero,
+            overshoot: 1.15,
+            saturation: 1.9,
+            contrast: 0.95,
+            blurRadius: 120
+        )
+        #expect(workingZero == nil)
+    }
+
     private func makeCGImage(width: Int, height: Int) throws -> CGImage {
         let ctx = try #require(CGContext(
             data: nil,

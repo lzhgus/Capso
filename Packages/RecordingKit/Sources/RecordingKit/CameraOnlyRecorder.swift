@@ -4,6 +4,7 @@
 import CoreMedia
 import CoreVideo
 import Foundation
+import Synchronization
 import enum SharedKit.RecordingResolution
 
 // MARK: - Camera Format Selection
@@ -206,6 +207,11 @@ final class CameraCapturePipeline: @unchecked Sendable {
         }
     }
 
+    func setPaused(_ paused: Bool) {
+        let delegate = lock.withLock { outputDelegate }
+        delegate?.setPaused(paused)
+    }
+
     func stopRunning() async {
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
             sessionQueue.async { [self] in
@@ -288,8 +294,10 @@ final class CameraCapturePipeline: @unchecked Sendable {
                     let audioOutput = AVCaptureAudioDataOutput()
                     let monitor = audioMonitor
                     delegate.onAudio = { buf in
-                        let peak = monitor.needsMicrophonePeak ? AudioLevel.peakDecibels(of: buf) : nil
-                        monitor.microphoneBuffer(peakDecibels: peak, at: Date())
+                        let peak: AudioActivityMonitor.MicrophonePeakSample = monitor.needsMicrophonePeak
+                            ? (AudioLevel.peakDecibels(of: buf).map { .measured($0) } ?? .unknownFormat)
+                            : .skipped
+                        monitor.microphoneBuffer(peak: peak, at: Date())
                         wr.appendMicAudio(buf)
                     }
                     audioOutput.setSampleBufferDelegate(delegate, queue: recordingQueue)
@@ -430,13 +438,18 @@ private final class CameraCaptureOutput: NSObject,
 {
     var onVideo: ((CMSampleBuffer) -> Void)?
     var onAudio: ((CMSampleBuffer) -> Void)?
+    private let pausedFlag = Atomic<Bool>(false)
+
+    func setPaused(_ paused: Bool) {
+        pausedFlag.store(paused, ordering: .releasing)
+    }
 
     func captureOutput(
         _ output: AVCaptureOutput,
         didOutput sampleBuffer: CMSampleBuffer,
         from connection: AVCaptureConnection
     ) {
-        guard sampleBuffer.isValid else { return }
+        guard !pausedFlag.load(ordering: .acquiring), sampleBuffer.isValid else { return }
         if output is AVCaptureVideoDataOutput {
             onVideo?(sampleBuffer)
         } else if output is AVCaptureAudioDataOutput {

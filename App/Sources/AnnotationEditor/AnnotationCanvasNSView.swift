@@ -193,15 +193,13 @@ final class AnnotationCanvasNSView: NSView {
     var sourceImage: CGImage? {
         didSet {
             guard !isBatchSyncingGeometry else { return }
-            let changed = oldValue !== sourceImage
-            if changed, let oldValue {
+            guard oldValue !== sourceImage else { return }
+            if let oldValue {
                 PixelateObject.clearInteractiveBlurCache(for: oldValue)
             }
             trackedSourceImageID = sourceImage.map(ObjectIdentifier.init)
             syncBackingLayers()
-            if changed {
-                invalidateFullCanvas()
-            }
+            invalidateFullCanvas()
         }
     }
 
@@ -215,30 +213,47 @@ final class AnnotationCanvasNSView: NSView {
         }
     }
 
-    /// Synchronously applies a new cropped `sourceImage` and `zoomScale` in a single
-    /// pass (inside the caller's disabled-actions `CATransaction`) without waiting
-    /// for SwiftUI's async `@Published` update cycle.
-    func syncSourceImageAndZoom(_ image: CGImage, zoomScale newZoomScale: CGFloat) {
-        let oldImage = sourceImage
-        let imageChanged = oldImage !== image
+    /// Synchronously applies `sourceImage`, `zoomScale`, and `canvasOrigin` in a
+    /// single batched geometry pass with identity/equality guards, eliminating
+    /// redundant layer syncs and duplicate full-canvas invalidations.
+    @discardableResult
+    func syncGeometry(
+        sourceImage newSourceImage: CGImage?,
+        zoomScale newZoomScale: CGFloat,
+        canvasOrigin newCanvasOrigin: CGPoint
+    ) -> Bool {
+        let imageChanged = sourceImage !== newSourceImage
         let zoomChanged = zoomScale != newZoomScale
+        let originChanged = canvasOrigin != newCanvasOrigin
+        guard imageChanged || zoomChanged || originChanged else { return false }
 
         isBatchSyncingGeometry = true
-        if imageChanged, let oldImage {
+        if imageChanged, let oldImage = sourceImage {
             PixelateObject.clearInteractiveBlurCache(for: oldImage)
         }
-        sourceImage = image
-        trackedSourceImageID = ObjectIdentifier(image)
+        sourceImage = newSourceImage
+        trackedSourceImageID = newSourceImage.map(ObjectIdentifier.init)
         zoomScale = newZoomScale
+        canvasOrigin = newCanvasOrigin
         isBatchSyncingGeometry = false
 
-        updateBoundsOrigin()
-        syncBackingLayers()
+        let originUpdated = updateBoundsOrigin(invalidate: false)
+        if !originUpdated {
+            syncBackingLayers()
+        }
         if zoomChanged, let editor = textEditor {
             editor.zoomScale = newZoomScale
             repositionEditor()
         }
         invalidateFullCanvas()
+        return true
+    }
+
+    /// Synchronously applies a new cropped `sourceImage` and `zoomScale` in a single
+    /// pass (inside the caller's disabled-actions `CATransaction`) without waiting
+    /// for SwiftUI's async `@Published` update cycle.
+    func syncSourceImageAndZoom(_ image: CGImage, zoomScale newZoomScale: CGFloat) {
+        syncGeometry(sourceImage: image, zoomScale: newZoomScale, canvasOrigin: canvasOrigin)
     }
 
     deinit {
@@ -248,29 +263,40 @@ final class AnnotationCanvasNSView: NSView {
     }
     var currentTool: AnnotationTool = .select
     var currentStyle: StrokeStyle = StrokeStyle() {
-        didSet { syncEditorStyle() }
+        didSet {
+            guard currentStyle != oldValue else { return }
+            syncEditorStyle()
+        }
     }
     var redactionMode: RedactionMode = .pixelate
+    /// True while the user is actively scrubbing a toolbar style/size slider.
+    var isAdjustingStyle: Bool = false
     /// Font size used for newly created TextObjects and propagated live to
     /// the inline editor. Pushed from SwiftUI by AnnotationCanvasView.
     var currentTextFontSize: CGFloat = 48 {
-        didSet { textEditor?.fontSize = currentTextFontSize }
+        didSet {
+            guard currentTextFontSize != oldValue else { return }
+            textEditor?.fontSize = currentTextFontSize
+        }
     }
     /// Optional text effects for newly created text and active inline edits.
     var currentTextFillColor: AnnotationColor? {
         didSet {
+            guard currentTextFillColor != oldValue else { return }
             textEditor?.fillColor = currentTextFillColor?.nsColor.withAlphaComponent(0.5)
             invalidateForLiveTextEffectChange()
         }
     }
     var currentTextOutlineColor: AnnotationColor? {
         didSet {
+            guard currentTextOutlineColor != oldValue else { return }
             textEditor?.boxOutlineColor = currentTextOutlineColor?.nsColor
             invalidateForLiveTextEffectChange()
         }
     }
     var currentTextGlyphStrokeColor: AnnotationColor? {
         didSet {
+            guard currentTextGlyphStrokeColor != oldValue else { return }
             textEditor?.glyphStrokeColor = currentTextGlyphStrokeColor?.nsColor
             invalidateForLiveTextEffectChange()
         }
@@ -305,14 +331,18 @@ final class AnnotationCanvasNSView: NSView {
     var zoomScale: CGFloat = 1.0 {
         didSet {
             guard !isBatchSyncingGeometry else { return }
-            updateBoundsOrigin()
-            syncBackingLayers()
             guard zoomScale != oldValue else { return }
+            let originInvalidated = updateBoundsOrigin()
+            if !originInvalidated {
+                syncBackingLayers()
+            }
             if let editor = textEditor {
                 editor.zoomScale = zoomScale
                 repositionEditor()
             }
-            invalidateFullCanvas()
+            if !originInvalidated {
+                invalidateFullCanvas()
+            }
         }
     }
 
@@ -530,17 +560,25 @@ final class AnnotationCanvasNSView: NSView {
     }
 
     var canvasOrigin: CGPoint = .zero {
-        didSet { updateBoundsOrigin() }
+        didSet {
+            guard !isBatchSyncingGeometry else { return }
+            guard canvasOrigin != oldValue else { return }
+            _ = updateBoundsOrigin()
+        }
     }
 
     /// Shifting the bounds keeps view coordinates equal to image coordinates × zoom,
     /// so a canvas grown past the image's top-left needs no other conversions.
-    private func updateBoundsOrigin() {
+    @discardableResult
+    private func updateBoundsOrigin(invalidate: Bool = true) -> Bool {
         let origin = CGPoint(x: canvasOrigin.x * effectiveZoomScale, y: canvasOrigin.y * effectiveZoomScale)
-        guard bounds.origin != origin else { return }
+        guard bounds.origin != origin else { return false }
         setBoundsOrigin(origin)
         syncBackingLayers()
-        invalidateFullCanvas()
+        if invalidate {
+            invalidateFullCanvas()
+        }
+        return true
     }
 
     /// Keeps the GPU-backed `sourceImageLayer`, checkerboard layer, static
@@ -843,14 +881,16 @@ final class AnnotationCanvasNSView: NSView {
     }
 
     /// Computes the view-space dirty rect for a static-layer mutation transitioning
-    /// from `previousImageRect` to `currentImageRect`, safely falling back to full
-    /// `bounds` whenever a `SpotlightObject` overlay is active.
+    /// from `previousImageRect` to `currentImageRect`. Regular object edits and
+    /// existing Spotlight hole adjustments stay local; pass `requiresFullCanvas: true`
+    /// only for global transitions (first Spotlight added, last Spotlight removed, etc.).
     internal func dirtyRectForImageMutation(
         previous previousImageRect: CGRect?,
         current currentImageRect: CGRect?,
-        extraViewPadding: CGFloat = 0
+        extraViewPadding: CGFloat = 0,
+        requiresFullCanvas: Bool = false
     ) -> CGRect {
-        if hasSpotlightOverlay {
+        if requiresFullCanvas {
             return bounds
         }
         return viewDirtyRect(
@@ -860,8 +900,31 @@ final class AnnotationCanvasNSView: NSView {
         )
     }
 
+    internal func applyLocalInvalidation(_ request: AnnotationLocalInvalidation) {
+        if request.requiresFullStaticCanvas {
+            invalidateStaticFullCanvas()
+        } else if request.staticPrevious != nil || request.staticCurrent != nil {
+            invalidateStaticImageMutation(
+                previous: request.staticPrevious,
+                current: request.staticCurrent
+            )
+        }
+        if request.requiresFullDynamicCanvas {
+            invalidateDynamicFullCanvas()
+        } else if request.dynamicPrevious != nil || request.dynamicCurrent != nil {
+            invalidateDynamicImageMutation(
+                previous: request.dynamicPrevious,
+                current: request.dynamicCurrent
+            )
+        }
+    }
+
     internal func invalidateFullCanvas() {
         invalidateStaticFullCanvas()
+        invalidateDynamicFullCanvas()
+    }
+
+    internal func invalidateDynamicFullCanvas() {
         dynamicInvalidationCount += 1
         lastInvalidatedDynamicRect = bounds
         dynamicInteractionView.needsDisplay = true
@@ -904,9 +967,10 @@ final class AnnotationCanvasNSView: NSView {
     private func invalidateStaticImageMutation(
         previous previousImageRect: CGRect?,
         current currentImageRect: CGRect?,
-        extraViewPadding: CGFloat = 0
+        extraViewPadding: CGFloat = 0,
+        requiresFullCanvas: Bool = false
     ) {
-        if hasSpotlightOverlay {
+        if requiresFullCanvas {
             invalidateStaticFullCanvas()
             return
         }
@@ -934,14 +998,14 @@ final class AnnotationCanvasNSView: NSView {
     }
 
     /// Conservative image-coordinate bounding rect covering every pixel
-    /// `object.render(in:)` can paint (stroke width, arrowheads, text effects).
-    internal func renderBounds(for object: any AnnotationObject) -> CGRect {
-        if object is SpotlightObject {
-            return .null
-        }
+    /// `object.render(in:)` (or `SpotlightObject.renderDim`) can affect.
+    internal static func renderBounds(for object: any AnnotationObject) -> CGRect {
         let base = object.bounds
         guard !base.isNull else { return .null }
 
+        if object is SpotlightObject {
+            return base.insetBy(dx: -4, dy: -4)
+        }
         if let arrow = object as? ArrowObject {
             let extra = max(arrow.headLength, arrow.style.lineWidth * 3) * 0.4 + arrow.style.lineWidth + 4
             return base.insetBy(dx: -extra, dy: -extra)
@@ -957,18 +1021,30 @@ final class AnnotationCanvasNSView: NSView {
         return base.insetBy(dx: -extra, dy: -extra)
     }
 
+    internal func renderBounds(for object: any AnnotationObject) -> CGRect {
+        Self.renderBounds(for: object)
+    }
+
     /// Image-coordinate bounds covering an object plus its selection chrome
-    /// (dashed frame, corner/path handles, and counter action buttons).
-    internal func interactiveBounds(for object: any AnnotationObject, isSelected: Bool) -> CGRect {
-        let base = (object is SpotlightObject) ? object.bounds : renderBounds(for: object)
+    /// (dashed frame, corner/path handles, and counter action buttons) at the
+    /// given `zoomScale`.
+    internal static func interactiveBounds(
+        for object: any AnnotationObject,
+        isSelected: Bool,
+        zoomScale: CGFloat
+    ) -> CGRect {
+        let base = renderBounds(for: object)
         guard isSelected, !base.isNull else { return base }
 
-        let scale = max(effectiveZoomScale, 0.1)
+        let scale = max(zoomScale > 0 ? zoomScale : 1, 0.1)
         let chromeOutset = 16 / scale
-        var result = base.union(selectionFrame(for: object.bounds).insetBy(dx: -chromeOutset, dy: -chromeOutset))
+        var result = base.union(
+            selectionFrame(for: object.bounds, zoomScale: scale)
+                .insetBy(dx: -chromeOutset, dy: -chromeOutset)
+        )
 
         if let counter = object as? CounterObject {
-            let tipCenter = counterTipHandleCenter(for: counter)
+            let tipCenter = counterTipHandleCenter(for: counter, zoomScale: scale)
             let tipRadius = 10 / scale
             result = result.union(CGRect(
                 x: tipCenter.x - tipRadius,
@@ -976,9 +1052,18 @@ final class AnnotationCanvasNSView: NSView {
                 width: tipRadius * 2,
                 height: tipRadius * 2
             ))
-            result = result.union(counterDeleteButtonRect(for: counter).insetBy(dx: -4 / scale, dy: -4 / scale))
-            result = result.union(counterStepButtonRect(for: counter, increment: false).insetBy(dx: -4 / scale, dy: -4 / scale))
-            result = result.union(counterStepButtonRect(for: counter, increment: true).insetBy(dx: -4 / scale, dy: -4 / scale))
+            result = result.union(
+                counterDeleteButtonRect(for: counter, zoomScale: scale)
+                    .insetBy(dx: -4 / scale, dy: -4 / scale)
+            )
+            result = result.union(
+                counterStepButtonRect(for: counter, increment: false, zoomScale: scale)
+                    .insetBy(dx: -4 / scale, dy: -4 / scale)
+            )
+            result = result.union(
+                counterStepButtonRect(for: counter, increment: true, zoomScale: scale)
+                    .insetBy(dx: -4 / scale, dy: -4 / scale)
+            )
         } else if let pathObject = object as? any PathEditableAnnotation {
             let handlePad = 10 / scale
             for (_, center) in pathHandleCenters(for: pathObject) {
@@ -992,6 +1077,10 @@ final class AnnotationCanvasNSView: NSView {
         }
 
         return result
+    }
+
+    internal func interactiveBounds(for object: any AnnotationObject, isSelected: Bool) -> CGRect {
+        Self.interactiveBounds(for: object, isSelected: isSelected, zoomScale: effectiveZoomScale)
     }
 
     private func previewDirtyImageBounds(from start: CGPoint, to end: CGPoint) -> CGRect {
@@ -1028,6 +1117,7 @@ final class AnnotationCanvasNSView: NSView {
         let scale = effectiveZoomScale
 
         ctx.saveGState()
+        ctx.clip(to: dirtyRect)
         ctx.scaleBy(x: scale, y: scale)
 
         let dirtyImageRect = CGRect(
@@ -1067,7 +1157,13 @@ final class AnnotationCanvasNSView: NSView {
                 drawnIDs.append(object.id)
                 if let pixelate = object as? PixelateObject, let src = sourceImage {
                     let isInteractive = isDragging && dragObjectID == pixelate.id
-                    pixelate.renderWithSource(in: ctx, sourceImage: src, isInteractive: isInteractive)
+                    let isAdjustingIntensity = isAdjustingStyle && doc.selectedObjectID == pixelate.id
+                    pixelate.renderWithSource(
+                        in: ctx,
+                        sourceImage: src,
+                        isInteractive: isInteractive,
+                        isAdjustingIntensity: isAdjustingIntensity
+                    )
                 } else {
                     object.render(in: ctx)
                 }
@@ -1277,7 +1373,7 @@ final class AnnotationCanvasNSView: NSView {
         ctx.restoreGState()
     }
 
-    private func pathHandleCenters(for object: any PathEditableAnnotation) -> [(ResizeHandle, CGPoint)] {
+    private static func pathHandleCenters(for object: any PathEditableAnnotation) -> [(ResizeHandle, CGPoint)] {
         [
             (.pathStart, object.start),
             (.pathEnd, object.end),
@@ -1285,16 +1381,28 @@ final class AnnotationCanvasNSView: NSView {
         ]
     }
 
-    private func pathMidpoint(_ object: any PathEditableAnnotation) -> CGPoint {
+    private func pathHandleCenters(for object: any PathEditableAnnotation) -> [(ResizeHandle, CGPoint)] {
+        Self.pathHandleCenters(for: object)
+    }
+
+    private static func pathMidpoint(_ object: any PathEditableAnnotation) -> CGPoint {
         CGPoint(x: (object.start.x + object.end.x) / 2, y: (object.start.y + object.end.y) / 2)
     }
 
-    private func counterTipHandleCenter(for counter: CounterObject) -> CGPoint {
+    private func pathMidpoint(_ object: any PathEditableAnnotation) -> CGPoint {
+        Self.pathMidpoint(object)
+    }
+
+    private static func counterTipHandleCenter(for counter: CounterObject, zoomScale: CGFloat) -> CGPoint {
         if let tip = counter.tip {
             return tip
         }
         let offset = counter.radius + CounterObject.arrowClearance + 4 / max(zoomScale, 0.1)
         return CGPoint(x: counter.center.x, y: counter.center.y - offset)
+    }
+
+    private func counterTipHandleCenter(for counter: CounterObject) -> CGPoint {
+        Self.counterTipHandleCenter(for: counter, zoomScale: zoomScale)
     }
 
     private func drawSelectionHandles(ctx: CGContext, bounds: CGRect) {
@@ -1326,9 +1434,13 @@ final class AnnotationCanvasNSView: NSView {
         ctx.restoreGState()
     }
 
-    private func selectionFrame(for bounds: CGRect) -> CGRect {
+    private static func selectionFrame(for bounds: CGRect, zoomScale: CGFloat) -> CGRect {
         let outset = 6 / max(zoomScale, 0.1)
         return bounds.insetBy(dx: -outset, dy: -outset)
+    }
+
+    private func selectionFrame(for bounds: CGRect) -> CGRect {
+        Self.selectionFrame(for: bounds, zoomScale: zoomScale)
     }
 
     private func selectionHandleCenters(for bounds: CGRect) -> [(ResizeHandle, CGPoint)] {
@@ -1341,10 +1453,10 @@ final class AnnotationCanvasNSView: NSView {
         ]
     }
 
-    private func counterDeleteButtonRect(for counter: CounterObject) -> CGRect {
+    private static func counterDeleteButtonRect(for counter: CounterObject, zoomScale: CGFloat) -> CGRect {
         let scale = max(zoomScale, 0.1)
         let size = 22 / scale
-        let frame = selectionFrame(for: counter.bounds)
+        let frame = selectionFrame(for: counter.bounds, zoomScale: scale)
         return CGRect(
             x: frame.maxX + 5 / scale,
             y: frame.minY - size / 2,
@@ -1353,7 +1465,15 @@ final class AnnotationCanvasNSView: NSView {
         )
     }
 
-    private func counterStepButtonRect(for counter: CounterObject, increment: Bool) -> CGRect {
+    private func counterDeleteButtonRect(for counter: CounterObject) -> CGRect {
+        Self.counterDeleteButtonRect(for: counter, zoomScale: zoomScale)
+    }
+
+    private static func counterStepButtonRect(
+        for counter: CounterObject,
+        increment: Bool,
+        zoomScale: CGFloat
+    ) -> CGRect {
         let scale = max(zoomScale, 0.1)
         let size = 20 / scale
         let gap = 4 / scale
@@ -1362,6 +1482,10 @@ final class AnnotationCanvasNSView: NSView {
             : counter.center.x - gap / 2 - size / 2
         let centerY = counter.center.y + counter.radius + 8 / scale + size / 2
         return CGRect(x: centerX - size / 2, y: centerY - size / 2, width: size, height: size)
+    }
+
+    private func counterStepButtonRect(for counter: CounterObject, increment: Bool) -> CGRect {
+        Self.counterStepButtonRect(for: counter, increment: increment, zoomScale: zoomScale)
     }
 
     private enum CounterActionButtonKind {
@@ -1937,6 +2061,7 @@ final class AnnotationCanvasNSView: NSView {
 
         let scale = effectiveZoomScale
         let objectCountBefore = doc.objects.count
+        let hadSpotlightBefore = doc.objects.contains(where: { $0 is SpotlightObject })
         let finishedFreehandRect = activeFreehand.map { renderBounds(for: $0) }
         let draggedObject = dragObjectID.flatMap { id in doc.objects.first(where: { $0.id == id }) }
 
@@ -2031,7 +2156,12 @@ final class AnnotationCanvasNSView: NSView {
         }
 
         if doc.objects.count > objectCountBefore, let added = doc.objects.last {
-            invalidateStaticImageMutation(previous: nil, current: renderBounds(for: added))
+            let needsFullStatic = (added is SpotlightObject) && !hadSpotlightBefore
+            invalidateStaticImageMutation(
+                previous: nil,
+                current: renderBounds(for: added),
+                requiresFullCanvas: needsFullStatic
+            )
         } else if currentTool == .select, let draggedObject, draggedObject is PixelateObject {
             // Re-render settled blur object with exact cropped blur after interactive drag ends.
             let settledRect = renderBounds(for: draggedObject)
@@ -2075,8 +2205,21 @@ final class AnnotationCanvasNSView: NSView {
             return
         }
         if event.keyCode == 51 || event.keyCode == 117 {
+            let removed = document?.selectedObject
+            let oldStaticRect = removed.map { renderBounds(for: $0) }
+            let oldInteractiveRect = removed.map { interactiveBounds(for: $0, isSelected: true) }
+            let wasSpotlight = removed is SpotlightObject
             document?.removeSelected()
-            needsDisplay = true
+            if removed != nil {
+                let hasSpotlightAfter = document?.objects.contains(where: { $0 is SpotlightObject }) ?? false
+                let needsFullStatic = wasSpotlight && !hasSpotlightAfter
+                invalidateStaticImageMutation(
+                    previous: oldStaticRect,
+                    current: nil,
+                    requiresFullCanvas: needsFullStatic
+                )
+                invalidateDynamicImageMutation(previous: oldInteractiveRect, current: nil)
+            }
             onDocumentChanged?()
         } else {
             super.keyDown(with: event)

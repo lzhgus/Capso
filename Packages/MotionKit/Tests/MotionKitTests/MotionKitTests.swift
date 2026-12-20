@@ -4,7 +4,9 @@ import CoreGraphics
 import CoreImage
 import EditorKit
 import Foundation
+import os
 import Testing
+import WebKit
 @testable import MotionKit
 
 @Suite("MotionKit")
@@ -580,6 +582,394 @@ struct MotionKitTests {
         #expect(recovered.extent.height == 270)
 
         await rasterizer.releaseWebViews()
+    }
+
+    // MARK: - P0-6: Hard Byte Budget, Template Preparation, Zero-Copy Normalization, Shutdown
+
+    @Test("LRUFrameCache enforces hard byte budget, replacement subtraction, and oversized skip")
+    @MainActor
+    func lruFrameCacheByteBudgetEnforcement() throws {
+        func makeRGBAImage(width: Int, height: Int) throws -> CGImage {
+            let colorSpace = CGColorSpaceCreateDeviceRGB()
+            let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
+            let ctx = try #require(CGContext(
+                data: nil,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: colorSpace,
+                bitmapInfo: bitmapInfo.rawValue
+            ))
+            return try #require(ctx.makeImage())
+        }
+
+        // Each 10x10 RGBA image is 400 bytes; 20x10 is 800 bytes.
+        let smallA = try makeRGBAImage(width: 10, height: 10)
+        let smallB = try makeRGBAImage(width: 10, height: 10)
+        let medium = try makeRGBAImage(width: 20, height: 10)
+        let oversized = try makeRGBAImage(width: 40, height: 10) // 1600 bytes
+
+        let costSmall = try #require(HTMLMotionImageNormalizer.imageByteCost(smallA))
+        let costMedium = try #require(HTMLMotionImageNormalizer.imageByteCost(medium))
+        let costOversized = try #require(HTMLMotionImageNormalizer.imageByteCost(oversized))
+        #expect(costSmall == 400)
+        #expect(costMedium == 800)
+        #expect(costOversized == 1600)
+
+        let cache = LRUFrameCache<String>(capacity: 10, maxBytes: 1000)
+
+        // Insert two 400-byte frames -> 800 bytes total.
+        #expect(cache.set(smallA, for: "a"))
+        #expect(cache.set(smallB, for: "b"))
+        #expect(cache.count == 2)
+        #expect(cache.currentBytes == 800)
+
+        // Touch "a" so "b" becomes LRU, then insert 800-byte "c" -> must evict both "b" and "a" to fit <= 1000.
+        _ = cache.get("a")
+        #expect(cache.set(medium, for: "c"))
+        #expect(cache.count == 1)
+        #expect(cache.currentBytes == 800)
+        #expect(cache.get("b") == nil)
+        #expect(cache.get("a") == nil)
+        #expect(cache.get("c") != nil)
+
+        // Replacing "c" (800 bytes) with smallA (400 bytes) must accurately subtract old cost.
+        #expect(cache.set(smallA, for: "c"))
+        #expect(cache.count == 1)
+        #expect(cache.currentBytes == 400)
+
+        // Inserting oversized frame (1600 > 1000) skips caching and removes any old value for that key.
+        #expect(!cache.set(oversized, for: "c"))
+        #expect(cache.count == 0)
+        #expect(cache.currentBytes == 0)
+        #expect(cache.get("c") == nil)
+    }
+
+    @Test("HTMLMotionImageNormalizer zero-copy returns exact RGBA and normalizes mismatched images off-main")
+    func imageNormalizerZeroCopyAndBackgroundPath() async throws {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+
+        // 1. Exact RGBA premultipliedLast DeviceRGB image -> zero-copy identical reference.
+        let rgbaCtx = try #require(CGContext(
+            data: nil,
+            width: 32,
+            height: 24,
+            bitsPerComponent: 8,
+            bytesPerRow: 32 * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        let exactImage = try #require(rgbaCtx.makeImage())
+        #expect(HTMLMotionImageNormalizer.matchesExactRGBAContract(exactImage, width: 32, height: 24))
+        let fastNormalized = try await HTMLMotionImageNormalizer.normalize(exactImage, width: 32, height: 24)
+        #expect(fastNormalized === exactImage)
+
+        // 2. Mismatched BGRA / 2x dimensions -> normalized to exact 32x24 RGBA8 premultipliedLast.
+        let bgraInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+        let bgraCtx = try #require(CGContext(
+            data: nil,
+            width: 64,
+            height: 48,
+            bitsPerComponent: 8,
+            bytesPerRow: 64 * 4,
+            space: colorSpace,
+            bitmapInfo: bgraInfo
+        ))
+        let bgraImage = try #require(bgraCtx.makeImage())
+        #expect(!HTMLMotionImageNormalizer.matchesExactRGBAContract(bgraImage, width: 32, height: 24))
+
+        let normalized = try await HTMLMotionImageNormalizer.normalize(bgraImage, width: 32, height: 24)
+        #expect(normalized !== bgraImage)
+        #expect(normalized.width == 32)
+        #expect(normalized.height == 24)
+        #expect(HTMLMotionImageNormalizer.matchesExactRGBAContract(normalized, width: 32, height: 24))
+    }
+
+    @Test("rasterizer caches PreparedHTMLTemplate and invalidates custom HTML by content hash")
+    func rasterizerTemplatePreparationCachingAndInvalidation() async throws {
+        let rasterizer = HTMLMotionRasterizer(
+            maxCacheEntries: 16,
+            maxCacheBytes: 16 * 1024 * 1024,
+            quantizationFPS: 60.0,
+            maxPoolSize: 1
+        )
+        let canvasSize = CGSize(width: 200, height: 100)
+
+        let customHTMLv1 = """
+        <!DOCTYPE html>
+        <html>
+        <head><style>html,body{margin:0;background:transparent;}</style></head>
+        <body><div style="width:100px;height:50px;background:#22aa44;">v1</div></body>
+        </html>
+        """
+        let customHTMLv2 = """
+        <!DOCTYPE html>
+        <html>
+        <head><style>html,body{margin:0;background:transparent;}</style></head>
+        <body><div style="width:100px;height:50px;background:#aa2244;">v2</div></body>
+        </html>
+        """
+
+        let payloadV1 = HTMLOverlayPayload(
+            templateID: "custom-same-id",
+            customHTMLContent: customHTMLv1,
+            rect: .fullFrame
+        )
+        let payloadV2 = HTMLOverlayPayload(
+            templateID: "custom-same-id",
+            customHTMLContent: customHTMLv2,
+            rect: .fullFrame
+        )
+
+        _ = try await rasterizer.renderFrame(payload: payloadV1, localTime: 0.0, duration: 2.0, canvasSize: canvasSize)
+        #expect(await rasterizer.templatePreparationCount() == 1)
+
+        // Different time with same custom HTML reuses prepared template (no re-validation/re-parse).
+        _ = try await rasterizer.renderFrame(payload: payloadV1, localTime: 0.5, duration: 2.0, canvasSize: canvasSize)
+        #expect(await rasterizer.templatePreparationCount() == 1)
+
+        // Same templateID but modified custom HTML content MUST invalidate by content hash.
+        _ = try await rasterizer.renderFrame(payload: payloadV2, localTime: 0.5, duration: 2.0, canvasSize: canvasSize)
+        #expect(await rasterizer.templatePreparationCount() == 2)
+
+        // Memory pressure clears cached bytes and frames.
+        let statsBeforePressure = await rasterizer.stats()
+        #expect(statsBeforePressure.cachedFrameCount == 3)
+        #expect(statsBeforePressure.cachedBytes > 0)
+
+        await rasterizer.simulateMemoryPressureForTesting()
+        let statsAfterPressure = await rasterizer.stats()
+        #expect(statsAfterPressure.cachedFrameCount == 0)
+        #expect(statsAfterPressure.cachedBytes == 0)
+
+        await rasterizer.shutdown()
+    }
+
+    @Test("shutdown clears caches permanently and rejects subsequent renders")
+    func rasterizerShutdownIsPermanent() async throws {
+        let rasterizer = HTMLMotionRasterizer(
+            maxCacheEntries: 8,
+            maxCacheBytes: 16 * 1024 * 1024,
+            quantizationFPS: 60.0,
+            maxPoolSize: 1
+        )
+        let payload = HTMLOverlayPayload(
+            templateID: BuiltInMotionTemplates.titleCardID,
+            rect: .fullFrame
+        )
+
+        _ = try await rasterizer.renderFrame(
+            payload: payload,
+            localTime: 1.0,
+            duration: 3.5,
+            canvasSize: CGSize(width: 240, height: 135)
+        )
+        let beforeShutdown = await rasterizer.stats()
+        #expect(beforeShutdown.cachedFrameCount == 1)
+        #expect(beforeShutdown.cachedBytes == 240 * 135 * 4)
+
+        await rasterizer.shutdown()
+
+        let afterShutdown = await rasterizer.stats()
+        #expect(afterShutdown.cachedFrameCount == 0)
+        #expect(afterShutdown.cachedBytes == 0)
+
+        await #expect(throws: HTMLMotionRasterizerError.rasterizerShutDown) {
+            _ = try await rasterizer.renderFrame(
+                payload: payload,
+                localTime: 1.0,
+                duration: 3.5,
+                canvasSize: CGSize(width: 240, height: 135)
+            )
+        }
+        #expect(await rasterizer.activeSlotCountForTesting() == 0)
+    }
+
+    @Test("releaseWebViews during offline rule compilation prevents stale task from creating a WebView slot")
+    func releaseWebViewsDuringRuleCompilationPreventsSlotCreation() async throws {
+        final class CompilerGate: @unchecked Sendable {
+            private let state = OSAllocatedUnfairLock<(
+                entered: CheckedContinuation<Void, Never>?,
+                didEnter: Bool,
+                resume: CheckedContinuation<Void, Never>?,
+                canResume: Bool
+            )>(initialState: (nil, false, nil, false))
+
+            func markEnteredAndWait() async {
+                let enteredToResume: CheckedContinuation<Void, Never>? = state.withLock { s in
+                    s.didEnter = true
+                    let cont = s.entered
+                    s.entered = nil
+                    return cont
+                }
+                enteredToResume?.resume()
+
+                await withCheckedContinuation { continuation in
+                    let resumeNow = state.withLock { s -> Bool in
+                        if s.canResume {
+                            return true
+                        }
+                        s.resume = continuation
+                        return false
+                    }
+                    if resumeNow {
+                        continuation.resume()
+                    }
+                }
+            }
+
+            func waitUntilEntered() async {
+                await withCheckedContinuation { continuation in
+                    let alreadyEntered = state.withLock { s -> Bool in
+                        if s.didEnter { return true }
+                        s.entered = continuation
+                        return false
+                    }
+                    if alreadyEntered {
+                        continuation.resume()
+                    }
+                }
+            }
+
+            func allowCompletion() {
+                let toResume: CheckedContinuation<Void, Never>? = state.withLock { s in
+                    s.canResume = true
+                    let cont = s.resume
+                    s.resume = nil
+                    return cont
+                }
+                toResume?.resume()
+            }
+        }
+
+        let gate = CompilerGate()
+        let rasterizer = HTMLMotionRasterizer(
+            maxCacheEntries: 8,
+            maxCacheBytes: 8 * 1024 * 1024,
+            quantizationFPS: 60.0,
+            maxPoolSize: 1,
+            offlineRuleListCompiler: {
+                await gate.markEnteredAndWait()
+                return try await HTMLMotionValidator.compileOfflineContentRuleList()
+            }
+        )
+        let payload = HTMLOverlayPayload(
+            templateID: BuiltInMotionTemplates.titleCardID,
+            rect: .fullFrame
+        )
+
+        let staleRender = Task {
+            try await rasterizer.renderFrame(
+                payload: payload,
+                localTime: 0.5,
+                duration: 2.0,
+                canvasSize: CGSize(width: 200, height: 100)
+            )
+        }
+
+        await gate.waitUntilEntered()
+        // Release WebViews while rule compilation is still in progress.
+        await rasterizer.releaseWebViews()
+        gate.allowCompletion()
+
+        await #expect(throws: HTMLMotionRasterizerError.webViewReleased) {
+            _ = try await staleRender.value
+        }
+        // Stale task MUST NOT have created any WebView slot after releaseWebViews().
+        #expect(await rasterizer.activeSlotCountForTesting() == 0)
+
+        // Rasterizer remains usable for fresh renders after releaseWebViews().
+        let image = try await rasterizer.renderFrame(
+            payload: payload,
+            localTime: 0.5,
+            duration: 2.0,
+            canvasSize: CGSize(width: 200, height: 100)
+        )
+        #expect(Int(image.extent.width) == 200)
+        #expect(Int(image.extent.height) == 100)
+
+        await rasterizer.shutdown()
+    }
+
+    @Test("cancelling a queued slotWaiter exits immediately with CancellationError without stealing the released slot")
+    func cancellingQueuedSlotWaiterDoesNotStealSlot() async throws {
+        let waiterEnqueuedCount = OSAllocatedUnfairLock(initialState: 0)
+        let rasterizer = HTMLMotionRasterizer(
+            maxCacheEntries: 16,
+            maxCacheBytes: 16 * 1024 * 1024,
+            quantizationFPS: 60.0,
+            maxPoolSize: 1,
+            offlineRuleListCompiler: {
+                try await HTMLMotionValidator.compileOfflineContentRuleList()
+            },
+            onSlotWaiterEnqueued: {
+                waiterEnqueuedCount.withLock { $0 += 1 }
+            }
+        )
+
+        // Template whose settle() holds the single pool slot briefly so queued waiters reliably enqueue.
+        let slowHTML = """
+        <!DOCTYPE html>
+        <html>
+        <head><style>html,body{margin:0;background:transparent;}</style></head>
+        <body>
+          <div style="width:80px;height:40px;background:#3366cc;">slow</div>
+          <script>
+            window.capso = {
+              applyParams: function() {},
+              seek: function() {},
+              settle: function() { return new Promise(function(resolve) { setTimeout(function() { resolve(true); }, 250); }); }
+            };
+          </script>
+        </body>
+        </html>
+        """
+        let payload = HTMLOverlayPayload(
+            templateID: "slow-waiter-test",
+            customHTMLContent: slowHTML,
+            rect: .fullFrame
+        )
+        let canvasSize = CGSize(width: 120, height: 60)
+
+        // Warm up rule list compilation first so the three renders immediately contend on the 1-slot pool.
+        _ = try await rasterizer.renderFrame(payload: payload, localTime: 0.0, duration: 5.0, canvasSize: canvasSize)
+
+        let renderA = Task {
+            try await rasterizer.renderFrame(payload: payload, localTime: 1.0, duration: 5.0, canvasSize: canvasSize)
+        }
+        // Let renderA acquire the single slot.
+        try await Task.sleep(for: .milliseconds(30))
+
+        let renderB = Task {
+            try await rasterizer.renderFrame(payload: payload, localTime: 2.0, duration: 5.0, canvasSize: canvasSize)
+        }
+        let renderC = Task {
+            try await rasterizer.renderFrame(payload: payload, localTime: 3.0, duration: 5.0, canvasSize: canvasSize)
+        }
+
+        // Wait until both B and C have enqueued in `slotWaiters`.
+        let deadline = Date(timeIntervalSinceNow: 3.0)
+        while waiterEnqueuedCount.withLock({ $0 }) < 2 && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(waiterEnqueuedCount.withLock { $0 } >= 2)
+
+        // Cancel renderB while renderA still holds the slot.
+        renderB.cancel()
+
+        await #expect(throws: CancellationError.self) {
+            _ = try await renderB.value
+        }
+
+        // Both renderA and renderC must succeed cleanly, with renderC receiving the released slot.
+        let imageA = try await renderA.value
+        let imageC = try await renderC.value
+        #expect(Int(imageA.extent.width) == 120)
+        #expect(Int(imageC.extent.width) == 120)
+        #expect(await rasterizer.pendingSlotWaiterCountForTesting() == 0)
+
+        await rasterizer.shutdown()
     }
 
     // MARK: - Pixel Inspection Helpers

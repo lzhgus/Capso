@@ -180,6 +180,97 @@ final class BeautifyRendererTests: XCTestCase {
         XCTAssertGreaterThan(rendered.height, size)
     }
 
+    func testShadowDisabledPreservesRoundedClipAndTransparentCornersWithoutTransparencyLayer() throws {
+        let size = 120
+        let window = try XCTUnwrap(Self.context(width: size, height: size))
+        window.addPath(CGPath(roundedRect: CGRect(x: 0, y: 0, width: size, height: size), cornerWidth: 32, cornerHeight: 32, transform: nil))
+        window.clip()
+        window.setFillColor(CGColor(red: 0, green: 0.8, blue: 0.2, alpha: 1))
+        window.fill(CGRect(x: 0, y: 0, width: size, height: size))
+        let image = try XCTUnwrap(window.makeImage())
+
+        var settings = BeautifySettings()
+        settings.isEnabled = true
+        settings.backgroundStyle = .solid
+        settings.backgroundColor = Color(nsColor: NSColor(srgbRed: 0.1, green: 0.2, blue: 0.9, alpha: 1))
+        settings.padding = 16
+        settings.cornerRadius = 10
+        settings.shadowEnabled = false
+        let output = try XCTUnwrap(BeautifyRenderer.render(image: image, settings: settings))
+
+        XCTAssertEqual(output.width, size + 32)
+        XCTAssertEqual(output.height, size + 32)
+
+        let rep = NSBitmapImageRep(cgImage: output)
+        // Outer padding shows solid blue background.
+        let bg = try XCTUnwrap(rep.colorAt(x: 4, y: 4)?.usingColorSpace(.deviceRGB))
+        XCTAssertGreaterThan(bg.blueComponent, 0.7)
+        // Inside Beautify's 10px corner but outside source's 32px corner still reveals blue background.
+        let corner = try XCTUnwrap(rep.colorAt(x: 18, y: 18)?.usingColorSpace(.deviceRGB))
+        XCTAssertGreaterThan(corner.blueComponent, 0.7)
+        // Center stays green image content.
+        let center = try XCTUnwrap(rep.colorAt(x: output.width / 2, y: output.height / 2)?.usingColorSpace(.deviceRGB))
+        XCTAssertGreaterThan(center.greenComponent, 0.7)
+    }
+
+    func testShadowEnabledPreservesAlphaShadowAroundTransparentHole() throws {
+        let size = 120
+        let ctx = try XCTUnwrap(Self.context(width: size, height: size))
+        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: size, height: size))
+        // Punch a transparent hole in the center of the screenshot.
+        ctx.setBlendMode(.clear)
+        ctx.fill(CGRect(x: 40, y: 40, width: 40, height: 40))
+        let image = try XCTUnwrap(ctx.makeImage())
+
+        var settings = BeautifySettings()
+        settings.isEnabled = true
+        settings.backgroundStyle = .solid
+        settings.backgroundColor = .white
+        settings.padding = 20
+        settings.cornerRadius = 8
+        settings.shadowEnabled = true
+        settings.shadowRadius = 10
+        let output = try XCTUnwrap(BeautifyRenderer.render(image: image, settings: settings))
+
+        let rep = NSBitmapImageRep(cgImage: output)
+        let inset = Int(settings.outerInset)
+        // Inside the transparent hole near its top edge (where shadow offsets downward),
+        // the real alpha shadow darkens the white background instead of being blocked by an opaque backing.
+        let holeTopEdge = try XCTUnwrap(rep.colorAt(x: inset + 60, y: inset + 44)?.usingColorSpace(.deviceRGB))
+        XCTAssertLessThan(holeTopEdge.redComponent, 0.98)
+    }
+
+    func testLiquidGlassLargeCanvasUpscalesWorkingBackdropAndPreservesTransparentCorners() throws {
+        let size = 400
+        let window = try XCTUnwrap(Self.context(width: size, height: size))
+        window.addPath(CGPath(roundedRect: CGRect(x: 0, y: 0, width: size, height: size), cornerWidth: 48, cornerHeight: 48, transform: nil))
+        window.clip()
+        window.setFillColor(CGColor(red: 0.95, green: 0.15, blue: 0.1, alpha: 1))
+        window.fill(CGRect(x: 0, y: 0, width: size, height: size))
+        let image = try XCTUnwrap(window.makeImage())
+
+        var settings = BeautifySettings()
+        settings.isEnabled = true
+        settings.backgroundStyle = .liquidGlass
+        settings.padding = 32
+        settings.cornerRadius = 12
+        settings.shadowEnabled = true
+        let output = try XCTUnwrap(BeautifyRenderer.render(image: image, settings: settings))
+
+        let expectedSide = size + Int(settings.outerInset) * 2
+        XCTAssertEqual(output.width, expectedSide)
+        XCTAssertEqual(output.height, expectedSide)
+
+        let rep = NSBitmapImageRep(cgImage: output)
+        // Outer padding area receives the upscaled blurred red liquid-glass backdrop (not black fallback).
+        let outerBackdrop = try XCTUnwrap(rep.colorAt(x: 8, y: 8)?.usingColorSpace(.deviceRGB))
+        XCTAssertGreaterThan(outerBackdrop.redComponent, 0.4)
+        // Center preserves the crisp red screenshot.
+        let center = try XCTUnwrap(rep.colorAt(x: expectedSide / 2, y: expectedSide / 2)?.usingColorSpace(.deviceRGB))
+        XCTAssertGreaterThan(center.redComponent, 0.9)
+    }
+
     private static func context(width: Int, height: Int) -> CGContext? {
         CGContext(
             data: nil,

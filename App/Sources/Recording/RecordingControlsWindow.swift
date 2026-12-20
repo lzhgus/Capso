@@ -173,6 +173,25 @@ private struct RecordingMarkerHUDView: View {
     }
 }
 
+private struct RecordingElapsedTimeView: View {
+    let recorder: ScreenRecorder
+
+    var body: some View {
+        Text(Self.formatSeconds(recorder.displayedElapsedSeconds))
+            .font(.system(size: 13, weight: .semibold, design: .monospaced))
+            .foregroundStyle(.white)
+            .monospacedDigit()
+    }
+
+    static func formatSeconds(_ totalSeconds: Int) -> String {
+        let clamped = max(0, totalSeconds)
+        if clamped >= 3600 {
+            return String(format: "%02d:%02d:%02d", clamped / 3600, clamped / 60 % 60, clamped % 60)
+        }
+        return String(format: "%02d:%02d", clamped / 60, clamped % 60)
+    }
+}
+
 private struct RecordingControlsView: View {
     let recorder: ScreenRecorder
     let onStop: () -> Void
@@ -181,6 +200,9 @@ private struct RecordingControlsView: View {
     let onRestart: () -> Void
     let onDelete: () -> Void
     let onAddMarker: () -> Void
+
+    @State private var markerShortcutDescription: String? =
+        KeyboardShortcuts.getShortcut(for: .addRecordingMarker)?.description
 
     private var paused: Bool { recorder.state == .paused }
 
@@ -199,9 +221,7 @@ private struct RecordingControlsView: View {
                     .foregroundStyle(paused ? Color.yellow : Color(red: 1, green: 0.45, blue: 0.45))
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
-                Text(formatTime(recorder.elapsedTime))
-                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(.white)
+                RecordingElapsedTimeView(recorder: recorder)
             }
             .frame(width: 86, alignment: .leading)
             .accessibilityElement(children: .combine)
@@ -210,7 +230,7 @@ private struct RecordingControlsView: View {
                               title: paused ? String(localized: "Resume recording") : String(localized: "Pause recording"),
                               fill: .white.opacity(0.08), action: paused ? onResume : onPause)
             CaptureIconButton(symbol: "flag.fill", title: String(localized: "Add marker"),
-                              shortcut: KeyboardShortcuts.getShortcut(for: .addRecordingMarker)?.description,
+                              shortcut: markerShortcutDescription,
                               tint: .yellow, action: onAddMarker)
             Divider().frame(height: 20)
             CaptureIconButton(symbol: "arrow.counterclockwise",
@@ -221,14 +241,11 @@ private struct RecordingControlsView: View {
         .padding(8)
         .captureSurface()
         .disabled(!recorder.state.isActive)
-    }
-
-    private func formatTime(_ seconds: TimeInterval) -> String {
-        if seconds >= 3600 {
-            return String(format: "%02d:%02d:%02d", Int(seconds) / 3600, Int(seconds) / 60 % 60, Int(seconds) % 60)
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
+            let updated = KeyboardShortcuts.getShortcut(for: .addRecordingMarker)?.description
+            if updated != markerShortcutDescription {
+                markerShortcutDescription = updated
+            }
         }
-        let mins = Int(seconds) / 60
-        let secs = Int(seconds) % 60
-        return String(format: "%02d:%02d", mins, secs)
     }
 }

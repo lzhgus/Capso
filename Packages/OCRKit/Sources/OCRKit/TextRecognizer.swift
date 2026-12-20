@@ -37,8 +37,33 @@ public enum TextRecognizer {
             languages: languages,
             level: level,
             detectURLs: detectURLs,
+            qos: .userInitiated
+        )
+    }
+
+    /// Recognize text regions using an explicit DispatchQoS for the Vision work queue.
+    public static func recognize(
+        image: CGImage,
+        languages: [String]? = nil,
+        level: RecognitionLevel = .accurate,
+        detectURLs: Bool = true,
+        qos: DispatchQoS.QoSClass
+    ) async throws -> [TextRegion] {
+        try await recognize(
+            image: image,
+            languages: languages,
+            level: level,
+            detectURLs: detectURLs,
             allowsFastFallback: { fastSupports(Locale.preferredLanguages, fastLanguages: fastLanguages()) },
-            run: recognizeWithVision
+            run: { image, languages, level, detectURLs in
+                try await recognizeWithVision(
+                    image: image,
+                    languages: languages,
+                    level: level,
+                    detectURLs: detectURLs,
+                    qos: qos
+                )
+            }
         )
     }
 
@@ -52,9 +77,14 @@ public enum TextRecognizer {
         allowsFastFallback: () -> Bool = { true },
         run: @Sendable (CGImage, [String]?, RecognitionLevel, Bool) async throws -> [TextRegion]
     ) async throws -> [TextRegion] {
+        try Task.checkCancellation()
         do {
             return try await run(image, languages, level, detectURLs)
         } catch let accurateError {
+            // Short-circuit cancellation immediately without retrying at `.fast`.
+            if accurateError is CancellationError || Task.isCancelled {
+                throw CancellationError()
+            }
             // Only `.accurate` has a fallback; an explicit `.fast` failure is
             // the underlying error and must propagate unchanged.
             guard level == .accurate, allowsFastFallback() else { throw accurateError }
@@ -66,6 +96,9 @@ public enum TextRecognizer {
             do {
                 return try await run(image, languages, .fast, detectURLs)
             } catch {
+                if error is CancellationError || Task.isCancelled {
+                    throw CancellationError()
+                }
                 throw accurateError
             }
         }
@@ -98,77 +131,137 @@ public enum TextRecognizer {
         image: CGImage,
         languages: [String]?,
         level: RecognitionLevel,
-        detectURLs: Bool
+        detectURLs: Bool,
+        qos: DispatchQoS.QoSClass
     ) async throws -> [TextRegion] {
+        try await recognizeWithVision(
+            image: image,
+            languages: languages,
+            level: level,
+            detectURLs: detectURLs,
+            qos: qos,
+            onRequestCreated: nil,
+            performRequest: nil
+        )
+    }
+
+    static func recognizeWithVision(
+        image: CGImage,
+        languages: [String]?,
+        level: RecognitionLevel,
+        detectURLs: Bool,
+        qos: DispatchQoS.QoSClass,
+        onRequestCreated: (@Sendable (VNRecognizeTextRequest, VisionRequestCancellationState) -> Void)?,
+        performRequest: (@Sendable (CGImage, VNRecognizeTextRequest) throws -> Void)?
+    ) async throws -> [TextRegion] {
+        try Task.checkCancellation()
         let imageWidth = CGFloat(image.width)
         let imageHeight = CGFloat(image.height)
+        let cancellationState = VisionRequestCancellationState()
+        defer { cancellationState.detach() }
 
-        return try await withCheckedThrowingContinuation { continuation in
-            let oneShot = OneShotContinuation(continuation)
-            nonisolated(unsafe) let request = VNRecognizeTextRequest { request, error in
-                if let error {
-                    oneShot.resume(throwing: error)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let oneShot = OneShotContinuation(continuation)
+                if cancellationState.isCancelled {
+                    oneShot.resume(throwing: CancellationError())
                     return
                 }
 
-                guard let observations = request.results as? [VNRecognizedTextObservation] else {
-                    oneShot.resume(returning: [])
-                    return
-                }
-
-                var regions: [TextRegion] = []
-                regions.reserveCapacity(observations.count)
-                for observation in observations {
-                    guard let candidate = observation.topCandidates(1).first else { continue }
-
-                    // Convert Vision's bottom-left normalized coords to top-left image coords
-                    let vnBox = observation.boundingBox
-                    let pixelRect = CGRect(
-                        x: vnBox.origin.x * imageWidth,
-                        y: (1 - vnBox.origin.y - vnBox.height) * imageHeight,
-                        width: vnBox.width * imageWidth,
-                        height: vnBox.height * imageHeight
-                    )
-
-                    let text = candidate.string
-                    var isURL = false
-                    if detectURLs, let urlPattern = Self.urlPattern {
-                        let range = NSRange(text.startIndex..., in: text)
-                        isURL = urlPattern.firstMatch(in: text, range: range) != nil
+                nonisolated(unsafe) let request = VNRecognizeTextRequest { request, error in
+                    defer { cancellationState.detach() }
+                    if cancellationState.isCancelled {
+                        oneShot.resume(throwing: CancellationError())
+                        return
+                    }
+                    if let error {
+                        oneShot.resume(throwing: error)
+                        return
                     }
 
-                    regions.append(TextRegion(
-                        text: text,
-                        boundingBox: pixelRect,
-                        confidence: candidate.confidence,
-                        isURL: isURL
-                    ))
+                    guard let observations = request.results as? [VNRecognizedTextObservation] else {
+                        oneShot.resume(returning: [])
+                        return
+                    }
+
+                    var regions: [TextRegion] = []
+                    regions.reserveCapacity(observations.count)
+                    for observation in observations {
+                        guard let candidate = observation.topCandidates(1).first else { continue }
+
+                        // Convert Vision's bottom-left normalized coords to top-left image coords
+                        let vnBox = observation.boundingBox
+                        let pixelRect = CGRect(
+                            x: vnBox.origin.x * imageWidth,
+                            y: (1 - vnBox.origin.y - vnBox.height) * imageHeight,
+                            width: vnBox.width * imageWidth,
+                            height: vnBox.height * imageHeight
+                        )
+
+                        let text = candidate.string
+                        var isURL = false
+                        if detectURLs, let urlPattern = Self.urlPattern {
+                            let range = NSRange(text.startIndex..., in: text)
+                            isURL = urlPattern.firstMatch(in: text, range: range) != nil
+                        }
+
+                        regions.append(TextRegion(
+                            text: text,
+                            boundingBox: pixelRect,
+                            confidence: candidate.confidence,
+                            isURL: isURL
+                        ))
+                    }
+
+                    // Sort top-to-bottom with strict weak ordering, then cluster rows
+                    // within a 10px Y tolerance and sort each row left-to-right.
+                    regions = sortTopToBottomLeftToRight(regions, rowTolerance: 10)
+
+                    oneShot.resume(returning: regions)
                 }
 
-                // Sort top-to-bottom with strict weak ordering, then cluster rows
-                // within a 10px Y tolerance and sort each row left-to-right.
-                regions = sortTopToBottomLeftToRight(regions, rowTolerance: 10)
+                request.recognitionLevel = level == .fast
+                    ? .fast : .accurate
+                if let languages {
+                    request.recognitionLanguages = languages
+                }
+                request.automaticallyDetectsLanguage = languages == nil
+                request.usesLanguageCorrection = true
 
-                oneShot.resume(returning: regions)
-            }
+                onRequestCreated?(request, cancellationState)
 
-            request.recognitionLevel = level == .fast
-                ? .fast : .accurate
-            if let languages {
-                request.recognitionLanguages = languages
-            }
-            request.automaticallyDetectsLanguage = languages == nil
-            request.usesLanguageCorrection = true
+                guard cancellationState.attach(request: request, oneShot: oneShot) else {
+                    request.cancel()
+                    cancellationState.detach()
+                    oneShot.resume(throwing: CancellationError())
+                    return
+                }
 
-            nonisolated(unsafe) let handler = VNImageRequestHandler(cgImage: image, options: [:])
-            // perform blocks; keep it off the Swift concurrency thread pool.
-            DispatchQueue.global(qos: .userInitiated).async {
-                do {
+                let runner: @Sendable (CGImage, VNRecognizeTextRequest) throws -> Void = performRequest ?? { image, request in
+                    let handler = VNImageRequestHandler(cgImage: image, options: [:])
                     try handler.perform([request])
-                } catch {
-                    oneShot.resume(throwing: error)
+                }
+                // perform blocks; keep it off the Swift concurrency thread pool.
+                DispatchQueue.global(qos: qos).async {
+                    defer { cancellationState.detach() }
+                    if cancellationState.isCancelled {
+                        request.cancel()
+                        oneShot.resume(throwing: CancellationError())
+                        return
+                    }
+                    do {
+                        try runner(image, request)
+                    } catch {
+                        if cancellationState.isCancelled {
+                            oneShot.resume(throwing: CancellationError())
+                        } else {
+                            oneShot.resume(throwing: error)
+                        }
+                    }
                 }
             }
+        } onCancel: {
+            cancellationState.cancel()
         }
     }
 
@@ -205,11 +298,11 @@ public enum TextRecognizer {
 
     /// Prewarm Vision's text-recognition models so the first real OCR request
     /// doesn't pay the one-time model-loading cost. Runs a throwaway request
-    /// (with the same configuration as a real call) on a blank image.
+    /// (with the same configuration as a real call) on a blank image at `.utility` QoS.
     /// Safe to call from a background task at app launch; errors are ignored.
     public static func prewarm() async {
         guard let image = makeBlankImage() else { return }
-        _ = try? await recognize(image: image, level: .accurate, detectURLs: false)
+        _ = try? await recognize(image: image, level: .accurate, detectURLs: false, qos: .utility)
     }
 
     private static func makeBlankImage() -> CGImage? {
@@ -274,5 +367,45 @@ final class OneShotContinuation<Value: Sendable>: @unchecked Sendable {
         let continuation = continuation
         self.continuation = nil
         return continuation
+    }
+}
+
+final class VisionRequestCancellationState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    private weak var request: VNRequest?
+    private var oneShot: OneShotContinuation<[TextRegion]>?
+
+    var isCancelled: Bool {
+        lock.withLock { cancelled }
+    }
+
+    func attach(request: VNRequest, oneShot: OneShotContinuation<[TextRegion]>) -> Bool {
+        lock.withLock {
+            guard !cancelled else { return false }
+            self.request = request
+            self.oneShot = oneShot
+            return true
+        }
+    }
+
+    func detach() {
+        lock.withLock {
+            self.request = nil
+            self.oneShot = nil
+        }
+    }
+
+    func cancel() {
+        let (pendingRequest, pendingOneShot): (VNRequest?, OneShotContinuation<[TextRegion]>?) = lock.withLock {
+            cancelled = true
+            let currentRequest = self.request
+            let currentOneShot = self.oneShot
+            self.request = nil
+            self.oneShot = nil
+            return (currentRequest, currentOneShot)
+        }
+        pendingRequest?.cancel()
+        pendingOneShot?.resume(throwing: CancellationError())
     }
 }

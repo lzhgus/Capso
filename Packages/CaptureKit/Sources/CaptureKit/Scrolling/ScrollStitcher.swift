@@ -7,6 +7,7 @@ public enum StitchResult: Sendable {
     case noChange
     case reversedScroll
     case alignmentFailed
+    case limitReached
 }
 
 /// Incrementally stitches captured frames into a single tall image.
@@ -16,12 +17,35 @@ public enum StitchResult: Sendable {
 /// Rows inside a sticky footer are never appended while scrolling; the most
 /// recent frame's footer is added once at the bottom of `mergedImage`.
 public final class ScrollStitcher: @unchecked Sendable {
+    public static let defaultMaxHeight = 30_000
+    public static let defaultMaxPixels = 64_000_000
+    public static let defaultMaxBitmapBytes = 256 * 1024 * 1024
+
     private static let bitmapInfo: UInt32 =
         CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
     private static let maxPreviewWidth = 560
     private static let maxPreviewHeight = 2400
 
+    private final class ReleaseCallbackBox: @unchecked Sendable {
+        let onRelease: @Sendable () -> Void
+        init(_ onRelease: @escaping @Sendable () -> Void) {
+            self.onRelease = onRelease
+        }
+    }
+
+    private static let releaseBodyBuffer: CGDataProviderReleaseDataCallback = { info, data, _ in
+        free(UnsafeMutableRawPointer(mutating: data))
+        if let info {
+            Unmanaged<ReleaseCallbackBox>.fromOpaque(info).takeRetainedValue().onRelease()
+        }
+    }
+
     private let lock = NSLock()
+    private let maxHeight: Int
+    private let maxPixels: Int
+    private let maxBitmapBytes: Int
+    private var _effectiveMaxHeight = 0
+    private var isFinished = false
     private var bodyBytes: UnsafeMutableRawPointer?
     private var capacityRows = 0
     private var width = 0
@@ -42,11 +66,46 @@ public final class ScrollStitcher: @unchecked Sendable {
     private var previewScale: Double = 1.0
     private var cachedPreviewImage: CGImage?
 
+    /// Test hook invoked when the zero-copy buffer handed to `finish()`'s
+    /// `CGDataProvider` is released by CoreGraphics.
+    internal var onBodyBufferReleased: (@Sendable () -> Void)?
+
+    /// Test seam for `CGDataProvider` construction in `finish()` so failure
+    /// recovery after in-place `realloc` shrinking can be exercised directly.
+    internal var makeBodyDataProvider: (
+        _ info: UnsafeMutableRawPointer?,
+        _ data: UnsafeRawPointer,
+        _ size: Int,
+        _ releaseData: @escaping CGDataProviderReleaseDataCallback
+    ) -> CGDataProvider? = { info, data, size, releaseData in
+        CGDataProvider(dataInfo: info, data: data, size: size, releaseData: releaseData)
+    }
+
     var totalHeight: Int {
         lock.withLock { _totalHeight }
     }
 
-    public init() {}
+    public var effectiveMaxHeight: Int {
+        lock.withLock { _effectiveMaxHeight }
+    }
+
+    internal var allocatedBodyCapacityRowsForTesting: Int {
+        lock.withLock { capacityRows }
+    }
+
+    internal var hasLiveBodyBufferForTesting: Bool {
+        lock.withLock { bodyBytes != nil }
+    }
+
+    public init(
+        maxHeight: Int = defaultMaxHeight,
+        maxPixels: Int = defaultMaxPixels,
+        maxBitmapBytes: Int = defaultMaxBitmapBytes
+    ) {
+        self.maxHeight = max(0, maxHeight)
+        self.maxPixels = max(0, maxPixels)
+        self.maxBitmapBytes = max(0, maxBitmapBytes)
+    }
 
     deinit {
         free(bodyBytes)
@@ -60,53 +119,63 @@ public final class ScrollStitcher: @unchecked Sendable {
             if let cachedPreviewImage {
                 return cachedPreviewImage
             }
-            guard previewWidth > 0, _totalHeight > 0 else { return nil }
-
-            let previewFooterHeight = footerHeight > 0
-                ? min(max(0, Self.maxPreviewHeight - previewBodyHeight), scaledPreviewRows(for: footerHeight))
-                : 0
-            let totalPreviewHeight = min(Self.maxPreviewHeight, previewBodyHeight + previewFooterHeight)
-            guard totalPreviewHeight > 0 else { return nil }
-
-            if previewFooterHeight > 0, let footer = croppedFooter() {
-                guard ensurePreviewCapacityLocked(rows: previewBodyHeight + previewFooterHeight),
-                      let previewBase = previewBytes else { return nil }
-                draw(
-                    footer,
-                    into: previewBase.advanced(by: previewBodyHeight * previewBytesPerRow),
-                    width: previewWidth,
-                    bytesPerRow: previewBytesPerRow,
-                    height: previewFooterHeight,
-                    interpolation: .low
-                )
-            }
-
-            guard let previewBase = previewBytes,
-                  let image = makeSnapshotImage(
-                      bytes: previewBase,
-                      width: previewWidth,
-                      height: totalPreviewHeight,
-                      bytesPerRow: previewBytesPerRow
-                  ) else {
-                return nil
-            }
+            guard let image = buildPreviewImageLocked() else { return nil }
             cachedPreviewImage = image
             return image
         }
     }
 
+    private func buildPreviewImageLocked() -> CGImage? {
+        guard previewWidth > 0, _totalHeight > 0, previewBytes != nil else { return nil }
+
+        let previewFooterHeight = footerHeight > 0
+            ? min(max(0, Self.maxPreviewHeight - previewBodyHeight), scaledPreviewRows(for: footerHeight))
+            : 0
+        let totalPreviewHeight = min(Self.maxPreviewHeight, previewBodyHeight + previewFooterHeight)
+        guard totalPreviewHeight > 0 else { return nil }
+
+        if previewFooterHeight > 0 {
+            guard let footer = croppedFooter(),
+                  ensurePreviewCapacityLocked(rows: previewBodyHeight + previewFooterHeight),
+                  let previewBase = previewBytes,
+                  draw(
+                      footer,
+                      into: previewBase.advanced(by: previewBodyHeight * previewBytesPerRow),
+                      width: previewWidth,
+                      bytesPerRow: previewBytesPerRow,
+                      height: previewFooterHeight,
+                      interpolation: .low
+                  ) else { return nil }
+        }
+
+        guard let previewBase = previewBytes else { return nil }
+        return makeSnapshotImage(
+            bytes: previewBase,
+            width: previewWidth,
+            height: totalPreviewHeight,
+            bytesPerRow: previewBytesPerRow
+        )
+    }
+
     /// The stitched page including the sticky footer, if any.
+    /// Keeps a repeatable snapshot contract for mid-capture reads without
+    /// transferring ownership of `bodyBytes`.
     var mergedImage: CGImage? {
         lock.withLock {
             if let cachedMergedImage {
                 return cachedMergedImage
             }
-            guard width > 0, _totalHeight > 0 else { return nil }
+            guard !isFinished, width > 0, _totalHeight > 0 else { return nil }
 
-            if footerHeight > 0, let footer = croppedFooter() {
-                guard ensureCapacityLocked(rows: bodyHeight + footerHeight),
-                      let base = bodyBytes else { return nil }
-                draw(footer, into: base.advanced(by: bodyHeight * bytesPerRow), height: footerHeight)
+            if footerHeight > 0 {
+                guard let footer = croppedFooter() else { return nil }
+                let (neededRows, overflow) = bodyHeight.addingReportingOverflow(footerHeight)
+                guard !overflow,
+                      ensureCapacityLocked(rows: neededRows),
+                      let base = bodyBytes,
+                      draw(footer, into: base.advanced(by: bodyHeight * bytesPerRow), height: footerHeight) else {
+                    return nil
+                }
             }
 
             guard let base = bodyBytes,
@@ -120,6 +189,93 @@ public final class ScrollStitcher: @unchecked Sendable {
             }
             cachedMergedImage = image
             return image
+        }
+    }
+
+    /// Terminal finalization that writes the sticky footer once and transfers
+    /// ownership of `bodyBytes` zero-copy to `CGDataProvider` via a release
+    /// callback. After calling `finish()`, no further stitching is permitted.
+    public func finish() -> CGImage? {
+        lock.withLock {
+            guard !isFinished, width > 0, _totalHeight > 0, bytesPerRow > 0, bodyBytes != nil else {
+                return nil
+            }
+
+            if footerHeight > 0 {
+                guard let footer = croppedFooter() else { return nil }
+                let (neededRows, overflow) = bodyHeight.addingReportingOverflow(footerHeight)
+                guard !overflow,
+                      ensureCapacityLocked(rows: neededRows),
+                      let base = bodyBytes,
+                      draw(footer, into: base.advanced(by: bodyHeight * bytesPerRow), height: footerHeight) else {
+                    return nil
+                }
+            }
+
+            guard let currentBytes = bodyBytes else { return nil }
+            let (byteCount, countOverflow) = _totalHeight.multipliedReportingOverflow(by: bytesPerRow)
+            guard !countOverflow, byteCount > 0, byteCount <= maxBitmapBytes else { return nil }
+
+            // Shrink trailing over-allocated rows in-place when possible before transfer.
+            // Update `bodyBytes` and `capacityRows` immediately so a failed provider
+            // creation never leaves `capacityRows` larger than the real allocation.
+            let ownedBytes: UnsafeMutableRawPointer
+            if capacityRows > _totalHeight, let shrunk = realloc(currentBytes, byteCount) {
+                ownedBytes = shrunk
+                bodyBytes = shrunk
+                capacityRows = _totalHeight
+            } else {
+                ownedBytes = currentBytes
+            }
+
+            let info: UnsafeMutableRawPointer? = onBodyBufferReleased.map {
+                Unmanaged.passRetained(ReleaseCallbackBox($0)).toOpaque()
+            }
+
+            guard let provider = makeBodyDataProvider(
+                info,
+                ownedBytes,
+                byteCount,
+                Self.releaseBodyBuffer
+            ) else {
+                if let info {
+                    Unmanaged<ReleaseCallbackBox>.fromOpaque(info).release()
+                }
+                return nil
+            }
+
+            // Freeze the final preview (with sticky footer) before clearing `lastFrame`
+            // and releasing `previewBytes`, so post-finish preview reads stay consistent.
+            if cachedPreviewImage == nil {
+                cachedPreviewImage = buildPreviewImageLocked()
+            }
+            free(previewBytes)
+            previewBytes = nil
+            previewCapacityRows = 0
+            previewWidth = 0
+            previewBytesPerRow = 0
+            previewBodyHeight = 0
+
+            // Ownership of `ownedBytes` now belongs solely to `provider`.
+            bodyBytes = nil
+            capacityRows = 0
+            cachedMergedImage = nil
+            lastFrame = nil
+            isFinished = true
+
+            return CGImage(
+                width: width,
+                height: _totalHeight,
+                bitsPerComponent: 8,
+                bitsPerPixel: 32,
+                bytesPerRow: bytesPerRow,
+                space: colorSpace,
+                bitmapInfo: CGBitmapInfo(rawValue: Self.bitmapInfo),
+                provider: provider,
+                decode: nil,
+                shouldInterpolate: false,
+                intent: .defaultIntent
+            )
         }
     }
 
@@ -146,21 +302,34 @@ public final class ScrollStitcher: @unchecked Sendable {
     /// Stitch a new frame that is scrolled `detectedOffset` pixel rows further down.
     public func stitch(newFrame: CGImage, detectedOffset: Int) -> StitchResult {
         lock.withLock {
+            guard !isFinished else { return .alignmentFailed }
             guard bodyBytes != nil else {
                 setInitialFrameLocked(newFrame)
-                return .stitched(yOffset: 0)
+                return bodyBytes != nil ? .stitched(yOffset: 0) : .limitReached
             }
             guard detectedOffset > 0 else { return detectedOffset < 0 ? .reversedScroll : .noChange }
+            guard newFrame.width == width else { return .alignmentFailed }
 
             let contentBottom = newFrame.height - footerHeight
-            guard detectedOffset < contentBottom,
-                  let newRows = newFrame.cropping(to: CGRect(
+            guard detectedOffset < contentBottom else {
+                return .alignmentFailed
+            }
+
+            let (bodyPlusOffset, o1) = bodyHeight.addingReportingOverflow(detectedOffset)
+            let (projectedTotal, o2) = bodyPlusOffset.addingReportingOverflow(footerHeight)
+            guard !o1, !o2, projectedTotal <= _effectiveMaxHeight else {
+                return .limitReached
+            }
+
+            guard let newRows = newFrame.cropping(to: CGRect(
                       x: 0, y: contentBottom - detectedOffset,
                       width: newFrame.width, height: detectedOffset
-                  )),
-                  ensureCapacityLocked(rows: bodyHeight + detectedOffset + footerHeight),
-                  let base = bodyBytes else {
+                  )) else {
                 return .alignmentFailed
+            }
+            guard ensureCapacityLocked(rows: projectedTotal),
+                  let base = bodyBytes else {
+                return .limitReached
             }
 
             guard draw(newRows, into: base.advanced(by: bodyHeight * bytesPerRow), height: detectedOffset) else {
@@ -183,13 +352,25 @@ public final class ScrollStitcher: @unchecked Sendable {
         bodyBytes = nil
         capacityRows = 0
         cachedMergedImage = nil
+        isFinished = false
 
         free(previewBytes)
         previewBytes = nil
         previewCapacityRows = 0
         cachedPreviewImage = nil
 
-        guard frame.width > 0, frame.height > 0 else {
+        let (bpr, bprOverflow) = frame.width.multipliedReportingOverflow(by: 4)
+        let effectiveMax = bprOverflow ? 0 : Self.computeEffectiveMaxRows(
+            width: frame.width,
+            bytesPerRow: bpr,
+            maxHeight: maxHeight,
+            maxPixels: maxPixels,
+            maxBitmapBytes: maxBitmapBytes
+        )
+        _effectiveMaxHeight = effectiveMax
+
+        guard frame.width > 0, frame.height > 0, !bprOverflow,
+              effectiveMax > 0, frame.height <= effectiveMax else {
             width = 0
             bytesPerRow = 0
             bodyHeight = 0
@@ -204,14 +385,17 @@ public final class ScrollStitcher: @unchecked Sendable {
         }
 
         width = frame.width
-        bytesPerRow = width * 4
+        bytesPerRow = bpr
         colorSpace = frame.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpaceCreateDeviceRGB()
         footerHeight = 0
         bodyHeight = frame.height
         lastFrame = frame
         _totalHeight = frame.height
 
-        let initialRows = max(frame.height * 2, 1024)
+        let doubledInitial = frame.height.multipliedReportingOverflow(by: 2).overflow
+            ? effectiveMax
+            : frame.height * 2
+        let initialRows = min(effectiveMax, max(frame.height, doubledInitial, min(effectiveMax, 1024)))
         guard ensureCapacityLocked(rows: initialRows), let base = bodyBytes else {
             bodyHeight = 0
             _totalHeight = 0
@@ -337,13 +521,36 @@ public final class ScrollStitcher: @unchecked Sendable {
         previewScale = nextScale
     }
 
+    private static func computeEffectiveMaxRows(
+        width: Int,
+        bytesPerRow: Int,
+        maxHeight: Int,
+        maxPixels: Int,
+        maxBitmapBytes: Int
+    ) -> Int {
+        guard width > 0, bytesPerRow > 0, maxHeight > 0, maxPixels > 0, maxBitmapBytes > 0 else {
+            return 0
+        }
+        return min(maxHeight, maxPixels / width, maxBitmapBytes / bytesPerRow)
+    }
+
     private func ensureCapacityLocked(rows requiredRows: Int) -> Bool {
-        guard requiredRows > 0, bytesPerRow > 0 else { return false }
+        guard requiredRows > 0, bytesPerRow > 0,
+              _effectiveMaxHeight > 0, requiredRows <= _effectiveMaxHeight else {
+            return false
+        }
         if bodyBytes != nil, capacityRows >= requiredRows {
             return true
         }
-        let nextRows = max(requiredRows, capacityRows * 2, 1024)
-        let nextByteCount = nextRows * bytesPerRow
+        let doubled = capacityRows.multipliedReportingOverflow(by: 2).overflow
+            ? _effectiveMaxHeight
+            : capacityRows * 2
+        let baseline = min(_effectiveMaxHeight, 1024)
+        let nextRows = min(_effectiveMaxHeight, max(requiredRows, doubled, baseline))
+        let (nextByteCount, byteOverflow) = nextRows.multipliedReportingOverflow(by: bytesPerRow)
+        guard !byteOverflow, nextByteCount > 0, nextByteCount <= maxBitmapBytes else {
+            return false
+        }
         guard let resized = realloc(bodyBytes, nextByteCount) else { return false }
         bodyBytes = resized
         capacityRows = nextRows

@@ -429,101 +429,105 @@ public final class TimelineMediaAnalyzer: Sendable {
                 throw CancellationError()
             }
 
-            guard let sampleBuffer = output.copyNextSampleBuffer() else {
-                break
-            }
-
-            let numFrames = CMSampleBufferGetNumSamples(sampleBuffer)
-            guard numFrames > 0, let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else {
-                continue
-            }
-
-            let byteLength = CMBlockBufferGetDataLength(blockBuffer)
-            let floatCount = byteLength / MemoryLayout<Float>.size
-            guard floatCount > 0 else { continue }
-
-            var sampleRate = 48_000.0
-            var channelCount = max(1, floatCount / numFrames)
-            if let formatDesc = CMSampleBufferGetFormatDescription(sampleBuffer),
-               let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(formatDesc)?.pointee {
-                if asbd.mSampleRate > 0 {
-                    sampleRate = asbd.mSampleRate
+            let hasMore: Bool = autoreleasepool {
+                guard let sampleBuffer = output.copyNextSampleBuffer() else {
+                    return false
                 }
-                if asbd.mChannelsPerFrame > 0 {
-                    channelCount = Int(asbd.mChannelsPerFrame)
+
+                let numFrames = CMSampleBufferGetNumSamples(sampleBuffer)
+                guard numFrames > 0, let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else {
+                    return true
                 }
-            }
 
-            let usableFrameCount = min(numFrames, floatCount / max(1, channelCount))
-            guard usableFrameCount > 0 else { continue }
+                let byteLength = CMBlockBufferGetDataLength(blockBuffer)
+                let floatCount = byteLength / MemoryLayout<Float>.size
+                guard floatCount > 0 else { return true }
 
-            let usableFloatCount = usableFrameCount * channelCount
-            if scratchFloats.count < usableFloatCount {
-                scratchFloats = [Float](repeating: 0, count: usableFloatCount)
-            }
-
-            let copyStatus = scratchFloats.withUnsafeMutableBytes { rawBuffer -> OSStatus in
-                guard let baseAddress = rawBuffer.baseAddress else { return -1 }
-                return CMBlockBufferCopyDataBytes(
-                    blockBuffer,
-                    atOffset: 0,
-                    dataLength: usableFloatCount * MemoryLayout<Float>.size,
-                    destination: baseAddress
-                )
-            }
-            guard copyStatus == kCMBlockBufferNoErr else { continue }
-
-            let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-            let bufferStart: TimeInterval
-            if pts.isValid, pts.seconds.isFinite {
-                bufferStart = pts.seconds
-            } else {
-                bufferStart = fallbackCursorSeconds
-            }
-            let bufferDuration = Double(usableFrameCount) / sampleRate
-            let bufferEnd = bufferStart + bufferDuration
-            fallbackCursorSeconds = max(fallbackCursorSeconds, bufferEnd)
-
-            // Skip sample buffers completely outside [0, duration].
-            guard bufferEnd > 0, bufferStart < duration else { continue }
-
-            let firstBucket = max(0, min(bucketCount - 1, Int((max(0, bufferStart) / bucketDuration).rounded(.down))))
-            let lastBucket = max(0, min(bucketCount - 1, Int((min(duration, bufferEnd) / bucketDuration).rounded(.down))))
-
-            scratchFloats.withUnsafeBufferPointer { bufferPointer in
-                guard let base = bufferPointer.baseAddress else { return }
-
-                for bucket in firstBucket...lastBucket {
-                    let bStart = Double(bucket) * bucketDuration
-                    let bEnd = Double(bucket + 1) * bucketDuration
-
-                    let overlapStart = max(bufferStart, bStart)
-                    let overlapEnd = min(bufferEnd, bEnd)
-                    guard overlapEnd > overlapStart else { continue }
-
-                    let startFrame = max(0, min(usableFrameCount, Int(((overlapStart - bufferStart) * sampleRate).rounded(.down))))
-                    let endFrame = max(startFrame + 1, min(usableFrameCount, Int(((overlapEnd - bufferStart) * sampleRate).rounded(.up))))
-                    let frameSpan = endFrame - startFrame
-                    guard frameSpan > 0 else { continue }
-
-                    let startOffset = startFrame * channelCount
-                    let countFloats = min(usableFloatCount - startOffset, frameSpan * channelCount)
-                    guard countFloats > 0 else { continue }
-
-                    var peak: Float = 0
-                    vDSP_maxmgv(base.advanced(by: startOffset), 1, &peak, vDSP_Length(countFloats))
-                    if peak.isFinite && peak > bucketPeaks[bucket] {
-                        bucketPeaks[bucket] = peak
+                var sampleRate = 48_000.0
+                var channelCount = max(1, floatCount / numFrames)
+                if let formatDesc = CMSampleBufferGetFormatDescription(sampleBuffer),
+                   let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(formatDesc)?.pointee {
+                    if asbd.mSampleRate > 0 {
+                        sampleRate = asbd.mSampleRate
                     }
-
-                    var sumSq: Float = 0
-                    vDSP_svesq(base.advanced(by: startOffset), 1, &sumSq, vDSP_Length(countFloats))
-                    if sumSq.isFinite && sumSq >= 0 {
-                        bucketSumSquares[bucket] += Double(sumSq)
-                        bucketSampleCounts[bucket] += countFloats
+                    if asbd.mChannelsPerFrame > 0 {
+                        channelCount = Int(asbd.mChannelsPerFrame)
                     }
                 }
+
+                let usableFrameCount = min(numFrames, floatCount / max(1, channelCount))
+                guard usableFrameCount > 0 else { return true }
+
+                let usableFloatCount = usableFrameCount * channelCount
+                if scratchFloats.count < usableFloatCount {
+                    scratchFloats = [Float](repeating: 0, count: usableFloatCount)
+                }
+
+                let copyStatus = scratchFloats.withUnsafeMutableBytes { rawBuffer -> OSStatus in
+                    guard let baseAddress = rawBuffer.baseAddress else { return -1 }
+                    return CMBlockBufferCopyDataBytes(
+                        blockBuffer,
+                        atOffset: 0,
+                        dataLength: usableFloatCount * MemoryLayout<Float>.size,
+                        destination: baseAddress
+                    )
+                }
+                guard copyStatus == kCMBlockBufferNoErr else { return true }
+
+                let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+                let bufferStart: TimeInterval
+                if pts.isValid, pts.seconds.isFinite {
+                    bufferStart = pts.seconds
+                } else {
+                    bufferStart = fallbackCursorSeconds
+                }
+                let bufferDuration = Double(usableFrameCount) / sampleRate
+                let bufferEnd = bufferStart + bufferDuration
+                fallbackCursorSeconds = max(fallbackCursorSeconds, bufferEnd)
+
+                // Skip sample buffers completely outside [0, duration].
+                guard bufferEnd > 0, bufferStart < duration else { return true }
+
+                let firstBucket = max(0, min(bucketCount - 1, Int((max(0, bufferStart) / bucketDuration).rounded(.down))))
+                let lastBucket = max(0, min(bucketCount - 1, Int((min(duration, bufferEnd) / bucketDuration).rounded(.down))))
+
+                scratchFloats.withUnsafeBufferPointer { bufferPointer in
+                    guard let base = bufferPointer.baseAddress else { return }
+
+                    for bucket in firstBucket...lastBucket {
+                        let bStart = Double(bucket) * bucketDuration
+                        let bEnd = Double(bucket + 1) * bucketDuration
+
+                        let overlapStart = max(bufferStart, bStart)
+                        let overlapEnd = min(bufferEnd, bEnd)
+                        guard overlapEnd > overlapStart else { continue }
+
+                        let startFrame = max(0, min(usableFrameCount, Int(((overlapStart - bufferStart) * sampleRate).rounded(.down))))
+                        let endFrame = max(startFrame + 1, min(usableFrameCount, Int(((overlapEnd - bufferStart) * sampleRate).rounded(.up))))
+                        let frameSpan = endFrame - startFrame
+                        guard frameSpan > 0 else { continue }
+
+                        let startOffset = startFrame * channelCount
+                        let countFloats = min(usableFloatCount - startOffset, frameSpan * channelCount)
+                        guard countFloats > 0 else { continue }
+
+                        var peak: Float = 0
+                        vDSP_maxmgv(base.advanced(by: startOffset), 1, &peak, vDSP_Length(countFloats))
+                        if peak.isFinite && peak > bucketPeaks[bucket] {
+                            bucketPeaks[bucket] = peak
+                        }
+
+                        var sumSq: Float = 0
+                        vDSP_svesq(base.advanced(by: startOffset), 1, &sumSq, vDSP_Length(countFloats))
+                        if sumSq.isFinite && sumSq >= 0 {
+                            bucketSumSquares[bucket] += Double(sumSq)
+                            bucketSampleCounts[bucket] += countFloats
+                        }
+                    }
+                }
+                return true
             }
+            if !hasMore { break }
         }
 
         if Task.isCancelled {

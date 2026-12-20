@@ -122,10 +122,12 @@ struct ScrollCapturePipelineTests {
         )
         let frames = Mutex([first, second])
         let output = Mutex<[Int?]>([])
+        let progressPreviews = Mutex<[CGImage?]>([])
         let controller = ScrollCaptureController(config: config) {
             frames.withLock { $0.isEmpty ? nil : $0.removeFirst() }
         }
         let worker = controller.start { progress in
+            progressPreviews.withLock { $0.append(progress.previewImage) }
             guard progress.frameCount == 2 else { return }
             controller.stop()
             if discard {
@@ -144,6 +146,9 @@ struct ScrollCapturePipelineTests {
         timeout.cancel()
         #expect(!worker.isCancelled)
         #expect(controller.currentPreviewImage != nil)
+        let receivedPreviews = progressPreviews.withLock { $0 }
+        #expect(receivedPreviews.count == 2)
+        #expect(receivedPreviews.allSatisfy { $0 != nil })
         #expect(output.withLock { $0 } == (discard ? [] : [first.height + 130]))
     }
 
@@ -198,5 +203,72 @@ struct ScrollCapturePipelineTests {
             Issue.record("expected alignmentFailed, got \(result)")
             return
         }
+    }
+
+    @Test("Pre-scroll local animation does not lock wrong fixed header or footer")
+    func preScrollLocalAnimationDoesNotLockWrongFixedRegions() async throws {
+        let frame0 = frame(scrolledTo: 0)
+        let frameWithBlinkingCursor = frame(scrolledTo: 0, localAnimationAtRow: header + 200)
+        let frameScroll1 = frame(scrolledTo: 130)
+        let frameScroll2 = frame(scrolledTo: 260)
+
+        let config = ScrollCaptureConfig(
+            captureRect: CGRect(x: 0, y: 0, width: frame0.width, height: frame0.height),
+            displayID: 1
+        )
+        let frames = Mutex([frame0, frameWithBlinkingCursor, frameScroll1, frameScroll2])
+        let output = Mutex<CGImage?>(nil)
+        let controller = ScrollCaptureController(config: config) {
+            frames.withLock { $0.isEmpty ? nil : $0.removeFirst() }
+        }
+        let worker = controller.start { progress in
+            if progress.frameCount == 3 {
+                controller.stop()
+            }
+        } onComplete: { image in
+            output.withLock { $0 = image }
+        }
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(5))
+            worker.cancel()
+        }
+        await worker.value
+        timeout.cancel()
+
+        #expect(!worker.isCancelled)
+        #expect(controller.lockedFixedRegionsForTesting == ScrollCaptureController.FixedRegions(header: header, footer: footer))
+        let result = try #require(output.withLock { $0 })
+        #expect(result.height == frame0.height + 260)
+
+        let rows = rgbRows(result, columns: width - scrollbar)
+        let firstRows = rgbRows(frame0, columns: width - scrollbar)
+        #expect(Array(rows[0..<header]) == Array(firstRows[0..<header]))
+        #expect(Array(rows[(rows.count - footer)...]) == Array(firstRows[(firstRows.count - footer)...]))
+    }
+
+    private func frame(scrolledTo scroll: Int, localAnimationAtRow animationRow: Int) -> CGImage {
+        let height = header + viewport + footer
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        for row in 0..<height {
+            for col in 0..<width {
+                let i = (row * width + col) * 4
+                let color: [UInt8]
+                if (animationRow..<(animationRow + 16)).contains(row), (120..<140).contains(col) {
+                    color = [10, 220, 10]
+                } else if row < header {
+                    color = [30, 60, 200]
+                } else if row >= header + viewport {
+                    color = [200, 40, 40]
+                } else if col >= width - scrollbar {
+                    let thumbTop = header + scroll * viewport / pageHeight
+                    color = (thumbTop..<thumbTop + 80).contains(row) ? [90, 90, 90] : [240, 240, 240]
+                } else {
+                    let p = ((scroll + row - header) * width + col) * 4
+                    color = [page[p], page[p + 1], page[p + 2]]
+                }
+                pixels[i] = color[0]; pixels[i + 1] = color[1]; pixels[i + 2] = color[2]; pixels[i + 3] = 255
+            }
+        }
+        return makeImage(pixels, height: height)
     }
 }

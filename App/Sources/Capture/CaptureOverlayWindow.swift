@@ -2,6 +2,7 @@
 import AppKit
 import CaptureKit
 import SharedKit
+import Synchronization
 
 enum SmartSelection {
     case screenshot
@@ -35,6 +36,68 @@ enum CaptureOverlayShortcutAction: Equatable {
 }
 
 @MainActor
+struct EventMonitorRegistrar {
+    var addGlobal: (NSEvent.EventTypeMask, @escaping (NSEvent) -> Void) -> Any?
+    var addLocal: (NSEvent.EventTypeMask, @escaping (NSEvent) -> NSEvent?) -> Any?
+    var remove: (Any) -> Void
+
+    static let live = EventMonitorRegistrar(
+        addGlobal: { mask, handler in
+            NSEvent.addGlobalMonitorForEvents(matching: mask, handler: handler)
+        },
+        addLocal: { mask, handler in
+            NSEvent.addLocalMonitorForEvents(matching: mask, handler: handler)
+        },
+        remove: { monitor in
+            NSEvent.removeMonitor(monitor)
+        }
+    )
+}
+
+/// Owns an `NSEvent` monitor token and guarantees `remove` is invoked at most once.
+/// If dropped without explicit `invalidate()`, `deinit` removes the residual monitor
+/// on the main thread while preserving single ownership.
+final class OwnedEventMonitor: @unchecked Sendable {
+    private struct RemovalPayload: @unchecked Sendable {
+        let token: Any
+        let remove: (Any) -> Void
+    }
+
+    private let payload: Mutex<RemovalPayload?>
+
+    init(token: Any?, remove: @escaping (Any) -> Void) {
+        self.payload = Mutex(token.map { RemovalPayload(token: $0, remove: remove) })
+    }
+
+    var isActive: Bool {
+        payload.withLock { $0 != nil }
+    }
+
+    @MainActor
+    func invalidate() {
+        guard let taken = payload.withLock({ state -> RemovalPayload? in
+            defer { state = nil }
+            return state
+        }) else { return }
+        taken.remove(taken.token)
+    }
+
+    deinit {
+        guard let taken = payload.withLock({ state -> RemovalPayload? in
+            defer { state = nil }
+            return state
+        }) else { return }
+        if Thread.isMainThread {
+            taken.remove(taken.token)
+        } else {
+            DispatchQueue.main.async {
+                taken.remove(taken.token)
+            }
+        }
+    }
+}
+
+@MainActor
 final class CaptureOverlayWindow: NSPanel {
     var onAreaSelected: ((CGRect, NSScreen) -> Void)?
     var onWindowSelected: ((WindowInfo) -> Void)?
@@ -42,16 +105,19 @@ final class CaptureOverlayWindow: NSPanel {
     var onCancelled: (() -> Void)?
     var onSpaceToggle: (() -> Void)?
     var onShortcutAction: ((CaptureOverlayShortcutAction) -> Void)?
+    var eventMonitorRegistrar = EventMonitorRegistrar.live
 
     let displayID: CGDirectDisplayID
     private let settings: AppSettings
     private let handlesGlobalKeyEvents: Bool
     private let allowsMultiWindowSelection: Bool
     private var overlayView: CaptureOverlayView!
-    private var globalEscMonitor: Any?
-    private var globalFlagsMonitor: Any?
-    private var localEscMonitor: Any?
-    private var localFlagsMonitor: Any?
+    private var globalEscMonitor: OwnedEventMonitor?
+    private var globalFlagsMonitor: OwnedEventMonitor?
+    private var localEscMonitor: OwnedEventMonitor?
+    private var localFlagsMonitor: OwnedEventMonitor?
+    private var monitorSessionToken: UInt64 = 0
+    private var isMonitorSessionActive = false
 
     init(
         screen: NSScreen,
@@ -150,9 +216,11 @@ final class CaptureOverlayWindow: NSPanel {
 
         invalidateCursorRects(for: overlayView)
 
+        monitorSessionToken &+= 1
+        isMonitorSessionActive = true
         // Also install global ESC monitor as fallback
         // (in case the window doesn't receive key events)
-        installKeyMonitor()
+        installKeyMonitor(sessionToken: monitorSessionToken)
     }
 
     func focusForKeyEvents() {
@@ -219,48 +287,72 @@ final class CaptureOverlayWindow: NSPanel {
     /// handoff runs so duplicate clicks or shortcuts cannot fire a second capture.
     func lockForHandoff() {
         ignoresMouseEvents = true
+        isMonitorSessionActive = false
+        monitorSessionToken &+= 1
         removeKeyMonitor()
         overlayView.restoreCursorIfNeeded()
     }
 
     func deactivate() {
+        isMonitorSessionActive = false
+        monitorSessionToken &+= 1
         overlayView.restoreCursorIfNeeded()
         removeKeyMonitor()
         orderOut(nil)
     }
 
-    private func installKeyMonitor() {
+    private func installKeyMonitor(sessionToken: UInt64) {
+        // Ensure repeated activate() calls never overwrite or leak existing monitors.
+        removeKeyMonitor()
+
+        let registrar = eventMonitorRegistrar
         // A single display overlay owns the global monitor so app-wide events
         // are handled once, including when another app is frontmost and no
         // capture overlay is key.
         if handlesGlobalKeyEvents {
-            globalEscMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let token = registrar.addGlobal(.keyDown) { [weak self] event in
                 DispatchQueue.main.async {
-                    self?.handleGlobalKeyEvent(event)
+                    guard let self,
+                          self.isMonitorSessionActive,
+                          self.monitorSessionToken == sessionToken else { return }
+                    self.handleGlobalKeyEvent(event)
                 }
             }
+            globalEscMonitor = OwnedEventMonitor(token: token, remove: registrar.remove)
             if allowsMultiWindowSelection {
-                globalFlagsMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+                let flagsToken = registrar.addGlobal(.flagsChanged) { [weak self] event in
                     DispatchQueue.main.async {
-                        self?.handleGlobalFlagsChanged(event)
+                        guard let self,
+                              self.isMonitorSessionActive,
+                              self.monitorSessionToken == sessionToken else { return }
+                        self.handleGlobalFlagsChanged(event)
                     }
                 }
+                globalFlagsMonitor = OwnedEventMonitor(token: flagsToken, remove: registrar.remove)
             }
         }
         // Local monitor: catches ESC/Space when our window is key.
-        localEscMonitor = NSEvent.addLocalMonitorForEvents(
-            matching: [.keyDown, .keyUp],
-            handler: makeLocalKeyMonitorHandler()
-        )
+        let localKeyHandler = makeLocalKeyMonitorHandler()
+        let localKeyToken = registrar.addLocal([.keyDown, .keyUp]) { [weak self] event in
+            guard let self,
+                  self.isMonitorSessionActive,
+                  self.monitorSessionToken == sessionToken else { return event }
+            return localKeyHandler(event)
+        }
+        localEscMonitor = OwnedEventMonitor(token: localKeyToken, remove: registrar.remove)
         // Ensure Shift-driven behavior still runs when the view is not first
         // responder (e.g. after clicking across screens): multi-window
         // confirmation on release, and the live 1:1 square lock during a drag.
         // Installed for every overlay since the square lock is not gated on
         // multi-window selection. Double delivery (view + monitor) is a no-op.
-        localFlagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
-            self?.overlayView.handleFlagsChanged(event)
+        let localFlagsToken = registrar.addLocal(.flagsChanged) { [weak self] event in
+            guard let self,
+                  self.isMonitorSessionActive,
+                  self.monitorSessionToken == sessionToken else { return event }
+            self.overlayView.handleFlagsChanged(event)
             return event
         }
+        localFlagsMonitor = OwnedEventMonitor(token: localFlagsToken, remove: registrar.remove)
     }
 
     func handleGlobalFlagsChanged(_ event: NSEvent) {
@@ -341,21 +433,13 @@ final class CaptureOverlayWindow: NSPanel {
     }
 
     private func removeKeyMonitor() {
-        if let globalEscMonitor {
-            NSEvent.removeMonitor(globalEscMonitor)
-            self.globalEscMonitor = nil
-        }
-        if let globalFlagsMonitor {
-            NSEvent.removeMonitor(globalFlagsMonitor)
-            self.globalFlagsMonitor = nil
-        }
-        if let localEscMonitor {
-            NSEvent.removeMonitor(localEscMonitor)
-            self.localEscMonitor = nil
-        }
-        if let localFlagsMonitor {
-            NSEvent.removeMonitor(localFlagsMonitor)
-            self.localFlagsMonitor = nil
-        }
+        globalEscMonitor?.invalidate()
+        globalEscMonitor = nil
+        globalFlagsMonitor?.invalidate()
+        globalFlagsMonitor = nil
+        localEscMonitor?.invalidate()
+        localEscMonitor = nil
+        localFlagsMonitor?.invalidate()
+        localFlagsMonitor = nil
     }
 }

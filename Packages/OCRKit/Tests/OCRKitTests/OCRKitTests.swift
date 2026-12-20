@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import Testing
+import Vision
 @testable import OCRKit
 
 @Suite("OCRKit")
@@ -182,6 +183,55 @@ struct OCRKitTests {
         #expect(levels.value == [.accurate, .fast])
     }
 
+    @Test("Cancellation short-circuits before fast fallback retry")
+    func cancellationShortCircuitsBeforeFastFallback() async throws {
+        let image = try blankImage()
+        let levels = Locked<[RecognitionLevel]>([])
+
+        let task = Task {
+            try await TextRecognizer.recognize(
+                image: image,
+                languages: nil,
+                level: .accurate,
+                detectURLs: false,
+                allowsFastFallback: { true }
+            ) { _, _, level, _ in
+                levels.withLock { $0.append(level) }
+                withUnsafeCurrentTask { $0?.cancel() }
+                throw Self.accurateEngineError
+            }
+        }
+
+        do {
+            _ = try await task.value
+            Issue.record("Expected CancellationError")
+        } catch {
+            #expect(error is CancellationError)
+        }
+        #expect(levels.value == [.accurate])
+    }
+
+    @Test("Pre-cancelled recognize throws CancellationError without running Vision")
+    func preCancelledRecognizeThrowsCancellationError() async throws {
+        let image = try blankImage()
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await TextRecognizer.recognize(
+                image: image,
+                level: .accurate,
+                detectURLs: false,
+                qos: .utility
+            )
+        }
+
+        do {
+            _ = try await task.value
+            Issue.record("Expected CancellationError")
+        } catch {
+            #expect(error is CancellationError)
+        }
+    }
+
     @Test("Row sorting handles staircase Y positions safely and orders rows left-to-right")
     func rowSortingHandlesStaircaseYPositions() {
         let regions = [
@@ -192,6 +242,149 @@ struct OCRKitTests {
         ]
         let sorted = TextRecognizer.sortTopToBottomLeftToRight(regions, rowTolerance: 10)
         #expect(sorted.map(\.text) == ["row1-left", "row1-right", "row2-left", "row2-right"])
+    }
+
+    @Test("Vision request and cancellation state deallocate after success without retain cycle")
+    func visionRequestDeallocatesAfterSuccess() async throws {
+        let image = try blankImage()
+        let probe = WeakVisionProbe()
+
+        let regions = try await TextRecognizer.recognizeWithVision(
+            image: image,
+            languages: nil,
+            level: .fast,
+            detectURLs: false,
+            qos: .userInitiated,
+            onRequestCreated: { request, state in
+                probe.record(request: request, state: state)
+            },
+            performRequest: { _, request in
+                request.completionHandler?(request, nil)
+            }
+        )
+
+        #expect(regions.isEmpty)
+        let released = await probe.waitForDeallocation()
+        #expect(released, "VNRecognizeTextRequest and VisionRequestCancellationState must deallocate after success")
+    }
+
+    @Test("Vision request and cancellation state deallocate after completion error and perform error")
+    func visionRequestDeallocatesAfterFailure() async throws {
+        let image = try blankImage()
+        let completionProbe = WeakVisionProbe()
+
+        do {
+            _ = try await TextRecognizer.recognizeWithVision(
+                image: image,
+                languages: nil,
+                level: .accurate,
+                detectURLs: false,
+                qos: .userInitiated,
+                onRequestCreated: { request, state in
+                    completionProbe.record(request: request, state: state)
+                },
+                performRequest: { _, request in
+                    request.completionHandler?(request, Self.accurateEngineError)
+                }
+            )
+            Issue.record("Expected completion error")
+        } catch {
+            #expect((error as NSError).domain == "TextRecognition.CRImageReaderError")
+        }
+        #expect(await completionProbe.waitForDeallocation())
+
+        let performProbe = WeakVisionProbe()
+        do {
+            _ = try await TextRecognizer.recognizeWithVision(
+                image: image,
+                languages: nil,
+                level: .accurate,
+                detectURLs: false,
+                qos: .userInitiated,
+                onRequestCreated: { request, state in
+                    performProbe.record(request: request, state: state)
+                },
+                performRequest: { _, _ in
+                    throw Self.accurateEngineError
+                }
+            )
+            Issue.record("Expected perform error")
+        } catch {
+            #expect((error as NSError).domain == "TextRecognition.CRImageReaderError")
+        }
+        #expect(await performProbe.waitForDeallocation())
+    }
+
+    @Test("Vision request and cancellation state deallocate after mid-flight cancellation")
+    func visionRequestDeallocatesAfterCancellation() async throws {
+        let image = try blankImage()
+        let probe = WeakVisionProbe()
+        let enteredPerform = DispatchSemaphore(value: 0)
+        let releasePerform = DispatchSemaphore(value: 0)
+
+        let task = Task {
+            try await TextRecognizer.recognizeWithVision(
+                image: image,
+                languages: nil,
+                level: .accurate,
+                detectURLs: false,
+                qos: .userInitiated,
+                onRequestCreated: { request, state in
+                    probe.record(request: request, state: state)
+                },
+                performRequest: { _, _ in
+                    enteredPerform.signal()
+                    _ = releasePerform.wait(timeout: .now() + 5)
+                }
+            )
+        }
+        defer { releasePerform.signal() }
+
+        let started = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: enteredPerform.wait(timeout: .now() + 5) == .success)
+            }
+        }
+        #expect(started)
+
+        task.cancel()
+        do {
+            _ = try await task.value
+            Issue.record("Expected CancellationError")
+        } catch {
+            #expect(error is CancellationError)
+        }
+
+        releasePerform.signal()
+        #expect(await probe.waitForDeallocation())
+    }
+}
+
+private final class WeakVisionProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private weak var request: VNRecognizeTextRequest?
+    private weak var state: VisionRequestCancellationState?
+
+    func record(request: VNRecognizeTextRequest, state: VisionRequestCancellationState) {
+        lock.withLock {
+            self.request = request
+            self.state = state
+        }
+    }
+
+    var isDeallocated: Bool {
+        lock.withLock {
+            request == nil && state == nil
+        }
+    }
+
+    func waitForDeallocation(timeout: Duration = .seconds(2)) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if isDeallocated { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return isDeallocated
     }
 }
 

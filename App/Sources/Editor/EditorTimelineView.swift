@@ -7,6 +7,8 @@ struct EditorTimelineView: View {
     @State private var shouldResumePlaybackAfterScrub = false
     @State private var isDraggingTrimHandle = false
 
+    private static let mainTrackCoordinateSpace = "EditorTimelineView.mainTrack"
+
     private let markerRulerHeight: Double = 16
     private let mainTrackHeight: Double = 44
 
@@ -223,7 +225,7 @@ struct EditorTimelineView: View {
                 onDrag: { newTime in
                     if !isDraggingTrimHandle {
                         isDraggingTrimHandle = true
-                        coordinator.beginUndoGroup()
+                        coordinator.beginUndoGroup(owner: .timelineDrag)
                     }
                     let snapped = coordinator.snapTime(newTime, trackWidth: trackWidth)
                     coordinator.setHeadTrim(to: min(snapped, max(0, coordinator.effectiveEndTime - 0.2)), exact: false)
@@ -235,7 +237,7 @@ struct EditorTimelineView: View {
                     coordinator.clearSnapGuide()
                     if isDraggingTrimHandle {
                         isDraggingTrimHandle = false
-                        coordinator.commitUndoGroup()
+                        coordinator.commitUndoGroup(owner: .timelineDrag)
                     }
                 }
             )
@@ -248,7 +250,7 @@ struct EditorTimelineView: View {
                 onDrag: { newTime in
                     if !isDraggingTrimHandle {
                         isDraggingTrimHandle = true
-                        coordinator.beginUndoGroup()
+                        coordinator.beginUndoGroup(owner: .timelineDrag)
                     }
                     let snapped = coordinator.snapTime(newTime, trackWidth: trackWidth)
                     coordinator.setTailTrim(to: max(snapped, min(coordinator.duration, coordinator.effectiveStartTime + 0.2)), exact: false)
@@ -260,7 +262,7 @@ struct EditorTimelineView: View {
                     coordinator.clearSnapGuide()
                     if isDraggingTrimHandle {
                         isDraggingTrimHandle = false
-                        coordinator.commitUndoGroup()
+                        coordinator.commitUndoGroup(owner: .timelineDrag)
                     }
                 }
             )
@@ -272,6 +274,7 @@ struct EditorTimelineView: View {
                 trackHeight: mainTrackHeight
             )
         }
+        .coordinateSpace(name: Self.mainTrackCoordinateSpace)
         .clipped()
         .contentShape(Rectangle())
         .gesture(trackScrubGesture(trackWidth: trackWidth))
@@ -295,7 +298,7 @@ struct EditorTimelineView: View {
     // MARK: - Scrub Gesture
 
     private func trackScrubGesture(trackWidth: Double) -> some Gesture {
-        DragGesture(minimumDistance: 0)
+        DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.mainTrackCoordinateSpace))
             .onChanged { value in
                 beginScrubbing()
                 scrub(to: value.location.x, trackWidth: trackWidth)
@@ -334,7 +337,7 @@ struct EditorTimelineView: View {
         }
         .offset(x: hitOffset)
         .highPriorityGesture(
-            DragGesture(minimumDistance: 1)
+            DragGesture(minimumDistance: 1, coordinateSpace: .named(Self.mainTrackCoordinateSpace))
                 .onChanged { value in
                     let newTime = xToTime(value.location.x, in: trackWidth)
                     let clamped = max(0, min(coordinator.duration, newTime))

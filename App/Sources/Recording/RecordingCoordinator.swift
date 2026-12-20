@@ -1,5 +1,7 @@
 // App/Sources/Recording/RecordingCoordinator.swift
 import AppKit
+import Carbon.HIToolbox
+import Darwin
 // AVFoundation's `AVAssetTrack` and related types aren't annotated as
 // `Sendable` in the SDK yet. Without @preconcurrency, Swift 6 strict-
 // concurrency builds (Xcode 17 CI) fail compiling `openEditor(…)` where
@@ -8,6 +10,7 @@ import AppKit
 // caching old artefacts; CI's clean build is authoritative.
 @preconcurrency import AVFoundation
 import Observation
+import os
 import RecordingKit
 import CameraKit
 import CaptureKit
@@ -74,13 +77,33 @@ final class RecordingCoordinator {
     private var keyPressMonitor: KeyPressMonitor?
     private var keyPressOverlayWindow: KeyPressOverlayWindow?
     private var countdownWindow: CountdownWindow?
-    @ObservationIgnored nonisolated(unsafe) private var escGlobalMonitor: Any?
-    @ObservationIgnored nonisolated(unsafe) private var escLocalMonitor: Any?
-    @ObservationIgnored nonisolated(unsafe) private var escEventTap: CFMachPort?
-    @ObservationIgnored nonisolated(unsafe) private var escEventTapRunLoopSource: CFRunLoopSource?
-    private var automaticUploadSourceTasks: [URL: Task<URL?, Never>] = [:]
+    @ObservationIgnored private lazy var escapeMonitor = RecordingEscapeMonitor { [weak self] in
+        self?.cancelPendingRecordingFlow()
+    }
+    private var deliverySessions: [URL: RecordingDeliverySession] = [:]
+    private var automaticUploadLeaseTasks: [URL: Task<URL?, Never>] = [:]
+    private var automaticUploadNetworkTasks: [URL: Task<Void, Never>] = [:]
+    private var activeExportCounts: [URL: Int] = [:]
+    private var pendingPresentationURLs: Set<URL> = []
     @ObservationIgnored var copyRecordingFile: (URL) -> Bool = { url in
         RecordingClipboard.copy(fileURL: url, cleaningDirectory: url.deletingLastPathComponent())
+    }
+    @ObservationIgnored var copyCloudShareURL: @MainActor (URL) -> Void = { cloudURL in
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(cloudURL.absoluteString, forType: .string)
+    }
+    @ObservationIgnored var clipboardExportDirectory: URL = FileManager.default.temporaryDirectory
+        .appendingPathComponent("capso-clipboard-exports", isDirectory: true)
+    @ObservationIgnored var uploadLeaseDirectory: URL = FileManager.default.temporaryDirectory
+    @ObservationIgnored var uploadRecordingFile: @MainActor (ShareCoordinator, URL, String) async throws -> URL = { shareCoordinator, fileURL, contentType in
+        try await shareCoordinator.upload(file: fileURL, contentType: contentType)
+    }
+    @ObservationIgnored var cloneOrCopyArtifact: @Sendable (URL, URL) async throws -> Void = { source, destination in
+        try await RecordingDeliverySession.cloneOrCopyItemAsync(from: source, to: destination)
+    }
+    @ObservationIgnored
+    var exportRecordingArtifact: @Sendable (URL, ExportOptions, (@Sendable (Double) -> Void)?) async throws -> URL = { source, options, progress in
+        try await VideoExporter.export(source: source, options: options, progress: progress)
     }
     private var automaticClipboardCopyTasks: [URL: Task<Bool, Never>] = [:]
     private var automaticClipboardCopyState: [URL: RecordingClipboardState] = [:]
@@ -107,9 +130,21 @@ final class RecordingCoordinator {
     private struct RecordedTake {
         let result: RecordingResult
         let telemetry: URL?
+        let telemetrySnapshot: CursorTelemetryData?
         let markers: [RecordingMarker]
         let codec: VideoCodec
         let destination: RecordingDestination
+    }
+
+    private struct RecordingDeliveryConfiguration {
+        let completion: RecordingCompletion
+        let destination: RecordingDestination
+        let codec: VideoCodec
+        let quality: ExportQuality
+        let exportLocation: URL
+        let autoCopyEnabled: Bool
+        let autoUploadEnabled: Bool
+        let shareCoordinator: ShareCoordinator?
     }
 
     private var pendingRestart: RecordedTake?
@@ -119,9 +154,16 @@ final class RecordingCoordinator {
     @ObservationIgnored
     var startRecorderForTesting: (@MainActor (RecordingConfig, [CGWindowID]) async throws -> Void)?
     @ObservationIgnored
+    var stopRecorderForTesting: (@MainActor () async throws -> RecordingResult)?
+    @ObservationIgnored
+    var preflightLowDiskConfirmationForTesting: (@MainActor () -> Bool)?
+    @ObservationIgnored
+    var preflightKeyPressPermissionForTesting: (@MainActor () -> KeyPressOverlayPermissionDecision)?
+    @ObservationIgnored
     var openVideoPanelURLsProvider: (() -> [URL])?
     @ObservationIgnored
     var availableCameraDeviceIDsProviderForTesting: (() -> [String])?
+    var escapeMonitorForTesting: RecordingEscapeMonitor { escapeMonitor }
     var recordingStartupTaskForTesting: Task<Void, Never>? { recordingStartupTask }
     var teleprompterWindowForTesting: TeleprompterWindow? { teleprompterWindow }
     var markerHUDWindowForTesting: RecordingMarkerHUDWindow? { markerHUDWindow }
@@ -148,14 +190,7 @@ final class RecordingCoordinator {
     }
 
     deinit {
-        if let m = escGlobalMonitor { NSEvent.removeMonitor(m) }
-        if let m = escLocalMonitor { NSEvent.removeMonitor(m) }
-        if let source = escEventTapRunLoopSource {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
-        }
-        if let tap = escEventTap {
-            CGEvent.tapEnable(tap: tap, enable: false)
-        }
+        // RecordingEscapeMonitor cleans up its own tap/monitors in its deinit.
     }
 
     // MARK: - Public API
@@ -578,12 +613,14 @@ final class RecordingCoordinator {
                 if case .cameraOnly(let existingID) = self.selectedTarget {
                     self.selectedTarget = .cameraOnly(deviceID: request.cameraDeviceID ?? existingID)
                 }
-                let willShowCountdown = self.settings.showCountdown && self.selectedScreen != nil
                 let keepCameraPiP = !isCameraOnly && request.cameraEnabled
+                // Pause recording Escape routing before running preflight confirmation alerts
+                // (low disk space, Input Monitoring permission). Routing is explicitly re-installed
+                // only when entering the countdown.
                 self.dismissToolbarUI(
                     keepCamera: keepCameraPiP,
                     keepTeleprompter: true,
-                    removeEscapeMonitors: !willShowCountdown
+                    removeEscapeMonitors: true
                 )
                 if let cameraDeviceID = request.cameraDeviceID {
                     self.cameraManager.selectedDeviceID = cameraDeviceID
@@ -695,74 +732,11 @@ final class RecordingCoordinator {
     }
 
     private func installEscapeMonitors() {
-        removeEscapeMonitors()
-
-        escGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            if event.keyCode == 53 { // ESC
-                Task { @MainActor in
-                    self?.cancelPendingRecordingFlow()
-                }
-            }
-        }
-        escLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            if event.keyCode == 53 {
-                Task { @MainActor in
-                    self?.cancelPendingRecordingFlow()
-                }
-                return nil
-            }
-            return event
-        }
-
-        installEscapeEventTap()
+        escapeMonitor.start()
     }
 
     private func removeEscapeMonitors() {
-        if let m = escGlobalMonitor { NSEvent.removeMonitor(m); escGlobalMonitor = nil }
-        if let m = escLocalMonitor { NSEvent.removeMonitor(m); escLocalMonitor = nil }
-        if let source = escEventTapRunLoopSource {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
-            escEventTapRunLoopSource = nil
-        }
-        if let tap = escEventTap {
-            CGEvent.tapEnable(tap: tap, enable: false)
-            escEventTap = nil
-        }
-    }
-
-    private func installEscapeEventTap() {
-        // Keep ESC working even if focus moves away from the setup toolbar.
-        let eventMask = CGEventMask(1 << CGEventType.keyDown.rawValue)
-        let refcon = Unmanaged.passUnretained(self).toOpaque()
-
-        guard let tap = CGEvent.tapCreate(
-            tap: .cgSessionEventTap,
-            place: .headInsertEventTap,
-            options: .defaultTap,
-            eventsOfInterest: eventMask,
-            callback: { _, type, event, refcon in
-                guard type == .keyDown,
-                      event.getIntegerValueField(.keyboardEventKeycode) == 53,
-                      let refcon else {
-                    return Unmanaged.passUnretained(event)
-                }
-
-                let coordinator = Unmanaged<RecordingCoordinator>.fromOpaque(refcon).takeUnretainedValue()
-                Task { @MainActor in
-                    coordinator.cancelPendingRecordingFlow()
-                }
-                return nil
-            },
-            userInfo: refcon
-        ) else {
-            return
-        }
-
-        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        CGEvent.tapEnable(tap: tap, enable: true)
-        escEventTap = tap
-        escEventTapRunLoopSource = source
+        escapeMonitor.stop()
     }
 
     private func cancelPendingRecordingFlow() {
@@ -1014,7 +988,7 @@ final class RecordingCoordinator {
 
     func addRecordingMarker() {
         guard recorder.state.isActive else { return }
-        _ = recordMarker(at: recorder.elapsedTime)
+        _ = recordMarker(at: recorder.currentElapsedTime())
     }
 
     @discardableResult
@@ -1077,14 +1051,20 @@ final class RecordingCoordinator {
             cancelPendingRecordingFlow()
             return
         }
-        let completion = currentRequest?.completion ?? settings.recordingCompletion
+        // Freeze immutable delivery configuration synchronously BEFORE awaiting `recorder.stopRecording()`
+        // so concurrent settings or cloud share changes during writer finalization cannot mutate delivery.
+        let frozenConfig = captureDeliveryConfiguration()
         stopActiveRecording { [self] result in
-            // The preview editor also uses telemetry for Auto-Zoom and effects.
-            let cursorTelemetryURL = stopCursorTelemetry()
+            // Only merge recorder result, final telemetry snapshot, and recorded markers after stop finishes.
+            let telemetrySnapshot = captureCursorTelemetrySnapshot()
             let markers = recordedMarkers
             hideRecordingUI()
             let saved = await finishRecording(
-                result, cursorTelemetryURL: cursorTelemetryURL, completion: completion, markers: markers
+                result,
+                cursorTelemetryURL: nil,
+                cursorTelemetrySnapshot: telemetrySnapshot,
+                configuration: frozenConfig,
+                markers: markers
             )
             if let saved {
                 CaptureCoordinator.postNotification(title: String(localized: "Recording saved"), body: saved.path)
@@ -1097,15 +1077,40 @@ final class RecordingCoordinator {
         Task {
             // The first stop sets .stopping before suspending. Only that task owns
             // the markers and telemetry until the writer finishes.
-            guard recorder.state.isActive else { return }
+            let result: RecordingResult
             do {
-                let result = try await recorder.stopRecording()
+                if let stopRecorderForTesting {
+                    result = try await stopRecorderForTesting()
+                } else {
+                    guard recorder.state.isActive else { return }
+                    result = try await recorder.stopRecording()
+                }
                 await deliver(result)
             } catch {
                 NSLog("[Capso] Could not stop recording: %@", error.localizedDescription)
                 hideRecordingUI()
             }
         }
+    }
+
+    private func captureDeliveryConfiguration(
+        completion: RecordingCompletion? = nil,
+        codecOverride: VideoCodec? = nil,
+        destinationOverride: RecordingDestination? = nil
+    ) -> RecordingDeliveryConfiguration {
+        let resolvedCompletion = completion ?? currentRequest?.completion ?? settings.recordingCompletion
+        let resolvedDestination = destinationOverride ?? currentRecording?.destination ?? destination(for: resolvedCompletion)
+        let resolvedCodec = resolvedExportCodec(override: codecOverride)
+        return RecordingDeliveryConfiguration(
+            completion: resolvedCompletion,
+            destination: resolvedDestination,
+            codec: resolvedCodec,
+            quality: .maximum,
+            exportLocation: settings.exportLocation,
+            autoCopyEnabled: settings.recordingAutoCopy,
+            autoUploadEnabled: settings.cloudShareAutoUploadEnabled,
+            shareCoordinator: shareCoordinator
+        )
     }
 
     private func destination(for completion: RecordingCompletion) -> RecordingDestination {
@@ -1124,25 +1129,65 @@ final class RecordingCoordinator {
         completion: RecordingCompletion,
         markers: [RecordingMarker] = []
     ) async -> URL? {
+        let frozenConfig = captureDeliveryConfiguration(completion: completion)
+        return await finishRecording(
+            result,
+            cursorTelemetryURL: cursorTelemetryURL,
+            cursorTelemetrySnapshot: nil,
+            configuration: frozenConfig,
+            markers: markers
+        )
+    }
+
+    private func finishRecording(
+        _ result: RecordingResult,
+        cursorTelemetryURL: URL?,
+        cursorTelemetrySnapshot: CursorTelemetryData?,
+        configuration: RecordingDeliveryConfiguration,
+        markers: [RecordingMarker]
+    ) async -> URL? {
         let url = result.fileURL
         let format = result.format
-        let codec = resolvedExportCodec()
-        let take = RecordedTake(
-            result: result, telemetry: cursorTelemetryURL, markers: markers, codec: codec,
-            destination: currentRecording?.destination ?? destination(for: completion)
-        )
-        startAutomaticClipboardCopyIfNeeded(url: url, format: format, codec: codec)
-        startAutomaticUploadIfNeeded(url: url, format: format, codec: codec)
+        pendingPresentationURLs.insert(url)
+        var didLeavePendingPresentation = false
+        let leavePendingPresentation = {
+            guard !didLeavePendingPresentation else { return }
+            didLeavePendingPresentation = true
+            self.pendingPresentationURLs.remove(url)
+        }
+        defer {
+            leavePendingPresentation()
+            cleanupDeliverySessionIfIdle(for: url)
+        }
+
+        startAutomaticClipboardCopyIfNeeded(url: url, format: format, configuration: configuration)
+        startAutomaticUploadIfNeeded(url: url, format: format, configuration: configuration)
         var saveFailure: String?
-        if completion == .save {
+        if configuration.completion == .save {
             do {
-                let saved = try await exportRecording(url, format: format, codec: codec)
+                let saved = try await exportRecording(
+                    url,
+                    format: format,
+                    codec: configuration.codec,
+                    quality: configuration.quality,
+                    exportLocationOverride: configuration.exportLocation
+                )
                 if let cursorTelemetryURL { try? FileManager.default.removeItem(at: cursorTelemetryURL) }
+                leavePendingPresentation()
+                cleanupDeliverySessionIfIdle(for: url)
                 return saved
             } catch {
                 saveFailure = error.localizedDescription
             }
         }
+        let take = RecordedTake(
+            result: result,
+            telemetry: cursorTelemetryURL,
+            telemetrySnapshot: cursorTelemetrySnapshot,
+            markers: markers,
+            codec: configuration.codec,
+            destination: configuration.destination
+        )
         await presentRecording(take, saveFailure: saveFailure)
         return nil
     }
@@ -1202,6 +1247,9 @@ final class RecordingCoordinator {
     }
 
     private func confirmStartDespiteLowDiskSpace() -> Bool {
+        if let preflightLowDiskConfirmationForTesting {
+            return preflightLowDiskConfirmationForTesting()
+        }
         guard settings.warnAboutLowDiskSpace,
               let available = DiskSpace.availableBytes(at: ScreenRecorder.recordingDirectory),
               available < DiskSpace.recommendedToStartRecording else { return true }
@@ -1258,15 +1306,25 @@ final class RecordingCoordinator {
                 try? FileManager.default.removeItem(at: result.fileURL)
                 hideRecordingUI()
             case .restart:
-                restartAfterStop(result, request: request, cursorTelemetryURL: stopCursorTelemetry())
+                let snapshot = captureCursorTelemetrySnapshot()
+                restartAfterStop(result, request: request, cursorTelemetryURL: nil, cursorTelemetrySnapshot: snapshot)
             }
         }
     }
 
-    func restartAfterStop(_ result: RecordingResult, request: RecordingRequest, cursorTelemetryURL: URL? = nil) {
+    func restartAfterStop(
+        _ result: RecordingResult,
+        request: RecordingRequest,
+        cursorTelemetryURL: URL? = nil,
+        cursorTelemetrySnapshot: CursorTelemetryData? = nil
+    ) {
         let camera = request.cameraEnabled ? cameraPiPWindow?.restartRestorationState : nil
         pendingRestart = RecordedTake(
-            result: result, telemetry: cursorTelemetryURL, markers: recordedMarkers, codec: request.codec,
+            result: result,
+            telemetry: cursorTelemetryURL,
+            telemetrySnapshot: cursorTelemetrySnapshot,
+            markers: recordedMarkers,
+            codec: request.codec,
             destination: currentRecording?.destination ?? destination(for: request.completion)
         )
         teleprompterWindow?.state.resetScroll()
@@ -1301,17 +1359,48 @@ final class RecordingCoordinator {
         )
     }
 
+    private func deliverySession(for sourceURL: URL) -> RecordingDeliverySession {
+        if let existing = deliverySessions[sourceURL] {
+            return existing
+        }
+        let session = RecordingDeliverySession(
+            sourceURL: sourceURL,
+            exporter: exportRecordingArtifact,
+            fileCopier: cloneOrCopyArtifact
+        )
+        deliverySessions[sourceURL] = session
+        return session
+    }
+
+    private func cleanupDeliverySessionIfIdle(for sourceURL: URL) {
+        guard automaticUploadLeaseTasks[sourceURL] == nil,
+              automaticClipboardCopyTasks[sourceURL] == nil,
+              (activeExportCounts[sourceURL] ?? 0) == 0,
+              !pendingPresentationURLs.contains(sourceURL) else {
+            return
+        }
+        let hasPreview = previewSessions.contains { $0.sourceURL == sourceURL }
+        guard !hasPreview else { return }
+
+        deliverySessions.removeValue(forKey: sourceURL)?.invalidate()
+        if !FileManager.default.fileExists(atPath: sourceURL.path) {
+            automaticClipboardCopyState[sourceURL] = nil
+        }
+    }
+
     private func exportRecording(
         _ tempURL: URL,
         format: RecordingKit.RecordingFormat,
         codec: VideoCodec? = nil,
+        quality: ExportQuality = .maximum,
+        exportLocationOverride: URL? = nil,
         destinationOverride: URL? = nil,
         deleteSourceOnSuccess: Bool = true,
         progress: (@Sendable (Double) -> Void)? = nil
     ) async throws -> URL {
         let fileFormat: FileFormat = format == .gif ? .gif : .mp4
         let destURL = destinationOverride ?? FileNaming.generateFileURL(
-            in: settings.exportLocation, type: .recording, format: fileFormat
+            in: exportLocationOverride ?? settings.exportLocation, type: .recording, format: fileFormat
         )
         guard destURL.resolvingSymlinksInPath() != tempURL.resolvingSymlinksInPath() else {
             throw CocoaError(.fileWriteFileExists)
@@ -1321,25 +1410,38 @@ final class RecordingCoordinator {
         let stagingURL = exportDir.appendingPathComponent(".capso-\(UUID().uuidString)")
             .appendingPathExtension(destURL.pathExtension)
         defer { try? FileManager.default.removeItem(at: stagingURL) }
-        let options = makeExportOptions(format: format, destination: stagingURL, codec: codec)
+        let resolvedCodec = resolvedExportCodec(override: codec)
+
+        activeExportCounts[tempURL, default: 0] += 1
+        var didDecrementActiveExport = false
+        let decrementActiveExport = {
+            guard !didDecrementActiveExport else { return }
+            didDecrementActiveExport = true
+            let remaining = (self.activeExportCounts[tempURL] ?? 1) - 1
+            self.activeExportCounts[tempURL] = remaining > 0 ? remaining : nil
+        }
+        defer { decrementActiveExport() }
 
         do {
             try FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
-            if deleteSourceOnSuccess,
-               let copyTask = automaticClipboardCopyTasks[tempURL] {
-                _ = await copyTask.value
-            }
-            let exported = try await VideoExporter.export(source: tempURL, options: options, progress: progress)
+            let session = deliverySession(for: tempURL)
+            try await session.materializeSharedArtifact(
+                format: format,
+                quality: quality,
+                codec: resolvedCodec,
+                to: stagingURL,
+                progress: progress
+            )
             var result = destURL
             var suffix = 2
             while true {
                 do {
-                    try FileManager.default.moveItem(at: exported, to: result)
+                    try FileManager.default.moveItem(at: stagingURL, to: result)
                     break
                 } catch CocoaError.fileWriteFileExists {
                     if destinationOverride != nil, deleteSourceOnSuccess {
                         // The save panel has already confirmed replacement.
-                        _ = try FileManager.default.replaceItemAt(result, withItemAt: exported)
+                        _ = try FileManager.default.replaceItemAt(result, withItemAt: stagingURL)
                         break
                     }
                     let name = destURL.deletingPathExtension().lastPathComponent
@@ -1348,8 +1450,11 @@ final class RecordingCoordinator {
                     suffix += 1
                 }
             }
+            decrementActiveExport()
             if deleteSourceOnSuccess {
                 await waitForBackgroundSourceCopiesThenDeleteSource(tempURL)
+            } else {
+                cleanupDeliverySessionIfIdle(for: tempURL)
             }
             return result
         } catch {
@@ -1512,11 +1617,27 @@ final class RecordingCoordinator {
     }
 
     private func presentRecording(_ take: RecordedTake, saveFailure: String? = nil) async {
-        switch take.destination {
+        let resolvedTelemetryURL: URL?
+        if let existingURL = take.telemetry {
+            resolvedTelemetryURL = existingURL
+        } else if let snapshot = take.telemetrySnapshot {
+            resolvedTelemetryURL = await persistCursorTelemetrySnapshot(snapshot)
+        } else {
+            resolvedTelemetryURL = nil
+        }
+        let materializedTake = RecordedTake(
+            result: take.result,
+            telemetry: resolvedTelemetryURL,
+            telemetrySnapshot: nil,
+            markers: take.markers,
+            codec: take.codec,
+            destination: take.destination
+        )
+        switch materializedTake.destination {
         case .editor(let showsCursor):
-            editRecording(take, showsCursor: showsCursor)
+            editRecording(materializedTake, showsCursor: showsCursor)
         case .preview(let displayID):
-            await showRecordingPreview(take, displayID: displayID, saveFailure: saveFailure)
+            await showRecordingPreview(materializedTake, displayID: displayID, saveFailure: saveFailure)
         }
     }
 
@@ -1641,20 +1762,34 @@ final class RecordingCoordinator {
     }
 
     private func removeRecordingPreview(_ window: RecordingPreviewWindow) {
+        let removedSourceURLs = previewSessions.filter { $0.window === window }.map(\.sourceURL)
         previewSessions.removeAll { $0.window === window }
         previewStack.remove(window)
+        for sourceURL in removedSourceURLs {
+            cleanupDeliverySessionIfIdle(for: sourceURL)
+        }
     }
 
     private func startAutomaticClipboardCopyIfNeeded(
         url: URL,
         format: RecordingKit.RecordingFormat,
-        codec: VideoCodec? = nil
+        configuration: RecordingDeliveryConfiguration
     ) {
-        guard settings.recordingAutoCopy else { return }
+        guard configuration.autoCopyEnabled else { return }
 
-        let copyTask = Task(priority: .utility) { [weak self] in
+        let copyTask = Task(priority: .utility) { [weak self] () -> Bool in
             guard let self else { return false }
-            return await copyRecordingToClipboard(url, format: format, codec: codec, reuseExisting: false)
+            defer {
+                self.automaticClipboardCopyTasks[url] = nil
+                self.cleanupDeliverySessionIfIdle(for: url)
+            }
+            return await self.copyRecordingToClipboard(
+                url,
+                format: format,
+                codec: configuration.codec,
+                quality: configuration.quality,
+                reuseExisting: false
+            )
         }
         automaticClipboardCopyTasks[url] = copyTask
 
@@ -1674,28 +1809,39 @@ final class RecordingCoordinator {
         _ tempURL: URL,
         format: RecordingKit.RecordingFormat,
         codec: VideoCodec? = nil,
+        quality: ExportQuality = .maximum,
         progress: (@Sendable (Double) -> Void)? = nil
     ) async -> URL? {
         let fileFormat: FileFormat = format == .gif ? .gif : .mp4
-        let clipboardDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-clipboard-exports", isDirectory: true)
+        let clipboardDir = clipboardExportDirectory
         let destinationURL = clipboardDir
             .appendingPathComponent("capso_clipboard_\(UUID().uuidString).\(FileNaming.fileExtension(for: fileFormat))")
 
-        return try? await exportRecording(
-            tempURL,
-            format: format,
-            codec: codec,
-            destinationOverride: destinationURL,
-            deleteSourceOnSuccess: false,
-            progress: progress
-        )
+        do {
+            try FileManager.default.createDirectory(at: clipboardDir, withIntermediateDirectories: true)
+            let session = deliverySession(for: tempURL)
+            // Always give RecordingClipboard an independent file copy/clone because
+            // RecordingClipboard deletes the file on pasteboard failure and cleans
+            // sibling files in its directory on success.
+            try await session.materializeSharedArtifact(
+                format: format,
+                quality: quality,
+                codec: resolvedExportCodec(override: codec),
+                to: destinationURL,
+                progress: progress
+            )
+            return destinationURL
+        } catch {
+            try? FileManager.default.removeItem(at: destinationURL)
+            return nil
+        }
     }
 
     private func copyRecordingToClipboard(
         _ tempURL: URL,
         format: RecordingKit.RecordingFormat,
         codec: VideoCodec? = nil,
+        quality: ExportQuality = .maximum,
         reuseExisting: Bool = true,
         progress: (@Sendable (Double) -> Void)? = nil
     ) async -> Bool {
@@ -1706,25 +1852,25 @@ final class RecordingCoordinator {
         }
 
         guard let url = await exportRecordingToClipboard(
-            tempURL, format: format, codec: codec, progress: progress
+            tempURL, format: format, codec: codec, quality: quality, progress: progress
         ), copyRecordingFile(url) else { return false }
         automaticClipboardCopyState[tempURL] = RecordingClipboardState(copiedFileURL: url)
         return true
     }
 
     private func waitForBackgroundSourceCopiesThenDeleteSource(_ tempURL: URL) async {
-        if let sourceTask = automaticUploadSourceTasks[tempURL] {
-            _ = await sourceTask.value
+        // Wait only for upload lease preparation (not the network upload itself) and clipboard copy.
+        if let leaseTask = automaticUploadLeaseTasks[tempURL] {
+            _ = await leaseTask.value
         }
         if let copyTask = automaticClipboardCopyTasks[tempURL] {
             _ = await copyTask.value
+            if automaticClipboardCopyTasks[tempURL] == copyTask {
+                automaticClipboardCopyTasks[tempURL] = nil
+            }
         }
         try? FileManager.default.removeItem(at: tempURL)
-        // Evict clipboard copy tracking once no upload task still depends on it.
-        if automaticUploadSourceTasks[tempURL] == nil {
-            automaticClipboardCopyTasks[tempURL] = nil
-            automaticClipboardCopyState[tempURL] = nil
-        }
+        cleanupDeliverySessionIfIdle(for: tempURL)
     }
 
     func setAutomaticClipboardCopyTaskForTesting(
@@ -1732,6 +1878,30 @@ final class RecordingCoordinator {
         for url: URL
     ) {
         automaticClipboardCopyTasks[url] = task
+    }
+
+    func waitForAutomaticUploadNetworkTaskForTesting(for url: URL) async {
+        await automaticUploadNetworkTasks[url]?.value
+    }
+
+    func waitForAutomaticClipboardCopyTaskForTesting(for url: URL) async {
+        _ = await automaticClipboardCopyTasks[url]?.value
+    }
+
+    func hasDeliverySessionForTesting(for url: URL) -> Bool {
+        deliverySessions[url] != nil
+    }
+
+    func deliverySessionForTesting(for url: URL) -> RecordingDeliverySession? {
+        deliverySessions[url]
+    }
+
+    func hasAutomaticClipboardCopyTaskForTesting(for url: URL) -> Bool {
+        automaticClipboardCopyTasks[url] != nil
+    }
+
+    func hasAutomaticClipboardCopyStateForTesting(for url: URL) -> Bool {
+        automaticClipboardCopyState[url] != nil
     }
 
     // MARK: - UI Helpers
@@ -1778,6 +1948,9 @@ final class RecordingCoordinator {
     /// Returns whether this attempt should show the overlay, continue without
     /// it, or stop so the user can grant access and start recording again.
     private func prepareKeyPressOverlayPermission() -> KeyPressOverlayPermissionDecision {
+        if let preflightKeyPressPermissionForTesting {
+            return preflightKeyPressPermissionForTesting()
+        }
         guard settings.showKeyPressesWhileRecording else { return .continueWithoutOverlay }
 
         // Window-target capture only includes the selected app window, so Capso's HUD
@@ -1883,20 +2056,21 @@ final class RecordingCoordinator {
         cursorTelemetry = telemetry
     }
 
-    private func stopCursorTelemetry() -> URL? {
+    private func captureCursorTelemetrySnapshot() -> CursorTelemetryData? {
         guard let telemetry = cursorTelemetry else { return nil }
-        telemetry.stop()
         cursorTelemetry = nil
+        return telemetry.stopAndExportData()
+    }
 
+    private func persistCursorTelemetrySnapshot(_ snapshot: CursorTelemetryData) async -> URL? {
         let recordingsDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Capso/Recordings", isDirectory: true)
-        try? FileManager.default.createDirectory(at: recordingsDir, withIntermediateDirectories: true)
-
         let telemetryURL = recordingsDir.appendingPathComponent("\(UUID().uuidString).cursor.json")
         do {
-            try telemetry.save(to: telemetryURL)
+            try await CursorTelemetry.saveAsync(snapshot, to: telemetryURL)
             return telemetryURL
         } catch {
+            NSLog("[Capso] Failed to persist cursor telemetry: %@", error.localizedDescription)
             return nil
         }
     }
@@ -1930,12 +2104,9 @@ final class RecordingCoordinator {
     private func showBorder() {
         guard let screen = selectedScreen,
               let recordingFrame = appKitRecordingFrame() else { return }
-        // Expand the border frame outward by the border width (3pt) so the
-        // border is drawn entirely OUTSIDE the capture area. This prevents
-        // ScreenCaptureKit from capturing the red border in the recording.
-        let borderInset: CGFloat = 3
-        let borderFrame = recordingFrame.insetBy(dx: -borderInset, dy: -borderInset)
-        borderWindow = RecordingBorderWindow(frame: borderFrame, screen: screen)
+        // `RecordingBorderWindow` owns the outward outset (borderWidth + safetyMargin)
+        // so the red border sits cleanly outside the capture area without double expansion.
+        borderWindow = RecordingBorderWindow(frame: recordingFrame, screen: screen)
         borderWindow?.show()
     }
 
@@ -2005,61 +2176,72 @@ final class RecordingCoordinator {
     private func startAutomaticUploadIfNeeded(
         url: URL,
         format: RecordingKit.RecordingFormat,
-        codec: VideoCodec? = nil
+        configuration: RecordingDeliveryConfiguration
     ) {
-        guard settings.cloudShareAutoUploadEnabled,
-              let shareCoordinator else {
+        guard configuration.autoUploadEnabled,
+              let shareCoordinator = configuration.shareCoordinator else {
             return
         }
-        let exportCodec = resolvedExportCodec(override: codec)
+        let exportCodec = configuration.codec
+        let exportQuality = configuration.quality
+        let session = deliverySession(for: url)
+        let fileExtension = format == .gif ? "gif" : "mp4"
+        let contentType = format == .gif ? "image/gif" : "video/mp4"
+        let leaseDirectory = uploadLeaseDirectory
+        let clipboardCopyTask = automaticClipboardCopyTasks[url]
+        let hadAutoCopy = configuration.autoCopyEnabled
 
-        let sourceTask = Task.detached(priority: .utility) { () -> URL? in
-            let stagedURL = FileManager.default.temporaryDirectory
-                .appendingPathComponent(UUID().uuidString)
-                .appendingPathExtension(url.pathExtension)
-            do {
-                try FileManager.default.linkItem(at: url, to: stagedURL)
-                return stagedURL
-            } catch {
-                do {
-                    try FileManager.default.copyItem(at: url, to: stagedURL)
-                    return stagedURL
-                } catch {
-                    return nil
-                }
-            }
-        }
-        automaticUploadSourceTasks[url] = sourceTask
-
-        Task { [weak self] in
+        // Phase 1: Prepare an independent upload file lease on the background file I/O queue.
+        // Direct save and source MOV cleanup wait only on this lease, never on network upload.
+        let leaseTask = Task<URL?, Never> { [weak self] in
             defer {
-                self?.automaticUploadSourceTasks[url] = nil
-                if !FileManager.default.fileExists(atPath: url.path) {
-                    self?.automaticClipboardCopyTasks[url] = nil
-                    self?.automaticClipboardCopyState[url] = nil
-                }
+                self?.automaticUploadLeaseTasks[url] = nil
+                self?.cleanupDeliverySessionIfIdle(for: url)
             }
-            guard let self else { return }
-            guard let stagedURL = await sourceTask.value else {
+            guard let self else { return nil }
+
+            let uploadLeaseURL = leaseDirectory
+                .appendingPathComponent("capso_upload_\(UUID().uuidString)")
+                .appendingPathExtension(fileExtension)
+            do {
+                try FileManager.default.createDirectory(at: leaseDirectory, withIntermediateDirectories: true)
+                try await session.materializeSharedArtifact(
+                    format: format,
+                    quality: exportQuality,
+                    codec: exportCodec,
+                    to: uploadLeaseURL,
+                    progress: nil
+                )
+                return uploadLeaseURL
+            } catch {
+                try? FileManager.default.removeItem(at: uploadLeaseURL)
                 CaptureCoordinator.postNotification(
                     title: String(localized: "Cloud share failed"),
-                    body: String(localized: "Couldn't prepare recording for upload.")
+                    body: error.localizedDescription
                 )
-                return
+                return nil
             }
-            defer { try? FileManager.default.removeItem(at: stagedURL) }
+        }
+        automaticUploadLeaseTasks[url] = leaseTask
+
+        // Phase 2: Perform network upload independently using the owned lease file.
+        let networkTask = Task<Void, Never> { [weak self] in
+            defer {
+                self?.automaticUploadNetworkTasks[url] = nil
+            }
+            guard let uploadLeaseURL = await leaseTask.value else { return }
+            defer { try? FileManager.default.removeItem(at: uploadLeaseURL) }
+            guard let self else { return }
 
             do {
-                let cloudURL = try await Self.uploadRecording(
-                    url: stagedURL,
-                    format: format,
-                    codec: exportCodec,
-                    using: shareCoordinator
+                let cloudURL = try await self.uploadRecordingFile(
+                    shareCoordinator,
+                    uploadLeaseURL,
+                    contentType
                 )
-                if let copyTask = automaticClipboardCopyTasks[url] {
-                    _ = await copyTask.value
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(cloudURL.absoluteString, forType: .string)
+                if hadAutoCopy {
+                    _ = await clipboardCopyTask?.value
+                    self.copyCloudShareURL(cloudURL)
                 }
                 CaptureCoordinator.postNotification(
                     title: String(localized: "Cloud share ready"),
@@ -2077,6 +2259,7 @@ final class RecordingCoordinator {
                 )
             }
         }
+        automaticUploadNetworkTasks[url] = networkTask
     }
 
     static func uploadRecording(
@@ -2105,5 +2288,531 @@ final class RecordingCoordinator {
         )
 
         return try await shareCoordinator.upload(file: temporaryURL, contentType: contentType)
+    }
+}
+
+// MARK: - Bounded Background File I/O Executor
+
+private enum RecordingFileIOExecutor {
+    private static let queue = DispatchQueue(
+        label: "com.capso.recording.file-io",
+        qos: .userInitiated
+    )
+
+    static func run<T: Sendable>(
+        _ operation: @escaping @Sendable () throws -> T
+    ) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                do {
+                    continuation.resume(returning: try operation())
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Single-Flight Recording Delivery Session
+
+@MainActor
+final class RecordingDeliverySession {
+    struct ExportKey: Hashable, Sendable {
+        let format: ExportFormat
+        let quality: ExportQuality
+        let codec: VideoCodec
+    }
+
+    typealias ArtifactExporter = @Sendable (URL, ExportOptions, (@Sendable (Double) -> Void)?) async throws -> URL
+    typealias ArtifactCopier = @Sendable (URL, URL) async throws -> Void
+
+    private final class ProgressMulticaster: @unchecked Sendable {
+        private let lock = OSAllocatedUnfairLock<[UUID: @Sendable (Double) -> Void]>(initialState: [:])
+
+        @discardableResult
+        func add(_ observer: @escaping @Sendable (Double) -> Void) -> UUID {
+            let id = UUID()
+            lock.withLock { $0[id] = observer }
+            return id
+        }
+
+        func remove(_ id: UUID) {
+            lock.withLock { $0[id] = nil }
+        }
+
+        func broadcast(_ value: Double) {
+            let observers = lock.withLock { Array($0.values) }
+            for observer in observers {
+                observer(value)
+            }
+        }
+    }
+
+    private struct InFlightEntry {
+        let task: Task<URL, Error>
+        let progress: ProgressMulticaster
+    }
+
+    private let sourceURL: URL
+    private let exporter: ArtifactExporter
+    private let fileCopier: ArtifactCopier
+    private let stagingDirectory: URL
+    private var inFlightTasks: [ExportKey: InFlightEntry] = [:]
+    private var completedArtifacts: [ExportKey: URL] = [:]
+    private var isInvalidated = false
+    private var activeLeaseCount = 0
+    private var pendingCleanupTasks: [Task<URL, Error>] = []
+    private var cleanupWaiters: [CheckedContinuation<Void, Never>] = []
+    private nonisolated(unsafe) var stagingCleanupStarted = false
+    private nonisolated(unsafe) var stagingDirectoryRemoved = false
+
+    var stagingDirectoryForTesting: URL { stagingDirectory }
+
+    init(
+        sourceURL: URL,
+        exporter: @escaping ArtifactExporter,
+        fileCopier: @escaping ArtifactCopier = { source, destination in
+            try await RecordingDeliverySession.cloneOrCopyItemAsync(from: source, to: destination)
+        }
+    ) {
+        self.sourceURL = sourceURL
+        self.exporter = exporter
+        self.fileCopier = fileCopier
+        self.stagingDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-delivery-\(UUID().uuidString)", isDirectory: true)
+    }
+
+    deinit {
+        if !stagingCleanupStarted && !stagingDirectoryRemoved {
+            try? FileManager.default.removeItem(at: stagingDirectory)
+        }
+    }
+
+    /// Exports/reuses the shared artifact for `(format, quality, codec)` and clones/copies it
+    /// to `destination` on the background file I/O executor while keeping the staging directory
+    /// lease alive across the entire copy.
+    func materializeSharedArtifact(
+        format: RecordingKit.RecordingFormat,
+        quality: ExportQuality = .maximum,
+        codec: VideoCodec,
+        to destination: URL,
+        progress: (@Sendable (Double) -> Void)?
+    ) async throws {
+        guard !isInvalidated else { throw CancellationError() }
+        activeLeaseCount += 1
+        defer {
+            activeLeaseCount -= 1
+            scheduleStagingDirectoryRemovalIfReady()
+        }
+        let sharedArtifact = try await sharedArtifactURL(
+            format: format,
+            quality: quality,
+            codec: codec,
+            progress: progress
+        )
+        try await fileCopier(sharedArtifact, destination)
+    }
+
+    /// Single-flight export for `(format, quality, codec)`. Concurrent callers await the
+    /// same task and receive multicast progress updates; subsequent callers reuse the
+    /// immutable staged artifact; failures clear the slot so retries can run cleanly.
+    func sharedArtifactURL(
+        format: RecordingKit.RecordingFormat,
+        quality: ExportQuality = .maximum,
+        codec: VideoCodec,
+        progress: (@Sendable (Double) -> Void)?
+    ) async throws -> URL {
+        guard !isInvalidated else { throw CancellationError() }
+        let exportFormat: ExportFormat = format == .gif ? .gif : .mp4
+        let key = ExportKey(format: exportFormat, quality: quality, codec: codec)
+
+        if let existing = completedArtifacts[key],
+           FileManager.default.fileExists(atPath: existing.path) {
+            progress?(1.0)
+            return existing
+        }
+
+        if let running = inFlightTasks[key] {
+            let observerID = progress.map { running.progress.add($0) }
+            defer {
+                if let observerID {
+                    running.progress.remove(observerID)
+                }
+            }
+            let artifact = try await running.task.value
+            guard !isInvalidated else { throw CancellationError() }
+            return artifact
+        }
+
+        try FileManager.default.createDirectory(at: stagingDirectory, withIntermediateDirectories: true)
+        let ext = format == .gif ? "gif" : "mp4"
+        let destination = stagingDirectory
+            .appendingPathComponent("shared_\(codec.rawValue)_\(UUID().uuidString)")
+            .appendingPathExtension(ext)
+        let options = ExportOptions(
+            format: exportFormat,
+            quality: quality,
+            destination: destination,
+            codec: codec
+        )
+        let source = sourceURL
+        let exportFn = exporter
+        let multicaster = ProgressMulticaster()
+        let observerID = progress.map { multicaster.add($0) }
+        defer {
+            if let observerID {
+                multicaster.remove(observerID)
+            }
+        }
+
+        let task = Task<URL, Error> {
+            try await exportFn(source, options, { value in
+                multicaster.broadcast(value)
+            })
+        }
+        inFlightTasks[key] = InFlightEntry(task: task, progress: multicaster)
+
+        do {
+            let artifact = try await task.value
+            if inFlightTasks[key]?.task == task {
+                inFlightTasks[key] = nil
+            }
+            guard !isInvalidated else {
+                try? FileManager.default.removeItem(at: destination)
+                throw CancellationError()
+            }
+            completedArtifacts[key] = artifact
+            return artifact
+        } catch {
+            if inFlightTasks[key]?.task == task {
+                inFlightTasks[key] = nil
+            }
+            try? FileManager.default.removeItem(at: destination)
+            throw error
+        }
+    }
+
+    /// Cancels all in-flight export tasks and deletes `stagingDirectory` only after all
+    /// cancelled tasks and active copy leases have finished.
+    func invalidate() {
+        guard !isInvalidated else { return }
+        isInvalidated = true
+        let runningEntries = Array(inFlightTasks.values)
+        inFlightTasks.removeAll()
+        completedArtifacts.removeAll()
+        for entry in runningEntries {
+            entry.task.cancel()
+            pendingCleanupTasks.append(entry.task)
+        }
+        scheduleStagingDirectoryRemovalIfReady()
+    }
+
+    /// Cancels all in-flight exports and suspends until staging directory cleanup finishes.
+    func invalidateAndWait() async {
+        invalidate()
+        guard !stagingDirectoryRemoved else { return }
+        await withCheckedContinuation { continuation in
+            if stagingDirectoryRemoved {
+                continuation.resume()
+            } else {
+                cleanupWaiters.append(continuation)
+            }
+        }
+    }
+
+    private func scheduleStagingDirectoryRemovalIfReady() {
+        guard isInvalidated, activeLeaseCount == 0, !stagingCleanupStarted else { return }
+        stagingCleanupStarted = true
+        let tasksToDrain = pendingCleanupTasks
+        pendingCleanupTasks.removeAll()
+        let directory = stagingDirectory
+
+        if tasksToDrain.isEmpty {
+            try? FileManager.default.removeItem(at: directory)
+            finishStagingDirectoryRemoval()
+            return
+        }
+
+        Task { @MainActor [weak self] in
+            for task in tasksToDrain {
+                _ = await task.result
+            }
+            try? FileManager.default.removeItem(at: directory)
+            self?.finishStagingDirectoryRemoval()
+        }
+    }
+
+    private func finishStagingDirectoryRemoval() {
+        stagingDirectoryRemoved = true
+        let waiters = cleanupWaiters
+        cleanupWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume()
+        }
+    }
+
+    /// Runs `cloneOrCopyItem(from:to:)` off `@MainActor` on the bounded file I/O queue so
+    /// cross-volume multi-GB copies never block the UI.
+    nonisolated static func cloneOrCopyItemAsync(from source: URL, to destination: URL) async throws {
+        try await RecordingFileIOExecutor.run {
+            try cloneOrCopyItem(from: source, to: destination)
+        }
+    }
+
+    /// Prefers an instant APFS same-volume clone (`clonefile`) and falls back to `copyItem`
+    /// across volumes or filesystems that do not support cloning.
+    nonisolated static func cloneOrCopyItem(from source: URL, to destination: URL) throws {
+        if clonefile(source.path, destination.path, 0) == 0 {
+            return
+        }
+        try FileManager.default.copyItem(at: source, to: destination)
+    }
+}
+
+// MARK: - Unified Recording Escape Monitor
+
+@MainActor
+final class RecordingEscapeMonitor {
+    enum KeyEventAction: Equatable {
+        case passThrough
+        case swallow
+        case consumeAndCancel
+    }
+
+    static let escapeKeyCode: UInt16 = UInt16(kVK_Escape)
+
+    private let onEscape: @MainActor () -> Void
+    private let eventTap = MainRunLoopEventTap()
+    private nonisolated(unsafe) var globalMonitor: Any?
+    private nonisolated(unsafe) var localMonitor: Any?
+    private var generation: UInt64 = 0
+    private(set) var isRoutingActive = false
+    private(set) var suppressingHeldEscape = false
+    private var suppressionDeadline: TimeInterval = 0
+    nonisolated(unsafe) private var suppressionTimeoutWorkItem: DispatchWorkItem?
+
+    /// Injectable modal/sheet priority check (STD-5): active modal windows and attached sheets
+    /// always take priority over recording Escape routing.
+    var isModalOrSheetActive: @MainActor () -> Bool = {
+        NSApp.modalWindow != nil || NSApp.windows.contains { $0.attachedSheet != nil }
+    }
+
+    /// Safety timeout for post-consumption held-Escape suppression if `keyUp` is ever lost.
+    var repeatSuppressionTimeout: TimeInterval = 2.0
+    var repeatSuppressionPollInterval: TimeInterval = 0.5
+    var isEscapeKeyStillPressed: @MainActor () -> Bool = {
+        CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(kVK_Escape))
+    }
+
+    var hasInstalledListenersForTesting: Bool {
+        eventTap.isInstalled || globalMonitor != nil || localMonitor != nil
+    }
+
+    init(onEscape: @escaping @MainActor () -> Void) {
+        self.onEscape = onEscape
+    }
+
+    func start() {
+        isRoutingActive = true
+        generation &+= 1
+        let expectedGeneration = generation
+
+        // Reinstall listeners cleanly with the fresh session generation.
+        teardownAllListeners()
+
+        let eventMask = CGEventMask(1 << CGEventType.keyDown.rawValue)
+            | CGEventMask(1 << CGEventType.keyUp.rawValue)
+        let tapInstalled = eventTap.start(
+            tap: .cgSessionEventTap,
+            place: .headInsertEventTap,
+            options: .defaultTap,
+            eventsOfInterest: eventMask
+        ) { [weak self] type, event, _ in
+            guard let self, type == .keyDown || type == .keyUp else {
+                return Unmanaged.passUnretained(event)
+            }
+            let keyCode = UInt16(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
+            let isKeyDown = (type == .keyDown)
+            let isRepeat = isKeyDown && (event.getIntegerValueField(.keyboardEventAutorepeat) != 0)
+            let action = self.handleKeyEvent(
+                isKeyDown: isKeyDown,
+                keyCode: keyCode,
+                isRepeat: isRepeat,
+                expectedGeneration: expectedGeneration
+            )
+            return action == .passThrough ? Unmanaged.passUnretained(event) : nil
+        }
+
+        // Only install NSEvent fallback monitors when the active CGEventTap could not be created
+        // (e.g., Accessibility permission not granted), avoiding redundant listeners.
+        guard !tapInstalled else { return }
+
+        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard event.keyCode == Self.escapeKeyCode, !event.isARepeat else { return }
+            Task { @MainActor [weak self] in
+                guard let self,
+                      self.isRoutingActive,
+                      self.generation == expectedGeneration,
+                      !self.isModalOrSheetActive() else { return }
+                self.onEscape()
+            }
+        }
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
+            guard let self else { return event }
+            let isKeyDown = (event.type == .keyDown)
+            let isRepeat = isKeyDown && event.isARepeat
+            let action = self.handleKeyEvent(
+                isKeyDown: isKeyDown,
+                keyCode: event.keyCode,
+                isRepeat: isRepeat,
+                expectedGeneration: expectedGeneration
+            )
+            return action == .passThrough ? event : nil
+        }
+    }
+
+    func stop() {
+        isRoutingActive = false
+        generation &+= 1
+        // Global monitor cannot swallow events; always remove immediately on stop.
+        if let m = globalMonitor {
+            NSEvent.removeMonitor(m)
+            globalMonitor = nil
+        }
+        // If an Escape keyDown was just consumed and its keyUp has not arrived yet, keep
+        // the active tap / local monitor in repeat-suppression-only mode until keyUp or timeout.
+        if suppressingHeldEscape {
+            scheduleSuppressionTimeoutIfNeeded()
+        } else {
+            teardownAllListeners()
+        }
+    }
+
+    /// Processes a keyDown/keyUp event for both EventTap and local NSEvent monitor fallback.
+    /// Exposed as internal so unit tests can deterministically exercise every state transition.
+    @discardableResult
+    func handleKeyEvent(
+        isKeyDown: Bool,
+        keyCode: UInt16,
+        isRepeat: Bool,
+        expectedGeneration: UInt64? = nil
+    ) -> KeyEventAction {
+        guard keyCode == Self.escapeKeyCode else { return .passThrough }
+
+        if !isKeyDown {
+            guard suppressingHeldEscape else { return .passThrough }
+            disarmHeldEscapeSuppression()
+            scheduleTeardownIfIdle()
+            return .swallow
+        }
+
+        if isRepeat {
+            if suppressingHeldEscape {
+                return .swallow
+            }
+            if isRoutingActive && !isModalOrSheetActive() {
+                return .swallow
+            }
+            return .passThrough
+        }
+
+        // Fresh non-repeat Escape press recovers from any missed keyUp.
+        if suppressingHeldEscape {
+            disarmHeldEscapeSuppression()
+        }
+
+        guard isRoutingActive else {
+            scheduleTeardownIfIdle()
+            return .passThrough
+        }
+
+        // STD-5: Active modal alerts and attached sheets always take Escape priority.
+        if isModalOrSheetActive() {
+            return .passThrough
+        }
+
+        armHeldEscapeSuppression()
+        let token = expectedGeneration ?? generation
+        Task { @MainActor [weak self] in
+            guard let self, self.isRoutingActive, self.generation == token else { return }
+            self.onEscape()
+        }
+        return .consumeAndCancel
+    }
+
+    private func armHeldEscapeSuppression() {
+        suppressingHeldEscape = true
+        suppressionDeadline = ProcessInfo.processInfo.systemUptime + max(0.05, repeatSuppressionTimeout)
+        scheduleSuppressionTimeoutIfNeeded()
+    }
+
+    private func disarmHeldEscapeSuppression() {
+        suppressingHeldEscape = false
+        suppressionTimeoutWorkItem?.cancel()
+        suppressionTimeoutWorkItem = nil
+    }
+
+    private func scheduleSuppressionTimeoutIfNeeded() {
+        guard suppressingHeldEscape else { return }
+        suppressionTimeoutWorkItem?.cancel()
+        let remaining = max(0, suppressionDeadline - ProcessInfo.processInfo.systemUptime)
+        let delay = min(max(0.01, repeatSuppressionPollInterval), max(0.01, remaining))
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.suppressingHeldEscape else { return }
+                let now = ProcessInfo.processInfo.systemUptime
+                if now >= self.suppressionDeadline || !self.isEscapeKeyStillPressed() {
+                    self.disarmHeldEscapeSuppression()
+                    self.teardownListenersIfIdle()
+                } else {
+                    self.scheduleSuppressionTimeoutIfNeeded()
+                }
+            }
+        }
+        suppressionTimeoutWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func scheduleTeardownIfIdle() {
+        guard !isRoutingActive && !suppressingHeldEscape else { return }
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                self?.teardownListenersIfIdle()
+            }
+        }
+    }
+
+    private func teardownListenersIfIdle() {
+        guard !isRoutingActive && !suppressingHeldEscape else { return }
+        teardownAllListeners()
+    }
+
+    private func teardownAllListeners() {
+        eventTap.stop()
+        if let m = globalMonitor {
+            NSEvent.removeMonitor(m)
+            globalMonitor = nil
+        }
+        if let m = localMonitor {
+            NSEvent.removeMonitor(m)
+            localMonitor = nil
+        }
+    }
+
+    deinit {
+        suppressionTimeoutWorkItem?.cancel()
+        nonisolated(unsafe) let gm = globalMonitor
+        nonisolated(unsafe) let lm = localMonitor
+        guard gm != nil || lm != nil else { return }
+        if Thread.isMainThread {
+            if let gm { NSEvent.removeMonitor(gm) }
+            if let lm { NSEvent.removeMonitor(lm) }
+        } else {
+            DispatchQueue.main.async {
+                if let gm { NSEvent.removeMonitor(gm) }
+                if let lm { NSEvent.removeMonitor(lm) }
+            }
+        }
     }
 }

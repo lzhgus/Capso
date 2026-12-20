@@ -8529,6 +8529,82 @@
         }
       }
     },
+    "GIF output will be adjusted to %lld×%lld at %@ fps to fit the memory limit." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die GIF-Ausgabe wird auf %lld×%lld bei %@ fps angepasst, um im Speicherlimit zu bleiben."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GIF output will be adjusted to %lld×%lld at %@ fps to fit the memory limit."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La salida GIF se ajustará a %lld×%lld a %@ fps para respetar el límite de memoria."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La sortie GIF sera ajustée à %lld×%lld à %@ fps pour respecter la limite de mémoire."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’output GIF verrà regolato a %lld×%lld a %@ fps per rispettare il limite di memoria."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "メモリ上限に収めるため、GIF 出力は %lld×%lld・%@ fps に調整されます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "메모리 한도에 맞추기 위해 GIF 출력이 %lld×%lld, %@ fps로 조정됩니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A saída GIF será ajustada para %lld×%lld a %@ fps para respeitar o limite de memória."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Экспорт GIF будет скорректирован до %lld×%lld при %@ кадр/с, чтобы уложиться в лимит памяти."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bellek sınırına uymak için GIF çıktısı %lld×%lld ve %@ fps olarak ayarlanacaktır."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "为符合内存限制，GIF 输出将调整为 %lld×%lld、%@ fps。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "為符合記憶體限制，GIF 輸出將調整為 %lld×%lld、%@ fps。"
+          }
+        }
+      }
+    },
     "German" : {
       "localizations" : {
         "de" : {
