@@ -1031,7 +1031,11 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                     .foregroundStyle(.secondary)
                 Spacer()
                 if precision > 0 {
-                    Text(coordinator.recordingText("%.\(precision)f\(unit)", value.wrappedValue))
+                    let format = "%.\(precision)f\(unit)"
+                    let display = unit == "x"
+                        ? coordinator.effectMultiplier(value.wrappedValue, importedFormat: format)
+                        : coordinator.recordingText(format, value.wrappedValue)
+                    Text(display)
                         .font(.system(size: 11, weight: .medium, design: .monospaced))
                         .foregroundStyle(.tertiary)
                 } else {

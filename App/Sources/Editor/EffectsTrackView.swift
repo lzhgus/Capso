@@ -221,7 +221,7 @@ struct EffectsTrackView: View {
                 Divider()
                 Menu("Zoom Level") {
                     ForEach([1.25, 1.5, 1.8, 2.0, 2.5, 3.0], id: \.self) { level in
-                        Button(String(format: "%.1fx", level)) {
+                        Button(coordinator.effectMultiplier(level, importedFormat: "%.1fx")) {
                             coordinator.setZoomLevel(id: segment.id, level: level)
                         }
                     }
@@ -297,7 +297,7 @@ struct EffectsTrackView: View {
             HStack(spacing: 3) {
                 Image(systemName: "gauge.with.needle")
                     .font(.system(size: 8.5, weight: .semibold))
-                Text(String(format: "%.2gx", speed.rate))
+                Text(coordinator.effectMultiplier(speed.rate, importedFormat: "%.2gx"))
                     .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                     .lineLimit(1)
             }
@@ -320,7 +320,7 @@ struct EffectsTrackView: View {
         .contextMenu {
             Menu(coordinator.recordingText("Playback Speed")) {
                 ForEach([0.5, 1.5, 2.0, 3.0, 4.0], id: \.self) { rate in
-                    Button(String(format: "%.2gx", rate)) {
+                    Button(coordinator.effectMultiplier(rate, importedFormat: "%.2gx")) {
                         coordinator.setSpeedRate(id: speed.id, rate: rate)
                     }
                 }
@@ -725,7 +725,7 @@ struct EffectsTrackView: View {
     private func label(for segment: RecordingEffectSegment) -> String {
         switch segment.payload {
         case .zoom(let payload):
-            String(format: "%.1fx", payload.zoomLevel)
+            coordinator.effectMultiplier(payload.zoomLevel, importedFormat: "%.1fx")
         case .blur:
             coordinator.recordingText("Blur")
         case .spotlight:

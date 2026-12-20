@@ -77,6 +77,11 @@ extension EditorCoordinator {
         }
     }
 
+    func effectMultiplier(_ value: Double, importedFormat: String) -> String {
+        guard project.ownsSourceFile else { return String(format: importedFormat, value) }
+        return value.formatted(.number.precision(.fractionLength(0...2))) + "x"
+    }
+
     static let stickerChoices: [(id: String, title: String)] = [
         ("badge.star", "Star"),
         ("badge.arrow", "Arrow"),

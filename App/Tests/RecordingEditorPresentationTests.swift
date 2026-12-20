@@ -66,6 +66,24 @@ final class RecordingEditorPresentationTests: XCTestCase {
         XCTAssertEqual(recording.stickerName(for: .init()), recording.recordingText("Sticker"))
     }
 
+    func testRecordingMultipliersKeepQuarterStepsAndUseTheLocalDecimalSeparator() throws {
+        let source = try EditorVideoFixture.make()
+        defer { try? FileManager.default.removeItem(at: source) }
+        let recording = makeEditor(source: source, duration: 5, recording: true)
+        let imported = makeEditor(source: source, duration: 5, recording: false)
+        defer {
+            recording.closeEditor()
+            imported.closeEditor()
+        }
+
+        let separator = Locale.current.decimalSeparator ?? "."
+        for format in ["%.1fx", "%.2gx", "%.2fx"] {
+            XCTAssertEqual(recording.effectMultiplier(1.25, importedFormat: format), "1\(separator)25x")
+            XCTAssertEqual(recording.effectMultiplier(1.75, importedFormat: format), "1\(separator)75x")
+            XCTAssertEqual(imported.effectMultiplier(1.25, importedFormat: format), String(format: format, 1.25))
+        }
+    }
+
     func testDraggingFreezePinTracksThePointerAcrossRelayoutAndUndoesInOneStep() throws {
         let source = try EditorVideoFixture.make()
         defer { try? FileManager.default.removeItem(at: source) }
