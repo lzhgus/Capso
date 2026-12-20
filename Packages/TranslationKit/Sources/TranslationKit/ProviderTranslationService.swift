@@ -33,6 +33,11 @@ public enum ProviderTranslationError: LocalizedError, Sendable, Equatable {
     case streamFailed(String?)
 
     public var errorDescription: String? {
+        func serviceError(_ title: String, details: String?) -> String {
+            guard let details, !details.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return title }
+            return "\(title)\n\(details)"
+        }
+
         switch self {
         case .missingAPIKey:
             return String(localized: "Add an API key for the translation provider in Settings.")
@@ -44,11 +49,9 @@ public enum ProviderTranslationError: LocalizedError, Sendable, Equatable {
             return String(localized: "The translation response is too large. Try a shorter selection.")
         case .httpStatus(let code, let body):
             let title = String(localized: "Translation service error (HTTP \(String(code)))")
-            return body.isEmpty ? title : "\(title)\n\(body)"
+            return serviceError(title, details: body)
         case .streamFailed(let message):
-            let title = String(localized: "The translation service reported an error.")
-            guard let message, !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return title }
-            return "\(title)\n\(message)"
+            return serviceError(String(localized: "The translation service reported an error."), details: message)
         }
     }
 }

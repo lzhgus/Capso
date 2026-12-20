@@ -37,6 +37,9 @@ final class TranslationResultUXTests: XCTestCase {
         ))
         XCTAssertTrue(message.contains("403"))
         XCTAssertTrue(message.contains(response))
+        let empty = ProviderTranslationError.httpStatus(403, "")
+        let blank = ProviderTranslationError.httpStatus(403, " \n ")
+        XCTAssertEqual(blank.localizedDescription, empty.localizedDescription)
         let missing = ProviderTranslationError.missingAPIKey
         let missingMessage = TranslationResultView.visibleFailureMessage(for: missing)
         XCTAssertEqual(missingMessage, String(localized: "Add an API key for the translation provider in Settings."))
