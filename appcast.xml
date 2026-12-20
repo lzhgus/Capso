@@ -1,5 +1,5 @@
-<?xml version="1.0" encoding="utf-8"?>
-<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/">
+<?xml version='1.0' encoding='utf-8'?>
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
   <channel>
     <title>Capso Updates</title>
     <link>https://lzhgus.github.io/Capso/appcast.xml</link>
@@ -11,41 +11,71 @@
       <sparkle:version>77</sparkle:version>
       <sparkle:shortVersionString>1.4.0</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-      <description><![CDATA[
-<style>
-  body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13px; line-height: 1.5; margin: 12px 16px; color: #1d1d1f; }
-  h2 { font-size: 15px; margin: 0 0 8px 0; }
-  ul { margin: 6px 0 12px 0; padding-left: 18px; }
+      <description>&lt;style&gt;
+  :root { color-scheme: light dark; }
+  body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13px; line-height: 1.5; margin: 12px 16px; color: #1d1d1f; overflow-wrap: break-word; }
+  h2 { font-size: 15px; margin: 0 0 8px; }
+  h3 { font-size: 13px; margin: 14px 0 4px; }
+  p { margin: 6px 0; }
+  ul { margin: 6px 0 12px; padding-left: 18px; }
   li { margin: 5px 0; }
+  a { color: #0066cc; text-decoration: none; }
   code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; background: rgba(128,128,128,0.14); padding: 1px 4px; border-radius: 4px; }
-  .footer { margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(128,128,128,0.22); font-size: 12px; color: #6e6e73; }
-  .footer a { color: #0066cc; text-decoration: none; }
+  .footer { margin-top: 16px; padding-top: 10px; border-top: 1px solid rgba(128,128,128,0.22); font-size: 12px; color: #6e6e73; }
   @media (prefers-color-scheme: dark) {
     body { color: #f5f5f7; }
+    a { color: #4da6ff; }
     .footer { color: #a1a1a6; }
-    .footer a { color: #4da6ff; }
   }
-</style>
-<h2>What&#8217;s New in Capso 1.4.0</h2>
-<ul>
-  <li><strong>Unified All-in-One Toolbar</strong>: Single-panel screen-width-anchored bar with a fixed contextual options row, 4 arrow head styles, per-session Beautify toggle, and a 4-rung <code>Esc</code> ladder.</li>
-  <li><strong>Pixel Magnifier &amp; Live Color Picker</strong>: Crisp 13&times;13 pixel loupe during area selection (<code>Tab</code> switches HEX/RGB, <code>&#8984;C</code> copies color) plus 1pt / <code>&#8679;</code> 10pt arrow-key selection nudging.</li>
-  <li><strong>On-Device Auto-Redact PII &amp; QR Code OCR</strong>: One-click Apple Vision sensitive data redaction (emails, cards, IPv4, API keys, JWTs) with single-step undo, plus QR code recognition in Instant &amp; Visual OCR.</li>
-  <li><strong>Loupe Magnifier Tool &amp; Annotation Polish</strong>: Circular <code>1.5&times;&ndash;4&times;</code> Loupe annotation (<code>M</code>) with zero redaction leak, arrow-key nudging for selected annotations, and dotted arrow fixes.</li>
-</ul>
-<div class="footer">
-  More native Mac apps by the author:
-  <a href="https://lzhgus.com/app/macquit">MacQuit</a> &middot;
-  <a href="https://shiguang.lzhgus.com/">Shiguang &#25342;&#20809;</a> &middot;
-  <a href="https://lzhgus.com/">lzhgus.com</a>
-</div>
-      ]]></description>
-      <enclosure
-        url="https://github.com/lzhgus/Capso/releases/download/v1.4.0/Capso-1.4.0.dmg"
-        type="application/octet-stream"
-        sparkle:edSignature="zCG+YrssAa58SjdQBqlgaUSt2Ic5bl0JNshbdwMGwib7GwYf5qv1hwPuOFFRQVQTDq5koO4aOy8++8ioTaXtAQ=="
-        length="11961906"
-      />
+&lt;/style&gt;
+&lt;h2&gt;What&amp;#x27;s New in Capso v1.4.0&lt;/h2&gt;
+&lt;p&gt;A major upgrade to Capso&amp;#x27;s core screenshot, selection, redaction, OCR, and annotation workflow.&lt;/p&gt;
+&lt;h3&gt;Highlights&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Unified All-in-One Chrome Toolbar&lt;/strong&gt; (#483)
+&lt;ul&gt;
+&lt;li&gt;Consolidated the All-in-One overlay into a single screen-width-anchored panel (main bar + fixed 44pt contextual options row), eliminating toolbar collapsing on small and medium selections.
+&lt;/li&gt;
+&lt;li&gt;Added all 4 Arrow Head styles (&lt;code&gt;Standard&lt;/code&gt;, &lt;code&gt;Filled&lt;/code&gt;, &lt;code&gt;Double&lt;/code&gt;, &lt;code&gt;Tapered&lt;/code&gt;) and a per-session &lt;strong&gt;Beautify&lt;/strong&gt; toggle (initialized from &lt;code&gt;Auto-Beautify Screenshots&lt;/code&gt;, applied to Copy &amp;amp; Save without affecting Pin or OCR).
+&lt;/li&gt;
+&lt;li&gt;Keeps the annotation canvas as the sole key window with a 4-rung &lt;code&gt;Esc&lt;/code&gt; ladder (commit text → close color panel → pass through external windows → clear selection → cancel capture) and non-blocking placement animations.
+&lt;/li&gt;&lt;/ul&gt;
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Pixel Magnifier, Live Color Picker &amp;amp; Selection Nudge&lt;/strong&gt; (#484)
+&lt;ul&gt;
+&lt;li&gt;Crisp 13×13 nearest-neighbor pixel loupe with live sRGB color readout during area selection (&lt;code&gt;Tab&lt;/code&gt; toggles &lt;code&gt;#RRGGBB&lt;/code&gt; / &lt;code&gt;rgb(...)&lt;/code&gt;, &lt;code&gt;⌘C&lt;/code&gt; copies the color and shows a tinted toast).
+&lt;/li&gt;
+&lt;li&gt;Re-enabled &lt;strong&gt;Show Magnifier&lt;/strong&gt; under &lt;em&gt;Preferences → Screenshots&lt;/em&gt; (enabled by default).
+&lt;/li&gt;
+&lt;li&gt;Added 1pt / &lt;code&gt;⇧&lt;/code&gt; 10pt arrow-key selection nudging in All-in-One, and fixed Retina annotation/redaction offset &amp;amp; undo-snapshot drift when moving or resizing a selection.
+&lt;/li&gt;&lt;/ul&gt;
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;On-Device PII Auto-Redact &amp;amp; QR Code OCR&lt;/strong&gt; (#485)
+&lt;ul&gt;
+&lt;li&gt;One-click &lt;strong&gt;Auto-Redact&lt;/strong&gt; inside the redaction tool in both All-in-One and the Annotation Editor using local Apple Vision OCR + substring bounding boxes for emails, phone numbers, SSNs, Luhn-validated credit cards, IPv4 addresses, AWS keys, Bearer tokens, JWTs, and API secrets — added in a single undo step with deduplication.
+&lt;/li&gt;
+&lt;li&gt;Native Apple Vision QR code recognition across both Instant OCR and Visual OCR (with &lt;code&gt;QR&lt;/code&gt; badges and safe &lt;code&gt;http/https&lt;/code&gt; link opening).
+&lt;/li&gt;&lt;/ul&gt;
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Loupe Magnifier Tool &amp;amp; Annotation Polish&lt;/strong&gt; (#486)
+&lt;ul&gt;
+&lt;li&gt;New circular &lt;code&gt;1.5×–4×&lt;/code&gt; &lt;strong&gt;Loupe&lt;/strong&gt; magnifier annotation tool (shortcut &lt;code&gt;M&lt;/code&gt;), guaranteed never to leak redacted content regardless of draw order.
+&lt;/li&gt;
+&lt;li&gt;Added 1pt / &lt;code&gt;⇧&lt;/code&gt; 10pt arrow-key nudging for selected annotations in both All-in-One and the Annotation Editor.
+&lt;/li&gt;
+&lt;li&gt;Fixed dotted shaft rendering on filled and double-headed arrows.
+&lt;/li&gt;&lt;/ul&gt;
+&lt;/li&gt;&lt;/ul&gt;
+&lt;h3&gt;Install / Update&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;DMG&lt;/strong&gt;: Download &lt;code&gt;Capso-1.4.0.dmg&lt;/code&gt; below (Developer ID signed &amp;amp; Apple notarized, macOS 15+).
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Homebrew&lt;/strong&gt;: &lt;code&gt;brew upgrade --cask capso&lt;/code&gt; (or &lt;code&gt;brew install --cask lzhgus/tap/capso&lt;/code&gt;).
+&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Auto-Update&lt;/strong&gt;: Existing Capso users can update in-app via &lt;em&gt;Check for Updates…&lt;/em&gt; (Sparkle).
+&lt;/li&gt;&lt;/ul&gt;
+&lt;div class="footer"&gt;More native Mac apps by the author: &lt;a href="https://lzhgus.com/app/macquit"&gt;MacQuit&lt;/a&gt; · &lt;a href="https://shiguang.lzhgus.com/"&gt;Shiguang 拾光&lt;/a&gt; · &lt;a href="https://lzhgus.com/app/daydreamer"&gt;Daydreamer&lt;/a&gt; · &lt;a href="https://lzhgus.com/"&gt;lzhgus.com&lt;/a&gt;&lt;/div&gt;</description>
+      <enclosure url="https://github.com/lzhgus/Capso/releases/download/v1.4.0/Capso-1.4.0.dmg" type="application/octet-stream" sparkle:edSignature="zCG+YrssAa58SjdQBqlgaUSt2Ic5bl0JNshbdwMGwib7GwYf5qv1hwPuOFFRQVQTDq5koO4aOy8++8ioTaXtAQ==" length="11961906" />
     </item>
   </channel>
 </rss>
