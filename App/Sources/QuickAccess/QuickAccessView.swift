@@ -436,6 +436,11 @@ struct QuickAccessView: View {
                 result = .success(url)
             } catch is CancellationError {
                 dragPreparationTask = nil
+                if !didCleanupDragFile, !didDropDragFile {
+                    Task(priority: .utility) {
+                        try? await store.removeFileAsync(for: id)
+                    }
+                }
                 return nil
             } catch let error as QuickAccessDragFileStoreError {
                 result = .failure(error)

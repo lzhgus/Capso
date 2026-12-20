@@ -591,6 +591,64 @@ final class AnnotationEditorJitterTests: XCTestCase {
         controller.close()
     }
 
+    func testAnnotationDragControllerCleansUpInFlightStoreFileWhenCancelledDuringEncode() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CapsoDragCancelInFlightEncode-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let encodeStartedExp = expectation(description: "store encoder started")
+        let encodeFinishedExp = expectation(description: "store encoder finished")
+        let releaseEncode = DispatchSemaphore(value: 0)
+
+        let store = QuickAccessDragFileStore(
+            directory: tempDir,
+            encoder: { _ in
+                encodeStartedExp.fulfill()
+                releaseEncode.wait()
+                defer { encodeFinishedExp.fulfill() }
+                return Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+            }
+        )
+        let controller = AnnotationDragController(dragFileStore: store)
+        let image = try Self.makeSolidCGImage(width: 120, height: 80)
+
+        controller.prepareIfNeeded(
+            makeSnapshot: { image },
+            render: { $0 },
+            output: ScreenshotOutputOptions(format: .png, quality: 0.9),
+            date: Date(),
+            sourceAppName: nil,
+            sourceWindowTitle: nil,
+            template: nil
+        )
+
+        // Wait until `store.prepareFileURL` is actively inside its detached encoder.
+        await fulfillment(of: [encodeStartedExp], timeout: 3.0)
+
+        // Invalidate while encoding is in flight; waiter throws CancellationError -> `result == nil`.
+        controller.invalidate()
+        // Allow the cancellation cleanup task to mark the in-flight producer removed.
+        try await Task.sleep(for: .milliseconds(50))
+
+        // Now let the detached producer finish encoding.
+        releaseEncode.signal()
+        await fulfillment(of: [encodeFinishedExp], timeout: 3.0)
+
+        // Give the store's fileIOQueue time to settle any deferred cleanup/write check.
+        try await Task.sleep(for: .milliseconds(100))
+
+        let remainingFiles = (try? FileManager.default.contentsOfDirectory(
+            at: tempDir,
+            includingPropertiesForKeys: nil
+        )) ?? []
+        XCTAssertTrue(
+            remainingFiles.isEmpty,
+            "Cancelled in-flight drag preparation must not leave temporary files behind: \(remainingFiles)"
+        )
+        XCTAssertNil(controller.readyDragForCurrentRevision())
+        controller.close()
+    }
+
     func testAnnotationDragSourceClearsStalePressStateOnReleaseHiddenDetachAndRevisionMismatch() throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("CapsoDragSourceStalePress-\(UUID().uuidString)", isDirectory: true)
