@@ -61,18 +61,23 @@ enum BeautifyRenderer {
 
         // The shadow is cast by the clipped image itself, so it follows the
         // screenshot's own transparent corners instead of a filled shape
-        // that can show through them.
+        // that can show through them. When shadow is disabled, draw directly
+        // through the clip path without allocating a full-canvas transparency layer.
         ctx.saveGState()
         if settings.shadowEnabled {
             ctx.setShadow(offset: CGSize(width: 0, height: -6), blur: shadowRadius, color: NSColor.black.withAlphaComponent(0.25).cgColor)
+            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+            ctx.addPath(Path(roundedRect: imageRect, cornerRadius: cornerRadius, style: .continuous).cgPath)
+            ctx.clip()
+            // No y-flip: CGContext.draw(_:in:) already renders CGImages right-side-up
+            // in a bottom-left CGBitmapContext. (AnnotationRenderer does the same.)
+            ctx.draw(image, in: imageRect)
+            ctx.endTransparencyLayer()
+        } else {
+            ctx.addPath(Path(roundedRect: imageRect, cornerRadius: cornerRadius, style: .continuous).cgPath)
+            ctx.clip()
+            ctx.draw(image, in: imageRect)
         }
-        ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-        ctx.addPath(Path(roundedRect: imageRect, cornerRadius: cornerRadius, style: .continuous).cgPath)
-        ctx.clip()
-        // No y-flip: CGContext.draw(_:in:) already renders CGImages right-side-up
-        // in a bottom-left CGBitmapContext. (AnnotationRenderer does the same.)
-        ctx.draw(image, in: imageRect)
-        ctx.endTransparencyLayer()
         ctx.restoreGState()
 
         return ctx.makeImage()

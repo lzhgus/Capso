@@ -3,7 +3,7 @@ import Foundation
 import CoreGraphics
 @testable import AnnotationKit
 
-@Suite("Redaction object")
+@Suite("Redaction object", .serialized)
 struct RedactionObjectTests {
     @Test("Pixelate object copy preserves redaction mode")
     func copyPreservesRedactionMode() {
@@ -321,6 +321,97 @@ struct RedactionObjectTests {
             )
             _ = try #require(renderFlippedCanvas(source: src, objects: [obj], zoomScale: 1, isInteractive: true))
             #expect(PixelateObject.interactiveBlurCacheCount <= cap)
+        }
+    }
+
+    @Test("copy() stays bitmap-free for undo stacks while copyForRendering() reuses exact cache")
+    func copyAndCopyForRenderingCacheSeparation() throws {
+        let source = try makeSplitImage(width: 200, height: 160)
+        let original = PixelateObject(
+            rect: CGRect(x: 20, y: 20, width: 120, height: 80),
+            blockSize: 12,
+            mode: .blur
+        )
+
+        _ = try #require(AnnotationRenderer.render(sourceImage: source, objects: [original]))
+        let cached = try #require(original.cachedRedactedImage)
+        #expect(original.blurFilterInvocationCount == 1)
+
+        // Regular copy() must NOT retain bitmap cache so undo stacks stay small.
+        let undoCopy = try #require(original.copy() as? PixelateObject)
+        #expect(undoCopy.cachedRedactedImage == nil)
+
+        // copyForRendering() carries forward the exact cached image when parameters match.
+        let renderCopy = try #require(original.copyForRendering() as? PixelateObject)
+        #expect(renderCopy.cachedRedactedImage === cached)
+        _ = try #require(AnnotationRenderer.render(sourceImage: source, objects: [renderCopy]))
+        #expect(renderCopy.blurFilterInvocationCount == 0)
+
+        // Mutating blockSize / mode / rect prevents copyForRendering() from carrying stale cache.
+        original.blockSize = 20
+        let staleBlockCopy = try #require(original.copyForRendering() as? PixelateObject)
+        #expect(staleBlockCopy.cachedRedactedImage == nil)
+
+        original.blockSize = 12
+        original.rect = CGRect(x: 40, y: 20, width: 120, height: 80)
+        let staleRectCopy = try #require(original.copyForRendering() as? PixelateObject)
+        #expect(staleRectCopy.cachedRedactedImage == nil)
+    }
+
+    @Test("Intensity slider scrubbing quantizes local blur without populating full-image cache or leaking into export")
+    func intensitySliderScrubbingUsesLocalQuantizedPreviewOnly() throws {
+        let source = try makeSplitImage(width: 240, height: 160)
+        PixelateObject.clearInteractiveBlurCache()
+        defer { PixelateObject.clearInteractiveBlurCache(for: source) }
+
+        let blur = PixelateObject(
+            rect: CGRect(x: 40, y: 30, width: 120, height: 80),
+            blockSize: 12,
+            mode: .blur
+        )
+
+        // Scrubbing within the same quantized bucket (12 -> 13) reuses preview with 1 local blur and 0 full-image preblurs.
+        for step in [CGFloat(12), 13] {
+            blur.blockSize = step
+            let ctx = try #require(makeBitmapContext(width: 240, height: 160))
+            ctx.translateBy(x: 0, y: 160)
+            ctx.scaleBy(x: 1, y: -1)
+            blur.renderWithSource(in: ctx, sourceImage: source, isInteractive: false, isAdjustingIntensity: true)
+        }
+        #expect(PixelateObject.interactiveBlurCacheCount == 0)
+        #expect(blur.blurFilterInvocationCount == 1)
+        // Exact cache remains empty and never leaks approximate slider previews into copyForRendering().
+        #expect(blur.cachedRedactedImage == nil)
+        let renderSnapshot = try #require(blur.copyForRendering() as? PixelateObject)
+        #expect(renderSnapshot.cachedRedactedImage == nil)
+
+        // Settling on release computes the exact cache for blockSize 13.
+        _ = try #require(AnnotationRenderer.render(sourceImage: source, objects: [blur]))
+        #expect(blur.cachedRedactedImage != nil)
+        #expect(blur.blurFilterInvocationCount == 2)
+    }
+
+    @Test("Interactive blur cache enforces byte budget by evicting oldest entries")
+    func interactiveBlurCacheEnforcesByteBudget() throws {
+        let previousLimit = PixelateObject.maxInteractiveBlurCacheBytes
+        PixelateObject.clearInteractiveBlurCache()
+        defer {
+            PixelateObject.maxInteractiveBlurCacheBytes = previousLimit
+            PixelateObject.clearInteractiveBlurCache()
+        }
+
+        // Each 160x160 RGBA8 source is ~102 KiB; cap budget at 180 KiB so only 1 distinct source fits.
+        PixelateObject.maxInteractiveBlurCacheBytes = 180 * 1024
+
+        let src1 = try makeTestImage(width: 160, height: 160, color: CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+        let src2 = try makeTestImage(width: 160, height: 160, color: CGColor(red: 0, green: 1, blue: 0, alpha: 1))
+        let src3 = try makeTestImage(width: 160, height: 160, color: CGColor(red: 0, green: 0, blue: 1, alpha: 1))
+
+        for src in [src1, src2, src3] {
+            let obj = PixelateObject(rect: CGRect(x: 10, y: 10, width: 60, height: 60), blockSize: 8, mode: .blur)
+            _ = try #require(renderFlippedCanvas(source: src, objects: [obj], zoomScale: 1, isInteractive: true))
+            #expect(PixelateObject.interactiveBlurCacheCount == 1)
+            #expect(PixelateObject.interactiveBlurCacheBytes <= PixelateObject.maxInteractiveBlurCacheBytes)
         }
     }
 }

@@ -11,6 +11,7 @@ final class InlineAnnotationEditorWindow: NSPanel, NSWindowDelegate {
     let document: AnnotationDocument
     private let onCloseCallback: () -> Void
     private let exportController = AnnotationExportController()
+    private let ocrLoader = HighlighterTextRegionLoader()
     private var isClosed = false
     /// Injectable so tests never present a real modal alert.
     var confirmDiscard: () -> Bool = { false }
@@ -73,6 +74,7 @@ final class InlineAnnotationEditorWindow: NSPanel, NSWindowDelegate {
             backingScaleFactor: screen.backingScaleFactor,
             screenLocalRect: screenLocalRect,
             exportController: exportController,
+            ocrLoader: ocrLoader,
             onSave: { [weak self] rendered in
                 guard let self, !self.isClosed else { return }
                 onSave(rendered)
@@ -136,6 +138,7 @@ final class InlineAnnotationEditorWindow: NSPanel, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         isClosed = true
         exportController.cancel()
+        ocrLoader.cancel()
         onCloseCallback()
     }
 
@@ -343,6 +346,7 @@ private struct InlineAnnotationEditorView: View {
     let backingScaleFactor: CGFloat
     let screenLocalRect: CGRect
     let exportController: AnnotationExportController
+    let ocrLoader: HighlighterTextRegionLoader
     let onSave: (CGImage) -> Void
     let onCopy: (CGImage) -> Void
     let onPin: (CGImage) -> Void
@@ -365,9 +369,12 @@ private struct InlineAnnotationEditorView: View {
     @State private var lineWidth: CGFloat
     @State private var strokePattern: StrokePattern
     @State private var isEditingText = false
-    @State private var refreshTrigger = 0
+    @State private var editRevision = 0
+    @State private var externalRedrawRevision = 0
+    @State private var localInvalidation: AnnotationLocalInvalidation?
+    @State private var localInvalidationToken = 0
+    @State private var isAdjustingSizeSlider = false
     @State private var commitEditingTrigger = 0
-    @State private var textRegions: [CGRect] = []
     /// User-applied pinch zoom multiplier layered on top of `displayScale`.
     /// 1.0 == the natural life-size fit; the overlay never zooms below fit.
     @State private var userZoom: CGFloat = 1.0
@@ -383,6 +390,7 @@ private struct InlineAnnotationEditorView: View {
         backingScaleFactor: CGFloat,
         screenLocalRect: CGRect,
         exportController: AnnotationExportController,
+        ocrLoader: HighlighterTextRegionLoader,
         onSave: @escaping (CGImage) -> Void,
         onCopy: @escaping (CGImage) -> Void,
         onPin: @escaping (CGImage) -> Void,
@@ -395,6 +403,7 @@ private struct InlineAnnotationEditorView: View {
         self.backingScaleFactor = backingScaleFactor
         self.screenLocalRect = screenLocalRect
         self.exportController = exportController
+        self.ocrLoader = ocrLoader
         self.onSave = onSave
         self.onCopy = onCopy
         self.onPin = onPin
@@ -497,7 +506,10 @@ private struct InlineAnnotationEditorView: View {
         .frame(width: screenSize.width, height: screenSize.height)
         .background(Color.clear)
         .onAppear(perform: handleAppear)
-        .onDisappear { exportController.cancel() }
+        .onDisappear {
+            exportController.cancel()
+            ocrLoader.cancel()
+        }
         .onChange(of: currentTool, handleToolChange)
         .onChange(of: currentColor) { _, _ in updateSelectedStyle() }
         .onChange(of: lineWidth, handleLineWidthChange)
@@ -530,15 +542,18 @@ private struct InlineAnnotationEditorView: View {
             textOutlineColor: textOutlineColor,
             textGlyphStrokeColor: textGlyphStrokeColor,
             zoomScale: effectiveScale,
-            refreshTrigger: refreshTrigger,
-            textRegions: textRegions,
+            refreshTrigger: externalRedrawRevision,
+            textRegions: ocrLoader.textRegions,
             commitEditingTrigger: commitEditingTrigger,
             isInteractionDisabled: exportController.isExporting,
+            onDocumentChanged: { editRevision += 1 },
             onSwitchToSelect: switchToSelectTool,
             onTextEditingStarted: handleTextEditingStarted,
             onTextEditingEnded: handleTextEditingEnded,
             onMagnify: handleMagnify,
-            onScroll: handleScroll
+            onScroll: handleScroll,
+            localInvalidation: localInvalidation,
+            isAdjustingStyle: isAdjustingSizeSlider
         )
         // Render at full (possibly enlarged) size, panned by the focal offset,
         // then clip to the fixed capture-footprint viewport so a zoomed canvas
@@ -588,6 +603,7 @@ private struct InlineAnnotationEditorView: View {
             canRedo: document.canRedo,
             onUndo: undo,
             onRedo: redo,
+            onSizeSliderEditingChanged: handleSizeSliderEditingChanged,
             onCancel: onCancel,
             onCopy: copy,
             onPin: pin,
@@ -605,21 +621,15 @@ private struct InlineAnnotationEditorView: View {
         if strokePattern != savedStrokePattern {
             strokePattern = savedStrokePattern
         }
-        Task {
-            if let regions = try? await OCRProcessFallback.recognize(
-                image: sourceImage,
-                level: .fast,
-                detectURLs: false
-            ) {
-                textRegions = regions.map(\.boundingBox)
-            }
-        }
+        ocrLoader.markActive()
+        ocrLoader.loadIfNeeded(for: sourceImage, tool: currentTool)
     }
 
     private func handleToolChange(oldTool: AnnotationTool, newTool: AnnotationTool) {
-        document.clearSelection()
+        clearSelectionLocally()
         persistWidth(lineWidth, for: oldTool)
         lineWidth = savedWidth(for: newTool)
+        ocrLoader.loadIfNeeded(for: sourceImage, tool: newTool)
     }
 
     private func handleLineWidthChange(oldValue: CGFloat, newValue: CGFloat) {
@@ -680,18 +690,24 @@ private struct InlineAnnotationEditorView: View {
         )
 
         let newSize = CGSize(width: imageSize.width * newScale, height: imageSize.height * newScale)
+        let nextOrigin = clampedOrigin(zoomed, contentSize: newSize)
         userZoom = newUserZoom
-        contentOrigin = clampedOrigin(zoomed, contentSize: newSize)
+        if contentOrigin != nextOrigin {
+            contentOrigin = nextOrigin
+        }
     }
 
     /// Move the canvas by a scroll delta. No-ops at fit, where the canvas exactly
-    /// covers its viewport and there is nothing to reveal.
+    /// covers its viewport and there is nothing to reveal, or when already clamped
+    /// at the pan boundary.
     private func panContent(dx: CGFloat, dy: CGFloat) {
         guard userZoom > 1 else { return }
-        contentOrigin = clampedOrigin(
+        let nextOrigin = clampedOrigin(
             CGPoint(x: contentOrigin.x + dx, y: contentOrigin.y + dy),
             contentSize: canvasSize
         )
+        guard nextOrigin != contentOrigin else { return }
+        contentOrigin = nextOrigin
     }
 
     /// Clamp a content origin so the canvas keeps covering the viewport. Converts
@@ -707,13 +723,51 @@ private struct InlineAnnotationEditorView: View {
     }
 
     private func resetZoom() {
-        userZoom = 1
-        contentOrigin = canvasRect.origin
+        let targetOrigin = canvasRect.origin
+        if userZoom != 1 {
+            userZoom = 1
+        }
+        if contentOrigin != targetOrigin {
+            contentOrigin = targetOrigin
+        }
     }
 
     private func switchToSelectTool() {
-        document.clearSelection()
+        clearSelectionLocally()
         currentTool = .select
+    }
+
+    private func clearSelectionLocally() {
+        let previousBounds = document.selectedObject?.bounds
+        document.clearSelection()
+        guard let previousBounds else { return }
+        emitLocalInvalidation(dynamicPrevious: previousBounds)
+    }
+
+    private func emitLocalInvalidation(
+        staticPrevious: CGRect? = nil,
+        staticCurrent: CGRect? = nil,
+        dynamicPrevious: CGRect? = nil,
+        dynamicCurrent: CGRect? = nil,
+        requiresFullStaticCanvas: Bool = false
+    ) {
+        localInvalidationToken += 1
+        localInvalidation = AnnotationLocalInvalidation(
+            token: localInvalidationToken,
+            staticPrevious: staticPrevious,
+            staticCurrent: staticCurrent,
+            dynamicPrevious: dynamicPrevious,
+            dynamicCurrent: dynamicCurrent,
+            requiresFullStaticCanvas: requiresFullStaticCanvas
+        )
+    }
+
+    private func handleSizeSliderEditingChanged(_ isEditing: Bool) {
+        isAdjustingSizeSlider = isEditing
+        if !isEditing, let pixelate = document.selectedObject as? PixelateObject {
+            let bounds = AnnotationCanvasNSView.renderBounds(for: pixelate)
+            emitLocalInvalidation(staticPrevious: bounds, staticCurrent: bounds)
+        }
     }
 
     /// A zero-size button is the same key-equivalent mechanism the toolbar's
@@ -745,8 +799,7 @@ private struct InlineAnnotationEditorView: View {
         case .switchToSelectTool:
             switchToSelectTool()
         case .clearSelection:
-            document.clearSelection()
-            refreshTrigger += 1
+            clearSelectionLocally()
         case .none:
             break
         }
@@ -774,12 +827,14 @@ private struct InlineAnnotationEditorView: View {
 
     private func undo() {
         document.undo()
-        refreshTrigger += 1
+        editRevision += 1
+        externalRedrawRevision += 1
     }
 
     private func redo() {
         document.redo()
-        refreshTrigger += 1
+        editRevision += 1
+        externalRedrawRevision += 1
     }
 
     private func savedWidth(for tool: AnnotationTool) -> CGFloat {
@@ -804,6 +859,8 @@ private struct InlineAnnotationEditorView: View {
 
     private func updateSelectedStyle() {
         if let obj = document.selectedObject {
+            let oldStaticBounds = AnnotationCanvasNSView.renderBounds(for: obj)
+            let oldDynamicBounds = obj.bounds
             if let pixelate = obj as? PixelateObject {
                 pixelate.blockSize = lineWidth
                 pixelate.mode = redactionMode
@@ -823,7 +880,15 @@ private struct InlineAnnotationEditorView: View {
             } else {
                 obj.style = currentStyle
             }
-            refreshTrigger += 1
+            let newStaticBounds = AnnotationCanvasNSView.renderBounds(for: obj)
+            let newDynamicBounds = obj.bounds
+            editRevision += 1
+            emitLocalInvalidation(
+                staticPrevious: oldStaticBounds,
+                staticCurrent: newStaticBounds,
+                dynamicPrevious: oldDynamicBounds,
+                dynamicCurrent: newDynamicBounds
+            )
         }
     }
 
@@ -832,7 +897,7 @@ private struct InlineAnnotationEditorView: View {
         let objectIDs: [ObjectID]
         let canUndo: Bool
         let canRedo: Bool
-        let refreshTrigger: Int
+        let editRevision: Int
     }
 
     private func currentExportEditRevision() -> InlineExportEditRevision {
@@ -841,7 +906,7 @@ private struct InlineAnnotationEditorView: View {
             objectIDs: document.objects.map(\.id),
             canUndo: document.canUndo,
             canRedo: document.canRedo,
-            refreshTrigger: refreshTrigger
+            editRevision: editRevision
         )
     }
 
@@ -851,7 +916,7 @@ private struct InlineAnnotationEditorView: View {
             makeSnapshot: {
                 AnnotationRenderSnapshot(
                     sourceImage: sourceImage,
-                    objects: document.objects.map { $0.copy() }
+                    objects: document.objects.map { $0.copyForRendering() }
                 )
             },
             captureEditGuard: {
@@ -906,6 +971,7 @@ private struct InlineAnnotationToolbar: View {
     let canRedo: Bool
     let onUndo: () -> Void
     let onRedo: () -> Void
+    var onSizeSliderEditingChanged: (Bool) -> Void = { _ in }
     let onCancel: () -> Void
     let onCopy: () -> Void
     let onPin: () -> Void
@@ -1004,7 +1070,12 @@ private struct InlineAnnotationToolbar: View {
     private var primaryControls: some View {
         HStack(spacing: 7) {
             if !(currentTool == .pixelate && redactionMode == .solid) {
-                Slider(value: $lineWidth, in: sliderRange, step: sliderStep)
+                Slider(
+                    value: $lineWidth,
+                    in: sliderRange,
+                    step: sliderStep,
+                    onEditingChanged: onSizeSliderEditingChanged
+                )
                     .frame(width: 82)
                     .help(sliderHelp)
             } else {

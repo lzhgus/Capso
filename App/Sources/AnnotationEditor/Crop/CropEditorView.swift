@@ -48,9 +48,17 @@ struct CropEditorView: View {
     /// `true` once the user has applied a rotate or flip. Drives the commit
     /// callback so the caller knows to swap its source image.
     @State private var didTransformImage: Bool = false
+    /// Prevents concurrent background rotate/flip allocations and stale writebacks.
+    @State private var isTransformingImage: Bool = false
+    @State private var transformGeneration: Int = 0
+    @State private var transformTask: Task<Void, Never>?
     @FocusState private var focusedOutputField: OutputField?
 
     private enum OutputField { case width, height }
+    private enum PendingImageTransform: Sendable {
+        case rotate90CCW
+        case flipHorizontal
+    }
 
     init(
         sourceImage: CGImage,
@@ -130,10 +138,10 @@ struct CropEditorView: View {
                 selectedCustom: $selectedCustom,
                 cropRect: $cropRect,
                 imageSize: imageSize,
-                canTransformImage: canTransformImage,
+                canTransformImage: canTransformImage && !isTransformingImage,
                 onRotateCCW: rotateCCW,
                 onFlipH: flipHorizontal,
-                onCancel: onCancel,
+                onCancel: handleCancel,
                 onCommit: commit
             )
             Divider()
@@ -157,7 +165,7 @@ struct CropEditorView: View {
                                 pushHistory(rect: oldRect, preset: preset)
                             },
                             onCommit: commit,
-                            onCancel: onCancel
+                            onCancel: handleCancel
                         )
                         .frame(
                             width: imageSize.width * zoomScale,
@@ -219,9 +227,25 @@ struct CropEditorView: View {
             }
             undo(); return .handled
         }
+        .onDisappear {
+            cancelPendingTransform()
+        }
+    }
+
+    private func handleCancel() {
+        cancelPendingTransform()
+        onCancel()
+    }
+
+    private func cancelPendingTransform() {
+        transformGeneration += 1
+        transformTask?.cancel()
+        transformTask = nil
+        isTransformingImage = false
     }
 
     private func commit() {
+        guard !isTransformingImage else { return }
         onCommit(
             didTransformImage ? displayImage : nil,
             isIdentityCrop ? nil : cropRect,
@@ -402,29 +426,60 @@ struct CropEditorView: View {
     }
 
     private func rotateCCW() {
-        guard let newImage = ImageTransforms.rotate90CCW(displayImage) else { return }
-        let oldSize = imageSize
-        displayImage = newImage
-        cropRect = RectTransforms.rotate90CCW(cropRect, in: oldSize)
-        didTransformImage = true
-        selectedCustom = nil
-        // History is not tracked across transforms in v1: undo after a rotate
-        // would need to also roll back the displayImage, not just the rect.
-        undoStack.removeAll()
-        redoStack.removeAll()
-        if viewportSize.width > 0, viewportSize.height > 0 {
-            fitToWindow(available: viewportSize)
-        }
+        performImageTransform(.rotate90CCW)
     }
 
     private func flipHorizontal() {
-        guard let newImage = ImageTransforms.flipHorizontal(displayImage) else { return }
-        displayImage = newImage
-        cropRect = RectTransforms.flipHorizontal(cropRect, in: imageSize)
-        didTransformImage = true
-        selectedCustom = nil
-        undoStack.removeAll()
-        redoStack.removeAll()
+        performImageTransform(.flipHorizontal)
+    }
+
+    private func performImageTransform(_ transform: PendingImageTransform) {
+        guard canTransformImage, !isTransformingImage else { return }
+        isTransformingImage = true
+        transformGeneration += 1
+        let generation = transformGeneration
+        let inputImage = displayImage
+        let inputSize = imageSize
+        let inputCropRect = cropRect
+
+        transformTask?.cancel()
+        transformTask = Task { @MainActor in
+            let work = Task.detached(priority: .userInitiated) { () -> CGImage? in
+                guard !Task.isCancelled else { return nil }
+                switch transform {
+                case .rotate90CCW:
+                    return ImageTransforms.rotate90CCW(inputImage)
+                case .flipHorizontal:
+                    return ImageTransforms.flipHorizontal(inputImage)
+                }
+            }
+            let transformed = await withTaskCancellationHandler {
+                await work.value
+            } onCancel: {
+                work.cancel()
+            }
+            guard !Task.isCancelled, generation == transformGeneration else { return }
+            isTransformingImage = false
+            transformTask = nil
+            guard let newImage = transformed else { return }
+
+            displayImage = newImage
+            switch transform {
+            case .rotate90CCW:
+                cropRect = RectTransforms.rotate90CCW(inputCropRect, in: inputSize)
+            case .flipHorizontal:
+                cropRect = RectTransforms.flipHorizontal(inputCropRect, in: inputSize)
+            }
+            didTransformImage = true
+            selectedCustom = nil
+            // History is not tracked across transforms in v1: undo after a rotate
+            // would need to also roll back the displayImage, not just the rect.
+            undoStack.removeAll()
+            redoStack.removeAll()
+            if transform == .rotate90CCW, viewportSize.width > 0, viewportSize.height > 0 {
+                fitToWindow(available: viewportSize)
+            }
+        }
     }
 
     private func fitToWindow(available: CGSize) {

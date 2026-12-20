@@ -2,7 +2,166 @@
 import SwiftUI
 import AppKit
 import AnnotationKit
+import OCRKit
+import Observation
 import SharedKit
+
+/// Describes a targeted, image-space invalidation emitted by SwiftUI editor
+/// controls (e.g. selected-object style edits or Escape clearing selection)
+/// so `AnnotationCanvasView.updateNSView` updates only the affected region
+/// instead of marking both layers fully dirty.
+struct AnnotationLocalInvalidation: Equatable {
+    let token: Int
+    let staticPrevious: CGRect?
+    let staticCurrent: CGRect?
+    let dynamicPrevious: CGRect?
+    let dynamicCurrent: CGRect?
+    let requiresFullStaticCanvas: Bool
+
+    init(
+        token: Int,
+        staticPrevious: CGRect? = nil,
+        staticCurrent: CGRect? = nil,
+        dynamicPrevious: CGRect? = nil,
+        dynamicCurrent: CGRect? = nil,
+        requiresFullStaticCanvas: Bool = false
+    ) {
+        self.token = token
+        self.staticPrevious = staticPrevious
+        self.staticCurrent = staticCurrent
+        self.dynamicPrevious = dynamicPrevious
+        self.dynamicCurrent = dynamicCurrent
+        self.requiresFullStaticCanvas = requiresFullStaticCanvas
+    }
+}
+
+/// On-demand, cancellable, source-versioned OCR loader for smart highlighter
+/// line snapping. Runs `.fast` OCR only when `.highlighter` is active (or
+/// selected for the first time), caches results per source `CGImage` (including
+/// empty results and across non-destructive crops), cancels on image swap or
+/// window close, and discards stale completions whose version no longer matches.
+@MainActor
+@Observable
+final class HighlighterTextRegionLoader {
+    enum LoadState: Equatable {
+        case idle
+        case loading
+        case loaded
+        case failed
+    }
+
+    typealias Recognizer = @Sendable (CGImage) async throws -> [CGRect]
+
+    private(set) var textRegions: [CGRect] = []
+    private(set) var state: LoadState = .idle
+    private(set) var sourceVersion: Int = 0
+
+    @ObservationIgnored private let recognizer: Recognizer
+    @ObservationIgnored private var currentSourceID: ObjectIdentifier?
+    @ObservationIgnored private var loadedSourceID: ObjectIdentifier?
+    @ObservationIgnored private var activeTask: Task<Void, Never>?
+    @ObservationIgnored private var isClosed = false
+
+    init(recognizer: @escaping Recognizer = HighlighterTextRegionLoader.defaultRecognizer) {
+        self.recognizer = recognizer
+    }
+
+    private static let defaultRecognizer: Recognizer = { image in
+        let regions = try await OCRProcessFallback.recognize(
+            image: image,
+            level: .fast,
+            detectURLs: false
+        )
+        return regions.map(\.boundingBox)
+    }
+
+    func markActive() {
+        isClosed = false
+    }
+
+    /// Associates the loader with `image`. Replacing the source image (e.g.
+    /// rotate/flip commit) cancels any in-flight OCR, increments `sourceVersion`,
+    /// and clears stale regions. Binding the same `CGImage` instance (e.g.
+    /// cancelling or applying a non-destructive crop) preserves cached regions.
+    func bindSourceImage(_ image: CGImage) {
+        let newID = ObjectIdentifier(image)
+        guard currentSourceID != newID else { return }
+        activeTask?.cancel()
+        activeTask = nil
+        sourceVersion += 1
+        currentSourceID = newID
+        loadedSourceID = nil
+        textRegions = []
+        state = .idle
+    }
+
+    /// Triggers `.fast` OCR only when `tool == .highlighter` and the current
+    /// source image has not already been loaded or started loading.
+    func loadIfNeeded(for image: CGImage, tool: AnnotationTool) {
+        bindSourceImage(image)
+        guard !isClosed, tool == .highlighter else { return }
+        let targetSourceID = ObjectIdentifier(image)
+        if loadedSourceID == targetSourceID, state == .loaded || state == .loading {
+            return
+        }
+
+        state = .loading
+        loadedSourceID = targetSourceID
+        let expectedVersion = sourceVersion
+        let recognize = recognizer
+        activeTask?.cancel()
+        activeTask = Task { @MainActor [weak self] in
+            let work = Task.detached(priority: .userInitiated) {
+                try await recognize(image)
+            }
+            do {
+                let regions = try await withTaskCancellationHandler {
+                    try await work.value
+                } onCancel: {
+                    work.cancel()
+                }
+                guard let self,
+                      !Task.isCancelled,
+                      !self.isClosed,
+                      self.sourceVersion == expectedVersion,
+                      self.currentSourceID == targetSourceID else {
+                    return
+                }
+                self.textRegions = regions
+                self.state = .loaded
+                self.activeTask = nil
+            } catch is CancellationError {
+                guard let self, self.sourceVersion == expectedVersion else { return }
+                if self.state == .loading {
+                    self.state = .idle
+                    self.loadedSourceID = nil
+                }
+                self.activeTask = nil
+            } catch {
+                guard let self,
+                      !Task.isCancelled,
+                      !self.isClosed,
+                      self.sourceVersion == expectedVersion,
+                      self.currentSourceID == targetSourceID else {
+                    return
+                }
+                self.textRegions = []
+                self.state = .failed
+                self.activeTask = nil
+            }
+        }
+    }
+
+    func cancel() {
+        isClosed = true
+        activeTask?.cancel()
+        activeTask = nil
+        if state == .loading {
+            state = .idle
+            loadedSourceID = nil
+        }
+    }
+}
 
 struct AnnotationCanvasView: NSViewRepresentable {
     let document: AnnotationDocument
@@ -19,6 +178,9 @@ struct AnnotationCanvasView: NSViewRepresentable {
     let zoomScale: CGFloat
     /// Top-left of the visible canvas in image coordinates; negative once annotations grow it past the image.
     var canvasOrigin: CGPoint = .zero
+    /// Monotonic counter for genuine external full-canvas redraws (e.g. Undo/Redo).
+    /// Callers that already invalidated locally inside `AnnotationCanvasNSView`
+    /// should bump their own `editRevision` without bumping `refreshTrigger`.
     let refreshTrigger: Int
     var textRegions: [CGRect] = []
     var commitEditingTrigger: Int = 0
@@ -43,6 +205,11 @@ struct AnnotationCanvasView: NSViewRepresentable {
     /// route the gesture themselves. Optional — leave nil to keep the default
     /// hand-off to an enclosing scroll view.
     var onScroll: ((CanvasScrollEvent) -> Void)?
+    /// Optional targeted local invalidation for external mutations (style edits,
+    /// selection clear) without full-canvas redraw.
+    var localInvalidation: AnnotationLocalInvalidation? = nil
+    /// True while a toolbar slider is being scrubbed continuously.
+    var isAdjustingStyle: Bool = false
 
     /// Tools that stay active after each annotation so the user can keep
     /// annotating without reaching back to the toolbar (issues #75, #417).
@@ -56,7 +223,7 @@ struct AnnotationCanvasView: NSViewRepresentable {
     func makeNSView(context: Context) -> AnnotationCanvasNSView {
         let view = AnnotationCanvasNSView()
         view.document = document
-        view.sourceImage = sourceImage
+        view.syncGeometry(sourceImage: sourceImage, zoomScale: zoomScale, canvasOrigin: canvasOrigin)
         view.currentTool = currentTool
         view.currentStyle = currentStyle
         view.redactionMode = redactionMode
@@ -64,11 +231,10 @@ struct AnnotationCanvasView: NSViewRepresentable {
         view.currentTextFillColor = textFillColor
         view.currentTextOutlineColor = textOutlineColor
         view.currentTextGlyphStrokeColor = textGlyphStrokeColor
-        view.zoomScale = zoomScale
-        view.canvasOrigin = canvasOrigin
         view.textRegions = textRegions
         view.isInteractionDisabled = isInteractionDisabled
         view.usesTransparentBackdrop = usesTransparentBackdrop
+        view.isAdjustingStyle = isAdjustingStyle
         view.onDocumentChanged = { onDocumentChanged?() }
         view.onObjectCreated = {
             if !Self.stickyTools.contains(currentTool) {
@@ -86,6 +252,7 @@ struct AnnotationCanvasView: NSViewRepresentable {
         view.onScroll = onScroll
         view.squareCenterLockShortcut = context.coordinator.settings.squareCenterLockShortcut
         context.coordinator.lastRefreshTrigger = refreshTrigger
+        context.coordinator.lastLocalInvalidationToken = localInvalidation?.token ?? 0
         return view
     }
 
@@ -94,34 +261,53 @@ struct AnnotationCanvasView: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: AnnotationCanvasNSView, context: Context) {
-        let toolChanged = nsView.currentTool != currentTool
-        let needsRedraw =
-            nsView.sourceImage !== sourceImage ||
-            toolChanged ||
-            nsView.currentStyle != currentStyle ||
-            nsView.redactionMode != redactionMode ||
-            nsView.currentTextFontSize != textFontSize ||
-            nsView.currentTextFillColor != textFillColor ||
-            nsView.currentTextOutlineColor != textOutlineColor ||
-            nsView.currentTextGlyphStrokeColor != textGlyphStrokeColor ||
-            nsView.zoomScale != zoomScale ||
-            nsView.canvasOrigin != canvasOrigin ||
-            nsView.textRegions != textRegions ||
-            context.coordinator.lastRefreshTrigger != refreshTrigger
+        if nsView.document !== document {
+            nsView.document = document
+        }
 
-        nsView.sourceImage = sourceImage
-        nsView.currentTool = currentTool
-        nsView.currentStyle = currentStyle
-        nsView.redactionMode = redactionMode
-        nsView.currentTextFontSize = textFontSize
-        nsView.currentTextFillColor = textFillColor
-        nsView.currentTextOutlineColor = textOutlineColor
-        nsView.currentTextGlyphStrokeColor = textGlyphStrokeColor
-        nsView.zoomScale = zoomScale
-        nsView.canvasOrigin = canvasOrigin
-        nsView.textRegions = textRegions
-        nsView.isInteractionDisabled = isInteractionDisabled
-        nsView.usesTransparentBackdrop = usesTransparentBackdrop
+        let geometryInvalidated = nsView.syncGeometry(
+            sourceImage: sourceImage,
+            zoomScale: zoomScale,
+            canvasOrigin: canvasOrigin
+        )
+
+        let toolChanged = nsView.currentTool != currentTool
+        if toolChanged {
+            nsView.currentTool = currentTool
+        }
+        if nsView.currentStyle != currentStyle {
+            nsView.currentStyle = currentStyle
+        }
+        if nsView.redactionMode != redactionMode {
+            nsView.redactionMode = redactionMode
+        }
+        if nsView.currentTextFontSize != textFontSize {
+            nsView.currentTextFontSize = textFontSize
+        }
+        if nsView.currentTextFillColor != textFillColor {
+            nsView.currentTextFillColor = textFillColor
+        }
+        if nsView.currentTextOutlineColor != textOutlineColor {
+            nsView.currentTextOutlineColor = textOutlineColor
+        }
+        if nsView.currentTextGlyphStrokeColor != textGlyphStrokeColor {
+            nsView.currentTextGlyphStrokeColor = textGlyphStrokeColor
+        }
+        // OCR textRegions are only consulted on highlighter mouseDown; updating
+        // them must never trigger static or dynamic layer repaints.
+        if nsView.textRegions != textRegions {
+            nsView.textRegions = textRegions
+        }
+        if nsView.isInteractionDisabled != isInteractionDisabled {
+            nsView.isInteractionDisabled = isInteractionDisabled
+        }
+        if nsView.usesTransparentBackdrop != usesTransparentBackdrop {
+            nsView.usesTransparentBackdrop = usesTransparentBackdrop
+        }
+        if nsView.isAdjustingStyle != isAdjustingStyle {
+            nsView.isAdjustingStyle = isAdjustingStyle
+        }
+
         nsView.onDocumentChanged = { onDocumentChanged?() }
         nsView.onObjectCreated = {
             if !Self.stickyTools.contains(currentTool) {
@@ -134,15 +320,38 @@ struct AnnotationCanvasView: NSViewRepresentable {
         nsView.onTextEditingEnded = { onTextEditingEnded?() }
         nsView.onMagnify = onMagnify
         nsView.onScroll = onScroll
-        nsView.squareCenterLockShortcut = context.coordinator.settings.squareCenterLockShortcut
+        let shortcut = context.coordinator.settings.squareCenterLockShortcut
+        if nsView.squareCenterLockShortcut != shortcut {
+            nsView.squareCenterLockShortcut = shortcut
+        }
+
         if context.coordinator.lastCommitEditingTrigger != commitEditingTrigger {
             context.coordinator.lastCommitEditingTrigger = commitEditingTrigger
             nsView.commitTextEditingIfNeeded()
         }
-        context.coordinator.lastRefreshTrigger = refreshTrigger
-        if needsRedraw {
-            nsView.needsDisplay = true
+
+        let externalRefreshChanged = context.coordinator.lastRefreshTrigger != refreshTrigger
+        if externalRefreshChanged {
+            context.coordinator.lastRefreshTrigger = refreshTrigger
         }
+
+        let localChanged: Bool
+        if let localInvalidation,
+           localInvalidation.token != context.coordinator.lastLocalInvalidationToken {
+            context.coordinator.lastLocalInvalidationToken = localInvalidation.token
+            localChanged = true
+        } else {
+            localChanged = false
+        }
+
+        if !geometryInvalidated {
+            if externalRefreshChanged {
+                nsView.invalidateFullCanvas()
+            } else if localChanged, let localInvalidation {
+                nsView.applyLocalInvalidation(localInvalidation)
+            }
+        }
+
         if toolChanged {
             nsView.window?.invalidateCursorRects(for: nsView)
         }
@@ -152,5 +361,6 @@ struct AnnotationCanvasView: NSViewRepresentable {
         let settings = AppSettings()
         var lastCommitEditingTrigger = 0
         var lastRefreshTrigger = 0
+        var lastLocalInvalidationToken = 0
     }
 }

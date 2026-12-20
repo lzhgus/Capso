@@ -4,9 +4,19 @@ import AnnotationKit
 import SharedKit
 
 final class CropAreaNSView: NSView {
-    var cropRect: CGRect = .zero { didSet { needsDisplay = true } }
+    var cropRect: CGRect = .zero {
+        didSet {
+            guard cropRect != oldValue else { return }
+            needsDisplay = true
+        }
+    }
     var imageSize: CGSize = .zero
-    var zoomScale: CGFloat = 1.0 { didSet { needsDisplay = true } }
+    var zoomScale: CGFloat = 1.0 {
+        didSet {
+            guard zoomScale != oldValue else { return }
+            needsDisplay = true
+        }
+    }
     /// Aspect ratio (width/height) to enforce during resize; nil for freeform.
     var aspectRatio: CGFloat?
     /// When true, snap to image edges unless ⌘ is held during the event.
@@ -284,6 +294,7 @@ final class CropAreaNSView: NSView {
         let clamped = clampToImage(snapped)
         let minX = clamped.minX.rounded(), minY = clamped.minY.rounded()
         let pixelRect = CGRect(x: minX, y: minY, width: clamped.maxX.rounded() - minX, height: clamped.maxY.rounded() - minY)
+        guard pixelRect != cropRect else { return }
         cropRect = pixelRect
         onCropRectChanged?(pixelRect)
     }

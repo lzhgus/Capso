@@ -48,10 +48,18 @@ struct CropAreaView: NSViewRepresentable {
     func updateNSView(_ nsView: CropAreaNSView, context: Context) {
         let coordinator = context.coordinator
         coordinator.parent = self
-        nsView.imageSize = imageSize
-        nsView.zoomScale = zoomScale
-        nsView.aspectRatio = aspectRatio
-        nsView.snapEnabled = snapEnabled
+        if nsView.imageSize != imageSize {
+            nsView.imageSize = imageSize
+        }
+        if nsView.zoomScale != zoomScale {
+            nsView.zoomScale = zoomScale
+        }
+        if nsView.aspectRatio != aspectRatio {
+            nsView.aspectRatio = aspectRatio
+        }
+        if nsView.snapEnabled != snapEnabled {
+            nsView.snapEnabled = snapEnabled
+        }
         nsView.onCommitRequested = onCommit
         nsView.onCancelRequested = onCancel
         // Never overwrite `nsView.cropRect` backwards with stale N-1 SwiftUI

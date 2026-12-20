@@ -172,10 +172,8 @@ final class AnnotationEditorJitterTests: XCTestCase {
                 onCopy: {},
                 onPin: {},
                 dragThumbnail: dummyImage,
-                onDragFileURL: { nil },
-                onDragPreviewImage: { nil },
-                onDragStarted: {},
-                onDragEnded: {},
+                onDragStarted: { _ in },
+                onDragEnded: { _, _ in },
                 isDragDisabled: false,
                 onCancel: {},
                 onCrop: {}
@@ -394,6 +392,407 @@ final class AnnotationEditorJitterTests: XCTestCase {
             externalRect,
             "External binding updates (e.g. undo/preset) must apply once drag and pending dispatches finish"
         )
+    }
+
+    // MARK: - P0-7: Async Drag Preparation & File Lifecycle
+
+    func testAnnotationDragControllerPreparesOffMainThreadReleasesFullImageAndPreservesDroppedFile() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CapsoDragControllerTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = QuickAccessDragFileStore(directory: tempDir)
+        let controller = AnnotationDragController(dragFileStore: store)
+        let largeImage = try Self.makeSolidCGImage(width: 1200, height: 800)
+
+        let offMainFlag = LockedFlag()
+        let readyExpectation = expectation(description: "drag prepared")
+        controller.onPreparedReady = { _ in
+            readyExpectation.fulfill()
+        }
+
+        controller.prepareIfNeeded(
+            makeSnapshot: { largeImage },
+            render: { img in
+                offMainFlag.set(!Thread.isMainThread)
+                return img
+            },
+            output: ScreenshotOutputOptions(format: .png, quality: 0.9),
+            date: Date(),
+            sourceAppName: "CapsoTest",
+            sourceWindowTitle: nil,
+            template: nil
+        )
+
+        await fulfillment(of: [readyExpectation], timeout: 3.0)
+        XCTAssertTrue(offMainFlag.value, "Drag rendering must run off the main thread")
+
+        let prepared = try XCTUnwrap(controller.readyDragForCurrentRevision())
+        XCTAssertTrue(FileManager.default.fileExists(atPath: prepared.fileURL.path))
+        // Cached thumbnail must be downsampled (<= maxThumbnailPixelDimension), not full 1200px.
+        XCTAssertLessThanOrEqual(
+            max(prepared.thumbnail.size.width, prepared.thumbnail.size.height),
+            AnnotationDragController.maxThumbnailPixelDimension
+        )
+
+        // Successful drop keeps the file on disk even after controller.close()!
+        controller.handleDragStarted(fileID: prepared.fileID)
+        controller.handleDragEnded(didDrop: true, fileID: prepared.fileID)
+        controller.close()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: prepared.fileURL.path),
+            "Dropped file must survive editor close so the receiving app can read it"
+        )
+    }
+
+    func testAnnotationDragControllerRemovesTempFileOnCancelAndDiscardsStaleRevision() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CapsoDragCancelTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = QuickAccessDragFileStore(directory: tempDir)
+        let controller = AnnotationDragController(dragFileStore: store)
+        let image = try Self.makeSolidCGImage(width: 300, height: 200)
+
+        let readyExpectation = expectation(description: "drag prepared")
+        controller.onPreparedReady = { _ in readyExpectation.fulfill() }
+        controller.prepareIfNeeded(
+            makeSnapshot: { image },
+            render: { $0 },
+            output: ScreenshotOutputOptions(format: .png, quality: 0.9),
+            date: Date(),
+            sourceAppName: nil,
+            sourceWindowTitle: nil,
+            template: nil
+        )
+        await fulfillment(of: [readyExpectation], timeout: 3.0)
+        let prepared = try XCTUnwrap(controller.readyDragForCurrentRevision())
+        XCTAssertTrue(FileManager.default.fileExists(atPath: prepared.fileURL.path))
+
+        // Cancelling the drag must delete the temporary file.
+        controller.handleDragStarted(fileID: prepared.fileID)
+        controller.handleDragEnded(didDrop: false, fileID: prepared.fileID)
+        try await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: prepared.fileURL.path),
+            "Cancelled drag must clean up its temporary file"
+        )
+
+        // Invalidating revision while a slow render is in flight must discard stale result.
+        controller.onPreparedReady = nil
+        let gate = DispatchSemaphore(value: 0)
+        controller.prepareIfNeeded(
+            makeSnapshot: { image },
+            render: { img in
+                gate.wait()
+                return img
+            },
+            output: ScreenshotOutputOptions(format: .png, quality: 0.9),
+            date: Date(),
+            sourceAppName: nil,
+            sourceWindowTitle: nil,
+            template: nil
+        )
+        let revBefore = controller.revision
+        controller.invalidate()
+        XCTAssertEqual(controller.revision, revBefore + 1)
+        gate.signal()
+        try await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertNil(controller.readyDragForCurrentRevision())
+    }
+
+    func testAnnotationDragSourceDefersColdDragWithoutBlockingAndStartsWhenReady() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CapsoDragSourceDeferred-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = QuickAccessDragFileStore(directory: tempDir)
+        let controller = AnnotationDragController(dragFileStore: store)
+        let image = try Self.makeSolidCGImage(width: 240, height: 180)
+        let fallback = AnnotationDragController.makeDragThumbnail(from: image)
+
+        let gate = DispatchSemaphore(value: 0)
+        var startedPayload: AnnotationDragController.PreparedDrag?
+        let dragStartedExp = expectation(description: "deferred drag started")
+
+        let dragView = AnnotationDragSourceNSView(
+            thumbnail: fallback,
+            dragImageSize: CGSize(width: 240, height: 160),
+            isDragDisabled: false,
+            dragController: controller,
+            onPrepareDrag: {
+                controller.prepareIfNeeded(
+                    makeSnapshot: { image },
+                    render: { img in
+                        gate.wait()
+                        return img
+                    },
+                    output: ScreenshotOutputOptions(format: .png, quality: 0.9),
+                    date: Date(),
+                    sourceAppName: nil,
+                    sourceWindowTitle: nil,
+                    template: nil
+                )
+            },
+            onDragStarted: { _ in },
+            onDragEnded: { _, _ in }
+        )
+        dragView.isPrimaryMouseButtonPressed = { true }
+        dragView.beginDragSessionHandler = { payload, _, _ in
+            startedPayload = payload
+            dragStartedExp.fulfill()
+        }
+        controller.onPreparedReady = { [weak dragView] payload in
+            dragView?.tryCompletePendingDrag(with: payload)
+        }
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 100, height: 100),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = dragView
+
+        let down = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: NSPoint(x: 10, y: 10),
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 1,
+            clickCount: 1,
+            pressure: 1
+        ))
+        let dragged = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDragged,
+            location: NSPoint(x: 24, y: 10),
+            modifierFlags: [],
+            timestamp: 0.01,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 2,
+            clickCount: 1,
+            pressure: 1
+        ))
+
+        // Cold drag must return immediately without blocking on `gate`.
+        dragView.mouseDown(with: down)
+        dragView.mouseDragged(with: dragged)
+        XCTAssertNil(startedPayload)
+
+        // Unblock background preparation; held press with matching revision starts drag automatically.
+        gate.signal()
+        await fulfillment(of: [dragStartedExp], timeout: 3.0)
+        XCTAssertNotNil(startedPayload)
+        controller.close()
+    }
+
+    // MARK: - P2-Ann-1: On-Demand Highlighter OCR Loader
+
+    func testHighlighterTextRegionLoaderIsOnDemandCachesEmptyAndDiscardsStaleImageResults() async throws {
+        let imageA = try Self.makeSolidCGImage(width: 200, height: 120)
+        let imageB = try Self.makeSolidCGImage(width: 120, height: 200)
+        let imageARegions = [CGRect(x: 10, y: 20, width: 80, height: 16)]
+        let imageBRegions = [CGRect(x: 5, y: 40, width: 60, height: 18)]
+
+        let callCounter = LockedCounter()
+        let gateA = AsyncGate()
+        let startedA = expectation(description: "OCR A started")
+
+        let loader = HighlighterTextRegionLoader { image in
+            let count = callCounter.increment()
+            if image === imageA {
+                if count == 1 {
+                    startedA.fulfill()
+                    await gateA.wait()
+                }
+                return imageARegions
+            }
+            return imageBRegions
+        }
+
+        // 1. Opening with a non-highlighter tool triggers ZERO OCR calls.
+        loader.loadIfNeeded(for: imageA, tool: .arrow)
+        XCTAssertEqual(callCounter.value, 0)
+        XCTAssertEqual(loader.state, .idle)
+
+        // 2. Switching to `.highlighter` triggers OCR for imageA; swapping to imageB mid-flight
+        // cancels & bumps sourceVersion so stale imageA coordinates are never written to imageB!
+        loader.loadIfNeeded(for: imageA, tool: .highlighter)
+        await fulfillment(of: [startedA], timeout: 2.0)
+
+        loader.bindSourceImage(imageB)
+        XCTAssertTrue(loader.textRegions.isEmpty)
+        await gateA.open()
+        try await Task.sleep(nanoseconds: 120_000_000)
+        XCTAssertTrue(loader.textRegions.isEmpty, "Stale OCR result from imageA must be discarded after swap to imageB")
+
+        // 3. Requesting `.highlighter` on imageB loads once, and switching tools or re-binding
+        // the same image (non-destructive crop) reuses cached regions with 0 extra OCR calls.
+        loader.loadIfNeeded(for: imageB, tool: .highlighter)
+        try await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertEqual(loader.textRegions, imageBRegions)
+        XCTAssertEqual(loader.state, .loaded)
+        let countAfterB = callCounter.value
+
+        loader.loadIfNeeded(for: imageB, tool: .arrow)
+        loader.loadIfNeeded(for: imageB, tool: .highlighter)
+        loader.bindSourceImage(imageB)
+        loader.loadIfNeeded(for: imageB, tool: .highlighter)
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(callCounter.value, countAfterB, "Re-entering highlighter or non-destructive crop must reuse cached OCR")
+
+        // 4. Empty OCR results are also cached so switching back to highlighter does not re-run.
+        let emptyCounter = LockedCounter()
+        let emptyLoader = HighlighterTextRegionLoader { _ in
+            _ = emptyCounter.increment()
+            return []
+        }
+        emptyLoader.loadIfNeeded(for: imageA, tool: .highlighter)
+        try await Task.sleep(nanoseconds: 120_000_000)
+        XCTAssertEqual(emptyLoader.state, .loaded)
+        XCTAssertEqual(emptyCounter.value, 1)
+        emptyLoader.loadIfNeeded(for: imageA, tool: .select)
+        emptyLoader.loadIfNeeded(for: imageA, tool: .highlighter)
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(emptyCounter.value, 1)
+
+        // 5. Closing/cancelling suppresses late completion writeback.
+        let closeGate = AsyncGate()
+        let closeLoader = HighlighterTextRegionLoader { _ in
+            await closeGate.wait()
+            return imageARegions
+        }
+        closeLoader.loadIfNeeded(for: imageA, tool: .highlighter)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        closeLoader.cancel()
+        await closeGate.open()
+        try await Task.sleep(nanoseconds: 120_000_000)
+        XCTAssertTrue(closeLoader.textRegions.isEmpty)
+    }
+
+    // MARK: - P2-Ann-2: CropAreaNSView Redundant Invalidation & Sub-pixel Guard
+
+    func testCropAreaNSViewSkipsIdenticalAssignmentsAndSubpixelDragNoOps() throws {
+        let view = CropAreaNSView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        view.imageSize = CGSize(width: 400, height: 300)
+        view.zoomScale = 1.0
+        view.cropRect = CGRect(x: 50, y: 50, width: 200, height: 150)
+        view.needsDisplay = false
+
+        // Assigning identical cropRect / zoomScale must not re-dirty the view.
+        view.cropRect = CGRect(x: 50, y: 50, width: 200, height: 150)
+        view.zoomScale = 1.0
+        XCTAssertFalse(view.needsDisplay)
+
+        var emittedRects: [CGRect] = []
+        view.onCropRectChanged = { emittedRects.append($0) }
+        view.snapEnabled = false
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = view
+
+        // Dragging bottom-right corner by 0.2pt (rounds to identical integer pixel rect) must not notify.
+        let down = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: NSPoint(x: 250, y: 100),
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 1,
+            clickCount: 1,
+            pressure: 1
+        ))
+        let subpixelDrag = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDragged,
+            location: NSPoint(x: 250.2, y: 100.1),
+            modifierFlags: [],
+            timestamp: 0.01,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 2,
+            clickCount: 1,
+            pressure: 1
+        ))
+        view.mouseDown(with: down)
+        view.mouseDragged(with: subpixelDrag)
+        XCTAssertTrue(emittedRects.isEmpty)
+    }
+
+    private static func makeSolidCGImage(width: Int, height: Int) throws -> CGImage {
+        let ctx = try XCTUnwrap(CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ))
+        ctx.setFillColor(CGColor(red: 0.2, green: 0.4, blue: 0.8, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        return try XCTUnwrap(ctx.makeImage())
+    }
+}
+
+private final class LockedCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value = 0
+
+    var value: Int {
+        lock.withLock { _value }
+    }
+
+    @discardableResult
+    func increment() -> Int {
+        lock.withLock {
+            _value += 1
+            return _value
+        }
+    }
+}
+
+private final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value = false
+
+    var value: Bool {
+        lock.withLock { _value }
+    }
+
+    func set(_ newValue: Bool) {
+        lock.withLock { _value = newValue }
+    }
+}
+
+private actor AsyncGate {
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        if isOpen { return }
+        await withCheckedContinuation { continuation in
+            if isOpen {
+                continuation.resume()
+            } else {
+                waiters.append(continuation)
+            }
+        }
+    }
+
+    func open() {
+        isOpen = true
+        let pending = waiters
+        waiters.removeAll()
+        for waiter in pending {
+            waiter.resume()
+        }
     }
 }
 
