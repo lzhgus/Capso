@@ -33,8 +33,9 @@ REQUIRED_NON_EN_LOCALES = [
 ]
 
 # printf-style format specifiers used in Apple string catalogs (skipping literal %%)
+# Group 1: optional 1-based positional index; Group 2: length modifier + conversion specifier.
 FORMAT_SPEC_RE = re.compile(
-    r"%(?:(\d+)\$)?[-+#0 ]*(?:\*|\d+)?(?:\.(?:\*|\d+))?(?:hh|h|ll|l|q|z|t|j)?([@dDuUxXoOfeEgGcCsSpPaAf])"
+    r"%(?:(\d+)\$)?[-+#0 ]*(?:\*|\d+)?(?:\.(?:\*|\d+))?((?:hh|h|ll|l|q|z|t|j)?[@dDuUxXoOfeEgGcCsSpPaAf])"
 )
 
 # Legacy NSPanel files predating the installContent/sizingOptions guardrail.
