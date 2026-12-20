@@ -55,12 +55,19 @@ final class CaptureLocalizationTests: XCTestCase {
     @MainActor
     func testLongRecognitionToastFitsTheVisibleScreen() throws {
         let screen = try XCTUnwrap(NSScreen.main)
-        let short = ToastWindow(message: "OCR", screen: screen)
+        let short = ToastWindow(message: "Saved", screen: screen)
         let long = ToastWindow(message: String(repeating: "Texterkennung fehlgeschlagen. ", count: 50), screen: screen)
         defer {
             short.orderOut(nil)
             long.orderOut(nil)
         }
+        let shortSize = short.frame.size
+        let longSize = long.frame.size
+        short.show()
+        long.show()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.45))
+        XCTAssertEqual(short.frame.size, shortSize)
+        XCTAssertEqual(long.frame.size, longSize)
         XCTAssertTrue(screen.visibleFrame.contains(long.frame))
         XCTAssertGreaterThan(long.frame.height, short.frame.height)
         XCTAssertLessThan(short.frame.width, long.frame.width)

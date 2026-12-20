@@ -13,16 +13,15 @@ final class ToastWindow: NSPanel {
         let view = ToastView(message: message, icon: icon, iconColor: Color(nsColor: iconColor))
         let hostingView = NSHostingView(rootView: view)
         let availableWidth = max(1, min(560, screenFrame.width - 24))
-        if hostingView.fittingSize.width > availableWidth {
+        var size = hostingView.fittingSize
+        if size.width > availableWidth {
             hostingView.rootView.width = availableWidth
+            size = hostingView.fittingSize
         }
-        let windowWidth = hostingView.fittingSize.width
-        let windowHeight = hostingView.fittingSize.height
-        let x = screenFrame.midX - windowWidth / 2
-        let y = screenFrame.minY + 50
+        let origin = NSPoint(x: screenFrame.midX - size.width / 2, y: screenFrame.minY + 50)
 
         super.init(
-            contentRect: NSRect(x: x, y: y, width: windowWidth, height: windowHeight),
+            contentRect: NSRect(origin: origin, size: size),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -37,7 +36,7 @@ final class ToastWindow: NSPanel {
         self.animationBehavior = .utilityWindow
         self.hidesOnDeactivate = false
 
-        self.contentView = hostingView
+        installContent(hostingView)
     }
 
     func show(autoDismissAfter: TimeInterval = 1.5) {
@@ -100,5 +99,6 @@ private struct ToastView: View {
         .shadow(color: .black.opacity(0.2), radius: 8, y: 4)
         .padding(12)
         .frame(width: width)
+        .fixedSize()
     }
 }
