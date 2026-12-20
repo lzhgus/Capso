@@ -83,7 +83,7 @@ struct AcousticTrimSheetView: View {
                 }
 
                 Button {
-                    Task { await coordinator.analyzeAcousticCuts() }
+                    coordinator.startAcousticAnalysis()
                 } label: {
                     Label(coordinator.recordingText("Re-analyze"), systemImage: "arrow.clockwise")
                         .font(.system(size: 11.5, weight: .medium))

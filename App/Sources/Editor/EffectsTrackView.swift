@@ -68,11 +68,7 @@ struct EffectsTrackView: View {
             }
         }
         .frame(height: laneHeight * 5 + laneGap * 4 + 12)
-        .animation(.default, value: coordinator.project.effectSegments.map(\.id))
-        .animation(.default, value: coordinator.timelineCuts.map(\.id))
-        .animation(.default, value: coordinator.project.speedSegments.map(\.id))
-        .animation(.default, value: coordinator.project.freezeFrameSegments.map(\.id))
-        .animation(.default, value: coordinator.project.subtitleCues.map(\.id))
+        .animation(.default, value: coordinator.timelineStructureVersion)
     }
 
     // MARK: - Lane 1: Cut / Speed / Freeze
@@ -476,13 +472,23 @@ struct EffectsTrackView: View {
                         let delta = timeDelta(for: value.translation.width, in: trackWidth)
                         if edge == .leading {
                             let snapped = coordinator.snapTime(state.startTime + delta, trackWidth: trackWidth, excludingID: cut.id)
-                            coordinator.resizeCutRegion(id: cut.id, newStart: snapped)
+                            coordinator.resizeCutRegion(id: cut.id, newStart: snapped, exact: false)
                         } else {
                             let snapped = coordinator.snapTime(state.endTime + delta, trackWidth: trackWidth, excludingID: cut.id)
-                            coordinator.resizeCutRegion(id: cut.id, newEnd: snapped)
+                            coordinator.resizeCutRegion(id: cut.id, newEnd: snapped, exact: false)
                         }
                     }
-                    .onEnded { _ in
+                    .onEnded { value in
+                        if let state = activeDrag, state.id == cut.id {
+                            let delta = timeDelta(for: value.translation.width, in: trackWidth)
+                            if edge == .leading {
+                                let snapped = coordinator.snapTime(state.startTime + delta, trackWidth: trackWidth, excludingID: cut.id)
+                                coordinator.resizeCutRegion(id: cut.id, newStart: snapped, exact: true)
+                            } else {
+                                let snapped = coordinator.snapTime(state.endTime + delta, trackWidth: trackWidth, excludingID: cut.id)
+                                coordinator.resizeCutRegion(id: cut.id, newEnd: snapped, exact: true)
+                            }
+                        }
                         activeDrag = nil
                         coordinator.clearSnapGuide()
                         coordinator.commitUndoGroup()

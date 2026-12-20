@@ -75,22 +75,52 @@ public final class DeviceFrameRenderer: Sendable {
         let overlay: CGImage?
         let outerMask: CGImage
         let innerMask: CGImage?
+        var byteCost: Int {
+            var total = BoundedCache<CacheKey, CachedAssets>.imageByteCost(backdrop)
+            total = BoundedCache<CacheKey, CachedAssets>.saturatingAdd(
+                total,
+                BoundedCache<CacheKey, CachedAssets>.imageByteCost(outerMask)
+            )
+            if let overlay {
+                total = BoundedCache<CacheKey, CachedAssets>.saturatingAdd(
+                    total,
+                    BoundedCache<CacheKey, CachedAssets>.imageByteCost(overlay)
+                )
+            }
+            if let innerMask {
+                total = BoundedCache<CacheKey, CachedAssets>.saturatingAdd(
+                    total,
+                    BoundedCache<CacheKey, CachedAssets>.imageByteCost(innerMask)
+                )
+            }
+            return total
+        }
     }
+
+    public static let defaultMaxCacheCostBytes: Int = 128 * 1024 * 1024
 
     private static let colorSpace = CGColorSpaceCreateDeviceRGB()
     private static let graySpace = CGColorSpaceCreateDeviceGray()
     private let cache: BoundedCache<CacheKey, CachedAssets>
 
-    public init(maxCacheEntries: Int = 24) {
-        self.cache = BoundedCache(maxEntries: maxCacheEntries)
+    public init(maxCacheEntries: Int = 24, maxCacheCostBytes: Int = DeviceFrameRenderer.defaultMaxCacheCostBytes) {
+        self.cache = BoundedCache(maxEntries: maxCacheEntries, maxCost: maxCacheCostBytes)
     }
 
     public func clearCache() {
         cache.clear()
     }
 
+    public func shrinkCache(toCostBytes maxBytes: Int = 0) {
+        cache.trim(toCost: maxBytes)
+    }
+
     public func cacheStats() -> (hits: Int, misses: Int, count: Int) {
         cache.stats()
+    }
+
+    public func cacheCostBytes() -> Int {
+        cache.totalCostBytes()
     }
 
     // MARK: - Layout
@@ -288,7 +318,7 @@ public final class DeviceFrameRenderer: Sendable {
             cornerRadiusTenths: Int((safeRadius * 10).rounded())
         )
 
-        return cache.value(for: key) {
+        return cache.value(for: key, cost: { $0.byteCost }) {
             let layout = self.layout(
                 for: CGSize(width: CGFloat(cw), height: CGFloat(ch)),
                 style: style,

@@ -57,7 +57,7 @@ struct SubtitlePanelView: EditorInspectorStyling {
 
                 VStack(alignment: .leading, spacing: 6) {
                     Button {
-                        Task { await coordinator.transcribeAudio() }
+                        coordinator.startTranscription()
                     } label: {
                         HStack {
                             if coordinator.isTranscribing {
@@ -113,7 +113,7 @@ struct SubtitlePanelView: EditorInspectorStyling {
 
                     Button {
                         coordinator.showingAcousticTrimSheet = true
-                        Task { await coordinator.analyzeAcousticCuts() }
+                        coordinator.startAcousticAnalysis()
                     } label: {
                         Label(coordinator.recordingText("Review Pauses & Fillers…"), systemImage: "scissors.badge.ellipsis")
                             .font(.system(size: 12, weight: .medium))
@@ -167,7 +167,7 @@ struct SubtitlePanelView: EditorInspectorStyling {
 
                 VStack(alignment: .leading, spacing: 6) {
                     Button {
-                        Task { await coordinator.translateSubtitles() }
+                        coordinator.startTranslation()
                     } label: {
                         HStack {
                             if coordinator.isTranslatingSubtitles {
@@ -349,81 +349,23 @@ struct SubtitlePanelView: EditorInspectorStyling {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 12)
                 } else {
-                    VStack(spacing: 0) {
-                        ForEach(coordinator.project.subtitleCues) { cue in
-                            cueRow(cue)
-                            if cue.id != coordinator.project.subtitleCues.last?.id {
-                                cardDivider
-                            }
+                    let cues = coordinator.project.subtitleCues
+                    let lastCueID = cues.last?.id
+                    let showBilingual = coordinator.project.subtitleStyle.showBilingual
+                    LazyVStack(spacing: 0) {
+                        ForEach(cues) { cue in
+                            SubtitleCueRowView(
+                                coordinator: coordinator,
+                                cue: cue,
+                                isSelected: coordinator.selectedSubtitleCueID == cue.id,
+                                showSecondary: showBilingual || cue.secondaryText != nil,
+                                isLast: cue.id == lastCueID
+                            )
                         }
                     }
                 }
             }
         }
-    }
-
-    private func cueRow(_ cue: SubtitleCue) -> some View {
-        let isSelected = coordinator.selectedSubtitleCueID == cue.id
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Button {
-                    coordinator.selectSubtitleCue(cue.id)
-                    coordinator.seek(to: cue.startTime, exact: true)
-                } label: {
-                    Text("\(coordinator.formatTime(cue.startTime)) – \(coordinator.formatTime(cue.endTime))")
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundStyle(isSelected ? Color.accentColor : .secondary)
-                }
-                .buttonStyle(.plain)
-
-                Spacer()
-
-                Button {
-                    coordinator.removeSubtitleCue(id: cue.id)
-                } label: {
-                    Image(systemName: "trash")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.red.opacity(0.8))
-                }
-                .buttonStyle(.plain)
-            }
-
-            TextField(
-                coordinator.recordingText("Primary subtitle"),
-                text: Binding(
-                    get: { cue.primaryText },
-                    set: { newValue in
-                        var copy = cue
-                        copy.primaryText = newValue
-                        coordinator.updateSubtitleCue(copy)
-                    }
-                ),
-                axis: .vertical
-            )
-            .textFieldStyle(.roundedBorder)
-            .font(.system(size: 11.5))
-
-            if coordinator.project.subtitleStyle.showBilingual || cue.secondaryText != nil {
-                TextField(
-                    coordinator.recordingText("Secondary (translated)"),
-                    text: Binding(
-                        get: { cue.secondaryText ?? "" },
-                        set: { newValue in
-                            var copy = cue
-                            copy.secondaryText = newValue.isEmpty ? nil : newValue
-                            coordinator.updateSubtitleCue(copy)
-                        }
-                    ),
-                    axis: .vertical
-                )
-                .textFieldStyle(.roundedBorder)
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(isSelected ? Color.accentColor.opacity(0.08) : Color.clear)
     }
 
     // MARK: - Panels
@@ -456,6 +398,113 @@ struct SubtitlePanelView: EditorInspectorStyling {
             } catch {
                 srtStatusMessage = error.localizedDescription
             }
+        }
+    }
+}
+
+private struct SubtitleCueRowView: View {
+    let coordinator: EditorCoordinator
+    let cue: SubtitleCue
+    let isSelected: Bool
+    let showSecondary: Bool
+    let isLast: Bool
+
+    private enum Field: Hashable {
+        case primary
+        case secondary
+    }
+
+    @FocusState private var focusedField: Field?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Button {
+                        coordinator.selectSubtitleCue(cue.id)
+                        coordinator.seek(to: cue.startTime, exact: true)
+                    } label: {
+                        Text("\(coordinator.formatTime(cue.startTime)) – \(coordinator.formatTime(cue.endTime))")
+                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                            .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                    }
+                    .buttonStyle(.plain)
+
+                    Spacer()
+
+                    Button {
+                        coordinator.removeSubtitleCue(id: cue.id)
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.red.opacity(0.8))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                TextField(
+                    coordinator.recordingText("Primary subtitle"),
+                    text: Binding(
+                        get: { cue.primaryText },
+                        set: { newValue in
+                            coordinator.updateSubtitleCueText(id: cue.id, primaryText: newValue)
+                        }
+                    ),
+                    axis: .vertical
+                )
+                .focused($focusedField, equals: .primary)
+                .onSubmit {
+                    coordinator.commitUndoGroup(owner: .subtitleText(cueID: cue.id, isSecondary: false))
+                }
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 11.5))
+
+                if showSecondary {
+                    TextField(
+                        coordinator.recordingText("Secondary (translated)"),
+                        text: Binding(
+                            get: { cue.secondaryText ?? "" },
+                            set: { newValue in
+                                coordinator.updateSubtitleCueText(
+                                    id: cue.id,
+                                    secondaryText: .some(newValue.isEmpty ? nil : newValue)
+                                )
+                            }
+                        ),
+                        axis: .vertical
+                    )
+                    .focused($focusedField, equals: .secondary)
+                    .onSubmit {
+                        coordinator.commitUndoGroup(owner: .subtitleText(cueID: cue.id, isSecondary: true))
+                    }
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(isSelected ? Color.accentColor.opacity(0.08) : Color.clear)
+
+            if !isLast {
+                Divider()
+                    .opacity(0.35)
+                    .padding(.leading, 14)
+            }
+        }
+        .onChange(of: focusedField) { previous, _ in
+            switch previous {
+            case .primary:
+                coordinator.commitUndoGroup(owner: .subtitleText(cueID: cue.id, isSecondary: false))
+            case .secondary:
+                coordinator.commitUndoGroup(owner: .subtitleText(cueID: cue.id, isSecondary: true))
+            case nil:
+                break
+            }
+        }
+        .onDisappear {
+            coordinator.commitUndoGroup(owner: .subtitleText(cueID: cue.id, isSecondary: false))
+            coordinator.commitUndoGroup(owner: .subtitleText(cueID: cue.id, isSecondary: true))
         }
     }
 }

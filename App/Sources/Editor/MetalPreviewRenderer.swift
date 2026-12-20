@@ -193,6 +193,8 @@ final class MetalPreviewRenderer: NSObject {
     private var allEffects: [RecordingEffectSegment] = []
     private var htmlOverlayEffects: [RecordingEffectSegment] = []
     private var subtitleCues: [SubtitleCue] = []
+    private var subtitleIndex = SubtitleTimelineIndex(cues: [])
+    private var subtitleCursor = SubtitleTimelineIndex.Cursor()
     private var subtitleStyle: SubtitleStyle = .default
     private var cursorTimeline: SmoothedCursorTimeline?
     private var cursorTimelineRevision: Int = -1
@@ -518,7 +520,11 @@ final class MetalPreviewRenderer: NSObject {
     @discardableResult
     func updateSubtitles(cues: [SubtitleCue], style: SubtitleStyle) -> Bool {
         guard subtitleCues != cues || subtitleStyle != style else { return false }
-        subtitleCues = cues
+        if subtitleCues != cues {
+            subtitleCues = cues
+            subtitleIndex = SubtitleTimelineIndex(cues: cues)
+            subtitleCursor.reset()
+        }
         subtitleStyle = style
         markCompositingDirty()
         return true
@@ -1019,7 +1025,7 @@ final class MetalPreviewRenderer: NSObject {
         }
 
         let activeCue: SubtitleCue? = subtitleStyle.enabled
-            ? subtitleCues.first(where: { $0.contains(time) })
+            ? subtitleIndex.cue(at: time, cursor: &subtitleCursor)
             : nil
 
         let overlays = cachedHTMLOverlays.map { (image: $0.image, rect: $0.rect) }

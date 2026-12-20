@@ -69,19 +69,29 @@ public final class SubtitleRenderer: Sendable {
         }
     }
 
+    public static let defaultMaxCacheCostBytes: Int = 32 * 1024 * 1024
+
     private static let colorSpace = CGColorSpaceCreateDeviceRGB()
     private let cache: BoundedCache<CacheKey, CachedSubtitle>
 
-    public init(maxCacheEntries: Int = 32) {
-        self.cache = BoundedCache(maxEntries: maxCacheEntries)
+    public init(maxCacheEntries: Int = 32, maxCacheCostBytes: Int = SubtitleRenderer.defaultMaxCacheCostBytes) {
+        self.cache = BoundedCache(maxEntries: maxCacheEntries, maxCost: maxCacheCostBytes)
     }
 
     public func clearCache() {
         cache.clear()
     }
 
+    public func shrinkCache(toCostBytes maxBytes: Int = 0) {
+        cache.trim(toCost: maxBytes)
+    }
+
     public func cacheStats() -> (hits: Int, misses: Int, count: Int) {
         cache.stats()
+    }
+
+    public func cacheCostBytes() -> Int {
+        cache.totalCostBytes()
     }
 
     // MARK: - Public Render API
@@ -138,15 +148,19 @@ public final class SubtitleRenderer: Sendable {
             scaleTenths: Int((safeScale * 10).rounded())
         )
 
-        guard let cached = cache.value(for: key, create: {
-            Self.rasterize(
-                primaryText: primary,
-                secondaryText: secondary,
-                style: style,
-                canvasSize: CGSize(width: CGFloat(cw), height: CGFloat(ch)),
-                scale: safeScale
-            )
-        }) else {
+        guard let cached = cache.value(
+            for: key,
+            cost: { BoundedCache<CacheKey, CachedSubtitle>.imageByteCost($0.cgImage) },
+            create: {
+                Self.rasterize(
+                    primaryText: primary,
+                    secondaryText: secondary,
+                    style: style,
+                    canvasSize: CGSize(width: CGFloat(cw), height: CGFloat(ch)),
+                    scale: safeScale
+                )
+            }
+        ) else {
             return nil
         }
 

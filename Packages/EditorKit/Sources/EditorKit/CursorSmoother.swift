@@ -212,6 +212,8 @@ public final class CursorSmoother: Sendable {
 
     // MARK: - Smoothed timeline
 
+    private static let cancellationCheckStride = 512
+
     /// Precomputes a `SmoothedCursorTimeline` by stepping through the recording at `1/fps`
     /// intervals and feeding the raw position as the target into a `Spring2D` simulator.
     ///
@@ -222,6 +224,29 @@ public final class CursorSmoother: Sendable {
     ///   - duration: Total duration of the recording in seconds.
     /// - Returns: A `SmoothedCursorTimeline` ready for real-time or export playback.
     public func buildSmoothedTimeline(fps: Double, duration: TimeInterval) -> SmoothedCursorTimeline {
+        buildSmoothedTimelineInternal(fps: fps, duration: duration, isCancelled: { false })
+            ?? SmoothedCursorTimeline(xs: [], ys: [], sampleInterval: 1.0 / max(1.0, fps), duration: max(0, duration))
+    }
+
+    /// Cancellable counterpart to `buildSmoothedTimeline(fps:duration:)` that periodically polls
+    /// `isCancelled` (defaults to `Task.isCancelled`) and throws `CancellationError` promptly.
+    public func buildSmoothedTimelineCancellable(
+        fps: Double,
+        duration: TimeInterval,
+        isCancelled: () -> Bool = { Task.isCancelled }
+    ) throws -> SmoothedCursorTimeline {
+        guard let timeline = buildSmoothedTimelineInternal(fps: fps, duration: duration, isCancelled: isCancelled) else {
+            throw CancellationError()
+        }
+        return timeline
+    }
+
+    private func buildSmoothedTimelineInternal(
+        fps: Double,
+        duration: TimeInterval,
+        isCancelled: () -> Bool
+    ) -> SmoothedCursorTimeline? {
+        if isCancelled() { return nil }
         let dt = 1.0 / fps
         // Inclusive endpoint: 0, dt, 2*dt, …, duration  →  floor(duration/dt)+1 samples
         let count = Int((duration / dt).rounded(.down)) + 1
@@ -270,6 +295,7 @@ public final class CursorSmoother: Sendable {
             spring.reset(x: seed.x, y: seed.y)
 
             for i in 0..<count {
+                if (i & (Self.cancellationCheckStride - 1)) == 0, isCancelled() { return nil }
                 let t = Double(i) * dt
                 let raw = monotonicRawPosition(at: t)
                 let pos = spring.step(towardX: raw.x, y: raw.y, deltaTime: dt)
@@ -281,6 +307,7 @@ public final class CursorSmoother: Sendable {
             // delays cancel, so the smoothed cursor no longer trails the real one.
             spring.reset(x: xs[count - 1], y: ys[count - 1])
             for i in stride(from: count - 1, through: 0, by: -1) {
+                if (i & (Self.cancellationCheckStride - 1)) == 0, isCancelled() { return nil }
                 let pos = spring.step(towardX: xs[i], y: ys[i], deltaTime: dt)
                 xs[i] = pos.x
                 ys[i] = pos.y
@@ -288,12 +315,15 @@ public final class CursorSmoother: Sendable {
         } else {
             // Smoothing disabled: copy raw positions verbatim.
             for i in 0..<count {
+                if (i & (Self.cancellationCheckStride - 1)) == 0, isCancelled() { return nil }
                 let t = Double(i) * dt
                 let raw = monotonicRawPosition(at: t)
                 xs[i] = raw.x
                 ys[i] = raw.y
             }
         }
+
+        if isCancelled() { return nil }
 
         return SmoothedCursorTimeline(
             xs: xs,
@@ -317,6 +347,39 @@ public final class CursorSmoother: Sendable {
         timelineMap: TimelineMap,
         cutTransitionDuration: TimeInterval = CursorSmoother.defaultCutTransitionDuration
     ) -> SmoothedCursorTimeline {
+        buildSmoothedTimelineInternal(
+            fps: fps,
+            timelineMap: timelineMap,
+            cutTransitionDuration: cutTransitionDuration,
+            isCancelled: { false }
+        ) ?? SmoothedCursorTimeline(xs: [], ys: [], sampleInterval: 1.0 / max(1.0, fps), duration: 0)
+    }
+
+    /// Cancellable counterpart to `buildSmoothedTimeline(fps:timelineMap:cutTransitionDuration:)`.
+    public func buildSmoothedTimelineCancellable(
+        fps: Double,
+        timelineMap: TimelineMap,
+        cutTransitionDuration: TimeInterval = CursorSmoother.defaultCutTransitionDuration,
+        isCancelled: () -> Bool = { Task.isCancelled }
+    ) throws -> SmoothedCursorTimeline {
+        guard let timeline = buildSmoothedTimelineInternal(
+            fps: fps,
+            timelineMap: timelineMap,
+            cutTransitionDuration: cutTransitionDuration,
+            isCancelled: isCancelled
+        ) else {
+            throw CancellationError()
+        }
+        return timeline
+    }
+
+    private func buildSmoothedTimelineInternal(
+        fps: Double,
+        timelineMap: TimelineMap,
+        cutTransitionDuration: TimeInterval,
+        isCancelled: () -> Bool
+    ) -> SmoothedCursorTimeline? {
+        if isCancelled() { return nil }
         guard fps > 0 else {
             return SmoothedCursorTimeline(xs: [], ys: [], sampleInterval: 1.0 / 60.0, duration: 0)
         }
@@ -327,7 +390,7 @@ public final class CursorSmoother: Sendable {
         }
 
         if timelineMap.isIdentity {
-            return buildSmoothedTimeline(fps: fps, duration: outputDuration)
+            return buildSmoothedTimelineInternal(fps: fps, duration: outputDuration, isCancelled: isCancelled)
         }
 
         let runs = Self.contiguousRuns(from: timelineMap.slices)
@@ -354,12 +417,14 @@ public final class CursorSmoother: Sendable {
         smoothedRuns.reserveCapacity(runs.count)
 
         for run in runs {
+            if isCancelled() { return nil }
             let runDuration = max(0, run.outputEnd - run.outputStart)
             let runCount = max(1, Int((runDuration / dt).rounded(.down)) + 1)
             var runXs = [Double](repeating: 0, count: runCount)
             var runYs = [Double](repeating: 0, count: runCount)
 
             for i in 0..<runCount {
+                if (i & (Self.cancellationCheckStride - 1)) == 0, isCancelled() { return nil }
                 let outT = min(run.outputEnd, run.outputStart + Double(i) * dt)
                 let srcT = run.sourceTime(forOutputTime: outT)
                 let raw = rawPosition(at: srcT)
@@ -368,7 +433,9 @@ public final class CursorSmoother: Sendable {
             }
 
             if config.enabled {
-                applyZeroPhaseSpring(xs: &runXs, ys: &runYs, dt: dt)
+                guard applyZeroPhaseSpring(xs: &runXs, ys: &runYs, dt: dt, isCancelled: isCancelled) else {
+                    return nil
+                }
             }
 
             let runTimeline = SmoothedCursorTimeline(
@@ -387,6 +454,7 @@ public final class CursorSmoother: Sendable {
         // Sample the assembled output timeline from the per-run smoothed curves.
         var activeRunIndex = 0
         for i in 0..<totalCount {
+            if (i & (Self.cancellationCheckStride - 1)) == 0, isCancelled() { return nil }
             let outT = min(outputDuration, Double(i) * dt)
             while activeRunIndex + 1 < smoothedRuns.count && outT >= smoothedRuns[activeRunIndex].outputEnd - 1e-9 {
                 activeRunIndex += 1
@@ -401,6 +469,7 @@ public final class CursorSmoother: Sendable {
         if config.enabled, transitionWindow > 1e-6, smoothedRuns.count > 1 {
             let halfWindow = transitionWindow * 0.5
             for seamIndex in 0..<(smoothedRuns.count - 1) {
+                if isCancelled() { return nil }
                 let leftRun = smoothedRuns[seamIndex]
                 let rightRun = smoothedRuns[seamIndex + 1]
                 let seamTime = leftRun.outputEnd
@@ -452,6 +521,8 @@ public final class CursorSmoother: Sendable {
             }
         }
 
+        if isCancelled() { return nil }
+
         return SmoothedCursorTimeline(
             xs: xs,
             ys: ys,
@@ -470,6 +541,48 @@ public final class CursorSmoother: Sendable {
         keptRanges: [TrimRegion.TimeRange],
         cutTransitionDuration: TimeInterval = CursorSmoother.defaultCutTransitionDuration
     ) -> SmoothedCursorTimeline {
+        buildSmoothedTimelineInternal(
+            fps: fps,
+            duration: duration,
+            keptRanges: keptRanges,
+            cutTransitionDuration: cutTransitionDuration,
+            isCancelled: { false }
+        ) ?? SmoothedCursorTimeline(
+            xs: [],
+            ys: [],
+            sampleInterval: fps > 0 ? 1.0 / fps : 1.0 / 60.0,
+            duration: max(0, duration)
+        )
+    }
+
+    /// Cancellable counterpart to `buildSmoothedTimeline(fps:duration:keptRanges:cutTransitionDuration:)`.
+    public func buildSmoothedTimelineCancellable(
+        fps: Double,
+        duration: TimeInterval,
+        keptRanges: [TrimRegion.TimeRange],
+        cutTransitionDuration: TimeInterval = CursorSmoother.defaultCutTransitionDuration,
+        isCancelled: () -> Bool = { Task.isCancelled }
+    ) throws -> SmoothedCursorTimeline {
+        guard let timeline = buildSmoothedTimelineInternal(
+            fps: fps,
+            duration: duration,
+            keptRanges: keptRanges,
+            cutTransitionDuration: cutTransitionDuration,
+            isCancelled: isCancelled
+        ) else {
+            throw CancellationError()
+        }
+        return timeline
+    }
+
+    private func buildSmoothedTimelineInternal(
+        fps: Double,
+        duration: TimeInterval,
+        keptRanges: [TrimRegion.TimeRange],
+        cutTransitionDuration: TimeInterval,
+        isCancelled: () -> Bool
+    ) -> SmoothedCursorTimeline? {
+        if isCancelled() { return nil }
         guard fps > 0, duration > 0 else {
             return SmoothedCursorTimeline(
                 xs: [],
@@ -485,12 +598,12 @@ public final class CursorSmoother: Sendable {
             .sorted { $0.start < $1.start }
 
         if validRanges.isEmpty {
-            return buildSmoothedTimeline(fps: fps, duration: duration)
+            return buildSmoothedTimelineInternal(fps: fps, duration: duration, isCancelled: isCancelled)
         }
         if validRanges.count == 1,
            abs(validRanges[0].start) <= 1e-9,
            abs(validRanges[0].end - duration) <= 1e-9 {
-            return buildSmoothedTimeline(fps: fps, duration: duration)
+            return buildSmoothedTimelineInternal(fps: fps, duration: duration, isCancelled: isCancelled)
         }
 
         let dt = 1.0 / fps
@@ -510,21 +623,58 @@ public final class CursorSmoother: Sendable {
         var smoothedRanges: [SmoothedRange] = []
         smoothedRanges.reserveCapacity(validRanges.count)
 
+        let events = self.events
+        var eventCursor = 0
+
+        @inline(__always)
+        func monotonicRawPosition(at time: TimeInterval) -> (x: Double, y: Double) {
+            guard !events.isEmpty else { return (0, 0) }
+            if events.count == 1 || time <= events[0].timestamp {
+                return (events[0].x, events[0].y)
+            }
+            let lastIndex = events.count - 1
+            if time >= events[lastIndex].timestamp {
+                return (events[lastIndex].x, events[lastIndex].y)
+            }
+            if events[eventCursor].timestamp > time {
+                // Rewind only if ranges overlap or start earlier than previous cursor.
+                eventCursor = 0
+            }
+            while eventCursor + 1 < lastIndex && events[eventCursor + 1].timestamp <= time {
+                eventCursor += 1
+            }
+            let before = events[eventCursor]
+            let after = events[eventCursor + 1]
+            let span = after.timestamp - before.timestamp
+            guard span > 0, span <= Self.maxInterpolationGap else {
+                return (before.x, before.y)
+            }
+            let t = (time - before.timestamp) / span
+            return (
+                before.x + t * (after.x - before.x),
+                before.y + t * (after.y - before.y)
+            )
+        }
+
         for range in validRanges {
+            if isCancelled() { return nil }
             let rangeDuration = range.duration
             let rangeCount = max(1, Int((rangeDuration / dt).rounded(.down)) + 1)
             var rXs = [Double](repeating: 0, count: rangeCount)
             var rYs = [Double](repeating: 0, count: rangeCount)
 
             for i in 0..<rangeCount {
+                if (i & (Self.cancellationCheckStride - 1)) == 0, isCancelled() { return nil }
                 let srcT = min(range.end, range.start + Double(i) * dt)
-                let raw = rawPosition(at: srcT)
+                let raw = monotonicRawPosition(at: srcT)
                 rXs[i] = raw.x
                 rYs[i] = raw.y
             }
 
             if config.enabled {
-                applyZeroPhaseSpring(xs: &rXs, ys: &rYs, dt: dt)
+                guard applyZeroPhaseSpring(xs: &rXs, ys: &rYs, dt: dt, isCancelled: isCancelled) else {
+                    return nil
+                }
             }
 
             smoothedRanges.append(SmoothedRange(
@@ -538,18 +688,29 @@ public final class CursorSmoother: Sendable {
             ))
         }
 
-        // Fill base samples across [0, duration].
+        // Fill base samples across [0, duration] in O(N + R) using a monotonic range cursor.
+        var rangeIndex = 0
         for i in 0..<totalCount {
+            if (i & (Self.cancellationCheckStride - 1)) == 0, isCancelled() { return nil }
             let t = min(duration, Double(i) * dt)
-            if let match = smoothedRanges.first(where: { t >= $0.range.start - 1e-9 && t <= $0.range.end + 1e-9 }) {
-                let pos = match.position(atSourceTime: t)
+            while rangeIndex + 1 < smoothedRanges.count && t > smoothedRanges[rangeIndex].range.end + 1e-9 {
+                rangeIndex += 1
+            }
+            let current = smoothedRanges[rangeIndex]
+            if t >= current.range.start - 1e-9 && t <= current.range.end + 1e-9 {
+                let pos = current.position(atSourceTime: t)
                 xs[i] = pos.x
                 ys[i] = pos.y
-            } else if t < smoothedRanges[0].range.start {
-                let pos = smoothedRanges[0].position(atSourceTime: smoothedRanges[0].range.start)
+            } else if t > current.range.end + 1e-9 {
+                let pos = current.position(atSourceTime: current.range.end)
                 xs[i] = pos.x
                 ys[i] = pos.y
-            } else if let prev = smoothedRanges.last(where: { $0.range.end < t }) {
+            } else if rangeIndex == 0 {
+                let pos = current.position(atSourceTime: current.range.start)
+                xs[i] = pos.x
+                ys[i] = pos.y
+            } else {
+                let prev = smoothedRanges[rangeIndex - 1]
                 let pos = prev.position(atSourceTime: prev.range.end)
                 xs[i] = pos.x
                 ys[i] = pos.y
@@ -561,6 +722,7 @@ public final class CursorSmoother: Sendable {
         if config.enabled, transitionWindow > 1e-6, smoothedRanges.count > 1 {
             let halfWindow = transitionWindow * 0.5
             for seamIndex in 0..<(smoothedRanges.count - 1) {
+                if isCancelled() { return nil }
                 let left = smoothedRanges[seamIndex]
                 let right = smoothedRanges[seamIndex + 1]
 
@@ -619,6 +781,7 @@ public final class CursorSmoother: Sendable {
                 let postStartIdx = max(0, Int((right.range.start / dt).rounded(.up)))
                 if gapStartIdx < postStartIdx && gapStartIdx < totalCount {
                     for idx in gapStartIdx..<min(postStartIdx, totalCount) {
+                        if (idx & (Self.cancellationCheckStride - 1)) == 0, isCancelled() { return nil }
                         xs[idx] = seamX
                         ys[idx] = seamY
                     }
@@ -636,6 +799,8 @@ public final class CursorSmoother: Sendable {
                 }
             }
         }
+
+        if isCancelled() { return nil }
 
         return SmoothedCursorTimeline(
             xs: xs,
@@ -702,9 +867,14 @@ public final class CursorSmoother: Sendable {
         return runs
     }
 
-    private func applyZeroPhaseSpring(xs: inout [Double], ys: inout [Double], dt: TimeInterval) {
+    private func applyZeroPhaseSpring(
+        xs: inout [Double],
+        ys: inout [Double],
+        dt: TimeInterval,
+        isCancelled: () -> Bool = { false }
+    ) -> Bool {
         let count = xs.count
-        guard count > 1 else { return }
+        guard count > 1 else { return !isCancelled() }
 
         var spring = Spring2D(
             stiffness: config.stiffness,
@@ -713,6 +883,7 @@ public final class CursorSmoother: Sendable {
         )
         spring.reset(x: xs[0], y: ys[0])
         for i in 0..<count {
+            if (i & (Self.cancellationCheckStride - 1)) == 0, isCancelled() { return false }
             let pos = spring.step(towardX: xs[i], y: ys[i], deltaTime: dt)
             xs[i] = pos.x
             ys[i] = pos.y
@@ -720,10 +891,12 @@ public final class CursorSmoother: Sendable {
 
         spring.reset(x: xs[count - 1], y: ys[count - 1])
         for i in stride(from: count - 1, through: 0, by: -1) {
+            if (i & (Self.cancellationCheckStride - 1)) == 0, isCancelled() { return false }
             let pos = spring.step(towardX: xs[i], y: ys[i], deltaTime: dt)
             xs[i] = pos.x
             ys[i] = pos.y
         }
+        return !isCancelled()
     }
 
     private static func backwardVelocity(

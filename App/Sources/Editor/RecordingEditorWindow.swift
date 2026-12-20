@@ -157,6 +157,7 @@ final class RecordingEditorWindow: NSPanel, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        coordinator.shutdown()
         coordinator.closeEditor()
     }
 }

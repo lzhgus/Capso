@@ -7,6 +7,12 @@ import UniformTypeIdentifiers
 struct MotionTemplatePickerView: EditorInspectorStyling {
     @Bindable var coordinator: EditorCoordinator
     @State private var importWarningMessage: String?
+    @FocusState private var focusedTextParam: TextParamFocusKey?
+
+    private struct TextParamFocusKey: Hashable {
+        let segmentID: UUID
+        let key: String
+    }
 
     private var selectedHTMLSegment: RecordingEffectSegment? {
         guard let segment = coordinator.selectedEffectSegment,
@@ -184,6 +190,20 @@ struct MotionTemplatePickerView: EditorInspectorStyling {
                     }
                 }
             }
+            .onChange(of: focusedTextParam) { previous, _ in
+                if let previous {
+                    coordinator.commitUndoGroup(
+                        owner: .htmlParamText(segmentID: previous.segmentID, key: previous.key)
+                    )
+                }
+            }
+            .onDisappear {
+                if let active = focusedTextParam {
+                    coordinator.commitUndoGroup(
+                        owner: .htmlParamText(segmentID: active.segmentID, key: active.key)
+                    )
+                }
+            }
         }
     }
 
@@ -207,6 +227,8 @@ struct MotionTemplatePickerView: EditorInspectorStyling {
 
         switch param.kind {
         case .text:
+            let owner = EditorCoordinator.UndoGroupOwner.htmlParamText(segmentID: segmentID, key: param.key)
+            let focusKey = TextParamFocusKey(segmentID: segmentID, key: param.key)
             VStack(alignment: .leading, spacing: 4) {
                 Text(label)
                     .font(.system(size: 11.5))
@@ -215,17 +237,32 @@ struct MotionTemplatePickerView: EditorInspectorStyling {
                     label,
                     text: Binding(
                         get: { currentValue.stringValue ?? "" },
-                        set: { coordinator.setHTMLOverlayParameter(id: segmentID, key: param.key, value: .string($0)) }
+                        set: {
+                            coordinator.setHTMLOverlayParameter(
+                                id: segmentID,
+                                key: param.key,
+                                value: .string($0),
+                                coalescedOwner: owner
+                            )
+                        }
                     )
                 )
+                .focused($focusedTextParam, equals: focusKey)
+                .onSubmit {
+                    coordinator.commitUndoGroup(owner: owner)
+                }
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 12))
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
+            .onDisappear {
+                coordinator.commitUndoGroup(owner: owner)
+            }
 
         case .color:
             let hex = currentValue.stringValue ?? "#38BDF8"
+            let owner = EditorCoordinator.UndoGroupOwner.htmlParamColor(segmentID: segmentID, key: param.key)
             HStack {
                 Text(label)
                     .font(.system(size: 12))
@@ -236,7 +273,13 @@ struct MotionTemplatePickerView: EditorInspectorStyling {
                         get: { colorFromHex(hex) },
                         set: { newColor in
                             let newHex = hexFromColor(newColor)
-                            coordinator.setHTMLOverlayParameter(id: segmentID, key: param.key, value: .string(newHex))
+                            coordinator.setHTMLOverlayParameter(
+                                id: segmentID,
+                                key: param.key,
+                                value: .string(newHex),
+                                coalescedOwner: owner,
+                                idleCommitAfter: .milliseconds(600)
+                            )
                         }
                     ),
                     supportsOpacity: false
@@ -249,6 +292,9 @@ struct MotionTemplatePickerView: EditorInspectorStyling {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
+            .onDisappear {
+                coordinator.commitUndoGroup(owner: owner)
+            }
 
         case .number:
             let val = currentValue.numberValue ?? param.defaultValue.numberValue ?? 0
@@ -271,7 +317,8 @@ struct MotionTemplatePickerView: EditorInspectorStyling {
                         set: { coordinator.setHTMLOverlayParameter(id: segmentID, key: param.key, value: .number($0)) }
                     ),
                     in: minVal...maxVal,
-                    step: step
+                    step: step,
+                    onEditingChanged: coordinator.handleUndoableSliderEditingChanged
                 )
                 .controlSize(.small)
             }

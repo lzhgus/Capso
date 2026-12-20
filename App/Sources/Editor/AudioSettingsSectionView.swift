@@ -58,7 +58,7 @@ struct AudioSettingsSectionView: EditorInspectorStyling {
                         value: coordinator.coalescedUndoBinding(\.audioMix.systemVolume),
                         in: 0...2.0,
                         step: 0.05,
-                        onEditingChanged: coordinator.handleUndoableSliderEditingChanged
+                        onEditingChanged: coordinator.handleAudioSliderEditingChanged
                     )
                     .controlSize(.small)
                     .disabled(coordinator.project.audioMix.systemMuted)
@@ -93,7 +93,7 @@ struct AudioSettingsSectionView: EditorInspectorStyling {
                         value: coordinator.coalescedUndoBinding(\.audioMix.microphoneVolume),
                         in: 0...2.0,
                         step: 0.05,
-                        onEditingChanged: coordinator.handleUndoableSliderEditingChanged
+                        onEditingChanged: coordinator.handleAudioSliderEditingChanged
                     )
                     .controlSize(.small)
                     .disabled(coordinator.project.audioMix.microphoneMuted)
@@ -144,7 +144,7 @@ struct AudioSettingsSectionView: EditorInspectorStyling {
                             value: coordinator.coalescedUndoBinding(\.audioMix.duckingAttenuationDB),
                             in: -24 ... -3,
                             step: 1,
-                            onEditingChanged: coordinator.handleUndoableSliderEditingChanged
+                            onEditingChanged: coordinator.handleAudioSliderEditingChanged
                         )
                         .controlSize(.small)
                     }
@@ -216,7 +216,7 @@ struct AudioSettingsSectionView: EditorInspectorStyling {
                             value: coordinator.coalescedUndoBinding(\.audioMix.targetLoudnessDBFS),
                             in: -24 ... -10,
                             step: 1,
-                            onEditingChanged: coordinator.handleUndoableSliderEditingChanged
+                            onEditingChanged: coordinator.handleAudioSliderEditingChanged
                         )
                         .controlSize(.small)
                     }
