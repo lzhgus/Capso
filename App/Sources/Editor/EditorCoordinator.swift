@@ -642,7 +642,7 @@ final class EditorCoordinator {
     @ObservationIgnored private var audioMixGeneration: UInt64 = 0
     @ObservationIgnored private var isEditingAudioMixSlider: Bool = false
     @ObservationIgnored private var audioMixDebouncePending: Bool = false
-    @ObservationIgnored private var lastAppliedAudioMix: AudioMixSettings?
+    @ObservationIgnored private(set) var lastAppliedAudioMix: AudioMixSettings?
     @ObservationIgnored var audioMixDebounceNanoseconds: UInt64 = 100_000_000
     @ObservationIgnored private var transcriptionGeneration: UInt64 = 0
     @ObservationIgnored private var translationGeneration: UInt64 = 0
@@ -879,7 +879,11 @@ final class EditorCoordinator {
 
         audioMixTask = Task { [weak self] in
             if debounceNanos > 0 {
-                try? await Task.sleep(nanoseconds: debounceNanos)
+                do {
+                    try await Task.sleep(nanoseconds: debounceNanos)
+                } catch {
+                    return
+                }
                 guard !Task.isCancelled,
                       let self,
                       !self.isShutDown,
@@ -889,7 +893,14 @@ final class EditorCoordinator {
                 self.audioMixDebouncePending = false
             }
 
-            let mix = await builder(asset, settings)
+            let mix: AVAudioMix?
+            do {
+                mix = try await builder(asset, settings)
+            } catch is CancellationError {
+                return
+            } catch {
+                return
+            }
             guard !Task.isCancelled,
                   let self,
                   !self.isShutDown,

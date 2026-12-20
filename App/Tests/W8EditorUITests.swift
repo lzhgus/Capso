@@ -3619,4 +3619,100 @@ final class W8EditorUITests: XCTestCase {
         XCTAssertEqual(coordinator.subtitleTimingRevision, initialTimingRev + 1)
         XCTAssertEqual(coordinator.subtitleTextRevision, initialTextRev + 2)
     }
+
+    func testAcousticAnalysisOptionsForwardsDetectionSwitchesAndSkipsRepeatedTakesWhenDisabled() async throws {
+        var options = AcousticAnalysisOptions()
+        options.includeSilencePauses = false
+        options.includeFillerWords = false
+        options.includeRepeatedTakes = false
+
+        let config = options.makeConfig(trackSelection: .system)
+        XCTAssertEqual(config.trackSelection, .system)
+        XCTAssertFalse(config.detectSilencePauses)
+        XCTAssertFalse(config.detectFillerWords)
+        XCTAssertFalse(config.detectRepeatedTakes)
+
+        // When includeSilencePauses is false, SpeechKit skips PCM decoding entirely (even for a non-existent URL)
+        // and when includeRepeatedTakes is toggled off, repeated takes are skipped at the analyzer level.
+        let dummyURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-acoustic-switch-\(UUID().uuidString).mov")
+        let words: [TranscriptWord] = [
+            TranscriptWord(text: "hello", startTime: 0.0, endTime: 0.3, confidence: 0.95),
+            TranscriptWord(text: "world", startTime: 0.35, endTime: 0.65, confidence: 0.95),
+            TranscriptWord(text: "hello", startTime: 1.0, endTime: 1.3, confidence: 0.95),
+            TranscriptWord(text: "world", startTime: 1.35, endTime: 1.65, confidence: 0.95),
+        ]
+
+        var repeatedEnabled = options
+        repeatedEnabled.includeRepeatedTakes = true
+        let withRepeated = try await DefaultEditorServices.analyzeAcousticCuts(
+            url: dummyURL,
+            words: words,
+            options: repeatedEnabled
+        )
+        XCTAssertTrue(
+            withRepeated.contains(where: { $0.kind == .repeatedTake }),
+            "Repeated takes should be detected when includeRepeatedTakes is true"
+        )
+
+        let withoutRepeated = try await DefaultEditorServices.analyzeAcousticCuts(
+            url: dummyURL,
+            words: words,
+            options: options
+        )
+        XCTAssertTrue(
+            withoutRepeated.isEmpty,
+            "Disabling includeRepeatedTakes/includeFillerWords/includeSilencePauses must skip detection"
+        )
+    }
+
+    func testScheduleAudioMixUpdateCancellationPreservesExistingAudioMixAndAppliedSettings() async throws {
+        let mediaURL = try await makeAudioVideoFixture(duration: 2.0)
+        defer { try? FileManager.default.removeItem(at: mediaURL) }
+
+        let cancelGate = CounterBox()
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            liveAudioMixBuilder: { asset, settings in
+                if cancelGate.count() > 0 {
+                    throw CancellationError()
+                }
+                return await DefaultEditorServices.buildLiveAudioMix(asset: asset, settings: settings)
+            },
+            htmlFrameRasterizer: nil
+        )
+        let project = RecordingProject(
+            sourceVideoURL: mediaURL,
+            showsCursor: false,
+            videoDuration: 2.0,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120)
+        )
+        let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
+        defer { coordinator.shutdown() }
+        await coordinator.waitForAudioMixReady()
+
+        let initialMix = try XCTUnwrap(coordinator.playerItem.audioMix)
+        let initialSettings = coordinator.project.audioMix
+
+        // Simulate a CancellationError thrown by AudioAnalysisStore (e.g. store.clear() or single-flight cancel).
+        _ = cancelGate.next()
+        coordinator.project.audioMix.systemVolume = 0.42
+        coordinator.scheduleAudioMixUpdate(immediate: true)
+        await coordinator.waitForAudioMixReady()
+
+        XCTAssertNotNil(
+            coordinator.playerItem.audioMix,
+            "CancellationError must never clear playerItem.audioMix to nil"
+        )
+        XCTAssertEqual(
+            coordinator.playerItem.audioMix?.inputParameters.count,
+            initialMix.inputParameters.count
+        )
+        XCTAssertEqual(
+            coordinator.lastAppliedAudioMix,
+            initialSettings,
+            "CancellationError must never mark unapplied settings as lastAppliedAudioMix"
+        )
+    }
 }

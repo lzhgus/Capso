@@ -1360,7 +1360,7 @@ final class AnnotationDragController {
             guard let self else {
                 if result != nil {
                     Task.detached(priority: .utility) {
-                        try? store.removeFile(for: fileID)
+                        try? await store.removeFileAsync(for: fileID)
                     }
                 }
                 return
@@ -1380,7 +1380,7 @@ final class AnnotationDragController {
                    self.activeDragFileID != fileID,
                    !self.deliveredFileIDs.contains(fileID) {
                     Task.detached(priority: .utility) {
-                        try? store.removeFile(for: fileID)
+                        try? await store.removeFileAsync(for: fileID)
                     }
                 }
                 return
@@ -1414,7 +1414,7 @@ final class AnnotationDragController {
                 let store = dragFileStore
                 let fileID = existing.fileID
                 Task.detached(priority: .utility) {
-                    try? store.removeFile(for: fileID)
+                    try? await store.removeFileAsync(for: fileID)
                 }
             }
         }
@@ -1445,7 +1445,7 @@ final class AnnotationDragController {
             if !deliveredFileIDs.contains(fileID) {
                 let store = dragFileStore
                 Task.detached(priority: .utility) {
-                    try? store.removeFile(for: fileID)
+                    try? await store.removeFileAsync(for: fileID)
                 }
             }
         }
