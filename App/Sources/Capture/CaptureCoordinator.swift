@@ -23,6 +23,10 @@ final class CaptureCoordinator {
     private var windowEnumerationTask: Task<Void, Never>?
     private var selectionGeneration: UInt64 = 0
     private var clipboardWriteGeneration: UInt64 = 0
+    @ObservationIgnored private var clipboardPinTask: Task<Void, Never>?
+    @ObservationIgnored private var clipboardPinGeneration: UInt64 = 0
+    @ObservationIgnored private var clipboardEditTask: Task<Void, Never>?
+    @ObservationIgnored private var clipboardEditGeneration: UInt64 = 0
     let previewStack: CaptureResultStack
     private var quickAccessWindows: [QuickAccessWindow] {
         previewStack.panels.compactMap { $0 as? QuickAccessWindow }
@@ -278,56 +282,82 @@ final class CaptureCoordinator {
     }
 
     func pinFromClipboard(pasteboard: NSPasteboard = .general) {
+        clipboardPinTask?.cancel()
+        clipboardPinGeneration &+= 1
+        let generation = clipboardPinGeneration
         let screen = NSScreen.screens.first {
             NSMouseInRect(NSEvent.mouseLocation, $0.frame, false)
         } ?? NSScreen.main
+        let visibleFrame = screen?.visibleFrame
+        let anchorFrame = screen?.frame
+        nonisolated(unsafe) let targetPasteboard = pasteboard
 
-        switch ClipboardPinContentReader.render(
-            from: pasteboard,
-            visibleFrame: screen?.visibleFrame
-        ) {
-        case let .image(image):
-            pinRenderedImage(
-                image,
-                anchor: screen?.frame,
-                sourceAppName: String(localized: "Clipboard"),
-                activatesApp: false
+        clipboardPinTask = Task { @MainActor [weak self] in
+            let result = await ClipboardPinContentReader.renderAsync(
+                from: targetPasteboard,
+                visibleFrame: visibleFrame
             )
-        case .tooLarge:
-            showToast(
-                String(localized: "Clipboard content is too large to pin"),
-                icon: "exclamationmark.triangle",
-                iconColor: .systemYellow
-            )
-        case .unsupported:
-            showToast(
-                String(localized: "No supported content found on clipboard"),
-                icon: "doc.on.clipboard",
-                iconColor: .systemYellow
-            )
+            guard !Task.isCancelled, let self, self.clipboardPinGeneration == generation else { return }
+            self.clipboardPinTask = nil
+            switch result {
+            case let .image(image):
+                self.pinRenderedImage(
+                    image,
+                    anchor: anchorFrame,
+                    sourceAppName: String(localized: "Clipboard"),
+                    activatesApp: false
+                )
+            case .tooLarge:
+                self.showToast(
+                    String(localized: "Clipboard content is too large to pin"),
+                    icon: "exclamationmark.triangle",
+                    iconColor: .systemYellow
+                )
+            case .unsupported:
+                self.showToast(
+                    String(localized: "No supported content found on clipboard"),
+                    icon: "doc.on.clipboard",
+                    iconColor: .systemYellow
+                )
+            }
         }
     }
 
-    func editClipboardImage() {
-        guard let image = ClipboardImageReader.image() else {
-            showToast(
-                String(localized: "No image found on clipboard"),
-                icon: "photo.on.rectangle.angled",
-                iconColor: .systemYellow
-            )
-            return
-        }
-
+    func editClipboardImage(pasteboard: NSPasteboard = .general) {
+        clipboardEditTask?.cancel()
+        clipboardEditGeneration &+= 1
+        let generation = clipboardEditGeneration
         let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }
             ?? NSScreen.main
-        let result = CaptureResult(
-            image: image,
-            mode: .area,
-            captureRect: CGRect(x: 0, y: 0, width: image.width, height: image.height),
-            appName: String(localized: "Clipboard"),
-            displayID: screen?.displayID ?? CGMainDisplayID()
-        )
-        openAnnotationEditor(result, anchorScreen: screen)
+        nonisolated(unsafe) let targetPasteboard = pasteboard
+
+        clipboardEditTask = Task { @MainActor [weak self] in
+            let image = await ClipboardImageReader.imageAsync(from: targetPasteboard)
+            guard !Task.isCancelled, let self, self.clipboardEditGeneration == generation else { return }
+            self.clipboardEditTask = nil
+            guard let image else {
+                self.showToast(
+                    String(localized: "No image found on clipboard"),
+                    icon: "photo.on.rectangle.angled",
+                    iconColor: .systemYellow
+                )
+                return
+            }
+
+            let result = CaptureResult(
+                image: image,
+                mode: .area,
+                captureRect: CGRect(x: 0, y: 0, width: image.width, height: image.height),
+                appName: String(localized: "Clipboard"),
+                displayID: screen?.displayID ?? CGMainDisplayID()
+            )
+            self.openAnnotationEditor(result, anchorScreen: screen)
+        }
+    }
+
+    func waitForClipboardTasksForTesting() async {
+        await clipboardPinTask?.value
+        await clipboardEditTask?.value
     }
 
     /// Test seam — injected by tests so no real NSOpenPanel appears.

@@ -35,7 +35,7 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
         XCTAssertTrue(window.activatesAppWhenShown)
     }
 
-    func testCoordinatorRoutesClipboardContentToANonactivatingPin() throws {
+    func testCoordinatorRoutesClipboardContentToANonactivatingPin() async throws {
         let suiteName = "PinnedScreenshotWindowPresentationTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
@@ -48,6 +48,7 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
         let existingWindows = Set(NSApp.windows.map(ObjectIdentifier.init))
 
         coordinator.pinFromClipboard(pasteboard: pasteboard)
+        await coordinator.waitForClipboardTasksForTesting()
 
         let window = try XCTUnwrap(NSApp.windows.first {
             $0 is PinnedScreenshotWindow && !existingWindows.contains(ObjectIdentifier($0))
@@ -56,6 +57,27 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
         XCTAssertTrue(window.isVisible)
         XCTAssertTrue(window.styleMask.contains(.nonactivatingPanel))
         XCTAssertFalse(window.activatesAppWhenShown)
+    }
+
+    func testCoordinatorEditClipboardImageDecodesAsynchronously() async throws {
+        let suiteName = "PinnedScreenshotWindowPresentationTests.Edit.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+        let coordinator = CaptureCoordinator(settings: AppSettings(defaults: defaults))
+        let pasteboard = NSPasteboard(
+            name: NSPasteboard.Name("PinnedScreenshotWindowPresentationTests.Edit.\(UUID().uuidString)")
+        )
+        pasteboard.clearContents()
+        let rep = NSBitmapImageRep(cgImage: try makeImage())
+        let pngData = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+        pasteboard.setData(pngData, forType: .png)
+
+        coordinator.editClipboardImage(pasteboard: pasteboard)
+        await coordinator.waitForClipboardTasksForTesting()
+
+        let editorWindow = try XCTUnwrap(coordinator.annotationWindow)
+        defer { editorWindow.close() }
+        XCTAssertTrue(editorWindow.isVisible)
     }
 
     func testPinLockAnnouncesTheNextActionAndCurrentState() throws {

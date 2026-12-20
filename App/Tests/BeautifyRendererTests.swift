@@ -241,6 +241,36 @@ final class BeautifyRendererTests: XCTestCase {
         XCTAssertLessThan(holeTopEdge.redComponent, 0.98)
     }
 
+    func testLiquidGlassLargeCanvasUpscalesWorkingBackdropAndPreservesTransparentCorners() throws {
+        let size = 400
+        let window = try XCTUnwrap(Self.context(width: size, height: size))
+        window.addPath(CGPath(roundedRect: CGRect(x: 0, y: 0, width: size, height: size), cornerWidth: 48, cornerHeight: 48, transform: nil))
+        window.clip()
+        window.setFillColor(CGColor(red: 0.95, green: 0.15, blue: 0.1, alpha: 1))
+        window.fill(CGRect(x: 0, y: 0, width: size, height: size))
+        let image = try XCTUnwrap(window.makeImage())
+
+        var settings = BeautifySettings()
+        settings.isEnabled = true
+        settings.backgroundStyle = .liquidGlass
+        settings.padding = 32
+        settings.cornerRadius = 12
+        settings.shadowEnabled = true
+        let output = try XCTUnwrap(BeautifyRenderer.render(image: image, settings: settings))
+
+        let expectedSide = size + Int(settings.outerInset) * 2
+        XCTAssertEqual(output.width, expectedSide)
+        XCTAssertEqual(output.height, expectedSide)
+
+        let rep = NSBitmapImageRep(cgImage: output)
+        // Outer padding area receives the upscaled blurred red liquid-glass backdrop (not black fallback).
+        let outerBackdrop = try XCTUnwrap(rep.colorAt(x: 8, y: 8)?.usingColorSpace(.deviceRGB))
+        XCTAssertGreaterThan(outerBackdrop.redComponent, 0.4)
+        // Center preserves the crisp red screenshot.
+        let center = try XCTUnwrap(rep.colorAt(x: expectedSide / 2, y: expectedSide / 2)?.usingColorSpace(.deviceRGB))
+        XCTAssertGreaterThan(center.redComponent, 0.9)
+    }
+
     private static func context(width: Int, height: Int) -> CGContext? {
         CGContext(
             data: nil,

@@ -105,6 +105,7 @@ public enum CompositorExporter {
             cursorTimeline: cursorTimeline
         )
         let effectiveCodec = VideoCodecSettings.resolvedCodec(for: codec)
+        let subtitleIndex = SubtitleTimelineIndex(cues: project.subtitleCues)
 
         if let htmlRasterizer, !htmlSegments.isEmpty {
             return try await exportMP4WithAsyncHTMLPipeline(
@@ -113,7 +114,7 @@ public enum CompositorExporter {
                 cursorTimeline: cursorTimeline,
                 zoomInterpolator: effectiveZoomInterpolator,
                 effects: effectiveEffects,
-                subtitleCues: project.subtitleCues,
+                subtitleIndex: subtitleIndex,
                 subtitleStyle: project.subtitleStyle,
                 htmlSegments: htmlSegments,
                 htmlRasterizer: htmlRasterizer,
@@ -132,7 +133,7 @@ public enum CompositorExporter {
             cursorTimeline: cursorTimeline,
             zoomInterpolator: effectiveZoomInterpolator,
             effects: effectiveEffects,
-            subtitleCues: project.subtitleCues,
+            subtitleIndex: subtitleIndex,
             subtitleStyle: project.subtitleStyle,
             cursorImage: cursorImage,
             cursorOverlayProvider: cursorOverlayProvider
@@ -242,6 +243,7 @@ public enum CompositorExporter {
             project.cropRect,
             cursorTimeline: cursorTimeline
         )
+        let subtitleIndex = SubtitleTimelineIndex(cues: project.subtitleCues)
 
         if let htmlRasterizer, !htmlSegments.isEmpty {
             return try await exportGIFWithAsyncHTMLPipeline(
@@ -251,7 +253,7 @@ public enum CompositorExporter {
                 cursorTimeline: cursorTimeline,
                 zoomInterpolator: effectiveZoomInterpolator,
                 effects: effectiveEffects,
-                subtitleCues: project.subtitleCues,
+                subtitleIndex: subtitleIndex,
                 subtitleStyle: project.subtitleStyle,
                 htmlSegments: htmlSegments,
                 htmlRasterizer: htmlRasterizer,
@@ -268,7 +270,7 @@ public enum CompositorExporter {
             cursorTimeline: cursorTimeline,
             zoomInterpolator: effectiveZoomInterpolator,
             effects: effectiveEffects,
-            subtitleCues: project.subtitleCues,
+            subtitleIndex: subtitleIndex,
             subtitleStyle: project.subtitleStyle,
             cursorImage: cursorImage,
             cursorOverlayProvider: cursorOverlayProvider,
@@ -329,7 +331,7 @@ public enum CompositorExporter {
         project: RecordingProject,
         quality: ExportQuality
     ) -> FrameCompositor {
-        let fullCompositor = FrameCompositor(
+        let fullLayout = FrameCompositor.Layout(
             sourceSize: sourceSize,
             backgroundStyle: project.backgroundStyle,
             outputScale: 1.0,
@@ -337,18 +339,25 @@ public enum CompositorExporter {
             aspectRatio: project.aspectRatio,
             deviceFrame: project.deviceFrame
         )
-        let targetSize = VideoCodecSettings.targetSize(for: fullCompositor.outputSize, quality: quality)
-        guard fullCompositor.outputSize.width > 0, targetSize.width < fullCompositor.outputSize.width - 1.0 else {
-            return fullCompositor
+        let targetSize = VideoCodecSettings.targetSize(for: fullLayout.outputSize, quality: quality)
+        let layout: FrameCompositor.Layout
+        if fullLayout.outputSize.width > 0, targetSize.width < fullLayout.outputSize.width - 1.0 {
+            let scale = targetSize.width / fullLayout.outputSize.width
+            layout = FrameCompositor.Layout(
+                sourceSize: sourceSize,
+                backgroundStyle: project.backgroundStyle,
+                outputScale: scale,
+                cropRect: project.cropRect,
+                aspectRatio: project.aspectRatio,
+                deviceFrame: project.deviceFrame
+            )
+        } else {
+            layout = fullLayout
         }
-        let scale = targetSize.width / fullCompositor.outputSize.width
         return FrameCompositor(
-            sourceSize: sourceSize,
+            layout: layout,
             backgroundStyle: project.backgroundStyle,
-            outputScale: scale,
-            cropRect: project.cropRect,
-            aspectRatio: project.aspectRatio,
-            deviceFrame: project.deviceFrame
+            aspectRatio: project.aspectRatio
         )
     }
 
@@ -361,7 +370,7 @@ public enum CompositorExporter {
         totalSeconds: Double,
         planOverride: GIFExportPlan? = nil
     ) -> (compositor: FrameCompositor, plan: GIFExportPlan) {
-        let fullCompositor = FrameCompositor(
+        let fullLayout = FrameCompositor.Layout(
             sourceSize: sourceSize,
             backgroundStyle: project.backgroundStyle,
             outputScale: 1.0,
@@ -369,30 +378,38 @@ public enum CompositorExporter {
             aspectRatio: project.aspectRatio,
             deviceFrame: project.deviceFrame
         )
-        let fullSize = fullCompositor.outputSize
+        let fullSize = fullLayout.outputSize
         let plan = planOverride ?? GIFExportPlan.make(
             sourceSize: fullSize,
             quality: quality,
             totalSeconds: totalSeconds
         )
-        guard fullSize.width > 0, fullSize.height > 0 else {
-            return (fullCompositor, plan)
+        let layout: FrameCompositor.Layout
+        if fullSize.width > 0, fullSize.height > 0 {
+            let scaleW = plan.targetSize.width / fullSize.width
+            let scaleH = plan.targetSize.height / fullSize.height
+            let scale = min(1.0, min(scaleW, scaleH))
+            if scale < 1.0 - 1e-4 {
+                layout = FrameCompositor.Layout(
+                    sourceSize: sourceSize,
+                    backgroundStyle: project.backgroundStyle,
+                    outputScale: scale,
+                    cropRect: project.cropRect,
+                    aspectRatio: project.aspectRatio,
+                    deviceFrame: project.deviceFrame
+                )
+            } else {
+                layout = fullLayout
+            }
+        } else {
+            layout = fullLayout
         }
-        let scaleW = plan.targetSize.width / fullSize.width
-        let scaleH = plan.targetSize.height / fullSize.height
-        let scale = min(1.0, min(scaleW, scaleH))
-        guard scale < 1.0 - 1e-4 else {
-            return (fullCompositor, plan)
-        }
-        let scaledCompositor = FrameCompositor(
-            sourceSize: sourceSize,
+        let compositor = FrameCompositor(
+            layout: layout,
             backgroundStyle: project.backgroundStyle,
-            outputScale: scale,
-            cropRect: project.cropRect,
-            aspectRatio: project.aspectRatio,
-            deviceFrame: project.deviceFrame
+            aspectRatio: project.aspectRatio
         )
-        return (scaledCompositor, plan)
+        return (compositor, plan)
     }
 
     private static func buildVideoComposition(
@@ -401,7 +418,7 @@ public enum CompositorExporter {
         cursorTimeline: SmoothedCursorTimeline?,
         zoomInterpolator: ZoomInterpolator?,
         effects: [RecordingEffectSegment],
-        subtitleCues: [SubtitleCue],
+        subtitleIndex: SubtitleTimelineIndex,
         subtitleStyle: SubtitleStyle,
         cursorImage: SendableCIImage,
         cursorOverlayProvider: CursorOverlayProvider?,
@@ -439,7 +456,7 @@ public enum CompositorExporter {
                     cursorTimeline: cursorTimeline,
                     zoomInterpolator: zoomInterpolator,
                     effects: effects,
-                    subtitleCues: subtitleCues,
+                    subtitleIndex: subtitleIndex,
                     subtitleStyle: subtitleStyle,
                     htmlOverlays: [],
                     cursorImage: cursorImage.image,
@@ -467,7 +484,7 @@ public enum CompositorExporter {
         cursorTimeline: SmoothedCursorTimeline?,
         zoomInterpolator: ZoomInterpolator?,
         effects: [RecordingEffectSegment],
-        subtitleCues: [SubtitleCue],
+        subtitleIndex: SubtitleTimelineIndex,
         subtitleStyle: SubtitleStyle,
         htmlSegments: [RecordingEffectSegment],
         htmlRasterizer: any HTMLFrameRasterizing,
@@ -645,7 +662,7 @@ public enum CompositorExporter {
                                 cursorTimeline: cursorTimeline,
                                 zoomInterpolator: zoomInterpolator,
                                 effects: effects,
-                                subtitleCues: subtitleCues,
+                                subtitleIndex: subtitleIndex,
                                 subtitleStyle: subtitleStyle,
                                 htmlOverlays: overlays.map { ($0.image, $0.rect) },
                                 cursorImage: cursorImage.image,
@@ -738,7 +755,7 @@ public enum CompositorExporter {
         cursorTimeline: SmoothedCursorTimeline?,
         zoomInterpolator: ZoomInterpolator?,
         effects: [RecordingEffectSegment],
-        subtitleCues: [SubtitleCue],
+        subtitleIndex: SubtitleTimelineIndex,
         subtitleStyle: SubtitleStyle,
         htmlSegments: [RecordingEffectSegment],
         htmlRasterizer: any HTMLFrameRasterizing,
@@ -862,7 +879,7 @@ public enum CompositorExporter {
                         cursorTimeline: cursorTimeline,
                         zoomInterpolator: zoomInterpolator,
                         effects: effects,
-                        subtitleCues: subtitleCues,
+                        subtitleIndex: subtitleIndex,
                         subtitleStyle: subtitleStyle,
                         htmlOverlays: overlays.map { ($0.image, $0.rect) },
                         cursorImage: cursorImage.image,
@@ -1410,7 +1427,7 @@ public enum CompositorExporter {
         cursorTimeline: SmoothedCursorTimeline?,
         zoomInterpolator: ZoomInterpolator?,
         effects: [RecordingEffectSegment],
-        subtitleCues: [SubtitleCue],
+        subtitleIndex: SubtitleTimelineIndex,
         subtitleStyle: SubtitleStyle,
         htmlOverlays: [(image: CIImage, rect: NormalizedRect)],
         cursorImage: CIImage?,
@@ -1440,7 +1457,7 @@ public enum CompositorExporter {
         }
 
         let activeCue: SubtitleCue? = subtitleStyle.enabled
-            ? subtitleCues.first(where: { $0.contains(sourceTime) })
+            ? subtitleIndex.cue(at: sourceTime)
             : nil
 
         let cgCursorPos = cursorPos.map { CGPoint(x: $0.x, y: $0.y) }

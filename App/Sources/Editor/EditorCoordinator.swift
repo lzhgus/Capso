@@ -568,7 +568,7 @@ final class EditorCoordinator {
             Task { await store.clear() }
         }
         if let rasterizer = htmlFrameRasterizer as? HTMLMotionRasterizer {
-            Task { await rasterizer.releaseWebViews() }
+            Task { await rasterizer.shutdown() }
         }
 
         if !didDecrementSessionCounter {
@@ -2978,7 +2978,7 @@ final class EditorCoordinator {
                 : nil
             defer {
                 if let fallbackRasterizer {
-                    Task { await fallbackRasterizer.releaseWebViews() }
+                    Task { await fallbackRasterizer.shutdown() }
                 }
             }
 
@@ -3067,7 +3067,7 @@ final class EditorCoordinator {
             : nil
         defer {
             if let fallbackRasterizer {
-                Task { await fallbackRasterizer.releaseWebViews() }
+                Task { await fallbackRasterizer.shutdown() }
             }
         }
 
