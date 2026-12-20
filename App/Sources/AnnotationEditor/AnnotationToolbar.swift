@@ -477,7 +477,14 @@ final class AnnotationDragSourceNSView: NSView, NSDraggingSource {
     }
 
     /// Injectable hook for unit tests to observe drag session initiation without entering AppKit's nested drag loop.
-    internal var beginDragSessionHandler: ((AnnotationDragController.PreparedDrag, NSEvent, NSImage) -> Void)?
+    /// Returns `true` when the session started, or `false` to simulate a failed start and exercise rollback.
+    internal var beginDragSessionHandler: ((AnnotationDragController.PreparedDrag, NSEvent, NSImage) -> Bool)?
+
+    internal var isDraggingActive: Bool { isDragging }
+    internal var currentActiveDragFileID: UUID? { activeDragFileID }
+    internal var hasPendingPressState: Bool {
+        mouseDownEvent != nil || mouseDownRevision != nil || pendingDragStart
+    }
 
     private final class WeakImageBox {
         weak var image: NSImage?
@@ -540,6 +547,13 @@ final class AnnotationDragSourceNSView: NSView, NSDraggingSource {
         ))
     }
 
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            clearPressState()
+        }
+    }
+
     override func mouseEntered(with event: NSEvent) {
         super.mouseEntered(with: event)
         guard !isDragDisabled else { return }
@@ -547,7 +561,7 @@ final class AnnotationDragSourceNSView: NSView, NSDraggingSource {
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard !isDragDisabled else { return }
+        guard !isDragDisabled, !isDragging else { return }
         mouseDownEvent = event
         mouseDownRevision = dragController?.revision ?? 0
         pendingDragStart = false
@@ -556,6 +570,7 @@ final class AnnotationDragSourceNSView: NSView, NSDraggingSource {
 
     override func mouseDragged(with event: NSEvent) {
         guard !isDragDisabled,
+              !isDragging,
               let downEvent = mouseDownEvent,
               let downRevision = mouseDownRevision else {
             return
@@ -588,15 +603,18 @@ final class AnnotationDragSourceNSView: NSView, NSDraggingSource {
     }
 
     func tryCompletePendingDrag(with payload: AnnotationDragController.PreparedDrag) {
+        guard pendingDragStart else { return }
+
         guard !isDragDisabled,
               !isDragging,
-              pendingDragStart,
               let downEvent = mouseDownEvent,
               let downRevision = mouseDownRevision,
-              window != nil,
+              let window,
+              window.isVisible,
               isPrimaryMouseButtonPressed(),
               (dragController?.revision ?? downRevision) == downRevision,
               payload.revision == downRevision else {
+            clearPressState()
             return
         }
         clearPressState()
@@ -623,19 +641,49 @@ final class AnnotationDragSourceNSView: NSView, NSDraggingSource {
         endedAt screenPoint: NSPoint,
         operation: NSDragOperation
     ) {
+        completeDragSession(didDrop: !operation.isEmpty)
+    }
+
+    internal func completeDragSession(didDrop: Bool) {
         guard isDragging, let fileID = activeDragFileID else { return }
         isDragging = false
         activeDragFileID = nil
-        onDragEnded(!operation.isEmpty, fileID)
+        onDragEnded(didDrop, fileID)
     }
 
     private func beginDrag(for payload: AnnotationDragController.PreparedDrag, from event: NSEvent) {
+        guard !isDragging,
+              !isDragDisabled,
+              let window,
+              window.isVisible else {
+            return
+        }
+
         let preview = dragImage(previewImage: payload.thumbnail)
+
+        // Pre-register active drag state identically across production and test
+        // paths before calling into AppKit so synchronous reentrant teardown
+        // callbacks see consistent ownership and cannot be dropped or clobbered.
+        isDragging = true
+        activeDragFileID = payload.fileID
+        onDragStarted(payload.fileID)
+
+        // Roll back if `onDragStarted` reentrantly disabled dragging, hid/closed
+        // the window, or ended the session.
+        guard isDragging,
+              activeDragFileID == payload.fileID,
+              !isDragDisabled,
+              self.window === window,
+              window.isVisible else {
+            rollbackDragSessionIfStillActive(fileID: payload.fileID)
+            return
+        }
+
         if let beginDragSessionHandler {
-            isDragging = true
-            activeDragFileID = payload.fileID
-            onDragStarted(payload.fileID)
-            beginDragSessionHandler(payload, event, preview)
+            let started = beginDragSessionHandler(payload, event, preview)
+            if !started {
+                rollbackDragSessionIfStillActive(fileID: payload.fileID)
+            }
             return
         }
 
@@ -645,9 +693,13 @@ final class AnnotationDragSourceNSView: NSView, NSDraggingSource {
         let session = beginDraggingSession(with: [draggingItem], event: event, source: self)
         session.animatesToStartingPositionsOnCancelOrFail = true
         session.draggingFormation = .none
-        isDragging = true
-        activeDragFileID = payload.fileID
-        onDragStarted(payload.fileID)
+    }
+
+    private func rollbackDragSessionIfStillActive(fileID: UUID) {
+        guard isDragging, activeDragFileID == fileID else { return }
+        isDragging = false
+        activeDragFileID = nil
+        onDragEnded(false, fileID)
     }
 
     private var draggingFrame: NSRect {

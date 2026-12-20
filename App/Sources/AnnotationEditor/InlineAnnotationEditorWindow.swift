@@ -372,7 +372,7 @@ private struct InlineAnnotationEditorView: View {
     @State private var editRevision = 0
     @State private var externalRedrawRevision = 0
     @State private var localInvalidation: AnnotationLocalInvalidation?
-    @State private var localInvalidationToken = 0
+    @State private var invalidationMailbox = AnnotationInvalidationMailbox()
     @State private var isAdjustingSizeSlider = false
     @State private var commitEditingTrigger = 0
     /// User-applied pinch zoom multiplier layered on top of `displayScale`.
@@ -553,6 +553,7 @@ private struct InlineAnnotationEditorView: View {
             onMagnify: handleMagnify,
             onScroll: handleScroll,
             localInvalidation: localInvalidation,
+            invalidationMailbox: invalidationMailbox,
             isAdjustingStyle: isAdjustingSizeSlider
         )
         // Render at full (possibly enlarged) size, panned by the focal offset,
@@ -738,10 +739,16 @@ private struct InlineAnnotationEditorView: View {
     }
 
     private func clearSelectionLocally() {
-        let previousBounds = document.selectedObject?.bounds
+        let previousDynamicBounds = document.selectedObject.map {
+            AnnotationCanvasNSView.interactiveBounds(
+                for: $0,
+                isSelected: true,
+                zoomScale: effectiveScale
+            )
+        }
         document.clearSelection()
-        guard let previousBounds else { return }
-        emitLocalInvalidation(dynamicPrevious: previousBounds)
+        guard let previousDynamicBounds else { return }
+        emitLocalInvalidation(dynamicPrevious: previousDynamicBounds)
     }
 
     private func emitLocalInvalidation(
@@ -749,16 +756,16 @@ private struct InlineAnnotationEditorView: View {
         staticCurrent: CGRect? = nil,
         dynamicPrevious: CGRect? = nil,
         dynamicCurrent: CGRect? = nil,
-        requiresFullStaticCanvas: Bool = false
+        requiresFullStaticCanvas: Bool = false,
+        requiresFullDynamicCanvas: Bool = false
     ) {
-        localInvalidationToken += 1
-        localInvalidation = AnnotationLocalInvalidation(
-            token: localInvalidationToken,
+        localInvalidation = invalidationMailbox.enqueue(
             staticPrevious: staticPrevious,
             staticCurrent: staticCurrent,
             dynamicPrevious: dynamicPrevious,
             dynamicCurrent: dynamicCurrent,
-            requiresFullStaticCanvas: requiresFullStaticCanvas
+            requiresFullStaticCanvas: requiresFullStaticCanvas,
+            requiresFullDynamicCanvas: requiresFullDynamicCanvas
         )
     }
 
@@ -860,7 +867,11 @@ private struct InlineAnnotationEditorView: View {
     private func updateSelectedStyle() {
         if let obj = document.selectedObject {
             let oldStaticBounds = AnnotationCanvasNSView.renderBounds(for: obj)
-            let oldDynamicBounds = obj.bounds
+            let oldDynamicBounds = AnnotationCanvasNSView.interactiveBounds(
+                for: obj,
+                isSelected: true,
+                zoomScale: effectiveScale
+            )
             if let pixelate = obj as? PixelateObject {
                 pixelate.blockSize = lineWidth
                 pixelate.mode = redactionMode
@@ -881,7 +892,11 @@ private struct InlineAnnotationEditorView: View {
                 obj.style = currentStyle
             }
             let newStaticBounds = AnnotationCanvasNSView.renderBounds(for: obj)
-            let newDynamicBounds = obj.bounds
+            let newDynamicBounds = AnnotationCanvasNSView.interactiveBounds(
+                for: obj,
+                isSelected: true,
+                zoomScale: effectiveScale
+            )
             editRevision += 1
             emitLocalInvalidation(
                 staticPrevious: oldStaticBounds,

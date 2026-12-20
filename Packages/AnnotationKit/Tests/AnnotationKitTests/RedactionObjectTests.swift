@@ -391,6 +391,36 @@ struct RedactionObjectTests {
         #expect(blur.blurFilterInvocationCount == 2)
     }
 
+    @Test("Pixelate intensity slider renders exact block sizes without 4px quantization jumps")
+    func pixelateIntensitySliderAvoids4pxQuantization() throws {
+        let source = try makeHorizontalGradientImage(width: 192, height: 128)
+        let pixelate = PixelateObject(
+            rect: CGRect(x: 0, y: 0, width: 192, height: 128),
+            blockSize: 6,
+            mode: .pixelate
+        )
+
+        func renderSliderStep(_ blockSize: CGFloat) throws -> CGImage {
+            pixelate.blockSize = blockSize
+            let ctx = try #require(makeBitmapContext(width: 192, height: 128))
+            ctx.translateBy(x: 0, y: 128)
+            ctx.scaleBy(x: 1, y: -1)
+            pixelate.renderWithSource(in: ctx, sourceImage: source, isInteractive: false, isAdjustingIntensity: true)
+            return try #require(ctx.makeImage())
+        }
+
+        // Block sizes 6 and 8 would both quantize to 8 under 4px quantization.
+        // In `.pixelate` mode they must produce distinct exact downsampled grids.
+        _ = try renderSliderStep(6)
+        let cached6 = try #require(pixelate.cachedRedactedImage)
+        _ = try renderSliderStep(8)
+        let cached8 = try #require(pixelate.cachedRedactedImage)
+
+        #expect(cached6 !== cached8)
+        #expect(cached6.width > cached8.width)
+        #expect(cached6.height > cached8.height)
+    }
+
     @Test("Interactive blur cache enforces byte budget by evicting oldest entries")
     func interactiveBlurCacheEnforcesByteBudget() throws {
         let previousLimit = PixelateObject.maxInteractiveBlurCacheBytes

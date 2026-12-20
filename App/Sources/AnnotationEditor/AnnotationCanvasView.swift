@@ -12,26 +12,110 @@ import SharedKit
 /// instead of marking both layers fully dirty.
 struct AnnotationLocalInvalidation: Equatable {
     let token: Int
+    /// First sequence token merged into this coalesced batch. When equal to
+    /// `previousToken + 1` (or less), every intermediate invalidation was
+    /// preserved in the dirty-rect union; when greater, a caller overwrote
+    /// an unconsumed invalidation and `AnnotationCanvasView` falls back to a
+    /// full-canvas redraw.
+    let firstToken: Int
     let staticPrevious: CGRect?
     let staticCurrent: CGRect?
     let dynamicPrevious: CGRect?
     let dynamicCurrent: CGRect?
     let requiresFullStaticCanvas: Bool
+    let requiresFullDynamicCanvas: Bool
 
     init(
         token: Int,
+        firstToken: Int? = nil,
         staticPrevious: CGRect? = nil,
         staticCurrent: CGRect? = nil,
         dynamicPrevious: CGRect? = nil,
         dynamicCurrent: CGRect? = nil,
-        requiresFullStaticCanvas: Bool = false
+        requiresFullStaticCanvas: Bool = false,
+        requiresFullDynamicCanvas: Bool = false
     ) {
         self.token = token
+        self.firstToken = firstToken ?? token
         self.staticPrevious = staticPrevious
         self.staticCurrent = staticCurrent
         self.dynamicPrevious = dynamicPrevious
         self.dynamicCurrent = dynamicCurrent
         self.requiresFullStaticCanvas = requiresFullStaticCanvas
+        self.requiresFullDynamicCanvas = requiresFullDynamicCanvas
+    }
+
+    func merged(with next: AnnotationLocalInvalidation) -> AnnotationLocalInvalidation {
+        AnnotationLocalInvalidation(
+            token: next.token,
+            firstToken: min(firstToken, next.firstToken),
+            staticPrevious: Self.unionRect(staticPrevious, next.staticPrevious),
+            staticCurrent: Self.unionRect(staticCurrent, next.staticCurrent),
+            dynamicPrevious: Self.unionRect(dynamicPrevious, next.dynamicPrevious),
+            dynamicCurrent: Self.unionRect(dynamicCurrent, next.dynamicCurrent),
+            requiresFullStaticCanvas: requiresFullStaticCanvas || next.requiresFullStaticCanvas,
+            requiresFullDynamicCanvas: requiresFullDynamicCanvas || next.requiresFullDynamicCanvas
+        )
+    }
+
+    private static func unionRect(_ lhs: CGRect?, _ rhs: CGRect?) -> CGRect? {
+        switch (lhs, rhs) {
+        case (nil, nil):
+            return nil
+        case let (rect?, nil), let (nil, rect?):
+            return rect.isNull ? nil : rect
+        case let (a?, b?):
+            if a.isNull { return b.isNull ? nil : b }
+            if b.isNull { return a }
+            return a.union(b)
+        }
+    }
+}
+
+/// Coalesces multiple same-frame local invalidations emitted before
+/// `AnnotationCanvasView.updateNSView` runs (for example, applying a preset
+/// that triggers `.onChange` for color, fill, and lineWidth in one turn) so
+/// earlier dirty rects are never overwritten before repainting.
+@MainActor
+final class AnnotationInvalidationMailbox {
+    private var nextToken = 0
+    private var lastConsumedToken = 0
+    private var pending: AnnotationLocalInvalidation?
+
+    func enqueue(
+        staticPrevious: CGRect? = nil,
+        staticCurrent: CGRect? = nil,
+        dynamicPrevious: CGRect? = nil,
+        dynamicCurrent: CGRect? = nil,
+        requiresFullStaticCanvas: Bool = false,
+        requiresFullDynamicCanvas: Bool = false
+    ) -> AnnotationLocalInvalidation {
+        nextToken += 1
+        let incoming = AnnotationLocalInvalidation(
+            token: nextToken,
+            firstToken: nextToken,
+            staticPrevious: staticPrevious,
+            staticCurrent: staticCurrent,
+            dynamicPrevious: dynamicPrevious,
+            dynamicCurrent: dynamicCurrent,
+            requiresFullStaticCanvas: requiresFullStaticCanvas,
+            requiresFullDynamicCanvas: requiresFullDynamicCanvas
+        )
+        if let existing = pending, existing.token > lastConsumedToken {
+            let merged = existing.merged(with: incoming)
+            pending = merged
+            return merged
+        }
+        pending = incoming
+        return incoming
+    }
+
+    func markConsumed(upTo token: Int) {
+        guard token > lastConsumedToken else { return }
+        lastConsumedToken = token
+        if let existing = pending, existing.token <= lastConsumedToken {
+            pending = nil
+        }
     }
 }
 
@@ -39,7 +123,8 @@ struct AnnotationLocalInvalidation: Equatable {
 /// line snapping. Runs `.fast` OCR only when `.highlighter` is active (or
 /// selected for the first time), caches results per source `CGImage` (including
 /// empty results and across non-destructive crops), cancels on image swap or
-/// window close, and discards stale completions whose version no longer matches.
+/// window close, and discards stale completions whose request ID or source
+/// version no longer matches.
 @MainActor
 @Observable
 final class HighlighterTextRegionLoader {
@@ -57,10 +142,18 @@ final class HighlighterTextRegionLoader {
     private(set) var sourceVersion: Int = 0
 
     @ObservationIgnored private let recognizer: Recognizer
-    @ObservationIgnored private var currentSourceID: ObjectIdentifier?
-    @ObservationIgnored private var loadedSourceID: ObjectIdentifier?
+    /// Strong reference to the active source `CGImage` (cleared on `cancel()`)
+    /// so pointer identity (`===`) can never suffer heap-address reuse ABA.
+    @ObservationIgnored private var currentSourceImage: CGImage?
+    @ObservationIgnored private var loadedSourceVersion: Int?
+    @ObservationIgnored private var nextRequestID: UInt64 = 0
+    @ObservationIgnored private var activeRequestID: UInt64?
     @ObservationIgnored private var activeTask: Task<Void, Never>?
     @ObservationIgnored private var isClosed = false
+
+    internal var hasActiveTask: Bool { activeTask != nil }
+    internal var currentRequestID: UInt64? { activeRequestID }
+    internal var retainsSourceImage: Bool { currentSourceImage != nil }
 
     init(recognizer: @escaping Recognizer = HighlighterTextRegionLoader.defaultRecognizer) {
         self.recognizer = recognizer
@@ -84,30 +177,45 @@ final class HighlighterTextRegionLoader {
     /// and clears stale regions. Binding the same `CGImage` instance (e.g.
     /// cancelling or applying a non-destructive crop) preserves cached regions.
     func bindSourceImage(_ image: CGImage) {
-        let newID = ObjectIdentifier(image)
-        guard currentSourceID != newID else { return }
+        guard currentSourceImage !== image else { return }
         activeTask?.cancel()
         activeTask = nil
+        activeRequestID = nil
         sourceVersion += 1
-        currentSourceID = newID
-        loadedSourceID = nil
+        currentSourceImage = image
+        loadedSourceVersion = nil
         textRegions = []
         state = .idle
     }
 
     /// Triggers `.fast` OCR only when `tool == .highlighter` and the current
-    /// source image has not already been loaded or started loading.
+    /// source image has not already been loaded or started loading. Switching
+    /// away from `.highlighter` while a load is still in flight cancels it
+    /// without discarding already-cached results.
     func loadIfNeeded(for image: CGImage, tool: AnnotationTool) {
         bindSourceImage(image)
-        guard !isClosed, tool == .highlighter else { return }
-        let targetSourceID = ObjectIdentifier(image)
-        if loadedSourceID == targetSourceID, state == .loaded || state == .loading {
+        guard !isClosed else { return }
+        guard tool == .highlighter else {
+            if state == .loading {
+                activeTask?.cancel()
+                activeTask = nil
+                activeRequestID = nil
+                state = .idle
+            }
+            return
+        }
+        if state == .loaded, loadedSourceVersion == sourceVersion {
+            return
+        }
+        if state == .loading, activeRequestID != nil {
             return
         }
 
         state = .loading
-        loadedSourceID = targetSourceID
         let expectedVersion = sourceVersion
+        nextRequestID += 1
+        let requestID = nextRequestID
+        activeRequestID = requestID
         let recognize = recognizer
         activeTask?.cancel()
         activeTask = Task { @MainActor [weak self] in
@@ -123,31 +231,41 @@ final class HighlighterTextRegionLoader {
                 guard let self,
                       !Task.isCancelled,
                       !self.isClosed,
+                      self.activeRequestID == requestID,
                       self.sourceVersion == expectedVersion,
-                      self.currentSourceID == targetSourceID else {
+                      self.currentSourceImage === image else {
                     return
                 }
                 self.textRegions = regions
                 self.state = .loaded
+                self.loadedSourceVersion = expectedVersion
                 self.activeTask = nil
+                self.activeRequestID = nil
             } catch is CancellationError {
-                guard let self, self.sourceVersion == expectedVersion else { return }
+                guard let self,
+                      self.activeRequestID == requestID,
+                      self.sourceVersion == expectedVersion else {
+                    return
+                }
                 if self.state == .loading {
                     self.state = .idle
-                    self.loadedSourceID = nil
                 }
                 self.activeTask = nil
+                self.activeRequestID = nil
             } catch {
                 guard let self,
                       !Task.isCancelled,
                       !self.isClosed,
+                      self.activeRequestID == requestID,
                       self.sourceVersion == expectedVersion,
-                      self.currentSourceID == targetSourceID else {
+                      self.currentSourceImage === image else {
                     return
                 }
                 self.textRegions = []
                 self.state = .failed
+                self.loadedSourceVersion = nil
                 self.activeTask = nil
+                self.activeRequestID = nil
             }
         }
     }
@@ -156,10 +274,12 @@ final class HighlighterTextRegionLoader {
         isClosed = true
         activeTask?.cancel()
         activeTask = nil
-        if state == .loading {
-            state = .idle
-            loadedSourceID = nil
-        }
+        activeRequestID = nil
+        sourceVersion += 1
+        currentSourceImage = nil
+        loadedSourceVersion = nil
+        textRegions = []
+        state = .idle
     }
 }
 
@@ -208,6 +328,9 @@ struct AnnotationCanvasView: NSViewRepresentable {
     /// Optional targeted local invalidation for external mutations (style edits,
     /// selection clear) without full-canvas redraw.
     var localInvalidation: AnnotationLocalInvalidation? = nil
+    /// Optional mailbox notified once `updateNSView` consumes `localInvalidation`
+    /// so subsequent edits start a fresh dirty-rect batch.
+    var invalidationMailbox: AnnotationInvalidationMailbox? = nil
     /// True while a toolbar slider is being scrubbed continuously.
     var isAdjustingStyle: Bool = false
 
@@ -252,7 +375,12 @@ struct AnnotationCanvasView: NSViewRepresentable {
         view.onScroll = onScroll
         view.squareCenterLockShortcut = context.coordinator.settings.squareCenterLockShortcut
         context.coordinator.lastRefreshTrigger = refreshTrigger
-        context.coordinator.lastLocalInvalidationToken = localInvalidation?.token ?? 0
+        if let localInvalidation {
+            context.coordinator.lastLocalInvalidationToken = localInvalidation.token
+            invalidationMailbox?.markConsumed(upTo: localInvalidation.token)
+        } else {
+            context.coordinator.lastLocalInvalidationToken = 0
+        }
         return view
     }
 
@@ -335,12 +463,16 @@ struct AnnotationCanvasView: NSViewRepresentable {
             context.coordinator.lastRefreshTrigger = refreshTrigger
         }
 
+        let previousLocalToken = context.coordinator.lastLocalInvalidationToken
         let localChanged: Bool
+        let skippedUnmergedLocalInvalidation: Bool
         if let localInvalidation,
-           localInvalidation.token != context.coordinator.lastLocalInvalidationToken {
+           localInvalidation.token != previousLocalToken {
+            skippedUnmergedLocalInvalidation = localInvalidation.firstToken > previousLocalToken + 1
             context.coordinator.lastLocalInvalidationToken = localInvalidation.token
             localChanged = true
         } else {
+            skippedUnmergedLocalInvalidation = false
             localChanged = false
         }
 
@@ -348,8 +480,16 @@ struct AnnotationCanvasView: NSViewRepresentable {
             if externalRefreshChanged {
                 nsView.invalidateFullCanvas()
             } else if localChanged, let localInvalidation {
-                nsView.applyLocalInvalidation(localInvalidation)
+                if skippedUnmergedLocalInvalidation {
+                    nsView.invalidateFullCanvas()
+                } else {
+                    nsView.applyLocalInvalidation(localInvalidation)
+                }
             }
+        }
+
+        if let localInvalidation {
+            invalidationMailbox?.markConsumed(upTo: localInvalidation.token)
         }
 
         if toolChanged {

@@ -539,6 +539,7 @@ final class AnnotationEditorJitterTests: XCTestCase {
         dragView.beginDragSessionHandler = { payload, _, _ in
             startedPayload = payload
             dragStartedExp.fulfill()
+            return true
         }
         controller.onPreparedReady = { [weak dragView] payload in
             dragView?.tryCompletePendingDrag(with: payload)
@@ -550,7 +551,10 @@ final class AnnotationEditorJitterTests: XCTestCase {
             backing: .buffered,
             defer: false
         )
+        window.isReleasedWhenClosed = false
         window.contentView = dragView
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
 
         let down = try XCTUnwrap(NSEvent.mouseEvent(
             with: .leftMouseDown,
@@ -584,6 +588,259 @@ final class AnnotationEditorJitterTests: XCTestCase {
         gate.signal()
         await fulfillment(of: [dragStartedExp], timeout: 3.0)
         XCTAssertNotNil(startedPayload)
+        controller.close()
+    }
+
+    func testAnnotationDragSourceClearsStalePressStateOnReleaseHiddenDetachAndRevisionMismatch() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CapsoDragSourceStalePress-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let dummyURL = tempDir.appendingPathComponent("drag.png")
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: dummyURL)
+
+        let store = QuickAccessDragFileStore(directory: tempDir)
+        let controller = AnnotationDragController(dragFileStore: store)
+        let image = try Self.makeSolidCGImage(width: 120, height: 80)
+        let fallback = AnnotationDragController.makeDragThumbnail(from: image)
+
+        var buttonPressed = true
+        var startCount = 0
+        let dragView = AnnotationDragSourceNSView(
+            thumbnail: fallback,
+            dragImageSize: CGSize(width: 240, height: 160),
+            isDragDisabled: false,
+            dragController: controller,
+            onPrepareDrag: {},
+            onDragStarted: { _ in },
+            onDragEnded: { _, _ in }
+        )
+        dragView.isPrimaryMouseButtonPressed = { buttonPressed }
+        dragView.beginDragSessionHandler = { _, _, _ in
+            startCount += 1
+            return true
+        }
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 100, height: 100),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = dragView
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+
+        func armPendingDrag() throws {
+            let down = try XCTUnwrap(NSEvent.mouseEvent(
+                with: .leftMouseDown,
+                location: NSPoint(x: 10, y: 10),
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 1,
+                clickCount: 1,
+                pressure: 1
+            ))
+            let dragged = try XCTUnwrap(NSEvent.mouseEvent(
+                with: .leftMouseDragged,
+                location: NSPoint(x: 24, y: 10),
+                modifierFlags: [],
+                timestamp: 0.01,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 2,
+                clickCount: 1,
+                pressure: 1
+            ))
+            dragView.mouseDown(with: down)
+            dragView.mouseDragged(with: dragged)
+            XCTAssertTrue(dragView.hasPendingPressState)
+        }
+
+        let payload0 = AnnotationDragController.PreparedDrag(
+            revision: controller.revision,
+            fileID: UUID(),
+            fileURL: dummyURL,
+            thumbnail: fallback
+        )
+
+        // 1. User releases mouse without mouseUp reaching dragView -> tryCompletePendingDrag must clear press state
+        // so later clicking another control (buttonPressed == true again) never launches a phantom drag.
+        try armPendingDrag()
+        buttonPressed = false
+        dragView.tryCompletePendingDrag(with: payload0)
+        XCTAssertEqual(startCount, 0)
+        XCTAssertFalse(dragView.hasPendingPressState)
+
+        buttonPressed = true
+        dragView.tryCompletePendingDrag(with: payload0)
+        XCTAssertEqual(startCount, 0, "Cleared stale press state must not start a drag on a later click")
+
+        // 2. Hidden window (!window.isVisible) clears press state immediately.
+        try armPendingDrag()
+        window.orderOut(nil)
+        dragView.tryCompletePendingDrag(with: payload0)
+        XCTAssertEqual(startCount, 0)
+        XCTAssertFalse(dragView.hasPendingPressState)
+
+        // 3. Revision mismatch clears press state immediately.
+        window.orderBack(nil)
+        try armPendingDrag()
+        let mismatchedPayload = AnnotationDragController.PreparedDrag(
+            revision: controller.revision + 99,
+            fileID: UUID(),
+            fileURL: dummyURL,
+            thumbnail: fallback
+        )
+        dragView.tryCompletePendingDrag(with: mismatchedPayload)
+        XCTAssertEqual(startCount, 0)
+        XCTAssertFalse(dragView.hasPendingPressState)
+
+        // 4. Detaching from window clears press state via viewWillMove(toWindow: nil).
+        try armPendingDrag()
+        dragView.removeFromSuperview()
+        XCTAssertFalse(dragView.hasPendingPressState)
+        controller.close()
+    }
+
+    func testAnnotationDragSourcePreRegistersStateGuardsMouseDraggedAndRollsBackFailedStart() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CapsoDragSourceLifecycle-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let dummyURL = tempDir.appendingPathComponent("drag.png")
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: dummyURL)
+
+        let store = QuickAccessDragFileStore(directory: tempDir)
+        let controller = AnnotationDragController(dragFileStore: store)
+        let image = try Self.makeSolidCGImage(width: 120, height: 80)
+        let fallback = AnnotationDragController.makeDragThumbnail(from: image)
+
+        var events: [String] = []
+        let dragView = AnnotationDragSourceNSView(
+            thumbnail: fallback,
+            dragImageSize: CGSize(width: 240, height: 160),
+            isDragDisabled: false,
+            dragController: controller,
+            onPrepareDrag: {},
+            onDragStarted: { id in events.append("started:\(id.uuidString)") },
+            onDragEnded: { didDrop, id in events.append("ended:\(didDrop):\(id.uuidString)") }
+        )
+        dragView.isPrimaryMouseButtonPressed = { true }
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 100, height: 100),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = dragView
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+
+        func triggerPendingDrag(payload: AnnotationDragController.PreparedDrag) throws {
+            let down = try XCTUnwrap(NSEvent.mouseEvent(
+                with: .leftMouseDown,
+                location: NSPoint(x: 10, y: 10),
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 1,
+                clickCount: 1,
+                pressure: 1
+            ))
+            let dragged = try XCTUnwrap(NSEvent.mouseEvent(
+                with: .leftMouseDragged,
+                location: NSPoint(x: 24, y: 10),
+                modifierFlags: [],
+                timestamp: 0.01,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 2,
+                clickCount: 1,
+                pressure: 1
+            ))
+            dragView.mouseDown(with: down)
+            dragView.mouseDragged(with: dragged)
+            dragView.tryCompletePendingDrag(with: payload)
+        }
+
+        // 1. Failed drag session start pre-registers then cleanly rolls back.
+        let failID = UUID()
+        let failPayload = AnnotationDragController.PreparedDrag(
+            revision: controller.revision,
+            fileID: failID,
+            fileURL: dummyURL,
+            thumbnail: fallback
+        )
+        dragView.beginDragSessionHandler = { payload, _, _ in
+            XCTAssertTrue(dragView.isDraggingActive)
+            XCTAssertEqual(dragView.currentActiveDragFileID, payload.fileID)
+            events.append("session-failed")
+            return false
+        }
+        try triggerPendingDrag(payload: failPayload)
+        XCTAssertFalse(dragView.isDraggingActive)
+        XCTAssertNil(dragView.currentActiveDragFileID)
+        XCTAssertEqual(events, ["started:\(failID.uuidString)", "session-failed", "ended:false:\(failID.uuidString)"])
+
+        // 2. Synchronous reentrant end inside beginDragSessionHandler is NOT clobbered back to isDragging = true.
+        events.removeAll()
+        let reentrantID = UUID()
+        let reentrantPayload = AnnotationDragController.PreparedDrag(
+            revision: controller.revision,
+            fileID: reentrantID,
+            fileURL: dummyURL,
+            thumbnail: fallback
+        )
+        dragView.beginDragSessionHandler = { [weak dragView] payload, _, _ in
+            events.append("session-reentrant-end")
+            dragView?.completeDragSession(didDrop: true)
+            return true
+        }
+        try triggerPendingDrag(payload: reentrantPayload)
+        XCTAssertFalse(dragView.isDraggingActive)
+        XCTAssertNil(dragView.currentActiveDragFileID)
+        XCTAssertEqual(events, ["started:\(reentrantID.uuidString)", "session-reentrant-end", "ended:true:\(reentrantID.uuidString)"])
+
+        // 3. While active drag is in progress, mouseDragged is ignored (does not re-arm pending press or re-start).
+        events.removeAll()
+        let activeID = UUID()
+        let activePayload = AnnotationDragController.PreparedDrag(
+            revision: controller.revision,
+            fileID: activeID,
+            fileURL: dummyURL,
+            thumbnail: fallback
+        )
+        dragView.beginDragSessionHandler = { _, _, _ in
+            events.append("session-active")
+            return true
+        }
+        try triggerPendingDrag(payload: activePayload)
+        XCTAssertTrue(dragView.isDraggingActive)
+
+        let extraDrag = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDragged,
+            location: NSPoint(x: 40, y: 10),
+            modifierFlags: [],
+            timestamp: 0.02,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 3,
+            clickCount: 1,
+            pressure: 1
+        ))
+        dragView.mouseDragged(with: extraDrag)
+        XCTAssertFalse(dragView.hasPendingPressState)
+        XCTAssertEqual(events, ["started:\(activeID.uuidString)", "session-active"])
+
+        dragView.completeDragSession(didDrop: false)
+        XCTAssertFalse(dragView.isDraggingActive)
         controller.close()
     }
 
@@ -666,9 +923,230 @@ final class AnnotationEditorJitterTests: XCTestCase {
         closeLoader.loadIfNeeded(for: imageA, tool: .highlighter)
         try await Task.sleep(nanoseconds: 50_000_000)
         closeLoader.cancel()
+        XCTAssertFalse(closeLoader.retainsSourceImage, "cancel() must release strong CGImage reference")
         await closeGate.open()
         try await Task.sleep(nanoseconds: 120_000_000)
         XCTAssertTrue(closeLoader.textRegions.isEmpty)
+    }
+
+    func testHighlighterTextRegionLoaderSameImageRapidRestartDoesNotLetOldRequestClearNewTask() async throws {
+        let image = try Self.makeSolidCGImage(width: 200, height: 120)
+        let regionsB = [CGRect(x: 12, y: 24, width: 90, height: 18)]
+
+        let callCounter = LockedCounter()
+        let gateA = AsyncGate()
+        let gateB = AsyncGate()
+        let startedA = expectation(description: "OCR request A started")
+        let startedB = expectation(description: "OCR request B started")
+
+        let loader = HighlighterTextRegionLoader { _ in
+            let invocation = callCounter.increment()
+            if invocation == 1 {
+                startedA.fulfill()
+                await gateA.wait()
+                // Simulate request A throwing CancellationError AFTER request B has started on the same sourceVersion.
+                throw CancellationError()
+            } else {
+                startedB.fulfill()
+                await gateB.wait()
+                return regionsB
+            }
+        }
+
+        // Start request A on `image`.
+        loader.loadIfNeeded(for: image, tool: .highlighter)
+        await fulfillment(of: [startedA], timeout: 2.0)
+        let versionA = loader.sourceVersion
+        let requestIDA = try XCTUnwrap(loader.currentRequestID)
+
+        // Rapidly switch highlighter -> arrow -> highlighter on the SAME source image while A is still unwinding.
+        loader.loadIfNeeded(for: image, tool: .arrow)
+        XCTAssertEqual(loader.sourceVersion, versionA)
+        XCTAssertEqual(loader.state, .idle)
+
+        loader.loadIfNeeded(for: image, tool: .highlighter)
+        await fulfillment(of: [startedB], timeout: 2.0)
+        let requestIDB = try XCTUnwrap(loader.currentRequestID)
+        XCTAssertEqual(loader.sourceVersion, versionA, "Same source image keeps sourceVersion")
+        XCTAssertNotEqual(requestIDA, requestIDB, "Restarting must allocate a fresh requestID")
+        XCTAssertEqual(loader.state, .loading)
+        XCTAssertTrue(loader.hasActiveTask)
+
+        // Let old request A's CancellationError unwind now — it MUST NOT clear B's task handle or loading state!
+        await gateA.open()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(loader.state, .loading, "Stale request A must not reset request B's loading state")
+        XCTAssertTrue(loader.hasActiveTask, "Stale request A must not clear request B's activeTask handle")
+        XCTAssertEqual(loader.currentRequestID, requestIDB)
+
+        // Now let request B finish and verify its regions land cleanly.
+        await gateB.open()
+        try await Task.sleep(nanoseconds: 120_000_000)
+        XCTAssertEqual(loader.state, .loaded)
+        XCTAssertEqual(loader.textRegions, regionsB)
+        XCTAssertFalse(loader.hasActiveTask)
+    }
+
+    // MARK: - SPEC-11: CropEditorView Freeze During Background Transform & Edit Revision Guard
+
+    func testCropEditorFreezesCropAreaAndGuardsStaleTransformCompletionByEditRevision() async throws {
+        let image = try Self.makeSolidCGImage(width: 400, height: 300)
+        let rotatedImage = try Self.makeSolidCGImage(width: 300, height: 400)
+        let initialCrop = CGRect(x: 40, y: 30, width: 200, height: 150)
+
+        let gate = AsyncGate()
+        let transformStarted = expectation(description: "background transform started")
+        let coordinator = CropTransformCoordinator { _, _ in
+            transformStarted.fulfill()
+            await gate.wait()
+            return rotatedImage
+        }
+
+        var didCancel = false
+        var didCommit = false
+        let view = CropEditorView(
+            sourceImage: image,
+            initialCropRect: initialCrop,
+            initialOutputSize: nil,
+            initialZoomScale: 1.0,
+            canTransformImage: true,
+            transformCoordinator: coordinator,
+            onCancel: { didCancel = true },
+            onCommit: { _, _, _ in didCommit = true }
+        )
+
+        let hostingView = NSHostingView(rootView: view)
+        hostingView.frame = NSRect(x: 0, y: 0, width: 640, height: 480)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = hostingView
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+        hostingView.layoutSubtreeIfNeeded()
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        let cropNSView = try XCTUnwrap(hostingView.firstSubview(of: CropAreaNSView.self))
+        XCTAssertFalse(cropNSView.isInteractionDisabled)
+
+        // Start a delayed background rotation via the shared coordinator.
+        var appliedResult: (CGImage, CGRect)?
+        coordinator.startTransform(
+            .rotate90CCW,
+            canTransformImage: true,
+            inputImage: image,
+            inputSize: CGSize(width: 400, height: 300),
+            inputCropRect: initialCrop
+        ) { newImage, newRect in
+            appliedResult = (newImage, newRect)
+        }
+        await fulfillment(of: [transformStarted], timeout: 2.0)
+
+        // SwiftUI propagates `isTransformingImage == true` into CropAreaNSView.
+        let deadline = Date(timeIntervalSinceNow: 1.0)
+        while Date() < deadline && !cropNSView.isInteractionDisabled {
+            hostingView.layoutSubtreeIfNeeded()
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(coordinator.isTransformingImage)
+        XCTAssertTrue(cropNSView.isInteractionDisabled)
+
+        // Dragging crop handles while transforming must be ignored.
+        let rectBeforeDrag = cropNSView.cropRect
+        let down = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: NSPoint(x: 240, y: 120),
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 1,
+            clickCount: 1,
+            pressure: 1
+        ))
+        let drag = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDragged,
+            location: NSPoint(x: 280, y: 90),
+            modifierFlags: [],
+            timestamp: 0.01,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 2,
+            clickCount: 1,
+            pressure: 1
+        ))
+        cropNSView.mouseDown(with: down)
+        cropNSView.mouseDragged(with: drag)
+        XCTAssertFalse(cropNSView.isDragging)
+        XCTAssertEqual(cropNSView.cropRect, rectBeforeDrag)
+
+        // Return (commit) is ignored while transforming, whereas Escape (cancel) remains active.
+        let returnKey = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0.02,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "\r",
+            charactersIgnoringModifiers: "\r",
+            isARepeat: false,
+            keyCode: 36
+        ))
+        cropNSView.keyDown(with: returnKey)
+        XCTAssertFalse(didCommit)
+
+        // Simulate an intervening edit landing while transform is in flight: cropEditRevision bumps
+        // so the late completion MUST be discarded instead of overwriting the user's crop.
+        coordinator.recordUserCropEdit()
+        await gate.open()
+        try await Task.sleep(nanoseconds: 120_000_000)
+        XCTAssertFalse(coordinator.isTransformingImage)
+        XCTAssertNil(appliedResult, "Stale transform result must be discarded when cropEditRevision changed")
+
+        // Verify Escape cancellation works even while a transform is running.
+        let cancelGate = AsyncGate()
+        let cancelStarted = expectation(description: "second transform started")
+        let cancelCoordinator = CropTransformCoordinator { _, _ in
+            cancelStarted.fulfill()
+            await cancelGate.wait()
+            return rotatedImage
+        }
+        var secondApplied = false
+        cancelCoordinator.startTransform(
+            .flipHorizontal,
+            canTransformImage: true,
+            inputImage: image,
+            inputSize: CGSize(width: 400, height: 300),
+            inputCropRect: initialCrop
+        ) { _, _ in
+            secondApplied = true
+        }
+        await fulfillment(of: [cancelStarted], timeout: 2.0)
+
+        let escKey = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0.03,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "\u{1B}",
+            charactersIgnoringModifiers: "\u{1B}",
+            isARepeat: false,
+            keyCode: 53
+        ))
+        cropNSView.keyDown(with: escKey)
+        XCTAssertTrue(didCancel)
+
+        cancelCoordinator.cancelPendingTransform()
+        await cancelGate.open()
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertFalse(secondApplied)
     }
 
     // MARK: - P2-Ann-2: CropAreaNSView Redundant Invalidation & Sub-pixel Guard

@@ -20,6 +20,8 @@ struct AnnotationEditorView: View {
     let onDragStarted: () -> Void
     let onDragEnded: () -> Void
     let onCancel: () -> Void
+    /// Internal test seam allowing tests to invoke `applyPreset(_:)` directly.
+    var onRegisterPresetApplier: ((@escaping (AnnotationStylePreset) -> Void) -> Void)? = nil
 
     /// The working image shown in the canvas. Starts equal to the incoming
     /// `sourceImage` and is swapped if a crop commit includes a rotate or flip.
@@ -44,7 +46,8 @@ struct AnnotationEditorView: View {
         onPin: @escaping (CGImage) -> Void,
         onDragStarted: @escaping () -> Void,
         onDragEnded: @escaping () -> Void,
-        onCancel: @escaping () -> Void
+        onCancel: @escaping () -> Void,
+        onRegisterPresetApplier: ((@escaping (AnnotationStylePreset) -> Void) -> Void)? = nil
     ) {
         self.document = document
         self.sourceAppName = sourceAppName
@@ -59,6 +62,7 @@ struct AnnotationEditorView: View {
         self.onDragStarted = onDragStarted
         self.onDragEnded = onDragEnded
         self.onCancel = onCancel
+        self.onRegisterPresetApplier = onRegisterPresetApplier
         self._sourceImage = State(initialValue: sourceImage)
         self._cachedDragFallbackImage = State(
             initialValue: AnnotationDragController.makeDragThumbnail(from: sourceImage)
@@ -153,7 +157,7 @@ struct AnnotationEditorView: View {
     @State private var externalRedrawRevision = 0
     /// Targeted local invalidations for external style/selection edits.
     @State private var localInvalidation: AnnotationLocalInvalidation?
-    @State private var localInvalidationToken = 0
+    @State private var invalidationMailbox = AnnotationInvalidationMailbox()
     @State private var isAdjustingSizeSlider = false
     @State private var zoomScale: CGFloat
     @State private var canvasViewportSize: CGSize = .zero
@@ -368,6 +372,7 @@ struct AnnotationEditorView: View {
             exportController.markActive()
             dragController.markActive()
             ocrLoader.markActive()
+            onRegisterPresetApplier?(applyPreset)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { notification in
             if exportController.handleWindowWillClose(notification.object as? NSWindow) {
@@ -427,10 +432,16 @@ struct AnnotationEditorView: View {
     }
 
     private func clearSelectionLocally() {
-        let previousBounds = document.selectedObject?.bounds
+        let previousDynamicBounds = document.selectedObject.map {
+            AnnotationCanvasNSView.interactiveBounds(
+                for: $0,
+                isSelected: true,
+                zoomScale: zoomScale
+            )
+        }
         document.clearSelection()
-        guard let previousBounds else { return }
-        emitLocalInvalidation(dynamicPrevious: previousBounds)
+        guard let previousDynamicBounds else { return }
+        emitLocalInvalidation(dynamicPrevious: previousDynamicBounds)
     }
 
     private func emitLocalInvalidation(
@@ -438,16 +449,16 @@ struct AnnotationEditorView: View {
         staticCurrent: CGRect? = nil,
         dynamicPrevious: CGRect? = nil,
         dynamicCurrent: CGRect? = nil,
-        requiresFullStaticCanvas: Bool = false
+        requiresFullStaticCanvas: Bool = false,
+        requiresFullDynamicCanvas: Bool = false
     ) {
-        localInvalidationToken += 1
-        localInvalidation = AnnotationLocalInvalidation(
-            token: localInvalidationToken,
+        localInvalidation = invalidationMailbox.enqueue(
             staticPrevious: staticPrevious,
             staticCurrent: staticCurrent,
             dynamicPrevious: dynamicPrevious,
             dynamicCurrent: dynamicCurrent,
-            requiresFullStaticCanvas: requiresFullStaticCanvas
+            requiresFullStaticCanvas: requiresFullStaticCanvas,
+            requiresFullDynamicCanvas: requiresFullDynamicCanvas
         )
     }
 
@@ -613,6 +624,7 @@ struct AnnotationEditorView: View {
             onTextEditingStarted: handleTextEditingStarted,
             onTextEditingEnded: handleTextEditingEnded,
             localInvalidation: localInvalidation,
+            invalidationMailbox: invalidationMailbox,
             isAdjustingStyle: isAdjustingSizeSlider
         )
         .frame(width: canvasRect.width * zoomScale, height: canvasRect.height * zoomScale)
@@ -777,8 +789,9 @@ struct AnnotationEditorView: View {
     }
 
     private func applyPreset(_ preset: AnnotationStylePreset) {
-        // Switching tools deselects anyway; doing it first keeps a selection from being half restyled.
-        if preset.annotationTool != currentTool { document.clearSelection() }
+        // Switching tools deselects anyway; doing it first keeps a selection from being half restyled
+        // while still emitting the dynamic-layer invalidation for the deselected chrome.
+        if preset.annotationTool != currentTool { clearSelectionLocally() }
         currentColor = preset.color
         filled = preset.filled
         strokePattern = preset.pattern
@@ -900,7 +913,11 @@ struct AnnotationEditorView: View {
     private func updateSelectedStyle() {
         if let obj = document.selectedObject {
             let oldStaticBounds = AnnotationCanvasNSView.renderBounds(for: obj)
-            let oldDynamicBounds = obj.bounds
+            let oldDynamicBounds = AnnotationCanvasNSView.interactiveBounds(
+                for: obj,
+                isSelected: true,
+                zoomScale: zoomScale
+            )
             if let pixelate = obj as? PixelateObject {
                 pixelate.blockSize = lineWidth
                 pixelate.mode = redactionMode
@@ -917,7 +934,11 @@ struct AnnotationEditorView: View {
                 obj.style = currentStyle
             }
             let newStaticBounds = AnnotationCanvasNSView.renderBounds(for: obj)
-            let newDynamicBounds = obj.bounds
+            let newDynamicBounds = AnnotationCanvasNSView.interactiveBounds(
+                for: obj,
+                isSelected: true,
+                zoomScale: zoomScale
+            )
             editRevision += 1
             emitLocalInvalidation(
                 staticPrevious: oldStaticBounds,

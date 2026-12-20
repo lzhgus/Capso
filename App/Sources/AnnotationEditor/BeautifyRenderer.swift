@@ -71,16 +71,14 @@ enum BeautifyRenderer {
         if settings.shadowEnabled {
             ctx.setShadow(offset: CGSize(width: 0, height: -6), blur: shadowRadius, color: NSColor.black.withAlphaComponent(0.25).cgColor)
             ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-            ctx.addPath(Path(roundedRect: imageRect, cornerRadius: cornerRadius, style: .continuous).cgPath)
-            ctx.clip()
-            // No y-flip: CGContext.draw(_:in:) already renders CGImages right-side-up
-            // in a bottom-left CGBitmapContext. (AnnotationRenderer does the same.)
-            ctx.draw(image, in: imageRect)
+        }
+        ctx.addPath(Path(roundedRect: imageRect, cornerRadius: cornerRadius, style: .continuous).cgPath)
+        ctx.clip()
+        // No y-flip: CGContext.draw(_:in:) already renders CGImages right-side-up
+        // in a bottom-left CGBitmapContext. (AnnotationRenderer does the same.)
+        ctx.draw(image, in: imageRect)
+        if settings.shadowEnabled {
             ctx.endTransparencyLayer()
-        } else {
-            ctx.addPath(Path(roundedRect: imageRect, cornerRadius: cornerRadius, style: .continuous).cgPath)
-            ctx.clip()
-            ctx.draw(image, in: imageRect)
         }
         ctx.restoreGState()
 

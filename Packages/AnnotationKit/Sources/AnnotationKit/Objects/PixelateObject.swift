@@ -292,9 +292,10 @@ public final class PixelateObject: AnnotationObject, @unchecked Sendable {
     ///   - isInteractive: When `true` and `mode == .blur`, reuses a cached low-resolution
     ///     pre-blurred full-source backdrop via O(1) clipped drawing so dragging/resizing incurs
     ///     zero per-frame `CIGaussianBlur` calls.
-    ///   - isAdjustingIntensity: When `true`, renders a quantized local-crop preview without
-    ///     populating the full-image `preblurredCache` or overwriting the exact `cachedRedacted`
-    ///     used by `copyForRendering()` and exports.
+    ///   - isAdjustingIntensity: When `true` and `mode == .blur`, renders a quantized local-crop
+    ///     preview without populating the full-image `preblurredCache` or overwriting the exact
+    ///     `cachedRedacted` used by `copyForRendering()` and exports. `.pixelate` stays exact
+    ///     because downsampling is cheap and 4px quantization would cause visible slider jumps.
     public func renderWithSource(
         in ctx: CGContext,
         sourceImage: CGImage,
@@ -320,33 +321,31 @@ public final class PixelateObject: AnnotationObject, @unchecked Sendable {
         let cropRect = Self.normalizedCropRect(rect, imageBounds: imageBounds)
         guard !cropRect.isEmpty else { return }
 
-        if isAdjustingIntensity {
+        if isAdjustingIntensity && mode == .blur {
             let previewBlockSize = Self.quantizedInteractiveSliderBlockSize(blockSize)
             let previewImage: CGImage?
             if let cached = cacheLock.withLock({ sliderPreviewCache }),
                cached.sourceImage === sourceImage,
                cached.cropRect == cropRect,
                cached.blockSize == previewBlockSize,
-               cached.mode == mode {
+               cached.mode == .blur {
                 previewImage = cached.image
             } else if let cropped = sourceImage.cropping(to: cropRect),
                       let generated = Self.makeRedactedImage(
                           from: cropped,
                           blockSize: previewBlockSize,
-                          mode: mode,
-                          maxWorkDivisor: mode == .blur ? 8 : 4
+                          mode: .blur,
+                          maxWorkDivisor: 8
                       ) {
                 let entry = CacheEntry(
                     sourceImage: sourceImage,
                     cropRect: cropRect,
                     blockSize: previewBlockSize,
-                    mode: mode,
+                    mode: .blur,
                     image: generated
                 )
                 cacheLock.withLock {
-                    if mode == .blur {
-                        _blurFilterInvocationCount += 1
-                    }
+                    _blurFilterInvocationCount += 1
                     sliderPreviewCache = entry
                 }
                 previewImage = generated

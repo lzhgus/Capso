@@ -17,6 +17,20 @@ final class CropAreaNSView: NSView {
             needsDisplay = true
         }
     }
+    /// When true (e.g. while a background rotate/flip transform is running),
+    /// freezes pointer drag/resize/create gestures and Return commit while
+    /// leaving Escape cancellation active.
+    var isInteractionDisabled: Bool = false {
+        didSet {
+            guard isInteractionDisabled != oldValue else { return }
+            if isInteractionDisabled {
+                activeHandle = nil
+                dragStartImagePoint = nil
+                dragStartRect = nil
+                needsDisplay = true
+            }
+        }
+    }
     /// Aspect ratio (width/height) to enforce during resize; nil for freeform.
     var aspectRatio: CGFloat?
     /// When true, snap to image edges unless ⌘ is held during the event.
@@ -239,6 +253,7 @@ final class CropAreaNSView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        guard !isInteractionDisabled else { return }
         window?.makeFirstResponder(self)
         let viewPoint = convert(event.locationInWindow, from: nil)
         let hit = handle(at: viewPoint)
@@ -256,6 +271,7 @@ final class CropAreaNSView: NSView {
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
         case 36, 76: // Return, keypad Enter
+            guard !isInteractionDisabled else { return }
             onCommitRequested?()
         case 53: // Escape
             onCancelRequested?()
@@ -265,7 +281,8 @@ final class CropAreaNSView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let handle = activeHandle,
+        guard !isInteractionDisabled,
+              let handle = activeHandle,
               let startPoint = dragStartImagePoint,
               let startRect = dragStartRect else { return }
 
@@ -300,6 +317,12 @@ final class CropAreaNSView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        guard !isInteractionDisabled else {
+            activeHandle = nil
+            dragStartImagePoint = nil
+            dragStartRect = nil
+            return
+        }
         // Emit the starting rect so the controller can record an undo entry
         // that reverses this gesture (not the per-tick intermediate states).
         if let startRect = dragStartRect, activeHandle != nil, startRect != cropRect {
