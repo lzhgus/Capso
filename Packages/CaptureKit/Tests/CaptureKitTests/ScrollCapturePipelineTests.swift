@@ -122,10 +122,12 @@ struct ScrollCapturePipelineTests {
         )
         let frames = Mutex([first, second])
         let output = Mutex<[Int?]>([])
+        let progressPreviews = Mutex<[CGImage?]>([])
         let controller = ScrollCaptureController(config: config) {
             frames.withLock { $0.isEmpty ? nil : $0.removeFirst() }
         }
         let worker = controller.start { progress in
+            progressPreviews.withLock { $0.append(progress.previewImage) }
             guard progress.frameCount == 2 else { return }
             controller.stop()
             if discard {
@@ -144,6 +146,9 @@ struct ScrollCapturePipelineTests {
         timeout.cancel()
         #expect(!worker.isCancelled)
         #expect(controller.currentPreviewImage != nil)
+        let receivedPreviews = progressPreviews.withLock { $0 }
+        #expect(receivedPreviews.count == 2)
+        #expect(receivedPreviews.allSatisfy { $0 != nil })
         #expect(output.withLock { $0 } == (discard ? [] : [first.height + 130]))
     }
 

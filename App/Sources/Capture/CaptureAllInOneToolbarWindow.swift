@@ -14,11 +14,14 @@ final class CaptureAllInOneToolbarWindow {
     private(set) weak var selectionOverlayView: AllInOneSelectionOverlayView?
     private(set) var toolbarWindow: NSPanel?
     private(set) var annotationOverlay: CaptureAllInOneAnnotationOverlay?
-    private var globalEscMonitor: Any?
-    private var localEscMonitor: Any?
-    private var localFlagsMonitor: Any?
-    private var globalSelectionMouseMonitor: Any?
-    private var localSelectionMouseMonitor: Any?
+    private var globalEscMonitor: OwnedEventMonitor?
+    private var localEscMonitor: OwnedEventMonitor?
+    private var localFlagsMonitor: OwnedEventMonitor?
+    private var globalSelectionMouseMonitor: OwnedEventMonitor?
+    private var localSelectionMouseMonitor: OwnedEventMonitor?
+    private var monitorSessionToken: UInt64 = 0
+    private var isMonitorSessionActive = false
+    var eventMonitorRegistrar = EventMonitorRegistrar.live
     private var screenLocalSelectionRect: CGRect
     private let toolbarState: CaptureAllInOneToolbarState
     private let presets: [CapturePreset.Choice]
@@ -71,6 +74,10 @@ final class CaptureAllInOneToolbarWindow {
     }
 
     func show(flush: Bool = true) {
+        if selectionOverlayWindow != nil || toolbarWindow != nil || annotationOverlay != nil {
+            close()
+        }
+
         let clamped = CaptureSelectionGeometry.move(
             screenLocalSelectionRect,
             by: .zero,
@@ -79,6 +86,9 @@ final class CaptureAllInOneToolbarWindow {
         screenLocalSelectionRect = alignedSelectionRect(clamped)
         fallbackToolbarEdge = nil
         updateToolbarState()
+
+        monitorSessionToken &+= 1
+        isMonitorSessionActive = true
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -102,12 +112,21 @@ final class CaptureAllInOneToolbarWindow {
         toolbarWindow?.ignoresMouseEvents = !enabled
         annotationOverlay?.setInteractionEnabled(enabled)
         if !enabled {
+            isMonitorSessionActive = false
+            monitorSessionToken &+= 1
             removeKeyboardMonitor()
             removeSelectionMouseMonitor()
+        } else if selectionOverlayWindow != nil {
+            monitorSessionToken &+= 1
+            isMonitorSessionActive = true
+            installKeyboardMonitor()
+            installSelectionMouseMonitorIfNeeded()
         }
     }
 
     func close() {
+        isMonitorSessionActive = false
+        monitorSessionToken &+= 1
         removeKeyboardMonitor()
         annotationOverlay?.close()
         annotationOverlay = nil
@@ -289,6 +308,11 @@ final class CaptureAllInOneToolbarWindow {
             in: screenLocalBounds
         )
         let aligned = alignedSelectionRect(clamped)
+        let rectChanged = aligned != screenLocalSelectionRect
+        if phase == .live && !rectChanged && annotationOverlay != nil {
+            return
+        }
+
         screenLocalSelectionRect = aligned
         if selectionOverlayView?.currentSelectionRect != aligned {
             selectionOverlayView?.setSelectionRect(aligned)
@@ -298,7 +322,15 @@ final class CaptureAllInOneToolbarWindow {
         let isLive = phase == .live
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        if !updateAnnotationOverlayIfPossible(isLiveDrag: isLive) {
+        if !rectChanged, let annotationOverlay {
+            annotationOverlay.repositionToolbar(
+                selectionRect: screenLocalSelectionRect,
+                isLiveDrag: isLive
+            )
+            if !isLive {
+                annotationOverlay.finishSelectionInteraction()
+            }
+        } else if !updateAnnotationOverlayIfPossible(isLiveDrag: isLive) {
             layoutFallbackToolbar(isLiveDrag: isLive)
         }
         CATransaction.commit()
@@ -306,8 +338,14 @@ final class CaptureAllInOneToolbarWindow {
     }
 
     private func updateToolbarState() {
-        toolbarState.width = max(1, Int(screenLocalSelectionRect.width.rounded()))
-        toolbarState.height = max(1, Int(screenLocalSelectionRect.height.rounded()))
+        let nextWidth = max(1, Int(screenLocalSelectionRect.width.rounded()))
+        let nextHeight = max(1, Int(screenLocalSelectionRect.height.rounded()))
+        if toolbarState.width != nextWidth {
+            toolbarState.width = nextWidth
+        }
+        if toolbarState.height != nextHeight {
+            toolbarState.height = nextHeight
+        }
     }
 
     func selectFullScreen() {
@@ -576,37 +614,50 @@ final class CaptureAllInOneToolbarWindow {
     }
 
     private func installKeyboardMonitor() {
-        globalEscMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        removeKeyboardMonitor()
+        let sessionToken = monitorSessionToken
+        let registrar = eventMonitorRegistrar
+
+        let globalEscToken = registrar.addGlobal(.keyDown) { [weak self] event in
             guard event.keyCode == 53 else { return }
-            Task { @MainActor in self?.onCancel?() }
+            Task { @MainActor in
+                guard let self,
+                      self.isMonitorSessionActive,
+                      self.monitorSessionToken == sessionToken else { return }
+                self.onCancel?()
+            }
         }
-        localEscMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
-            guard let self else { return event }
+        globalEscMonitor = OwnedEventMonitor(token: globalEscToken, remove: registrar.remove)
+
+        let localEscToken = registrar.addLocal([.keyDown, .keyUp]) { [weak self] event in
+            guard let self,
+                  self.isMonitorSessionActive,
+                  self.monitorSessionToken == sessionToken else { return event }
             return self.handleKeyboardEvent(event)
         }
+        localEscMonitor = OwnedEventMonitor(token: localEscToken, remove: registrar.remove)
+
         // The toolbar panel can be key while the selection is being dragged, so
         // route flags changes to the selection view here too. Double delivery
         // (view + monitor) is a no-op.
-        localFlagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
-            guard let self, self.owns(window: event.window) else { return event }
+        let localFlagsToken = registrar.addLocal(.flagsChanged) { [weak self] event in
+            guard let self,
+                  self.isMonitorSessionActive,
+                  self.monitorSessionToken == sessionToken,
+                  self.owns(window: event.window) else { return event }
             self.selectionOverlayView?.handleFlagsChanged(event)
             return event
         }
+        localFlagsMonitor = OwnedEventMonitor(token: localFlagsToken, remove: registrar.remove)
     }
 
     private func removeKeyboardMonitor() {
-        if let globalEscMonitor {
-            NSEvent.removeMonitor(globalEscMonitor)
-            self.globalEscMonitor = nil
-        }
-        if let localEscMonitor {
-            NSEvent.removeMonitor(localEscMonitor)
-            self.localEscMonitor = nil
-        }
-        if let localFlagsMonitor {
-            NSEvent.removeMonitor(localFlagsMonitor)
-            self.localFlagsMonitor = nil
-        }
+        globalEscMonitor?.invalidate()
+        globalEscMonitor = nil
+        localEscMonitor?.invalidate()
+        localEscMonitor = nil
+        localFlagsMonitor?.invalidate()
+        localFlagsMonitor = nil
     }
 
     private func handleKeyboardEvent(_ event: NSEvent) -> NSEvent? {
@@ -682,36 +733,47 @@ final class CaptureAllInOneToolbarWindow {
     }
 
     private func installSelectionMouseMonitorIfNeeded() {
+        removeSelectionMouseMonitor()
         guard frozenImage != nil else { return }
 
+        let sessionToken = monitorSessionToken
+        let registrar = eventMonitorRegistrar
         let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDown, .leftMouseDragged, .leftMouseUp]
-        globalSelectionMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] _ in
+        let globalMouseToken = registrar.addGlobal(mask) { [weak self] _ in
             if Thread.isMainThread {
                 MainActor.assumeIsolated {
-                    self?.updateSelectionMouseHandling()
+                    guard let self,
+                          self.isMonitorSessionActive,
+                          self.monitorSessionToken == sessionToken else { return }
+                    self.updateSelectionMouseHandling()
                 }
             } else {
                 Task { @MainActor [weak self] in
-                    self?.updateSelectionMouseHandling()
+                    guard let self,
+                          self.isMonitorSessionActive,
+                          self.monitorSessionToken == sessionToken else { return }
+                    self.updateSelectionMouseHandling()
                 }
             }
         }
-        localSelectionMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
-            self?.updateSelectionMouseHandling()
+        globalSelectionMouseMonitor = OwnedEventMonitor(token: globalMouseToken, remove: registrar.remove)
+
+        let localMouseToken = registrar.addLocal(mask) { [weak self] event in
+            guard let self,
+                  self.isMonitorSessionActive,
+                  self.monitorSessionToken == sessionToken else { return event }
+            self.updateSelectionMouseHandling()
             return event
         }
+        localSelectionMouseMonitor = OwnedEventMonitor(token: localMouseToken, remove: registrar.remove)
         updateSelectionMouseHandling()
     }
 
     private func removeSelectionMouseMonitor() {
-        if let globalSelectionMouseMonitor {
-            NSEvent.removeMonitor(globalSelectionMouseMonitor)
-            self.globalSelectionMouseMonitor = nil
-        }
-        if let localSelectionMouseMonitor {
-            NSEvent.removeMonitor(localSelectionMouseMonitor)
-            self.localSelectionMouseMonitor = nil
-        }
+        globalSelectionMouseMonitor?.invalidate()
+        globalSelectionMouseMonitor = nil
+        localSelectionMouseMonitor?.invalidate()
+        localSelectionMouseMonitor = nil
     }
 
     private func updateSelectionMouseHandling() {
@@ -1046,6 +1108,22 @@ final class AllInOneSelectionOverlayView: NSView {
     internal var dimBackdropLayer: CAShapeLayer { dimLayer }
     internal var selectionOuterBorderLayer: CALayer { outerBorderLayer }
     internal var selectionInnerBorderLayer: CALayer { innerBorderLayer }
+    internal var selectionHandleLayers: [CAShapeLayer] { handleLayers }
+
+    private static let handleDiameter: CGFloat = 7
+    private static let handleBounds = CGRect(origin: .zero, size: CGSize(width: handleDiameter, height: handleDiameter))
+    private static let handleCirclePath = CGPath(ellipseIn: handleBounds, transform: nil)
+    private let dimensionHUDFont = NSFont.safeMonospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+    private lazy var dimensionHUDAttributes: [NSAttributedString.Key: Any] = [
+        .font: dimensionHUDFont,
+        .foregroundColor: NSColor.white,
+    ]
+    private var cachedDimensionHUDText: String?
+    private var cachedDimensionHUDTextSize: CGSize = .zero
+    private var cachedDimensionHUDSize: CGSize = .zero
+    private var cachedDimensionHUDAttributedString: NSAttributedString?
+    private var cachedDimensionPillSize: CGSize = .zero
+
     private let minSelectionSize: CGSize
     private var activePreset: CapturePreset
     private let hitSlop: CGFloat = 26
@@ -1185,6 +1263,9 @@ final class AllInOneSelectionOverlayView: NSView {
         rootLayer.addSublayer(dimensionTextLayer)
 
         for handleLayer in handleLayers {
+            handleLayer.bounds = Self.handleBounds
+            handleLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+            handleLayer.path = Self.handleCirclePath
             handleLayer.fillColor = NSColor.white.cgColor
             handleLayer.strokeColor = NSColor.black.withAlphaComponent(0.65).cgColor
             handleLayer.lineWidth = 1
@@ -1192,6 +1273,7 @@ final class AllInOneSelectionOverlayView: NSView {
             handleLayer.shadowOpacity = 1
             handleLayer.shadowRadius = 4
             handleLayer.shadowOffset = .zero
+            handleLayer.shadowPath = Self.handleCirclePath
             handleLayer.actions = Self.disabledLayerActions
             rootLayer.addSublayer(handleLayer)
         }
@@ -1499,7 +1581,9 @@ final class AllInOneSelectionOverlayView: NSView {
             }
         }
 
-        selectionRect = alignSelectionRect?(rawRect) ?? rawRect
+        let alignedRect = alignSelectionRect?(rawRect) ?? rawRect
+        guard alignedRect != selectionRect else { return }
+        selectionRect = alignedRect
         onSelectionPreviewChanged?(selectionRect)
     }
 
@@ -1634,11 +1718,11 @@ final class AllInOneSelectionOverlayView: NSView {
                 continue
             }
             let center = point(for: handles[index], in: rect)
-            let handleRect = CGRect(x: center.x - 3.5, y: center.y - 3.5, width: 7, height: 7)
             handleLayer.isHidden = false
-            handleLayer.frame = bounds
-            handleLayer.path = CGPath(ellipseIn: handleRect, transform: nil)
-            handleLayer.contentsScale = backingScale
+            handleLayer.position = center
+            if handleLayer.contentsScale != backingScale {
+                handleLayer.contentsScale = backingScale
+            }
         }
     }
 
@@ -1665,36 +1749,54 @@ final class AllInOneSelectionOverlayView: NSView {
 
     private func syncDimensionHUDLayers(selectionRect: CGRect, backingScale: CGFloat) {
         let text = CaptureDimensions.selection(selectionRect.size)
-        let font = NSFont.safeMonospacedDigitSystemFont(ofSize: 12, weight: .semibold)
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: NSColor.white,
-        ]
-        let textSize = (text as NSString).size(withAttributes: attributes)
         let horizontalPadding: CGFloat = 8
         let verticalPadding: CGFloat = 5
-        let hudSize = CGSize(
-            width: ceil(textSize.width + horizontalPadding * 2),
-            height: ceil(textSize.height + verticalPadding * 2)
-        )
+        let textChanged = text != cachedDimensionHUDText
+        if textChanged {
+            let textSize = (text as NSString).size(withAttributes: dimensionHUDAttributes)
+            cachedDimensionHUDText = text
+            cachedDimensionHUDTextSize = textSize
+            cachedDimensionHUDSize = CGSize(
+                width: ceil(textSize.width + horizontalPadding * 2),
+                height: ceil(textSize.height + verticalPadding * 2)
+            )
+            cachedDimensionHUDAttributedString = NSAttributedString(
+                string: text,
+                attributes: dimensionHUDAttributes
+            )
+            dimensionTextLayer.string = cachedDimensionHUDAttributedString
+        }
+
+        let textSize = cachedDimensionHUDTextSize
+        let hudSize = cachedDimensionHUDSize
         let origin = CaptureSelectionChromeLayout.dimensionHUDOrigin(
             selectionRect: selectionRect,
             hudSize: hudSize,
             in: bounds
         )
-        let hudRect = CGRect(origin: origin, size: hudSize)
 
-        dimensionPillLayer.frame = bounds
-        dimensionPillLayer.path = CGPath(
-            roundedRect: hudRect,
-            cornerWidth: 6,
-            cornerHeight: 6,
-            transform: nil
+        if cachedDimensionPillSize != hudSize {
+            cachedDimensionPillSize = hudSize
+            let pillBounds = CGRect(origin: .zero, size: hudSize)
+            dimensionPillLayer.bounds = pillBounds
+            dimensionPillLayer.path = CGPath(
+                roundedRect: pillBounds,
+                cornerWidth: 6,
+                cornerHeight: 6,
+                transform: nil
+            )
+        }
+        dimensionPillLayer.position = CGPoint(
+            x: origin.x + hudSize.width / 2,
+            y: origin.y + hudSize.height / 2
         )
-        dimensionPillLayer.contentsScale = backingScale
+        if dimensionPillLayer.contentsScale != backingScale {
+            dimensionPillLayer.contentsScale = backingScale
+        }
 
-        dimensionTextLayer.string = NSAttributedString(string: text, attributes: attributes)
-        dimensionTextLayer.contentsScale = backingScale
+        if dimensionTextLayer.contentsScale != backingScale {
+            dimensionTextLayer.contentsScale = backingScale
+        }
         dimensionTextLayer.frame = CGRect(
             x: origin.x + horizontalPadding,
             y: origin.y + floor((hudSize.height - textSize.height) / 2),

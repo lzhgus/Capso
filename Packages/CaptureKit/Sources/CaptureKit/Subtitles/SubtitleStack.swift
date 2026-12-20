@@ -36,23 +36,50 @@ public struct SubtitleStack: Sendable {
         return crop
     }
 
+    public var maxHeight: Int {
+        guard firstFrame.width > 0 else { return 0 }
+        return min(30_000, 64_000_000 / firstFrame.width)
+    }
+
+    public func validateCanAppend(cropHeight: Int) throws {
+        guard cropHeight > 0 else { throw Failure.invalidFrame }
+        // Match the scroll capture height cap and bound the RGBA canvas on wide displays.
+        guard height + cropHeight <= maxHeight else {
+            throw Failure.limitReached
+        }
+    }
+
     public mutating func append(frame: CGImage, rows: Range<Int>) throws {
         let crop = try crop(frame: frame, rows: rows)
         try appendCropped(crop)
     }
 
     mutating func appendCropped(_ crop: CGImage) throws {
-        // Match the scroll capture height cap and bound the RGBA canvas on wide displays.
-        guard height + crop.height <= min(30_000, 64_000_000 / firstFrame.width) else {
-            throw Failure.limitReached
-        }
+        try validateCanAppend(cropHeight: crop.height)
+        let strip = try Self.makeCompactStrip(from: crop, colorSpace: firstFrame.colorSpace)
+        try appendPreparedStrip(strip)
+    }
 
-        // A CGImage crop retains the whole source buffer. Store a compact copy.
-        let context = try makeContext(height: crop.height)
+    /// Creates a tightly-sized compact copy of `crop` so it does not retain the
+    /// full source frame buffer. Safe to run off the main actor.
+    nonisolated static func makeCompactStrip(
+        from crop: CGImage,
+        colorSpace: CGColorSpace?
+    ) throws -> Strip {
+        guard crop.width > 0, crop.height > 0 else { throw Failure.invalidFrame }
+        let context = try makeContext(width: crop.width, height: crop.height, colorSpace: colorSpace)
         context.draw(crop, in: CGRect(x: 0, y: 0, width: crop.width, height: crop.height))
         guard let strip = context.makeImage() else { throw Failure.renderingFailed }
-        strips.append(Strip(image: strip))
-        height += strip.height
+        return Strip(image: strip)
+    }
+
+    mutating func appendPreparedStrip(_ strip: Strip) throws {
+        guard strip.image.width == firstFrame.width, strip.image.height > 0 else {
+            throw Failure.invalidFrame
+        }
+        try validateCanAppend(cropHeight: strip.image.height)
+        strips.append(strip)
+        height += strip.image.height
     }
 
     public mutating func move(id: UUID, by offset: Int) {
@@ -87,9 +114,17 @@ public struct SubtitleStack: Sendable {
     }
 
     private func makeContext(height: Int) throws -> CGContext {
-        let space = firstFrame.colorSpace.flatMap { $0.model == .rgb ? $0 : nil }
+        try Self.makeContext(width: firstFrame.width, height: height, colorSpace: firstFrame.colorSpace)
+    }
+
+    private nonisolated static func makeContext(
+        width: Int,
+        height: Int,
+        colorSpace: CGColorSpace?
+    ) throws -> CGContext {
+        let space = colorSpace.flatMap { $0.model == .rgb ? $0 : nil }
         guard let context = CGContext(
-            data: nil, width: firstFrame.width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
             space: space ?? CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         ) else { throw Failure.renderingFailed }

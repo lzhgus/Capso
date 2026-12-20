@@ -1249,4 +1249,124 @@ final class CaptureOverlayInteractionTests: XCTestCase {
             keyCode: keyCode
         ))
     }
+
+    // MARK: - P2-Capture-3: Idempotent event monitor installation and single-remove ownership
+
+    func testCaptureOverlayWindowEventMonitorsAreIdempotentAndRemovedExactlyOnce() async throws {
+        let (settings, suiteName) = makeSettings()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+
+        var nextTokenID = 0
+        var activeTokens = Set<Int>()
+        var duplicateRemoveCount = 0
+        var capturedGlobalKeyHandler: ((NSEvent) -> Void)?
+
+        let registrar = EventMonitorRegistrar(
+            addGlobal: { mask, handler in
+                nextTokenID += 1
+                activeTokens.insert(nextTokenID)
+                if mask.contains(.keyDown) {
+                    capturedGlobalKeyHandler = handler
+                }
+                return nextTokenID
+            },
+            addLocal: { _, _ in
+                nextTokenID += 1
+                activeTokens.insert(nextTokenID)
+                return nextTokenID
+            },
+            remove: { token in
+                guard let id = token as? Int else { return }
+                if activeTokens.remove(id) == nil {
+                    duplicateRemoveCount += 1
+                }
+            }
+        )
+
+        let screen = try XCTUnwrap(NSScreen.main)
+        let window = CaptureOverlayWindow(
+            screen: screen,
+            settings: settings,
+            handlesGlobalKeyEvents: true
+        )
+        window.eventMonitorRegistrar = registrar
+
+        var cancelCount = 0
+        window.onCancelled = { cancelCount += 1 }
+
+        // Repeated activate() must remove prior monitors before reinstalling.
+        window.activate(mode: .area, makeKey: false)
+        let baselineCount = activeTokens.count
+        XCTAssertEqual(baselineCount, 4)
+
+        let firstGlobalHandler = try XCTUnwrap(capturedGlobalKeyHandler)
+        window.activate(mode: .area, makeKey: false)
+        XCTAssertEqual(activeTokens.count, baselineCount)
+        XCTAssertEqual(duplicateRemoveCount, 0)
+
+        // lockForHandoff -> deactivate -> deactivate must remove each token at most once.
+        window.lockForHandoff()
+        XCTAssertTrue(activeTokens.isEmpty)
+        window.deactivate()
+        window.deactivate()
+        XCTAssertEqual(duplicateRemoveCount, 0)
+
+        // Late queued global Escape callback from an ended session must not fire onCancelled.
+        firstGlobalHandler(try makeEscapeEvent(windowNumber: 0))
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(cancelCount, 0)
+    }
+
+    func testAllInOneToolbarWindowEventMonitorsAreIdempotentAndRemovedExactlyOnce() throws {
+        var nextTokenID = 0
+        var activeTokens = Set<Int>()
+        var duplicateRemoveCount = 0
+
+        let registrar = EventMonitorRegistrar(
+            addGlobal: { _, _ in
+                nextTokenID += 1
+                activeTokens.insert(nextTokenID)
+                return nextTokenID
+            },
+            addLocal: { _, _ in
+                nextTokenID += 1
+                activeTokens.insert(nextTokenID)
+                return nextTokenID
+            },
+            remove: { token in
+                guard let id = token as? Int else { return }
+                if activeTokens.remove(id) == nil {
+                    duplicateRemoveCount += 1
+                }
+            }
+        )
+
+        let screen = try XCTUnwrap(NSScreen.main)
+        let toolbar = CaptureAllInOneToolbarWindow(
+            selectionRect: CGRect(x: 100, y: 100, width: 200, height: 150),
+            screen: screen,
+            presets: [.freeform],
+            activePreset: .freeform,
+            frozenImage: nil
+        )
+        toolbar.eventMonitorRegistrar = registrar
+        defer { toolbar.close() }
+
+        toolbar.show()
+        let activeAfterFirstShow = activeTokens.count
+        XCTAssertEqual(activeAfterFirstShow, 3)
+
+        // Repeated show() closes previous session and keeps monitor count constant.
+        toolbar.show()
+        XCTAssertEqual(activeTokens.count, activeAfterFirstShow)
+        XCTAssertEqual(duplicateRemoveCount, 0)
+
+        toolbar.setInteractionEnabled(false)
+        XCTAssertTrue(activeTokens.isEmpty)
+
+        toolbar.close()
+        toolbar.close()
+        XCTAssertTrue(activeTokens.isEmpty)
+        XCTAssertEqual(duplicateRemoveCount, 0)
+    }
 }

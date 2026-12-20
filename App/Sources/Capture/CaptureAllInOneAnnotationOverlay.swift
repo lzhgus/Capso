@@ -108,10 +108,17 @@ final class CaptureAllInOneAnnotationOverlay {
     private(set) var currentToolbarEdge: CaptureToolbarEdge?
     /// Exact width of the single-row main bar measured synchronously before first show.
     private var measuredMainBarWidth: CGFloat?
+    /// Cached toolbar content size reused during live drag when subbar visibility is unchanged.
+    private var cachedToolbarContentSize: CGSize?
+    private var cachedToolbarShowsSubbar: Bool?
     private var currentActions: CaptureAllInOneToolbarActions?
     private var layoutScheduled = false
+    /// Diagnostic counters for unit tests verifying drag fast paths.
+    internal private(set) var liveToolbarFastOriginMoveCountForTesting = 0
+    internal private(set) var fullToolbarLayoutPassCountForTesting = 0
     var additionalShortcutWindowCheck: ((NSWindow) -> Bool)?
     var onActiveToolChanged: ((AnnotationTool?) -> Void)?
+    var recognizeTextRegions: AllInOneAnnotationSession.HighlighterTextRecognizer?
 
     init(screen: NSScreen) {
         self.screen = screen
@@ -138,7 +145,8 @@ final class CaptureAllInOneAnnotationOverlay {
         let session = AllInOneAnnotationSession(
             sourceImage: sourceImage,
             displayScale: displayScale(for: sourceImage, selectionRect: selectionRect),
-            actions: actions
+            actions: actions,
+            recognizeTextRegions: recognizeTextRegions ?? AllInOneAnnotationSession.defaultTextRecognizer
         )
         session.onRequestCanvasFocus = { [weak self] in
             self?.focusCanvas()
@@ -177,6 +185,8 @@ final class CaptureAllInOneAnnotationOverlay {
         toolbarSelectionRect = selectionRect
         currentToolbarEdge = nil
         measuredMainBarWidth = nil
+        cachedToolbarContentSize = nil
+        cachedToolbarShowsSubbar = nil
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -207,8 +217,8 @@ final class CaptureAllInOneAnnotationOverlay {
         }
 
         guard let session else { return }
-        if let currentActions {
-            session.actions = currentActions
+        if let actions {
+            session.actions = actions
         }
         let objectOffset = objectOffset(
             from: previousSelectionRect,
@@ -222,10 +232,20 @@ final class CaptureAllInOneAnnotationOverlay {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
 
+        let canvasView: AnnotationCanvasNSView?
+        if let canvasWindow {
+            canvasView = cachedCanvasNSView ?? canvasWindow.contentView?.firstSubview(of: AnnotationCanvasNSView.self)
+            cachedCanvasNSView = canvasView
+        } else {
+            canvasView = nil
+        }
+
         session.replaceSourceImage(
             sourceImage,
             displayScale: newScale,
-            objectOffset: objectOffset
+            objectOffset: objectOffset,
+            isLiveDrag: isLiveDrag,
+            syncedCanvasDirectly: canvasView != nil
         )
         canvasSelectionRect = selectionRect
         canvasCropOrigin = cropOrigin
@@ -236,8 +256,6 @@ final class CaptureAllInOneAnnotationOverlay {
             if !Self.framesApproximatelyEqual(canvasWindow.frame, newCanvasFrame, tolerance: 0.01) {
                 canvasWindow.setFrame(newCanvasFrame, display: false)
             }
-            let canvasView = cachedCanvasNSView ?? canvasWindow.contentView?.firstSubview(of: AnnotationCanvasNSView.self)
-            cachedCanvasNSView = canvasView
             canvasView?.syncSourceImageAndZoom(sourceImage, zoomScale: newScale)
             canvasWindow.displayIfNeeded()
         }
@@ -251,6 +269,10 @@ final class CaptureAllInOneAnnotationOverlay {
         }
 
         CATransaction.commit()
+    }
+
+    func finishSelectionInteraction() {
+        session?.finishSelectionInteraction()
     }
 
     func updateActions(_ actions: CaptureAllInOneToolbarActions) {
@@ -282,6 +304,8 @@ final class CaptureAllInOneAnnotationOverlay {
         toolbarSelectionRect = nil
         currentToolbarEdge = nil
         measuredMainBarWidth = nil
+        cachedToolbarContentSize = nil
+        cachedToolbarShowsSubbar = nil
     }
 
     func renderImage(afterCommit completion: @escaping (CGImage?) -> Void) {
@@ -328,7 +352,8 @@ final class CaptureAllInOneAnnotationOverlay {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
 
         let hostingView = AllInOneCanvasHostingView(rootView: AllInOneAnnotationCanvasView(
-            session: session
+            session: session,
+            canvasGeometry: session.canvasGeometry
         ))
         hostingView.frame = CGRect(origin: .zero, size: frame.size)
         panel.contentView = hostingView
@@ -379,8 +404,12 @@ final class CaptureAllInOneAnnotationOverlay {
             for: selectionRect,
             hostingView: hostingView,
             isLiveDrag: false,
-            lockEdge: false
+            lockEdge: false,
+            contentSizeOverride: nil
         )
+        let showsSubbar = session.showsSubbar
+        cachedToolbarContentSize = intrinsicContentSize(hostingView: hostingView, showsSubbar: showsSubbar)
+        cachedToolbarShowsSubbar = showsSubbar
         currentToolbarEdge = initialPlacement.edge
         session.subbarPointsUp = initialPlacement.subbarPointsUp
         session.mainBarLeadInContent = initialPlacement.mainBarLeadInContent
@@ -431,32 +460,60 @@ final class CaptureAllInOneAnnotationOverlay {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
 
-        if let contentView = toolbarWindow.contentView {
-            contentView.needsLayout = true
-            contentView.layoutSubtreeIfNeeded()
+        let showsSubbar = session?.showsSubbar ?? false
+        let contentSize: CGSize
+        if isLiveDrag,
+           let cachedSize = cachedToolbarContentSize,
+           cachedToolbarShowsSubbar == showsSubbar {
+            contentSize = cachedSize
+        } else {
+            if let contentView = toolbarWindow.contentView {
+                contentView.needsLayout = true
+                contentView.layoutSubtreeIfNeeded()
+            }
+            let measured = intrinsicContentSize(hostingView: toolbarWindow.contentView, showsSubbar: showsSubbar)
+            cachedToolbarContentSize = measured
+            cachedToolbarShowsSubbar = showsSubbar
+            contentSize = measured
         }
 
         let placement = toolbarPlacement(
             for: selectionRect,
             hostingView: toolbarWindow.contentView,
             isLiveDrag: isLiveDrag,
-            lockEdge: lockEdge
+            lockEdge: lockEdge,
+            contentSizeOverride: contentSize
         )
         currentToolbarEdge = placement.edge
+        var appearanceChanged = false
         if let session {
             if session.subbarPointsUp != placement.subbarPointsUp {
                 session.subbarPointsUp = placement.subbarPointsUp
+                appearanceChanged = true
             }
             if abs(session.mainBarLeadInContent - placement.mainBarLeadInContent) > 0.5 {
                 session.mainBarLeadInContent = placement.mainBarLeadInContent
+                appearanceChanged = true
             }
         }
 
-        if !Self.framesApproximatelyEqual(toolbarWindow.frame, placement.panelFrame, tolerance: 0.25) {
+        let currentFrame = toolbarWindow.frame
+        let sizeChanged = abs(currentFrame.size.width - placement.panelFrame.size.width) > 0.25
+            || abs(currentFrame.size.height - placement.panelFrame.size.height) > 0.25
+        let originChanged = abs(currentFrame.origin.x - placement.panelFrame.origin.x) > 0.25
+            || abs(currentFrame.origin.y - placement.panelFrame.origin.y) > 0.25
+
+        if isLiveDrag && !sizeChanged && !appearanceChanged {
+            if originChanged {
+                toolbarWindow.setFrameOrigin(placement.panelFrame.origin)
+                liveToolbarFastOriginMoveCountForTesting += 1
+            }
+        } else if sizeChanged || originChanged || appearanceChanged {
             toolbarWindow.setFrame(placement.panelFrame, display: false)
             toolbarWindow.contentView?.frame = CGRect(origin: .zero, size: placement.panelFrame.size)
             toolbarWindow.contentView?.layoutSubtreeIfNeeded()
             toolbarWindow.displayIfNeeded()
+            fullToolbarLayoutPassCountForTesting += 1
         }
 
         CATransaction.commit()
@@ -508,7 +565,8 @@ final class CaptureAllInOneAnnotationOverlay {
         for selectionRect: CGRect,
         hostingView: NSView?,
         isLiveDrag: Bool,
-        lockEdge: Bool
+        lockEdge: Bool,
+        contentSizeOverride: CGSize?
     ) -> CaptureUnifiedToolbarPlacement {
         let globalRect = CGRect(
             x: screen.frame.minX + selectionRect.minX,
@@ -517,7 +575,7 @@ final class CaptureAllInOneAnnotationOverlay {
             height: selectionRect.height
         )
         let showsSubbar = session?.showsSubbar ?? false
-        let contentSize = intrinsicContentSize(hostingView: hostingView, showsSubbar: showsSubbar)
+        let contentSize = contentSizeOverride ?? intrinsicContentSize(hostingView: hostingView, showsSubbar: showsSubbar)
         let mainWidth = measuredMainBarWidth ?? contentSize.width
 
         return CaptureChromeLayout.unifiedToolbarPlacement(
@@ -640,10 +698,38 @@ private final class AllInOneAnnotationToolbarHostingView<Content: View>: NSHosti
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
+// MARK: - High-Frequency Canvas Geometry State
+
+/// Isolates high-frequency selection drag geometry (`sourceImage`, `displayScale`,
+/// `textRegions`) from `AllInOneAnnotationSession` so moving/resizing the selection
+/// does not invalidate `AllInOneUnifiedToolbarView`.
+@MainActor
+final class AllInOneCanvasGeometryState: ObservableObject {
+    @Published var sourceImage: CGImage
+    @Published var displayScale: CGFloat
+    @Published var textRegions: [CGRect] = []
+    @Published var canvasRefreshTrigger = 0
+
+    init(sourceImage: CGImage, displayScale: CGFloat) {
+        self.sourceImage = sourceImage
+        self.displayScale = displayScale
+    }
+}
+
 // MARK: - Session State
 
 @MainActor
 final class AllInOneAnnotationSession: ObservableObject {
+    typealias HighlighterTextRecognizer = @Sendable (CGImage) async throws -> [CGRect]
+
+    static let defaultTextRecognizer: HighlighterTextRecognizer = { image in
+        try await OCRProcessFallback.recognize(
+            image: image,
+            level: .fast,
+            detectURLs: false
+        ).map(\.boundingBox)
+    }
+
     private enum DefaultsKey {
         static let lastTool = "annotationLastTool"
         static let lastColor = "annotationLastColor"
@@ -661,8 +747,31 @@ final class AllInOneAnnotationSession: ObservableObject {
         static let textStroke = "annotationTextStrokeEnabled"
     }
 
-    @Published var sourceImage: CGImage
-    @Published var displayScale: CGFloat
+    let canvasGeometry: AllInOneCanvasGeometryState
+
+    var sourceImage: CGImage {
+        get { canvasGeometry.sourceImage }
+        set { canvasGeometry.sourceImage = newValue }
+    }
+
+    var displayScale: CGFloat {
+        get { canvasGeometry.displayScale }
+        set {
+            if abs(canvasGeometry.displayScale - newValue) > 1e-6 {
+                canvasGeometry.displayScale = newValue
+            }
+        }
+    }
+
+    var textRegions: [CGRect] {
+        get { canvasGeometry.textRegions }
+        set {
+            if canvasGeometry.textRegions != newValue {
+                canvasGeometry.textRegions = newValue
+            }
+        }
+    }
+
     /// `nil` means idle single-row state (dragging inside selection moves it directly).
     /// Non-nil activates that annotation tool.
     @Published var activeTool: AnnotationTool?
@@ -680,7 +789,6 @@ final class AllInOneAnnotationSession: ObservableObject {
     @Published var isEditingText = false
     @Published var refreshTrigger = 0
     @Published var commitEditingTrigger = 0
-    @Published var textRegions: [CGRect] = []
     @Published var subbarPointsUp = true
     @Published var mainBarLeadInContent: CGFloat = 0
     @Published var measuredMainBarWidth: CGFloat = 600
@@ -688,6 +796,13 @@ final class AllInOneAnnotationSession: ObservableObject {
     @Published var showsSizePopover = false
     @Published var actions: CaptureAllInOneToolbarActions?
     @Published private(set) var selectedObjectID: ObjectID?
+
+    private let recognizeTextRegions: HighlighterTextRecognizer
+    private var sourceImageVersion: UInt64 = 0
+    private var recognizedTextVersion: UInt64?
+    private var cachedRecognizedRegions: [CGRect] = []
+    private var ocrTask: Task<Void, Never>?
+    private var isInvalidated = false
 
     var isColorPopoverPresented = false
     var isSizePopoverPresented = false
@@ -770,34 +885,32 @@ final class AllInOneAnnotationSession: ObservableObject {
     init(
         sourceImage: CGImage,
         displayScale: CGFloat,
-        actions: CaptureAllInOneToolbarActions? = nil
+        actions: CaptureAllInOneToolbarActions? = nil,
+        initialTool: AnnotationTool? = nil,
+        recognizeTextRegions: @escaping HighlighterTextRecognizer = AllInOneAnnotationSession.defaultTextRecognizer
     ) {
-        self.sourceImage = sourceImage
-        self.displayScale = displayScale
+        self.canvasGeometry = AllInOneCanvasGeometryState(
+            sourceImage: sourceImage,
+            displayScale: displayScale
+        )
         self.actions = actions
+        self.recognizeTextRegions = recognizeTextRegions
         self.document = AnnotationDocument(imageSize: CGSize(width: sourceImage.width, height: sourceImage.height))
-        self.activeTool = nil
+        self.activeTool = initialTool
         self.slotSelections = Self.storedSlotSelections()
         self.currentColor = Self.storedColor()
         self.filled = UserDefaults.standard.bool(forKey: DefaultsKey.filled)
         self.textFillEnabled = UserDefaults.standard.bool(forKey: DefaultsKey.textFill)
         self.textOutlineEnabled = UserDefaults.standard.bool(forKey: DefaultsKey.textOutline)
         self.textStrokeEnabled = Self.storedTextStrokeEnabled()
-        self.lineWidth = Self.storedWidth(for: .rectangle)
+        self.lineWidth = Self.storedWidth(for: initialTool ?? .rectangle)
         self.textFontSize = Self.storedTextFontSize()
         self.strokePattern = Self.storedStrokePattern()
         self.arrowHead = Self.storedArrowHead()
         self.redactionMode = Self.storedRedactionMode()
 
-        Task { [weak self] in
-            guard let self else { return }
-            if let regions = try? await OCRProcessFallback.recognize(
-                image: sourceImage,
-                level: .fast,
-                detectURLs: false
-            ) {
-                self.textRegions = regions.map(\.boundingBox)
-            }
+        if initialTool == .highlighter {
+            requestHighlighterTextRegionsIfNeeded()
         }
     }
 
@@ -973,6 +1086,7 @@ final class AllInOneAnnotationSession: ObservableObject {
         showsColorPopover = false
         showsSizePopover = false
         detachColorPanel(orderOutIfElevated: true)
+        cancelTextRecognitionTask()
         activeTool = nil
         onActiveToolChanged?(nil)
         onRequestToolbarLayout?()
@@ -992,6 +1106,11 @@ final class AllInOneAnnotationSession: ObservableObject {
         activeTool = newTool
         lineWidth = Self.storedWidth(for: newTool)
         UserDefaults.standard.set(newTool.rawValue, forKey: DefaultsKey.lastTool)
+        if newTool == .highlighter {
+            requestHighlighterTextRegionsIfNeeded()
+        } else {
+            cancelTextRecognitionTask()
+        }
         onActiveToolChanged?(newTool)
         onRequestToolbarLayout?()
         onRequestCanvasFocus?()
@@ -1014,14 +1133,82 @@ final class AllInOneAnnotationSession: ObservableObject {
         onRequestToolbarLayout?()
     }
 
-    func replaceSourceImage(_ image: CGImage, displayScale: CGFloat, objectOffset: CGSize = .zero) {
-        sourceImage = image
-        self.displayScale = displayScale
+    func replaceSourceImage(
+        _ image: CGImage,
+        displayScale: CGFloat,
+        objectOffset: CGSize = .zero,
+        isLiveDrag: Bool = false,
+        syncedCanvasDirectly: Bool = false
+    ) {
+        sourceImageVersion &+= 1
+        cancelTextRecognitionTask()
+        recognizedTextVersion = nil
+        cachedRecognizedRegions = []
+        if !canvasGeometry.textRegions.isEmpty {
+            canvasGeometry.textRegions = []
+        }
+
+        canvasGeometry.sourceImage = image
+        if abs(canvasGeometry.displayScale - displayScale) > 1e-6 {
+            canvasGeometry.displayScale = displayScale
+        }
         document.updateImageSizePreservingObjects(
             size: CGSize(width: image.width, height: image.height),
             objectOffset: objectOffset
         )
-        refreshTrigger += 1
+        if !syncedCanvasDirectly {
+            canvasGeometry.canvasRefreshTrigger &+= 1
+        }
+        if !isLiveDrag, activeTool == .highlighter {
+            requestHighlighterTextRegionsIfNeeded()
+        }
+    }
+
+    func finishSelectionInteraction() {
+        if activeTool == .highlighter {
+            requestHighlighterTextRegionsIfNeeded()
+        }
+    }
+
+    private func cancelTextRecognitionTask() {
+        ocrTask?.cancel()
+        ocrTask = nil
+    }
+
+    private func requestHighlighterTextRegionsIfNeeded() {
+        guard !isInvalidated, activeTool == .highlighter else { return }
+        if recognizedTextVersion == sourceImageVersion {
+            if canvasGeometry.textRegions != cachedRecognizedRegions {
+                canvasGeometry.textRegions = cachedRecognizedRegions
+            }
+            return
+        }
+        guard ocrTask == nil else { return }
+
+        let targetVersion = sourceImageVersion
+        let image = canvasGeometry.sourceImage
+        let recognize = recognizeTextRegions
+        ocrTask = Task { [weak self] in
+            do {
+                try Task.checkCancellation()
+                let regions = try await recognize(image)
+                guard !Task.isCancelled,
+                      let self,
+                      !self.isInvalidated,
+                      self.sourceImageVersion == targetVersion else {
+                    return
+                }
+                self.ocrTask = nil
+                self.recognizedTextVersion = targetVersion
+                self.cachedRecognizedRegions = regions
+                if self.activeTool == .highlighter {
+                    self.textRegions = regions
+                }
+            } catch {
+                guard let self, self.sourceImageVersion == targetVersion else { return }
+                self.ocrTask = nil
+            }
+        }
     }
 
     func updateSelectedStyle() {
@@ -1103,6 +1290,8 @@ final class AllInOneAnnotationSession: ObservableObject {
     }
 
     func invalidate() {
+        isInvalidated = true
+        cancelTextRecognitionTask()
         exportController.invalidate()
     }
 
@@ -1233,11 +1422,12 @@ final class AllInOneAnnotationSession: ObservableObject {
 
 private struct AllInOneAnnotationCanvasView: View {
     @ObservedObject var session: AllInOneAnnotationSession
+    @ObservedObject var canvasGeometry: AllInOneCanvasGeometryState
 
     var body: some View {
         AnnotationCanvasView(
             document: session.document,
-            sourceImage: session.sourceImage,
+            sourceImage: canvasGeometry.sourceImage,
             currentTool: session.currentTool,
             currentStyle: session.currentStyle,
             redactionMode: session.redactionMode,
@@ -1245,9 +1435,9 @@ private struct AllInOneAnnotationCanvasView: View {
             textFillColor: session.textFillColor,
             textOutlineColor: session.textOutlineColor,
             textGlyphStrokeColor: session.textGlyphStrokeColor,
-            zoomScale: session.displayScale,
-            refreshTrigger: session.refreshTrigger,
-            textRegions: session.textRegions,
+            zoomScale: canvasGeometry.displayScale,
+            refreshTrigger: session.refreshTrigger &+ canvasGeometry.canvasRefreshTrigger,
+            textRegions: canvasGeometry.textRegions,
             commitEditingTrigger: session.commitEditingTrigger,
             isInteractionDisabled: session.isExporting,
             usesTransparentBackdrop: true,

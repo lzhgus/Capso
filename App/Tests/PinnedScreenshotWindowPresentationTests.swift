@@ -77,6 +77,55 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
         XCTAssertFalse(chrome.chromeView.isLocked)
     }
 
+    func testLockedPinPausesHoverTimerWhileHiddenAndResumesOnUnhide() throws {
+        let before = Set(NSApp.windows.map(ObjectIdentifier.init))
+        let pin = PinnedScreenshotController(
+            image: try makeImage(),
+            anchorRect: nil,
+            activatesApp: false,
+            onCopy: {},
+            onSave: {},
+            onDidClose: { _ in }
+        )
+        pin.show()
+        let chrome = try XCTUnwrap(NSApp.windows.compactMap { $0 as? PinnedScreenshotChromeWindow }
+            .first { !before.contains(ObjectIdentifier($0)) })
+        defer { withExtendedLifetime(pin) { chrome.chromeView.closeButton.performClick(nil) } }
+
+        // Unlocked -> timer inactive.
+        XCTAssertFalse(pin.isHoverTimerActiveForTesting)
+
+        // Lock -> timer active.
+        _ = chrome.chromeView.lockButton.accessibilityPerformPress()
+        XCTAssertTrue(chrome.chromeView.isLocked)
+        XCTAssertTrue(pin.isHoverTimerActiveForTesting)
+
+        // Hide -> timer paused immediately.
+        pin.setHidden(true)
+        XCTAssertTrue(pin.isHidden)
+        XCTAssertFalse(pin.isHoverTimerActiveForTesting)
+
+        // Unhide -> timer resumes cleanly.
+        pin.setHidden(false)
+        XCTAssertFalse(pin.isHidden)
+        XCTAssertTrue(pin.isHoverTimerActiveForTesting)
+
+        // Repeated unhide keeps single valid timer.
+        pin.setHidden(false)
+        XCTAssertTrue(pin.isHoverTimerActiveForTesting)
+
+        // Unlock -> timer stopped.
+        _ = chrome.chromeView.lockButton.accessibilityPerformPress()
+        XCTAssertFalse(chrome.chromeView.isLocked)
+        XCTAssertFalse(pin.isHoverTimerActiveForTesting)
+
+        // Lock then close -> timer stopped.
+        _ = chrome.chromeView.lockButton.accessibilityPerformPress()
+        XCTAssertTrue(pin.isHoverTimerActiveForTesting)
+        chrome.chromeView.closeButton.performClick(nil)
+        XCTAssertFalse(pin.isHoverTimerActiveForTesting)
+    }
+
     private func makeImage() throws -> CGImage {
         let context = try XCTUnwrap(CGContext(
             data: nil,

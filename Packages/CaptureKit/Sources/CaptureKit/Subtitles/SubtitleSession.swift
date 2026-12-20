@@ -10,13 +10,41 @@ public final class SubtitleSession {
     public private(set) var position: TimeInterval = 0
     public private(set) var currentFrame: CGImage
     public var stack: SubtitleStack
-    public var band: SubtitleBand
+    public var band: SubtitleBand {
+        didSet {
+            if band != oldValue {
+                invalidateFrameGate()
+            }
+        }
+    }
     private enum Cue {
         case manual(CGImage)
         case automatic(SubtitleDetector)
     }
 
+    private actor GateRunner {
+        private var gate: SubtitleFrameGate
+
+        init(forceRecheckInterval: Int) {
+            self.gate = SubtitleFrameGate(forceRecheckInterval: forceRecheckInterval)
+        }
+
+        func seed(with crop: CGImage) {
+            gate.seed(with: crop)
+        }
+
+        func shouldRecognize(_ crop: CGImage) -> Bool {
+            gate.shouldRecognize(crop)
+        }
+
+        func reset() {
+            gate.reset()
+        }
+    }
+
     @ObservationIgnored private var lastCue: (rows: Range<Int>, cue: Cue)?
+    @ObservationIgnored private var gateState: (rows: Range<Int>, interval: Int, runner: GateRunner)?
+    @ObservationIgnored private var sessionVersion: UInt64 = 0
 
     public init(source: SubtitleSource, firstFrame: CGImage? = nil) async throws {
         let first: CGImage
@@ -34,6 +62,7 @@ public final class SubtitleSession {
     public func seek(to time: TimeInterval) async throws {
         try await syncPlayback(at: time)
         lastCue = nil
+        invalidateFrameGate()
     }
 
     /// Following the player keeps the previous cue. Scrubbing or stepping
@@ -60,40 +89,93 @@ public final class SubtitleSession {
         try await refreshLiveFrame()
         stack = SubtitleStack(firstFrame: currentFrame)
         lastCue = nil
+        invalidateFrameGate()
     }
 
     public func append() async throws {
         try await refreshLiveFrame()
         try stack.append(frame: currentFrame, rows: band.rows)
         lastCue = stack.strips.last.map { (band.rows, .manual($0.image)) }
+        invalidateFrameGate()
+    }
+
+    private func invalidateFrameGate() {
+        gateState = nil
+        sessionVersion &+= 1
     }
 
     /// Keep the last captured cue across edits. Only recognize a manual strip if
     /// the user switches to automatic mode, even if playback has advanced.
     public func scan(
         startingAt playbackTime: TimeInterval? = nil,
+        frameGateForceRecheckInterval: Int = 10,
         recognize: (CGImage) async throws -> String
     ) async throws {
         let rows = band.rows
+        let scanVersion = sessionVersion
         try Task.checkCancellation()
+
+        let gateRunner: GateRunner
+        if let existing = gateState,
+           existing.rows == rows,
+           existing.interval == frameGateForceRecheckInterval {
+            gateRunner = existing.runner
+        } else {
+            let runner = GateRunner(forceRecheckInterval: frameGateForceRecheckInterval)
+            gateState = (rows, frameGateForceRecheckInterval, runner)
+            gateRunner = runner
+        }
+
         var detector: SubtitleDetector
         switch lastCue?.rows == rows ? lastCue?.cue : nil {
         case .automatic(let saved):
             detector = saved
         case .manual(let strip):
             detector = SubtitleDetector(previous: try await recognize(strip))
+            await gateRunner.seed(with: strip)
         case nil:
             let previous = try stack.strips.last?.image ?? stack.crop(frame: stack.firstFrame, rows: rows)
             detector = SubtitleDetector(previous: try await recognize(previous))
+            await gateRunner.seed(with: previous)
         }
         let start = source.duration.map { min(max(0, playbackTime ?? position), $0) } ?? 0
         func processFrame(_ image: CGImage, at time: TimeInterval) async throws {
             try Task.checkCancellation()
+            guard sessionVersion == scanVersion, band.rows == rows else { return }
             let crop = try stack.crop(frame: image, rows: rows)
-            let text = try await recognize(crop)
+            let shouldRecognize = await gateRunner.shouldRecognize(crop)
             try Task.checkCancellation()
+            guard sessionVersion == scanVersion, band.rows == rows else { return }
+
+            if !shouldRecognize {
+                currentFrame = image
+                position = time
+                return
+            }
+
+            let text: String
+            do {
+                text = try await recognize(crop)
+            } catch {
+                // Reset gate so an interrupted/failed OCR does not suppress future frames.
+                await gateRunner.reset()
+                throw error
+            }
+            if Task.isCancelled {
+                await gateRunner.reset()
+                throw CancellationError()
+            }
+            guard sessionVersion == scanVersion, band.rows == rows else { return }
+
             if detector.accepts(text) {
-                try stack.appendCropped(crop)
+                try stack.validateCanAppend(cropHeight: crop.height)
+                let colorSpace = stack.firstFrame.colorSpace
+                let preparedStrip = try await Task.detached(priority: .userInitiated) {
+                    try SubtitleStack.makeCompactStrip(from: crop, colorSpace: colorSpace)
+                }.value
+                try Task.checkCancellation()
+                guard sessionVersion == scanVersion, band.rows == rows else { return }
+                try stack.appendPreparedStrip(preparedStrip)
             }
             lastCue = (rows, .automatic(detector))
             currentFrame = image

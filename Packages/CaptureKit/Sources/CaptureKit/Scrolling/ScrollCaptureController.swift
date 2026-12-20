@@ -10,17 +10,23 @@ public struct ScrollCaptureConfig: Sendable {
     public let displayID: CGDirectDisplayID
     public let mode: ScrollMode
     public let maxHeight: Int
+    public let maxPixels: Int
+    public let maxBitmapBytes: Int
 
     public init(
         captureRect: CGRect,
         displayID: CGDirectDisplayID,
         mode: ScrollMode = .manual,
-        maxHeight: Int = 30_000
+        maxHeight: Int = ScrollStitcher.defaultMaxHeight,
+        maxPixels: Int = ScrollStitcher.defaultMaxPixels,
+        maxBitmapBytes: Int = ScrollStitcher.defaultMaxBitmapBytes
     ) {
         self.captureRect = captureRect
         self.displayID = displayID
         self.mode = mode
         self.maxHeight = maxHeight
+        self.maxPixels = maxPixels
+        self.maxBitmapBytes = maxBitmapBytes
     }
 }
 
@@ -33,11 +39,24 @@ public struct ScrollCaptureProgress: Sendable {
     public let currentHeight: Int
     public let maxHeight: Int
     public let frameCount: Int
+    public let previewImage: CGImage?
+
+    public init(
+        currentHeight: Int,
+        maxHeight: Int,
+        frameCount: Int,
+        previewImage: CGImage? = nil
+    ) {
+        self.currentHeight = currentHeight
+        self.maxHeight = maxHeight
+        self.frameCount = frameCount
+        self.previewImage = previewImage
+    }
 }
 
 public final class ScrollCaptureController: @unchecked Sendable {
     private let config: ScrollCaptureConfig
-    private let stitcher = ScrollStitcher()
+    private let stitcher: ScrollStitcher
     private enum StopRequest { case finish, discard }
     private let stopRequest = Mutex<StopRequest?>(nil)
     private let frameProvider: (@Sendable () async -> CGImage?)?
@@ -57,6 +76,11 @@ public final class ScrollCaptureController: @unchecked Sendable {
 
     public init(config: ScrollCaptureConfig, frameProvider: (@Sendable () async -> CGImage?)? = nil) {
         self.config = config
+        self.stitcher = ScrollStitcher(
+            maxHeight: config.maxHeight,
+            maxPixels: config.maxPixels,
+            maxBitmapBytes: config.maxBitmapBytes
+        )
         self.frameProvider = frameProvider
     }
 
@@ -92,20 +116,23 @@ public final class ScrollCaptureController: @unchecked Sendable {
         // Capture initial frame
         guard !isDiscarded, let firstFrame = await captureFrame(), !isDiscarded else { return nil }
         stitcher.setInitialFrame(firstFrame)
+        guard stitcher.totalHeight > 0 else { return nil }
         shotA = firstFrame
         shotAData = firstFrame.dataProvider?.data
         shotACropped = nil
         frameCount = 1
 
+        let effectiveMaxHeight = stitcher.effectiveMaxHeight
         onProgress(ScrollCaptureProgress(
             currentHeight: stitcher.totalHeight,
-            maxHeight: config.maxHeight,
-            frameCount: frameCount
+            maxHeight: effectiveMaxHeight,
+            frameCount: frameCount,
+            previewImage: stitcher.previewImage
         ))
 
         // A pause in scrolling keeps the capture open.
-        while !isStopped {
-            if stitcher.totalHeight >= config.maxHeight { break }
+        captureLoop: while !isStopped {
+            if stitcher.totalHeight >= effectiveMaxHeight { break }
 
             try? await Task.sleep(for: .milliseconds(150))
             guard !isStopped else { break }
@@ -144,20 +171,26 @@ public final class ScrollCaptureController: @unchecked Sendable {
                   let offset = Self.verticalOffset(croppedEarlier: croppedA, croppedLater: croppedB),
                   offset >= 3 else { continue }
 
-            if case .stitched = stitcher.stitch(newFrame: shotB, detectedOffset: offset) {
+            switch stitcher.stitch(newFrame: shotB, detectedOffset: offset) {
+            case .stitched:
                 shotA = shotB
                 shotAData = dataB
                 shotACropped = croppedB
                 frameCount += 1
                 onProgress(ScrollCaptureProgress(
                     currentHeight: stitcher.totalHeight,
-                    maxHeight: config.maxHeight,
-                    frameCount: frameCount
+                    maxHeight: effectiveMaxHeight,
+                    frameCount: frameCount,
+                    previewImage: stitcher.previewImage
                 ))
+            case .limitReached:
+                break captureLoop
+            case .noChange, .reversedScroll, .alignmentFailed:
+                break
             }
         }
 
-        return isDiscarded ? nil : stitcher.mergedImage
+        return isDiscarded ? nil : stitcher.finish()
     }
 
     // MARK: - Frame Capture

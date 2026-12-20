@@ -80,17 +80,34 @@ final class PinnedScreenshotController {
             chromeWindow.orderFrontRegardless()
         }
         CATransaction.commit()
+        reconcileHoverTimer()
     }
 
     var isHidden: Bool { !contentWindow.isVisible }
+
+    /// Exposed for unit tests to verify hover-timer lifecycle without polling internals.
+    internal var isHoverTimerActiveForTesting: Bool {
+        hoverTimer?.isValid == true
+    }
+
+    /// Exposed for unit tests to verify alpha transitions after unhide/lock changes.
+    internal var contentAlphaForTesting: CGFloat {
+        contentWindow.alphaValue
+    }
 
     /// Hides or shows the pin and its controls without closing it.
     func setHidden(_ hidden: Bool) {
         if hidden {
             contentWindow.orderOut(nil)
+            reconcileHoverTimer()
         } else {
             contentWindow.orderFrontRegardless()
             chromeWindow.orderFrontRegardless()
+            reconcileHoverTimer()
+            if isLocked && !isClosing {
+                lastFadeTarget = nil
+                fadeWhileHovered(animated: false)
+            }
         }
     }
 
@@ -102,7 +119,7 @@ final class PinnedScreenshotController {
         guard !isClosing else { return }
         isClosing = true
 
-        hoverTimer?.invalidate()
+        reconcileHoverTimer()
         contentWindow.removeChildWindow(chromeWindow)
         chromeWindow.close()
 
@@ -120,26 +137,50 @@ final class PinnedScreenshotController {
         contentWindow.ignoresMouseEvents = isLocked
         contentWindow.contentView.map { ($0 as? PinnedScreenshotContentView)?.isResizable = !isLocked }
 
-        hoverTimer?.invalidate()
-        hoverTimer = nil
         lastFadeTarget = isLocked ? 0.72 : nil
-        guard isLocked else { return }
+        reconcileHoverTimer()
+    }
+
+    private func reconcileHoverTimer() {
+        let shouldRun = isLocked && !isHidden && !isClosing
+        guard shouldRun else {
+            hoverTimer?.invalidate()
+            hoverTimer = nil
+            return
+        }
+        guard hoverTimer == nil else { return }
+
         // A locked pin lets clicks through, so it gets no hover events; poll the pointer instead.
-        let timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.fadeWhileHovered() }
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] timer in
+            let isAlive = MainActor.assumeIsolated { () -> Bool in
+                guard let self else { return false }
+                self.fadeWhileHovered()
+                return true
+            }
+            if !isAlive {
+                timer.invalidate()
+            }
         }
         timer.tolerance = 0.05
         hoverTimer = timer
     }
 
     /// A locked pin fades almost away while the pointer is over it, to show what's underneath.
-    private func fadeWhileHovered() {
+    private func fadeWhileHovered(animated: Bool = true) {
+        guard isLocked, !isHidden, !isClosing else {
+            reconcileHoverTimer()
+            return
+        }
         let target: CGFloat = contentWindow.frame.contains(NSEvent.mouseLocation) ? 0.08 : 0.72
         guard lastFadeTarget != target else { return }
         lastFadeTarget = target
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.15
-            contentWindow.animator().alphaValue = target
+        if animated {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.15
+                contentWindow.animator().alphaValue = target
+            }
+        } else {
+            contentWindow.alphaValue = target
         }
     }
 

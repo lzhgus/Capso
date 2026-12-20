@@ -1,7 +1,9 @@
 import AppKit
 import AnnotationKit
 import CaptureKit
+import Combine
 import SharedKit
+import Synchronization
 import XCTest
 
 @testable import Capso
@@ -289,6 +291,240 @@ final class CaptureAllInOneJitterTests: XCTestCase {
         XCTAssertEqual(closedFrameImmediate.height, initialFrame.height, accuracy: 0.5)
         XCTAssertEqual(closedFrameSettled.height, initialFrame.height, accuracy: 0.5)
         XCTAssertEqual(closedFrameSettled.origin.y, initialFrame.origin.y, accuracy: 0.5)
+    }
+
+    // MARK: - P0-9: Drag short-circuit, local handle layers, fast toolbar origin move, toolbar isolation
+
+    func testSelectionDragShortCircuitsUnchangedAlignedRectAndUsesLocalHandleLayers() throws {
+        let view = AllInOneSelectionOverlayView(
+            frame: CGRect(x: 0, y: 0, width: 800, height: 600),
+            selectionRect: CGRect(x: 100, y: 100, width: 200, height: 150),
+            minSelectionSize: CGSize(width: 24, height: 24),
+            activePreset: .freeform
+        )
+        view.alignSelectionRect = { rect in
+            CGRect(
+                x: rect.origin.x.rounded(),
+                y: rect.origin.y.rounded(),
+                width: rect.size.width.rounded(),
+                height: rect.size.height.rounded()
+            )
+        }
+
+        // Handle layers must be local 7×7pt layers with a fixed circular shadowPath.
+        XCTAssertEqual(view.selectionHandleLayers.count, 8)
+        for handle in view.selectionHandleLayers {
+            XCTAssertEqual(handle.bounds, CGRect(x: 0, y: 0, width: 7, height: 7))
+            XCTAssertNotNil(handle.path)
+            XCTAssertNotNil(handle.shadowPath)
+        }
+
+        var previewCalls = 0
+        var finalCalls = 0
+        view.onSelectionPreviewChanged = { _ in previewCalls += 1 }
+        view.onSelectionChanged = { _ in finalCalls += 1 }
+
+        let down = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: NSPoint(x: 200, y: 175),
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1
+        ))
+        view.mouseDown(with: down)
+
+        // Sub-pixel jitter that rounds back to the identical selection rect must short-circuit.
+        for dx in [0.1, 0.2, 0.3, 0.1] {
+            let drag = try XCTUnwrap(NSEvent.mouseEvent(
+                with: .leftMouseDragged,
+                location: NSPoint(x: 200 + dx, y: 175),
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                eventNumber: 0,
+                clickCount: 1,
+                pressure: 1
+            ))
+            view.mouseDragged(with: drag)
+        }
+        XCTAssertEqual(previewCalls, 0)
+
+        // A real 5pt move triggers exactly one preview callback.
+        let moved = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDragged,
+            location: NSPoint(x: 205, y: 175),
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1
+        ))
+        view.mouseDragged(with: moved)
+        XCTAssertEqual(previewCalls, 1)
+
+        // mouseUp still delivers .final even if the rect hasn't changed since the last .live drag.
+        let up = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseUp,
+            location: NSPoint(x: 205, y: 175),
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1
+        ))
+        view.mouseUp(with: up)
+        XCTAssertEqual(finalCalls, 1)
+    }
+
+    func testLiveDragToolbarRepositionUsesFastOriginMoveAndDoesNotInvalidateToolbarSession() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let selection = CGRect(
+            x: max(120, (screen.frame.width - 320) / 2),
+            y: max(220, (screen.frame.height - 200) / 2),
+            width: 320,
+            height: 200
+        )
+        let overlay = CaptureAllInOneAnnotationOverlay(screen: screen)
+        defer { overlay.close() }
+
+        overlay.show(
+            sourceImage: try makeImage(width: 640, height: 400),
+            selectionRect: selection
+        )
+        let session = try XCTUnwrap(overlay.session)
+
+        var sessionChanges = 0
+        let cancellable = session.objectWillChange.sink { _ in
+            sessionChanges += 1
+        }
+        defer { cancellable.cancel() }
+
+        // Small horizontal drag that keeps toolbar size, edge, and anchor unchanged.
+        let moved = selection.offsetBy(dx: 12, dy: 0)
+        overlay.update(
+            sourceImage: try makeImage(width: 640, height: 400),
+            selectionRect: moved,
+            isLiveDrag: true
+        )
+
+        XCTAssertEqual(
+            sessionChanges,
+            0,
+            "High-frequency canvas geometry updates must not publish on AllInOneAnnotationSession"
+        )
+        XCTAssertEqual(overlay.liveToolbarFastOriginMoveCountForTesting, 1)
+        XCTAssertEqual(overlay.fullToolbarLayoutPassCountForTesting, 0)
+    }
+
+    // MARK: - P1-2: On-demand highlighter OCR with version guard and cancellation
+
+    func testHighlighterOCRIsOnDemandVersionGuardedAndCancellable() async throws {
+        let imageA = try makeImage(width: 200, height: 120)
+        let imageB = try makeImage(width: 240, height: 140)
+        let regionA = [CGRect(x: 0.1, y: 0.1, width: 0.3, height: 0.1)]
+        let regionB = [CGRect(x: 0.5, y: 0.5, width: 0.4, height: 0.1)]
+
+        let callCount = Mutex(0)
+        let firstCallContinuation = Mutex<CheckedContinuation<[CGRect], Error>?>(nil)
+
+        let session = AllInOneAnnotationSession(
+            sourceImage: imageA,
+            displayScale: 1.0,
+            recognizeTextRegions: { image in
+                let call = callCount.withLock { c -> Int in
+                    c += 1
+                    return c
+                }
+                if call == 1 {
+                    // Suspend first OCR (for imageA) so we can verify stale result rejection.
+                    return try await withCheckedThrowingContinuation { cont in
+                        firstCallContinuation.withLock { $0 = cont }
+                    }
+                }
+                return image === imageB ? regionB : regionA
+            }
+        )
+        defer { session.invalidate() }
+
+        // Opening session and picking non-highlighter tools must not run OCR.
+        XCTAssertEqual(callCount.withLock { $0 }, 0)
+        session.switchTool(.rectangle)
+        session.switchTool(.arrow)
+        XCTAssertEqual(callCount.withLock { $0 }, 0)
+
+        // Switching to highlighter triggers OCR #1 for imageA.
+        session.switchTool(.highlighter)
+        for _ in 0..<20 where firstCallContinuation.withLock({ $0 == nil }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(callCount.withLock { $0 }, 1)
+
+        // Replacing source image clears regions, increments version, and triggers OCR #2 for imageB.
+        session.replaceSourceImage(imageB, displayScale: 1.0)
+        XCTAssertTrue(session.textRegions.isEmpty)
+
+        // Wait for OCR #2 (imageB) to complete.
+        for _ in 0..<30 where session.textRegions != regionB {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(session.textRegions, regionB)
+        XCTAssertEqual(callCount.withLock { $0 }, 2)
+
+        // Now resolve stale OCR #1 (imageA) late -> must NOT overwrite regionB.
+        firstCallContinuation.withLock { cont in
+            cont?.resume(returning: regionA)
+            cont = nil
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(session.textRegions, regionB, "Stale OCR coordinates must never overwrite newer image regions")
+
+        // Switching away and back to highlighter on the same image reuses cached regions without re-running OCR.
+        session.switchTool(.rectangle)
+        session.switchTool(.highlighter)
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(callCount.withLock { $0 }, 2)
+        XCTAssertEqual(session.textRegions, regionB)
+    }
+
+    func testHighlighterOCRStartsImmediatelyWhenInitialToolIsHighlighterAndStopsOnInvalidate() async throws {
+        let image = try makeImage(width: 200, height: 120)
+        let region = [CGRect(x: 0.2, y: 0.2, width: 0.2, height: 0.1)]
+        let continuation = Mutex<CheckedContinuation<[CGRect], Error>?>(nil)
+        let callCount = Mutex(0)
+
+        let session = AllInOneAnnotationSession(
+            sourceImage: image,
+            displayScale: 1.0,
+            initialTool: .highlighter,
+            recognizeTextRegions: { _ in
+                callCount.withLock { $0 += 1 }
+                return try await withCheckedThrowingContinuation { cont in
+                    continuation.withLock { $0 = cont }
+                }
+            }
+        )
+
+        for _ in 0..<20 where continuation.withLock({ $0 == nil }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(callCount.withLock { $0 }, 1)
+
+        session.invalidate()
+        continuation.withLock { cont in
+            cont?.resume(returning: region)
+            cont = nil
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertTrue(session.textRegions.isEmpty, "Invalidated session must ignore late OCR completions")
     }
 
     // MARK: - Helpers

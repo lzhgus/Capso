@@ -1,4 +1,5 @@
 import CoreGraphics
+import Synchronization
 import Testing
 @testable import CaptureKit
 
@@ -110,6 +111,84 @@ struct ScrollStitcherTests {
         #expect(finalPreview.height <= 2400)
         #expect(classify(samplePixel(finalPreview, x: finalPreview.width / 2, y: finalPreview.height - 1)) == .red)
         #expect(classify(samplePixel(finalPreview, x: finalPreview.width / 2, y: 0)) == .yellow)
+    }
+
+    @Test("Pixel and bitmap byte budgets are enforced across initial frame, stitch, and capacity growth")
+    func byteAndPixelBudgetsAreEnforced() throws {
+        // Width 100 px -> 400 bytes/row. maxBitmapBytes = 400 * 150 = 60_000 bytes -> effective max 150 rows.
+        let stitcher = ScrollStitcher(maxHeight: 30_000, maxPixels: 1_000_000, maxBitmapBytes: 60_000)
+        // Initial frame taller than effective budget (200 > 150) is rejected.
+        let oversized = makeSolidFrame(width: 100, height: 200, color: .red)
+        stitcher.setInitialFrame(oversized)
+        #expect(stitcher.totalHeight == 0)
+        #expect(!stitcher.hasLiveBodyBufferForTesting)
+
+        // Valid initial frame of 100 rows fits; capacity growth is capped at 150 rows (never 1024).
+        let initial = makeSolidFrame(width: 100, height: 100, color: .red)
+        stitcher.setInitialFrame(initial)
+        #expect(stitcher.totalHeight == 100)
+        #expect(stitcher.effectiveMaxHeight == 150)
+        #expect(stitcher.allocatedBodyCapacityRowsForTesting <= 150)
+
+        // Stitching 40 rows brings total to 140 <= 150.
+        let green = makeSolidFrame(width: 100, height: 100, color: .green)
+        guard case .stitched(40) = stitcher.stitch(newFrame: green, detectedOffset: 40) else {
+            Issue.record("Expected stitched(40)")
+            return
+        }
+        #expect(stitcher.totalHeight == 140)
+
+        // Next 20 rows would exceed 150 -> returns .limitReached without mutating existing stitched buffer.
+        guard case .limitReached = stitcher.stitch(newFrame: green, detectedOffset: 20) else {
+            Issue.record("Expected limitReached")
+            return
+        }
+        #expect(stitcher.totalHeight == 140)
+        #expect(stitcher.allocatedBodyCapacityRowsForTesting <= 150)
+    }
+
+    @Test("Terminal finish transfers body buffer ownership zero-copy to CGDataProvider with release callback")
+    func finishTransfersOwnershipZeroCopyAndPreservesFooter() throws {
+        let stitcher = ScrollStitcher()
+        let released = Mutex(false)
+        stitcher.onBodyBufferReleased = { released.withLock { $0 = true } }
+
+        let initial = makeBandedFrame(width: 64, topHeight: 80, topColor: .red, bottomHeight: 20, bottomColor: .yellow)
+        stitcher.setInitialFrame(initial)
+        stitcher.setFooterHeight(20)
+
+        let next = makeBandedFrame(width: 64, topHeight: 80, topColor: .blue, bottomHeight: 20, bottomColor: .yellow)
+        guard case .stitched(40) = stitcher.stitch(newFrame: next, detectedOffset: 40) else {
+            Issue.record("Expected stitched(40)")
+            return
+        }
+
+        // Repeatable mergedImage still works before finish().
+        let snapshot1 = try #require(stitcher.mergedImage)
+        let snapshot2 = try #require(stitcher.mergedImage)
+        #expect(snapshot1 === snapshot2)
+        #expect(stitcher.hasLiveBodyBufferForTesting)
+        #expect(!released.withLock { $0 })
+
+        do {
+            let image = try #require(stitcher.finish())
+            #expect(!stitcher.hasLiveBodyBufferForTesting)
+            #expect(image.height == 140)
+            #expect(classify(samplePixel(image, x: 32, y: 139)) == .red)
+            #expect(classify(samplePixel(image, x: 32, y: 30)) == .blue)
+            #expect(classify(samplePixel(image, x: 32, y: 5)) == .yellow)
+            #expect(!released.withLock { $0 })
+
+            // Calling finish() or stitch() after terminal finish is rejected safely.
+            #expect(stitcher.finish() == nil)
+            guard case .alignmentFailed = stitcher.stitch(newFrame: next, detectedOffset: 10) else {
+                Issue.record("Expected stitch after finish() to fail")
+                return
+            }
+        }
+
+        // Dropping the finished CGImage triggers the CGDataProvider release callback to free bodyBytes.
+        #expect(released.withLock { $0 })
     }
 
     private func makeSolidFrame(width: Int, height: Int, color: RowColor) -> CGImage {

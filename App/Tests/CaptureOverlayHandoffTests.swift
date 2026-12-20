@@ -2,6 +2,7 @@ import AppKit
 import CaptureKit
 import QuartzCore
 import SharedKit
+import Synchronization
 import XCTest
 @testable import Capso
 
@@ -471,6 +472,70 @@ final class CaptureOverlayHandoffTests: XCTestCase {
 
         let pinWindows = NSApp.windows.filter { $0 is PinnedScreenshotWindow && $0.isVisible }
         XCTAssertEqual(pinWindows.count, 1, "Duplicate click during in-flight transform must not spawn a second pin")
+    }
+
+    func testOCRAndTranslateSkipTimestampRenderingEvenWhenTimestampEnabled() async throws {
+        let (settings, suiteName) = makeSettings()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
+        settings.playShutterSound = false
+        settings.screenshotTimestampEnabled = true
+
+        let options = settings.screenshotTimestampOptions
+        XCTAssertFalse(CaptureCoordinator.shouldApplyTimestamp(for: .ocr, options: options))
+        XCTAssertFalse(CaptureCoordinator.shouldApplyTimestamp(for: .translate, options: options))
+        XCTAssertTrue(CaptureCoordinator.shouldApplyTimestamp(for: .pin, options: options))
+        XCTAssertTrue(CaptureCoordinator.shouldApplyTimestamp(for: .default, options: options))
+        XCTAssertTrue(CaptureCoordinator.shouldApplyTimestamp(for: .save, options: options))
+
+        let coordinator = CaptureCoordinator(settings: settings)
+        defer {
+            for window in NSApp.windows where window is PinnedScreenshotWindow {
+                window.close()
+            }
+        }
+        let screen = try XCTUnwrap(NSScreen.main)
+        let result = CaptureResult(
+            image: try makeTestImage(width: 120, height: 80),
+            mode: .area,
+            captureRect: CGRect(x: 40, y: 40, width: 120, height: 80),
+            displayID: screen.displayID
+        )
+
+        let timestampRenderCount = Mutex(0)
+        let renderSpy: @Sendable (CaptureResult, ScreenshotTimestampOptions) -> CaptureResult = { res, _ in
+            timestampRenderCount.withLock { $0 += 1 }
+            return res
+        }
+
+        let ocrTask = coordinator.deliverCaptureResultAsync(
+            result,
+            action: .ocr,
+            renderTimestamp: renderSpy
+        )
+        await ocrTask.value
+        let translateTask = coordinator.deliverCaptureResultAsync(
+            result,
+            action: .translate,
+            renderTimestamp: renderSpy
+        )
+        await translateTask.value
+        XCTAssertEqual(
+            timestampRenderCount.withLock { $0 },
+            0,
+            "OCR and Translate must skip timestamp rendering"
+        )
+
+        let pinTask = coordinator.deliverCaptureResultAsync(
+            result,
+            action: .pin,
+            renderTimestamp: renderSpy
+        )
+        await pinTask.value
+        XCTAssertEqual(
+            timestampRenderCount.withLock { $0 },
+            1,
+            "Pin must continue applying timestamp rendering when enabled"
+        )
     }
 
     // MARK: - Window enumeration timeout race
