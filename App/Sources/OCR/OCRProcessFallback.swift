@@ -224,11 +224,11 @@ private enum OCRProcessFallbackError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .executableNotFound: "Could not find Capso's executable."
-        case .explicitLanguagesUnsupported: "OCR fallback does not support explicit languages."
-        case .invalidInputImage: "Could not read the temporary OCR image."
-        case .cannotEncodeImage: "Could not prepare the image for OCR retry."
-        case .helperFailed(let status): "OCR retry process exited with status \(status)."
+        case .executableNotFound: String(localized: "Could not find Capso's executable.")
+        case .explicitLanguagesUnsupported: String(localized: "OCR fallback does not support explicit languages.")
+        case .invalidInputImage: String(localized: "Could not read the temporary OCR image.")
+        case .cannotEncodeImage: String(localized: "Could not prepare the image for OCR retry.")
+        case .helperFailed(let status): String(localized: "OCR retry process exited with status \(String(status)).")
         }
     }
 }

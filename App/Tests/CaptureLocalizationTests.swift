@@ -1,12 +1,26 @@
 import AnnotationKit
 import AppKit
+import CaptureKit
 import MotionKit
 import XCTest
 @testable import Capso
 
 final class CaptureLocalizationTests: XCTestCase {
     func testCaptureStringsShipInEverySupportedLanguage() throws {
-        try checkTranslations(in: "Localizable", including: ["OCR — Text Recognition", "TRANSLATION", "Red", "Hollow"])
+        try checkTranslations(in: "Localizable", including: [
+            "OCR — Text Recognition", "TRANSLATION", "Red", "Hollow", "Capture failed: %@",
+            "OCR retry process exited with status %@.", "The translation service reported an error.",
+            "Connection failed: %@", "API key saved"
+        ])
+    }
+
+    func testCaptureErrorsKeepWindowIDsAndOriginalDetails() {
+        let windowID = "123456"
+        XCTAssertEqual(CaptureError.windowNotFound(123456).localizedDescription,
+                       String(localized: "Window with ID \(windowID) not found."))
+        let reason = "Error 100% %@"
+        XCTAssertEqual(CaptureError.captureFailed(reason).localizedDescription,
+                       String(localized: "Capture failed: \(reason)"))
     }
 
     func testRecordingEditorStringsShipInEverySupportedLanguage() throws {
@@ -40,16 +54,17 @@ final class CaptureLocalizationTests: XCTestCase {
     func testOCRCountsChooseTheirPluralFormsIndependently() throws {
         let resources = try XCTUnwrap(Bundle.main.resourceURL)
         let english = try XCTUnwrap(Bundle(url: resources.appendingPathComponent("en.lproj")))
+        let locale = Locale(identifier: "en")
         func summary(_ regions: Int, _ chars: Int) -> String {
-            String(localized: "\(regions) regions · \(chars) chars", bundle: english, locale: Locale(identifier: "en"))
+            String(localized: "\(regions) regions · \(chars) chars", bundle: english, locale: locale)
         }
         XCTAssertEqual(summary(1, 7), "1 region · 7 chars")
         XCTAssertEqual(summary(2, 1), "2 regions · 1 char")
         XCTAssertEqual(summary(0, 0), "0 regions · 0 chars")
         let one = 1
         let two = 2
-        XCTAssertEqual(String(localized: "Copied \(one) characters", bundle: english), "Copied 1 character")
-        XCTAssertEqual(String(localized: "Copied \(two) characters", bundle: english), "Copied 2 characters")
+        XCTAssertEqual(String(localized: "Copied \(one) characters", bundle: english, locale: locale), "Copied 1 character")
+        XCTAssertEqual(String(localized: "Copied \(two) characters", bundle: english, locale: locale), "Copied 2 characters")
     }
 
     @MainActor

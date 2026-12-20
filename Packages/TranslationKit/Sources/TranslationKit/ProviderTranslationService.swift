@@ -30,19 +30,25 @@ public enum ProviderTranslationError: LocalizedError, Sendable, Equatable {
     case badResponse
     case responseTooLarge
     case httpStatus(Int, String)
+    case streamFailed(String?)
 
     public var errorDescription: String? {
         switch self {
         case .missingAPIKey:
-            return "Translation provider API key is missing."
+            return String(localized: "Add an API key for the translation provider in Settings.")
         case .badEndpoint:
-            return "Translation provider endpoint is invalid."
+            return String(localized: "Check the translation service URL in Settings.")
         case .badResponse:
-            return "Translation provider returned an unreadable response."
+            return String(localized: "Could not read the translation service’s response.")
         case .responseTooLarge:
-            return "Translation provider returned too much data."
+            return String(localized: "The translation response is too large. Try a shorter selection.")
         case .httpStatus(let code, let body):
-            return body.isEmpty ? "Translation provider returned HTTP \(code)." : "Translation provider returned HTTP \(code): \(body)"
+            let title = String(localized: "Translation service error (HTTP \(String(code)))")
+            return body.isEmpty ? title : "\(title)\n\(body)"
+        case .streamFailed(let message):
+            let title = String(localized: "The translation service reported an error.")
+            guard let message, !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return title }
+            return "\(title)\n\(message)"
         }
     }
 }
@@ -458,8 +464,7 @@ public enum ProviderTranslationService {
             throw ProviderTranslationError.badResponse
         }
         if let error = json["error"] as? [String: Any] {
-            let message = error["message"] as? String ?? "Streaming translation failed."
-            throw ProviderTranslationError.httpStatus(500, message)
+            throw ProviderTranslationError.streamFailed(error["message"] as? String)
         }
         guard let choices = json["choices"] as? [[String: Any]],
               let delta = choices.first?["delta"] as? [String: Any] else {

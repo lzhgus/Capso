@@ -454,22 +454,7 @@ struct TranslationResultView: View {
         if let urlError = error as? URLError, urlError.code == .cancelled {
             return nil
         }
-        guard let providerError = error as? ProviderTranslationError else {
-            return error.localizedDescription
-        }
-        switch providerError {
-        case .missingAPIKey:
-            return String(localized: "Add an API key for the translation provider in Settings.")
-        case .badEndpoint:
-            return String(localized: "Check the translation service URL in Settings.")
-        case .badResponse:
-            return String(localized: "Could not read the translation service’s response.")
-        case .responseTooLarge:
-            return String(localized: "The translation response is too large. Try a shorter selection.")
-        case .httpStatus(let code, let body):
-            let title = String(localized: "Translation service error (HTTP \(String(code)))")
-            return body.isEmpty ? title : "\(title)\n\(body)"
-        }
+        return error.localizedDescription
     }
 
     private func runTranslation(using session: TranslationSession) async {

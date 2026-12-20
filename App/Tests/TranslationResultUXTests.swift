@@ -21,6 +21,15 @@ final class TranslationResultUXTests: XCTestCase {
         )
     }
 
+    func testStreamErrorsDoNotReportAnHTTPStatus() {
+        let title = String(localized: "The translation service reported an error.")
+        for message: String? in [nil, "", " \n", "原文 100% %@"] {
+            let error = ProviderTranslationError.streamFailed(message)
+            let visible = TranslationResultView.visibleFailureMessage(for: error)
+            XCTAssertEqual(visible, message == "原文 100% %@" ? "\(title)\n原文 100% %@" : title)
+        }
+    }
+
     func testProviderErrorsKeepTheStatusAndOriginalResponse() throws {
         let response = "未授权 100% %@"
         let message = try XCTUnwrap(TranslationResultView.visibleFailureMessage(

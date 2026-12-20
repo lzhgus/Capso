@@ -212,6 +212,16 @@ struct TranslationProviderRequestTests {
         #expect(done == .done)
     }
 
+    @Test("A streamed service error keeps its message without inventing an HTTP status")
+    func chatStreamError() {
+        #expect(throws: ProviderTranslationError.streamFailed(nil)) {
+            try ProviderTranslationService.parseStreamLine(#"data: {"error":{}}"#)
+        }
+        #expect(throws: ProviderTranslationError.streamFailed("原文 100% %@")) {
+            try ProviderTranslationService.parseStreamLine(#"data: {"error":{"message":"原文 100% %@"}}"#)
+        }
+    }
+
     @Test("SSE framing rejects an oversized line before a newline arrives")
     func streamLineLimit() throws {
         var decoder = SSELineDecoder(maximumLineBytes: 4)
