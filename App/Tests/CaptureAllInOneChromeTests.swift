@@ -10,7 +10,7 @@ import XCTest
 /// ever taking the keyboard from the canvas.
 @MainActor
 final class CaptureAllInOneChromeTests: XCTestCase {
-    private let keys = ["annotationLastTool", "annotationShapeWidth", "annotationTextFontSize", AppSettings.annotationToolOrderKey]
+    private let keys = ["annotationLastTool", "annotationShapeWidth", "annotationTextFontSize", AnnotationToolbarLoupeMagnificationControl.storageKey, AppSettings.annotationToolOrderKey]
     private var saved: [String: Any] = [:]
 
     override func setUp() async throws {
@@ -18,6 +18,7 @@ final class CaptureAllInOneChromeTests: XCTestCase {
         UserDefaults.standard.removeObject(forKey: AppSettings.annotationToolOrderKey)
         UserDefaults.standard.set("arrow", forKey: "annotationLastTool")
         UserDefaults.standard.set(3.0, forKey: "annotationShapeWidth")
+        UserDefaults.standard.removeObject(forKey: AnnotationToolbarLoupeMagnificationControl.storageKey)
         UserDefaults.standard.set(48.0, forKey: "annotationTextFontSize")
     }
 
@@ -37,12 +38,12 @@ final class CaptureAllInOneChromeTests: XCTestCase {
         }
 
         XCTAssertLessThanOrEqual(
-            fittingWidth(session: nil, visibleTools: 11), CaptureChromeLayout.actionsOnlyBarWidth
+            fittingWidth(session: nil, visibleTools: AnnotationTool.allCases.count), CaptureChromeLayout.actionsOnlyBarWidth
         )
         let session = AllInOneAnnotationSession(sourceImage: try makeImage(size: CGSize(width: 8, height: 8)), displayScale: 1)
         for tool in AnnotationTool.allCases {
             session.switchTool(tool)
-            let width = fittingWidth(session: session, visibleTools: 11)
+            let width = fittingWidth(session: session, visibleTools: AnnotationTool.allCases.count)
             XCTAssertLessThanOrEqual(width, CaptureChromeLayout.fullMainBarWidth - 14, "\(tool)")
         }
     }
@@ -112,6 +113,54 @@ final class CaptureAllInOneChromeTests: XCTestCase {
         spin()
         XCTAssertEqual(session.currentTool, .select)
         assertTextKeepsFocus(textView, in: canvasWindow, canvas: canvas)
+    }
+
+    func testMagnificationControlUpdatesTheSelectedLoupe() throws {
+        let toolbar = try makeToolbar()
+        defer { toolbar.close() }
+        toolbar.show()
+        spin()
+        let canvasWindow = try XCTUnwrap(toolbar.annotationOverlay?.canvasWindow)
+        let panel = try XCTUnwrap(toolbar.toolbarWindow)
+        let session = try XCTUnwrap(toolbar.annotationOverlay?.session)
+        let canvas = try XCTUnwrap(canvasWindow.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
+        func choose(_ index: Int) throws {
+            let point = try loupeMagnificationSegment(index, in: panel)
+            NSApp.sendEvent(try mouse(.leftMouseDown, at: point, in: panel))
+            NSApp.sendEvent(try mouse(.leftMouseUp, at: point, in: panel))
+            spin()
+        }
+
+        NSApp.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: canvasWindow.windowNumber, context: nil,
+            characters: "m", charactersIgnoringModifiers: "m", isARepeat: false, keyCode: 46
+        )))
+        spin()
+        XCTAssertEqual(session.currentTool, .loupe)
+        canvas.mouseDown(with: try mouse(.leftMouseDown, at: NSPoint(x: 150, y: 80), in: canvasWindow))
+        canvas.mouseUp(with: try mouse(.leftMouseUp, at: NSPoint(x: 150, y: 80), in: canvasWindow))
+        spin()
+        let loupe = try XCTUnwrap(session.document.selectedObject as? LoupeObject)
+        XCTAssertEqual(loupe.magnification, 2)
+        for (index, magnification) in LoupeObject.magnifications.enumerated() {
+            try choose(index)
+            XCTAssertEqual(loupe.magnification, magnification)
+            XCTAssertEqual(canvas.loupeMagnification, magnification)
+            XCTAssertEqual(
+                UserDefaults.standard.double(forKey: AnnotationToolbarLoupeMagnificationControl.storageKey),
+                Double(magnification)
+            )
+        }
+
+        // Picked again with the Select tool: shows and changes this loupe's own magnification.
+        session.switchTool(.select)
+        loupe.magnification = 3
+        session.document.selectObject(id: loupe.id)
+        spin()
+        XCTAssertEqual(session.loupeMagnification, 3)
+        try choose(3)
+        XCTAssertEqual(loupe.magnification, 4)
     }
 
     func testPanelFollowsDragsAtOnceAndAnimatesOtherChangesWithoutBlocking() throws {

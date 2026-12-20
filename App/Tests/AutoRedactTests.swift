@@ -98,26 +98,29 @@ final class AutoRedactTests: XCTestCase {
             try await settle()
             let openedWidth = window.frame.width
 
-            UserDefaults.standard.set("pixelate", forKey: "annotationLastTool")
-            UserDefaults.standard.set(RedactionMode.pixelate.rawValue, forKey: "annotationRedactionMode")
-            try await settle()
-            let content = try XCTUnwrap(window.contentView)
-            let needed = content.fittingSize.width
-            XCTAssertLessThanOrEqual(needed, 1440, "Must fit a 1440 pt display")
-            XCTAssertEqual(window.frame.width, openedWidth, tool)
-            XCTAssertGreaterThanOrEqual(window.frame.width, min(needed, visibleWidth) - 1, tool)
+            for target in ["pixelate", "loupe"] {
+                let label = "\(tool) to \(target)"
+                UserDefaults.standard.set(target, forKey: "annotationLastTool")
+                UserDefaults.standard.set(RedactionMode.pixelate.rawValue, forKey: "annotationRedactionMode")
+                try await settle()
+                let content = try XCTUnwrap(window.contentView)
+                let needed = content.fittingSize.width
+                XCTAssertLessThanOrEqual(needed, 1440, "Must fit a 1440 pt display")
+                XCTAssertEqual(window.frame.width, openedWidth, label)
+                XCTAssertGreaterThanOrEqual(window.frame.width, min(needed, visibleWidth) - 1, label)
 
-            // On displays too narrow for the toolbar the tools scroll instead.
-            guard visibleWidth >= needed else { continue }
-            let toolbarScroll = try XCTUnwrap(scrollViews(in: content).first {
-                !anchors(in: $0).isEmpty
-            })
-            let document = try XCTUnwrap(toolbarScroll.documentView)
-            XCTAssertLessThanOrEqual(document.frame.width, toolbarScroll.contentView.bounds.width + 1, tool)
-            let visible = toolbarScroll.convert(toolbarScroll.bounds, to: nil).insetBy(dx: -1, dy: 0)
-            for anchor in anchors(in: toolbarScroll) {
-                let frame = anchor.convert(anchor.bounds, to: nil)
-                XCTAssertTrue(frame.minX >= visible.minX && frame.maxX <= visible.maxX, "\(tool): \(frame)")
+                // On displays too narrow for the toolbar the tools scroll instead.
+                guard visibleWidth >= needed else { continue }
+                let toolbarScroll = try XCTUnwrap(scrollViews(in: content).first {
+                    !anchors(in: $0).isEmpty
+                })
+                let document = try XCTUnwrap(toolbarScroll.documentView)
+                XCTAssertLessThanOrEqual(document.frame.width, toolbarScroll.contentView.bounds.width + 1, label)
+                let visible = toolbarScroll.convert(toolbarScroll.bounds, to: nil).insetBy(dx: -1, dy: 0)
+                for anchor in anchors(in: toolbarScroll) {
+                    let frame = anchor.convert(anchor.bounds, to: nil)
+                    XCTAssertTrue(frame.minX >= visible.minX && frame.maxX <= visible.maxX, "\(label): \(frame)")
+                }
             }
         }
     }

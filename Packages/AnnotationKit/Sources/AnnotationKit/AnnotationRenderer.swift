@@ -44,36 +44,12 @@ public enum AnnotationRenderer {
         let canvas = expandsCanvas && cropRect == nil
             ? canvasRect(imageSize: imageSize, objects: objects)
             : CGRect(origin: .zero, size: imageSize)
-        let width = Int(canvas.width)
-        let height = Int(canvas.height)
 
-        guard let ctx = CGContext(
-            data: nil,
-            width: width, height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-        ) else { return nil }
-
-        ctx.draw(sourceImage, in: CGRect(
-            x: -canvas.minX, y: canvas.maxY - imageSize.height,
-            width: imageSize.width, height: imageSize.height
-        ))
-
-        ctx.saveGState()
-        ctx.translateBy(x: -canvas.minX, y: canvas.maxY)
-        ctx.scaleBy(x: 1, y: -1)
-
-        SpotlightObject.renderDim(for: objects, canvas: canvas, in: ctx)
-        for object in objects {
-            if let pixelate = object as? PixelateObject {
-                pixelate.renderWithSource(in: ctx, sourceImage: sourceImage)
-            } else {
-                object.render(in: ctx)
-            }
+        guard let ctx = makeContext(canvas: canvas, sourceImage: sourceImage, space: CGColorSpaceCreateDeviceRGB()) else {
+            return nil
         }
-        ctx.restoreGState()
+        SpotlightObject.renderDim(for: objects, canvas: canvas, in: ctx)
+        drawObjects(objects, sourceImage: sourceImage, in: ctx)
 
         guard var outputImage = ctx.makeImage() else { return nil }
 
@@ -83,5 +59,64 @@ public enum AnnotationRenderer {
         }
 
         return outputImage
+    }
+
+    /// Draws `objects` in order over an already drawn `sourceImage`. Exports and the live
+    /// canvas share this, so both show the same pixels. Expects a flipped context.
+    public static func drawObjects(_ objects: [any AnnotationObject], sourceImage: CGImage?, in ctx: CGContext) {
+        for (index, object) in objects.enumerated() {
+            if let pixelate = object as? PixelateObject, let sourceImage {
+                pixelate.renderWithSource(in: ctx, sourceImage: sourceImage)
+            } else if let loupe = object as? LoupeObject, let sourceImage,
+                      let sample = loupeSample(for: loupe, at: index, in: objects, sourceImage: sourceImage) {
+                loupe.renderWithSource(in: ctx, sourceImage: sample, sourceOrigin: loupe.sampleRect.origin)
+            } else {
+                object.render(in: ctx)
+            }
+        }
+    }
+
+    /// The pixels `loupe` enlarges: the image with everything drawn below the loupe, plus
+    /// redactions drawn after it. Those would otherwise cover the original but leave the
+    /// enlarged copy readable. Other loupes are left out.
+    private static func loupeSample(
+        for loupe: LoupeObject,
+        at index: Int,
+        in objects: [any AnnotationObject],
+        sourceImage: CGImage
+    ) -> CGImage? {
+        let area = loupe.sampleRect
+        let visible = objects.enumerated().filter { other, object in
+            if let pixelate = object as? PixelateObject { return pixelate.rect.intersects(area) }
+            return other < index && !(object is LoupeObject)
+        }.map(\.element)
+
+        // The image's own color space keeps enlarged colors equal to those around the loupe.
+        let ctx = sourceImage.colorSpace.flatMap { space in
+            space.model == .rgb ? makeContext(canvas: area, sourceImage: sourceImage, space: space) : nil
+        } ?? makeContext(canvas: area, sourceImage: sourceImage, space: CGColorSpaceCreateDeviceRGB())
+        guard let ctx else { return nil }
+        drawObjects(visible, sourceImage: sourceImage, in: ctx)
+        return ctx.makeImage()
+    }
+
+    /// A bitmap covering `canvas` with the image drawn in it, flipped to image coordinates.
+    private static func makeContext(canvas: CGRect, sourceImage: CGImage, space: CGColorSpace) -> CGContext? {
+        guard let ctx = CGContext(
+            data: nil,
+            width: Int(canvas.width), height: Int(canvas.height),
+            bitsPerComponent: 8,
+            bytesPerRow: Int(canvas.width) * 4,
+            space: space,
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ) else { return nil }
+        let imageSize = CGSize(width: sourceImage.width, height: sourceImage.height)
+        ctx.draw(sourceImage, in: CGRect(
+            x: -canvas.minX, y: canvas.maxY - imageSize.height,
+            width: imageSize.width, height: imageSize.height
+        ))
+        ctx.translateBy(x: -canvas.minX, y: canvas.maxY)
+        ctx.scaleBy(x: 1, y: -1)
+        return ctx
     }
 }

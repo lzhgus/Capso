@@ -80,7 +80,9 @@ public final class ArrowObject: AnnotationObject, @unchecked Sendable {
         case .filled, .double:
             let headLength = hl * 1.2
             let trim = headLength * 0.8
-            strokeShaft(in: ctx, cap: .butt, trimStart: style.arrowHead == .double ? trim : 0, trimEnd: trim)
+            // Dots are zero-length dashes, which only a round cap makes visible.
+            let cap: CGLineCap = style.pattern == .dotted ? .round : .butt
+            strokeShaft(in: ctx, cap: cap, trimStart: style.arrowHead == .double ? trim : 0, trimEnd: trim)
             fillHead(in: ctx, tip: end, angle: endAngle, length: headLength)
             if style.arrowHead == .double {
                 let startAngle = AnnotationGeometry.curveEndAngle(start: end, control: controlPoint, end: start)

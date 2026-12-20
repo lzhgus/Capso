@@ -82,6 +82,7 @@ struct AnnotationEditorView: View {
     @AppStorage("annotationCounterSize") private var savedCounterSize: Double = 20
     @AppStorage("annotationHighlighterWidth") private var savedHighlighterWidth: Double = 20
     @AppStorage("annotationRedactionMode") private var redactionMode: RedactionMode = .pixelate
+    @AppStorage(AnnotationToolbarLoupeMagnificationControl.storageKey) private var savedLoupeMagnification = Double(LoupeObject.defaultMagnification)
     @AppStorage("annotationStrokePattern") private var savedStrokePattern: StrokePattern = .solid
     @AppStorage("annotationArrowHead") private var arrowHead: ArrowHeadStyle = .standard
     @AppStorage("annotationTextFillEnabled") private var textFillEnabled: Bool = false
@@ -393,6 +394,10 @@ struct AnnotationEditorView: View {
             textOutlineEnabled: $textOutlineEnabled,
             textStrokeEnabled: $textStrokeEnabled,
             redactionMode: redactionMode,
+            loupeMagnification: loupeMagnification,
+            showsLoupeMagnification: AnnotationToolbarChrome.showsLoupeMagnification(
+                for: currentTool.wrappedValue, selectedObject: document.selectedObject
+            ),
             isAutoRedacting: autoRedactor.isRunning,
             onAutoRedact: autoRedact,
             showBeautifyPanel: $showBeautifyPanel,
@@ -470,6 +475,7 @@ struct AnnotationEditorView: View {
             currentTool: currentTool,
             currentStyle: currentStyle,
             redactionMode: redactionMode,
+            loupeMagnification: CGFloat(savedLoupeMagnification),
             textFontSize: effectiveTextFontSize,
             textFillColor: textFillColor,
             textOutlineColor: textOutlineColor,
@@ -707,6 +713,19 @@ struct AnnotationEditorView: View {
 
     private func zoomOut() {
         zoomScale = CanvasZoom.clampScale(zoomScale / 1.25, min: 0.1, max: 4.0)
+    }
+
+    /// Shows the selected loupe's own magnification; choosing one also sets it for new loupes.
+    private var loupeMagnification: Binding<CGFloat> {
+        Binding(
+            get: { (document.selectedObject as? LoupeObject)?.magnification ?? CGFloat(savedLoupeMagnification) },
+            set: { newValue in
+                savedLoupeMagnification = Double(newValue)
+                guard let loupe = document.selectedObject as? LoupeObject else { return }
+                loupe.magnification = newValue
+                handleDocumentChanged()
+            }
+        )
     }
 
     /// Update the selected object's style when color/lineWidth/filled changes
