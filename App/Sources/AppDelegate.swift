@@ -52,7 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         settings.startTrial()
         captureCoordinator = CaptureCoordinator(settings: settings)
-        recordingCoordinator = RecordingCoordinator(settings: settings)
+        recordingCoordinator = RecordingCoordinator(settings: settings, previewStack: captureCoordinator?.previewStack)
         ocrCoordinator = OCRCoordinator(settings: settings)
         translationCoordinator = TranslationCoordinator(settings: settings)
         shareCoordinator = makeShareCoordinator(settings: settings)
@@ -175,12 +175,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         KeyboardShortcuts.onKeyDown(for: .captureAndTranslate) { [weak self] in
             guard let self else { return }
-            // If the user pressed the global Translate shortcut while a Quick
-            // Access panel has focus
-            // (hovered / clicked), translate THAT capture rather than
-            // starting a brand-new capture flow. The global hotkey otherwise
-            // always wins over the panel's local `.keyboardShortcut`.
-            if self.captureCoordinator?.invokeQuickAccessTranslateIfKey() == true {
+            if self.captureCoordinator?.handleQuickAccessTranslation(keyWindow: NSApp.keyWindow) == true {
                 return
             }
             self.translationCoordinator?.startCaptureAndTranslate()

@@ -54,24 +54,26 @@ private struct RecordingWarningView: View {
                     .foregroundStyle(.white)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            HStack(spacing: 8) {
-                Spacer()
-                ForEach(actions.indices, id: \.self) { index in
-                    let action = actions[index]
-                    Button(action.title, action: action.perform)
-                        .buttonStyle(.plain)
-                        .font(.system(size: 12, weight: action.isProminent ? .semibold : .regular))
-                        .foregroundStyle(action.isProminent ? .red : .white.opacity(0.85))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(.white.opacity(0.1))
-                        .clipShape(Capsule())
-                }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { Spacer(minLength: 0); buttons }
+                VStack(alignment: .trailing, spacing: 6) { buttons }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
         .padding(14)
         .frame(width: 340, alignment: .leading)
-        .background(.black.opacity(0.82))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .captureSurface()
+    }
+
+    private var buttons: some View {
+        ForEach(actions.indices, id: \.self) { index in
+            let action = actions[index]
+            Button(action.title, action: action.perform)
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
+                .font(.system(size: 12, weight: action.isProminent ? .semibold : .regular))
+                .foregroundStyle(action.isProminent ? Color(red: 1, green: 0.5, blue: 0.5) : .white)
+                .fixedSize()
+        }
     }
 }

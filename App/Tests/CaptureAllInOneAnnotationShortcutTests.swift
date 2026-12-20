@@ -136,7 +136,7 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
             character: "c",
             keyCode: 8,
             modifiers: .command,
-            windowNumber: NSApp.keyWindow?.windowNumber ?? 0
+            windowNumber: try XCTUnwrap(toolbar.selectionOverlayWindow).windowNumber
         )
         NSApp.sendEvent(event)
 
@@ -218,7 +218,7 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
             character: "\r",
             keyCode: 36,
             modifiers: [],
-            windowNumber: NSApp.keyWindow?.windowNumber ?? 0
+            windowNumber: try XCTUnwrap(toolbar.selectionOverlayWindow).windowNumber
         )
         NSApp.sendEvent(event)
 

@@ -209,6 +209,13 @@ final class PreferencesViewModel {
         get { read(\.customCapturePresets, from: \.customCapturePresets) }
         set { write(\.customCapturePresets, to: \.customCapturePresets, value: newValue) }
     }
+    func removeCustomCapturePreset(at index: Int, matching preset: CapturePreset) {
+        withMutation(keyPath: \.customCapturePresets) {
+            withMutation(keyPath: \.capturePreset) {
+                settings.removeCustomCapturePreset(at: index, matching: preset)
+            }
+        }
+    }
     var hiddenBuiltinPresets: Set<CapturePreset> {
         get { read(\.hiddenBuiltinPresets, from: \.hiddenBuiltinPresets) }
         set { write(\.hiddenBuiltinPresets, to: \.hiddenBuiltinPresets, value: newValue) }

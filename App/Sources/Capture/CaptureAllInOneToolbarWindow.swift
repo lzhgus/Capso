@@ -8,7 +8,7 @@ import SwiftUI
 @MainActor
 final class CaptureAllInOneToolbarWindow {
     private static let minimumSelectionSize = CGSize(width: 24, height: 24)
-    private static let toolbarCornerRadius: CGFloat = 16
+    private static let toolbarCornerRadius: CGFloat = 13
 
     private(set) var selectionOverlayWindow: NSPanel?
     private(set) weak var selectionOverlayView: AllInOneSelectionOverlayView?
@@ -21,14 +21,14 @@ final class CaptureAllInOneToolbarWindow {
     private var localSelectionMouseMonitor: Any?
     private var screenLocalSelectionRect: CGRect
     private let toolbarState: CaptureAllInOneToolbarState
-    private let presets: [CapturePreset]
-    private var activePreset: CapturePreset
+    private let presets: [CapturePreset.Choice]
+    private var activePreset: CapturePreset.Choice
     private let frozenImage: CGImage?
     private var fallbackToolbarEdge: CaptureToolbarEdge?
 
     let screen: NSScreen
 
-    var onPresetChanged: ((CapturePreset) -> Void)?
+    var onPresetChanged: ((CapturePreset.Choice) -> Void)?
     var onArea: ((CGRect) -> Void)?
     enum LongCapture { case scrolling, subtitles }
     enum ImageAction { case translate, share }
@@ -53,8 +53,8 @@ final class CaptureAllInOneToolbarWindow {
     init(
         selectionRect: CGRect,
         screen: NSScreen,
-        presets: [CapturePreset],
-        activePreset: CapturePreset,
+        presets: [CapturePreset.Choice],
+        activePreset: CapturePreset.Choice,
         frozenImage: CGImage? = nil
     ) {
         let visiblePresets = presets.isEmpty ? [.freeform] : presets
@@ -158,7 +158,7 @@ final class CaptureAllInOneToolbarWindow {
             frame: CGRect(origin: .zero, size: screen.frame.size),
             selectionRect: screenLocalSelectionRect,
             minSelectionSize: Self.minimumSelectionSize,
-            activePreset: activePreset
+            activePreset: activePreset.preset
         )
         // Start idle (no tool selected): dragging inside moves the selection directly.
         // Switches to pass-through once the user activates any annotation tool.
@@ -188,24 +188,6 @@ final class CaptureAllInOneToolbarWindow {
     }
 
     private func showToolbar() {
-        let initialFrame = toolbarFrame(for: globalSelectionRect, isLiveDrag: false)
-        let panel = AllInOnePanel(
-            contentRect: initialFrame,
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        panel.onEscape = { [weak self] in self?.onCancel?() }
-        panel.level = .screenSaver + 1
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = true
-        panel.animationBehavior = .none
-        panel.hidesOnDeactivate = false
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-
-        panel.acceptsMouseMovedEvents = true
-
         let hostingView = AllInOneToolbarHostingView(rootView: CaptureAllInOneToolbarView(
             state: toolbarState,
             onArea: { [weak self] in
@@ -240,6 +222,27 @@ final class CaptureAllInOneToolbarWindow {
             },
             onCancel: { [weak self] in self?.onCancel?() }
         ))
+        let initialFrame = toolbarFrame(
+            for: globalSelectionRect, isLiveDrag: false, contentWidth: ceil(hostingView.fittingSize.width)
+        )
+        let panel = AllInOnePanel(
+            contentRect: initialFrame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.onEscape = { [weak self] in self?.onCancel?() }
+        panel.level = .screenSaver + 1
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.animationBehavior = .none
+        panel.hidesOnDeactivate = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+
+        panel.acceptsMouseMovedEvents = true
+
+        hostingView.sizingOptions = []
         hostingView.wantsLayer = true
         hostingView.layer?.backgroundColor = NSColor.clear.cgColor
         hostingView.layer?.cornerRadius = Self.toolbarCornerRadius
@@ -254,10 +257,10 @@ final class CaptureAllInOneToolbarWindow {
         panel.orderFrontRegardless()
     }
 
-    private func toolbarFrame(for selectionRect: CGRect, isLiveDrag: Bool) -> CGRect {
+    private func toolbarFrame(for selectionRect: CGRect, isLiveDrag: Bool, contentWidth: CGFloat) -> CGRect {
         let margin: CGFloat = 12
-        let toolbarWidth = min(676, screen.visibleFrame.width - margin * 2)
-        let toolbarHeight: CGFloat = 78
+        let toolbarWidth = min(max(620, contentWidth), screen.visibleFrame.width - margin * 2)
+        let toolbarHeight: CGFloat = 44
 
         let placement = CaptureChromeLayout.unifiedToolbarPlacement(
             selectionRect: selectionRect,
@@ -335,12 +338,12 @@ final class CaptureAllInOneToolbarWindow {
         }
     }
 
-    private func applyPreset(_ preset: CapturePreset) {
+    private func applyPreset(_ preset: CapturePreset.Choice) {
         activePreset = preset
         toolbarState.activePreset = preset
-        selectionOverlayView?.setActivePreset(preset)
+        selectionOverlayView?.setActivePreset(preset.preset)
 
-        let fittedRect = alignedSelectionRect(fittedSelectionRect(for: preset))
+        let fittedRect = alignedSelectionRect(fittedSelectionRect(for: preset.preset))
         screenLocalSelectionRect = fittedRect
         selectionOverlayView?.setSelectionRect(fittedRect)
         updateToolbarState()
@@ -357,7 +360,9 @@ final class CaptureAllInOneToolbarWindow {
 
     private func layoutFallbackToolbar(isLiveDrag: Bool) {
         if let toolbarWindow {
-            let frame = toolbarFrame(for: globalSelectionRect, isLiveDrag: isLiveDrag)
+            let frame = toolbarFrame(
+                for: globalSelectionRect, isLiveDrag: isLiveDrag, contentWidth: toolbarWindow.frame.width
+            )
             if abs(toolbarWindow.frame.origin.x - frame.origin.x) > 0.5
                 || abs(toolbarWindow.frame.origin.y - frame.origin.y) > 0.5
                 || abs(toolbarWindow.frame.size.width - frame.size.width) > 0.5
@@ -512,7 +517,7 @@ final class CaptureAllInOneToolbarWindow {
     }
 
     private func fittedSelectionRect(for preset: CapturePreset) -> CGRect {
-        if let fixedSize = preset.fixedPixelSize {
+        if let fixedSize = preset.fixedPointSize {
             return CaptureSelectionGeometry.fixedSize(
                 CGSize(width: fixedSize.width, height: fixedSize.height),
                 centeredAt: CGPoint(x: screenLocalSelectionRect.midX, y: screenLocalSelectionRect.midY),
@@ -766,10 +771,10 @@ private final class AllInOneToolbarHostingView<Content: View>: NSHostingView<Con
 private final class CaptureAllInOneToolbarState {
     var width: Int
     var height: Int
-    let presets: [CapturePreset]
-    var activePreset: CapturePreset
+    let presets: [CapturePreset.Choice]
+    var activePreset: CapturePreset.Choice
 
-    init(selectionRect: CGRect, presets: [CapturePreset], activePreset: CapturePreset) {
+    init(selectionRect: CGRect, presets: [CapturePreset.Choice], activePreset: CapturePreset.Choice) {
         self.width = max(1, Int(selectionRect.width.rounded()))
         self.height = max(1, Int(selectionRect.height.rounded()))
         self.presets = presets
@@ -777,24 +782,22 @@ private final class CaptureAllInOneToolbarState {
     }
 }
 
+extension CapturePreset.Choice {
+    var localizedDisplayName: String { preset.localizedDisplayName(isBuiltIn: isBuiltIn) }
+}
+
 extension CapturePreset {
-    var localizedDisplayName: String {
+    func localizedDisplayName(isBuiltIn: Bool) -> String {
         switch self {
         case .freeform:
             return String(localized: "Free")
-        case .aspectRatio(let width, let height, let name):
-            let ratio = "\(width):\(height)"
-            if let name {
-                let localized = name == "Square" ? String(localized: "Square") : name
-                return "\(ratio) (\(localized))"
-            }
-            return ratio
+        case .aspectRatio(1, 1, "Square") where isBuiltIn:
+            return "1:1 (\(String(localized: "Square")))"
+        case .aspectRatio:
+            return displayName
         case .fixedSize(let width, let height, let name):
-            let size = "\(width) x \(height)"
-            if let name {
-                let localized = name == "Square" ? String(localized: "Square") : name
-                return "\(size) (\(localized))"
-            }
+            let size = "\(width) × \(height) pt"
+            if let name { return "\(size) (\(name))" }
             return size
         }
     }
@@ -802,10 +805,6 @@ extension CapturePreset {
 
 private struct CaptureAllInOneToolbarView: View {
     private enum ModeAction { case ocr, longCapture, more }
-
-    private enum UtilityAction: Hashable {
-        case annotate, copy, save, pin, cancel
-    }
 
     let state: CaptureAllInOneToolbarState
     let onArea: () -> Void
@@ -823,44 +822,32 @@ private struct CaptureAllInOneToolbarView: View {
     let onCopy: () -> Void
     let onSave: () -> Void
     let onPin: () -> Void
-    let onPresetSelected: (CapturePreset) -> Void
+    let onPresetSelected: (CapturePreset.Choice) -> Void
     let onCancel: () -> Void
 
     @State private var hoveredMode: ModeAction?
-    @State private var hoveredUtility: UtilityAction?
 
     var body: some View {
         horizontalBar
     }
 
     private var horizontalBar: some View {
-        HStack(spacing: 12) {
-            HStack(spacing: 3) {
-                iconButton("pencil.tip", kind: .annotate, help: "Annotate", action: onAnnotate)
-                selectionActions
-            }
-
+        HStack(spacing: 8) {
+            CaptureIconButton(symbol: "pencil.tip", title: String(localized: "Annotate"), action: onAnnotate)
+            selectionActions
             divider
-
-            HStack(spacing: 8) {
-                dimensionPill
-                presetMenu
-                iconButton("doc.on.doc", kind: .copy, help: "Copy Image and Close", action: onCopy)
-                iconButton("square.and.arrow.down", kind: .save, help: "Save selected area", action: onSave)
-                iconButton("pin", kind: .pin, help: "Pin selected area", action: onPin)
-                iconButton("xmark", kind: .cancel, help: "Cancel", action: onCancel)
-            }
+            dimensionPill
+            presetMenu
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(2)
+            Spacer(minLength: 0)
+            divider
+            SelectionResultActions(hasCanvas: false, onPin: onPin, onSave: onSave, onCancel: onCancel, onCopy: onCopy)
+                .layoutPriority(1)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(toolbarBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(Color.white.opacity(0.16), lineWidth: 0.5)
-        )
-        .environment(\.colorScheme, .dark)
+        .padding(.horizontal, 8)
+        .frame(height: 44)
+        .captureSurface()
         .focusEffectDisabled()
         .onHover { hovering in
             if hovering {
@@ -869,15 +856,10 @@ private struct CaptureAllInOneToolbarView: View {
         }
     }
 
-    private var toolbarBackground: some View {
-        RoundedRectangle(cornerRadius: 16, style: .continuous)
-            .fill(.thinMaterial)
-    }
-
     private var divider: some View {
         Rectangle()
             .fill(Color.white.opacity(0.13))
-            .frame(width: 1, height: 44)
+            .frame(width: 1, height: 20)
     }
 
     private var presetMenu: some View {
@@ -908,36 +890,39 @@ private struct CaptureAllInOneToolbarView: View {
                     .foregroundStyle(.secondary)
             }
             .foregroundStyle(.white)
-            .frame(width: 74, height: 36)
+            .padding(.horizontal, 8)
+            .frame(minWidth: 76, maxWidth: 144, minHeight: 32, maxHeight: 32)
             .background(Color.white.opacity(0.11), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .stroke(Color.white.opacity(0.08), lineWidth: 0.5)
             )
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
         .help("Capture preset")
     }
 
     private var presetLabel: String {
-        switch state.activePreset {
+        switch state.activePreset.preset {
         case .freeform:
             return String(localized: "Free")
         case .aspectRatio(let width, let height, _):
             return "\(width):\(height)"
         case .fixedSize(let width, let height, let name):
-            return name ?? "\(width)x\(height)"
+            return name ?? "\(width) × \(height)"
         }
     }
 
     private var dimensionPill: some View {
-        Text("\(state.width) x \(state.height)")
-            .font(.system(size: 14, weight: .semibold, design: .monospaced))
+        Text(verbatim: "\(state.width) × \(state.height) pt")
+            .font(.system(size: 12, weight: .medium, design: .monospaced))
             .foregroundStyle(.white)
             .lineLimit(1)
             .minimumScaleFactor(0.75)
             .padding(.horizontal, 10)
-            .frame(width: 132, height: 36)
+            .frame(minWidth: 102, idealWidth: 140, maxWidth: 156, minHeight: 32, maxHeight: 32)
             .background(Color.white.opacity(0.11), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -991,118 +976,13 @@ private struct CaptureAllInOneToolbarView: View {
     }
 
     private func actionLabel(_ kind: ModeAction, icon: String, title: LocalizedStringKey) -> some View {
-        VStack(spacing: 3) {
-            Image(systemName: icon)
-                .font(.system(size: 15, weight: .semibold))
-                .frame(height: 17)
-            Text(title)
-                .font(.system(size: 10, weight: .medium))
-                .lineLimit(1)
-                .allowsTightening(true)
-                .minimumScaleFactor(0.7)
-        }
-        .foregroundStyle(.white)
-        .frame(width: 72, height: 50)
-        .background(hoveredMode == kind ? Color.white.opacity(0.16) : .clear,
-                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .contentShape(Rectangle())
-    }
-
-    private func iconButton(
-        _ systemName: String,
-        kind: UtilityAction,
-        help: LocalizedStringKey,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 36, height: 36)
-                .background(utilityBackground(kind), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(Color.white.opacity(0.08), lineWidth: 0.5)
-                )
-                .overlay(alignment: .topTrailing) {
-                    if hoveredUtility == kind, let shortcut = utilityShortcut(for: kind) {
-                        UtilityShortcutBadge(text: shortcut)
-                            .offset(x: 5, y: -5)
-                            .transition(.opacity)
-                    }
-                }
-        }
-        .buttonStyle(.plain)
-        .onHover { hoveredUtility = $0 ? kind : nil }
-        .help(utilityHelp(for: kind, fallback: help))
-    }
-
-    private func utilityBackground(_ kind: UtilityAction) -> Color {
-        hoveredUtility == kind ? Color.white.opacity(0.18) : Color.white.opacity(0.11)
-    }
-
-    private func utilityShortcut(for kind: UtilityAction) -> String? {
-        switch kind {
-        case .copy:
-            return "⌘C"
-        case .save:
-            return "⌘S"
-        case .pin:
-            return "⌘P"
-        case .cancel:
-            return "Esc"
-        case .annotate:
-            return nil
-        }
-    }
-
-    /// Shortcut string used inside the hover tooltip. Copy advertises every
-    /// binding that maps to copy-and-close — ⌘C (falls back when no annotation
-    /// object is selected), Return, and ⌘⇧C — so users can discover the
-    /// alternatives without having to guess (issue #237).
-    private func utilityHelpShortcut(for kind: UtilityAction) -> String? {
-        switch kind {
-        case .copy:
-            return "⌘C · ⏎ · ⌘⇧C"
-        case .save, .pin, .cancel, .annotate:
-            return utilityShortcut(for: kind)
-        }
-    }
-
-    private func utilityHelp(for kind: UtilityAction, fallback: LocalizedStringKey) -> Text {
-        guard let shortcut = utilityHelpShortcut(for: kind) else {
-            return Text(fallback)
-        }
-
-        switch kind {
-        case .copy:
-            return Text(String(localized: "Copy selected area (\(shortcut))"))
-        case .save:
-            return Text(String(localized: "Save selected area (\(shortcut))"))
-        case .pin:
-            return Text(String(localized: "Pin selected area (\(shortcut))"))
-        case .cancel:
-            return Text(String(localized: "Cancel (\(shortcut))"))
-        case .annotate:
-            return Text(fallback)
-        }
-    }
-
-}
-
-private struct UtilityShortcutBadge: View {
-    let text: String
-
-    var body: some View {
-        Text(text)
-            .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+        Image(systemName: icon)
+            .font(.system(size: 14, weight: .medium))
             .foregroundStyle(.white)
-            .lineLimit(1)
-            .padding(.horizontal, 4)
-            .frame(height: 14)
-            .background(Color.black.opacity(0.62), in: Capsule())
-            .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.5))
-            .allowsHitTesting(false)
+            .frame(width: 32, height: 32)
+            .background(hoveredMode == kind ? Color.white.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
+            .accessibilityLabel(title)
     }
 }
 
@@ -1252,7 +1132,7 @@ final class AllInOneSelectionOverlayView: NSView {
     }
 
     private func updateAccessibilityValue(postNotification: Bool) {
-        setAccessibilityValue(CaptureSelectionChromeLayout.dimensionText(for: selectionRect.size))
+        setAccessibilityValue(CaptureDimensions.selection(selectionRect.size))
         if postNotification {
             NSAccessibility.post(element: self, notification: .valueChanged)
         }
@@ -1479,7 +1359,7 @@ final class AllInOneSelectionOverlayView: NSView {
             shortcut: squareCenterLockShortcut
         )
 
-        if let fixedSize = activePreset.fixedPixelSize {
+        if let fixedSize = activePreset.fixedPointSize {
             if hitTarget(at: point) != nil {
                 dragOperation = .move(startRect: selectionRect, startPoint: point)
                 NSCursor.closedHand.set()
@@ -1784,7 +1664,7 @@ final class AllInOneSelectionOverlayView: NSView {
     }
 
     private func syncDimensionHUDLayers(selectionRect: CGRect, backingScale: CGFloat) {
-        let text = CaptureSelectionChromeLayout.dimensionText(for: selectionRect.size)
+        let text = CaptureDimensions.selection(selectionRect.size)
         let font = NSFont.safeMonospacedDigitSystemFont(ofSize: 12, weight: .semibold)
         let attributes: [NSAttributedString.Key: Any] = [
             .font: font,

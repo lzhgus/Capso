@@ -53,15 +53,15 @@ struct MotionTemplatePickerView: EditorInspectorStyling {
                                     .foregroundStyle(.tertiary)
                             }
 
-                            Text(template.name)
+                            Text(coordinator.recordingText(template.name))
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(.primary)
-                                .lineLimit(1)
+                                .lineLimit(coordinator.project.ownsSourceFile ? nil : 1)
 
-                            Text(template.description)
+                            Text(coordinator.recordingText(template.description))
                                 .font(.system(size: 9.5))
                                 .foregroundStyle(.secondary)
-                                .lineLimit(2)
+                                .lineLimit(coordinator.project.ownsSourceFile ? nil : 2)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         .padding(10)
@@ -87,14 +87,14 @@ struct MotionTemplatePickerView: EditorInspectorStyling {
 
             settingCard {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Import a self-contained offline .html overlay declaring <script id=\"capso-params\">.")
+                    Text(coordinator.recordingText("Import a self-contained offline .html overlay declaring <script id=\"capso-params\">."))
                         .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
 
                     Button {
                         importCustomHTMLFile()
                     } label: {
-                        Label("Import Custom .html…", systemImage: "doc.badge.plus")
+                        Label(coordinator.recordingText("Import Custom .html…"), systemImage: "doc.badge.plus")
                             .font(.system(size: 12, weight: .medium))
                             .frame(maxWidth: .infinity)
                     }
@@ -120,11 +120,11 @@ struct MotionTemplatePickerView: EditorInspectorStyling {
         payload: HTMLOverlayPayload
     ) -> some View {
         let schema = coordinator.paramSchema(for: payload)
-        let templateName = BuiltInMotionTemplates.template(id: payload.templateID)?.name ?? payload.templateID
+        let templateName = coordinator.motionTemplateName(for: payload)
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                sectionLabel("Selected: \(templateName)")
+                sectionLabel(Text(verbatim: coordinator.recordingText("Selected: %@", templateName)))
                 Spacer()
                 Button(role: .destructive) {
                     coordinator.removeEffectSegment(id: segment.id)
@@ -139,14 +139,32 @@ struct MotionTemplatePickerView: EditorInspectorStyling {
             settingCard {
                 // Placement quick presets
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Placement")
+                    Text(coordinator.recordingText("Placement"))
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
-                    HStack(spacing: 6) {
+                    let primary = HStack(spacing: 6) {
                         placementButton("Full", rect: .fullFrame, segmentID: segment.id)
                         placementButton("Center", rect: NormalizedRect(x: 0.12, y: 0.25, width: 0.76, height: 0.50), segmentID: segment.id)
+                    }
+                    let secondary = HStack(spacing: 6) {
                         placementButton("Bottom", rect: NormalizedRect(x: 0.06, y: 0.74, width: 0.60, height: 0.18), segmentID: segment.id)
                         placementButton("Top-R", rect: NormalizedRect(x: 0.56, y: 0.08, width: 0.38, height: 0.22), segmentID: segment.id)
+                    }
+                    let row = HStack(spacing: 6) {
+                        primary
+                        secondary
+                    }
+                    if coordinator.project.ownsSourceFile {
+                        ViewThatFits(in: .horizontal) {
+                            row
+                            VStack(alignment: .leading, spacing: 6) {
+                                primary
+                                secondary
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        row
                     }
                 }
                 .padding(.horizontal, 14)
@@ -154,7 +172,7 @@ struct MotionTemplatePickerView: EditorInspectorStyling {
 
                 if schema.isEmpty {
                     cardDivider
-                    Text("No editable parameters declared in this HTML overlay.")
+                    Text(coordinator.recordingText("No editable parameters declared in this HTML overlay."))
                         .font(.system(size: 11))
                         .foregroundStyle(.tertiary)
                         .padding(.horizontal, 14)
@@ -170,7 +188,7 @@ struct MotionTemplatePickerView: EditorInspectorStyling {
     }
 
     private func placementButton(_ title: String, rect: NormalizedRect, segmentID: UUID) -> some View {
-        Button(title) {
+        Button(coordinator.recordingText(title)) {
             coordinator.setEffectRect(id: segmentID, rect: rect)
         }
         .buttonStyle(.bordered)
@@ -184,15 +202,17 @@ struct MotionTemplatePickerView: EditorInspectorStyling {
         payload: HTMLOverlayPayload
     ) -> some View {
         let currentValue = payload.parameters[param.key] ?? param.defaultValue
+        let builtIn = payload.nonBlankCustomHTML == nil
+        let label = builtIn ? coordinator.recordingText(param.label) : param.label
 
         switch param.kind {
         case .text:
             VStack(alignment: .leading, spacing: 4) {
-                Text(param.label)
+                Text(label)
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                 TextField(
-                    param.label,
+                    label,
                     text: Binding(
                         get: { currentValue.stringValue ?? "" },
                         set: { coordinator.setHTMLOverlayParameter(id: segmentID, key: param.key, value: .string($0)) }
@@ -207,7 +227,7 @@ struct MotionTemplatePickerView: EditorInspectorStyling {
         case .color:
             let hex = currentValue.stringValue ?? "#38BDF8"
             HStack {
-                Text(param.label)
+                Text(label)
                     .font(.system(size: 12))
                 Spacer()
                 ColorPicker(
@@ -237,7 +257,7 @@ struct MotionTemplatePickerView: EditorInspectorStyling {
             let step = param.step ?? 1
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text(param.label)
+                    Text(label)
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -261,7 +281,7 @@ struct MotionTemplatePickerView: EditorInspectorStyling {
         case .boolean:
             let flag = currentValue.boolValue ?? param.defaultValue.boolValue ?? false
             HStack {
-                Text(param.label)
+                Text(label)
                     .font(.system(size: 12.5))
                 Spacer()
                 Toggle(
@@ -281,7 +301,7 @@ struct MotionTemplatePickerView: EditorInspectorStyling {
             let options = param.options ?? []
             let selected = currentValue.stringValue ?? options.first ?? ""
             HStack {
-                Text(param.label)
+                Text(label)
                     .font(.system(size: 12.5))
                 Spacer()
                 Picker(
@@ -292,7 +312,7 @@ struct MotionTemplatePickerView: EditorInspectorStyling {
                     )
                 ) {
                     ForEach(options, id: \.self) { opt in
-                        Text(opt.capitalized).tag(opt)
+                        Text(builtIn ? coordinator.recordingText(opt.capitalized) : opt.capitalized).tag(opt)
                     }
                 }
                 .labelsHidden()
@@ -326,7 +346,7 @@ struct MotionTemplatePickerView: EditorInspectorStyling {
                     at: coordinator.currentTime
                 )
             } catch {
-                importWarningMessage = error.localizedDescription
+                importWarningMessage = coordinator.editorErrorMessage(error)
             }
         }
     }

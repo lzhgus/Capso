@@ -4,9 +4,10 @@ import SharedKit
 /// "Save As…" for screenshots: the user picks the name and folder each time.
 @MainActor
 enum ScreenshotSavePanel {
-    /// Calls `completion` with the written file, or nil when the user cancels
-    /// or the write fails. Returns before the panel is shown; encoding and
-    /// atomic disk write run on a background thread.
+    /// Each accepted panel request has one outcome. Success and cancellation
+    /// call completion with the written file or nil. A failed write calls
+    /// onFailure with the chosen destination, or shows an alert and completes
+    /// with nil if no error handler was supplied. Pending panels suppress new requests.
     static func save(
         _ image: CGImage,
         output: ScreenshotOutputOptions,
@@ -14,30 +15,9 @@ enum ScreenshotSavePanel {
         sourceAppName: String?,
         sourceWindowTitle: String?,
         template: String,
-        completion: @escaping @MainActor (URL?) -> Void
-    ) {
-        save(
-            image,
-            output: output,
-            date: date,
-            sourceAppName: sourceAppName,
-            sourceWindowTitle: sourceWindowTitle,
-            template: template,
-            presentation: .live,
-            writesAsynchronously: true,
-            completion: completion
-        )
-    }
-
-    static func save(
-        _ image: CGImage,
-        output: ScreenshotOutputOptions,
-        date: Date,
-        sourceAppName: String?,
-        sourceWindowTitle: String?,
-        template: String,
-        presentation: SavePanelPresentation,
-        writesAsynchronously: Bool = false,
+        presentation: SavePanelPresentation = .live,
+        retrying destination: URL? = nil,
+        onFailure: (@MainActor (Error, URL) -> Void)? = nil,
         completion: @escaping @MainActor (URL?) -> Void
     ) {
         let fileFormat = output.format.fileFormat
@@ -53,35 +33,25 @@ enum ScreenshotSavePanel {
         panel.allowedContentTypes = [fileFormat.contentType]
         panel.canCreateDirectories = true
 
-        presentation.present(panel) { url in
+        presentation.present(panel, retrying: destination) { url in
             guard let url else {
                 completion(nil)
                 return
             }
 
-            if writesAsynchronously {
-                Task { @MainActor in
-                    let result: Result<URL, Error> = await Task.detached(priority: .userInitiated) {
-                        do {
-                            return .success(try encodeAndWrite(image, output: output, to: url))
-                        } catch {
-                            return .failure(error)
-                        }
+            Task { @MainActor in
+                do {
+                    let written = try await Task.detached(priority: .userInitiated) {
+                        try encodeAndWrite(image, output: output, to: url)
                     }.value
-                    switch result {
-                    case .success(let writtenURL):
-                        completion(writtenURL)
-                    case .failure(let error):
+                    completion(written)
+                } catch {
+                    if let onFailure {
+                        onFailure(error, url)
+                    } else {
                         NSAlert(error: error).runModal()
                         completion(nil)
                     }
-                }
-            } else {
-                do {
-                    completion(try encodeAndWrite(image, output: output, to: url))
-                } catch {
-                    NSAlert(error: error).runModal()
-                    completion(nil)
                 }
             }
         }

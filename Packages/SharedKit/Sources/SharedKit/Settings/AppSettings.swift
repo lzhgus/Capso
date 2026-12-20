@@ -172,6 +172,13 @@ public enum TranslationProviderKind: String, CaseIterable, Sendable {
         descriptor.defaultEndpoint
     }
 
+    /// DeepL uses an empty default until its API key determines the plan.
+    public func resolvedEndpoint(_ configured: String) -> String {
+        guard supportsEndpoint else { return "" }
+        let endpoint = configured.trimmingCharacters(in: .whitespacesAndNewlines)
+        return endpoint.isEmpty ? defaultEndpoint : endpoint
+    }
+
     public var defaultModel: String {
         descriptor.defaultModel
     }
@@ -949,7 +956,10 @@ public final class AppSettings: @unchecked Sendable {
 
     public var capturePreset: CapturePreset {
         get { codable(CapturePreset.self, forKey: "capturePreset") ?? .freeform }
-        set { setCodable(newValue, forKey: "capturePreset") }
+        set {
+            defaults.removeObject(forKey: "capturePresetCustomIndex")
+            setCodable(newValue, forKey: "capturePreset")
+        }
     }
 
     public var customCapturePresets: [CapturePreset] {
@@ -957,16 +967,52 @@ public final class AppSettings: @unchecked Sendable {
         set { setCodable(newValue, forKey: "customCapturePresets") }
     }
 
+    public func removeCustomCapturePreset(at index: Int, matching preset: CapturePreset) {
+        var presets = customCapturePresets
+        guard presets.indices.contains(index), presets[index] == preset else { return }
+        let selected = capturePresetChoice
+        presets.remove(at: index)
+        customCapturePresets = presets
+
+        guard let selectedIndex = selected.customIndex, selectedIndex >= index else { return }
+        if selectedIndex == index {
+            capturePresetChoice = visiblePresetChoices.first { $0.preset == preset } ?? .freeform
+        } else {
+            capturePresetChoice = .init(preset: selected.preset, customIndex: selectedIndex - 1)
+        }
+    }
+
     public var hiddenBuiltinPresets: Set<CapturePreset> {
         get { codable(Set<CapturePreset>.self, forKey: "hiddenBuiltinPresets") ?? [] }
         set { setCodable(newValue, forKey: "hiddenBuiltinPresets") }
     }
 
-    /// All visible presets in display order: visible built-ins then custom.
     public var visiblePresets: [CapturePreset] {
+        visiblePresetChoices.map(\.preset)
+    }
+
+    public var visiblePresetChoices: [CapturePreset.Choice] {
         let hidden = hiddenBuiltinPresets
         let builtins = CapturePreset.allBuiltins.filter { !hidden.contains($0) }
-        return builtins + customCapturePresets
+        return builtins.map { .init(preset: $0, customIndex: nil) }
+            + customCapturePresets.enumerated().map { .init(preset: $0.element, customIndex: $0.offset) }
+    }
+
+    /// Keep the original value for older settings. The index disambiguates identical menu items.
+    public var capturePresetChoice: CapturePreset.Choice {
+        get {
+            let preset = capturePreset
+            let choices = visiblePresetChoices.filter { $0.preset == preset }
+            if let index = defaults.object(forKey: "capturePresetCustomIndex") as? Int,
+               let custom = choices.first(where: { $0.customIndex == index }) ?? choices.first(where: { !$0.isBuiltIn }) {
+                return custom
+            }
+            return choices.first ?? .init(preset: preset, customIndex: nil)
+        }
+        set {
+            defaults.set(newValue.customIndex, forKey: "capturePresetCustomIndex")
+            setCodable(newValue.preset, forKey: "capturePreset")
+        }
     }
 
     /// Extra key that, with Shift, grows a 1:1 selection from the click center.

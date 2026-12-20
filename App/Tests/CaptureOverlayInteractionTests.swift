@@ -936,6 +936,7 @@ final class CaptureOverlayInteractionTests: XCTestCase {
         XCTAssertFalse(view.bottomHintBadgeLayer.isHidden)
         let initialPresetRenders = view.presetBadgeRenderCount
         let initialBottomHintRenders = view.bottomHintBadgeRenderCount
+        defer { view.restoreCursorIfNeeded() }
         XCTAssertEqual(initialPresetRenders, 1)
         XCTAssertEqual(initialBottomHintRenders, 1)
 
@@ -955,6 +956,83 @@ final class CaptureOverlayInteractionTests: XCTestCase {
         view.keyDown(with: try makeKeyEvent(keyCode: 15, characters: "r", modifierFlags: []))
         XCTAssertEqual(view.presetBadgeRenderCount, initialPresetRenders + 1)
         XCTAssertEqual(view.bottomHintBadgeRenderCount, initialBottomHintRenders)
+    }
+
+    func testOnlyTheBuiltInSquarePresetTranslatesItsName() throws {
+        let (settings, suite) = makeSettings()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let builtIn = CapturePreset.aspectRatio(width: 1, height: 1, name: "Square")
+        let customRatio = CapturePreset.aspectRatio(width: 7, height: 3, name: "Square")
+        let customSize = CapturePreset.fixedSize(width: 800, height: 450, name: "Square")
+        settings.capturePreset = builtIn
+        settings.hiddenBuiltinPresets = [builtIn]
+        settings.customCapturePresets = [customRatio, customSize, builtIn]
+        XCTAssertEqual(settings.visiblePresetChoices.suffix(3).map(\.localizedDisplayName), [
+            "7:3 (Square)", "800 × 450 pt (Square)", "1:1 (Square)"
+        ])
+        XCTAssertEqual(settings.capturePresetChoice.localizedDisplayName, "1:1 (Square)")
+
+        settings.hiddenBuiltinPresets = Set(CapturePreset.allBuiltins).subtracting([.freeform, builtIn])
+        settings.customCapturePresets = [builtIn]
+        let choices = settings.visiblePresetChoices.filter { $0.preset == builtIn }
+        XCTAssertEqual(choices.map(\.localizedDisplayName), ["1:1 (\(String(localized: "Square")))", "1:1 (Square)"])
+        XCTAssertEqual(Set(choices.map(\.id)).count, 2)
+
+        settings.capturePresetChoice = try XCTUnwrap(choices.first)
+        let view = makeAreaOverlayView(settings: settings)
+        defer { view.restoreCursorIfNeeded() }
+        let initialRenders = view.presetBadgeRenderCount
+        view.keyDown(with: try makeKeyEvent(keyCode: 15, characters: "r", modifierFlags: []))
+        XCTAssertEqual(settings.capturePresetChoice, choices.last)
+        XCTAssertEqual(settings.capturePresetChoice.localizedDisplayName, "1:1 (Square)")
+        XCTAssertEqual(view.presetBadgeRenderCount, initialRenders + 1)
+        view.keyDown(with: try makeKeyEvent(keyCode: 15, characters: "r", modifierFlags: [.shift]))
+        XCTAssertEqual(settings.capturePresetChoice, choices.first)
+        XCTAssertEqual(view.presetBadgeRenderCount, initialRenders + 2)
+    }
+
+    func testRemovingADuplicatePresetKeepsMenuOrderAndTheSelectedOccurrence() throws {
+        let (settings, suite) = makeSettings()
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let preferences = PreferencesViewModel(settings: settings, permissionManager: PermissionManager())
+        let first = CapturePreset.aspectRatio(width: 3, height: 4, name: "Portrait")
+        let middle = CapturePreset.aspectRatio(width: 2, height: 1, name: "Wide")
+        let next = CapturePreset.aspectRatio(width: 7, height: 3, name: "Cinema")
+        preferences.customCapturePresets = [first, middle, first]
+        preferences.removeCustomCapturePreset(at: 2, matching: first)
+        XCTAssertEqual(preferences.customCapturePresets, [first, middle])
+
+        preferences.customCapturePresets = [next, first, middle, first, next]
+        settings.capturePresetChoice = try XCTUnwrap(settings.visiblePresetChoices.dropLast().last)
+        preferences.removeCustomCapturePreset(at: 0, matching: next)
+        let restored = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        XCTAssertEqual(restored.capturePresetChoice, restored.visiblePresetChoices.dropLast().last)
+        let view = makeAreaOverlayView(settings: restored)
+        defer { view.restoreCursorIfNeeded() }
+        view.keyDown(with: try makeKeyEvent(keyCode: 15, characters: "r", modifierFlags: []))
+        XCTAssertEqual(restored.capturePreset, next)
+        preferences.removeCustomCapturePreset(at: 3, matching: next)
+        XCTAssertEqual(restored.capturePreset, .freeform)
+    }
+
+    func testFixedPresetUsesPointsWhileTheCropUsesDisplayPixels() throws {
+        let size = CapturePreset.fixedSize(width: 201, height: 101, name: nil)
+        let (view, previews) = makeAllInOneOverlayView(activePreset: size)
+        let point = NSPoint(x: 650.5, y: 475.5)
+        let previousCursor = NSCursor.current
+        defer { previousCursor.set() }
+        view.mouseDown(with: try makeMouseEvent(.leftMouseDown, at: point))
+        view.mouseUp(with: try makeMouseEvent(.leftMouseUp, at: point))
+        let rect = try XCTUnwrap(previews.last)
+        XCTAssertEqual(rect.size, CGSize(width: 201, height: 101))
+        XCTAssertEqual(size.localizedDisplayName(isBuiltIn: false), "201 × 101 pt")
+        for scale in [1, 2] {
+            let crop = CaptureDisplayGeometry.frozenImageCropRect(
+                screenLocalRect: rect, screenSize: view.bounds.size,
+                imageSize: CGSize(width: view.bounds.width * CGFloat(scale), height: view.bounds.height * CGFloat(scale))
+            )
+            XCTAssertEqual(crop.size, CGSize(width: 201 * scale, height: 101 * scale))
+        }
     }
 
     func testFixedSizePresetPreviewReusesDimensionLabelCacheAcrossMouseMoves() throws {

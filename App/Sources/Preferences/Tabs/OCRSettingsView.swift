@@ -7,7 +7,7 @@ struct TextAndTranslationSettingsView: View {
     @Bindable var viewModel: PreferencesViewModel
     @State private var translationLanguages: [(code: String, name: String)] = LanguagePreference.sortedLanguages()
     @State private var providerAPIKey: String = ""
-    @State private var providerStatusMessage: String?
+    @State private var providerStatusMessage: LocalizedStringKey?
     @State private var isTestingProvider = false
 
     var body: some View {
@@ -42,12 +42,14 @@ struct TextAndTranslationSettingsView: View {
                     }
                     SettingRow(
                         label: "Provider",
-                        sublabel: LocalizedStringKey(viewModel.translationProvider.connectionSummary),
+                        sublabel: LocalizedStringKey(TranslationConnection(
+                            viewModel.translationProvider, endpoint: viewModel.translationProviderEndpoint
+                        ).summary),
                         showDivider: true
                     ) {
                         Picker("", selection: $viewModel.translationProvider) {
                             ForEach(TranslationProviderKind.allCases, id: \.rawValue) { provider in
-                                Text(provider.displayName).tag(provider)
+                                Text(provider.captureDisplayName).tag(provider)
                             }
                         }
                         .frame(width: 180)
@@ -98,7 +100,7 @@ struct TextAndTranslationSettingsView: View {
                         }
                     }
                     if let providerStatusMessage {
-                        SettingRow(label: LocalizedStringKey(providerStatusMessage), showDivider: true) {
+                        SettingRow(label: providerStatusMessage, showDivider: true) {
                             EmptyView()
                         }
                     }
@@ -179,7 +181,7 @@ struct TextAndTranslationSettingsView: View {
                 try viewModel.setTranslationAPIKey(providerAPIKey)
                 try await viewModel.testTranslationProviderConnection()
                 await MainActor.run {
-                    providerStatusMessage = "Connection succeeded"
+                    providerStatusMessage = "Connection works"
                     isTestingProvider = false
                 }
             } catch {

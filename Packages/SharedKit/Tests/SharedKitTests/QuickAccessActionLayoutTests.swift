@@ -6,10 +6,10 @@ struct QuickAccessActionLayoutTests {
     @Test("Core workflow remains one click without cloud sharing")
     func visibleActionsWithoutSharing() {
         #expect(QuickAccessActionLayout.visibleActions(sharingAvailable: false) == [
-            .drag,
+            .annotate,
             .copy,
             .save,
-            .annotate,
+            .drag,
             .pin,
         ])
     }
@@ -17,12 +17,12 @@ struct QuickAccessActionLayoutTests {
     @Test("Cloud sharing adds Upload while intelligence actions stay in overflow")
     func visibleActionsWithSharing() {
         #expect(QuickAccessActionLayout.visibleActions(sharingAvailable: true) == [
-            .drag,
+            .annotate,
             .copy,
             .save,
-            .upload,
-            .annotate,
+            .drag,
             .pin,
+            .upload,
         ])
         #expect(QuickAccessActionLayout.overflowActions == [.ocr, .translate])
     }

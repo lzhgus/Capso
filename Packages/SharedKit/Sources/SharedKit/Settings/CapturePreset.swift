@@ -1,11 +1,23 @@
 import CoreGraphics
 import Foundation
 
-/// A capture size constraint: freeform, locked aspect ratio, or fixed pixel dimensions.
+/// A capture size constraint: freeform, locked aspect ratio, or fixed dimensions in screen points.
 public enum CapturePreset: Codable, Hashable, Sendable {
     case freeform
     case aspectRatio(width: Int, height: Int, name: String?)
     case fixedSize(width: Int, height: Int, name: String?)
+}
+
+extension CapturePreset {
+    /// A custom preset may have the same dimensions and name as a built-in.
+    public struct Choice: Hashable, Identifiable, Sendable {
+        public let preset: CapturePreset
+        let customIndex: Int?
+
+        public var id: Self { self }
+        public var isBuiltIn: Bool { customIndex == nil }
+        public static let freeform = Self(preset: .freeform, customIndex: nil)
+    }
 }
 
 // MARK: - Identifiable
@@ -54,7 +66,7 @@ extension CapturePreset {
         }
     }
 
-    /// True when the preset defines exact pixel dimensions (no drag needed).
+    /// True when the preset defines the selection size without a drag.
     public var isFixedSize: Bool {
         if case .fixedSize = self { return true }
         return false
@@ -72,13 +84,16 @@ extension CapturePreset {
         }
     }
 
-    /// The fixed pixel size, or nil for freeform/ratio presets.
-    public var fixedPixelSize: (width: Int, height: Int)? {
+    /// The selection size in screen points, before applying the display scale.
+    public var fixedPointSize: (width: Int, height: Int)? {
         if case .fixedSize(let w, let h, _) = self {
             return (w, h)
         }
         return nil
     }
+
+    @available(*, deprecated, renamed: "fixedPointSize")
+    public var fixedPixelSize: (width: Int, height: Int)? { fixedPointSize }
 }
 
 // MARK: - Built-in Presets

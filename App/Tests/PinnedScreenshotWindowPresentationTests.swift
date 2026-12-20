@@ -58,6 +58,25 @@ final class PinnedScreenshotWindowPresentationTests: XCTestCase {
         XCTAssertFalse(window.activatesAppWhenShown)
     }
 
+    func testPinLockAnnouncesTheNextActionAndCurrentState() throws {
+        let before = Set(NSApp.windows.map(ObjectIdentifier.init))
+        let pin = PinnedScreenshotController(image: try makeImage(), anchorRect: nil, activatesApp: false,
+                                             onCopy: {}, onSave: {}, onDidClose: { _ in })
+        pin.show()
+        let chrome = try XCTUnwrap(NSApp.windows.compactMap { $0 as? PinnedScreenshotChromeWindow }
+            .first { !before.contains(ObjectIdentifier($0)) })
+        defer { withExtendedLifetime(pin) { chrome.chromeView.closeButton.performClick(nil) } }
+        let button = chrome.chromeView.lockButton
+        XCTAssertEqual(button.accessibilityLabel(), String(localized: "Lock"))
+        XCTAssertEqual(button.accessibilityValue() as? String, String(localized: "Unlocked"))
+        _ = button.accessibilityPerformPress()
+        XCTAssertTrue(chrome.chromeView.isLocked)
+        XCTAssertEqual(button.accessibilityLabel(), String(localized: "Unlock"))
+        XCTAssertEqual(button.accessibilityValue() as? String, String(localized: "Locked"))
+        _ = button.accessibilityPerformPress()
+        XCTAssertFalse(chrome.chromeView.isLocked)
+    }
+
     private func makeImage() throws -> CGImage {
         let context = try XCTUnwrap(CGContext(
             data: nil,

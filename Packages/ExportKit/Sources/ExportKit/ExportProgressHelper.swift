@@ -118,9 +118,9 @@ final class LockedSlot<Value: Sendable>: @unchecked Sendable {
 /// This prevents exporters from deleting an existing destination (including overwriting
 /// an imported local source video when `destination == source`) before reading finishes,
 /// and leaves any pre-existing destination intact if export fails or is cancelled.
-struct ExportStagingFile: Sendable {
-    let destination: URL
-    let stagingURL: URL
+public struct ExportStagingFile: Sendable {
+    public let destination: URL
+    public let stagingURL: URL
 
     static func prepare(
         for destination: URL,
@@ -133,18 +133,23 @@ struct ExportStagingFile: Sendable {
             throw ExportError.exportSessionFailed("Could not prepare export directory: \(error.localizedDescription)")
         }
 
+        return ExportStagingFile(destination: destination, fallbackExtension: fallbackExtension)
+    }
+
+    /// Reserve a unique sibling path when the encoder already prepares its output directory.
+    public init(destination: URL, fallbackExtension: String? = nil) {
+        self.destination = destination
         let rawExt = destination.pathExtension
         let ext = rawExt.isEmpty ? (fallbackExtension ?? "") : rawExt
         let fileName = ext.isEmpty
             ? ".capso-export-\(UUID().uuidString)"
             : ".capso-export-\(UUID().uuidString).\(ext)"
-        let stagingURL = parentDir.appendingPathComponent(fileName)
-        return ExportStagingFile(destination: destination, stagingURL: stagingURL)
+        stagingURL = destination.deletingLastPathComponent().appendingPathComponent(fileName)
     }
 
     /// Atomically commits `stagingURL` to `destination` via `replaceItemAt` when
     /// `destination` already exists, or `moveItem` when creating a new file.
-    func commit() throws {
+    public func commit() throws {
         let fm = FileManager.default
         let destinationPath = destination.path(percentEncoded: false)
         do {
@@ -159,7 +164,7 @@ struct ExportStagingFile: Sendable {
     }
 
     /// Removes only the temporary staging file, never `destination`.
-    func cleanup() {
+    public func cleanup() {
         try? FileManager.default.removeItem(at: stagingURL)
     }
 }

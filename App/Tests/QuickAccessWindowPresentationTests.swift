@@ -1,6 +1,7 @@
 import AppKit
 import CaptureKit
 import os
+import RecordingKit
 import SharedKit
 import SwiftUI
 import XCTest
@@ -19,6 +20,13 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         XCTAssertLessThanOrEqual(thumbnail.height, Int(142 * scale))
         XCTAssertEqual(view.captureImage.width, 4096)
         XCTAssertEqual(view.captureImage.height, 2048)
+    }
+
+    func testWidescreenThumbnailPreservesTheWholeFrame() throws {
+        let image = try makeImage(width: 1920, height: 1080)
+        let preview = QuickAccessWindow.makeThumbnail(from: image, displayScale: 2)
+        XCTAssertEqual(CGFloat(preview.width) / CGFloat(preview.height), 16.0 / 9.0, accuracy: 0.01)
+        XCTAssertEqual(preview.height, 284)
     }
 
     func testPanoramicAndPortraitThumbnailsCropBeforeDownsampling() throws {
@@ -76,8 +84,25 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         if hostWasKey {
             XCTAssertTrue(hostWindow.isKeyWindow, "Existing key window should keep focus")
         }
+    }
 
-        // Explicit focus (e.g. clicking the card) still allows key status for shortcuts.
+    func testExplicitFocusMakesPreviewKeyForShortcuts() throws {
+        let control = KeyablePanel(
+            contentRect: NSRect(x: 100, y: 100, width: 200, height: 120),
+            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false
+        )
+        defer { control.orderOut(nil) }
+        control.makeKeyAndOrderFront(nil)
+        try XCTSkipUnless(control.isKeyWindow, "The desktop cannot give a nonactivating panel focus.")
+
+        let (window, suite) = try makeWindow(autoClose: false)
+        defer {
+            window.orderOut(nil)
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        window.show()
+        settleRunLoop(for: 0.4)
+        XCTAssertTrue(control.isKeyWindow)
         window.makeKey()
         XCTAssertTrue(window.isKeyWindow)
         settleRunLoop(for: 0.3)
@@ -823,6 +848,102 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             createdWindow.isVisible,
             "Deferred Quick Access card should appear once the active capture finishes"
         )
+    }
+
+    func testMixedResultsSharePositionsAndCaptureExclusionButOnlyScreenshotsAreClosedInBulk() async throws {
+        let suite = "MixedPreview.\(UUID().uuidString)"
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        settings.quickAccessAutoClose = false
+        settings.recordingAutoCopy = false
+        settings.cloudShareAutoUploadEnabled = false
+        let source = try EditorVideoFixture.make(timescale: 24)
+        defer {
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: source)
+        }
+        let capture = CaptureCoordinator(settings: settings)
+        let recording = RecordingCoordinator(settings: settings, previewStack: capture.previewStack)
+        let result = RecordingResult(fileURL: source, duration: 0.25, format: .video, size: CGSize(width: 160, height: 120))
+        _ = await recording.finishRecording(result, cursorTelemetryURL: nil, completion: .preview)
+        let video = try XCTUnwrap(recording.recordingPreviewWindow)
+        let shot = capture.showQuickAccess(
+            for: CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero),
+            captureID: UUID(), autoUpload: false
+        )
+        try await Task.sleep(for: .milliseconds(650))
+        XCTAssertEqual(video.frame.size, shot.frame.size)
+        XCTAssertFalse(video.frame.intersects(shot.frame))
+        XCTAssertEqual(capture.previewStack.panels.count, 2)
+        await capture.withQuickAccessHidden {
+            XCTAssertFalse(video.isVisible)
+            XCTAssertFalse(shot.isVisible)
+        }
+        XCTAssertTrue(video.isVisible)
+        XCTAssertTrue(shot.isVisible)
+        capture.closeAllQuickAccess()
+        XCTAssertFalse(capture.hasQuickAccess)
+        XCTAssertTrue(video.isVisible)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
+        video.requestClose()
+        video.onDiscard?()
+        XCTAssertTrue(capture.previewStack.panels.isEmpty)
+    }
+
+    func testOverflowPagesRemainReachableWithoutLeakingIntoCaptures() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let suite = "OverflowPreview.\(UUID().uuidString)"
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let stack = CaptureResultStack(settings: settings)
+        let capacity = QuickAccessStackGeometry.pageCapacity(
+            visibleFrame: screen.visibleFrame, windowSize: CaptureResultMetrics.panelSize
+        )
+        let cards = (0...capacity).map { _ in
+            CaptureResultPanel(settings: settings, screen: screen, allowsAutoDismiss: false)
+        }
+        defer { cards.forEach { $0.orderOut(nil) } }
+        for panel in cards { stack.present(panel) }
+        XCTAssertEqual(stack.panels.count, capacity + 1)
+        XCTAssertFalse(cards[0].isVisible)
+        XCTAssertEqual(cards[1].page.count, 2)
+        cards[1].page.select?(1)
+        XCTAssertTrue(cards[0].isVisible)
+        XCTAssertEqual(cards.filter(\.isVisible).count, 1)
+        XCTAssertTrue(stack.beginCapture())
+        XCTAssertFalse(stack.beginCapture())
+        cards[0].page.select?(0)
+        XCTAssertFalse(stack.endCapture())
+        XCTAssertFalse(cards.contains(where: \.isVisible))
+        XCTAssertTrue(stack.endCapture())
+        XCTAssertFalse(cards[0].isVisible)
+        XCTAssertEqual(cards.filter(\.isVisible).count, capacity)
+        cards[1].page.select?(1)
+        XCTAssertTrue(stack.remove(cards[0]))
+        cards[0].orderOut(nil)
+        XCTAssertEqual(cards[1].page.count, 1)
+        XCTAssertEqual(cards.filter(\.isVisible).count, capacity)
+    }
+
+    func testProgressFromPreviousAttemptCannotOverwriteRetry() throws {
+        let delivery = CaptureDelivery()
+        let first = try XCTUnwrap(delivery.begin(.save))
+        XCTAssertNil(delivery.begin(.copy))
+        delivery.fail()
+        XCTAssertEqual(delivery.failed, .save)
+        let second = try XCTUnwrap(delivery.begin(.copy))
+        delivery.update(0.25, for: second)
+        delivery.update(0.1, for: second)
+        delivery.update(1, for: first)
+        XCTAssertNil(delivery.failed)
+        XCTAssertEqual(delivery.progress, 0.25)
+        XCTAssertEqual(delivery.active, .copy)
+    }
+
+    func testJustCapturedNeverShowsFutureRelativeTime() {
+        let now = Date()
+        for offset in [-5.0, -1.24, -0.98, -0.5, 0.0, 0.1] {
+            XCTAssertEqual(QuickAccessView.relativeTime(for: now.addingTimeInterval(offset), now: now), String(localized: "Just now"))
+        }
     }
 
     private func makeWindow(

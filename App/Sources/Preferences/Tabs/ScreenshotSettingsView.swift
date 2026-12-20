@@ -224,7 +224,7 @@ struct ScreenshotSettingsView: View {
                     ForEach(Array(aspectRatios.enumerated()), id: \.element.id) { index, preset in
                         let isHidden = viewModel.hiddenBuiltinPresets.contains(preset)
                         SettingRow(
-                            label: LocalizedStringKey(preset.displayName),
+                            label: "\(preset.localizedDisplayName(isBuiltIn: true))",
                             showDivider: index > 0
                         ) {
                             Toggle("", isOn: Binding(
@@ -246,7 +246,7 @@ struct ScreenshotSettingsView: View {
                     ForEach(Array(CapturePreset.builtinFixedSizes.enumerated()), id: \.element.id) { index, preset in
                         let isHidden = viewModel.hiddenBuiltinPresets.contains(preset)
                         SettingRow(
-                            label: LocalizedStringKey(preset.displayName),
+                            label: "\(preset.localizedDisplayName(isBuiltIn: true))",
                             showDivider: true
                         ) {
                             Toggle("", isOn: Binding(
@@ -265,13 +265,13 @@ struct ScreenshotSettingsView: View {
                     }
 
                     // Custom presets
-                    ForEach(viewModel.customCapturePresets) { preset in
+                    ForEach(Array(viewModel.customCapturePresets.enumerated()), id: \.offset) { index, preset in
                         SettingRow(
-                            label: LocalizedStringKey(preset.displayName),
+                            label: "\(preset.localizedDisplayName(isBuiltIn: false))",
                             showDivider: true
                         ) {
                             Button {
-                                viewModel.customCapturePresets.removeAll { $0.id == preset.id }
+                                viewModel.removeCustomCapturePreset(at: index, matching: preset)
                             } label: {
                                 Image(systemName: "minus.circle.fill")
                                     .foregroundStyle(.red)
@@ -323,7 +323,7 @@ struct ScreenshotSettingsView: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(newPresetType == 0 ? LocalizedStringKey("Width ratio") : LocalizedStringKey("Width (px)"))
+                        Text(newPresetType == 0 ? LocalizedStringKey("Width ratio") : LocalizedStringKey("Width (pt)"))
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
                         TextField("e.g. 16", text: $newWidth)
@@ -331,7 +331,7 @@ struct ScreenshotSettingsView: View {
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(newPresetType == 0 ? LocalizedStringKey("Height ratio") : LocalizedStringKey("Height (px)"))
+                        Text(newPresetType == 0 ? LocalizedStringKey("Height ratio") : LocalizedStringKey("Height (pt)"))
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
                         TextField("e.g. 9", text: $newHeight)

@@ -59,7 +59,7 @@ final class CropAreaNSView: NSView {
     }
 
     private func drawDimensionBadge(ctx: CGContext, cropViewRect: CGRect) {
-        let text = "\(Int(cropRect.width)) × \(Int(cropRect.height))"
+        let text = "\(Int(cropRect.width)) × \(Int(cropRect.height)) px"
         let font = NSFont.safeMonospacedSystemFont(ofSize: 11, weight: .semibold)
         let attrs: [NSAttributedString.Key: Any] = [
             .font: font,

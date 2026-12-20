@@ -9,10 +9,17 @@ final class PinnedScreenshotChromeView: NSView {
     override var isFlipped: Bool { true }
 
     var isLocked = false {
-        didSet {
-            let imageName = isLocked ? "lock.fill" : "lock.open.fill"
-            lockButton.image = NSImage(systemSymbolName: imageName, accessibilityDescription: nil)
-        }
+        didSet { updateLockButton() }
+    }
+
+    private func updateLockButton() {
+        let name = isLocked ? "lock.fill" : "lock.open.fill"
+        let action = isLocked ? String(localized: "Unlock") : String(localized: "Lock")
+        let state = isLocked ? String(localized: "Locked") : String(localized: "Unlocked")
+        lockButton.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)
+        lockButton.toolTip = action
+        lockButton.setAccessibilityLabel(action)
+        lockButton.setAccessibilityValue(state)
     }
 
     override init(frame frameRect: NSRect) {
@@ -24,6 +31,8 @@ final class PinnedScreenshotChromeView: NSView {
         closeButton.isBordered = false
         closeButton.contentTintColor = .black
         closeButton.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)
+        closeButton.setAccessibilityLabel(String(localized: "Close"))
+        closeButton.toolTip = String(localized: "Close")
         closeButton.frame = NSRect(x: 12, y: 12, width: 32, height: 32)
         closeButton.wantsLayer = true
         closeButton.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.92).cgColor
@@ -33,7 +42,7 @@ final class PinnedScreenshotChromeView: NSView {
         lockButton.bezelStyle = .circular
         lockButton.isBordered = false
         lockButton.contentTintColor = .black
-        lockButton.image = NSImage(systemSymbolName: "lock.open.fill", accessibilityDescription: nil)
+        updateLockButton()
         lockButton.frame = NSRect(x: frameRect.width - 44, y: 12, width: 32, height: 32)
         lockButton.autoresizingMask = [.minXMargin]
         lockButton.wantsLayer = true

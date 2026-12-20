@@ -1,6 +1,7 @@
 // App/Sources/Recording/RecordingControlsWindow.swift
 import AppKit
 import SwiftUI
+import KeyboardShortcuts
 import RecordingKit
 
 @MainActor
@@ -21,7 +22,7 @@ final class RecordingControlsWindow: NSPanel {
     ) {
         self.onPauseForTesting = onPause
         self.onResumeForTesting = onResume
-        let width: CGFloat = 292
+        let width: CGFloat = 326
         let height: CGFloat = 52
 
         let screenFrame = screen.visibleFrame
@@ -72,8 +73,10 @@ final class RecordingControlsWindow: NSPanel {
 @MainActor
 final class RecordingMarkerHUDWindow: NSPanel {
     private var dismissTask: Task<Void, Never>?
+    private let host: NSHostingView<RecordingMarkerHUDView>
 
     init(markerIndex: Int, timestamp: TimeInterval, anchorFrame: CGRect?, screen: NSScreen) {
+        host = NSHostingView(rootView: RecordingMarkerHUDView(markerIndex: markerIndex, timestamp: timestamp))
         let size = NSSize(width: 176, height: 34)
         let visible = screen.visibleFrame
         let x: CGFloat
@@ -106,33 +109,31 @@ final class RecordingMarkerHUDWindow: NSPanel {
         // Never capture the marker flash HUD in recordings.
         sharingType = .none
 
-        update(markerIndex: markerIndex, timestamp: timestamp)
+        installContent(host)
     }
 
     func update(markerIndex: Int, timestamp: TimeInterval) {
-        let view = RecordingMarkerHUDView(markerIndex: markerIndex, timestamp: timestamp)
-        contentView = NSHostingView(rootView: view)
+        host.rootView = RecordingMarkerHUDView(markerIndex: markerIndex, timestamp: timestamp)
     }
 
     func flash(duration: TimeInterval = 1.2) {
         dismissTask?.cancel()
-        alphaValue = 0
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        alphaValue = reduceMotion ? 1 : 0
         orderFrontRegardless()
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.14
+            ctx.duration = reduceMotion ? 0 : 0.14
             animator().alphaValue = 1
         }
         dismissTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(Int(duration * 1000)))
             guard let self, !Task.isCancelled else { return }
-            NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = 0.25
+            await NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = reduceMotion ? 0 : 0.25
                 self.animator().alphaValue = 0
-            }, completionHandler: { [weak self] in
-                Task { @MainActor [weak self] in
-                    self?.orderOut(nil)
-                }
-            })
+            }
+            guard !Task.isCancelled else { return }
+            self.orderOut(nil)
         }
     }
 
@@ -152,7 +153,7 @@ private struct RecordingMarkerHUDView: View {
             Image(systemName: "flag.fill")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.yellow)
-            Text("Marker #\(markerIndex)")
+            Text(String(localized: "Marker \(markerIndex)"))
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.white)
             Text(formatTimestamp(timestamp))
@@ -160,11 +161,10 @@ private struct RecordingMarkerHUDView: View {
                 .foregroundStyle(.white.opacity(0.75))
                 .monospacedDigit()
         }
+        .lineLimit(1)
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
-        .background(.black.opacity(0.82), in: Capsule())
-        .overlay(Capsule().stroke(.white.opacity(0.14), lineWidth: 0.75))
-        .shadow(color: .black.opacity(0.28), radius: 8, y: 3)
+        .captureSurface()
     }
 
     private func formatTimestamp(_ seconds: TimeInterval) -> String {
@@ -182,88 +182,51 @@ private struct RecordingControlsView: View {
     let onDelete: () -> Void
     let onAddMarker: () -> Void
 
+    private var paused: Bool { recorder.state == .paused }
+
+    private var status: String {
+        if recorder.state == .stopping { return String(localized: "Stopping…") }
+        return paused ? String(localized: "Paused") : String(localized: "Recording…")
+    }
+
     var body: some View {
-        HStack(spacing: 12) {
-            Button(action: onStop) {
-                Image(systemName: "stop.fill")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(.red.opacity(0.95))
-                    .frame(width: 28, height: 28)
-                    .background(.red.opacity(0.14))
-                    .clipShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .help("Stop recording")
-
-            Text(formatTime(recorder.elapsedTime))
-                .font(.system(size: 14, weight: .semibold, design: .monospaced))
-                .foregroundStyle(.red.opacity(0.95))
-                .frame(minWidth: 52, alignment: .leading)
-
-            Divider().frame(height: 18)
-
-            Button(action: {
-                if recorder.state == .recording {
-                    onPause()
-                } else if recorder.state == .paused {
-                    onResume()
-                }
-            }) {
-                Image(systemName: recorder.state == .paused ? "play.fill" : "pause.fill")
-                    .font(.system(size: 13, weight: .medium))
+        HStack(spacing: 6) {
+            CaptureIconButton(symbol: "stop.fill", title: String(localized: "Stop recording"),
+                              tint: .white, fill: Color(red: 0.79, green: 0.15, blue: 0.2), action: onStop)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(status)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(paused ? Color.yellow : Color(red: 1, green: 0.45, blue: 0.45))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Text(formatTime(recorder.elapsedTime))
+                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
                     .foregroundStyle(.white)
-                    .frame(width: 28, height: 28)
-                    .background(.white.opacity(0.08))
-                    .clipShape(Circle())
             }
-            .buttonStyle(.plain)
-            .help(recorder.state == .paused ? "Resume recording" : "Pause recording")
+            .frame(width: 86, alignment: .leading)
+            .accessibilityElement(children: .combine)
 
-            Button(action: onAddMarker) {
-                Image(systemName: "flag.fill")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.yellow.opacity(0.92))
-                    .frame(width: 28, height: 28)
-                    .background(.white.opacity(0.08))
-                    .clipShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .help("Add marker (⌃⌥M)")
-
-            Button(action: onRestart) {
-                Image(systemName: "arrow.counterclockwise")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.92))
-                    .frame(width: 28, height: 28)
-                    .background(.white.opacity(0.08))
-                    .clipShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .help("Restart recording")
-
-            Button(action: onDelete) {
-                Image(systemName: "trash")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.72))
-                    .frame(width: 28, height: 28)
-                    .background(.white.opacity(0.05))
-                    .clipShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .help("Delete recording")
+            CaptureIconButton(symbol: paused ? "play.fill" : "pause.fill",
+                              title: paused ? String(localized: "Resume recording") : String(localized: "Pause recording"),
+                              fill: .white.opacity(0.08), action: paused ? onResume : onPause)
+            CaptureIconButton(symbol: "flag.fill", title: String(localized: "Add marker"),
+                              shortcut: KeyboardShortcuts.getShortcut(for: .addRecordingMarker)?.description,
+                              tint: .yellow, action: onAddMarker)
+            Divider().frame(height: 20)
+            CaptureIconButton(symbol: "arrow.counterclockwise",
+                              title: String(localized: "Discard and restart recording…"), action: onRestart)
+            CaptureIconButton(symbol: "trash", title: String(localized: "Delete recording…"),
+                              tint: .white.opacity(0.85), action: onDelete)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(.black.opacity(0.78))
-        .clipShape(Capsule())
-        .overlay(
-            Capsule()
-                .stroke(.white.opacity(0.08), lineWidth: 0.5)
-        )
-        .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
+        .padding(8)
+        .captureSurface()
+        .disabled(!recorder.state.isActive)
     }
 
     private func formatTime(_ seconds: TimeInterval) -> String {
+        if seconds >= 3600 {
+            return String(format: "%02d:%02d:%02d", Int(seconds) / 3600, Int(seconds) / 60 % 60, Int(seconds) % 60)
+        }
         let mins = Int(seconds) / 60
         let secs = Int(seconds) % 60
         return String(format: "%02d:%02d", mins, secs)

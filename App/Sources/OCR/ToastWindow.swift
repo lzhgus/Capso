@@ -8,18 +8,20 @@ final class ToastWindow: NSPanel {
     private var dismissTimer: Timer?
 
     init(message: String, icon: String = "checkmark.circle.fill", iconColor: NSColor = .systemGreen, screen: NSScreen? = nil) {
-        // The hosting view sizes the panel to its content, so center on that size.
-        let hostingView = NSHostingView(rootView: ToastView(message: message, icon: icon, iconColor: Color(nsColor: iconColor)))
-        let windowWidth = hostingView.fittingSize.width
-        let windowHeight = hostingView.fittingSize.height
-
         let targetScreen = screen ?? NSScreen.main ?? NSScreen.screens.first!
         let screenFrame = targetScreen.visibleFrame
-        let x = screenFrame.midX - windowWidth / 2
-        let y = screenFrame.minY + 50
+        let view = ToastView(message: message, icon: icon, iconColor: Color(nsColor: iconColor))
+        let hostingView = NSHostingView(rootView: view)
+        let availableWidth = max(1, min(560, screenFrame.width - 24))
+        var size = hostingView.fittingSize
+        if size.width > availableWidth {
+            hostingView.rootView.width = availableWidth
+            size = hostingView.fittingSize
+        }
+        let origin = NSPoint(x: screenFrame.midX - size.width / 2, y: screenFrame.minY + 50)
 
         super.init(
-            contentRect: NSRect(x: x, y: y, width: windowWidth, height: windowHeight),
+            contentRect: NSRect(origin: origin, size: size),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -34,7 +36,7 @@ final class ToastWindow: NSPanel {
         self.animationBehavior = .utilityWindow
         self.hidesOnDeactivate = false
 
-        self.contentView = hostingView
+        installContent(hostingView)
     }
 
     func show(autoDismissAfter: TimeInterval = 1.5) {
@@ -67,7 +69,7 @@ final class ToastWindow: NSPanel {
             ctx.duration = 0.25
             self.animator().alphaValue = 0
         }, completionHandler: {
-            self.orderOut(nil)
+            Task { @MainActor in self.orderOut(nil) }
         })
     }
 }
@@ -76,6 +78,7 @@ private struct ToastView: View {
     let message: String
     let icon: String
     let iconColor: Color
+    var width: CGFloat?
 
     var body: some View {
         HStack(spacing: 8) {
@@ -85,13 +88,17 @@ private struct ToastView: View {
             Text(message)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.primary)
+                .lineLimit(4)
+                .fixedSize(horizontal: false, vertical: true)
+                .help(message)
         }
-        .fixedSize()
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .background(.ultraThinMaterial)
         .clipShape(Capsule())
         .shadow(color: .black.opacity(0.2), radius: 8, y: 4)
         .padding(12)
+        .frame(width: width)
+        .fixedSize()
     }
 }

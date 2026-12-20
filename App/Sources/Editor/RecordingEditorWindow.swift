@@ -31,7 +31,9 @@ final class RecordingEditorWindow: NSPanel, NSWindowDelegate {
         visualEffect.state = .active
         contentView = visualEffect
 
-        let editorView = RecordingEditorView(coordinator: coordinator)
+        let editorView = RecordingEditorView(coordinator: coordinator) { [weak self] edited in
+            self?.isDocumentEdited = edited
+        }
         let hostingView = NSHostingView(rootView: editorView)
         hostingView.translatesAutoresizingMaskIntoConstraints = false
         visualEffect.addSubview(hostingView)
@@ -66,6 +68,11 @@ final class RecordingEditorWindow: NSPanel, NSWindowDelegate {
 
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let chars = event.charactersIgnoringModifiers?.lowercased()
+
+        if coordinator.project.ownsSourceFile, chars == "s", flags == .command {
+            if !event.isARepeat, attachedSheet == nil { coordinator.saveExport() }
+            return true
+        }
 
         // ⌘Z -> Undo, ⇧⌘Z -> Redo
         if chars == "z", flags == .command {
@@ -120,7 +127,33 @@ final class RecordingEditorWindow: NSPanel, NSWindowDelegate {
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        !coordinator.isExporting
+        guard !coordinator.isExporting else { return false }
+        guard coordinator.needsRecordingSave else { return true }
+        guard attachedSheet == nil, !SavePanelPresentation.isPresenting else { return false }
+
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = String(localized: "Save this recording before closing?")
+        alert.informativeText = String(localized: "Discarding will delete the original recording and any unsaved edits.")
+        alert.addButton(withTitle: String(localized: "Keep Editing")).keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: String(localized: "Save…"))
+        alert.addButton(withTitle: String(localized: "Discard")).hasDestructiveAction = true
+        alert.beginSheetModal(for: self) { [weak self] response in
+            guard let self, !coordinator.isExporting else { return }
+            switch response {
+            case .alertSecondButtonReturn:
+                // Audio-only export cannot preserve an unsaved video.
+                coordinator.saveExport(format: coordinator.videoSaveFormat) { [weak self] in
+                    guard let self, !coordinator.needsRecordingSave else { return }
+                    close()
+                }
+            case .alertThirdButtonReturn:
+                close()
+            default:
+                break
+            }
+        }
+        return false
     }
 
     func windowWillClose(_ notification: Notification) {

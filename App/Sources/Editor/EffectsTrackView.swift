@@ -164,7 +164,7 @@ struct EffectsTrackView: View {
             RoundedRectangle(cornerRadius: 4)
                 .fill(Color.black.opacity(0.09))
 
-            Text(title)
+            Text(coordinator.recordingText(title))
                 .font(.system(size: 8.5, weight: .medium))
                 .foregroundStyle(.quaternary)
                 .padding(.leading, 6)
@@ -221,7 +221,7 @@ struct EffectsTrackView: View {
                 Divider()
                 Menu("Zoom Level") {
                     ForEach([1.25, 1.5, 1.8, 2.0, 2.5, 3.0], id: \.self) { level in
-                        Button(String(format: "%.1fx", level)) {
+                        Button(coordinator.effectMultiplier(level, importedFormat: "%.1fx")) {
                             coordinator.setZoomLevel(id: segment.id, level: level)
                         }
                     }
@@ -252,7 +252,7 @@ struct EffectsTrackView: View {
             HStack(spacing: 4) {
                 Image(systemName: "scissors")
                     .font(.system(size: 8.5, weight: .semibold))
-                Text(String(format: "%.1fs", cut.duration))
+                Text(coordinator.recordingText("%.1fs", cut.duration))
                     .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                     .lineLimit(1)
             }
@@ -297,7 +297,7 @@ struct EffectsTrackView: View {
             HStack(spacing: 3) {
                 Image(systemName: "gauge.with.needle")
                     .font(.system(size: 8.5, weight: .semibold))
-                Text(String(format: "%.2gx", speed.rate))
+                Text(coordinator.effectMultiplier(speed.rate, importedFormat: "%.2gx"))
                     .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                     .lineLimit(1)
             }
@@ -318,15 +318,15 @@ struct EffectsTrackView: View {
             coordinator.selectSpeed(speed.id)
         }
         .contextMenu {
-            Menu("Playback Speed") {
+            Menu(coordinator.recordingText("Playback Speed")) {
                 ForEach([0.5, 1.5, 2.0, 3.0, 4.0], id: \.self) { rate in
-                    Button(String(format: "%.2gx", rate)) {
+                    Button(coordinator.effectMultiplier(rate, importedFormat: "%.2gx")) {
                         coordinator.setSpeedRate(id: speed.id, rate: rate)
                     }
                 }
             }
             Divider()
-            Button("Delete Speed", role: .destructive) { coordinator.removeSpeedSegment(id: speed.id) }
+            Button(coordinator.recordingText("Delete Speed"), role: .destructive) { coordinator.removeSpeedSegment(id: speed.id) }
         }
     }
 
@@ -334,10 +334,10 @@ struct EffectsTrackView: View {
         let x = timeToX(freeze.sourceTime, in: trackWidth)
         let isSelected = coordinator.selectedFreezeSegmentID == freeze.id
 
-        return HStack(spacing: 2) {
+        let pin = HStack(spacing: 2) {
             Image(systemName: "snowflake")
                 .font(.system(size: 8.5, weight: .bold))
-            Text(String(format: "%.1fs", freeze.duration))
+            Text(coordinator.recordingText("%.1fs", freeze.duration))
                 .font(.system(size: 8.5, weight: .semibold, design: .rounded))
         }
         .foregroundStyle(.white)
@@ -351,9 +351,19 @@ struct EffectsTrackView: View {
                         .strokeBorder(isSelected ? Color.white : Color.white.opacity(0.25), lineWidth: isSelected ? 1.2 : 0.5)
                 )
         )
-        .offset(x: max(0, min(trackWidth - 42, x - 21)))
+
+        return Group {
+            if coordinator.project.ownsSourceFile {
+                pin.alignmentGuide(.leading) { size in
+                    -max(0, min(trackWidth - size.width, x - size.width / 2))
+                }
+            } else {
+                pin.offset(x: max(0, min(trackWidth - 42, x - 21)))
+            }
+        }
         .gesture(
-            DragGesture(minimumDistance: 3)
+            // Layout moves the recording pin’s local origin as it follows the pointer.
+            DragGesture(minimumDistance: 3, coordinateSpace: coordinator.project.ownsSourceFile ? .global : .local)
                 .onChanged { value in
                     if activeDrag == nil {
                         coordinator.beginUndoGroup()
@@ -374,7 +384,7 @@ struct EffectsTrackView: View {
             coordinator.seek(to: freeze.sourceTime, exact: true)
         }
         .contextMenu {
-            Button("Delete Freeze Frame", role: .destructive) {
+            Button(coordinator.recordingText("Delete Freeze Frame"), role: .destructive) {
                 coordinator.removeFreezeFrame(id: freeze.id)
             }
         }
@@ -445,7 +455,7 @@ struct EffectsTrackView: View {
             coordinator.seek(to: cue.startTime, exact: true)
         }
         .contextMenu {
-            Button("Delete Subtitle", role: .destructive) {
+            Button(coordinator.recordingText("Delete Subtitle"), role: .destructive) {
                 coordinator.removeSubtitleCue(id: cue.id)
             }
         }
@@ -715,17 +725,17 @@ struct EffectsTrackView: View {
     private func label(for segment: RecordingEffectSegment) -> String {
         switch segment.payload {
         case .zoom(let payload):
-            String(format: "%.1fx", payload.zoomLevel)
+            coordinator.effectMultiplier(payload.zoomLevel, importedFormat: "%.1fx")
         case .blur:
-            "Blur"
+            coordinator.recordingText("Blur")
         case .spotlight:
-            "Spotlight"
+            coordinator.recordingText("Spotlight")
         case .motion3d:
             "3D"
         case .sticker(let payload):
-            payload.assetIdentifier.isEmpty ? "Sticker" : payload.assetIdentifier
+            coordinator.stickerName(for: payload)
         case .htmlOverlay(let payload):
-            BuiltInMotionTemplates.template(id: payload.templateID)?.name ?? payload.templateID
+            coordinator.motionTemplateName(for: payload)
         }
     }
 

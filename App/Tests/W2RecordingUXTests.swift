@@ -216,7 +216,7 @@ final class W2RecordingUXTests: XCTestCase {
         coordinator.hideRecordingUIForTesting()
     }
 
-    func testTeleprompterPersistenceSpacePauseResumeAndTopCenterSnap() throws {
+    func testTeleprompterPersistenceSpacePauseResumeAndTopCenterSnap() async throws {
         let suite = "W2RecordingUXTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
@@ -230,6 +230,16 @@ final class W2RecordingUXTests: XCTestCase {
         defer { window.close() }
 
         XCTAssertEqual(window.sharingType, .none)
+        XCTAssertEqual(window.minSize, TeleprompterWindow.minimumSize)
+        for editing in [true, false] {
+            window.state.isEditing = editing
+            window.contentView?.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(100))
+            window.setFrame(NSRect(x: 0, y: 0, width: 380, height: 1), display: true)
+            XCTAssertEqual(window.contentMinSize, TeleprompterWindow.minimumSize)
+            XCTAssertGreaterThanOrEqual(window.frame.height, TeleprompterWindow.minimumSize.height)
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(window.contentView?.subviews.first).bounds.height, 150)
+        }
         XCTAssertEqual(window.state.scriptText, "Hello viewers, welcome to Capso.")
         XCTAssertEqual(window.state.fontSize, 28)
         XCTAssertEqual(window.state.scrollSpeed, 60)
@@ -276,6 +286,38 @@ final class W2RecordingUXTests: XCTestCase {
     }
 
     // MARK: - 3. Recording Markers (⌃⌥M)
+
+    func testRapidMarkersKeepTheSameWindowAndContentSize() async throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let hud = RecordingMarkerHUDWindow(markerIndex: 1, timestamp: 0, anchorFrame: nil, screen: screen)
+        defer { hud.close() }
+        let host = try XCTUnwrap(hud.contentView)
+        let frame = hud.frame
+        for index in [2, 12, 123, 1234] {
+            hud.update(markerIndex: index, timestamp: Double(index) * 5)
+            hud.flash()
+            await Task.yield()
+            hud.layoutIfNeeded()
+            XCTAssertTrue(host === hud.contentView)
+            XCTAssertEqual(hud.frame, frame)
+        }
+    }
+
+    func testRepeatedStopDoesNotClearTheTakeBeingFinalized() async throws {
+        let suite = "Stopping.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let coordinator = RecordingCoordinator(settings: AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite))))
+        defer {
+            coordinator.recorder.state = .idle
+            coordinator.hideRecordingUIForTesting()
+        }
+        let marker = coordinator.recordMarker(at: 1.25)
+        coordinator.recorder.state = .stopping
+        coordinator.stopRecording()
+        await Task { @MainActor in }.value
+        XCTAssertEqual(coordinator.recordedMarkers, [marker])
+        XCTAssertNotNil(coordinator.markerHUDWindowForTesting)
+    }
 
     func testRecordingMarkerShortcutDefaultAndMarkerCaptureFlow() async throws {
         XCTAssertEqual(
@@ -413,6 +455,9 @@ final class W2RecordingUXTests: XCTestCase {
         let editorWindow = try XCTUnwrap(coordinator.editorWindow)
 
         XCTAssertFalse(editor.project.ownsSourceFile)
+        XCTAssertFalse(editor.needsRecordingSave)
+        XCTAssertTrue(editorWindow.windowShouldClose(editorWindow))
+        XCTAssertNil(editorWindow.attachedSheet)
         XCTAssertFalse(editor.project.showsCursor)
         XCTAssertEqual(editor.project.sourceVideoURL, localVideo)
 

@@ -4,6 +4,10 @@ import Translation
 
 struct RecordingEditorView: View {
     @Bindable var coordinator: EditorCoordinator
+    var onEditedChanged: (Bool) -> Void = { _ in }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var animate: Bool { !coordinator.project.ownsSourceFile || !reduceMotion }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -12,8 +16,8 @@ struct RecordingEditorView: View {
                     EditorPreviewView(coordinator: coordinator)
                         .padding(16)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .animation(Animation.easeInOut(duration: 0.2), value: coordinator.project.backgroundStyle.enabled)
-                        .animation(Animation.easeInOut(duration: 0.15), value: coordinator.project.backgroundStyle.shadowEnabled)
+                        .animation(animate ? .easeInOut(duration: 0.2) : nil, value: coordinator.project.backgroundStyle.enabled)
+                        .animation(animate ? .easeInOut(duration: 0.15) : nil, value: coordinator.project.backgroundStyle.shadowEnabled)
 
                     if let banner = coordinator.lastExportBanner, !coordinator.isExporting {
                         exportCompletionBanner(banner)
@@ -27,7 +31,7 @@ struct RecordingEditorView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .animation(.easeInOut(duration: 0.2), value: coordinator.lastExportBanner?.id)
+                .animation(animate ? .easeInOut(duration: 0.2) : nil, value: coordinator.lastExportBanner?.id)
 
                 Divider()
 
@@ -52,6 +56,9 @@ struct RecordingEditorView: View {
         .translationTask(coordinator.translationBridge.configuration) { session in
             await coordinator.translationBridge.handleTranslationTask(session: session)
         }
+        .onChange(of: coordinator.hasUnsavedRecording, initial: true) { _, edited in
+            if coordinator.project.ownsSourceFile { onEditedChanged(edited) }
+        }
         .onAppear {
             coordinator.translationBridge.markAttached(true)
         }
@@ -67,15 +74,11 @@ struct RecordingEditorView: View {
                 .foregroundStyle(.green)
 
             VStack(alignment: .leading, spacing: 1) {
-                Text(
-                    banner.copiedToClipboard
-                        ? "\(banner.format.displayName) copied to clipboard"
-                        : "Exported \(banner.url.lastPathComponent)"
-                )
-                .font(.system(size: 12, weight: .semibold))
-                .lineLimit(1)
+                Text(coordinator.completionMessage(for: banner))
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
 
-                Text("You can continue editing or export another format.")
+                Text(coordinator.recordingText("You can continue editing or export another format."))
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
             }
@@ -85,7 +88,7 @@ struct RecordingEditorView: View {
             Button {
                 coordinator.revealLastExportInFinder()
             } label: {
-                Label("Reveal in Finder", systemImage: "folder")
+                Label(coordinator.recordingText("Reveal in Finder"), systemImage: "folder")
                     .font(.system(size: 11, weight: .medium))
             }
             .buttonStyle(.bordered)
@@ -100,7 +103,7 @@ struct RecordingEditorView: View {
                     .frame(width: 20, height: 20)
             }
             .buttonStyle(.plain)
-            .help("Dismiss")
+            .help(coordinator.recordingText("Dismiss"))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -123,12 +126,14 @@ struct RecordingEditorView: View {
                     .progressViewStyle(.linear)
                     .frame(width: 220)
 
-                Text(coordinator.exportStatusMessage ?? "Exporting…")
+                Text(coordinator.exportMessage)
                     .font(.system(size: 13, weight: .medium))
 
-                Text("The editor will stay open so you can export additional formats.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+                if !coordinator.project.ownsSourceFile {
+                    Text("The editor will stay open so you can export additional formats.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 16)

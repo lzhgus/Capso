@@ -8,6 +8,27 @@ import XCTest
 
 @MainActor
 final class ScreenshotClipboardContentTests: XCTestCase {
+    func testTranslateShortcutStaysWithFocusedPreviewWhileAutoSaveIsBusy() throws {
+        let settings = makeSettings()
+        settings.quickAccessAutoClose = false
+        let coordinator = CaptureCoordinator(settings: settings)
+        let window = coordinator.showQuickAccess(
+            for: try makeCaptureResult(), captureID: UUID(), autoUpload: false,
+            pasteboard: makePasteboard(), isAutoSavePending: true
+        )
+        defer { coordinator.closeAllQuickAccess() }
+        var translated = 0
+        window.onTranslate = { translated += 1 }
+        XCTAssertFalse(coordinator.handleQuickAccessTranslation(keyWindow: nil))
+        XCTAssertTrue(coordinator.handleQuickAccessTranslation(keyWindow: window))
+        XCTAssertEqual(translated, 0)
+        window.finishAutoSave(url: nil, failureReason: "Unavailable")
+        XCTAssertTrue(coordinator.handleQuickAccessTranslation(keyWindow: window))
+        XCTAssertEqual(translated, 1)
+        coordinator.closeAllQuickAccess()
+        XCTAssertFalse(coordinator.handleQuickAccessTranslation(keyWindow: window))
+    }
+
     func testQuickAccessSaveFailureKeepsPreviewAvailableForRetry() throws {
         let settings = makeSettings()
         settings.quickAccessAutoClose = false
@@ -27,16 +48,75 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(0.6))
 
         window.onSave?()
+        XCTAssertEqual(window.delivery.active, .save)
+        window.onSave?()
         RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        XCTAssertEqual(window.delivery.failed, .save)
+        XCTAssertNotNil(window.delivery.failureReason)
         XCTAssertTrue(window.isVisible)
         XCTAssertFalse(window.ignoresMouseEvents)
 
         settings.setExportLocation(exportRoot)
         window.onSave?()
+        window.onSave?()
+        XCTAssertNil(window.delivery.failed)
         RunLoop.current.run(until: Date().addingTimeInterval(0.5))
         XCTAssertFalse(window.isVisible)
         let files = try FileManager.default.contentsOfDirectory(at: exportRoot, includingPropertiesForKeys: nil)
-        XCTAssertTrue(files.contains { $0.pathExtension == "png" })
+        XCTAssertEqual(files.filter { $0.pathExtension == "png" }.count, 1)
+        XCTAssertEqual(window.delivery.succeeded, .save)
+    }
+
+    func testSaveAsRetryReopensTheFailedChoiceAndKeepsItOnCancel() async throws {
+        let settings = makeSettings()
+        settings.quickAccessAutoClose = false
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        settings.setExportLocation(root)
+        let blocked = root.appendingPathComponent("blocked")
+        try Data([1]).write(to: blocked)
+        let destination = root.appendingPathComponent("selected.png")
+        let coordinator = CaptureCoordinator(settings: settings)
+        let window = coordinator.showQuickAccess(
+            for: try makeCaptureResult(), captureID: UUID(), autoUpload: false, pasteboard: makePasteboard()
+        )
+        defer { window.orderOut(nil) }
+        var choices = 0
+        coordinator.previewSavePresentation = .init(schedule: { $0() }, chooseURL: { panel in
+            choices += 1
+            if choices == 1 { return blocked.appendingPathComponent("chosen.png") }
+            XCTAssertEqual(panel.nameFieldStringValue, "chosen.png")
+            return choices == 2 ? nil : destination
+        })
+        func waitForDelivery() async throws {
+            for _ in 0..<200 where window.delivery.isBusy {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertFalse(window.delivery.isBusy)
+        }
+        func retry() {
+            window.delivery.retry(
+                copy: { XCTFail("Unexpected copy") }, save: { XCTFail("Unexpected default save") },
+                saveAs: window.onSaveAs
+            )
+        }
+
+        window.onSaveAs?()
+        try await waitForDelivery()
+        XCTAssertEqual(window.delivery.failed, .save)
+        let reason = try XCTUnwrap(window.delivery.failureReason)
+        retry()
+        XCTAssertEqual(choices, 2)
+        XCTAssertEqual(window.delivery.failed, .save)
+        XCTAssertEqual(window.delivery.failureReason, reason)
+        XCTAssertFalse(window.isClosing)
+        retry()
+        try await waitForDelivery()
+        XCTAssertEqual(choices, 3)
+        XCTAssertEqual(window.delivery.succeeded, .save)
+        XCTAssertFalse(try Data(contentsOf: destination).isEmpty)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path).sorted(), ["blocked", "selected.png"])
     }
 
     func testFilePathContentCopiesReadableManagedFileWithoutPreview() throws {
@@ -340,44 +420,6 @@ final class ScreenshotClipboardContentTests: XCTestCase {
         }
         XCTAssertEqual(clipboardPayload.pasteboardType, .tiff)
         XCTAssertFalse(clipboardPayload.data.isEmpty)
-    }
-
-    func testScreenshotSavePanelWritesAtomicallyOffMainThreadWhenAsync() throws {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("AsyncSavePanel-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-
-        var scheduled: (@MainActor () -> Void)?
-        var savedURL: URL?
-        let done = expectation(description: "async save completion")
-        let presentation = SavePanelPresentation(
-            schedule: { scheduled = $0 },
-            chooseURL: { panel in
-                directory.appendingPathComponent(panel.nameFieldStringValue)
-            }
-        )
-
-        ScreenshotSavePanel.save(
-            try makeCaptureResult().image,
-            output: ScreenshotOutputOptions(format: .png, quality: 0.85),
-            date: Date(timeIntervalSince1970: 1_800),
-            sourceAppName: "Notes",
-            sourceWindowTitle: "Draft",
-            template: "AsyncSave",
-            presentation: presentation,
-            writesAsynchronously: true
-        ) { url in
-            savedURL = url
-            done.fulfill()
-        }
-
-        try XCTUnwrap(scheduled)()
-        wait(for: [done], timeout: 2.0)
-
-        let url = try XCTUnwrap(savedURL)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
-        XCTAssertFalse(try Data(contentsOf: url).isEmpty)
     }
 
     func testAsyncOpenedFileOverwriteDefersCloseUntilSuccessAndGuardsReentry() throws {
@@ -684,6 +726,10 @@ final class ScreenshotClipboardContentTests: XCTestCase {
 
         XCTAssertTrue(coordinator.hasQuickAccess)
         XCTAssertNotNil(coordinator.toastWindow, "Auto-save failure with Quick Access preview must show failure toast")
+        let preview = try XCTUnwrap(coordinator.previewStack.panels.first as? QuickAccessWindow)
+        XCTAssertEqual(preview.delivery.failed, .save)
+        XCTAssertNotNil(preview.delivery.failureReason)
+        XCTAssertFalse(preview.delivery.isBusy)
 
         // Allow QuickAccessWindow entrance & QuickAccessView background drag preparation to complete.
         let deadline = Date(timeIntervalSinceNow: 3.0)

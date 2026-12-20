@@ -1,0 +1,136 @@
+import CaptureKit
+import SwiftUI
+
+enum CaptureDimensions {
+    static func selection(_ size: CGSize) -> String {
+        let dimensions = CaptureSelectionChromeLayout.dimensionText(for: size)
+        return String(localized: "Selection \(dimensions) pt")
+    }
+
+    static func output(width: Int, height: Int) -> String {
+        let dimensions = "\(width) × \(height)"
+        return String(localized: "Output \(dimensions) px")
+    }
+}
+
+extension NSPanel {
+    /// AppKit owns the panel size. A root NSHostingView would replace its size limits during layout.
+    func installContent<Content: View>(_ host: NSHostingView<Content>) {
+        let container = NSView(frame: CGRect(origin: .zero, size: contentLayoutRect.size))
+        host.sizingOptions = []
+        host.frame = container.bounds
+        host.autoresizingMask = [.width, .height]
+        container.addSubview(host)
+        contentView = container
+    }
+}
+
+extension View {
+    func captureSurface(radius: CGFloat = 13) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        return background(shape.fill(.thinMaterial))
+            .overlay(shape.stroke(Color.white.opacity(0.16), lineWidth: 0.5).allowsHitTesting(false))
+            .shadow(color: .black.opacity(0.26), radius: 9, y: 4)
+            .environment(\.colorScheme, .dark)
+    }
+}
+
+struct CaptureIconButton: View {
+    let symbol: String
+    let title: String
+    var shortcut: String?
+    var tint = Color.white
+    var fill = Color.clear
+    let action: () -> Void
+
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(tint)
+                .frame(width: 32, height: 32)
+                .background(hovered ? Color.white.opacity(0.17) : fill, in: RoundedRectangle(cornerRadius: 8))
+                .contentShape(Rectangle())
+                .overlay(alignment: .topTrailing) {
+                    if hovered, let shortcut {
+                        CaptureShortcutBadge(text: shortcut).offset(x: 4, y: -5)
+                    }
+                }
+        }
+        .buttonStyle(.plain)
+        .focusEffectDisabled()
+        .onHover { hovered = $0 }
+        .accessibilityLabel(Text(title))
+        .help(shortcut.map { "\(title) (\($0))" } ?? title)
+    }
+}
+
+private struct CaptureShortcutBadge: View {
+    let text: String
+    var body: some View {
+        Text(text)
+            .font(.system(size: 9, weight: .bold, design: .monospaced))
+            .foregroundStyle(.white)
+            .fixedSize()
+            .padding(.horizontal, 4)
+            .frame(height: 14)
+            .background(Color.black.opacity(0.72), in: Capsule())
+            .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.5))
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+/// The live selection cannot handle Return while the frozen canvas can.
+struct SelectionResultActions: View {
+    let hasCanvas: Bool
+    let onPin: () -> Void
+    let onSave: () -> Void
+    let onCancel: () -> Void
+    let onCopy: () -> Void
+
+    @State private var hoveringCopy = false
+
+    var copyTitle: String {
+        hasCanvas ? String(localized: "Copy") : String(localized: "Copy Live Selection")
+    }
+
+    var copyHelp: String {
+        let shortcuts = hasCanvas ? "⌘C · ⏎ · ⌘⇧C" : "⌘C · ⌘⇧C"
+        return hasCanvas ? String(localized: "Copy selected area (\(shortcuts))") : "\(copyTitle) (\(shortcuts))"
+    }
+
+    var body: some View {
+        HStack(spacing: 2) {
+            CaptureIconButton(symbol: "pin", title: String(localized: "Pin selected area"), shortcut: "⌘P", action: onPin)
+            CaptureIconButton(symbol: "square.and.arrow.down", title: String(localized: "Save selected area"),
+                              shortcut: "⌘S", action: onSave)
+            CaptureIconButton(symbol: "xmark", title: String(localized: "Cancel"), shortcut: "Esc", action: onCancel)
+            Button(action: onCopy) {
+                ViewThatFits(in: .horizontal) {
+                    Label(copyTitle, systemImage: "checkmark").fixedSize()
+                    if !hasCanvas {
+                        Label("Copy", systemImage: "checkmark").fixedSize()
+                        Image(systemName: "doc.on.doc")
+                    }
+                }
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 11)
+                .frame(height: 32)
+                .background(Color.accentColor.opacity(hoveringCopy ? 0.92 : 1), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(alignment: .topTrailing) {
+                    if hoveringCopy { CaptureShortcutBadge(text: "⌘C").offset(x: 4, y: -5) }
+                }
+            }
+            .padding(.leading, 3)
+            .buttonStyle(.plain)
+            .focusEffectDisabled()
+            .onHover { hoveringCopy = $0 }
+            .accessibilityLabel(copyTitle)
+            .help(copyHelp)
+        }
+    }
+}

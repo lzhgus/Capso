@@ -193,8 +193,7 @@ public enum BuiltInMotionTemplates: Sendable {
     /// Resolves and validates the HTML source for an `HTMLOverlayPayload`.
     /// Custom imported HTML is validated statically via `HTMLMotionValidator` before rendering.
     public static func resolveHTML(for payload: HTMLOverlayPayload) throws -> (html: String, schema: [HTMLParamSchema]) {
-        if let customHTML = payload.customHTMLContent,
-           !customHTML.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if let customHTML = payload.nonBlankCustomHTML {
             try HTMLMotionValidator.validate(html: customHTML)
             let schema = try HTMLMotionContract.parseSchema(from: customHTML)
             return (customHTML, schema)

@@ -21,6 +21,30 @@ final class TranslationResultUXTests: XCTestCase {
         )
     }
 
+    func testStreamErrorsDoNotReportAnHTTPStatus() {
+        let title = String(localized: "The translation service reported an error.")
+        for message: String? in [nil, "", " \n", "原文 100% %@"] {
+            let error = ProviderTranslationError.streamFailed(message)
+            let visible = TranslationResultView.visibleFailureMessage(for: error)
+            XCTAssertEqual(visible, message == "原文 100% %@" ? "\(title)\n原文 100% %@" : title)
+        }
+    }
+
+    func testProviderErrorsKeepTheStatusAndOriginalResponse() throws {
+        let response = "未授权 100% %@"
+        let message = try XCTUnwrap(TranslationResultView.visibleFailureMessage(
+            for: ProviderTranslationError.httpStatus(403, response)
+        ))
+        XCTAssertTrue(message.contains("403"))
+        XCTAssertTrue(message.contains(response))
+        let empty = ProviderTranslationError.httpStatus(403, "")
+        let blank = ProviderTranslationError.httpStatus(403, " \n ")
+        XCTAssertEqual(blank.localizedDescription, empty.localizedDescription)
+        let missing = ProviderTranslationError.missingAPIKey
+        let missingMessage = TranslationResultView.visibleFailureMessage(for: missing)
+        XCTAssertEqual(missingMessage, String(localized: "Add an API key for the translation provider in Settings."))
+    }
+
     func testShortTranslationUsesCompactCardHeight() {
         XCTAssertLessThan(TranslationResultWindow.preferredHeight(for: "Hello"), 400)
     }
@@ -45,7 +69,12 @@ final class TranslationResultUXTests: XCTestCase {
     }
 
     func testShowTranslationDoesNotStealFocus() {
-        let window = makeWindow(autoDismissDelay: 1)
+        let suite = "TranslationFocus.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        settings.translationTargetLanguage = "ja"
+        let window = TranslationResultWindow(settings: settings, anchor: nil, anchorScreen: NSScreen.main)
         let hostWindow = NSWindow(
             contentRect: NSRect(x: 100, y: 100, width: 200, height: 120),
             styleMask: [.titled, .closable],
@@ -68,9 +97,7 @@ final class TranslationResultUXTests: XCTestCase {
         let region = TextRegion(text: "Hello world", boundingBox: .zero, confidence: 1)
         window.showTranslation(
             regions: [region],
-            target: "ja",
-            provider: .apple,
-            providerConfig: TranslationProviderConfiguration(apiKey: "", endpoint: "", model: "")
+            options: TranslationRequestOptions(settings: settings)
         )
 
         XCTAssertTrue(window.isVisible)

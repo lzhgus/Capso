@@ -86,6 +86,7 @@ final class SavePanelPresentationTests: XCTestCase {
 
         var chooseCount = 0
         var scheduled: (@MainActor () -> Void)?
+        let done = expectation(description: "Write succeeded")
         var saved: URL?
         var didComplete = false
         let presentation = SavePanelPresentation(
@@ -109,6 +110,7 @@ final class SavePanelPresentationTests: XCTestCase {
         ) { url in
             didComplete = true
             saved = url
+            done.fulfill()
         }
 
         XCTAssertEqual(chooseCount, 0)
@@ -117,6 +119,8 @@ final class SavePanelPresentationTests: XCTestCase {
 
         let work = try XCTUnwrap(scheduled)
         work()
+        XCTAssertFalse(didComplete)
+        wait(for: [done], timeout: 2)
 
         XCTAssertEqual(chooseCount, 1)
         XCTAssertTrue(didComplete)
@@ -153,6 +157,24 @@ final class SavePanelPresentationTests: XCTestCase {
         XCTAssertNil(saved)
     }
 
+    func testScreenshotSaveFailureDoesNotAlsoSignalCancellation() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let target = directory.appendingPathComponent("missing/shot.png")
+        let done = expectation(description: "Write failed")
+        ScreenshotSavePanel.save(
+            try makeImage(width: 3, height: 3),
+            output: ScreenshotOutputOptions(format: .png, quality: 0.85),
+            date: Date(), sourceAppName: nil, sourceWindowTitle: nil, template: "Shot",
+            presentation: .init(schedule: { $0() }, chooseURL: { _ in target }),
+            onFailure: { _, url in
+                XCTAssertEqual(url, target)
+                done.fulfill()
+            }
+        ) { _ in XCTFail("A failed write must not complete twice") }
+        wait(for: [done], timeout: 2)
+    }
+
     private func makeDirectory() throws -> URL {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("capso-save-panel-\(UUID().uuidString)", isDirectory: true)
@@ -176,6 +198,6 @@ final class SavePanelPresentationTests: XCTestCase {
     }
 }
 
-private final class KeyablePanel: NSPanel {
+final class KeyablePanel: NSPanel {
     override var canBecomeKey: Bool { true }
 }

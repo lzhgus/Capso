@@ -211,7 +211,7 @@ public enum ScreenCaptureManager {
             let displayBounds = CGRect(x: 0, y: 0, width: display.frame.width, height: display.frame.height)
             localRect = localRect.intersection(displayBounds)
             guard !localRect.isEmpty else {
-                throw CaptureError.captureFailed("Window is not visible on the target display")
+                throw CaptureError.captureFailed(String(localized: "Window is not visible on the target display"))
             }
             config.sourceRect = localRect
             let scaleFactor = CGFloat(filter.pointPixelScale)
@@ -240,7 +240,7 @@ public enum ScreenCaptureManager {
             padding: padding
         )
         guard !cropRect.isEmpty else {
-            throw CaptureError.captureFailed("Window background is not visible")
+            throw CaptureError.captureFailed(String(localized: "Window background is not visible"))
         }
 
         config.sourceRect = cropRect
@@ -265,7 +265,7 @@ public enum ScreenCaptureManager {
         showsCursor: Bool = false
     ) async throws -> CaptureResult {
         guard !windowIDs.isEmpty else {
-            throw CaptureError.captureFailed("No windows selected")
+            throw CaptureError.captureFailed(String(localized: "No windows selected"))
         }
 
         // Fetch shareable content once for all windows (O(1) IPC instead of O(N))
@@ -320,7 +320,7 @@ public enum ScreenCaptureManager {
 
         guard let union = MultiWindowCompositor.unionBounds(of: layers.map(\.frame)),
               let image = MultiWindowCompositor.composite(layers: layers) else {
-            throw CaptureError.captureFailed("Failed to composite selected windows")
+            throw CaptureError.captureFailed(String(localized: "Failed to composite selected windows"))
         }
 
         return CaptureResult(
@@ -430,13 +430,13 @@ public enum CaptureError: Error, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .noDisplayFound:
-            return "No display found for capture."
+            return String(localized: "No display found for capture.")
         case .windowNotFound(let id):
-            return "Window with ID \(id) not found."
+            return String(localized: "Window with ID \(String(id)) not found.")
         case .capturePermissionDenied:
-            return "Screen recording permission is required."
+            return String(localized: "Screen recording permission is required.")
         case .captureFailed(let reason):
-            return "Capture failed: \(reason)"
+            return String(localized: "Capture failed: \(reason)")
         }
     }
 }

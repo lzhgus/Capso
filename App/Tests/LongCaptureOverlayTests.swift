@@ -58,6 +58,27 @@ final class LongCaptureOverlayTests: XCTestCase {
         ))
     }
 
+    func testWrappedSubtitleHintReservesSpaceAboveTheButtons() async throws {
+        let locale = Locale(identifier: "fr")
+        let twoLines = NSHostingView(rootView: Text(verbatim: "A\nB").font(.callout)).fittingSize.height
+        for width: CGFloat in [420, 840] {
+            let model = LongCaptureModel(subtitles: try await liveWindow())
+            defer { model.close() }
+            func measuredSize() -> CGSize {
+                NSHostingView(rootView:
+                    LongCaptureControls(model: model, availableWidth: width, onSizeChange: { _ in })
+                        .environment(\.locale, locale)
+                ).fittingSize
+            }
+            let ready = measuredSize()
+            model.start()
+            XCTAssertEqual(model.phase, .capturing)
+            let capturing = measuredSize()
+            XCTAssertLessThanOrEqual(ready.width, width)
+            XCTAssertGreaterThanOrEqual(ready.height - capturing.height, twoLines)
+        }
+    }
+
     func testOnlyTheReturnPressConsumedByTheOverlayIsSwallowed() async throws {
         for code: UInt16 in [36, 76] {
             for useTap in [false, true] {

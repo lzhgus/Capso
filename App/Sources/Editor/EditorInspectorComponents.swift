@@ -16,11 +16,52 @@ extension RecordingEffectKind {
 }
 
 /// Shared visual chrome helpers adopted by the four editor inspector panels.
-protocol EditorInspectorStyling: View {}
+protocol EditorInspectorStyling: View {
+    var coordinator: EditorCoordinator { get }
+}
 
 extension EditorInspectorStyling {
-    func sectionLabel(_ title: LocalizedStringKey) -> some View {
-        Text(title)
+    func inspectorLabel(_ title: String) -> Text {
+        coordinator.project.ownsSourceFile
+            ? Text(verbatim: coordinator.recordingText(title))
+            : Text(LocalizedStringKey(title))
+    }
+
+    @ViewBuilder
+    func inspectorPicker<Content: View>(
+        _ title: Text, width: CGFloat = 145, style: some PickerStyle = .menu,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        let picker = content().labelsHidden().pickerStyle(style).controlSize(.small)
+        let label = title.font(.system(size: 12.5))
+        if coordinator.project.ownsSourceFile {
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    label
+                    Spacer()
+                    picker.frame(minWidth: width, alignment: .trailing).fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 5) {
+                    label
+                    picker
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            HStack {
+                label
+                Spacer()
+                picker.frame(width: width)
+            }
+        }
+    }
+
+    func sectionLabel(_ title: String) -> some View {
+        sectionLabel(inspectorLabel(title))
+    }
+
+    func sectionLabel(_ title: Text) -> some View {
+        title
             .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(.tertiary)
             .textCase(.uppercase)

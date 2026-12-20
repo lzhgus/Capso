@@ -287,6 +287,38 @@ final class EditorCoordinator {
     var exportProgress: Double = 0
     var exportStatusMessage: String?
     var lastExportBanner: ExportCompletionBanner?
+    private struct ExportedFile: Equatable {
+        let device: dev_t
+        let inode: ino_t
+        let size: off_t
+        let modified: time_t
+        let nanoseconds: Int
+
+        init?(_ url: URL) {
+            var info = stat()
+            guard lstat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+                  info.st_size > 0, FileManager.default.isReadableFile(atPath: url.path) else { return nil }
+            device = info.st_dev
+            inode = info.st_ino
+            size = info.st_size
+            modified = info.st_mtimespec.tv_sec
+            nanoseconds = info.st_mtimespec.tv_nsec
+        }
+    }
+
+    @ObservationIgnored var publishRecording: @Sendable (ExportStagingFile) throws -> Void = { try $0.commit() }
+    private var savedRecording: (project: RecordingProject, url: URL, file: ExportedFile)?
+
+    var hasUnsavedRecording: Bool {
+        project.ownsSourceFile && savedRecording?.project != project
+    }
+
+    var needsRecordingSave: Bool {
+        guard !hasUnsavedRecording else { return true }
+        guard project.ownsSourceFile, let savedRecording else { return false }
+        // A second editor can replace a readable file at the same destination.
+        return ExportedFile(savedRecording.url) != savedRecording.file
+    }
 
     func dismissExportBanner() {
         lastExportBanner = nil
@@ -871,7 +903,14 @@ final class EditorCoordinator {
     func addMarker(at time: TimeInterval, label: String = "") {
         recordUndoSnapshot()
         let clamped = max(0, min(duration, time))
-        let marker = RecordingMarker(time: clamped, label: label)
+        var name = label
+        if project.ownsSourceFile, name.isEmpty {
+            let names = Set(project.markers.map(\.label))
+            var index = names.count + 1
+            while names.contains(String(localized: "Marker \(index)")) { index += 1 }
+            name = String(localized: "Marker \(index)")
+        }
+        let marker = RecordingMarker(time: clamped, label: name)
         project.markers.append(marker)
         project.markers.sort { $0.time < $1.time }
     }
@@ -1205,10 +1244,9 @@ final class EditorCoordinator {
     }
 
     func paramSchema(for payload: HTMLOverlayPayload) -> [HTMLParamSchema] {
-        if let customHTML = payload.customHTMLContent,
-           let parsed = try? HTMLMotionContract.parseSchema(from: customHTML),
-           !parsed.isEmpty {
-            return parsed
+        if let customHTML = payload.nonBlankCustomHTML {
+            let parsed = (try? HTMLMotionContract.parseSchema(from: customHTML)) ?? []
+            if project.ownsSourceFile || !parsed.isEmpty { return parsed }
         }
         return BuiltInMotionTemplates.schema(forTemplateID: payload.templateID)
     }
@@ -1455,7 +1493,7 @@ final class EditorCoordinator {
 
         let granted = await services.speechPermissionRequester()
         guard granted else {
-            transcriptionError = EditorServiceError.speechPermissionDenied.localizedDescription
+            transcriptionError = editorErrorMessage(EditorServiceError.speechPermissionDenied)
             transcriptionNeedsPermissionSettings = true
             return
         }
@@ -1473,7 +1511,7 @@ final class EditorCoordinator {
             project.subtitleStyle.enabled = true
             transcriptWords = result.words
         } catch {
-            transcriptionError = error.localizedDescription
+            transcriptionError = editorErrorMessage(error)
         }
     }
 
@@ -1533,7 +1571,7 @@ final class EditorCoordinator {
                 project.subtitleStyle.enabled = true
             }
         } catch {
-            translationError = error.localizedDescription
+            translationError = editorErrorMessage(error)
         }
     }
 
@@ -1551,7 +1589,7 @@ final class EditorCoordinator {
             )
             acousticCandidates = candidates
         } catch {
-            acousticAnalysisError = error.localizedDescription
+            acousticAnalysisError = editorErrorMessage(error)
         }
     }
 
@@ -1631,7 +1669,10 @@ final class EditorCoordinator {
         let content = try String(contentsOf: url, encoding: .utf8)
         let parsed = SRTCodec.parse(content, options: SRTImportOptions(parseBilingualLines: true))
         guard !parsed.isEmpty else {
-            throw EditorServiceError.invalidInput("No valid subtitle cues found in SRT file.")
+            let message = project.ownsSourceFile
+                ? recordingText("The SRT file contains no valid subtitles.")
+                : "No valid subtitle cues found in SRT file."
+            throw EditorServiceError.invalidInput(message)
         }
         recordUndoSnapshot()
         project.subtitleCues = parsed
@@ -1666,6 +1707,14 @@ final class EditorCoordinator {
 
     @ObservationIgnored private var cursorOverlayGeneration: UInt64 = 0
     @ObservationIgnored nonisolated(unsafe) private var cursorOverlayProviderTask: Task<CursorOverlayProvider?, Never>?
+
+    // While an export awaits its snapshot, a newer preview may supersede these
+    // tasks but must not cancel the work the exporter still needs.
+    @ObservationIgnored private var exportTelemetry: (
+        load: Task<SortedCursorTelemetry?, Never>?,
+        timeline: Task<SmoothedCursorTimeline?, Never>?,
+        overlay: Task<CursorOverlayProvider?, Never>?
+    )?
 
     /// Cursor timeline — populated asynchronously off `@MainActor` when telemetry exists.
     /// Used by zoom follow-cursor AND cursor smoothing.
@@ -1721,7 +1770,7 @@ final class EditorCoordinator {
             if shouldRenderCursorOverlay {
                 scheduleCursorOverlayProviderRebuild()
             } else {
-                cursorOverlayProviderTask?.cancel()
+                if cursorOverlayProviderTask != exportTelemetry?.overlay { cursorOverlayProviderTask?.cancel() }
                 cursorOverlayProviderTask = nil
                 cursorOverlayGeneration &+= 1
                 cursorOverlayProvider = nil
@@ -1730,9 +1779,9 @@ final class EditorCoordinator {
     }
 
     private func startInitialTelemetryPipeline() {
-        telemetryLoadTask?.cancel()
-        cursorTimelineTask?.cancel()
-        cursorOverlayProviderTask?.cancel()
+        if telemetryLoadTask != exportTelemetry?.load { telemetryLoadTask?.cancel() }
+        if cursorTimelineTask != exportTelemetry?.timeline { cursorTimelineTask?.cancel() }
+        if cursorOverlayProviderTask != exportTelemetry?.overlay { cursorOverlayProviderTask?.cancel() }
 
         _telemetrySnapshot = nil
         _telemetryLoadCompleted = false
@@ -1778,7 +1827,7 @@ final class EditorCoordinator {
     }
 
     private func scheduleCursorTimelineRebuild() {
-        cursorTimelineTask?.cancel()
+        if cursorTimelineTask != exportTelemetry?.timeline { cursorTimelineTask?.cancel() }
         cursorTimelineGeneration &+= 1
         let generation = cursorTimelineGeneration
 
@@ -1843,7 +1892,7 @@ final class EditorCoordinator {
     }
 
     private func scheduleCursorOverlayProviderRebuild() {
-        cursorOverlayProviderTask?.cancel()
+        if cursorOverlayProviderTask != exportTelemetry?.overlay { cursorOverlayProviderTask?.cancel() }
         cursorOverlayGeneration &+= 1
         let generation = cursorOverlayGeneration
 
@@ -1926,43 +1975,15 @@ final class EditorCoordinator {
         cursorTimeline: SmoothedCursorTimeline?,
         cursorOverlayProvider: CursorOverlayProvider?
     ) {
-        let needsTimeline = !project.zoomSegments.isEmpty || shouldRenderCursorOverlay
         let needsOverlay = shouldRenderCursorOverlay
+        guard needsOverlay || !project.zoomSegments.isEmpty else { return (nil, nil) }
+        let timeline = cursorTimelineTask
+        let overlay = needsOverlay ? cursorOverlayProviderTask : nil
+        exportTelemetry = (telemetryLoadTask, timeline, overlay)
+        defer { exportTelemetry = nil }
 
-        var resolvedTimeline: SmoothedCursorTimeline?
-        if needsTimeline {
-            while true {
-                let currentGen = cursorTimelineGeneration
-                if let task = cursorTimelineTask {
-                    let value = await task.value
-                    if cursorTimelineGeneration == currentGen {
-                        resolvedTimeline = value
-                        break
-                    }
-                } else {
-                    resolvedTimeline = cursorTimeline
-                    break
-                }
-            }
-        }
-
-        var resolvedOverlay: CursorOverlayProvider?
-        if needsOverlay {
-            while true {
-                let currentGen = cursorOverlayGeneration
-                if let task = cursorOverlayProviderTask {
-                    let value = await task.value
-                    if cursorOverlayGeneration == currentGen {
-                        resolvedOverlay = value
-                        break
-                    }
-                } else {
-                    resolvedOverlay = cursorOverlayProvider
-                    break
-                }
-            }
-        }
-
+        let resolvedTimeline = await timeline?.value
+        let resolvedOverlay = await overlay?.value
         return (resolvedTimeline, resolvedOverlay)
     }
 
@@ -2110,8 +2131,16 @@ final class EditorCoordinator {
         quality: ExportQuality,
         codec: VideoCodec? = nil,
         destination: URL,
-        copiedToClipboard: Bool = false
+        copyToClipboard: ((URL) -> Bool)? = nil
     ) async throws -> URL {
+        if project.ownsSourceFile {
+            lastExportBanner = nil
+            // Closing the editor removes its temporary recording. Saving over
+            // that file would also delete the user's completed export.
+            guard destination.resolvingSymlinksInPath() != project.sourceVideoURL.resolvingSymlinksInPath() else {
+                throw CocoaError(.fileWriteFileExists)
+            }
+        }
         isExporting = true
         exportProgress = 0
         exportStatusMessage = ExportStage.preparing.userDescription
@@ -2120,27 +2149,62 @@ final class EditorCoordinator {
             exportStatusMessage = nil
         }
 
+        let exportedProject = project
         let effectiveCodec = codec ?? exportCodec
-        let exportedURL: URL
+        let savingVideo = exportedProject.ownsSourceFile && copyToClipboard == nil && format != .m4a
+        let staging = savingVideo ? ExportStagingFile(destination: destination, fallbackExtension: format.rawValue) : nil
+        defer { staging?.cleanup() }
+        let output = staging?.stagingURL ?? destination
+        let encodedURL: URL
         switch format {
         case .gif:
-            exportedURL = try await exportGIF(quality: quality, destination: destination)
+            encodedURL = try await exportGIF(exportedProject, quality: quality, destination: output)
         case .m4a:
-            exportedURL = try await exportM4A(quality: quality, destination: destination)
+            do {
+                encodedURL = try await exportM4A(quality: quality, destination: output)
+            } catch {
+                if exportedProject.ownsSourceFile, case ExportError.exportSessionFailed = error,
+                   let tracks = try? await playerItem.asset.loadTracks(withMediaType: .audio), tracks.isEmpty {
+                    throw EditorServiceError.invalidInput(recordingText("This recording has no audio track."))
+                }
+                throw error
+            }
         case .mp4:
-            exportedURL = try await exportMP4(quality: quality, codec: effectiveCodec, destination: destination)
+            encodedURL = try await exportMP4(exportedProject, quality: quality, codec: effectiveCodec, destination: output)
         }
 
+        let exportedURL = staging?.destination ?? encodedURL
         let resolvedFormat: EditorOutputFormat
         switch format {
         case .mp4: resolvedFormat = .mp4
         case .gif: resolvedFormat = .gif
         case .m4a: resolvedFormat = .m4a
         }
+        if let copyToClipboard {
+            let copied = copyToClipboard(exportedURL)
+            if exportedProject.ownsSourceFile, !copied {
+                throw EditorServiceError.serviceUnavailable(String(localized: "Copy failed"))
+            }
+        } else if let staging {
+            // Another editor can publish to the same path before this task resumes.
+            // Take the identity from our private output, never from the shared destination.
+            let file = try await Task.detached(priority: .userInitiated) { [publishRecording] in
+                guard let file = ExportedFile(staging.stagingURL) else { throw CocoaError(.fileReadCorruptFile) }
+                try publishRecording(staging)
+                return file
+            }.value
+            guard ExportedFile(destination) == file else {
+                if let previous = savedRecording, ExportedFile(previous.url) != previous.file {
+                    savedRecording = nil
+                }
+                throw EditorServiceError.recordingExportChanged
+            }
+            savedRecording = (exportedProject, destination, file)
+        }
         lastExportBanner = ExportCompletionBanner(
             url: exportedURL,
             format: resolvedFormat,
-            copiedToClipboard: copiedToClipboard
+            copiedToClipboard: copyToClipboard != nil
         )
         return exportedURL
     }
@@ -2151,17 +2215,15 @@ final class EditorCoordinator {
             !project.freezeFrameSegments.isEmpty
     }
 
-    private var hasHTMLOverlays: Bool {
-        project.effectSegments.contains { $0.kind == .htmlOverlay }
-    }
-
     private func exportMP4(
+        _ project: RecordingProject,
         quality: ExportQuality,
         codec: VideoCodec,
         destination: URL
     ) async throws -> URL {
         if hasCompositingEffects {
             return try await exportWithCompositor(
+                project,
                 quality: quality,
                 codec: codec,
                 destination: destination
@@ -2229,9 +2291,11 @@ final class EditorCoordinator {
         }
     }
 
-    private func exportGIF(quality: ExportQuality, destination: URL) async throws -> URL {
+    private func exportGIF(_ project: RecordingProject, quality: ExportQuality, destination: URL) async throws -> URL {
         if hasCompositingEffects || hasTimelineEdits {
-            let (cursorTimeline, overlayProvider, zoomInterpolator) = await prepareCompositorExportInputs()
+            let cursorImage = SendableCIImage(cursorCIImage)
+            let hasHTMLOverlays = project.effectSegments.contains { $0.kind == .htmlOverlay }
+            let (cursorTimeline, overlayProvider, zoomInterpolator) = await prepareCompositorExportInputs(for: project)
             let fallbackRasterizer: HTMLMotionRasterizer? = (hasHTMLOverlays && htmlFrameRasterizer == nil)
                 ? HTMLMotionRasterizer()
                 : nil
@@ -2249,7 +2313,7 @@ final class EditorCoordinator {
                 project: project,
                 cursorTimeline: cursorTimeline,
                 zoomInterpolator: zoomInterpolator,
-                cursorImage: SendableCIImage(cursorCIImage),
+                cursorImage: cursorImage,
                 cursorOverlayProvider: overlayProvider,
                 applyTrimRegions: true,
                 destination: destination,
@@ -2283,7 +2347,7 @@ final class EditorCoordinator {
         }
     }
 
-    private func prepareCompositorExportInputs() async -> (
+    private func prepareCompositorExportInputs(for project: RecordingProject) async -> (
         cursorTimeline: SmoothedCursorTimeline?,
         overlayProvider: CursorOverlayProvider?,
         zoomInterpolator: ZoomInterpolator?
@@ -2313,11 +2377,14 @@ final class EditorCoordinator {
     }
 
     private func exportWithCompositor(
+        _ project: RecordingProject,
         quality: ExportQuality,
         codec: VideoCodec,
         destination: URL
     ) async throws -> URL {
-        let (cursorTimeline, overlayProvider, zoomInterpolator) = await prepareCompositorExportInputs()
+        let cursorImage = SendableCIImage(cursorCIImage)
+        let hasHTMLOverlays = project.effectSegments.contains { $0.kind == .htmlOverlay }
+        let (cursorTimeline, overlayProvider, zoomInterpolator) = await prepareCompositorExportInputs(for: project)
         let fallbackRasterizer: HTMLMotionRasterizer? = (hasHTMLOverlays && htmlFrameRasterizer == nil)
             ? HTMLMotionRasterizer()
             : nil
@@ -2335,7 +2402,7 @@ final class EditorCoordinator {
             project: project,
             cursorTimeline: cursorTimeline,
             zoomInterpolator: zoomInterpolator,
-            cursorImage: SendableCIImage(cursorCIImage),
+            cursorImage: cursorImage,
             cursorOverlayProvider: overlayProvider,
             applyTrimRegions: true,
             destination: destination,
@@ -2360,7 +2427,12 @@ final class EditorCoordinator {
         let clamped = max(0, seconds)
         let mins = Int(clamped) / 60
         let secs = Int(clamped) % 60
-        let frac = Int((clamped - Double(Int(clamped))) * 10)
+        let frac = project.ownsSourceFile
+            ? Int(clamped * 10) % 10
+            : Int((clamped - Double(Int(clamped))) * 10)
+        if project.ownsSourceFile, mins >= 60 {
+            return String(format: "%d:%02d:%02d.%d", mins / 60, mins % 60, secs, frac)
+        }
         return String(format: "%d:%02d.%d", mins, secs, frac)
     }
 

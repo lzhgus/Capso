@@ -20,7 +20,12 @@ final class TeleprompterState {
     }
     var backgroundOpacity: Double = 0.78
     var isEditing: Bool = false
-    var isScrolling: Bool = false
+    @ObservationIgnored var onScrollingChanged: ((Bool) -> Void)?
+    var isScrolling = false {
+        didSet {
+            if oldValue != isScrolling { onScrollingChanged?(isScrolling) }
+        }
+    }
     var scrollOffset: CGFloat = 0
     var maxScrollOffset: CGFloat = 0
 
@@ -62,8 +67,13 @@ final class TeleprompterState {
 
     func advanceScroll(byDeltaTime dt: TimeInterval) {
         guard isScrolling, !isEditing, dt > 0 else { return }
+        guard maxScrollOffset > 0 else {
+            isScrolling = false
+            scrollOffset = 0
+            return
+        }
         let next = scrollOffset + CGFloat(scrollSpeed * dt)
-        if maxScrollOffset > 0, next >= maxScrollOffset {
+        if next >= maxScrollOffset {
             scrollOffset = maxScrollOffset
             isScrolling = false
         } else {
@@ -106,15 +116,24 @@ final class TeleprompterWindow: NSPanel {
         isReleasedWhenClosed = false
         // Prevent ScreenCaptureKit / window server capture.
         sharingType = .none
-        minSize = Self.minimumSize
 
         let view = TeleprompterView(
             state: state,
             onSnapToCamera: { [weak self] in self?.snapToTopCenterNearWebcam() },
             onClose: { [weak self] in self?.closeFromUserAction() }
         )
-        contentView = NSHostingView(rootView: view)
-        startScrollTimer()
+        installContent(NSHostingView(rootView: view))
+        contentMinSize = Self.minimumSize
+        state.onScrollingChanged = { [weak self] scrolling in
+            self?.setScrollTimer(active: scrolling)
+        }
+    }
+
+    override func setFrame(_ frameRect: NSRect, display flag: Bool) {
+        var frame = frameRect
+        frame.size.width = max(frame.width, Self.minimumSize.width)
+        frame.size.height = max(frame.height, Self.minimumSize.height)
+        super.setFrame(frame, display: flag)
     }
 
     override var canBecomeKey: Bool { true }
@@ -146,7 +165,7 @@ final class TeleprompterWindow: NSPanel {
     func snapToTopCenterNearWebcam(animated: Bool = true) {
         guard let targetScreen = screen ?? NSScreen.main ?? NSScreen.screens.first else { return }
         let targetFrame = Self.topCenterFrame(size: frame.size, visibleFrame: targetScreen.visibleFrame)
-        if animated {
+        if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.2
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
@@ -181,9 +200,11 @@ final class TeleprompterWindow: NSPanel {
         super.sendEvent(event)
     }
 
-    private func startScrollTimer() {
+    private func setScrollTimer(active: Bool) {
         scrollTimer?.invalidate()
+        scrollTimer = nil
         lastTickTimestamp = nil
+        guard active else { return }
         scrollTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.tickScroll()
@@ -205,8 +226,6 @@ final class TeleprompterWindow: NSPanel {
     }
 
     override func close() {
-        scrollTimer?.invalidate()
-        scrollTimer = nil
         state.isScrolling = false
         super.close()
     }
@@ -217,6 +236,7 @@ private struct TeleprompterView: View {
     let onSnapToCamera: () -> Void
     let onClose: () -> Void
 
+    @State private var showsAdjustments = false
     @State private var viewportHeight: CGFloat = 140
     @State private var contentHeight: CGFloat = 0
 
@@ -228,106 +248,80 @@ private struct TeleprompterView: View {
         }
         .foregroundStyle(.white)
         .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
                 .fill(Color.black.opacity(state.backgroundOpacity))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(.white.opacity(0.16), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .stroke(.white.opacity(0.16), lineWidth: 0.5)
         )
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
         .environment(\.colorScheme, .dark)
     }
 
     private var headerBar: some View {
-        HStack(spacing: 8) {
-            Button {
-                state.toggleScrolling()
-            } label: {
-                Image(systemName: state.isScrolling ? "pause.fill" : "play.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                    .frame(width: 24, height: 24)
-                    .background(state.isScrolling ? Color.accentColor : Color.white.opacity(0.12), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .help(state.isScrolling ? "Pause Auto-Scroll (Space)" : "Start Auto-Scroll (Space)")
-
-            Button {
-                state.resetScroll()
-            } label: {
-                Image(systemName: "arrow.counterclockwise")
-                    .font(.system(size: 11, weight: .medium))
-                    .frame(width: 22, height: 22)
-            }
-            .buttonStyle(.plain)
-            .help("Reset Scroll to Top")
-
-            Button {
-                state.toggleEditing()
-            } label: {
-                Label(state.isEditing ? "Done" : "Edit", systemImage: state.isEditing ? "checkmark" : "pencil")
-                    .font(.system(size: 11, weight: .medium))
+        HStack(spacing: 5) {
+            CaptureIconButton(
+                symbol: state.isScrolling ? "pause.fill" : "play.fill",
+                title: state.isScrolling ? String(localized: "Pause Auto-Scroll") : String(localized: "Start Auto-Scroll"),
+                shortcut: state.isEditing ? nil : "␣",
+                fill: state.isScrolling ? .accentColor : .white.opacity(0.1), action: state.toggleScrolling
+            )
+            CaptureIconButton(symbol: "arrow.counterclockwise", title: String(localized: "Reset Scroll to Top"),
+                              action: state.resetScroll)
+            Button(action: state.toggleEditing) {
+                Label(state.isEditing ? String(localized: "Done") : String(localized: "Edit"),
+                      systemImage: state.isEditing ? "checkmark" : "pencil")
+                    .font(.system(size: 12, weight: .medium))
+                    .fixedSize()
                     .padding(.horizontal, 8)
-                    .frame(height: 22)
-                    .background(state.isEditing ? Color.accentColor.opacity(0.85) : Color.white.opacity(0.12), in: Capsule())
+                    .frame(height: 32)
+                    .background(state.isEditing ? Color.accentColor : .white.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
             }
             .buttonStyle(.plain)
-            .help(state.isEditing ? "Finish editing script" : "Edit script")
+            .help(state.isEditing ? String(localized: "Finish editing script") : String(localized: "Edit script"))
+            Divider().frame(height: 16)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 9) { adjustments }.fixedSize()
+                CaptureIconButton(symbol: "slider.horizontal.3", title: String(localized: "Teleprompter Settings")) {
+                    showsAdjustments.toggle()
+                }
+                .popover(isPresented: $showsAdjustments) {
+                    VStack(alignment: .leading, spacing: 10) { adjustments }
+                        .padding(14)
+                }
+            }
+            Spacer(minLength: 2)
+            CaptureIconButton(symbol: "arrow.up.to.line", title: String(localized: "Snap to Top Center near Webcam"),
+                              action: onSnapToCamera)
+            CaptureIconButton(symbol: "xmark", title: String(localized: "Close Teleprompter"), action: onClose)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+    }
 
-            Divider().frame(height: 14)
-
-            HStack(spacing: 4) {
+    @ViewBuilder
+    private var adjustments: some View {
+        Group {
+            Slider(value: $state.fontSize, in: TeleprompterState.fontSizeRange, step: 1) {
                 Image(systemName: "textformat.size")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                Slider(value: $state.fontSize, in: TeleprompterState.fontSizeRange, step: 1)
-                    .frame(width: 56)
-                    .controlSize(.mini)
+                    .accessibilityLabel("Font Size")
             }
             .help("Font size: \(Int(state.fontSize)) pt")
-
-            HStack(spacing: 4) {
+            Slider(value: $state.scrollSpeed, in: TeleprompterState.speedRange, step: 5) {
                 Image(systemName: "gauge.with.needle")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                Slider(value: $state.scrollSpeed, in: TeleprompterState.speedRange, step: 5)
-                    .frame(width: 56)
-                    .controlSize(.mini)
+                    .accessibilityLabel("Scroll Speed")
             }
             .help("Scroll speed: \(Int(state.scrollSpeed)) pt/s")
-
-            HStack(spacing: 4) {
+            Slider(value: $state.backgroundOpacity, in: TeleprompterState.opacityRange) {
                 Image(systemName: "circle.lefthalf.filled")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                Slider(value: $state.backgroundOpacity, in: TeleprompterState.opacityRange)
-                    .frame(width: 48)
-                    .controlSize(.mini)
+                    .accessibilityLabel("Background Opacity")
             }
             .help("Background opacity: \(Int(state.backgroundOpacity * 100))%")
-
-            Spacer(minLength: 4)
-
-            Button(action: onSnapToCamera) {
-                Image(systemName: "arrow.up.to.line")
-                    .font(.system(size: 11, weight: .semibold))
-                    .frame(width: 24, height: 22)
-                    .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
-            }
-            .buttonStyle(.plain)
-            .help("Snap to Top Center near Webcam")
-
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 22, height: 22)
-            }
-            .buttonStyle(.plain)
-            .help("Close Teleprompter")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .font(.system(size: 11))
+        .controlSize(.small)
+        .frame(width: showsAdjustments ? 182 : 82)
     }
 
     @ViewBuilder
@@ -354,6 +348,7 @@ private struct TeleprompterView: View {
                     Text(displayText)
                         .font(.system(size: CGFloat(state.fontSize), weight: .medium))
                         .lineSpacing(6)
+                        .fixedSize(horizontal: false, vertical: true)
                         .foregroundStyle(
                             state.scriptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                                 ? .white.opacity(0.45)

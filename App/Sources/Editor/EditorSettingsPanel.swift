@@ -59,7 +59,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                     VStack(spacing: 3) {
                         Image(systemName: tab.systemImage)
                             .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
-                        Text(tab.title)
+                        Text(coordinator.recordingText(tab.title))
                             .font(.system(size: 9.5, weight: isSelected ? .semibold : .medium))
                             .lineLimit(1)
                     }
@@ -85,7 +85,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
             sectionLabel("Scene Presets")
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
+                HStack(alignment: coordinator.project.ownsSourceFile ? .top : .center, spacing: 8) {
                     ForEach(ScenePreset.builtInPresets) { preset in
                         Button {
                             coordinator.applyScenePreset(preset)
@@ -103,15 +103,15 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                                         RoundedRectangle(cornerRadius: 5)
                                             .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5)
                                     )
-                                Text(preset.name)
+                                Text(coordinator.recordingText(preset.name))
                                     .font(.system(size: 10, weight: .medium))
                                     .foregroundStyle(.primary)
-                                    .lineLimit(1)
+                                    .lineLimit(coordinator.project.ownsSourceFile ? nil : 1)
                             }
                             .frame(width: 78)
                         }
                         .buttonStyle(.plain)
-                        .help(preset.subtitle)
+                        .help(coordinator.recordingText(preset.subtitle))
                     }
                 }
                 .padding(.vertical, 2)
@@ -232,7 +232,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
             settingCard {
                 settingPickerRow("Frame", selection: coordinator.undoableBinding(\.deviceFrame.kind)) {
                     ForEach(DeviceFrameKind.allCases, id: \.self) { kind in
-                        Text(kind.displayName).tag(kind)
+                        Text(coordinator.recordingText(kind.displayName)).tag(kind)
                     }
                 }
 
@@ -240,17 +240,17 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                     cardDivider
 
                     settingPickerRow("Appearance", selection: coordinator.undoableBinding(\.deviceFrame.appearance)) {
-                        Text("Dark").tag(DeviceFrameAppearance.dark)
-                        Text("Light").tag(DeviceFrameAppearance.light)
+                        Text(coordinator.recordingText("Dark")).tag(DeviceFrameAppearance.dark)
+                        Text(coordinator.recordingText("Light")).tag(DeviceFrameAppearance.light)
                     }
 
                     if coordinator.project.deviceFrame.kind == .macOSWindow {
                         cardDivider
                         HStack {
-                            Text("Title")
+                            Text(coordinator.recordingText("Title"))
                                 .font(.system(size: 12))
                                 .foregroundStyle(.secondary)
-                            TextField("Window title", text: coordinator.undoableBinding(\.deviceFrame.title))
+                            TextField(coordinator.recordingText("Window title"), text: coordinator.undoableBinding(\.deviceFrame.title))
                                 .textFieldStyle(.roundedBorder)
                                 .font(.system(size: 11.5))
                         }
@@ -259,7 +259,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                     } else if coordinator.project.deviceFrame.kind == .minimalBrowser {
                         cardDivider
                         HStack {
-                            Text("URL")
+                            Text(coordinator.recordingText("URL"))
                                 .font(.system(size: 12))
                                 .foregroundStyle(.secondary)
                             TextField("https://example.com", text: coordinator.undoableBinding(\.deviceFrame.urlText))
@@ -282,7 +282,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
             settingCard {
                 settingPickerRow("Aspect Ratio", selection: coordinator.undoableBinding(\.aspectRatio)) {
                     ForEach(CanvasAspectRatio.presets, id: \.self) { ratio in
-                        Text(ratio.displayName).tag(ratio)
+                        Text(coordinator.recordingText(ratio.displayName)).tag(ratio)
                     }
                 }
 
@@ -293,7 +293,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                         coordinator.toggleCropMode()
                     } label: {
                         Label(
-                            coordinator.isCropModeActive ? "Done Cropping" : "Edit Crop",
+                            coordinator.recordingText(coordinator.isCropModeActive ? "Done Cropping" : "Edit Crop"),
                             systemImage: "crop"
                         )
                         .font(.system(size: 11.5, weight: .medium))
@@ -465,7 +465,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
 
                 settingPickerRow("Pointer", selection: coordinator.undoableBinding(\.cursorStyle.pointerStyle)) {
                     ForEach(CursorPointerStyle.allCases, id: \.self) { style in
-                        Text(style.displayName).tag(style)
+                        Text(coordinator.recordingText(style.displayName)).tag(style)
                     }
                 }
 
@@ -520,7 +520,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                 cardDivider
 
                 HStack {
-                    Text("Add Segment")
+                    Text(coordinator.recordingText("Add Segment"))
                         .font(.system(size: 12.5))
                     Spacer()
                     addEffectMenu
@@ -535,7 +535,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                     coordinator.project.speedSegments.count +
                     coordinator.project.freezeFrameSegments.count
                 HStack {
-                    Text("Active Segments")
+                    Text(coordinator.recordingText("Active Segments"))
                         .font(.system(size: 12.5))
                     Spacer()
                     Text("\(totalCount)")
@@ -549,27 +549,27 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                     cardDivider
                     selectedCutControls(cut)
                     cardDivider
-                    deleteButton("Delete Cut") { coordinator.removeTrimRegion(id: cut.id) }
+                    deleteButton(coordinator.recordingText("Delete Cut")) { coordinator.removeTrimRegion(id: cut.id) }
                 } else if let speed = coordinator.selectedSpeedSegment {
                     cardDivider
                     selectedSpeedControls(speed)
                     cardDivider
-                    deleteButton("Delete Speed") { coordinator.removeSpeedSegment(id: speed.id) }
+                    deleteButton(coordinator.recordingText("Delete Speed")) { coordinator.removeSpeedSegment(id: speed.id) }
                 } else if let freeze = coordinator.selectedFreezeSegment {
                     cardDivider
                     selectedFreezeControls(freeze)
                     cardDivider
-                    deleteButton("Delete Freeze Frame") { coordinator.removeFreezeFrame(id: freeze.id) }
+                    deleteButton(coordinator.recordingText("Delete Freeze Frame")) { coordinator.removeFreezeFrame(id: freeze.id) }
                 } else if let segment = coordinator.selectedEffectSegment {
                     cardDivider
                     selectedEffectControls(segment)
                     cardDivider
-                    deleteButton("Delete \(segment.kind.displayName)") {
+                    deleteButton(coordinator.recordingText("Delete %@", coordinator.recordingText(segment.kind.displayName))) {
                         coordinator.removeEffectSegment(id: segment.id)
                     }
                 } else {
                     cardDivider
-                    Text("Select a segment on the timeline or add a new effect above.")
+                    Text(coordinator.recordingText("Select a segment on the timeline or add a new effect above."))
                         .font(.system(size: 11))
                         .foregroundStyle(.tertiary)
                         .padding(.horizontal, 14)
@@ -596,17 +596,17 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                 Label("Cut", systemImage: "scissors")
             }
             Button { coordinator.addSpeedSegment(at: coordinator.currentTime) } label: {
-                Label("Speed (2x)", systemImage: "gauge.with.needle")
+                Label(coordinator.recordingText("Speed (2x)"), systemImage: "gauge.with.needle")
             }
             Button { coordinator.addFreezeFrame(at: coordinator.currentTime) } label: {
-                Label("Freeze Frame", systemImage: "snowflake")
+                Label(coordinator.recordingText("Freeze Frame"), systemImage: "snowflake")
             }
             Divider()
             Button { coordinator.addZoomSegment(at: coordinator.currentTime) } label: {
                 Label("Zoom", systemImage: "magnifyingglass")
             }
             Button { coordinator.addMotion3DEffect(at: coordinator.currentTime) } label: {
-                Label("3D Motion", systemImage: "cube")
+                Label(coordinator.recordingText("3D Motion"), systemImage: "cube")
             }
             Button { coordinator.addBlurEffect(at: coordinator.currentTime) } label: {
                 Label("Blur", systemImage: "drop.fill")
@@ -615,7 +615,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                 Label("Spotlight", systemImage: "light.max")
             }
             Button { coordinator.addStickerEffect(at: coordinator.currentTime) } label: {
-                Label("Sticker", systemImage: "face.smiling")
+                Label(coordinator.recordingText("Sticker"), systemImage: "face.smiling")
             }
         } label: {
             HStack(spacing: 4) {
@@ -653,7 +653,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
 
     private func selectedSpeedControls(_ speed: SpeedSegment) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Selected Speed")
+            Text(coordinator.recordingText("Selected Speed"))
                 .font(.system(size: 11))
                 .foregroundStyle(.tertiary)
                 .padding(.horizontal, 14)
@@ -683,7 +683,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
 
     private func selectedFreezeControls(_ freeze: FreezeFrameSegment) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Selected Freeze Frame")
+            Text(coordinator.recordingText("Selected Freeze Frame"))
                 .font(.system(size: 11))
                 .foregroundStyle(.tertiary)
                 .padding(.horizontal, 14)
@@ -706,7 +706,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
     @ViewBuilder
     private func selectedEffectControls(_ segment: RecordingEffectSegment) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("Selected \(segment.kind.displayName)")
+            Text("Selected \(coordinator.recordingText(segment.kind.displayName))")
                 .font(.system(size: 11))
                 .foregroundStyle(.tertiary)
         }
@@ -816,17 +816,13 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                     set: { coordinator.updateSticker(id: segment.id, assetIdentifier: $0) }
                 )
             ) {
-                Text("Star").tag("badge.star")
-                Text("Arrow").tag("badge.arrow")
-                Text("Checkmark").tag("badge.check")
-                Text("Sparkle").tag("badge.sparkle")
-                Text("Warning").tag("badge.warning")
-                Text("New").tag("badge.new")
-                Text("Tip").tag("badge.tip")
+                ForEach(EditorCoordinator.stickerChoices, id: \.id) { choice in
+                    inspectorLabel(choice.title).tag(choice.id)
+                }
             }
 
             HStack {
-                Text("Custom Image")
+                Text(coordinator.recordingText("Custom Image"))
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -853,11 +849,11 @@ struct EditorSettingsPanel: EditorInspectorStyling {
 
         case .htmlOverlay:
             HStack {
-                Text("Edit HTML parameters in Motion tab.")
+                Text(coordinator.recordingText("Edit HTML parameters in Motion tab."))
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button("Open Motion") {
+                Button(coordinator.recordingText("Open Motion")) {
                     coordinator.selectedInspectorTab = .motion
                 }
                 .buttonStyle(.bordered)
@@ -1006,9 +1002,9 @@ struct EditorSettingsPanel: EditorInspectorStyling {
 
     // MARK: - Reusable Components
 
-    private func settingToggleRow(_ label: LocalizedStringKey, isOn: Binding<Bool>) -> some View {
+    private func settingToggleRow(_ label: String, isOn: Binding<Bool>) -> some View {
         HStack {
-            Text(label)
+            inspectorLabel(label)
                 .font(.system(size: 12.5))
             Spacer()
             Toggle("", isOn: isOn)
@@ -1021,7 +1017,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
     }
 
     private func verticalSliderRow(
-        _ label: LocalizedStringKey,
+        _ label: String,
         value: Binding<Double>,
         range: ClosedRange<Double>,
         unit: String,
@@ -1030,12 +1026,16 @@ struct EditorSettingsPanel: EditorInspectorStyling {
     ) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text(label)
+                inspectorLabel(label)
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                 Spacer()
                 if precision > 0 {
-                    Text(String(format: "%.\(precision)f\(unit)", value.wrappedValue))
+                    let format = "%.\(precision)f\(unit)"
+                    let display = unit == "x"
+                        ? coordinator.effectMultiplier(value.wrappedValue, importedFormat: format)
+                        : coordinator.recordingText(format, value.wrappedValue)
+                    Text(display)
                         .font(.system(size: 11, weight: .medium, design: .monospaced))
                         .foregroundStyle(.tertiary)
                 } else {
@@ -1057,21 +1057,14 @@ struct EditorSettingsPanel: EditorInspectorStyling {
     }
 
     private func settingPickerRow<SelectionValue: Hashable, Content: View>(
-        _ label: LocalizedStringKey,
+        _ label: String,
         selection: Binding<SelectionValue>,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        HStack {
-            Text(label)
-                .font(.system(size: 12.5))
-            Spacer()
+        inspectorPicker(inspectorLabel(label), width: 124) {
             Picker("", selection: selection) {
                 content()
             }
-            .labelsHidden()
-            .frame(width: 124)
-            .pickerStyle(.menu)
-            .controlSize(.small)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)

@@ -8,7 +8,7 @@ import ShareKit
 struct QuickAccessView: View {
     let thumbnail: NSImage
     let captureImage: CGImage           // used for cloud upload (temp-file write)
-    let dimensions: String           // e.g. "1920×1080"
+    let dimensions: String
     let capturedAt: Date
     let sourceAppName: String?
     let sourceWindowTitle: String?
@@ -34,7 +34,9 @@ struct QuickAccessView: View {
     var preferredFileURLProvider: () -> URL? = { nil }
     var isAutoSavePendingProvider: () -> Bool = { false }
 
-    @State private var isHovering = false
+    var delivery = CaptureDelivery()
+    var page: CapturePreviewPage?
+    var onFailureDismissed: () -> Void = {}
     @State private var hoveredAction: HoverAction?
     @State private var visualState: PanelUploadState = .idle
     @State private var uploadAttemptGate = UploadAttemptGate()
@@ -45,7 +47,6 @@ struct QuickAccessView: View {
     @State private var dragPreparationTask: Task<Void, Never>?
     @State private var dragError: QuickAccessDragFileStoreError?
     @State private var didDropDragFile = false
-    @FocusState private var isFocused: Bool
 
     private typealias DragPreparationResult = Result<URL, QuickAccessDragFileStoreError>
 
@@ -60,52 +61,39 @@ struct QuickAccessView: View {
         case copy, save, drag, annotate, ocr, translate, pin, upload, linkCopied, overflow
     }
 
-    private var isRevealed: Bool { isHovering || isFocused }
-    private static let panelCornerRadius: CGFloat = 14
-    private static let thumbnailSize = CGSize(width: 268, height: 142)
-
-    private var reduceMotion: Bool {
-        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-    }
-
     var body: some View {
-        VStack(spacing: 8) {
-            thumbnailFrame
-
-            // Caption at rest / chrome on hover share the same slot so the
-            // panel does not resize while the user's pointer moves across it.
-            ZStack {
-                captionRow
-                    .opacity(isRevealed ? 0 : 1)
-                chromeStrip
-                    .opacity(isRevealed ? 1 : 0)
+        CaptureResultCard(
+            delivery: delivery,
+            page: page,
+            onSaveAs: onSaveAs,
+            onBack: onFailureDismissed,
+            onHoverChanged: { hovering in
+                onHoverChanged(hovering)
+                if hovering { prepareDragFileIfNeeded() }
+            },
+            onCopy: onCopy,
+            onSave: onSave,
+            onClose: onClose
+        ) {
+            Image(nsImage: thumbnail)
+                .resizable()
+                .scaledToFit()
+                .frame(width: CaptureResultMetrics.mediaSize.width, height: CaptureResultMetrics.mediaSize.height)
+                .background(Color.black)
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2, perform: onPreview)
+                .help("Double-click to preview")
+                .accessibilityLabel(Text("Screenshot preview"))
+                .accessibilityHint(Text("Double-click to enlarge preview"))
+        } caption: {
+            TimelineView(.periodic(from: capturedAt, by: 15)) { context in
+                let time = Self.relativeTime(for: capturedAt, now: context.date)
+                CaptureResultCaption(saved: true, metadata: "\(dimensions) · \(time)")
             }
-            .frame(height: 34)
-        }
-        .padding(8)
-        .background(hiddenEscapeButton)
-        .background(
-            .ultraThinMaterial,
-            in: RoundedRectangle(cornerRadius: Self.panelCornerRadius, style: .continuous)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: Self.panelCornerRadius, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: Self.panelCornerRadius, style: .continuous)
-                .stroke(panelStroke, lineWidth: 0.5)
-        )
-        .shadow(color: .black.opacity(0.24), radius: 18, y: 8)
-        .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
-        .offset(y: isRevealed ? -2 : 0)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.26), value: isRevealed)
-        .onHover { hovering in
-            isHovering = hovering
-            onHoverChanged(hovering)
-            if hovering {
-                prepareDragFileIfNeeded()
-            }
+        } actions: {
+            toolbar
         }
         .onAppear {
-            isFocused = false
             startAutoUploadIfNeeded()
             if (preferredFileState?.dragPreparationRequestCount ?? 0) > 0 {
                 prepareDragFileIfNeeded()
@@ -117,11 +105,8 @@ struct QuickAccessView: View {
             }
         }
         .onDisappear { cleanupPreparedDragFile() }
-        .focusable()
-        .focusEffectDisabled()
-        .focused($isFocused)
         .overlay(alignment: .bottom) {
-            if case .failed(let err) = visualState {
+            if case .failed(let err) = visualState, !delivery.isBusy, delivery.failed == nil {
                 FailureToast(error: err) {
                     Task { await performUpload() }  // retry
                 } onDismiss: {
@@ -132,86 +117,15 @@ struct QuickAccessView: View {
         }
     }
 
-    private var panelStroke: Color {
-        isRevealed ? Color.primary.opacity(0.14) : Color.primary.opacity(0.08)
-    }
-
-    // MARK: - Thumbnail
-
-    private var thumbnailFrame: some View {
-        ZStack(alignment: .topTrailing) {
-            Image(nsImage: thumbnail)
-                .resizable()
-                .aspectRatio(contentMode: .fill)
-                .frame(width: Self.thumbnailSize.width, height: Self.thumbnailSize.height)
-                .background(Color.black.opacity(0.12))
-                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .stroke(Color.primary.opacity(0.12), lineWidth: 0.5)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .onTapGesture(count: 2, perform: onPreview)
-                .help("Double-click to preview")
-                .accessibilityLabel(Text("Screenshot preview"))
-                .accessibilityHint(Text("Double-click to enlarge preview"))
-
-            if isRevealed {
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(.primary.opacity(0.78))
-                        .frame(width: 24, height: 24)
-                        .background(.regularMaterial, in: Circle())
-                        .overlay(Circle().stroke(Color.primary.opacity(0.10), lineWidth: 0.5))
-                }
-                .buttonStyle(.plain)
-                .padding(7)
-                .transition(.opacity)
-                .help("Close")
-            }
-        }
-    }
-
-    // MARK: - Caption (at rest)
-
-    private var captionRow: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Label {
-                Text("Captured")
-                    .font(.system(size: 13, weight: .semibold))
-            } icon: {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.green)
-            }
-            Spacer()
-            Text(metaLine)
-                .font(.system(size: 10, weight: .medium, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .textCase(.uppercase)
-        }
-        .padding(.horizontal, 6)
-    }
-
-    private var metaLine: String {
-        "\(dimensions) · \(relativeTime)"
-    }
-
     private static let relativeDateFormatter: RelativeDateTimeFormatter = {
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .abbreviated
         return formatter
     }()
 
-    private var relativeTime: String {
-        Self.relativeDateFormatter.localizedString(for: capturedAt, relativeTo: Date())
-    }
-
-    // MARK: - Chrome (revealed on hover/focus)
-
-    private var chromeStrip: some View {
-        toolbar
+    static func relativeTime(for date: Date, now: Date) -> String {
+        guard now.timeIntervalSince(date) >= 15 else { return String(localized: "Just now") }
+        return relativeDateFormatter.localizedString(for: date, relativeTo: now)
     }
 
     private var toolbar: some View {
@@ -227,9 +141,6 @@ struct QuickAccessView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text("Quick Access actions"))
-        .padding(.horizontal, 4)
-        .padding(.vertical, 3)
-        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     private var visibleActions: [QuickAccessActionKind] {
@@ -238,9 +149,9 @@ struct QuickAccessView: View {
 
     private func startsNewGroup(_ action: QuickAccessActionKind) -> Bool {
         switch action {
-        case .upload, .annotate, .pin:
+        case .drag, .upload:
             return true
-        case .drag, .copy, .save, .ocr, .translate:
+        case .annotate, .pin, .copy, .save, .ocr, .translate:
             return false
         }
     }
@@ -338,7 +249,7 @@ struct QuickAccessView: View {
             dragToolFace
             QuickAccessDragSourceView(
                 thumbnail: thumbnail,
-                dragImageSize: Self.thumbnailSize,
+                dragImageSize: CaptureResultMetrics.mediaSize,
                 fileURLProvider: dragFileURL,
                 dragImageProvider: { thumbnail },
                 onDragStarted: onDragStarted,
@@ -603,28 +514,7 @@ struct QuickAccessView: View {
     }
 
     private func toolFace(_ kind: HoverAction, icon: String, isPrimary: Bool) -> some View {
-        Image(systemName: icon)
-            .font(.system(size: 14, weight: .medium))
-            .symbolRenderingMode(.monochrome)
-            .foregroundStyle(toolForeground(kind, isPrimary: isPrimary))
-            .frame(width: 29, height: 28)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(toolBackground(kind, isPrimary: isPrimary))
-            )
-    }
-
-    private func toolForeground(_ kind: HoverAction, isPrimary: Bool) -> Color {
-        if isPrimary { return .white }
-        if kind == .linkCopied { return .green }
-        return Color.primary.opacity(hoveredAction == kind ? 0.96 : 0.78)
-    }
-
-    private func toolBackground(_ kind: HoverAction, isPrimary: Bool) -> Color {
-        if isPrimary {
-            return Color.accentColor.opacity(hoveredAction == kind ? 0.92 : 0.78)
-        }
-        return hoveredAction == kind ? Color.primary.opacity(0.12) : Color.clear
+        CaptureResultTool(icon: icon, primary: isPrimary, succeeded: kind == .linkCopied, hovered: hoveredAction == kind)
     }
 
     private func shortcut(for kind: HoverAction) -> (key: KeyEquivalent, modifiers: EventModifiers)? {
@@ -638,18 +528,6 @@ struct QuickAccessView: View {
         case .pin:       return ("p", [.command])
         case .upload, .linkCopied, .overflow: return nil
         }
-    }
-
-    private var hiddenEscapeButton: some View {
-        Button {
-            // Holding Escape would otherwise beep once the card is gone (#356).
-            EscapeKeyPressSwallower.shared.swallowRemainder(of: NSApp.currentEvent)
-            onClose()
-        } label: { EmptyView() }
-            .keyboardShortcut(.escape, modifiers: [])
-            .opacity(0)
-            .frame(width: 0, height: 0)
-            .allowsHitTesting(false)
     }
 
     private var toolDivider: some View {

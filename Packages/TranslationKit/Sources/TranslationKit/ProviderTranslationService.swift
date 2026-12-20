@@ -30,19 +30,28 @@ public enum ProviderTranslationError: LocalizedError, Sendable, Equatable {
     case badResponse
     case responseTooLarge
     case httpStatus(Int, String)
+    case streamFailed(String?)
 
     public var errorDescription: String? {
+        func serviceError(_ title: String, details: String?) -> String {
+            guard let details, !details.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return title }
+            return "\(title)\n\(details)"
+        }
+
         switch self {
         case .missingAPIKey:
-            return "Translation provider API key is missing."
+            return String(localized: "Add an API key for the translation provider in Settings.")
         case .badEndpoint:
-            return "Translation provider endpoint is invalid."
+            return String(localized: "Check the translation service URL in Settings.")
         case .badResponse:
-            return "Translation provider returned an unreadable response."
+            return String(localized: "Could not read the translation service’s response.")
         case .responseTooLarge:
-            return "Translation provider returned too much data."
+            return String(localized: "The translation response is too large. Try a shorter selection.")
         case .httpStatus(let code, let body):
-            return body.isEmpty ? "Translation provider returned HTTP \(code)." : "Translation provider returned HTTP \(code): \(body)"
+            let title = String(localized: "Translation service error (HTTP \(String(code)))")
+            return serviceError(title, details: body)
+        case .streamFailed(let message):
+            return serviceError(String(localized: "The translation service reported an error."), details: message)
         }
     }
 }
@@ -351,7 +360,7 @@ public enum ProviderTranslationService {
             throw ProviderTranslationError.missingAPIKey
         }
 
-        let endpoint = resolvedEndpoint(provider: provider, config: config)
+        let endpoint = provider.resolvedEndpoint(config.endpoint)
         guard let url = validatedURL(
             endpoint,
             allowsInsecureLoopback: provider == .custom
@@ -415,7 +424,7 @@ public enum ProviderTranslationService {
     ) throws -> URLRequest {
         let apiKey = config.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !apiKey.isEmpty else { throw ProviderTranslationError.missingAPIKey }
-        let endpoint = resolvedEndpoint(provider: .googleCloud, config: config)
+        let endpoint = TranslationProviderKind.googleCloud.resolvedEndpoint(config.endpoint)
         guard let url = validatedURL(endpoint, allowsInsecureLoopback: false) else {
             throw ProviderTranslationError.badEndpoint
         }
@@ -458,8 +467,7 @@ public enum ProviderTranslationService {
             throw ProviderTranslationError.badResponse
         }
         if let error = json["error"] as? [String: Any] {
-            let message = error["message"] as? String ?? "Streaming translation failed."
-            throw ProviderTranslationError.httpStatus(500, message)
+            throw ProviderTranslationError.streamFailed(error["message"] as? String)
         }
         guard let choices = json["choices"] as? [[String: Any]],
               let delta = choices.first?["delta"] as? [String: Any] else {
@@ -509,14 +517,6 @@ public enum ProviderTranslationService {
         )
     }
 
-    private static func resolvedEndpoint(
-        provider: TranslationProviderKind,
-        config: TranslationProviderConfiguration
-    ) -> String {
-        let endpoint = config.endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
-        return endpoint.isEmpty ? provider.defaultEndpoint : endpoint
-    }
-
     private static func validatedURL(
         _ endpoint: String,
         allowsInsecureLoopback: Bool
@@ -551,7 +551,7 @@ public enum ProviderTranslationService {
     }
 
     private static func resolvedDeepLEndpoint(config: TranslationProviderConfiguration, apiKey: String) -> String {
-        let endpoint = config.endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        let endpoint = TranslationProviderKind.deepL.resolvedEndpoint(config.endpoint)
         if !endpoint.isEmpty { return endpoint }
         return apiKey.lowercased().hasSuffix(":fx")
             ? "https://api-free.deepl.com/v2/translate"

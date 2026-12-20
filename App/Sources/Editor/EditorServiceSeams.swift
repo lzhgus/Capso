@@ -98,6 +98,7 @@ struct AcousticAnalysisOptions: Equatable, Sendable {
 enum EditorServiceError: LocalizedError, Sendable {
     case serviceUnavailable(String)
     case invalidInput(String)
+    case recordingExportChanged
     case speechPermissionDenied
 
     var errorDescription: String? {
@@ -106,6 +107,8 @@ enum EditorServiceError: LocalizedError, Sendable {
             return detail
         case .invalidInput(let detail):
             return detail
+        case .recordingExportChanged:
+            return String(localized: "The exported file changed or is no longer available. Save the recording again with a different name.")
         case .speechPermissionDenied:
             return String(
                 localized: "Speech Recognition permission is required for on-device transcription. Enable it in System Settings → Privacy & Security → Speech Recognition."
