@@ -28,7 +28,7 @@ enum MoreAppsCatalog {
             assetName: "MoreAppMacQuit",
             nameKey: "MacQuit",
             taglineKey: "Quit, force quit, and manage running Mac apps from the menu bar",
-            url: URL(string: "https://www.awesomemacapp.com/app/macquit")!,
+            url: URL(string: "https://lzhgus.com/app/macquit")!,
             buttonTitleKey: "Get",
             buttonIcon: "arrow.down.circle"
         ),
@@ -47,7 +47,7 @@ enum MoreAppsCatalog {
             assetName: "MoreAppAwesomeMacApp",
             nameKey: "Awesome Mac App",
             taglineKey: "Explore all native macOS apps by the author",
-            url: URL(string: "https://www.awesomemacapp.com/")!,
+            url: URL(string: "https://lzhgus.com/")!,
             buttonTitleKey: "Browse",
             buttonIcon: "square.grid.2x2"
         ),

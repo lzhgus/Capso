@@ -15,11 +15,11 @@ from urllib.parse import urlsplit
 # Single source for the appcast footer and the GitHub Release section.
 # Add one (name, url, tagline) row per app.
 MORE_APPS = [
-    ("MacQuit", "https://www.awesomemacapp.com/app/macquit",
+    ("MacQuit", "https://lzhgus.com/app/macquit",
      "Quit, force quit, and manage running Mac apps from the menu bar"),
     ("Shiguang 拾光", "https://shiguang.lzhgus.com/",
      "Photo viewer that shrinks images with no visible difference"),
-    ("awesomemacapp.com", "https://www.awesomemacapp.com/",
+    ("lzhgus.com", "https://lzhgus.com/",
      "Explore all native macOS apps by the author"),
 ]
 MORE_APPS_HEADING = "More Mac Apps by the Author"
