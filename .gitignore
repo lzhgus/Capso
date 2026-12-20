@@ -36,5 +36,8 @@ CLAUDE.md
 .worktrees/
 
 # Local-only scripts (not shipped with the open-source repo)
-scripts/
+scripts/*
+# Used by the release workflow
+!scripts/generate_sparkle_appcast.py
+!scripts/test_generate_sparkle_appcast.py
 .omx/

@@ -310,6 +310,20 @@ jobs:
             build/releases/*.dmg
             build/releases/*.zip
 
+      # The action can only prepend text to generated notes, so append here.
+      - name: Append More Apps to release notes
+        if: startsWith(github.ref, 'refs/tags/v')
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.version.outputs.version }}"
+          gh release view "v${VERSION}" --json body --jq .body > "$RUNNER_TEMP/generated-notes.md"
+          python3 scripts/generate_sparkle_appcast.py --release-body \
+            --notes-file "$RUNNER_TEMP/generated-notes.md" > "$RUNNER_TEMP/release-body.md"
+          gh release edit "v${VERSION}" --notes-file "$RUNNER_TEMP/release-body.md"
+
       - name: Update Homebrew tap
         if: startsWith(github.ref, 'refs/tags/v')
         env:
@@ -370,6 +384,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           VERSION="${{ steps.version.outputs.version }}"
@@ -397,38 +412,28 @@ jobs:
             fi
           fi
 
+          NOTES_FILE="$RUNNER_TEMP/appcast-notes.md"
+          if ! gh release view "v${VERSION}" --json body --jq .body > "$NOTES_FILE" \
+            || ! grep -q '[^[:space:]]' "$NOTES_FILE"; then
+            echo "::warning::Release notes unavailable; using the latest commit subject"
+            git log -1 --format=%s > "$NOTES_FILE"
+          fi
+
           # Clone only the gh-pages branch
           git clone --branch gh-pages --single-branch \
             https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/lzhgus/Capso.git /tmp/gh-pages
           cd /tmp/gh-pages
 
-          cat > appcast.xml << APPCAST
-          <?xml version="1.0" encoding="utf-8"?>
-          <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/">
-            <channel>
-              <title>Capso Updates</title>
-              <link>https://lzhgus.github.io/Capso/appcast.xml</link>
-              <description>Open-source screenshot and screen recording for macOS</description>
-              <language>en</language>
-              <item>
-                <title>Version ${APP_SHORT_VERSION}</title>
-                <pubDate>${PUB_DATE}</pubDate>
-                <sparkle:version>${APP_BUILD_VERSION}</sparkle:version>
-                <sparkle:shortVersionString>${APP_SHORT_VERSION}</sparkle:shortVersionString>
-                <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
-                <enclosure
-                  url="https://github.com/lzhgus/Capso/releases/download/v${APP_SHORT_VERSION}/Capso-${APP_SHORT_VERSION}.dmg"
-                  type="application/octet-stream"
-                  sparkle:edSignature="${ED_SIGNATURE}"
-                  length="${DMG_SIZE}"
-                />
-              </item>
-            </channel>
-          </rss>
-          APPCAST
-
-          # Remove leading whitespace from heredoc indentation
-          sed -i '' 's/^          //' appcast.xml
+          python3 "$GITHUB_WORKSPACE/scripts/generate_sparkle_appcast.py" \
+            --output appcast.xml \
+            --version "$APP_SHORT_VERSION" \
+            --build "$APP_BUILD_VERSION" \
+            --min-system-version "15.0" \
+            --dmg-url "https://github.com/lzhgus/Capso/releases/download/v${APP_SHORT_VERSION}/Capso-${APP_SHORT_VERSION}.dmg" \
+            --ed-signature "$ED_SIGNATURE" \
+            --length "$DMG_SIZE" \
+            --pub-date "$PUB_DATE" \
+            --notes-file "$NOTES_FILE"
 
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
