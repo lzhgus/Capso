@@ -15,6 +15,13 @@ import UniformTypeIdentifiers
 enum OCRProcessFallback {
     private static let helperArgument = "--capso-ocr-helper"
     private static let router = OCRFallbackRouter()
+    private static let helperLimiter = OCRHelperLimiter(maxConcurrent: 1)
+    private static let helperIOQueue = DispatchQueue(
+        label: "com.awesomemacapps.capso.ocr-helper-io",
+        qos: .userInitiated
+    )
+    static let defaultHelperTimeout: TimeInterval = 30.0
+    static let defaultKillEscalationGracePeriod: TimeInterval = 0.5
 
     static var shouldSkipPrewarm: Bool {
         ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 27
@@ -44,17 +51,13 @@ enum OCRProcessFallback {
         level: RecognitionLevel,
         detectURLs: Bool,
         run: @Sendable (CGImage, [String]?, RecognitionLevel, Bool) async throws -> [TextRegion],
-        retry: @escaping @Sendable (CGImage, [String]?, RecognitionLevel, Bool) throws -> [TextRegion] = recognizeInFreshProcess,
+        retry: @escaping @Sendable (CGImage, [String]?, RecognitionLevel, Bool) async throws -> [TextRegion] = recognizeInFreshProcess,
         router: OCRFallbackRouter = OCRFallbackRouter()
     ) async throws -> [TextRegion] {
         try await router.recognize(
             automaticLanguages: languages == nil,
             primary: { try await run(image, languages, level, detectURLs) },
-            fallback: {
-                try await Task.detached(priority: .userInitiated) {
-                    try retry(image, languages, level, detectURLs)
-                }.value
-            }
+            fallback: { try await retry(image, languages, level, detectURLs) }
         )
     }
 
@@ -100,7 +103,7 @@ enum OCRProcessFallback {
         languages: [String]?,
         level: RecognitionLevel,
         detectURLs: Bool
-    ) throws -> [TextRegion] {
+    ) async throws -> [TextRegion] {
         // The helper intentionally mirrors automatic language detection. The
         // current app callers do not supply an explicit language list; fail
         // closed rather than silently producing a different recognition mode.
@@ -109,33 +112,117 @@ enum OCRProcessFallback {
             throw OCRProcessFallbackError.executableNotFound
         }
 
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("CapsoOCR-\(UUID().uuidString)", isDirectory: true)
-        let inputURL = directory.appendingPathComponent("input.png")
-        let outputURL = directory.appendingPathComponent("regions.json")
-        defer { try? FileManager.default.removeItem(at: directory) }
+        return try await helperLimiter.withPermit {
+            try Task.checkCancellation()
 
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try writePNG(image, to: inputURL)
+            let directory = FileManager.default.temporaryDirectory
+                .appendingPathComponent("CapsoOCR-\(UUID().uuidString)", isDirectory: true)
+            let inputURL = directory.appendingPathComponent("input.png")
+            let outputURL = directory.appendingPathComponent("regions.json")
 
-        let process = Process()
-        process.executableURL = executableURL
-        process.arguments = [
-            helperArgument,
-            inputURL.absoluteString,
-            outputURL.absoluteString,
-            level == .fast ? "fast" : "accurate",
-            detectURLs ? "1" : "0"
-        ]
-        try process.run()
-        process.waitUntilExit()
+            do {
+                try await runOnHelperIOQueue {
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                    try writePNG(image, to: inputURL)
+                }
 
-        guard process.terminationStatus == 0 else {
-            throw OCRProcessFallbackError.helperFailed(process.terminationStatus)
+                let status = try await runProcess(
+                    executableURL: executableURL,
+                    arguments: [
+                        helperArgument,
+                        inputURL.absoluteString,
+                        outputURL.absoluteString,
+                        level == .fast ? "fast" : "accurate",
+                        detectURLs ? "1" : "0",
+                    ],
+                    timeout: defaultHelperTimeout,
+                    escalationGracePeriod: defaultKillEscalationGracePeriod
+                )
+
+                guard status == 0 else {
+                    throw OCRProcessFallbackError.helperFailed(status)
+                }
+
+                let regions = try await runOnHelperIOQueue {
+                    let data = try Data(contentsOf: outputURL)
+                    let encoded = try JSONDecoder().decode([EncodedRegion].self, from: data)
+                    return encoded.map(TextRegion.init)
+                }
+                await cleanupTemporaryDirectory(directory)
+                return regions
+            } catch {
+                // `runProcess` only resolves after the child process terminates (or fails to launch),
+                // so deleting the temporary directory here never races with a live helper process.
+                await cleanupTemporaryDirectory(directory)
+                throw error
+            }
         }
-        let data = try Data(contentsOf: outputURL)
-        let regions = try JSONDecoder().decode([EncodedRegion].self, from: data)
-        return regions.map(TextRegion.init)
+    }
+
+    /// Asynchronously launches and awaits a subprocess without blocking any Swift
+    /// concurrency thread. Cancels or times out via SIGTERM followed by SIGKILL
+    /// escalation, resolving only after the process actually terminates.
+    static func runProcess(
+        executableURL: URL,
+        arguments: [String],
+        timeout: TimeInterval = defaultHelperTimeout,
+        escalationGracePeriod: TimeInterval = defaultKillEscalationGracePeriod
+    ) async throws -> Int32 {
+        try Task.checkCancellation()
+        let state = ProcessWaiterState(ioQueue: helperIOQueue)
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let process = Process()
+                process.executableURL = executableURL
+                process.arguments = arguments
+                process.terminationHandler = { finished in
+                    state.didTerminate(status: finished.terminationStatus)
+                }
+
+                guard state.prepareLaunch(process: process, continuation: continuation) else {
+                    process.terminationHandler = nil
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+
+                state.scheduleTimeout(after: timeout, escalationGracePeriod: escalationGracePeriod)
+
+                do {
+                    try process.run()
+                    state.markLaunched(escalationGracePeriod: escalationGracePeriod)
+                } catch {
+                    process.terminationHandler = nil
+                    state.didFailToLaunch(error: error)
+                }
+            }
+        } onCancel: {
+            state.requestStop(reason: .cancelled, escalationGracePeriod: escalationGracePeriod)
+        }
+    }
+
+    private static func runOnHelperIOQueue<T: Sendable>(
+        _ work: @escaping @Sendable () throws -> T
+    ) async throws -> T {
+        try Task.checkCancellation()
+        return try await withCheckedThrowingContinuation { continuation in
+            helperIOQueue.async {
+                do {
+                    continuation.resume(returning: try work())
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    private static func cleanupTemporaryDirectory(_ directory: URL) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            helperIOQueue.async {
+                try? FileManager.default.removeItem(at: directory)
+                continuation.resume()
+            }
+        }
     }
 
     private static func recognizeImageFile(
@@ -215,12 +302,13 @@ private extension TextRegion {
     }
 }
 
-private enum OCRProcessFallbackError: LocalizedError {
+enum OCRProcessFallbackError: LocalizedError, Equatable {
     case executableNotFound
     case explicitLanguagesUnsupported
     case invalidInputImage
     case cannotEncodeImage
     case helperFailed(Int32)
+    case helperTimedOut
 
     var errorDescription: String? {
         switch self {
@@ -229,6 +317,209 @@ private enum OCRProcessFallbackError: LocalizedError {
         case .invalidInputImage: String(localized: "Could not read the temporary OCR image.")
         case .cannotEncodeImage: String(localized: "Could not prepare the image for OCR retry.")
         case .helperFailed(let status): String(localized: "OCR retry process exited with status \(String(status)).")
+        case .helperTimedOut: String(localized: "OCR retry process exited with status \("timeout").")
+        }
+    }
+}
+
+actor OCRHelperLimiter {
+    private let maxConcurrent: Int
+    private var activeCount = 0
+    private var waiters: [(id: UUID, continuation: CheckedContinuation<Void, Error>)] = []
+
+    init(maxConcurrent: Int = 1) {
+        self.maxConcurrent = max(1, maxConcurrent)
+    }
+
+    func withPermit<T: Sendable>(_ operation: @Sendable () async throws -> T) async throws -> T {
+        try await acquire()
+        do {
+            let value = try await operation()
+            release()
+            return value
+        } catch {
+            release()
+            throw error
+        }
+    }
+
+    private func acquire() async throws {
+        try Task.checkCancellation()
+        if activeCount < maxConcurrent {
+            activeCount += 1
+            return
+        }
+        let waiterID = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                if activeCount < maxConcurrent {
+                    activeCount += 1
+                    continuation.resume()
+                    return
+                }
+                waiters.append((waiterID, continuation))
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(id: waiterID) }
+        }
+    }
+
+    private func cancelWaiter(id: UUID) {
+        guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
+        let waiter = waiters.remove(at: index)
+        waiter.continuation.resume(throwing: CancellationError())
+    }
+
+    private func release() {
+        if !waiters.isEmpty {
+            let next = waiters.removeFirst()
+            next.continuation.resume()
+        } else {
+            activeCount = max(0, activeCount - 1)
+        }
+    }
+}
+
+private final class ProcessWaiterState: @unchecked Sendable {
+    enum StopReason {
+        case cancelled
+        case timedOut
+    }
+
+    private let lock = NSLock()
+    private let ioQueue: DispatchQueue
+    private var process: Process?
+    private var continuation: CheckedContinuation<Int32, Error>?
+    private var launched = false
+    private var terminated = false
+    private var stopReason: StopReason?
+    private var timeoutItem: DispatchWorkItem?
+    private var killEscalationItem: DispatchWorkItem?
+
+    init(ioQueue: DispatchQueue) {
+        self.ioQueue = ioQueue
+    }
+
+    func prepareLaunch(process: Process, continuation: CheckedContinuation<Int32, Error>) -> Bool {
+        lock.withLock {
+            guard stopReason == nil, !terminated else {
+                terminated = true
+                return false
+            }
+            self.process = process
+            self.continuation = continuation
+            return true
+        }
+    }
+
+    func scheduleTimeout(after timeout: TimeInterval, escalationGracePeriod: TimeInterval) {
+        guard timeout > 0 else { return }
+        let item = DispatchWorkItem { [weak self] in
+            self?.requestStop(reason: .timedOut, escalationGracePeriod: escalationGracePeriod)
+        }
+        let shouldSchedule = lock.withLock { () -> Bool in
+            guard !terminated, stopReason == nil else { return false }
+            timeoutItem = item
+            return true
+        }
+        if shouldSchedule {
+            ioQueue.asyncAfter(deadline: .now() + timeout, execute: item)
+        }
+    }
+
+    func markLaunched(escalationGracePeriod: TimeInterval) {
+        let pendingStop: StopReason? = lock.withLock {
+            launched = true
+            return stopReason
+        }
+        if let pendingStop {
+            terminateProcess(reason: pendingStop, escalationGracePeriod: escalationGracePeriod)
+        }
+    }
+
+    func requestStop(reason: StopReason, escalationGracePeriod: TimeInterval) {
+        let shouldTerminateNow: Bool = lock.withLock {
+            guard !terminated else { return false }
+            if stopReason == nil {
+                stopReason = reason
+            }
+            timeoutItem?.cancel()
+            timeoutItem = nil
+            return launched
+        }
+        if shouldTerminateNow {
+            terminateProcess(reason: reason, escalationGracePeriod: escalationGracePeriod)
+        }
+    }
+
+    func didFailToLaunch(error: Error) {
+        let pendingContinuation: CheckedContinuation<Int32, Error>? = lock.withLock {
+            terminated = true
+            timeoutItem?.cancel()
+            timeoutItem = nil
+            killEscalationItem?.cancel()
+            killEscalationItem = nil
+            let c = continuation
+            continuation = nil
+            process = nil
+            return c
+        }
+        pendingContinuation?.resume(throwing: error)
+    }
+
+    func didTerminate(status: Int32) {
+        let (pendingContinuation, reason): (CheckedContinuation<Int32, Error>?, StopReason?) = lock.withLock {
+            terminated = true
+            timeoutItem?.cancel()
+            timeoutItem = nil
+            killEscalationItem?.cancel()
+            killEscalationItem = nil
+            let c = continuation
+            continuation = nil
+            process = nil
+            return (c, stopReason)
+        }
+        guard let pendingContinuation else { return }
+        switch reason {
+        case .cancelled:
+            pendingContinuation.resume(throwing: CancellationError())
+        case .timedOut:
+            pendingContinuation.resume(throwing: OCRProcessFallbackError.helperTimedOut)
+        case nil:
+            pendingContinuation.resume(returning: status)
+        }
+    }
+
+    private func terminateProcess(reason: StopReason, escalationGracePeriod: TimeInterval) {
+        let (runningProcess, shouldScheduleEscalation): (Process?, Bool) = lock.withLock {
+            guard !terminated, let proc = process else { return (nil, false) }
+            let needsEscalation = killEscalationItem == nil
+            if needsEscalation {
+                let escalation = DispatchWorkItem { [weak self] in
+                    self?.forceKillIfStillRunning()
+                }
+                killEscalationItem = escalation
+                ioQueue.asyncAfter(deadline: .now() + max(0.05, escalationGracePeriod), execute: escalation)
+            }
+            return (proc, needsEscalation)
+        }
+        _ = shouldScheduleEscalation
+        if let runningProcess, runningProcess.isRunning {
+            runningProcess.terminate()
+        }
+    }
+
+    private func forceKillIfStillRunning() {
+        let pidToKill: pid_t? = lock.withLock {
+            guard !terminated, let proc = process, proc.isRunning else { return nil }
+            return proc.processIdentifier
+        }
+        if let pidToKill, pidToKill > 0 {
+            _ = Darwin.kill(pidToKill, SIGKILL)
         }
     }
 }

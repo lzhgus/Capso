@@ -5,7 +5,7 @@ private func capsoUncaughtExceptionHandler(_ exception: NSException) {
         return
     }
 
-    DiagnosticLogger.append(
+    DiagnosticLogger.appendSynchronouslyForCrash(
         """
         Uncaught NSException
         name=\(exception.name.rawValue)
@@ -19,7 +19,12 @@ private func capsoUncaughtExceptionHandler(_ exception: NSException) {
 public enum DiagnosticLogger {
     public static let maxLogBytes = 1_000_000
 
-    private static let queue = DispatchQueue(label: "com.awesomemacapps.capso.diagnostic-logger")
+    private static let queueKey = DispatchSpecificKey<UInt8>()
+    private static let queue: DispatchQueue = {
+        let queue = DispatchQueue(label: "com.awesomemacapps.capso.diagnostic-logger", qos: .utility)
+        queue.setSpecific(key: queueKey, value: 1)
+        return queue
+    }()
     private nonisolated(unsafe) static let isoFormatter: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -54,9 +59,10 @@ public enum DiagnosticLogger {
         category: String = "App",
         fileURL: URL = DiagnosticLogger.logFileURL
     ) {
-        queue.sync {
-            let line = "\(timestamp()) [\(category)] \(message)\n"
-            write(line, to: fileURL)
+        let recordedAt = Date()
+        queue.async {
+            let line = "\(timestamp(recordedAt)) [\(category)] \(message)\n"
+            write(line, to: fileURL, maxBytes: maxLogBytes)
         }
     }
 
@@ -69,9 +75,42 @@ public enum DiagnosticLogger {
         append("\(context): \(error.localizedDescription)", category: category, fileURL: fileURL)
     }
 
+    /// Waits for all previously enqueued asynchronous log writes to finish.
+    /// Safe against re-entrant calls from inside the logger queue.
+    public static func flush() {
+        guard !isOnLoggerQueue else { return }
+        queue.sync {}
+    }
+
+    /// Synchronously writes a diagnostic record on crash/exception paths while
+    /// guarding against deadlock if the exception originated on the logger queue.
+    static func appendSynchronouslyForCrash(
+        _ message: String,
+        category: String = "Crash",
+        fileURL: URL = DiagnosticLogger.logFileURL,
+        maxBytes: Int = DiagnosticLogger.maxLogBytes
+    ) {
+        let recordedAt = Date()
+        let performWrite = {
+            let line = "\(timestamp(recordedAt)) [\(category)] \(message)\n"
+            write(line, to: fileURL, maxBytes: maxBytes)
+        }
+        if isOnLoggerQueue {
+            performWrite()
+        } else {
+            queue.sync(execute: performWrite)
+        }
+    }
+
+    /// Test helper allowing execution on the logger's serial queue to verify
+    /// re-entrancy guards without crashing the process.
+    static func performOnLoggerQueueForTesting(_ work: @escaping @Sendable () -> Void) {
+        queue.sync(execute: work)
+    }
+
     @discardableResult
     public static func prepareLogFile(at fileURL: URL = DiagnosticLogger.logFileURL) -> URL {
-        queue.sync {
+        let prepare = { () -> URL in
             let fm = FileManager.default
             do {
                 try fm.createDirectory(
@@ -86,6 +125,7 @@ public enum DiagnosticLogger {
             }
             return fileURL
         }
+        return isOnLoggerQueue ? prepare() : queue.sync(execute: prepare)
     }
 
     public static func recentCrashReportURLs(limit: Int = 10) -> [URL] {
@@ -112,14 +152,18 @@ public enum DiagnosticLogger {
             .map(\.url)
     }
 
-    private static func write(_ line: String, to fileURL: URL) {
+    private static var isOnLoggerQueue: Bool {
+        DispatchQueue.getSpecific(key: queueKey) != nil
+    }
+
+    private static func write(_ line: String, to fileURL: URL, maxBytes: Int) {
         let fm = FileManager.default
         do {
             try fm.createDirectory(
                 at: fileURL.deletingLastPathComponent(),
                 withIntermediateDirectories: true
             )
-            rotateIfNeeded(fileURL: fileURL)
+            rotateIfNeeded(fileURL: fileURL, maxBytes: maxBytes)
             let data = Data(line.utf8)
             if fm.fileExists(atPath: fileURL.path),
                let handle = try? FileHandle(forWritingTo: fileURL) {
@@ -134,15 +178,15 @@ public enum DiagnosticLogger {
         }
     }
 
-    private static func timestamp() -> String {
-        isoFormatter.string(from: Date())
+    private static func timestamp(_ date: Date) -> String {
+        isoFormatter.string(from: date)
     }
 
-    private static func rotateIfNeeded(fileURL: URL) {
+    private static func rotateIfNeeded(fileURL: URL, maxBytes: Int) {
         let fm = FileManager.default
         guard let attrs = try? fm.attributesOfItem(atPath: fileURL.path),
               let size = attrs[.size] as? NSNumber,
-              size.intValue > maxLogBytes else {
+              size.intValue > maxBytes else {
             return
         }
 

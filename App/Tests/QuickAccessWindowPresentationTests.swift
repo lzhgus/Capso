@@ -946,6 +946,99 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         }
     }
 
+    func testQuickAccessDragSourceProvidesNonBlockingReadyAndAsyncProviders() async throws {
+        let suiteName = "QuickAccessAsyncDragTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let settings = AppSettings(defaults: defaults)
+        settings.quickAccessAutoClose = false
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("QuickAccessAsyncDrag-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = QuickAccessDragFileStore(directory: tempDir)
+        let window = QuickAccessWindow(
+            result: CaptureResult(
+                image: try makeImage(width: 16, height: 16),
+                mode: .area,
+                captureRect: CGRect(x: 0, y: 0, width: 16, height: 16)
+            ),
+            settings: settings,
+            screen: try XCTUnwrap(NSScreen.main),
+            shareCoordinator: nil,
+            autoUpload: false,
+            dragFileStore: store
+        )
+        defer { window.orderOut(nil) }
+        window.show()
+        settleRunLoop(for: 0.4)
+
+        let dragSource = try XCTUnwrap(dragSourceView(in: window))
+        let readyProvider = try XCTUnwrap(dragSource.readyFileURLProvider)
+        let asyncProvider = try XCTUnwrap(dragSource.asyncFileURLProvider)
+
+        XCTAssertNil(readyProvider(), "Cold card must not block synchronously in readyFileURLProvider")
+        let resolvedURL = await asyncProvider()
+        let preparedURL = try XCTUnwrap(resolvedURL)
+        XCTAssertTrue(FileManager.default.isReadableFile(atPath: preparedURL.path))
+        XCTAssertEqual(readyProvider()?.standardizedFileURL, preparedURL.standardizedFileURL)
+    }
+
+    func testSelectedTextReaderRestoresClipboardAndProtectsPromisedOrConcurrentWrites() async {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("SelectedTextReaderTests.\(UUID().uuidString)"))
+        pasteboard.clearContents()
+        pasteboard.setString("original-clipboard", forType: .string)
+
+        // Normal simulated copy restores original clipboard.
+        let copied = await SelectedTextReader.copySelectedText(
+            pasteboard: pasteboard,
+            postCopy: {
+                pasteboard.clearContents()
+                pasteboard.setString("selected-phrase", forType: .string)
+            },
+            pollInterval: .milliseconds(5),
+            maxWait: .milliseconds(80)
+        )
+        XCTAssertEqual(copied, "selected-phrase")
+        XCTAssertEqual(pasteboard.string(forType: .string), "original-clipboard")
+
+        // Promised file payload must abort safely without clearing clipboard.
+        let promisedItem = NSPasteboardItem()
+        promisedItem.setData(Data("meta".utf8), forType: NSPasteboard.PasteboardType("com.apple.NSFilePromiseItemMetaData"))
+        promisedItem.setString("keep-promised", forType: .string)
+        pasteboard.clearContents()
+        pasteboard.writeObjects([promisedItem])
+
+        var copyTriggered = false
+        let promisedResult = await SelectedTextReader.copySelectedText(
+            pasteboard: pasteboard,
+            postCopy: { copyTriggered = true },
+            pollInterval: .milliseconds(5),
+            maxWait: .milliseconds(40)
+        )
+        XCTAssertNil(promisedResult)
+        XCTAssertFalse(copyTriggered, "Promised clipboard content must abort before clearing or posting Cmd+C")
+        XCTAssertEqual(pasteboard.string(forType: .string), "keep-promised")
+
+        // Concurrent external write during wait must not be clobbered by stale restore.
+        pasteboard.clearContents()
+        pasteboard.setString("before-external", forType: .string)
+        _ = await SelectedTextReader.copySelectedText(
+            pasteboard: pasteboard,
+            postCopy: {
+                // Simulate our Cmd+C followed by an immediate user copy (2 changeCount bumps).
+                pasteboard.clearContents()
+                pasteboard.setString("cmd-c-text", forType: .string)
+                pasteboard.clearContents()
+                pasteboard.setString("user-new-copy", forType: .string)
+            },
+            pollInterval: .milliseconds(5),
+            maxWait: .milliseconds(80)
+        )
+        XCTAssertEqual(pasteboard.string(forType: .string), "user-new-copy")
+    }
+
     private func makeWindow(
         autoClose: Bool,
         interval: Int = 5,

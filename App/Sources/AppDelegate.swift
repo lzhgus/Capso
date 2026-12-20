@@ -19,15 +19,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) var captureCoordinator: CaptureCoordinator?
     private(set) var recordingCoordinator: RecordingCoordinator?
     let desktopIconsCover = DesktopIconsCover()
+    enum ShareCoordinatorState: Equatable {
+        case unconfigured
+        case loading
+        case ready
+    }
+
     private(set) var ocrCoordinator: OCRCoordinator?
     private(set) var translationCoordinator: TranslationCoordinator?
     private(set) var shareCoordinator: ShareCoordinator?
+    private(set) var shareCoordinatorState: ShareCoordinatorState = .unconfigured
+    private var shareCoordinatorGeneration: UInt64 = 0
+    private var shareCoordinatorLoadTask: Task<Void, Never>?
     private var preferencesWindow: PreferencesWindow?
     private var dockPresenceController: DockPresenceController?
     private var automationURLRequestBuffer = AutomationURLRequestBuffer()
     private var imageFileOpenBuffer = ImageFileOpenBuffer()
     /// Sparkle update coordinator used by preferences and manual update checks.
-    let updateManager = UpdateManager()
+    /// Deferred until after menu bar and global shortcuts are ready.
+    let updateManager = UpdateManager(startImmediately: false)
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // A hosted unit-test bundle only needs the AppKit run loop. Avoid
@@ -55,12 +65,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         recordingCoordinator = RecordingCoordinator(settings: settings, previewStack: captureCoordinator?.previewStack)
         ocrCoordinator = OCRCoordinator(settings: settings)
         translationCoordinator = TranslationCoordinator(settings: settings)
-        shareCoordinator = makeShareCoordinator(settings: settings)
         captureCoordinator!.ocrCoordinator = ocrCoordinator
         captureCoordinator!.translationCoordinator = translationCoordinator
         captureCoordinator!.recordingCoordinator = recordingCoordinator
-        captureCoordinator!.shareCoordinator = shareCoordinator
-        recordingCoordinator!.shareCoordinator = shareCoordinator
         recordingCoordinator!.desktopIconsCover = desktopIconsCover
         recordingCoordinator!.recoverInterruptedRecording()
         preferencesWindow = PreferencesWindow(settings: settings, permissionManager: permissionManager, updateManager: updateManager)
@@ -81,8 +88,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onShowPreferences: { [weak self] in self?.showPreferences() }
         )
         registerGlobalShortcuts()
+        refreshShareCoordinator()
         performPendingAutomationURLAction()
         performPendingImageFileOpen()
+
+        // Start Sparkle after menu bar & shortcuts are live so update subsystem
+        // setup stays off the launch critical path while retaining auto-updates.
+        DispatchQueue.main.async { [weak self] in
+            self?.updateManager.startUpdaterIfNeeded()
+        }
 
         NotificationCenter.default.addObserver(
             forName: .openScreenshotSettings,
@@ -153,7 +167,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.captureCoordinator?.captureAreaToClipboard()
         }
         KeyboardShortcuts.onKeyDown(for: .captureAreaAndShare) { [weak self] in
-            self?.captureCoordinator?.captureAreaAndShare()
+            self?.performCaptureAreaAndShare()
         }
         KeyboardShortcuts.onKeyDown(for: .captureAreaAndAnnotate) { [weak self] in
             self?.captureCoordinator?.captureAreaAndAnnotate()
@@ -271,7 +285,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .captureAreaToClipboard:
             captureCoordinator.captureAreaToClipboard()
         case .captureAreaAndShare:
-            captureCoordinator.captureAreaAndShare()
+            performCaptureAreaAndShare()
         case .captureAreaAndAnnotate:
             captureCoordinator.captureAreaAndAnnotate()
         case .captureAreaAndPin:
@@ -322,34 +336,79 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func showPreferences() {
+        updateManager.startUpdaterIfNeeded()
         preferencesWindow?.show()
     }
 
-    /// Rebuild the live `ShareCoordinator` from current `AppSettings` + Keychain.
-    /// Called after the Cloud Share wizard saves new credentials, and after the
-    /// user resets the configuration — so the next capture's share button
-    /// reflects the current state without requiring a relaunch.
-    func refreshShareCoordinator() {
-        shareCoordinator = makeShareCoordinator(settings: settings)
-        captureCoordinator?.shareCoordinator = shareCoordinator
-        recordingCoordinator?.shareCoordinator = shareCoordinator
+    private func performCaptureAreaAndShare() {
+        if shareCoordinatorState == .loading, let loadTask = shareCoordinatorLoadTask {
+            Task { @MainActor [weak self] in
+                await loadTask.value
+                self?.captureCoordinator?.captureAreaAndShare()
+            }
+            return
+        }
+        captureCoordinator?.captureAreaAndShare()
     }
 
-    private func makeShareCoordinator(settings: AppSettings) -> ShareCoordinator? {
+    private struct ShareConfigSnapshot: Sendable {
+        let provider: ShareProvider
+        let urlPrefix: String
+        let bucket: String
+        let fields: [String: String]
+    }
+
+    /// Rebuild the live `ShareCoordinator` from current `AppSettings` + Keychain
+    /// off the main thread so startup and settings changes never stall on Keychain I/O.
+    func refreshShareCoordinator() {
+        shareCoordinatorLoadTask?.cancel()
+        shareCoordinatorLoadTask = nil
+        shareCoordinatorGeneration &+= 1
+        let generation = shareCoordinatorGeneration
+
+        guard let snapshot = makeShareConfigSnapshot(settings: settings) else {
+            shareCoordinator = nil
+            shareCoordinatorState = .unconfigured
+            captureCoordinator?.shareCoordinator = nil
+            recordingCoordinator?.shareCoordinator = nil
+            return
+        }
+
+        shareCoordinatorState = .loading
+        let settings = self.settings
+        shareCoordinatorLoadTask = Task { @MainActor [weak self] in
+            let destination: (any ShareDestination)? = await Task.detached(priority: .userInitiated) {
+                Self.loadShareDestination(from: snapshot)
+            }.value
+
+            guard let self, self.shareCoordinatorGeneration == generation, !Task.isCancelled else {
+                return
+            }
+            self.shareCoordinatorLoadTask = nil
+            if let destination {
+                let coordinator = ShareCoordinator(destination: destination) { [settings] in
+                    settings.cloudShareCopyLinkWhenUploadStarts
+                }
+                self.shareCoordinator = coordinator
+                self.shareCoordinatorState = .ready
+                self.captureCoordinator?.shareCoordinator = coordinator
+                self.recordingCoordinator?.shareCoordinator = coordinator
+            } else {
+                self.shareCoordinator = nil
+                self.shareCoordinatorState = .unconfigured
+                self.captureCoordinator?.shareCoordinator = nil
+                self.recordingCoordinator?.shareCoordinator = nil
+            }
+        }
+    }
+
+    private func makeShareConfigSnapshot(settings: AppSettings) -> ShareConfigSnapshot? {
         guard
             settings.isCloudShareConfigured,
             let providerRaw = settings.cloudShareProvider,
             let provider = ShareProvider(rawValue: providerRaw),
             let urlPrefix = settings.cloudShareURLPrefix,
             let bucket = settings.cloudShareBucket
-        else {
-            return nil
-        }
-
-        let keychain = KeychainHelper(service: "com.awesomemacapps.capso.share.\(provider.rawValue)")
-        guard
-            let access = AppDelegate.keychainString(keychain, account: "accessKey"),
-            let secret = AppDelegate.keychainString(keychain, account: "secretKey")
         else {
             return nil
         }
@@ -367,19 +426,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let pathPrefix = settings.cloudSharePathPrefix {
             fields["pathPrefix"] = pathPrefix
         }
+        return ShareConfigSnapshot(
+            provider: provider,
+            urlPrefix: urlPrefix,
+            bucket: bucket,
+            fields: fields
+        )
+    }
 
-        let config = ShareConfig(provider: provider, urlPrefix: urlPrefix, bucket: bucket, fields: fields)
-        guard let destination = try? ShareDestinationFactory.make(config: config, accessKey: access, secretKey: secret) else {
+    nonisolated private static func loadShareDestination(from snapshot: ShareConfigSnapshot) -> (any ShareDestination)? {
+        let keychain = KeychainHelper(service: "com.awesomemacapps.capso.share.\(snapshot.provider.rawValue)")
+        guard
+            let access = AppDelegate.keychainString(keychain, account: "accessKey"),
+            let secret = AppDelegate.keychainString(keychain, account: "secretKey")
+        else {
             return nil
         }
-        return ShareCoordinator(destination: destination) { [settings] in
-            settings.cloudShareCopyLinkWhenUploadStarts
-        }
+
+        let config = ShareConfig(
+            provider: snapshot.provider,
+            urlPrefix: snapshot.urlPrefix,
+            bucket: snapshot.bucket,
+            fields: snapshot.fields
+        )
+        return try? ShareDestinationFactory.make(config: config, accessKey: access, secretKey: secret)
     }
 
     /// Read a string from Keychain. Returns nil on missing entry or known recoverable errors.
     /// Any unexpected error triggers an assertion failure in debug builds.
-    private static func keychainString(_ keychain: KeychainHelper, account: String) -> String? {
+    nonisolated private static func keychainString(_ keychain: KeychainHelper, account: String) -> String? {
         do {
             return try keychain.get(account: account)
         } catch KeychainError.interactionNotAllowed {

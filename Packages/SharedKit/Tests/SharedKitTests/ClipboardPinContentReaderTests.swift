@@ -22,6 +22,47 @@ struct ClipboardPinContentReaderTests {
         #expect(image.height == 7)
     }
 
+    @Test("renderAsync decodes clipboard images off main thread with matching dimensions")
+    @MainActor
+    func renderAsyncDecodesClipboardImage() async throws {
+        let pasteboard = makePasteboard()
+        let source = try makeImage(width: 19, height: 13)
+        let pngData = try #require(ImageUtilities.pngData(from: source))
+        pasteboard.setData(pngData, forType: .png)
+
+        let result = await ClipboardPinContentReader.renderAsync(from: pasteboard)
+
+        guard case let .image(image) = result else {
+            Issue.record("Expected the clipboard image, got \(result)")
+            return
+        }
+        #expect(image.width == 19)
+        #expect(image.height == 13)
+    }
+
+    @Test("renderAsync loads image file URLs off main thread")
+    @MainActor
+    func renderAsyncLoadsImageFileURL() async throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("CapsoClipboardPinAsync-\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let source = try makeImage(width: 17, height: 11)
+        let pngData = try #require(ImageUtilities.pngData(from: source))
+        try pngData.write(to: url)
+
+        let pasteboard = makePasteboard()
+        pasteboard.writeObjects([url as NSURL])
+
+        let result = await ClipboardPinContentReader.renderAsync(from: pasteboard)
+
+        guard case let .image(image) = result else {
+            Issue.record("Expected the clipboard file image, got \(result)")
+            return
+        }
+        #expect(image.width == 17)
+        #expect(image.height == 11)
+    }
+
     @Test("rejects image dimensions that exceed the clipboard pin memory budget")
     @MainActor
     func validatesImageDimensions() {

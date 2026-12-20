@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 import VideoToolbox
 
 /// Video codec used for recording and MP4 export.
@@ -17,7 +18,7 @@ public enum VideoCodec: String, CaseIterable, Codable, Sendable {
     public var isHardwareSupported: Bool {
         switch self {
         case .h264:
-            return Self.hasHardwareEncoder(for: kCMVideoCodecType_H264)
+            return Self.hardwareCapabilities.isSupported(.h264)
         case .hevc:
             return Self.isHardwareHEVCSupported
         }
@@ -25,22 +26,80 @@ public enum VideoCodec: String, CaseIterable, Codable, Sendable {
 
     /// Whether this Mac supports hardware-accelerated HEVC (H.265) encoding.
     public static var isHardwareHEVCSupported: Bool {
-        hasHardwareEncoder(for: kCMVideoCodecType_HEVC)
+        hardwareCapabilities.isSupported(.hevc)
     }
 
-    private static func hasHardwareEncoder(for codecType: CMVideoCodecType) -> Bool {
+    /// Thread-safe snapshot cache for VideoToolbox hardware encoder queries.
+    /// Enumeration failures return conservative defaults without poisoning the cache.
+    final class HardwareCapabilityCache: @unchecked Sendable {
+        struct Snapshot: Equatable, Sendable {
+            let h264: Bool
+            let hevc: Bool
+        }
+
+        private let lock = NSLock()
+        private var cached: Snapshot?
+        private let loader: @Sendable () -> Snapshot?
+
+        init(loader: @escaping @Sendable () -> Snapshot?) {
+            self.loader = loader
+        }
+
+        func isSupported(_ codec: VideoCodec) -> Bool {
+            if let existing = lock.withLock({ cached }) {
+                return Self.value(for: codec, in: existing)
+            }
+            guard let loaded = loader() else {
+                // Enumeration failed transiently — do not permanently cache `false`.
+                return codec == .h264
+            }
+            let resolved = lock.withLock { () -> Snapshot in
+                if let existing = cached {
+                    return existing
+                }
+                cached = loaded
+                return loaded
+            }
+            return Self.value(for: codec, in: resolved)
+        }
+
+        private static func value(for codec: VideoCodec, in snapshot: Snapshot) -> Bool {
+            switch codec {
+            case .h264: snapshot.h264
+            case .hevc: snapshot.hevc
+            }
+        }
+    }
+
+    private static let hardwareCapabilities = HardwareCapabilityCache {
+        queryHardwareEncoderSnapshot()
+    }
+
+    private static func queryHardwareEncoderSnapshot() -> HardwareCapabilityCache.Snapshot? {
         var encoderList: CFArray?
         let status = VTCopyVideoEncoderList(nil, &encoderList)
         guard status == noErr, let entries = encoderList as? [[String: Any]] else {
-            return codecType == kCMVideoCodecType_H264
+            return nil
         }
         let codecKey = kVTVideoEncoderList_CodecType as String
         let hardwareKey = kVTVideoEncoderList_IsHardwareAccelerated as String
-        return entries.contains { entry in
-            guard let entryCodec = entry[codecKey] as? NSNumber else { return false }
+        var hasH264 = false
+        var hasHEVC = false
+        for entry in entries {
+            guard let entryCodec = entry[codecKey] as? NSNumber else { continue }
             let isHardware = (entry[hardwareKey] as? NSNumber)?.boolValue ?? false
-            return CMVideoCodecType(entryCodec.uint32Value) == codecType && isHardware
+            guard isHardware else { continue }
+            switch CMVideoCodecType(entryCodec.uint32Value) {
+            case kCMVideoCodecType_H264:
+                hasH264 = true
+            case kCMVideoCodecType_HEVC:
+                hasHEVC = true
+            default:
+                break
+            }
+            if hasH264 && hasHEVC { break }
         }
+        return HardwareCapabilityCache.Snapshot(h264: hasH264, hevc: hasHEVC)
     }
 }
 

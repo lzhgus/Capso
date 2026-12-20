@@ -6,6 +6,9 @@ struct QuickAccessDragSourceView: NSViewRepresentable {
     let thumbnail: NSImage
     let dragImageSize: CGSize
     let fileURLProvider: () -> URL?
+    let readyFileURLProvider: (() -> URL?)?
+    let asyncFileURLProvider: (() async -> URL?)?
+    let onPrepareDrag: (() -> Void)?
     let dragImageProvider: () -> NSImage?
     let onDragStarted: () -> Void
     /// Called with `true` when the file was dropped somewhere, `false` when the drag was cancelled.
@@ -15,6 +18,9 @@ struct QuickAccessDragSourceView: NSViewRepresentable {
         thumbnail: NSImage,
         dragImageSize: CGSize,
         fileURLProvider: @escaping () -> URL?,
+        readyFileURLProvider: (() -> URL?)? = nil,
+        asyncFileURLProvider: (() async -> URL?)? = nil,
+        onPrepareDrag: (() -> Void)? = nil,
         dragImageProvider: @escaping () -> NSImage? = { nil },
         onDragStarted: @escaping () -> Void,
         onDragEnded: @escaping (Bool) -> Void
@@ -22,6 +28,9 @@ struct QuickAccessDragSourceView: NSViewRepresentable {
         self.thumbnail = thumbnail
         self.dragImageSize = dragImageSize
         self.fileURLProvider = fileURLProvider
+        self.readyFileURLProvider = readyFileURLProvider
+        self.asyncFileURLProvider = asyncFileURLProvider
+        self.onPrepareDrag = onPrepareDrag
         self.dragImageProvider = dragImageProvider
         self.onDragStarted = onDragStarted
         self.onDragEnded = onDragEnded
@@ -32,6 +41,9 @@ struct QuickAccessDragSourceView: NSViewRepresentable {
             thumbnail: thumbnail,
             dragImageSize: dragImageSize,
             fileURLProvider: fileURLProvider,
+            readyFileURLProvider: readyFileURLProvider,
+            asyncFileURLProvider: asyncFileURLProvider,
+            onPrepareDrag: onPrepareDrag,
             dragImageProvider: dragImageProvider,
             onDragStarted: onDragStarted,
             onDragEnded: onDragEnded
@@ -42,6 +54,9 @@ struct QuickAccessDragSourceView: NSViewRepresentable {
         nsView.thumbnail = thumbnail
         nsView.dragImageSize = dragImageSize
         nsView.fileURLProvider = fileURLProvider
+        nsView.readyFileURLProvider = readyFileURLProvider
+        nsView.asyncFileURLProvider = asyncFileURLProvider
+        nsView.onPrepareDrag = onPrepareDrag
         nsView.dragImageProvider = dragImageProvider
         nsView.onDragStarted = onDragStarted
         nsView.onDragEnded = onDragEnded
@@ -54,6 +69,9 @@ final class DragSourceNSView: NSView, NSDraggingSource {
     var thumbnail: NSImage
     var dragImageSize: CGSize
     var fileURLProvider: () -> URL?
+    var readyFileURLProvider: (() -> URL?)?
+    var asyncFileURLProvider: (() async -> URL?)?
+    var onPrepareDrag: (() -> Void)?
     var dragImageProvider: () -> NSImage?
     var onDragStarted: () -> Void
     var onDragEnded: (Bool) -> Void
@@ -74,13 +92,19 @@ final class DragSourceNSView: NSView, NSDraggingSource {
     }
 
     private var mouseDownEvent: NSEvent?
+    private var isMouseDown = false
     private var isDragging = false
+    private var dragAttemptID: UInt64 = 0
+    private var pendingAsyncDragTask: Task<Void, Never>?
     private var cachedDragPreview: CachedDragPreview?
 
     init(
         thumbnail: NSImage,
         dragImageSize: CGSize,
         fileURLProvider: @escaping () -> URL?,
+        readyFileURLProvider: (() -> URL?)? = nil,
+        asyncFileURLProvider: (() async -> URL?)? = nil,
+        onPrepareDrag: (() -> Void)? = nil,
         dragImageProvider: @escaping () -> NSImage?,
         onDragStarted: @escaping () -> Void,
         onDragEnded: @escaping (Bool) -> Void
@@ -88,6 +112,9 @@ final class DragSourceNSView: NSView, NSDraggingSource {
         self.thumbnail = thumbnail
         self.dragImageSize = dragImageSize
         self.fileURLProvider = fileURLProvider
+        self.readyFileURLProvider = readyFileURLProvider
+        self.asyncFileURLProvider = asyncFileURLProvider
+        self.onPrepareDrag = onPrepareDrag
         self.dragImageProvider = dragImageProvider
         self.onDragStarted = onDragStarted
         self.onDragEnded = onDragEnded
@@ -105,13 +132,55 @@ final class DragSourceNSView: NSView, NSDraggingSource {
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            cancelPendingDrag()
+        }
+    }
+
     override func mouseDown(with event: NSEvent) {
+        cancelPendingDrag()
         mouseDownEvent = event
+        isMouseDown = true
+        onPrepareDrag?()
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let mouseDownEvent else { return }
+        guard let mouseDownEvent, !isDragging else { return }
         guard dragDistance(from: mouseDownEvent, to: event) >= Self.dragStartThreshold else { return }
+
+        if let readyFileURLProvider, let asyncFileURLProvider {
+            if let readyURL = readyFileURLProvider() {
+                self.mouseDownEvent = nil
+                pendingAsyncDragTask?.cancel()
+                pendingAsyncDragTask = nil
+                beginDrag(for: readyURL, from: mouseDownEvent, previewImage: dragImageProvider() ?? thumbnail)
+                return
+            }
+
+            guard pendingAsyncDragTask == nil else { return }
+            let attemptID = dragAttemptID
+            let startEvent = mouseDownEvent
+            pendingAsyncDragTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                let resolvedURL = await asyncFileURLProvider()
+                guard self.dragAttemptID == attemptID, !Task.isCancelled else { return }
+                self.pendingAsyncDragTask = nil
+                guard let resolvedURL,
+                      self.isMouseDown,
+                      !self.isDragging,
+                      let window = self.window,
+                      window.isVisible,
+                      (NSEvent.pressedMouseButtons & 1) != 0 else {
+                    return
+                }
+                self.mouseDownEvent = nil
+                self.beginDrag(for: resolvedURL, from: startEvent, previewImage: self.dragImageProvider() ?? self.thumbnail)
+            }
+            return
+        }
+
         guard let fileURL = fileURLProvider() else { return }
 
         self.mouseDownEvent = nil
@@ -119,7 +188,15 @@ final class DragSourceNSView: NSView, NSDraggingSource {
     }
 
     override func mouseUp(with event: NSEvent) {
+        cancelPendingDrag()
+    }
+
+    private func cancelPendingDrag() {
+        isMouseDown = false
         mouseDownEvent = nil
+        dragAttemptID &+= 1
+        pendingAsyncDragTask?.cancel()
+        pendingAsyncDragTask = nil
     }
 
     func draggingSession(

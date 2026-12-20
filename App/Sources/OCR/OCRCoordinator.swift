@@ -17,6 +17,10 @@ final class OCRCoordinator {
     private var onboardingWindow: CaptureGuideWindow?
     private var ocrOverlayWindow: OCROverlayWindow?
     private var toastWindow: ToastWindow?
+    private var instantOCRTask: Task<Void, Never>?
+    private var instantOCRVersion: UInt64 = 0
+    private var visualOCRTask: Task<Void, Never>?
+    private var visualOCRVersion: UInt64 = 0
 
     init(settings: AppSettings) {
         self.settings = settings
@@ -45,6 +49,9 @@ final class OCRCoordinator {
 
     private func showOverlayForOCR() {
         dismissOverlay()
+        instantOCRTask?.cancel()
+        instantOCRTask = nil
+        instantOCRVersion &+= 1
         for screen in NSScreen.screens {
             let overlay = CaptureOverlayWindow(
                 screen: screen,
@@ -66,7 +73,17 @@ final class OCRCoordinator {
     }
 
     private func performInstantOCR(rect: CGRect, screen: NSScreen) {
-        Task {
+        instantOCRTask?.cancel()
+        instantOCRVersion &+= 1
+        let requestVersion = instantOCRVersion
+
+        instantOCRTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.instantOCRVersion == requestVersion {
+                    self.instantOCRTask = nil
+                }
+            }
             do {
                 let screenFrame = screen.frame
                 // rect is already in view-local coords (0..screenWidth, 0..screenHeight, bottom-left origin)
@@ -83,15 +100,16 @@ final class OCRCoordinator {
                     rect: screenRect,
                     displayID: displayID
                 )
-
+                guard self.instantOCRVersion == requestVersion, !Task.isCancelled else { return }
 
                 let regions = try await OCRProcessFallback.recognize(
                     image: result.image,
                     detectURLs: false
                 )
+                guard self.instantOCRVersion == requestVersion, !Task.isCancelled else { return }
+
                 let separator = settings.ocrKeepLineBreaks ? "\n" : " "
                 let text = regions.map(\.text).joined(separator: separator)
-
 
                 if text.isEmpty {
                     showToast(String(localized: "No text detected"), icon: "info.circle.fill", iconColor: .systemYellow, screen: screen)
@@ -101,7 +119,10 @@ final class OCRCoordinator {
                     pasteboard.setString(text, forType: .string)
                     showToast(String(localized: "Copied \(text.count) characters"), screen: screen)
                 }
+            } catch is CancellationError {
+                return
             } catch {
+                guard self.instantOCRVersion == requestVersion, !Task.isCancelled else { return }
                 logger.error("Instant OCR failed: \(error.localizedDescription, privacy: .public)")
                 showToast(String(localized: "OCR failed: \(error.localizedDescription)"), icon: "xmark.circle.fill", iconColor: .systemRed, screen: screen)
             }
@@ -125,12 +146,23 @@ final class OCRCoordinator {
     }
 
     private func beginVisualOCR(image: CGImage, anchorScreen: NSScreen?) {
-        Task {
+        visualOCRTask?.cancel()
+        visualOCRVersion &+= 1
+        let requestVersion = visualOCRVersion
+
+        visualOCRTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.visualOCRVersion == requestVersion {
+                    self.visualOCRTask = nil
+                }
+            }
             do {
                 let regions = try await OCRProcessFallback.recognize(
                     image: image,
                     detectURLs: settings.ocrDetectLinks
                 )
+                guard self.visualOCRVersion == requestVersion, !Task.isCancelled else { return }
 
                 if regions.isEmpty {
                     showToast(String(localized: "No text detected"), icon: "info.circle.fill", iconColor: .systemYellow)
@@ -138,7 +170,10 @@ final class OCRCoordinator {
                 }
 
                 showOCROverlay(image: image, regions: regions, anchorScreen: anchorScreen)
+            } catch is CancellationError {
+                return
             } catch {
+                guard self.visualOCRVersion == requestVersion, !Task.isCancelled else { return }
                 logger.error("Visual OCR failed: \(error.localizedDescription, privacy: .public)")
                 showToast(String(localized: "OCR failed: \(error.localizedDescription)"), icon: "xmark.circle.fill", iconColor: .systemRed)
             }

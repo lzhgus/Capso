@@ -182,6 +182,55 @@ struct OCRKitTests {
         #expect(levels.value == [.accurate, .fast])
     }
 
+    @Test("Cancellation short-circuits before fast fallback retry")
+    func cancellationShortCircuitsBeforeFastFallback() async throws {
+        let image = try blankImage()
+        let levels = Locked<[RecognitionLevel]>([])
+
+        let task = Task {
+            try await TextRecognizer.recognize(
+                image: image,
+                languages: nil,
+                level: .accurate,
+                detectURLs: false,
+                allowsFastFallback: { true }
+            ) { _, _, level, _ in
+                levels.withLock { $0.append(level) }
+                withUnsafeCurrentTask { $0?.cancel() }
+                throw Self.accurateEngineError
+            }
+        }
+
+        do {
+            _ = try await task.value
+            Issue.record("Expected CancellationError")
+        } catch {
+            #expect(error is CancellationError)
+        }
+        #expect(levels.value == [.accurate])
+    }
+
+    @Test("Pre-cancelled recognize throws CancellationError without running Vision")
+    func preCancelledRecognizeThrowsCancellationError() async throws {
+        let image = try blankImage()
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await TextRecognizer.recognize(
+                image: image,
+                level: .accurate,
+                detectURLs: false,
+                qos: .utility
+            )
+        }
+
+        do {
+            _ = try await task.value
+            Issue.record("Expected CancellationError")
+        } catch {
+            #expect(error is CancellationError)
+        }
+    }
+
     @Test("Row sorting handles staircase Y positions safely and orders rows left-to-right")
     func rowSortingHandlesStaircaseYPositions() {
         let regions = [

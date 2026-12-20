@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import SharedKit
 
@@ -12,6 +13,45 @@ struct VideoCodecAndSettingsContractTests {
         #expect(decoded == .hevc)
         _ = VideoCodec.h264.isHardwareSupported
         _ = VideoCodec.isHardwareHEVCSupported
+    }
+
+    @Test("VideoCodec hardware capability cache queries once on success and caches explicit unsupported")
+    func hardwareCapabilityCacheMemoizesSuccessfulSnapshot() {
+        let calls = OSAllocatedUnfairLock(initialState: 0)
+        let cache = VideoCodec.HardwareCapabilityCache {
+            calls.withLock { $0 += 1 }
+            return .init(h264: true, hevc: false)
+        }
+
+        #expect(cache.isSupported(.h264) == true)
+        #expect(cache.isSupported(.hevc) == false)
+        #expect(cache.isSupported(.hevc) == false)
+        #expect(cache.isSupported(.h264) == true)
+        #expect(calls.withLock { $0 } == 1)
+    }
+
+    @Test("VideoCodec hardware capability cache does not permanently cache enumeration failures")
+    func hardwareCapabilityCacheRetriesAfterEnumerationFailure() {
+        let calls = OSAllocatedUnfairLock(initialState: 0)
+        let cache = VideoCodec.HardwareCapabilityCache {
+            let attempt = calls.withLock { count -> Int in
+                count += 1
+                return count
+            }
+            if attempt == 1 {
+                return nil // Simulate transient VTCopyVideoEncoderList failure
+            }
+            return .init(h264: true, hevc: true)
+        }
+
+        // Transient failure returns conservative fallback without poisoning cache.
+        #expect(cache.isSupported(.hevc) == false)
+        #expect(calls.withLock { $0 } == 1)
+
+        // Next call retries enumeration and caches the real result.
+        #expect(cache.isSupported(.hevc) == true)
+        #expect(cache.isSupported(.h264) == true)
+        #expect(calls.withLock { $0 } == 2)
     }
 
     @Test("AppSettings persists codec, teleprompter, and custom scene presets")

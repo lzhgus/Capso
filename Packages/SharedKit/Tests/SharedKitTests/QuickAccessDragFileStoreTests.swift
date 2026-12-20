@@ -347,6 +347,72 @@ struct QuickAccessDragFileStoreTests {
         #expect(FileManager.default.isReadableFile(atPath: mainThreadURL.path))
     }
 
+    @Test("cachedFileURL returns nil while in-flight and returns URL once cached without blocking")
+    func cachedFileURLIsNonBlocking() async throws {
+        let directory = temporaryDirectory()
+        defer { remove(directory) }
+        let gate = EncodeGate()
+        let store = QuickAccessDragFileStore(directory: directory, encoder: { gate.encode($0) })
+        let image = try makeImage()
+        let id = UUID()
+
+        #expect(store.cachedFileURL(for: id) == nil)
+
+        let prepareTask = Task {
+            try await store.prepareFileURL(for: image, id: id)
+        }
+        defer { gate.releaseFirst() }
+
+        let started = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: gate.waitForFirstStart())
+            }
+        }
+        #expect(started)
+
+        // Must return nil immediately instead of blocking on in-flight encode/IO.
+        #expect(store.cachedFileURL(for: id) == nil)
+        // Releasing another cache entry must also not block on in-flight work.
+        store.releaseCacheEntry(for: UUID())
+
+        gate.releaseFirst()
+        let url = try await prepareTask.value
+        #expect(store.cachedFileURL(for: id)?.standardizedFileURL == url.standardizedFileURL)
+    }
+
+    @Test("concurrent distinct writes with same template reserve unique filenames without overwriting")
+    func concurrentDistinctWritesReserveUniqueNames() async throws {
+        let directory = temporaryDirectory()
+        defer { remove(directory) }
+        let store = QuickAccessDragFileStore(directory: directory)
+        let image = try makeImage()
+        let fixedDate = Date(timeIntervalSince1970: 1_800)
+
+        let urls = try await withThrowingTaskGroup(of: URL.self) { group in
+            for _ in 0..<8 {
+                let id = UUID()
+                group.addTask {
+                    try await store.prepareFileURL(
+                        for: image,
+                        id: id,
+                        date: fixedDate,
+                        template: "Collision"
+                    )
+                }
+            }
+            var result: [URL] = []
+            for try await url in group {
+                result.append(url)
+            }
+            return result
+        }
+
+        #expect(Set(urls.map(\.lastPathComponent)).count == 8)
+        for url in urls {
+            #expect(FileManager.default.isReadableFile(atPath: url.path))
+        }
+    }
+
     private final class EncodeGate: @unchecked Sendable {
         private let lock = NSLock()
         private var count = 0

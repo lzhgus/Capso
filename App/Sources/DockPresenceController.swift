@@ -16,15 +16,18 @@ final class DockPresenceController {
     private let isAppActive: @MainActor () -> Bool
     private let setActivationPolicy: @MainActor (NSApplication.ActivationPolicy) -> Void
     private let activateApp: @MainActor () -> Void
+    private let isOtherAppFullScreenProvider: @MainActor (NSScreen) -> Bool
 
     init(
         isAppActive: @escaping @MainActor () -> Bool = { NSApp.isActive },
         setActivationPolicy: @escaping @MainActor (NSApplication.ActivationPolicy) -> Void = { _ = NSApp.setActivationPolicy($0) },
-        activateApp: @escaping @MainActor () -> Void = { NSApp.activate(ignoringOtherApps: true) }
+        activateApp: @escaping @MainActor () -> Void = { NSApp.activate(ignoringOtherApps: true) },
+        isOtherAppFullScreen: @escaping @MainActor (NSScreen) -> Bool = { DockPresenceController.isOtherAppFullScreen(on: $0) }
     ) {
         self.isAppActive = isAppActive
         self.setActivationPolicy = setActivationPolicy
         self.activateApp = activateApp
+        self.isOtherAppFullScreenProvider = isOtherAppFullScreen
         let windowNotifications: [Notification.Name] = [
             NSWindow.didBecomeKeyNotification,
             NSWindow.willCloseNotification,
@@ -32,17 +35,28 @@ final class DockPresenceController {
             NSWindow.didMiniaturizeNotification,
             NSWindow.didDeminiaturizeNotification,
         ]
-        for name in windowNotifications + [NSApplication.didUnhideNotification] {
+        for name in windowNotifications {
             defaultObservers.append(NotificationCenter.default.addObserver(
                 forName: name,
                 object: nil,
                 queue: .main
-            ) { [weak self] _ in
+            ) { [weak self] notification in
+                let window = notification.object as? NSWindow
                 MainActor.assumeIsolated {
+                    guard Self.shouldScheduleUpdate(for: window) else { return }
                     self?.scheduleUpdate()
                 }
             })
         }
+        defaultObservers.append(NotificationCenter.default.addObserver(
+            forName: NSApplication.didUnhideNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.scheduleUpdate()
+            }
+        })
         workspaceObservers.append(NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification,
             object: nil,
@@ -61,6 +75,14 @@ final class DockPresenceController {
         for observer in workspaceObservers {
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
         }
+    }
+
+    /// Ignore window-scoped notifications emitted by untagged auxiliary panels
+    /// (Quick Access, toast, overlays, color picker) since they cannot affect
+    /// Dock presence or active-Space policy.
+    static func shouldScheduleUpdate(for window: NSWindow?) -> Bool {
+        guard let window else { return true }
+        return window.identifier == windowIdentifier
     }
 
     /// Where the tagged windows sit relative to the Space the user is on.
@@ -100,11 +122,28 @@ final class DockPresenceController {
         current: NSApplication.ActivationPolicy,
         activeSpace: ActiveSpace = .normal
     ) -> NSApplication.ActivationPolicy {
+        policy(
+            windows: windows,
+            appIsHidden: appIsHidden,
+            current: current,
+            resolveActiveSpace: { activeSpace }
+        )
+    }
+
+    /// Evaluates Dock policy lazily so `resolveActiveSpace` (and its
+    /// `CGWindowListCopyWindowInfo` query) is skipped whenever the app is
+    /// hidden or has no tagged Dock-eligible window.
+    static func policy(
+        windows: [NSWindow],
+        appIsHidden: Bool,
+        current: NSApplication.ActivationPolicy,
+        resolveActiveSpace: () -> ActiveSpace
+    ) -> NSApplication.ActivationPolicy {
         // Hiding the app orders every window out; keep the Dock tile so the
         // user can bring the hidden editor back.
         if appIsHidden { return current }
         guard shouldShowInDock(windows: windows) else { return .accessory }
-        switch activeSpace {
+        switch resolveActiveSpace() {
         case .normal: return .regular
         case .otherAppFullScreen: return .accessory
         // Activating as `.regular` from another Space would pull the user
@@ -113,13 +152,16 @@ final class DockPresenceController {
         }
     }
 
-    static func activeSpace(of windows: [NSWindow]) -> ActiveSpace {
+    static func activeSpace(
+        of windows: [NSWindow],
+        isOtherAppFullScreen: (NSScreen) -> Bool = { DockPresenceController.isOtherAppFullScreen(on: $0) }
+    ) -> ActiveSpace {
         let tagged = windows.filter { $0.identifier == windowIdentifier }
         if tagged.contains(where: \.isMiniaturized) { return .normal }
         guard let screen = tagged.first(where: { $0.isVisible && $0.isOnActiveSpace })?.screen else {
             return .elsewhere
         }
-        return isOtherAppFullScreen(on: screen) ? .otherAppFullScreen : .normal
+        return isOtherAppFullScreen(screen) ? .otherAppFullScreen : .normal
     }
 
     /// ponytail: a full-screen Space shows exactly one window covering the
@@ -159,11 +201,14 @@ final class DockPresenceController {
     private func applyPolicy() {
         let current = NSApp.activationPolicy()
         let windows = NSApp.windows
+        let fullScreenCheck = isOtherAppFullScreenProvider
         let policy = Self.policy(
             windows: windows,
             appIsHidden: NSApp.isHidden,
             current: current,
-            activeSpace: Self.activeSpace(of: windows)
+            resolveActiveSpace: {
+                Self.activeSpace(of: windows, isOtherAppFullScreen: fullScreenCheck)
+            }
         )
         guard current != policy else { return }
         // Sample pre-transition state before switching policies: macOS

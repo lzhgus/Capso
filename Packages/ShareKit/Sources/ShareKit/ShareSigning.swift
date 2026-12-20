@@ -44,14 +44,51 @@ enum ShareSigning {
 }
 
 enum ShareHTTP {
-    static func upload(request: URLRequest, file: URL) async throws {
-        let (_, response) = try await URLSession.shared.upload(for: request, fromFile: file)
-        try validate(response: response)
+    static let defaultRequestTimeout: TimeInterval = 60
+    static let defaultResourceTimeout: TimeInterval = 600
+
+    static let defaultSession: URLSession = makeSession()
+
+    static func makeSession(
+        requestTimeout: TimeInterval = defaultRequestTimeout,
+        resourceTimeout: TimeInterval = defaultResourceTimeout
+    ) -> URLSession {
+        let configuration = URLSessionConfiguration.default
+        configuration.timeoutIntervalForRequest = requestTimeout
+        configuration.timeoutIntervalForResource = resourceTimeout
+        configuration.waitsForConnectivity = false
+        return URLSession(configuration: configuration)
     }
 
-    static func data(request: URLRequest) async throws {
-        let (_, response) = try await URLSession.shared.data(for: request)
-        try validate(response: response)
+    static func upload(
+        request: URLRequest,
+        file: URL,
+        session: URLSession = defaultSession
+    ) async throws {
+        try Task.checkCancellation()
+        do {
+            let (_, response) = try await session.upload(for: request, fromFile: file)
+            try validate(response: response)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let urlError as URLError where urlError.code == .cancelled {
+            throw CancellationError()
+        }
+    }
+
+    static func data(
+        request: URLRequest,
+        session: URLSession = defaultSession
+    ) async throws {
+        try Task.checkCancellation()
+        do {
+            let (_, response) = try await session.data(for: request)
+            try validate(response: response)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let urlError as URLError where urlError.code == .cancelled {
+            throw CancellationError()
+        }
     }
 
     private static func validate(response: URLResponse) throws {

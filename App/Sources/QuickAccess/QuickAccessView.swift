@@ -44,7 +44,8 @@ struct QuickAccessView: View {
     @State private var dragFileID = UUID()
     @State private var preparedDragFileURL: URL?
     @State private var ownsPreparedDragFile = false
-    @State private var dragPreparationTask: Task<Void, Never>?
+    @State private var dragPreparationTask: Task<URL?, Never>?
+    @State private var cardHoverPreparationTask: Task<Void, Never>?
     @State private var dragError: QuickAccessDragFileStoreError?
     @State private var didDropDragFile = false
 
@@ -69,7 +70,7 @@ struct QuickAccessView: View {
             onBack: onFailureDismissed,
             onHoverChanged: { hovering in
                 onHoverChanged(hovering)
-                if hovering { prepareDragFileIfNeeded() }
+                handleCardHoverChanged(hovering)
             },
             onCopy: onCopy,
             onSave: onSave,
@@ -86,8 +87,13 @@ struct QuickAccessView: View {
                 .accessibilityLabel(Text("Screenshot preview"))
                 .accessibilityHint(Text("Double-click to enlarge preview"))
         } caption: {
-            TimelineView(.periodic(from: capturedAt, by: 15)) { context in
-                let time = Self.relativeTime(for: capturedAt, now: context.date)
+            if page?.isVisible ?? true {
+                TimelineView(.periodic(from: capturedAt, by: 15)) { context in
+                    let time = Self.relativeTime(for: capturedAt, now: context.date)
+                    CaptureResultCaption(saved: true, metadata: "\(dimensions) · \(time)")
+                }
+            } else {
+                let time = Self.relativeTime(for: capturedAt, now: Date())
                 CaptureResultCaption(saved: true, metadata: "\(dimensions) · \(time)")
             }
         } actions: {
@@ -251,6 +257,9 @@ struct QuickAccessView: View {
                 thumbnail: thumbnail,
                 dragImageSize: CaptureResultMetrics.mediaSize,
                 fileURLProvider: dragFileURL,
+                readyFileURLProvider: readyDragFileURL,
+                asyncFileURLProvider: asyncDragFileURL,
+                onPrepareDrag: { prepareDragFileIfNeeded() },
                 dragImageProvider: { thumbnail },
                 onDragStarted: onDragStarted,
                 onDragEnded: { dropped in
@@ -265,6 +274,8 @@ struct QuickAccessView: View {
         .onHover { hovering in
             hoveredAction = hovering ? .drag : nil
             if hovering {
+                cardHoverPreparationTask?.cancel()
+                cardHoverPreparationTask = nil
                 prepareDragFileIfNeeded()
             }
         }
@@ -296,15 +307,54 @@ struct QuickAccessView: View {
         return preferredURL
     }
 
-    private func dragFileURL() -> URL? {
+    private func handleCardHoverChanged(_ hovering: Bool) {
+        cardHoverPreparationTask?.cancel()
+        cardHoverPreparationTask = nil
+        guard hovering else { return }
+        guard readyDragFileURL() == nil, dragPreparationTask == nil else { return }
+        cardHoverPreparationTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            cardHoverPreparationTask = nil
+            prepareDragFileIfNeeded()
+        }
+    }
+
+    private func readyDragFileURL() -> URL? {
         if let preferredURL = reusablePreferredFileURL() {
             dragError = nil
             return preferredURL
         }
-
         if let preparedDragFileURL,
            FileManager.default.isReadableFile(atPath: preparedDragFileURL.path) {
             return preparedDragFileURL
+        }
+        if let cachedURL = dragFileStore.cachedFileURL(for: dragFileID, output: screenshotOutput) {
+            preparedDragFileURL = cachedURL
+            ownsPreparedDragFile = true
+            dragError = nil
+            return cachedURL
+        }
+        return nil
+    }
+
+    private func asyncDragFileURL() async -> URL? {
+        if let ready = readyDragFileURL() {
+            return ready
+        }
+        if let existingTask = dragPreparationTask {
+            return await existingTask.value
+        }
+        prepareDragFileIfNeeded(ignoreAutoSavePending: true)
+        if let task = dragPreparationTask {
+            return await task.value
+        }
+        return readyDragFileURL()
+    }
+
+    private func dragFileURL() -> URL? {
+        if let ready = readyDragFileURL() {
+            return ready
         }
 
         do {
@@ -333,14 +383,14 @@ struct QuickAccessView: View {
         }
     }
 
-    private func prepareDragFileIfNeeded() {
+    private func prepareDragFileIfNeeded(ignoreAutoSavePending: Bool = false) {
         if let preferredURL = reusablePreferredFileURL() {
             preparedDragFileURL = preferredURL
             ownsPreparedDragFile = false
             dragError = nil
             return
         }
-        guard !isAutoSavePendingProvider() else { return }
+        guard ignoreAutoSavePending || !isAutoSavePendingProvider() else { return }
         guard preparedDragFileURL == nil, dragPreparationTask == nil else { return }
 
         let store = dragFileStore
@@ -385,7 +435,7 @@ struct QuickAccessView: View {
                         }
                     }
                 }
-                return
+                return nil
             }
 
             switch result {
@@ -397,18 +447,22 @@ struct QuickAccessView: View {
                             try? FileManager.default.removeItem(at: url)
                         }
                     }
-                    return
+                    return preparedDragFileURL
                 }
                 preparedDragFileURL = url
                 ownsPreparedDragFile = !isReused
                 dragError = nil
+                return url
             case .failure(let error):
                 dragError = error
+                return nil
             }
         }
     }
 
     private func cleanupPreparedDragFile() {
+        cardHoverPreparationTask?.cancel()
+        cardHoverPreparationTask = nil
         dragPreparationTask?.cancel()
         dragPreparationTask = nil
 

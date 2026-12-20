@@ -57,15 +57,20 @@ enum S3CompatibleHTTP {
         region: String,
         accessKeyId: String,
         secretAccessKey: String,
-        contentType: String
+        contentType: String,
+        session: URLSession = ShareHTTP.defaultSession
     ) async throws {
+        try Task.checkCancellation()
         let (payloadHash, contentLength): (String, Int)
         do {
             (payloadHash, contentLength) = try sha256File(file)
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             throw ShareError.unknown("Couldn't read file for upload: \(error.localizedDescription)")
         }
 
+        try Task.checkCancellation()
         let request = try signedPutRequest(
             target: target,
             region: region,
@@ -77,8 +82,12 @@ enum S3CompatibleHTTP {
         )
 
         do {
-            let (body, response) = try await URLSession.shared.upload(for: request, fromFile: file)
+            let (body, response) = try await session.upload(for: request, fromFile: file)
             try validate(response: response, body: body)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let urlError as URLError where urlError.code == .cancelled {
+            throw CancellationError()
         } catch let error as ShareError {
             throw error
         } catch {
@@ -90,8 +99,10 @@ enum S3CompatibleHTTP {
         target: Target,
         region: String,
         accessKeyId: String,
-        secretAccessKey: String
+        secretAccessKey: String,
+        session: URLSession = ShareHTTP.defaultSession
     ) async throws {
+        try Task.checkCancellation()
         let request = try signedDeleteRequest(
             target: target,
             region: region,
@@ -99,8 +110,12 @@ enum S3CompatibleHTTP {
             secretAccessKey: secretAccessKey
         )
         do {
-            let (body, response) = try await URLSession.shared.data(for: request)
+            let (body, response) = try await session.data(for: request)
             try validate(response: response, body: body)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let urlError as URLError where urlError.code == .cancelled {
+            throw CancellationError()
         } catch let error as ShareError {
             throw error
         } catch {
@@ -355,12 +370,14 @@ enum S3CompatibleHTTP {
 
     /// Chunked file digest used by `putObject` — must match `SHA256(Data(contentsOf:))`.
     static func sha256File(_ file: URL) throws -> (hash: String, size: Int) {
+        try Task.checkCancellation()
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
 
         var hasher = SHA256()
         var size = 0
         while true {
+            try Task.checkCancellation()
             let chunk = try handle.read(upToCount: 1024 * 1024) ?? Data()
             if chunk.isEmpty { break }
             size += chunk.count

@@ -147,6 +147,74 @@ final class DockPresenceControllerTests: XCTestCase {
             )
         )
     }
+
+    func testPolicyShortCircuitsActiveSpaceQueryWhenHiddenOrWithoutTaggedWindows() {
+        let taggedWindow = makeWindow(tagged: true)
+        taggedWindow.orderFront(nil)
+        defer { taggedWindow.orderOut(nil) }
+
+        var activeSpaceQueries = 0
+        let hiddenPolicy = DockPresenceController.policy(
+            windows: [taggedWindow],
+            appIsHidden: true,
+            current: .regular,
+            resolveActiveSpace: {
+                activeSpaceQueries += 1
+                return .normal
+            }
+        )
+        XCTAssertEqual(hiddenPolicy, .regular)
+        XCTAssertEqual(activeSpaceQueries, 0, "Hidden app must short-circuit before querying active Space")
+
+        let untaggedWindow = makeWindow(tagged: false)
+        untaggedWindow.orderFront(nil)
+        defer { untaggedWindow.orderOut(nil) }
+        let noTargetPolicy = DockPresenceController.policy(
+            windows: [untaggedWindow],
+            appIsHidden: false,
+            current: .regular,
+            resolveActiveSpace: {
+                activeSpaceQueries += 1
+                return .normal
+            }
+        )
+        XCTAssertEqual(noTargetPolicy, .accessory)
+        XCTAssertEqual(activeSpaceQueries, 0, "Absence of tagged windows must short-circuit before querying active Space")
+
+        let activePolicy = DockPresenceController.policy(
+            windows: [taggedWindow],
+            appIsHidden: false,
+            current: .accessory,
+            resolveActiveSpace: {
+                activeSpaceQueries += 1
+                return .normal
+            }
+        )
+        XCTAssertEqual(activePolicy, .regular)
+        XCTAssertEqual(activeSpaceQueries, 1)
+    }
+
+    func testActiveSpaceSkipsWindowEnumerationWhenNoVisibleTaggedWindowOnActiveSpace() {
+        let hiddenTagged = makeWindow(tagged: true)
+        var enumerationCount = 0
+        let space = DockPresenceController.activeSpace(
+            of: [hiddenTagged],
+            isOtherAppFullScreen: { _ in
+                enumerationCount += 1
+                return false
+            }
+        )
+        XCTAssertEqual(space, .elsewhere)
+        XCTAssertEqual(enumerationCount, 0)
+    }
+
+    func testShouldScheduleUpdateFiltersUntaggedAuxiliaryWindows() {
+        let tagged = makeWindow(tagged: true)
+        let untagged = makeWindow(tagged: false)
+        XCTAssertTrue(DockPresenceController.shouldScheduleUpdate(for: tagged))
+        XCTAssertFalse(DockPresenceController.shouldScheduleUpdate(for: untagged))
+        XCTAssertTrue(DockPresenceController.shouldScheduleUpdate(for: nil))
+    }
 }
 
 @MainActor
