@@ -4,9 +4,9 @@
 
 # Capso
 
-**Open-source screenshot and screen recording for macOS.**
+**Open-source screenshot, annotation, and non-destructive screen recording studio for macOS.**
 
-A native, feature-rich alternative to CleanShot X. Built with Swift 6.0 and SwiftUI, targeting macOS 15.0+.
+A native, feature-rich alternative to CleanShot X and Screen Studio. Built with Swift 6.0, SwiftUI, and Metal for macOS 15.0+.
 
 [![macOS 15+](https://img.shields.io/badge/macOS-15.0%2B-blue)](https://www.apple.com/macos/)
 [![Swift 6.0](https://img.shields.io/badge/Swift-6.0-orange)](https://swift.org)
@@ -76,40 +76,36 @@ Capso exists to give back to the macOS community and to show what a modern, modu
 ## Features
 
 ### All-in-One Capture
-- **CleanShot-style capture HUD** — choose Area, Fullscreen, Window, Scrolling, Timer, OCR, or Recording from one floating toolbar
-- **Adjustable selection** — resize or move the capture area before committing, with dimmed surroundings and a bright selected region
-- **Aspect-ratio and fixed-size presets** — quickly switch between Freeform, 1:1, 4:3, 16:9, and custom fixed pixel sizes
-- **Inline annotation** — draw arrows, shapes, text, highlights, and pixelation directly on the captured area before saving or copying
+- **Unified single-panel capture HUD** — choose Area, Fullscreen, Window, Scrolling, Timer, OCR, or Recording from one screen-width-anchored floating toolbar (12 tools + contextual options row)
+- **13×13 Pixel Magnifier & live color picker** — nearest-neighbor zoom loupe during selection with real-time sRGB HEX / RGB readout (`Tab` to toggle format, `⌘C` to copy)
+- **Pixel-precise selection** — drag to resize or nudge with arrow keys (`1pt` / `⇧` `10pt`), cycle aspect-ratio & fixed-size presets (`Freeform`, `1:1`, `4:3`, `16:9`, custom), and toggle per-session Beautify
+- **Inline annotation** — draw arrows (4 styles), shapes, text, highlights, Loupe magnifiers, and pixelation directly on the frozen selection before saving or copying
 
 ### Screenshots
-- **Area capture** — drag to select with dimension display; press **R** to cycle aspect ratio and fixed-size presets (1:1, 16:9, 1920×1080, custom)
-- **Fullscreen capture** — one-click full screen
-- **Window capture** — click any window to capture
-- **Scrolling capture** — capture long webpages, chat threads, and documents into one stitched image
-- **Quick Access** — floating preview with copy, save, annotate, OCR, pin, and a dedicated drag handle for sending the fresh screenshot to other apps without saving first
+- **Area capture** — drag to select with live dimensions, pixel magnifier, and aspect-ratio / fixed-size presets (`R` to cycle)
+- **Fullscreen & window capture** — one-click full screen or window capture with smart snapping
+- **Scrolling capture** — stitch long webpages, chat threads, and documents into one seamless image
+- **Quick Access** — floating preview with copy, save, annotate, OCR, translate, cloud share, pin, and a drag handle for dropping directly into other apps
 
-### Screen Recording
-- **Video (MP4)** and **GIF** recording
-- **Webcam PiP** — 4 shapes (circle, square, portrait, landscape), drag-resize, snap-to-corners, and restart recording without losing your PiP placement or size
-- **Camera presentation mode** — click PiP to expand fullscreen, click again to restore
-- **System audio + microphone** capture
-- **Recording controls** — pause, stop, restart, delete, timer
-- **Automatic clipboard copy** — optionally export the finished recording as an MP4 or GIF file ready to paste
-- **Countdown overlay** — 3-2-1 before recording starts
-- **Export quality presets** — Maximum, Social, Web
-- **Recording editor** — trim, zoom suggestions, cursor smoothing, background styling, and MP4/GIF export in one flow
-- **Live composited preview** — see zoom, cursor, and background changes before export
+### Screen Recording & Non-Destructive Video Editor
+- **Video (MP4 / HEVC)** and **GIF** recording with system audio + microphone capture, countdown overlay, pause/restart controls, and reusable `.capso` project bundles
+- **Metal GPU Motion Blur & Vector Cursors** — 4-level Metal motion blur (Off / Subtle / Medium / Strong), 9 crisp resolution-independent vector cursors, scalable cursor size (`0.5×–2.5×`), and cursor smoothing
+- **Independent Webcam Track** — recorded to its own `camera.mov` stream so you can change shape (circle, rounded rect, square), corner, size, and **Shrink on Zoom** *after* recording — plus live fullscreen presentation mode
+- **4-Lane Non-Destructive Timeline** — Cut, Zoom (with smart suggestions), Privacy Blur (locked accurately through zoom), and pitch-preserved **Speed Segments (`0.25×–8×`)** with optional audio mute
+- **Audio Studio** — centered audio waveform, one-click **Cut Silences**, and **Normalize Audio** (`-18 dBFS` with soft anti-clipping limiter)
+- **Lossless Keystrokes & Video Captions** — toggle recorded keystrokes (`Shortcuts Only`, position, size, style) post-recording; auto-generate captions on-device with Apple Speech or import/export SRT & VTT with burned-in styles (`Pill`, `Outline`, `Light`) that automatically dodge keystroke badges
+- **Multi-Aspect Canvas & Backgrounds** — `Auto`, `16:9`, `4:3`, `1:1`, `4:5`, `9:16` with 6 curated gradients, Liquid Glass, soft shadows, and single-pass export
 
 ### Annotation Editor
-- Arrow, rectangle, ellipse, text, freehand drawing, pixelate/blur, crop
-- Highlighter and counter (numbered markers) tools
-- Color picker, stroke controls, undo/redo
-- **Inline edit mode** — annotate an area capture in place without first saving the original screenshot
-- **Screenshot beautification** — background color, padding, rounded corners, shadow
+- **12 built-in tools** — Select, Arrow (Standard, Filled, Double, Tapered), Line, Rectangle, Ellipse, Text, Highlighter, Redact (Pixelate / Blur / Solid), Counter, Freehand, Spotlight, and **Circular Loupe Magnifier (`M`, `1.5×–4×`)** guaranteed never to leak redacted content
+- **On-device PII Auto-Redact** — Apple Vision scans for emails, phone numbers, card numbers, API keys/JWTs, and IP addresses and redacts them in one click with single-step undo
+- **Precision editing** — nudge selected annotations with arrow keys (`1pt` / `⇧` `10pt`), save style presets, crop, undo/redo, and annotate in place
+- **Screenshot Beautification** — Solid, 6 curated Gradients, Liquid Glass, multi-aspect ratios (`1:1`, `4:3`, `16:9`, `4:5`, `9:16`), Auto Balance, padding, rounded corners, and soft shadows
 
-### OCR (Text Recognition)
-- **Instant OCR** — select area, text copied to clipboard
-- **Visual OCR** — highlighted text regions, click to select individual blocks
+### OCR & QR Code Recognition
+- **Instant OCR** — select an area and copy recognized text straight to the clipboard
+- **Visual OCR** — highlight detected text blocks and click individual blocks to copy
+- **QR Code Recognition** — natively detects QR codes in Instant & Visual OCR so you can open links or copy payloads in one click
 
 ### Translation
 - **Capture & Translate** — select any screen area, extract text with OCR, and show translated text in a floating card
@@ -135,34 +131,44 @@ Capso exists to give back to the macOS community and to show what a modern, modu
 - Future provider support: Backblaze B2, AWS S3, generic S3-compatible — coming in a future release
 
 <p align="center">
-  <img src=".github/assets/annotation.jpeg" alt="Annotation Editor" width="600"><br>
-  <em>Annotation editor with drawing tools, counters, and markers</em>
+  <img src=".github/assets/recording-editor.jpg" alt="Non-Destructive Recording Editor" width="720"><br>
+  <em>Non-destructive recording editor — 4-lane timeline (Cut, Zoom, Blur, Speed), audio waveform, vector cursors, camera track, keystrokes, and burned-in captions</em>
 </p>
 
 <p align="center">
-  <img src=".github/assets/beautify.jpeg" alt="Screenshot Beautification" width="600"><br>
-  <em>Screenshot beautification — background, padding, corners, shadow</em>
+  <img src=".github/assets/all-in-one.jpg" alt="All-in-One Capture HUD" width="720"><br>
+  <em>Unified All-in-One capture HUD — single-panel 12-tool toolbar with inline Loupe, redaction, and contextual controls</em>
 </p>
 
 <p align="center">
-  <img src=".github/assets/recording-pip.jpeg" alt="Screen Recording with Webcam PiP" width="600"><br>
-  <em>Screen recording with webcam PiP and GIF/Video options</em>
+  <img src=".github/assets/magnifier.jpg" alt="Pixel Magnifier and Color Picker" width="540"><br>
+  <em>13×13 pixel magnifier with live sRGB HEX / RGB color picker during selection</em>
+</p>
+
+<p align="center">
+  <img src=".github/assets/annotation.jpeg" alt="Annotation Editor" width="720"><br>
+  <em>Annotation editor — on-device PII Auto-Redact, 2× circular Loupe magnifier, tapered arrows, and numbered counters</em>
+</p>
+
+<p align="center">
+  <img src=".github/assets/beautify.jpeg" alt="Screenshot Beautification" width="720"><br>
+  <em>Screenshot beautification — curated gradients, Liquid Glass, multi-aspect ratios, Auto Balance, and soft shadows</em>
 </p>
 
 ## Comparison
 
 | | CleanShot X | Shottr | Cap | **Capso** |
 |---|---|---|---|---|
-| Screenshots | Full | Full | Basic | **Full** |
-| All-in-One HUD | Yes | No | No | **Yes** |
-| Recording | Video + GIF | No | Video + GIF | **Video + GIF** |
-| Webcam PiP | Yes | No | Yes | **Yes (4 shapes)** |
-| OCR | Yes | Yes | No | **Yes** |
-| Annotation | Advanced | Advanced | Basic | **Advanced** |
-| Pin to Screen | Yes | Yes | No | **Yes** |
-| Beautification | Yes | No | Yes | **Yes** |
-| Native Swift | Yes | Yes | No (Tauri) | **Yes (Swift 6)** |
-| Open Source | No | No | Partial | **Yes** |
+| Screenshots & Scrolling | Full | Full | Basic | **Full** |
+| All-in-One HUD & Magnifier | Yes | Magnifier only | No | **Yes** |
+| Screen Recording | Video + GIF | No | Video + GIF | **Video + GIF** |
+| Non-Destructive Video Editor | Basic trim | No | Yes | **Full (Motion Blur, Zoom, Speed, Captions)** |
+| Independent Webcam Track | Overlay only | No | Yes | **Yes (Shrink on Zoom)** |
+| PII Auto-Redact & QR OCR | Manual | OCR + QR | No | **Yes (On-device Vision)** |
+| Annotation & Loupe | Advanced | Advanced | Basic | **Advanced (12 tools + Loupe)** |
+| Pin to Screen & Beautify | Yes | Pin only | Beautify only | **Yes** |
+| Native Swift | Yes | Yes | No (Tauri) | **Yes (Swift 6 + Metal)** |
+| Open Source | No | No | Partial | **Yes (MIT)** |
 | Price | $29 | $8 | $58 | **Free** |
 
 ---
@@ -241,10 +247,10 @@ The package split means you can embed, for example, `CaptureKit` or `AnnotationK
 
 ## Roadmap
 
-- Spotlight, magnifier, ruler, image overlay annotation tools
+- Ruler and image overlay annotation tools
 - Emoji support and custom fonts in text annotations
-- URL scheme API for automation
-- Raycast / Shortcuts integration
+- Raycast / Apple Shortcuts integration
+- Additional S3-compatible cloud share providers (Backblaze B2, AWS S3)
 
 See [open issues](https://github.com/lzhgus/Capso/issues) for current priorities and [GitHub Releases](https://github.com/lzhgus/Capso/releases) for version history. Contributions welcome!
 
@@ -273,6 +279,18 @@ Thanks to everyone who has contributed to Capso.
 <p align="center">
   <sub><a href="./CONTRIBUTING.md">Join them</a> and help make Capso better.</sub>
 </p>
+
+---
+
+## Star History
+
+<a href="https://www.star-history.com/#lzhgus/Capso&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=lzhgus/Capso&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=lzhgus/Capso&type=Date" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=lzhgus/Capso&type=Date" />
+  </picture>
+</a>
 
 ---
 

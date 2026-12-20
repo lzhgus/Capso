@@ -4,9 +4,9 @@
 
 # Capso
 
-**macOS를 위한 오픈소스 스크린샷 및 화면 녹화 도구**
+**macOS를 위한 오픈소스 스크린샷·주석·비파괴 화면 녹화 스튜디오**
 
-Swift 6.0과 SwiftUI로 만든 무료 네이티브 CleanShot X 대안입니다. macOS 15.0 이상을 지원합니다.
+Swift 6.0, SwiftUI, Metal로 만든 무료 네이티브 CleanShot X 및 Screen Studio 대안입니다. macOS 15.0 이상을 지원합니다.
 
 [![macOS 15+](https://img.shields.io/badge/macOS-15.0%2B-blue)](https://www.apple.com/macos/)
 [![Swift 6.0](https://img.shields.io/badge/Swift-6.0-orange)](https://swift.org)
@@ -61,40 +61,35 @@ Capso는 macOS 커뮤니티에 대한 환원이자, 현대적인 Swift 6 모듈�
 ## 기능
 
 ### 올인원 캡처
-- **CleanShot 스타일 캡처 HUD** — 하나의 플로팅 툴바에서 영역, 전체 화면, 윈도우, 스크롤, 타이머, OCR, 녹화를 선택
-- **조정 가능한 선택 영역** — 확정하기 전에 캡처 영역을 이동하거나 리사이즈하고, 주변은 어둡게 선택 영역은 밝게 표시
-- **화면 비율 및 고정 크기 프리셋** — Freeform, 1:1, 4:3, 16:9, 사용자 지정 고정 픽셀 크기를 빠르게 전환
-- **인라인 주석** — 저장 또는 복사하기 전에 캡처 영역 위에 화살표, 도형, 텍스트, 하이라이트, 픽셀화를 바로 추가
+- **통합 단일 패널 캡처 HUD** — 12가지 도구와 컨텍스트 옵션 행을 하나의 플로팅 패널에 통합해 영역, 전체 화면, 윈도우, 스크롤, 타이머, OCR, 녹화를 바로 전환
+- **13×13 픽셀 돋보기 & 실시간 색상 추출** — 영역 선택 중 실시간 sRGB HEX / RGB 값 표시 (`Tab` 형식 전환, `⌘C` 복사)
+- **픽셀 단위 미세 조정** — 드래그 및 방향키(`1pt` / `⇧` `10pt`)로 선택 영역 미세 이동, 화면 비율·고정 크기 프리셋, 세션별 꾸미기 토글 지원
+- **인라인 주석** — 저장 또는 복사 전에 화살표(4종 스타일), 도형, 텍스트, 하이라이트, 돋보기, 픽셀화를 바로 추가
 
 ### 스크린샷
-- **영역 캡처** — 드래그로 영역 선택, 크기 실시간 표시. **R** 키로 화면 비율과 고정 크기 프리셋(1:1, 16:9, 1920×1080, 사용자 지정) 전환
-- **전체 화면 캡처** — 한 번의 클릭으로 전체 화면 캡처
-- **윈도우 캡처** — 원하는 윈도우를 클릭해 캡처
-- **스크롤 캡처** — 긴 웹페이지, 채팅 스레드, 문서를 한 장의 이미지로 이어 붙이기
-- **Quick Access** — 복사, 저장, 주석, OCR, 핀 고정과 함께, 먼저 저장하지 않고 새 스크린샷을 다른 앱으로 보낼 수 있는 전용 드래그 핸들을 제공하는 플로팅 미리보기
+- **영역 캡처** — 크기 표시, 픽셀 돋보기, 화면 비율·고정 크기 프리셋(`R` 키 순환)
+- **전체 화면 & 윈도우 캡처** — 원클릭 전체 화면 또는 스마트 스냅 윈도우 캡처
+- **스크롤 캡처** — 긴 웹페이지, 채팅, 문서를 한 장의 이미지로 이어 붙이기
+- **Quick Access** — 복사, 저장, 주석, OCR, 번역, 클라우드 공유, 핀 고정, 다른 앱으로 바로 드래그 전송 지원
 
-### 화면 녹화
-- **비디오(MP4)** 및 **GIF** 녹화
-- **웹캠 PiP** — 4가지 형태(원형, 사각형, 세로형, 가로형), 드래그 리사이즈, 모서리 스냅
-- **카메라 프레젠테이션 모드** — PiP를 클릭해 전체 화면으로 확장하고 다시 클릭해 복원
-- **시스템 오디오 + 마이크** 동시 녹음
-- **녹화 컨트롤** — 일시정지, 정지, 다시 시작, 삭제, 타이머
-- **클립보드에 자동 복사** — 완료된 녹화를 MP4 또는 GIF 파일로 내보내 바로 붙여넣기
-- **카운트다운 오버레이** — 녹화 시작 전 3-2-1 카운트다운
-- **내보내기 품질 프리셋** — Maximum, Social, Web
-- **녹화 편집기** — 트림, 줌 제안, 커서 스무딩, 배경 스타일, MP4/GIF 내보내기를 하나의 흐름에서 처리
-- **실시간 합성 미리보기** — 내보내기 전에 줌, 커서, 배경 변경 결과를 바로 확인
+### 화면 녹화 & 비파괴 비디오 편집기
+- **비디오(MP4 / HEVC) 및 GIF 녹화** — 시스템 오디오 + 마이크 녹음, 카운트다운, 일시정지/재시작, 재편집 가능한 `.capso` 프로젝트 번들
+- **Metal GPU 모션 블러 & 벡터 커서** — 4단계 Metal 모션 블러, 9종의 선명한 벡터 커서, 커서 크기 조절(`0.5×–2.5×`), 커서 스무딩
+- **독립 웹캠 트랙** — 별도의 `camera.mov` 트랙으로 녹화해 녹화 후에도 형태·위치·크기 및 **줌 시 자동 축소(Shrink on Zoom)**를 자유롭게 조정
+- **4-레인 비파괴 타임라인** — 컷(Cut), 줌(Zoom), 프라이버시 블러(줌 중에도 정확히 추적), 음높이를 유지하는 **배속 구간(`0.25×–8×`)**
+- **오디오 스튜디오** — 오디오 파형 표시, 원클릭 **무음 구간 자동 제거(Cut Silences)**, 클리핑 방지 리미터가 포함된 **음량 정규화(Normalize Audio)**
+- **비파괴 키 입력 & 자막** — 녹화 후 단축키 표시 편집 가능. 온디바이스 Apple Speech 자동 자막 생성, SRT/VTT 가져오기·내보내기, 키 배지를 자동으로 피하는 내장 자막 스타일(`Pill` / `Outline` / `Light`)
+- **멀티 화면비 & 배경** — `Auto`, `16:9`, `4:3`, `1:1`, `4:5`, `9:16`, 6종 그라데이션, Liquid Glass, 부드러운 그림자, 싱글 패스 내보내기
 
 ### 주석 편집기
-- 화살표, 사각형, 타원, 텍스트, 자유 그리기, 픽셀화/블러, 자르기
-- 하이라이터와 카운터(번호 마커) 도구
-- 색상 선택기, 선 두께 조절, 실행 취소/다시 실행
-- **인라인 편집 모드** — 원본 스크린샷을 먼저 저장하지 않고 영역 캡처 위에 바로 주석 추가
-- **스크린샷 꾸미기** — 배경색, 여백, 둥근 모서리, 그림자
+- **12가지 전문 도구** — 선택, 화살표(4종 스타일), 선, 사각형, 타원, 텍스트, 하이라이터, 가리기(픽셀화 / 블러 / 단색), 카운터, 자유 그리기, 스포트라이트, **원형 돋보기(`M`, `1.5×–4×`, 가린 영역 절대 노출 방지)**
+- **온디바이스 개인정보 자동 가리기(Auto-Redact PII)** — 로컬 Apple Vision으로 이메일, 전화번호, 카드 번호, API 키/JWT, IP를 감지해 원클릭으로 가리고 한 번에 실행 취소
+- **정밀 편집 & 꾸미기** — 방향키 미세 조정(`1pt` / `⇧` `10pt`), 스타일 프리셋, 자르기, 6종 그라데이션, Liquid Glass, Auto Balance 지원
 
-### OCR(텍스트 인식)
-- **Instant OCR** — 영역 선택 후 텍스트를 즉시 클립보드로 복사
-- **Visual OCR** — 인식된 텍스트 영역을 하이라이트하고 개별 블록을 선택 가능
+### OCR & QR 코드 인식
+- **Instant OCR** — 영역 선택 후 인식된 텍스트를 즉시 클립보드로 복사
+- **Visual OCR** — 텍스트 영역을 하이라이트해 개별 블록을 선택 복사
+- **QR 코드 인식** — Instant / Visual OCR 모두에서 QR 코드를 기본 감지해 링크 열기 또는 내용 복사 지원
 
 ### 번역
 - **Capture & Translate** — 원하는 화면 영역을 선택하고 OCR로 텍스트를 추출한 뒤 번역 결과를 플로팅 카드로 표시
@@ -120,34 +115,44 @@ Capso는 macOS 커뮤니티에 대한 환원이자, 현대적인 Swift 6 모듈�
 - 향후 지원 예정: Backblaze B2, AWS S3, 일반 S3 호환 스토리지
 
 <p align="center">
-  <img src=".github/assets/annotation.jpeg" alt="주석 편집기" width="600"><br>
-  <em>그리기 도구, 카운터, 마커를 갖춘 주석 편집기</em>
+  <img src=".github/assets/recording-editor.jpg" alt="비파괴 녹화 편집기" width="720"><br>
+  <em>비파괴 녹화 편집기 — 4-레인 타임라인(컷·줌·블러·배속), 오디오 파형, 벡터 커서, 독립 웹캠, 키 입력 및 자막</em>
 </p>
 
 <p align="center">
-  <img src=".github/assets/beautify.jpeg" alt="스크린샷 꾸미기" width="600"><br>
-  <em>배경, 여백, 모서리, 그림자를 이용한 스크린샷 꾸미기</em>
+  <img src=".github/assets/all-in-one.jpg" alt="올인원 캡처 HUD" width="720"><br>
+  <em>통합 올인원 캡처 HUD — 단일 패널 12도구 툴바, 인라인 돋보기 및 프라이버시 가리기</em>
 </p>
 
 <p align="center">
-  <img src=".github/assets/recording-pip.jpeg" alt="웹캠 PiP 화면 녹화" width="600"><br>
-  <em>웹캠 PiP와 GIF/비디오 옵션을 지원하는 화면 녹화</em>
+  <img src=".github/assets/magnifier.jpg" alt="픽셀 돋보기 및 색상 추출기" width="540"><br>
+  <em>영역 선택 중 13×13 픽셀 돋보기와 실시간 sRGB HEX / RGB 색상 추출기</em>
+</p>
+
+<p align="center">
+  <img src=".github/assets/annotation.jpeg" alt="주석 편집기" width="720"><br>
+  <em>주석 편집기 — 온디바이스 PII 자동 가리기, 2× 원형 돋보기, 테이퍼드 화살표, 번호 카운터</em>
+</p>
+
+<p align="center">
+  <img src=".github/assets/beautify.jpeg" alt="스크린샷 꾸미기" width="720"><br>
+  <em>스크린샷 꾸미기 — 그라데이션, Liquid Glass, 멀티 화면비, Auto Balance, 부드러운 그림자</em>
 </p>
 
 ## 비교
 
 | | CleanShot X | Shottr | Cap | **Capso** |
 |---|---|---|---|---|
-| 스크린샷 | Full | Full | Basic | **Full** |
-| 올인원 HUD | Yes | No | No | **Yes** |
-| 녹화 | Video + GIF | No | Video + GIF | **Video + GIF** |
-| Webcam PiP | Yes | No | Yes | **Yes (4 shapes)** |
-| OCR | Yes | Yes | No | **Yes** |
-| 주석 | Advanced | Advanced | Basic | **Advanced** |
-| Pin to Screen | Yes | Yes | No | **Yes** |
-| 꾸미기 | Yes | No | Yes | **Yes** |
-| 네이티브 Swift | Yes | Yes | No (Tauri) | **Yes (Swift 6)** |
-| 오픈소스 | No | No | Partial | **Yes** |
+| 스크린샷 & 스크롤 | Full | Full | Basic | **Full** |
+| 올인원 HUD & 돋보기 | Yes | 돋보기만 | No | **Yes** |
+| 화면 녹화 | Video + GIF | No | Video + GIF | **Video + GIF** |
+| 비파괴 비디오 편집기 | 기본 트림 | No | Yes | **Full (모션 블러·줌·배속·자막)** |
+| 독립 웹캠 트랙 | 오버레이만 | No | Yes | **Yes (Shrink on Zoom)** |
+| PII 자동 가리기 & QR OCR | 수동 | OCR + QR | No | **Yes (온디바이스 Vision)** |
+| 주석 & 돋보기 | Advanced | Advanced | Basic | **Advanced (12도구 + 돋보기)** |
+| Pin to Screen & 꾸미기 | Yes | Pin만 | 꾸미기만 | **Yes** |
+| 네이티브 Swift | Yes | Yes | No (Tauri) | **Yes (Swift 6 + Metal)** |
+| 오픈소스 | No | No | Partial | **Yes (MIT)** |
 | 가격 | $29 | $8 | $58 | **Free** |
 
 ---
@@ -226,10 +231,10 @@ swift test --package-path Packages/AnnotationKit
 
 ## 로드맵
 
-- 스포트라이트, 돋보기, 자, 이미지 오버레이 등 추가 주석 도구
+- 자, 이미지 오버레이 등 추가 주석 도구
 - 텍스트 주석에서 이모지와 사용자 지정 폰트 지원
-- 자동화를 위한 URL 스킴 API
 - Raycast / Shortcuts 연동
+- 추가 S3 호환 클라우드 공유 제공자 (Backblaze B2, AWS S3)
 
 [오픈 이슈](https://github.com/lzhgus/Capso/issues) 에서 현재 우선순위를, [GitHub Releases](https://github.com/lzhgus/Capso/releases) 에서 버전 히스토리를 확인할 수 있습니다. 기여를 환영합니다.
 
@@ -238,6 +243,18 @@ swift test --package-path Packages/AnnotationKit
 ## 기여하기
 
 개발 환경과 가이드라인은 [CONTRIBUTING.md](CONTRIBUTING.md) 를 참고하세요.
+
+---
+
+## Star History
+
+<a href="https://www.star-history.com/#lzhgus/Capso&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=lzhgus/Capso&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=lzhgus/Capso&type=Date" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=lzhgus/Capso&type=Date" />
+  </picture>
+</a>
 
 ---
 
