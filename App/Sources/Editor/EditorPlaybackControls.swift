@@ -409,7 +409,7 @@ extension EditorCoordinator {
     fileprivate func showExportError(_ error: Error) {
         let alert = NSAlert()
         alert.messageText = String(localized: "Export Failed")
-        alert.informativeText = project.ownsSourceFile ? error.localizedDescription : String(describing: error)
+        alert.informativeText = project.ownsSourceFile ? editorErrorMessage(error) : String(describing: error)
         alert.alertStyle = .warning
         alert.runModal()
     }

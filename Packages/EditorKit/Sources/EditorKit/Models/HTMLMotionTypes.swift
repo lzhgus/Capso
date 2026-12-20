@@ -107,6 +107,14 @@ public struct HTMLOverlayPayload: Codable, Sendable, Equatable {
     public var parameters: [String: HTMLParamValue]
     public var rect: NormalizedRect
 
+    /// Empty or whitespace-only content falls back to the built-in template.
+    public var nonBlankCustomHTML: String? {
+        guard let customHTMLContent,
+              customHTMLContent.rangeOfCharacter(from: .whitespacesAndNewlines.inverted) != nil
+        else { return nil }
+        return customHTMLContent
+    }
+
     public init(
         templateID: String,
         customHTMLContent: String? = nil,

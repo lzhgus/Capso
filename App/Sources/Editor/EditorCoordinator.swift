@@ -1244,7 +1244,7 @@ final class EditorCoordinator {
     }
 
     func paramSchema(for payload: HTMLOverlayPayload) -> [HTMLParamSchema] {
-        if let customHTML = payload.customHTMLContent {
+        if let customHTML = payload.nonBlankCustomHTML {
             let parsed = (try? HTMLMotionContract.parseSchema(from: customHTML)) ?? []
             if project.ownsSourceFile || !parsed.isEmpty { return parsed }
         }
@@ -1493,7 +1493,7 @@ final class EditorCoordinator {
 
         let granted = await services.speechPermissionRequester()
         guard granted else {
-            transcriptionError = EditorServiceError.speechPermissionDenied.localizedDescription
+            transcriptionError = editorErrorMessage(EditorServiceError.speechPermissionDenied)
             transcriptionNeedsPermissionSettings = true
             return
         }
@@ -1511,7 +1511,7 @@ final class EditorCoordinator {
             project.subtitleStyle.enabled = true
             transcriptWords = result.words
         } catch {
-            transcriptionError = error.localizedDescription
+            transcriptionError = editorErrorMessage(error)
         }
     }
 
@@ -1571,7 +1571,7 @@ final class EditorCoordinator {
                 project.subtitleStyle.enabled = true
             }
         } catch {
-            translationError = error.localizedDescription
+            translationError = editorErrorMessage(error)
         }
     }
 
@@ -1589,7 +1589,7 @@ final class EditorCoordinator {
             )
             acousticCandidates = candidates
         } catch {
-            acousticAnalysisError = error.localizedDescription
+            acousticAnalysisError = editorErrorMessage(error)
         }
     }
 
@@ -1669,7 +1669,10 @@ final class EditorCoordinator {
         let content = try String(contentsOf: url, encoding: .utf8)
         let parsed = SRTCodec.parse(content, options: SRTImportOptions(parseBilingualLines: true))
         guard !parsed.isEmpty else {
-            throw EditorServiceError.invalidInput("No valid subtitle cues found in SRT file.")
+            let message = project.ownsSourceFile
+                ? recordingText("The SRT file contains no valid subtitles.")
+                : "No valid subtitle cues found in SRT file."
+            throw EditorServiceError.invalidInput(message)
         }
         recordUndoSnapshot()
         project.subtitleCues = parsed
@@ -2157,7 +2160,15 @@ final class EditorCoordinator {
         case .gif:
             encodedURL = try await exportGIF(exportedProject, quality: quality, destination: output)
         case .m4a:
-            encodedURL = try await exportM4A(quality: quality, destination: output)
+            do {
+                encodedURL = try await exportM4A(quality: quality, destination: output)
+            } catch {
+                if exportedProject.ownsSourceFile, case ExportError.exportSessionFailed = error,
+                   let tracks = try? await playerItem.asset.loadTracks(withMediaType: .audio), tracks.isEmpty {
+                    throw EditorServiceError.invalidInput(recordingText("This recording has no audio track."))
+                }
+                throw error
+            }
         case .mp4:
             encodedURL = try await exportMP4(exportedProject, quality: quality, codec: effectiveCodec, destination: output)
         }

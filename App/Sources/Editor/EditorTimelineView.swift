@@ -35,14 +35,15 @@ struct EditorTimelineView: View {
     // MARK: - Header Row
 
     @ViewBuilder private var timelineHeaderRow: some View {
+        let outputDuration = coordinator.effectiveOutputDuration
         if coordinator.project.ownsSourceFile {
             ViewThatFits(in: .horizontal) {
-                timelineHeader(compact: false)
-                timelineHeader(compact: true)
+                timelineHeader(compact: false, outputDuration: outputDuration)
+                timelineHeader(compact: true, outputDuration: outputDuration)
             }
             .lineLimit(1)
         } else {
-            timelineHeader(compact: false)
+            timelineHeader(compact: false, outputDuration: outputDuration)
         }
     }
 
@@ -58,13 +59,11 @@ struct EditorTimelineView: View {
         }
     }
 
-    private func timelineHeader(compact: Bool) -> some View {
+    private func timelineHeader(compact: Bool, outputDuration: TimeInterval) -> some View {
         HStack(spacing: 10) {
-            let segmentTrims = coordinator.project.trimRegions.filter {
-                $0.startTime > 0.01 && $0.endTime < coordinator.duration - 0.01
-            }
-            if !segmentTrims.isEmpty {
-                editCount("%lld cuts", segmentTrims.count, icon: "scissors", compact: compact)
+            let cuts = coordinator.timelineCuts.count
+            if cuts > 0 {
+                editCount("%lld cuts", cuts, icon: "scissors", compact: compact)
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(.secondary)
             }
@@ -124,8 +123,8 @@ struct EditorTimelineView: View {
             .buttonStyle(.plain)
             .help(coordinator.recordingText("Toggle audio waveform overlay"))
 
-            if abs(coordinator.effectiveOutputDuration - coordinator.duration) > 0.05 {
-                Text(coordinator.recordingText("Out: %@", coordinator.formatTime(coordinator.effectiveOutputDuration)))
+            if abs(outputDuration - coordinator.duration) > 0.05 {
+                Text(coordinator.recordingText("Out: %@", coordinator.formatTime(outputDuration)))
                     .font(.system(size: 10, weight: .medium, design: .monospaced))
                     .foregroundStyle(.secondary)
             }

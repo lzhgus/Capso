@@ -150,17 +150,21 @@ struct MotionTemplatePickerView: EditorInspectorStyling {
                         placementButton("Bottom", rect: NormalizedRect(x: 0.06, y: 0.74, width: 0.60, height: 0.18), segmentID: segment.id)
                         placementButton("Top-R", rect: NormalizedRect(x: 0.56, y: 0.08, width: 0.38, height: 0.22), segmentID: segment.id)
                     }
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 6) {
-                            primary
-                            secondary
-                        }
-                        if coordinator.project.ownsSourceFile {
+                    let row = HStack(spacing: 6) {
+                        primary
+                        secondary
+                    }
+                    if coordinator.project.ownsSourceFile {
+                        ViewThatFits(in: .horizontal) {
+                            row
                             VStack(alignment: .leading, spacing: 6) {
                                 primary
                                 secondary
                             }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        row
                     }
                 }
                 .padding(.horizontal, 14)
@@ -198,7 +202,7 @@ struct MotionTemplatePickerView: EditorInspectorStyling {
         payload: HTMLOverlayPayload
     ) -> some View {
         let currentValue = payload.parameters[param.key] ?? param.defaultValue
-        let builtIn = payload.customHTMLContent == nil
+        let builtIn = payload.nonBlankCustomHTML == nil
         let label = builtIn ? coordinator.recordingText(param.label) : param.label
 
         switch param.kind {
@@ -342,7 +346,7 @@ struct MotionTemplatePickerView: EditorInspectorStyling {
                     at: coordinator.currentTime
                 )
             } catch {
-                importWarningMessage = error.localizedDescription
+                importWarningMessage = coordinator.editorErrorMessage(error)
             }
         }
     }

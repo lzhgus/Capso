@@ -28,21 +28,22 @@ extension EditorInspectorStyling {
     }
 
     @ViewBuilder
-    func inspectorMenu<MenuContent: View>(
-        _ title: Text, width: CGFloat = 145, @ViewBuilder content: () -> MenuContent
+    func inspectorPicker<Content: View>(
+        _ title: Text, width: CGFloat = 145, style: some PickerStyle = .menu,
+        @ViewBuilder content: () -> Content
     ) -> some View {
-        let menu = content().labelsHidden().pickerStyle(.menu).controlSize(.small)
+        let picker = content().labelsHidden().pickerStyle(style).controlSize(.small)
         let label = title.font(.system(size: 12.5))
         if coordinator.project.ownsSourceFile {
             ViewThatFits(in: .horizontal) {
                 HStack {
                     label
                     Spacer()
-                    menu.frame(minWidth: width).fixedSize()
+                    picker.frame(minWidth: width, alignment: .trailing).fixedSize()
                 }
                 VStack(alignment: .leading, spacing: 5) {
                     label
-                    menu
+                    picker
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -50,7 +51,7 @@ extension EditorInspectorStyling {
             HStack {
                 label
                 Spacer()
-                menu.frame(width: width)
+                picker.frame(width: width)
             }
         }
     }

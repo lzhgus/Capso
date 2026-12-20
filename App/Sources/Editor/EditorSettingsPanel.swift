@@ -1061,7 +1061,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
         selection: Binding<SelectionValue>,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        inspectorMenu(inspectorLabel(label), width: 124) {
+        inspectorPicker(inspectorLabel(label), width: 124) {
             Picker("", selection: selection) {
                 content()
             }

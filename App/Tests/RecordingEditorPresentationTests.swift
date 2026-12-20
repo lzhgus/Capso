@@ -4,19 +4,22 @@ import EffectsKit
 import ExportKit
 import ImageIO
 import MotionKit
+import SpeechKit
 import SwiftUI
 import XCTest
 @testable import Capso
 
 @MainActor
 final class RecordingEditorPresentationTests: XCTestCase {
-    private func makeEditor(source: URL, duration: TimeInterval, recording: Bool) -> EditorCoordinator {
+    private func makeEditor(
+        source: URL, duration: TimeInterval, recording: Bool, services: EditorServiceContainer? = nil
+    ) -> EditorCoordinator {
         let size = CGSize(width: 160, height: 120)
         let project = RecordingProject(
             sourceVideoURL: source, videoDuration: duration, videoSize: size,
             recordingAreaSize: size, ownsSourceFile: recording
         )
-        return EditorCoordinator(project: project, outputFormat: .mp4)
+        return EditorCoordinator(project: project, outputFormat: .mp4, services: services)
     }
 
     func testRecordingCountsUseLocalizedFormsWithoutChangingImportedVideo() throws {
@@ -51,9 +54,113 @@ final class RecordingEditorPresentationTests: XCTestCase {
         XCTAssertEqual(editor.motionTemplateName(for: builtIn), editor.recordingText(template.name))
         XCTAssertFalse(editor.paramSchema(for: builtIn).isEmpty)
 
+        for blank in ["", " \t\n"] {
+            let empty = HTMLOverlayPayload(templateID: template.id, customHTMLContent: blank)
+            let rendered = try BuiltInMotionTemplates.resolveHTML(for: empty)
+            XCTAssertEqual(editor.motionTemplateName(for: empty), editor.motionTemplateName(for: builtIn))
+            XCTAssertEqual(editor.paramSchema(for: empty), rendered.schema)
+        }
+
         let custom = HTMLOverlayPayload(templateID: template.id, customHTMLContent: "<html></html>")
         XCTAssertEqual(editor.motionTemplateName(for: custom), template.id)
         XCTAssertTrue(editor.paramSchema(for: custom).isEmpty)
+    }
+
+    func testAudioAndSubtitleErrorsAreLocalizedOnlyForRecordings() async throws {
+        let source = try EditorVideoFixture.make()
+        defer { try? FileManager.default.removeItem(at: source) }
+        let services = EditorServiceContainer(
+            mediaLoader: { _, _ in .empty },
+            speechPermissionRequester: { true },
+            speechTranscriber: { _, _, _ in throw SpeechTranscriptionError.noAudioTrack },
+            acousticAnalyzer: { _, _, _ in throw AcousticAnalysisError.noAudioTrack },
+            htmlFrameRasterizer: nil
+        )
+        let invalidSRT = source.deletingPathExtension().appendingPathExtension("srt")
+        try "No timestamps".write(to: invalidSRT, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: invalidSRT) }
+        for recording in [true, false] {
+            let editor = makeEditor(source: source, duration: 5, recording: recording, services: services)
+            defer { editor.closeEditor() }
+            await editor.transcribeAudio()
+            await editor.analyzeAcousticCuts()
+            let noAudio = editor.recordingText("This recording has no audio track.")
+            XCTAssertEqual(editor.acousticAnalysisError, recording ? noAudio : AcousticAnalysisError.noAudioTrack.localizedDescription)
+            XCTAssertEqual(editor.transcriptionError, recording ? noAudio : SpeechTranscriptionError.noAudioTrack.localizedDescription)
+            XCTAssertThrowsError(try editor.importSRT(from: invalidSRT)) { error in
+                let expected = recording ? editor.recordingText("The SRT file contains no valid subtitles.")
+                                         : "No valid subtitle cues found in SRT file."
+                XCTAssertEqual(error.localizedDescription, expected)
+            }
+            XCTAssertTrue(editor.project.subtitleCues.isEmpty)
+        }
+    }
+
+    func testAudioExportExplainsMissingTrackWithoutChangingImportedVideoErrors() async throws {
+        let source = try EditorVideoFixture.make()
+        let destination = source.deletingPathExtension().appendingPathExtension("m4a")
+        defer {
+            try? FileManager.default.removeItem(at: source)
+            try? FileManager.default.removeItem(at: destination)
+        }
+        for recording in [true, false] {
+            let editor = makeEditor(source: source, duration: 5, recording: recording)
+            defer { editor.closeEditor() }
+            do {
+                _ = try await editor.exportVideo(format: .m4a, quality: .maximum, destination: destination)
+                XCTFail("The video fixture has no audio track")
+            } catch {
+                if recording {
+                    XCTAssertEqual(error.localizedDescription, editor.recordingText("This recording has no audio track."))
+                    XCTAssertTrue(editor.needsRecordingSave)
+                } else {
+                    guard case ExportError.exportSessionFailed = error else {
+                        return XCTFail("Expected the original exporter error, got \(error)")
+                    }
+                }
+            }
+            XCTAssertFalse(editor.isExporting)
+            XCTAssertNil(editor.lastExportBanner)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+        }
+    }
+
+    func testMotionImportErrorsPreserveUserReferences() throws {
+        let source = try EditorVideoFixture.make()
+        defer { try? FileManager.default.removeItem(at: source) }
+        let editor = makeEditor(source: source, duration: 5, recording: true)
+        let imported = makeEditor(source: source, duration: 5, recording: false)
+        defer {
+            editor.closeEditor()
+            imported.closeEditor()
+        }
+        let reference = "https://example.invalid/image%20one.png"
+        XCTAssertThrowsError(try HTMLMotionValidator.validate(html: "<img src='\(reference)'>")) { error in
+            XCTAssertEqual(editor.editorErrorMessage(error),
+                           editor.recordingText("Remove external references from the HTML template: %@", reference))
+            XCTAssertEqual(imported.editorErrorMessage(error), error.localizedDescription)
+        }
+        let key = "Título 100% %@"
+        XCTAssertTrue(editor.editorErrorMessage(HTMLMotionContractError.duplicateParameterKey(key)).contains(key))
+    }
+
+    func testLongSegmentedPickerMovesBelowItsLabelInTheRecordingInspector() throws {
+        let source = try EditorVideoFixture.make()
+        defer { try? FileManager.default.removeItem(at: source) }
+        let editor = makeEditor(source: source, duration: 5, recording: true)
+        defer { editor.closeEditor() }
+        let row = SubtitlePanelView(coordinator: editor).inspectorPicker(
+            Text(verbatim: "Положение"), width: 150, style: .segmented
+        ) {
+            Picker("", selection: .constant(0)) {
+                Text(verbatim: "Сверху").tag(0)
+                Text(verbatim: "По центру").tag(1)
+                Text(verbatim: "Снизу").tag(2)
+            }
+        }
+        let narrow = NSHostingView(rootView: row.frame(width: 254)).fittingSize
+        let wide = NSHostingView(rootView: row.frame(width: 420)).fittingSize
+        XCTAssertGreaterThan(narrow.height - wide.height, 10)
     }
 
     func testPlaybackRowFitsEveryFormatAtMinimumIntermediateAndDefaultWidths() throws {

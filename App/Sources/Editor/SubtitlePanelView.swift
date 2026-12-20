@@ -31,7 +31,7 @@ struct SubtitlePanelView: EditorInspectorStyling {
             sectionLabel("On-Device Transcription")
 
             settingCard {
-                inspectorMenu(Text(coordinator.recordingText("Language"))) {
+                inspectorPicker(Text(coordinator.recordingText("Language"))) {
                     Picker("", selection: $coordinator.transcriptionLocaleID) {
                         ForEach(LocalSpeechTranscriber.speechLocaleOptions) { item in
                             Text(coordinator.recordingText(item.name)).tag(item.id)
@@ -43,7 +43,7 @@ struct SubtitlePanelView: EditorInspectorStyling {
 
                 cardDivider
 
-                inspectorMenu(Text(coordinator.recordingText("Audio Source"))) {
+                inspectorPicker(Text(coordinator.recordingText("Audio Source"))) {
                     Picker("", selection: $coordinator.transcriptionSource) {
                         ForEach(SpeechTranscriptionSource.allCases) { src in
                             Text(coordinator.recordingText(src.displayName)).tag(src)
@@ -153,7 +153,7 @@ struct SubtitlePanelView: EditorInspectorStyling {
 
                 cardDivider
 
-                inspectorMenu(Text("Target Language"), width: 140) {
+                inspectorPicker(Text("Target Language"), width: 140) {
                     Picker("", selection: $coordinator.translationTargetLanguage) {
                         ForEach(translationLanguages, id: \.code) { lang in
                             Text(lang.name).tag(lang.code)
@@ -261,19 +261,12 @@ struct SubtitlePanelView: EditorInspectorStyling {
                 if coordinator.project.subtitleStyle.enabled {
                     cardDivider
 
-                    HStack {
-                        Text("Position")
-                            .font(.system(size: 12.5))
-                        Spacer()
+                    inspectorPicker(Text("Position"), width: 150, style: .segmented) {
                         Picker("", selection: coordinator.undoableBinding(\.subtitleStyle.position)) {
                             Text(coordinator.recordingText("Top")).tag(SubtitlePosition.top)
                             Text("Center").tag(SubtitlePosition.center)
                             Text(coordinator.recordingText("Bottom")).tag(SubtitlePosition.bottom)
                         }
-                        .labelsHidden()
-                        .pickerStyle(.segmented)
-                        .controlSize(.small)
-                        .frame(width: 150)
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 8)
