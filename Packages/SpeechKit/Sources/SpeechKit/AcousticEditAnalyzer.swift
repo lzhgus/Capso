@@ -22,6 +22,7 @@ public struct AcousticCutCandidate: Identifiable, Codable, Sendable, Equatable, 
     public var startTime: TimeInterval
     public var endTime: TimeInterval
     public var label: String
+    public var transcriptExcerpt: String?
     public var confidence: Float
     /// Default selection state: `.silencePause` defaults to `true`; `.fillerWord` and
     /// `.repeatedTake` default to `false` so users explicitly opt in.
@@ -33,6 +34,7 @@ public struct AcousticCutCandidate: Identifiable, Codable, Sendable, Equatable, 
         startTime: TimeInterval,
         endTime: TimeInterval,
         label: String,
+        transcriptExcerpt: String? = nil,
         confidence: Float = 1.0,
         isSelected: Bool? = nil
     ) {
@@ -41,6 +43,7 @@ public struct AcousticCutCandidate: Identifiable, Codable, Sendable, Equatable, 
         self.startTime = startTime
         self.endTime = endTime
         self.label = label
+        self.transcriptExcerpt = transcriptExcerpt
         self.confidence = confidence
         self.isSelected = isSelected ?? (kind == .silencePause)
     }
@@ -496,6 +499,7 @@ public struct AcousticEditAnalyzer: Sendable {
                                 startTime: start,
                                 endTime: end,
                                 label: "Filler: \(snippet)",
+                                transcriptExcerpt: snippet,
                                 confidence: min(words[index].confidence, words[index + 1].confidence),
                                 isSelected: false
                             )
@@ -515,6 +519,7 @@ public struct AcousticEditAnalyzer: Sendable {
                         startTime: word.startTime,
                         endTime: word.endTime,
                         label: "Filler: \(word.text)",
+                        transcriptExcerpt: word.text,
                         confidence: word.confidence,
                         isSelected: false
                     )
@@ -570,6 +575,7 @@ public struct AcousticEditAnalyzer: Sendable {
                                     startTime: items[i].word.startTime,
                                     endTime: cutEnd,
                                     label: "Repeated: \(snippet)",
+                                    transcriptExcerpt: snippet,
                                     confidence: avgConf,
                                     isSelected: false
                                 )
@@ -599,6 +605,7 @@ public struct AcousticEditAnalyzer: Sendable {
                             startTime: current.word.startTime,
                             endTime: current.word.endTime,
                             label: "Repeated: \(current.word.text)",
+                            transcriptExcerpt: current.word.text,
                             confidence: current.word.confidence,
                             isSelected: false
                         )

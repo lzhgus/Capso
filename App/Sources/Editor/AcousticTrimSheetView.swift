@@ -59,7 +59,7 @@ struct AcousticTrimSheetView: View {
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(.secondary)
                         Spacer()
-                        Text(String(format: "%.2fs", coordinator.acousticOptions.minPauseDuration))
+                        Text(coordinator.recordingText("%.2fs", coordinator.acousticOptions.minPauseDuration))
                             .font(.system(size: 11, design: .monospaced))
                     }
                     Slider(value: $coordinator.acousticOptions.minPauseDuration, in: 0.25...2.0, step: 0.05)
@@ -90,51 +90,72 @@ struct AcousticTrimSheetView: View {
                 .disabled(coordinator.isAnalyzingAcoustics)
             }
 
-            HStack(spacing: 14) {
-                Toggle(coordinator.recordingText("Silence Pauses"), isOn: $coordinator.acousticOptions.includeSilencePauses)
-                    .toggleStyle(.checkbox)
-                    .controlSize(.small)
-                Toggle(coordinator.recordingText("Filler Words"), isOn: $coordinator.acousticOptions.includeFillerWords)
-                    .toggleStyle(.checkbox)
-                    .controlSize(.small)
-                Toggle(coordinator.recordingText("Repeated Takes"), isOn: $coordinator.acousticOptions.includeRepeatedTakes)
-                    .toggleStyle(.checkbox)
-                    .controlSize(.small)
-
-                Spacer()
-
-                Button(coordinator.recordingText("Select All")) {
-                    for idx in coordinator.acousticCandidates.indices {
-                        coordinator.acousticCandidates[idx].isSelected = true
+            if coordinator.project.ownsSourceFile {
+                ViewThatFits(in: .horizontal) {
+                    filterRow
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 14) { filters }
+                        HStack(spacing: 14) { selectionActions }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .buttonStyle(.plain)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Color.accentColor)
-
-                Button(coordinator.recordingText("Pauses Only")) {
-                    for idx in coordinator.acousticCandidates.indices {
-                        coordinator.acousticCandidates[idx].isSelected =
-                            coordinator.acousticCandidates[idx].kind == .silencePause
-                    }
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.secondary)
-
-                Button("None") {
-                    for idx in coordinator.acousticCandidates.indices {
-                        coordinator.acousticCandidates[idx].isSelected = false
-                    }
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.secondary)
+            } else {
+                filterRow
             }
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 10)
         .background(Color.white.opacity(0.03))
+    }
+
+    private var filterRow: some View {
+        HStack(spacing: 14) {
+            filters
+            Spacer()
+            selectionActions
+        }
+    }
+
+    @ViewBuilder private var filters: some View {
+        Toggle(coordinator.recordingText("Silence Pauses"), isOn: $coordinator.acousticOptions.includeSilencePauses)
+            .toggleStyle(.checkbox)
+            .controlSize(.small)
+        Toggle(coordinator.recordingText("Filler Words"), isOn: $coordinator.acousticOptions.includeFillerWords)
+            .toggleStyle(.checkbox)
+            .controlSize(.small)
+        Toggle(coordinator.recordingText("Repeated Takes"), isOn: $coordinator.acousticOptions.includeRepeatedTakes)
+            .toggleStyle(.checkbox)
+            .controlSize(.small)
+    }
+
+    @ViewBuilder private var selectionActions: some View {
+        Button(coordinator.recordingText("Select All")) {
+            for idx in coordinator.acousticCandidates.indices {
+                coordinator.acousticCandidates[idx].isSelected = true
+            }
+        }
+        .buttonStyle(.plain)
+        .font(.system(size: 11, weight: .medium))
+        .foregroundStyle(Color.accentColor)
+
+        Button(coordinator.recordingText("Pauses Only")) {
+            for idx in coordinator.acousticCandidates.indices {
+                coordinator.acousticCandidates[idx].isSelected =
+                    coordinator.acousticCandidates[idx].kind == .silencePause
+            }
+        }
+        .buttonStyle(.plain)
+        .font(.system(size: 11, weight: .medium))
+        .foregroundStyle(.secondary)
+
+        Button("None") {
+            for idx in coordinator.acousticCandidates.indices {
+                coordinator.acousticCandidates[idx].isSelected = false
+            }
+        }
+        .buttonStyle(.plain)
+        .font(.system(size: 11, weight: .medium))
+        .foregroundStyle(.secondary)
     }
 
     private var candidateList: some View {
@@ -191,14 +212,16 @@ struct AcousticTrimSheetView: View {
                             VStack(alignment: .leading, spacing: 1) {
                                 Text("\(coordinator.formatTime(candidate.startTime)) → \(coordinator.formatTime(candidate.endTime))")
                                     .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                                Text(candidate.label)
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(.secondary)
+                                if let detail = coordinator.project.ownsSourceFile ? candidate.transcriptExcerpt : candidate.label {
+                                    Text(detail)
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(.secondary)
+                                }
                             }
 
                             Spacer()
 
-                            Text(String(format: "-%.2fs", candidate.duration))
+                            Text(coordinator.recordingText("%.2fs", -candidate.duration))
                                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(.orange)
 

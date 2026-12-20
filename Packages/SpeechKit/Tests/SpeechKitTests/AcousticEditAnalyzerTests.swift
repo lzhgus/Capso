@@ -200,6 +200,8 @@ struct AcousticEditAnalyzerTests {
         let fillers = result.candidates.filter { $0.kind == .fillerWord }
         #expect(fillers.count == 7)
         #expect(fillers.allSatisfy { !$0.isSelected })
+        #expect(fillers.compactMap(\.transcriptExcerpt) == ["嗯，", "那个", "um", "uh,", "like", "呃", "啊"])
+        #expect(fillers.first?.label == "Filler: 嗯，")
         #expect(fillers.map(\.startTime) == [0.35, 0.6, 1.3, 1.6, 1.9, 2.7, 3.0])
     }
 
@@ -235,6 +237,9 @@ struct AcousticEditAnalyzerTests {
         let repeats = result.candidates.filter { $0.kind == .repeatedTake }
         #expect(repeats.count == 3)
         #expect(repeats.allSatisfy { !$0.isSelected })
+        #expect(repeats.first?.transcriptExcerpt == "let's check")
+        #expect(repeats[1].transcriptExcerpt == "we should")
+        #expect(repeats.last?.transcriptExcerpt == "今天我们")
 
         #expect(abs(repeats[0].startTime - 0.0) < 1e-6)
         #expect(abs(repeats[0].endTime - 0.50) < 1e-6)
