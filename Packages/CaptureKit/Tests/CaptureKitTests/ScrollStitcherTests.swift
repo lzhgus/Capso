@@ -191,6 +191,70 @@ struct ScrollStitcherTests {
         #expect(released.withLock { $0 })
     }
 
+    @Test("Failed finish after in-place shrink updates capacityRows so subsequent stitch reallocates safely")
+    func finishShrinkFailureUpdatesCapacityRowsAndAllowsSafeRecovery() throws {
+        let stitcher = ScrollStitcher()
+        let released = Mutex(false)
+        stitcher.onBodyBufferReleased = { released.withLock { $0 = true } }
+
+        let initial = makeSolidFrame(width: 64, height: 100, color: .red)
+        stitcher.setInitialFrame(initial)
+        // Initial allocation over-allocates beyond 100 rows (baseline 1024).
+        #expect(stitcher.allocatedBodyCapacityRowsForTesting > 100)
+
+        // Force CGDataProvider construction to fail AFTER realloc shrinks to 100 rows.
+        stitcher.makeBodyDataProvider = { _, _, _, _ in nil }
+        #expect(stitcher.finish() == nil)
+        #expect(stitcher.hasLiveBodyBufferForTesting)
+        #expect(stitcher.allocatedBodyCapacityRowsForTesting == 100)
+        #expect(!released.withLock { $0 })
+
+        // Subsequent stitch beyond 100 rows must grow capacity rather than writing out of bounds.
+        let blue = makeSolidFrame(width: 64, height: 220, color: .blue)
+        guard case .stitched(200) = stitcher.stitch(newFrame: blue, detectedOffset: 200) else {
+            Issue.record("Expected stitched(200) after failed finish shrink")
+            return
+        }
+        #expect(stitcher.totalHeight == 300)
+        #expect(stitcher.allocatedBodyCapacityRowsForTesting >= 300)
+
+        // Restore real provider and verify finish succeeds cleanly with single release.
+        stitcher.makeBodyDataProvider = { info, data, size, releaseData in
+            CGDataProvider(dataInfo: info, data: data, size: size, releaseData: releaseData)
+        }
+        do {
+            let finalImage = try #require(stitcher.finish())
+            #expect(finalImage.height == 300)
+            #expect(classify(samplePixel(finalImage, x: 32, y: 299)) == .red)
+            #expect(classify(samplePixel(finalImage, x: 32, y: 0)) == .blue)
+            #expect(!released.withLock { $0 })
+        }
+        #expect(released.withLock { $0 })
+    }
+
+    @Test("finish freezes previewImage with sticky footer before clearing lastFrame")
+    func finishPreservesStickyFooterInPostFinishPreviewImage() throws {
+        let stitcher = ScrollStitcher()
+        let initial = makeBandedFrame(width: 64, topHeight: 80, topColor: .red, bottomHeight: 20, bottomColor: .yellow)
+        stitcher.setInitialFrame(initial)
+        stitcher.setFooterHeight(20)
+
+        let next = makeBandedFrame(width: 64, topHeight: 80, topColor: .blue, bottomHeight: 20, bottomColor: .yellow)
+        guard case .stitched(40) = stitcher.stitch(newFrame: next, detectedOffset: 40) else {
+            Issue.record("Expected stitched(40)")
+            return
+        }
+
+        // Deliberately do NOT read stitcher.previewImage prior to finish().
+        let finished = try #require(stitcher.finish())
+        #expect(finished.height == 140)
+
+        // Post-finish previewImage must still include the yellow sticky footer.
+        let postFinishPreview = try #require(stitcher.previewImage)
+        #expect(classify(samplePixel(postFinishPreview, x: postFinishPreview.width / 2, y: postFinishPreview.height - 1)) == .red)
+        #expect(classify(samplePixel(postFinishPreview, x: postFinishPreview.width / 2, y: 0)) == .yellow)
+    }
+
     private func makeSolidFrame(width: Int, height: Int, color: RowColor) -> CGImage {
         let context = CGContext(
             data: nil,

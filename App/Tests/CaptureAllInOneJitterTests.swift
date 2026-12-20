@@ -527,6 +527,109 @@ final class CaptureAllInOneJitterTests: XCTestCase {
         XCTAssertTrue(session.textRegions.isEmpty, "Invalidated session must ignore late OCR completions")
     }
 
+    // MARK: - SPEC-7: Same-image rapid OCR restart A/B must not clear each other's task handle
+
+    func testHighlighterOCRSameImageRapidToggleDoesNotClearReplacementTaskHandle() async throws {
+        let image = try makeImage(width: 200, height: 120)
+        let regionA = [CGRect(x: 0.1, y: 0.1, width: 0.2, height: 0.1)]
+        let regionB = [CGRect(x: 0.6, y: 0.6, width: 0.2, height: 0.1)]
+
+        let continuations = Mutex<[CheckedContinuation<[CGRect], Error>]>([])
+        let session = AllInOneAnnotationSession(
+            sourceImage: image,
+            displayScale: 1.0,
+            recognizeTextRegions: { _ in
+                try await withCheckedThrowingContinuation { cont in
+                    continuations.withLock { $0.append(cont) }
+                }
+            }
+        )
+        defer { session.invalidate() }
+
+        // Start OCR task A on image.
+        session.switchTool(.highlighter)
+        for _ in 0..<20 where continuations.withLock({ $0.count < 1 }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(session.hasActiveOCRTaskForTesting)
+
+        // Rapidly switch away (cancels A) and back to highlighter on the SAME image (starts B).
+        session.switchTool(.rectangle)
+        session.switchTool(.highlighter)
+        for _ in 0..<20 where continuations.withLock({ $0.count < 2 }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(session.hasActiveOCRTaskForTesting)
+
+        // Task A finishes late with an error (CancellationError) -> must NOT clear task B's handle.
+        let contA = continuations.withLock { $0[0] }
+        contA.resume(throwing: CancellationError())
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertTrue(session.hasActiveOCRTaskForTesting, "Cancelled task A must not clear task B's ocrTask handle")
+        XCTAssertTrue(session.textRegions.isEmpty)
+
+        // Switching to another tool and back starts a third task C; late success of B must not clear C or overwrite.
+        session.switchTool(.arrow)
+        session.switchTool(.highlighter)
+        for _ in 0..<20 where continuations.withLock({ $0.count < 3 }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(session.hasActiveOCRTaskForTesting)
+
+        let contB = continuations.withLock { $0[1] }
+        contB.resume(returning: regionA)
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertTrue(session.hasActiveOCRTaskForTesting, "Stale task B success must not clear task C's ocrTask handle")
+        XCTAssertTrue(session.textRegions.isEmpty)
+
+        // Completing active task C populates regions and clears ocrTask.
+        let contC = continuations.withLock { $0[2] }
+        contC.resume(returning: regionB)
+        for _ in 0..<30 where session.textRegions != regionB {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(session.textRegions, regionB)
+        XCTAssertFalse(session.hasActiveOCRTaskForTesting)
+    }
+
+    // MARK: - SPEC-9: All-in-One tool switch/deactivate refreshes canvas when clearing selection
+
+    func testSwitchToolAndDeactivateToolRefreshCanvasWhenClearingSelection() throws {
+        let image = try makeImage(width: 400, height: 300)
+        let session = AllInOneAnnotationSession(sourceImage: image, displayScale: 1.0)
+        defer { session.invalidate() }
+
+        let rectObj = RectangleObject(rect: CGRect(x: 40, y: 40, width: 100, height: 60))
+        session.document.addObject(rectObj)
+        session.document.selectObject(id: rectObj.id)
+        XCTAssertEqual(session.document.selectedObjectID, rectObj.id)
+
+        let triggerBeforeSwitch = session.refreshTrigger
+        session.switchTool(.arrow)
+        XCTAssertNil(session.document.selectedObjectID)
+        XCTAssertEqual(
+            session.refreshTrigger,
+            triggerBeforeSwitch + 1,
+            "Clearing a live selection on switchTool must invalidate the canvas to erase handles"
+        )
+
+        // Switching tools when nothing is selected should not trigger a redundant refresh.
+        let triggerNoSelection = session.refreshTrigger
+        session.switchTool(.ellipse)
+        XCTAssertEqual(session.refreshTrigger, triggerNoSelection)
+
+        // Re-select and deactivate tool -> must clear selection and bump refreshTrigger.
+        session.document.selectObject(id: rectObj.id)
+        let triggerBeforeDeactivate = session.refreshTrigger
+        session.deactivateTool()
+        XCTAssertNil(session.document.selectedObjectID)
+        XCTAssertEqual(
+            session.refreshTrigger,
+            triggerBeforeDeactivate + 1,
+            "Clearing a live selection on deactivateTool must invalidate the canvas to erase handles"
+        )
+    }
+
     // MARK: - Helpers
 
     private func makeImage(width: Int, height: Int) throws -> CGImage {

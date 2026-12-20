@@ -73,11 +73,25 @@ final class CaptureCoordinator {
             || isOpeningSubtitles
     }
 
-    var lastCaptureResult: CaptureResult?
+    struct LastCaptureMetadata: Equatable, Sendable {
+        let mode: CaptureMode
+        let captureRect: CGRect
+        let pixelSize: CGSize
+    }
+
+    private(set) var lastCaptureMetadata: LastCaptureMetadata?
     var ocrCoordinator: OCRCoordinator?
     var translationCoordinator: TranslationCoordinator?
     var recordingCoordinator: RecordingCoordinator?
     var shareCoordinator: ShareCoordinator?
+
+    private func recordLastCaptureMetadata(for result: CaptureResult) {
+        lastCaptureMetadata = LastCaptureMetadata(
+            mode: result.mode,
+            captureRect: result.captureRect,
+            pixelSize: CGSize(width: result.image.width, height: result.image.height)
+        )
+    }
 
     /// Post-capture action override. When set, ignores Settings toggles.
     private(set) var pendingAction: PostCaptureAction = .default
@@ -828,7 +842,7 @@ final class CaptureCoordinator {
                         ) {
                             throw CocoaError(.fileWriteUnknown)
                         }
-                        self.lastCaptureResult = result
+                        self.recordLastCaptureMetadata(for: result)
                     }
                 }
                 subtitleWindow = window
@@ -2608,7 +2622,7 @@ final class CaptureCoordinator {
         }
     ) -> Task<Void, Never> {
         if imagePreparation == nil {
-            lastCaptureResult = result
+            recordLastCaptureMetadata(for: result)
         }
 
         if settings.playShutterSound, action.playsShutterSound {
@@ -2658,7 +2672,8 @@ final class CaptureCoordinator {
 
         let deliveryConfig = currentDeliveryConfiguration()
         let showPreview = settings.screenshotShowPreview
-        let shouldAutoUpload = settings.cloudShareAutoUploadEnabled && shareCoordinator != nil
+        let activeShareCoordinator = shareCoordinator
+        let shouldAutoUpload = settings.cloudShareAutoUploadEnabled && activeShareCoordinator != nil
         let targetDisplayScale = previewStack.targetScreen(for: result.displayID)?.backingScaleFactor ?? 2
         let pasteboard = capturePasteboard
         let willWriteClipboard = action == .clipboard || action == .default
@@ -2699,7 +2714,7 @@ final class CaptureCoordinator {
             }.value
 
             if imagePreparation != nil {
-                self.lastCaptureResult = preparedResult
+                self.recordLastCaptureMetadata(for: preparedResult)
             }
 
             switch action {
@@ -2754,7 +2769,7 @@ final class CaptureCoordinator {
                 }
             case .share:
                 self.logDiagnostic("Cloud Share capture completed mode=\(outputResult.mode) displayID=\(outputResult.displayID)")
-                if let coord = self.shareCoordinator {
+                if let coord = activeShareCoordinator {
                     await self.performShareAfterCapture(result: outputResult, coord: coord)
                 } else {
                     self.logDiagnostic("Cloud Share capture completed but coordinator is nil")
@@ -2772,6 +2787,7 @@ final class CaptureCoordinator {
                         for: outputResult,
                         captureID: captureID,
                         autoUpload: shouldAutoUpload,
+                        shareCoordinator: activeShareCoordinator,
                         preferredFileURL: nil,
                         pasteboard: pasteboard,
                         animationSourceFrame: self.quickAccessAnimationSourceFrame(for: outputResult),
@@ -2809,7 +2825,7 @@ final class CaptureCoordinator {
                         to: pasteboard,
                         request: clipboardRequest
                     )
-                    if shouldAutoUpload, let coord = self.shareCoordinator {
+                    if shouldAutoUpload, let coord = activeShareCoordinator {
                         await self.performShareAfterCapture(
                             result: outputResult,
                             coord: coord
@@ -2849,7 +2865,8 @@ final class CaptureCoordinator {
             ? timestampedResultIfNeeded(result)
             : result
         let outputResult = beautifiedResultIfNeeded(timestamped, action: action)
-        lastCaptureResult = result
+        let activeShareCoordinator = shareCoordinator
+        recordLastCaptureMetadata(for: result)
 
         if settings.playShutterSound, action.playsShutterSound {
             Self.shutterSound?.stop()
@@ -2879,7 +2896,7 @@ final class CaptureCoordinator {
         case .share:
             // Skip Quick Access and upload in the background.
             logDiagnostic("Cloud Share capture completed mode=\(outputResult.mode) displayID=\(outputResult.displayID)")
-            if let coord = shareCoordinator {
+            if let coord = activeShareCoordinator {
                 Task { await self.performShareAfterCapture(result: outputResult, coord: coord) }
             } else {
                 logDiagnostic("Cloud Share capture completed but coordinator is nil")
@@ -2889,7 +2906,7 @@ final class CaptureCoordinator {
                 )
             }
         case .default:
-            let shouldAutoUpload = settings.cloudShareAutoUploadEnabled && shareCoordinator != nil
+            let shouldAutoUpload = settings.cloudShareAutoUploadEnabled && activeShareCoordinator != nil
             let delivery = applyDefaultPostCaptureActions(
                 outputResult,
                 captureID: captureID,
@@ -2900,6 +2917,7 @@ final class CaptureCoordinator {
                     for: outputResult,
                     captureID: captureID,
                     autoUpload: shouldAutoUpload,
+                    shareCoordinator: activeShareCoordinator,
                     preferredFileURL: delivery.savedFileURL,
                     animationSourceFrame: quickAccessAnimationSourceFrame(for: outputResult),
                     isAutoSavePending: delivery.saveFailure != nil
@@ -2907,7 +2925,7 @@ final class CaptureCoordinator {
                 if let failure = delivery.saveFailure {
                     window.finishAutoSave(url: nil, failureReason: failure)
                 }
-            } else if shouldAutoUpload, let coord = shareCoordinator {
+            } else if shouldAutoUpload, let coord = activeShareCoordinator {
                 Task {
                     await self.performShareAfterCapture(
                         result: outputResult,
@@ -2942,6 +2960,7 @@ final class CaptureCoordinator {
         for result: CaptureResult,
         captureID: UUID,
         autoUpload: Bool,
+        shareCoordinator frozenShareCoordinator: ShareCoordinator?? = nil,
         preferredFileURL: URL? = nil,
         pasteboard: NSPasteboard = .general,
         animationSourceFrame: NSRect? = nil,
@@ -2957,11 +2976,12 @@ final class CaptureCoordinator {
         }
 
         let previewScreen = previewStack.targetScreen(for: result.displayID)
+        let resolvedShareCoordinator = frozenShareCoordinator ?? shareCoordinator
         let window = QuickAccessWindow(
             result: result,
             settings: settings,
             screen: previewScreen,
-            shareCoordinator: shareCoordinator,
+            shareCoordinator: resolvedShareCoordinator,
             autoUpload: autoUpload,
             precomputedThumbnail: precomputedThumbnail,
             preferredFileURL: preferredFileURL,

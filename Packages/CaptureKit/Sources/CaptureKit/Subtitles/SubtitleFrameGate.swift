@@ -9,6 +9,14 @@ import Foundation
 /// are identical, and periodically forces a recheck to guard against missed
 /// subtitle transitions.
 public struct SubtitleFrameGate: Sendable {
+    public struct Evaluation: Sendable {
+        public let shouldRecognize: Bool
+        fileprivate let pixels: [UInt8]?
+        fileprivate let width: Int
+        fileprivate let height: Int
+        fileprivate let wasIdentical: Bool
+    }
+
     private static let bitmapInfo: UInt32 =
         CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
 
@@ -45,12 +53,19 @@ public struct SubtitleFrameGate: Sendable {
         consecutiveIdenticalFrames = 0
     }
 
-    /// Returns `true` when the subtitle band should be sent to OCR, or `false`
-    /// when its pixels are identical to the previous recognized sample (unless
-    /// the periodic forced recheck threshold has been reached).
-    public mutating func shouldRecognize(_ bandCrop: CGImage) -> Bool {
+    /// Compares `bandCrop` against the last committed subtitle band without
+    /// advancing `previousPixels`. Callers must call `commit(_:)` only after
+    /// OCR, compact strip creation, and stack append have all completed so a
+    /// cancelled or failed pass never suppresses the same subtitle on retry.
+    public mutating func evaluate(_ bandCrop: CGImage) -> Evaluation {
         guard let dimensions = rasterize(bandCrop, into: &scratchPixels) else {
-            return true
+            return Evaluation(
+                shouldRecognize: true,
+                pixels: nil,
+                width: 0,
+                height: 0,
+                wasIdentical: false
+            )
         }
 
         if dimensions.width == lastWidth,
@@ -66,20 +81,60 @@ public struct SubtitleFrameGate: Sendable {
                 }
             }
             if identical {
-                consecutiveIdenticalFrames += 1
-                if forceRecheckInterval > 0, consecutiveIdenticalFrames >= forceRecheckInterval {
-                    consecutiveIdenticalFrames = 0
-                    return true
+                if forceRecheckInterval > 0, consecutiveIdenticalFrames + 1 >= forceRecheckInterval {
+                    // Defer resetting the recheck counter until commit so a
+                    // cancelled recheck retries on the next identical frame.
+                    return Evaluation(
+                        shouldRecognize: true,
+                        pixels: nil,
+                        width: dimensions.width,
+                        height: dimensions.height,
+                        wasIdentical: true
+                    )
                 }
-                return false
+                consecutiveIdenticalFrames += 1
+                return Evaluation(
+                    shouldRecognize: false,
+                    pixels: nil,
+                    width: dimensions.width,
+                    height: dimensions.height,
+                    wasIdentical: true
+                )
             }
         }
 
-        swap(&previousPixels, &scratchPixels)
-        lastWidth = dimensions.width
-        lastHeight = dimensions.height
-        consecutiveIdenticalFrames = 0
-        return true
+        return Evaluation(
+            shouldRecognize: true,
+            pixels: scratchPixels,
+            width: dimensions.width,
+            height: dimensions.height,
+            wasIdentical: false
+        )
+    }
+
+    /// Advances the gate baseline after an evaluation's OCR + append pipeline
+    /// completes.
+    public mutating func commit(_ evaluation: Evaluation) {
+        guard evaluation.shouldRecognize else { return }
+        if let pixels = evaluation.pixels {
+            previousPixels = pixels
+            lastWidth = evaluation.width
+            lastHeight = evaluation.height
+            consecutiveIdenticalFrames = 0
+        } else if evaluation.wasIdentical {
+            consecutiveIdenticalFrames = 0
+        } else {
+            reset()
+        }
+    }
+
+    /// Single-step convenience for callers that immediately commit the frame.
+    public mutating func shouldRecognize(_ bandCrop: CGImage) -> Bool {
+        let evaluation = evaluate(bandCrop)
+        if evaluation.shouldRecognize {
+            commit(evaluation)
+        }
+        return evaluation.shouldRecognize
     }
 
     private func rasterize(_ bandCrop: CGImage, into buffer: inout [UInt8]) -> (width: Int, height: Int)? {

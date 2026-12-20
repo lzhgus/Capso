@@ -73,6 +73,7 @@ public final class ScrollCaptureController: @unchecked Sendable {
 
     public var currentMergedImage: CGImage? { stitcher.mergedImage }
     public var currentPreviewImage: CGImage? { stitcher.previewImage }
+    internal var lockedFixedRegionsForTesting: FixedRegions? { fixedRegions }
 
     public init(config: ScrollCaptureConfig, frameProvider: (@Sendable () async -> CGImage?)? = nil) {
         self.config = config
@@ -149,27 +150,40 @@ public final class ScrollCaptureController: @unchecked Sendable {
                 continue
             }
 
-            if fixedRegions == nil {
-                let regions = FixedRegions.detect(
-                    frame1: shotA!,
-                    data1: shotAData,
-                    frame2: shotB,
-                    data2: dataB
-                )
-                fixedRegions = regions
-                stitcher.setFooterHeight(regions.footer)
-                shotACropped = nil
-            }
+            // Defer locking sticky header/footer until a real downward scroll
+            // (offset >= 3) is confirmed so pre-scroll cursor blinks or clock
+            // ticks cannot permanently freeze bogus fixed regions.
+            let candidateRegions = fixedRegions ?? FixedRegions.detect(
+                frame1: shotA!,
+                data1: shotAData,
+                frame2: shotB,
+                data2: dataB
+            )
 
-            guard let regions = fixedRegions,
-                  let area = regions.scrollingArea(in: shotA!) else { continue }
-            if shotACropped == nil {
-                shotACropped = shotA!.cropping(to: area)
+            guard let area = candidateRegions.scrollingArea(in: shotA!) else { continue }
+            let croppedA: CGImage
+            if fixedRegions != nil, let cached = shotACropped {
+                croppedA = cached
+            } else {
+                guard let fresh = shotA!.cropping(to: area) else { continue }
+                if fixedRegions != nil {
+                    shotACropped = fresh
+                }
+                croppedA = fresh
             }
-            guard let croppedA = shotACropped,
-                  let croppedB = shotB.cropping(to: area),
+            guard let croppedB = shotB.cropping(to: area),
                   let offset = Self.verticalOffset(croppedEarlier: croppedA, croppedLater: croppedB),
                   offset >= 3 else { continue }
+
+            if fixedRegions == nil {
+                let effectiveFooter = (candidateRegions.footer > 0 && candidateRegions.footer < shotB.height)
+                    ? candidateRegions.footer
+                    : 0
+                guard offset < shotB.height - effectiveFooter else { continue }
+                fixedRegions = candidateRegions
+                stitcher.setFooterHeight(candidateRegions.footer)
+                shotACropped = croppedA
+            }
 
             switch stitcher.stitch(newFrame: shotB, detectedOffset: offset) {
             case .stitched:

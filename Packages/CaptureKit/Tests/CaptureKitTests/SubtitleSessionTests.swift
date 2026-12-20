@@ -235,6 +235,131 @@ struct SubtitleSessionTests {
         #expect(afterSeekCalls == 1)
     }
 
+    @Test("SubtitleFrameGate two-phase evaluation never advances baseline until commit")
+    func testSubtitleFrameGateTwoPhaseDoesNotAdvanceUntilCommit() throws {
+        var gate = SubtitleFrameGate(forceRecheckInterval: 2)
+        let bandA = makePaddedImage(width: 17, height: 8, paddingBytesPerRow: 12, shade: 40, paddingByte: 0xAA)
+        let bandB = makePaddedImage(width: 17, height: 8, paddingBytesPerRow: 12, shade: 180, paddingByte: 0x55)
+
+        gate.seed(with: bandA)
+
+        // Evaluating bandB without committing must keep baseline on bandA.
+        let evalB1 = gate.evaluate(bandB)
+        #expect(evalB1.shouldRecognize)
+        let evalB2 = gate.evaluate(bandB)
+        #expect(evalB2.shouldRecognize, "Uncommitted evaluation must not suppress subsequent identical frames of B")
+
+        // bandA still matches the uncommitted baseline (1st identical -> skip).
+        let evalA1 = gate.evaluate(bandA)
+        #expect(!evalA1.shouldRecognize)
+        // 2nd identical hits forced recheck without committing yet.
+        let evalA2 = gate.evaluate(bandA)
+        #expect(evalA2.shouldRecognize)
+        // If forced recheck is cancelled before commit, next identical frame still triggers recheck.
+        let evalA3 = gate.evaluate(bandA)
+        #expect(evalA3.shouldRecognize)
+        gate.commit(evalA3)
+        // Once committed, recheck counter resets so next identical frame skips.
+        #expect(!gate.evaluate(bandA).shouldRecognize)
+
+        // Committing evalB2 advances baseline to bandB.
+        gate.commit(evalB2)
+        #expect(!gate.evaluate(bandB).shouldRecognize)
+        #expect(gate.evaluate(bandA).shouldRecognize)
+    }
+
+    @Test("Cancelling automatic scan before commit does not skip a short subtitle on restart")
+    func testCancelledScanBeforeCommitDoesNotSkipShortSubtitleOnRestart() async throws {
+        let frameA = makeFrame(0.2)
+        let frameB = makeFrame(0.8)
+        var step = 0
+        let source = SubtitleSource(duration: nil, frameInterval: 0) { _ in
+            step += 1
+            return frameB
+        }
+        let session = try await SubtitleSession(source: source, firstFrame: frameA)
+
+        // First scan cancels inside recognize(B) before compact strip/append can commit.
+        var firstScanOCRCalls = 0
+        let cancelledScan = Task {
+            try await session.scan(frameGateForceRecheckInterval: 10) { strip in
+                firstScanOCRCalls += 1
+                let shade = NSBitmapImageRep(cgImage: strip).colorAt(x: 0, y: 0)!.redComponent
+                if shade < 0.5 { return "Line A" }
+                withUnsafeCurrentTask { $0?.cancel() }
+                return "Line B"
+            }
+        }
+        do {
+            try await cancelledScan.value
+            Issue.record("Expected first scan to cancel before committing Line B")
+        } catch is CancellationError {}
+        #expect(firstScanOCRCalls == 2)
+        #expect(session.stack.strips.isEmpty)
+
+        // Immediately restarting on the same band while B is still on screen must
+        // recognize and append B exactly once instead of skipping it.
+        let resumedScan = Task {
+            try await session.scan(frameGateForceRecheckInterval: 10) { strip in
+                let shade = NSBitmapImageRep(cgImage: strip).colorAt(x: 0, y: 0)!.redComponent
+                return shade < 0.5 ? "Line A" : "Line B"
+            }
+        }
+        for _ in 0..<40 where session.stack.strips.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        resumedScan.cancel()
+        _ = try? await resumedScan.value
+
+        #expect(session.stack.strips.count == 1)
+    }
+
+    @Test("Live scan exits promptly when subtitle band changes instead of looping forever")
+    func testLiveScanExitsWhenBandChanges() async throws {
+        let frameA = makeFrame(0.2)
+        let frameB = makeFrame(0.8)
+        var frameFetches = 0
+        let source = SubtitleSource(duration: nil, frameInterval: 0) { _ in
+            frameFetches += 1
+            return frameB
+        }
+        let session = try await SubtitleSession(source: source, firstFrame: frameA)
+        let originalBand = session.band
+        let shiftedBand = originalBand.dragged(from: 90, to: 60, previewHeight: 100)
+        #expect(shiftedBand != originalBand)
+
+        let scanTask = Task {
+            try await session.scan(frameGateForceRecheckInterval: 10) { strip in
+                let shade = NSBitmapImageRep(cgImage: strip).colorAt(x: 0, y: 0)!.redComponent
+                if shade > 0.5 {
+                    session.band = shiftedBand
+                }
+                return shade < 0.5 ? "Line A" : "Line B"
+            }
+        }
+
+        // Wait bounded time; a zombie loop would never finish on its own.
+        let exited = await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                _ = try? await scanTask.value
+                return true
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(2))
+                return false
+            }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
+        }
+        scanTask.cancel()
+        #expect(exited, "Live scan must terminate when session.band changes")
+        #expect(session.stack.strips.isEmpty, "Frame processed under superseded band must not append")
+        let fetchesAtExit = frameFetches
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(frameFetches == fetchesAtExit)
+    }
+
     private func makePaddedImage(
         width: Int,
         height: Int,

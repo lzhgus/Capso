@@ -252,8 +252,8 @@ final class LongCaptureOverlayTests: XCTestCase {
         XCTAssertFalse(coordinator.isCaptureSelectionActive)
         XCTAssertEqual(overlay.model.phase, .closed)
         XCTAssertFalse(overlay.model.canUseAppendShortcut)
-        XCTAssertEqual(coordinator.lastCaptureResult?.mode, .subtitles)
-        XCTAssertEqual(coordinator.lastCaptureResult?.captureRect, CGRect(
+        XCTAssertEqual(coordinator.lastCaptureMetadata?.mode, .subtitles)
+        XCTAssertEqual(coordinator.lastCaptureMetadata?.captureRect, CGRect(
             x: rect.minX, y: screen.frame.height - rect.maxY, width: rect.width, height: rect.height
         ))
     }
@@ -472,7 +472,7 @@ final class LongCaptureOverlayTests: XCTestCase {
         XCTAssertNil(coordinator.longCaptureOverlay)
         let replacement = try openScroll(on: coordinator)
         try await waitUntil { worker == nil }
-        XCTAssertNil(coordinator.lastCaptureResult)
+        XCTAssertNil(coordinator.lastCaptureMetadata)
         XCTAssertTrue(coordinator.longCaptureOverlay === replacement)
         XCTAssertEqual(replacement.model.phase, .ready)
         XCTAssertFalse(first.handlesKey(53))
@@ -481,8 +481,8 @@ final class LongCaptureOverlayTests: XCTestCase {
         try await waitUntil { replacement.model.frameCount == 1 }
         replacement.model.finish()
         try await waitUntil { coordinator.longCaptureOverlay == nil }
-        XCTAssertEqual(coordinator.lastCaptureResult?.mode, .scrolling)
-        XCTAssertEqual(coordinator.lastCaptureResult?.image.height, image.height)
+        XCTAssertEqual(coordinator.lastCaptureMetadata?.mode, .scrolling)
+        XCTAssertEqual(coordinator.lastCaptureMetadata?.pixelSize.height, CGFloat(image.height))
         XCTAssertFalse(coordinator.isCaptureSelectionActive)
     }
 
@@ -516,11 +516,11 @@ final class LongCaptureOverlayTests: XCTestCase {
         XCTAssertTrue(coordinator.longCaptureOverlay === replacement)
         XCTAssertEqual(replacement.model.phase, .capturing)
         XCTAssertNil(replacement.model.previewImage)
-        XCTAssertNil(coordinator.lastCaptureResult)
+        XCTAssertNil(coordinator.lastCaptureMetadata)
 
         try await waitUntil { callbacks.withLock { $0.count == 2 } }
         for callback in callbacks.withLock({ $0 }) { callback() }
-        XCTAssertEqual(coordinator.lastCaptureResult?.mode, .scrolling)
+        XCTAssertEqual(coordinator.lastCaptureMetadata?.mode, .scrolling)
         XCTAssertNil(coordinator.longCaptureOverlay)
     }
 
@@ -532,7 +532,7 @@ final class LongCaptureOverlayTests: XCTestCase {
         overlay.model.start()
         try await waitUntil { coordinator.longCaptureOverlay == nil }
         XCTAssertEqual(overlay.model.phase, .closed)
-        XCTAssertNil(coordinator.lastCaptureResult)
+        XCTAssertNil(coordinator.lastCaptureMetadata)
         XCTAssertFalse(coordinator.isCaptureSelectionActive)
     }
 }

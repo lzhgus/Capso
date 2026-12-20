@@ -802,7 +802,10 @@ final class AllInOneAnnotationSession: ObservableObject {
     private var recognizedTextVersion: UInt64?
     private var cachedRecognizedRegions: [CGRect] = []
     private var ocrTask: Task<Void, Never>?
+    private var ocrRequestID: UInt64 = 0
     private var isInvalidated = false
+
+    var hasActiveOCRTaskForTesting: Bool { ocrTask != nil }
 
     var isColorPopoverPresented = false
     var isSizePopoverPresented = false
@@ -1074,6 +1077,15 @@ final class AllInOneAnnotationSession: ObservableObject {
         switchTool(tool)
     }
 
+    private func clearSelectionIfNeeded() {
+        let hadSelection = document.selectedObjectID != nil || selectedObjectID != nil
+        document.clearSelection()
+        selectedObjectID = nil
+        if hadSelection {
+            refreshTrigger &+= 1
+        }
+    }
+
     func deactivateTool() {
         if let activeTool, activeTool != .text, activeTool != .select {
             persistWidth(lineWidth, for: activeTool)
@@ -1081,8 +1093,7 @@ final class AllInOneAnnotationSession: ObservableObject {
         if isEditingText {
             commitEditingTrigger += 1
         }
-        document.clearSelection()
-        selectedObjectID = nil
+        clearSelectionIfNeeded()
         showsColorPopover = false
         showsSizePopover = false
         detachColorPanel(orderOutIfElevated: true)
@@ -1093,8 +1104,7 @@ final class AllInOneAnnotationSession: ObservableObject {
     }
 
     func switchTool(_ newTool: AnnotationTool) {
-        document.clearSelection()
-        selectedObjectID = nil
+        clearSelectionIfNeeded()
         if let previous = activeTool, previous != .text, previous != .select {
             persistWidth(lineWidth, for: previous)
         }
@@ -1171,6 +1181,7 @@ final class AllInOneAnnotationSession: ObservableObject {
     }
 
     private func cancelTextRecognitionTask() {
+        ocrRequestID &+= 1
         ocrTask?.cancel()
         ocrTask = nil
     }
@@ -1185,6 +1196,8 @@ final class AllInOneAnnotationSession: ObservableObject {
         }
         guard ocrTask == nil else { return }
 
+        ocrRequestID &+= 1
+        let requestID = ocrRequestID
         let targetVersion = sourceImageVersion
         let image = canvasGeometry.sourceImage
         let recognize = recognizeTextRegions
@@ -1195,6 +1208,7 @@ final class AllInOneAnnotationSession: ObservableObject {
                 guard !Task.isCancelled,
                       let self,
                       !self.isInvalidated,
+                      self.ocrRequestID == requestID,
                       self.sourceImageVersion == targetVersion else {
                     return
                 }
@@ -1205,7 +1219,11 @@ final class AllInOneAnnotationSession: ObservableObject {
                     self.textRegions = regions
                 }
             } catch {
-                guard let self, self.sourceImageVersion == targetVersion else { return }
+                guard let self,
+                      self.ocrRequestID == requestID,
+                      self.sourceImageVersion == targetVersion else {
+                    return
+                }
                 self.ocrTask = nil
             }
         }
@@ -1443,7 +1461,6 @@ private struct AllInOneAnnotationCanvasView: View {
             usesTransparentBackdrop: true,
             onDocumentChanged: { session.markChanged() },
             onSwitchToSelect: {
-                session.document.clearSelection()
                 session.switchTool(.select)
             },
             onTextEditingStarted: { fontSize, hasFill, hasOutline, hasStroke in

@@ -2,6 +2,7 @@
 import AppKit
 import CaptureKit
 import SharedKit
+import Synchronization
 
 enum SmartSelection {
     case screenshot
@@ -54,22 +55,45 @@ struct EventMonitorRegistrar {
 }
 
 /// Owns an `NSEvent` monitor token and guarantees `remove` is invoked at most once.
-@MainActor
-final class OwnedEventMonitor {
-    private var token: Any?
-    private let removeMonitor: (Any) -> Void
-
-    init(token: Any?, remove: @escaping (Any) -> Void) {
-        self.token = token
-        self.removeMonitor = remove
+/// If dropped without explicit `invalidate()`, `deinit` removes the residual monitor
+/// on the main thread while preserving single ownership.
+final class OwnedEventMonitor: @unchecked Sendable {
+    private struct RemovalPayload: @unchecked Sendable {
+        let token: Any
+        let remove: (Any) -> Void
     }
 
-    var isActive: Bool { token != nil }
+    private let payload: Mutex<RemovalPayload?>
 
+    init(token: Any?, remove: @escaping (Any) -> Void) {
+        self.payload = Mutex(token.map { RemovalPayload(token: $0, remove: remove) })
+    }
+
+    var isActive: Bool {
+        payload.withLock { $0 != nil }
+    }
+
+    @MainActor
     func invalidate() {
-        guard let token else { return }
-        self.token = nil
-        removeMonitor(token)
+        guard let taken = payload.withLock({ state -> RemovalPayload? in
+            defer { state = nil }
+            return state
+        }) else { return }
+        taken.remove(taken.token)
+    }
+
+    deinit {
+        guard let taken = payload.withLock({ state -> RemovalPayload? in
+            defer { state = nil }
+            return state
+        }) else { return }
+        if Thread.isMainThread {
+            taken.remove(taken.token)
+        } else {
+            DispatchQueue.main.async {
+                taken.remove(taken.token)
+            }
+        }
     }
 }
 

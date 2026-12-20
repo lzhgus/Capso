@@ -33,17 +33,16 @@ public final class SubtitleSession {
             gate.seed(with: crop)
         }
 
-        func shouldRecognize(_ crop: CGImage) -> Bool {
-            gate.shouldRecognize(crop)
+        func evaluate(_ crop: CGImage) -> SubtitleFrameGate.Evaluation {
+            gate.evaluate(crop)
         }
 
-        func reset() {
-            gate.reset()
+        func commit(_ evaluation: SubtitleFrameGate.Evaluation) {
+            gate.commit(evaluation)
         }
     }
 
     @ObservationIgnored private var lastCue: (rows: Range<Int>, cue: Cue)?
-    @ObservationIgnored private var gateState: (rows: Range<Int>, interval: Int, runner: GateRunner)?
     @ObservationIgnored private var sessionVersion: UInt64 = 0
 
     public init(source: SubtitleSource, firstFrame: CGImage? = nil) async throws {
@@ -100,7 +99,6 @@ public final class SubtitleSession {
     }
 
     private func invalidateFrameGate() {
-        gateState = nil
         sessionVersion &+= 1
     }
 
@@ -115,57 +113,46 @@ public final class SubtitleSession {
         let scanVersion = sessionVersion
         try Task.checkCancellation()
 
-        let gateRunner: GateRunner
-        if let existing = gateState,
-           existing.rows == rows,
-           existing.interval == frameGateForceRecheckInterval {
-            gateRunner = existing.runner
-        } else {
-            let runner = GateRunner(forceRecheckInterval: frameGateForceRecheckInterval)
-            gateState = (rows, frameGateForceRecheckInterval, runner)
-            gateRunner = runner
-        }
+        // Each scan owns an independent two-phase frame gate so a cancelled or
+        // failed pass can never poison a subsequent scan's baseline.
+        let gateRunner = GateRunner(forceRecheckInterval: frameGateForceRecheckInterval)
 
         var detector: SubtitleDetector
         switch lastCue?.rows == rows ? lastCue?.cue : nil {
         case .automatic(let saved):
             detector = saved
         case .manual(let strip):
-            detector = SubtitleDetector(previous: try await recognize(strip))
+            let baselineText = try await recognize(strip)
+            try Task.checkCancellation()
+            guard sessionVersion == scanVersion, band.rows == rows else { return }
+            detector = SubtitleDetector(previous: baselineText)
             await gateRunner.seed(with: strip)
         case nil:
             let previous = try stack.strips.last?.image ?? stack.crop(frame: stack.firstFrame, rows: rows)
-            detector = SubtitleDetector(previous: try await recognize(previous))
+            let baselineText = try await recognize(previous)
+            try Task.checkCancellation()
+            guard sessionVersion == scanVersion, band.rows == rows else { return }
+            detector = SubtitleDetector(previous: baselineText)
             await gateRunner.seed(with: previous)
         }
         let start = source.duration.map { min(max(0, playbackTime ?? position), $0) } ?? 0
-        func processFrame(_ image: CGImage, at time: TimeInterval) async throws {
+        func processFrame(_ image: CGImage, at time: TimeInterval) async throws -> Bool {
             try Task.checkCancellation()
-            guard sessionVersion == scanVersion, band.rows == rows else { return }
+            guard sessionVersion == scanVersion, band.rows == rows else { return false }
             let crop = try stack.crop(frame: image, rows: rows)
-            let shouldRecognize = await gateRunner.shouldRecognize(crop)
+            let evaluation = await gateRunner.evaluate(crop)
             try Task.checkCancellation()
-            guard sessionVersion == scanVersion, band.rows == rows else { return }
+            guard sessionVersion == scanVersion, band.rows == rows else { return false }
 
-            if !shouldRecognize {
+            if !evaluation.shouldRecognize {
                 currentFrame = image
                 position = time
-                return
+                return true
             }
 
-            let text: String
-            do {
-                text = try await recognize(crop)
-            } catch {
-                // Reset gate so an interrupted/failed OCR does not suppress future frames.
-                await gateRunner.reset()
-                throw error
-            }
-            if Task.isCancelled {
-                await gateRunner.reset()
-                throw CancellationError()
-            }
-            guard sessionVersion == scanVersion, band.rows == rows else { return }
+            let text = try await recognize(crop)
+            try Task.checkCancellation()
+            guard sessionVersion == scanVersion, band.rows == rows else { return false }
 
             if detector.accepts(text) {
                 try stack.validateCanAppend(cropHeight: crop.height)
@@ -174,12 +161,15 @@ public final class SubtitleSession {
                     try SubtitleStack.makeCompactStrip(from: crop, colorSpace: colorSpace)
                 }.value
                 try Task.checkCancellation()
-                guard sessionVersion == scanVersion, band.rows == rows else { return }
+                guard sessionVersion == scanVersion, band.rows == rows else { return false }
                 try stack.appendPreparedStrip(preparedStrip)
             }
+
             lastCue = (rows, .automatic(detector))
             currentFrame = image
             position = time
+            await gateRunner.commit(evaluation)
+            return true
         }
 
         if let duration = source.duration, let scanVideo = source.scanVideo {
@@ -193,8 +183,10 @@ public final class SubtitleSession {
         var time = start
         while true {
             try Task.checkCancellation()
+            guard sessionVersion == scanVersion, band.rows == rows else { return }
             let image = try await source.frame(time)
-            try await processFrame(image, at: time)
+            guard sessionVersion == scanVersion, band.rows == rows else { return }
+            guard try await processFrame(image, at: time) else { return }
             if let duration = source.duration {
                 if time >= duration { return }
                 sample += 1

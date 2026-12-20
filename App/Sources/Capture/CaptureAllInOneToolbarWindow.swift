@@ -21,6 +21,7 @@ final class CaptureAllInOneToolbarWindow {
     private var localSelectionMouseMonitor: OwnedEventMonitor?
     private var monitorSessionToken: UInt64 = 0
     private var isMonitorSessionActive = false
+    private var consumedPhaseKeys: Set<UInt16> = []
     var eventMonitorRegistrar = EventMonitorRegistrar.live
     private var screenLocalSelectionRect: CGRect
     private let toolbarState: CaptureAllInOneToolbarState
@@ -619,7 +620,7 @@ final class CaptureAllInOneToolbarWindow {
         let registrar = eventMonitorRegistrar
 
         let globalEscToken = registrar.addGlobal(.keyDown) { [weak self] event in
-            guard event.keyCode == 53 else { return }
+            guard event.keyCode == 53, !event.isARepeat else { return }
             Task { @MainActor in
                 guard let self,
                       self.isMonitorSessionActive,
@@ -652,6 +653,7 @@ final class CaptureAllInOneToolbarWindow {
     }
 
     private func removeKeyboardMonitor() {
+        consumedPhaseKeys.removeAll()
         globalEscMonitor?.invalidate()
         globalEscMonitor = nil
         localEscMonitor?.invalidate()
@@ -660,7 +662,7 @@ final class CaptureAllInOneToolbarWindow {
         localFlagsMonitor = nil
     }
 
-    private func handleKeyboardEvent(_ event: NSEvent) -> NSEvent? {
+    func handleKeyboardEvent(_ event: NSEvent) -> NSEvent? {
         guard owns(window: event.window) else { return event }
         if selectionOverlayView?.handleCenterLockKeyEvent(event) == true {
             return nil
@@ -674,15 +676,30 @@ final class CaptureAllInOneToolbarWindow {
             updateSelectionMouseHandling()
             return nil
         }
+        if event.type == .keyUp {
+            return consumedPhaseKeys.remove(event.keyCode) != nil ? nil : event
+        }
         guard event.type == .keyDown else { return event }
+
+        if event.isARepeat, consumedPhaseKeys.contains(event.keyCode) {
+            return nil
+        }
+
         if event.keyCode == 53 {
+            guard !event.isARepeat else { return nil }
+            consumedPhaseKeys.remove(53)
             if annotationOverlay?.isEditingText == true {
+                // Track Escape until keyUp so holding Escape to exit text
+                // editing cannot bleed an autorepeat into onCancel().
+                consumedPhaseKeys.insert(53)
                 if NSApp.keyWindow?.firstResponder is NSTextView {
                     return event
                 }
                 annotationOverlay?.commitTextEditing()
                 return nil
             }
+            consumedPhaseKeys.insert(53)
+            EscapeKeyPressSwallower.shared.swallowRemainder(of: event)
             onCancel?()
             return nil
         }
@@ -691,6 +708,9 @@ final class CaptureAllInOneToolbarWindow {
 
         if modifiers.isEmpty, event.keyCode == 36 || event.keyCode == 76 {
             guard let annotationOverlay, !annotationOverlay.isEditingText else { return event }
+            guard !event.isARepeat else { return nil }
+            consumedPhaseKeys.insert(event.keyCode)
+            EscapeKeyPressSwallower.shared.swallowPhaseTransitionRemainder(of: event)
             performCopyAction()
             return nil
         }
@@ -806,7 +826,8 @@ private final class AllInOnePanel: NSPanel {
             super.keyDown(with: event)
             return
         }
-
+        guard !event.isARepeat else { return }
+        EscapeKeyPressSwallower.shared.swallowRemainder(of: event)
         onEscape?()
     }
 }
