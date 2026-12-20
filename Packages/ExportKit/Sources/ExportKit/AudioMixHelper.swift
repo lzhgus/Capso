@@ -183,6 +183,29 @@ public enum AudioMixHelper {
         settings: AudioMixSettings,
         providedRamps: [AudioVolumeRamp] = []
     ) async -> [AudioVolumeRamp] {
+        do {
+            return try await resolveDuckingRampsThrowing(
+                asset: asset,
+                audioTracks: audioTracks,
+                trackRoles: trackRoles,
+                settings: settings,
+                providedRamps: providedRamps
+            )
+        } catch {
+            return []
+        }
+    }
+
+    static func resolveDuckingRampsThrowing(
+        asset: AVAsset,
+        audioTracks: [AVAssetTrack],
+        trackRoles: [AudioTrackRole]? = nil,
+        settings: AudioMixSettings,
+        providedRamps: [AudioVolumeRamp] = [],
+        waveformExtractor: (@Sendable (URL, Int) async throws -> [AudioWaveformTrack])? = nil,
+        onFallbackStarted: (@Sendable () -> Void)? = nil
+    ) async throws -> [AudioVolumeRamp] {
+        try Task.checkCancellation()
         guard settings.duckingEnabled, !settings.systemMuted, !settings.microphoneMuted else {
             return []
         }
@@ -199,6 +222,7 @@ public enum AudioMixHelper {
         } else {
             roles = await resolveTrackRoles(for: audioTracks)
         }
+        try Task.checkCancellation()
         guard roles.contains(.system),
               let micIndex = roles.firstIndex(of: .microphone) else {
             return []
@@ -206,29 +230,59 @@ public enum AudioMixHelper {
         let micAssetTrack = audioTracks[micIndex]
 
         if let urlAsset = asset as? AVURLAsset {
-            let analyzer = TimelineMediaAnalyzer()
-            if let waveforms = try? await analyzer.extractWaveforms(
-                url: urlAsset.url,
-                bucketCount: TimelineMediaAnalysisOptions.maxWaveformBucketCount
-            ), let micTrack = waveforms.first(where: { $0.trackID == micAssetTrack.trackID })
-                ?? (micIndex < waveforms.count ? waveforms[micIndex] : nil) {
-                let plan = AudioDuckingPlanner.planDucking(
-                    microphoneTrack: micTrack,
-                    settings: settings
-                )
-                return normalizedRelativeRamps(from: plan)
+            do {
+                let waveforms: [AudioWaveformTrack]
+                if let waveformExtractor {
+                    waveforms = try await waveformExtractor(
+                        urlAsset.url,
+                        TimelineMediaAnalysisOptions.maxWaveformBucketCount
+                    )
+                } else {
+                    let analyzer = TimelineMediaAnalyzer()
+                    waveforms = try await analyzer.extractWaveforms(
+                        url: urlAsset.url,
+                        bucketCount: TimelineMediaAnalysisOptions.maxWaveformBucketCount
+                    )
+                }
+                try Task.checkCancellation()
+                if let micTrack = waveforms.first(where: { $0.trackID == micAssetTrack.trackID })
+                    ?? (micIndex < waveforms.count ? waveforms[micIndex] : nil) {
+                    let plan = AudioDuckingPlanner.planDucking(
+                        microphoneTrack: micTrack,
+                        settings: settings
+                    )
+                    return normalizedRelativeRamps(from: plan)
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // Only fall back to direct PCM RMS analysis on genuine extraction errors, never on cancellation.
+                try Task.checkCancellation()
             }
         }
 
+        try Task.checkCancellation()
+        onFallbackStarted?()
+
         // Fallback for non-URL AVAssets (e.g., in-memory compositions): measure mic track directly.
-        let duration = (try? await asset.load(.duration).seconds) ?? 0
+        let duration: Double
+        do {
+            duration = try await asset.load(.duration).seconds
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            try Task.checkCancellation()
+            return []
+        }
+        try Task.checkCancellation()
         guard duration.isFinite, duration > 0 else { return [] }
-        let micBuckets = extractMicrophoneRMSBuckets(
+        let micBuckets = try extractMicrophoneRMSBuckets(
             asset: asset,
             track: micAssetTrack,
             duration: duration,
             bucketCount: TimelineMediaAnalysisOptions.maxWaveformBucketCount
         )
+        try Task.checkCancellation()
         guard !micBuckets.isEmpty else { return [] }
         let plan = AudioDuckingPlanner.planDucking(
             microphoneBuckets: micBuckets,
@@ -258,7 +312,8 @@ public enum AudioMixHelper {
         track: AVAssetTrack,
         duration: TimeInterval,
         bucketCount: Int
-    ) -> [Float] {
+    ) throws -> [Float] {
+        try Task.checkCancellation()
         guard bucketCount > 0, let reader = try? AVAssetReader(asset: asset) else { return [] }
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM,
@@ -274,6 +329,11 @@ public enum AudioMixHelper {
         guard reader.canAdd(output) else { return [] }
         reader.add(output)
         guard reader.startReading() else { return [] }
+        defer {
+            if reader.status == .reading {
+                reader.cancelReading()
+            }
+        }
 
         var sumSquares = [Double](repeating: 0, count: bucketCount)
         var counts = [Int](repeating: 0, count: bucketCount)
@@ -281,6 +341,7 @@ public enum AudioMixHelper {
         guard bucketDuration > 0 else { return [] }
 
         while reader.status == .reading {
+            try Task.checkCancellation()
             let keepGoing: Bool = autoreleasepool {
                 guard let sampleBuffer = output.copyNextSampleBuffer() else { return false }
                 let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer).seconds
@@ -310,6 +371,7 @@ public enum AudioMixHelper {
                 }
                 return true
             }
+            try Task.checkCancellation()
             if !keepGoing { break }
         }
 
@@ -629,6 +691,27 @@ public enum AudioMixHelper {
         targetDBFS: Double,
         preGain: Float = 1.0
     ) async -> Double {
+        do {
+            return try await measureLoudnessGainDBThrowing(
+                asset: asset,
+                audioTracks: audioTracks,
+                audioMix: audioMix,
+                targetDBFS: targetDBFS,
+                preGain: preGain
+            )
+        } catch {
+            return 0.0
+        }
+    }
+
+    static func measureLoudnessGainDBThrowing(
+        asset: AVAsset,
+        audioTracks: [AVAssetTrack],
+        audioMix: AVAudioMix?,
+        targetDBFS: Double,
+        preGain: Float = 1.0
+    ) async throws -> Double {
+        try Task.checkCancellation()
         guard !audioTracks.isEmpty else { return 0.0 }
         let effectivePreGain = preGain.isFinite ? max(0.0, Double(preGain)) : 1.0
         guard effectivePreGain > 1e-6 else { return 0.0 }
@@ -640,12 +723,18 @@ public enum AudioMixHelper {
         guard reader.canAdd(output) else { return 0.0 }
         reader.add(output)
         guard reader.startReading() else { return 0.0 }
+        defer {
+            if reader.status == .reading {
+                reader.cancelReading()
+            }
+        }
 
         var sumSquares: Double = 0.0
         var totalSamples: Int = 0
         var peak: Float = 0.0
 
         while reader.status == .reading {
+            try Task.checkCancellation()
             let hasMore: Bool = autoreleasepool {
                 guard let buffer = output.copyNextSampleBuffer() else { return false }
                 guard let blockBuffer = CMSampleBufferGetDataBuffer(buffer) else { return true }
@@ -679,6 +768,7 @@ public enum AudioMixHelper {
                 }
                 return true
             }
+            try Task.checkCancellation()
             if !hasMore { break }
         }
 

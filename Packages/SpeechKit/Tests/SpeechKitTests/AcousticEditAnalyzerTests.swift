@@ -286,4 +286,175 @@ struct AcousticEditAnalyzerTests {
         // 1.4 + 0.5 + 0.8 = 2.7s
         #expect(abs(converted.totalTimeSaved - 2.7) < 1e-6)
     }
+
+    // MARK: - P0-5 & P1-23 Performance & Differential Regression Tests
+
+    @Test("detectRepeatedTakes scales linearly on 10,000 words and preserves exact matches")
+    func detectRepeatedTakesLinearOn10kWords() {
+        var words: [TranscriptWord] = []
+        words.reserveCapacity(10_050)
+
+        var t: TimeInterval = 0
+        var expectedRepeats = 0
+        for i in 0..<10_000 {
+            if i == 1_000 || i == 5_000 || i == 9_000 {
+                // Inject exact 3-word repeated phrase: "we should ship" repeated twice
+                let phrase = ["we", "should", "ship"]
+                for token in phrase {
+                    words.append(TranscriptWord(text: token, startTime: t, endTime: t + 0.15, confidence: 0.95))
+                    t += 0.18
+                }
+                for token in phrase {
+                    words.append(TranscriptWord(text: token, startTime: t, endTime: t + 0.15, confidence: 0.95))
+                    t += 0.18
+                }
+                expectedRepeats += 1
+            } else if i == 3_000 {
+                // Inject filler-bridged repeat: "let's test" + "um" + "let's test"
+                words.append(TranscriptWord(text: "let's", startTime: t, endTime: t + 0.15, confidence: 0.9))
+                t += 0.18
+                words.append(TranscriptWord(text: "test", startTime: t, endTime: t + 0.15, confidence: 0.9))
+                t += 0.18
+                words.append(TranscriptWord(text: "um", startTime: t, endTime: t + 0.15, confidence: 0.9))
+                t += 0.18
+                words.append(TranscriptWord(text: "let's", startTime: t, endTime: t + 0.15, confidence: 0.9))
+                t += 0.18
+                words.append(TranscriptWord(text: "test", startTime: t, endTime: t + 0.15, confidence: 0.9))
+                t += 0.18
+                expectedRepeats += 1
+            } else {
+                // Unique non-repeating token
+                words.append(TranscriptWord(text: "word\(i)", startTime: t, endTime: t + 0.12, confidence: 0.95))
+                t += 0.15
+            }
+        }
+
+        let clock = ContinuousClock()
+        let start = clock.now
+        let candidates = AcousticEditAnalyzer.detectRepeatedTakes(in: words, config: .default)
+        let elapsed = clock.now - start
+
+        #expect(candidates.count == expectedRepeats)
+        #expect(elapsed < .seconds(2), "10k-word repeated take detection should be linear O(N), took \(elapsed)")
+    }
+
+    @Test("subtractIntervals matches brute-force reference across edge cases and randomized inputs")
+    func subtractIntervalsDifferentialAgainstOracle() {
+        func referenceSubtract(
+            _ intervals: [(TimeInterval, TimeInterval)],
+            removing exclusions: [(TimeInterval, TimeInterval)]
+        ) -> [(TimeInterval, TimeInterval)] {
+            let valid = exclusions.filter { $0.1 > $0.0 }.sorted { $0.0 < $1.0 }
+            guard !valid.isEmpty else { return intervals }
+            var output: [(TimeInterval, TimeInterval)] = []
+            for (intervalStart, intervalEnd) in intervals {
+                guard intervalEnd > intervalStart else { continue }
+                var pieces: [(TimeInterval, TimeInterval)] = [(intervalStart, intervalEnd)]
+                for (exStart, exEnd) in valid {
+                    var nextPieces: [(TimeInterval, TimeInterval)] = []
+                    for (pStart, pEnd) in pieces {
+                        if exEnd <= pStart || exStart >= pEnd {
+                            nextPieces.append((pStart, pEnd))
+                        } else {
+                            if exStart > pStart { nextPieces.append((pStart, exStart)) }
+                            if exEnd < pEnd { nextPieces.append((exEnd, pEnd)) }
+                        }
+                    }
+                    pieces = nextPieces
+                    if pieces.isEmpty { break }
+                }
+                output.append(contentsOf: pieces)
+            }
+            return output
+        }
+
+        func assertMatches(
+            _ intervals: [(TimeInterval, TimeInterval)],
+            _ exclusions: [(TimeInterval, TimeInterval)]
+        ) {
+            let actual = AcousticEditAnalyzer.subtractIntervals(intervals, removing: exclusions)
+            let expected = referenceSubtract(intervals, removing: exclusions)
+            #expect(actual.count == expected.count)
+            for (a, b) in zip(actual, expected) {
+                #expect(abs(a.0 - b.0) < 1e-9)
+                #expect(abs(a.1 - b.1) < 1e-9)
+            }
+        }
+
+        // Edge cases: spanning exclusion across 3 intervals, touching edges, nested, zero-length, unsorted.
+        assertMatches(
+            [(0.0, 2.0), (3.0, 5.0), (6.0, 8.0)],
+            [(1.5, 6.5), (6.5, 6.5), (0.0, 0.5), (4.0, 4.5), (7.5, 9.0)]
+        )
+        assertMatches(
+            [(1.0, 10.0)],
+            [(5.0, 6.0), (2.0, 3.0), (2.5, 4.0), (1.0, 1.0), (9.5, 10.0)]
+        )
+        assertMatches([], [(1.0, 2.0)])
+        assertMatches([(1.0, 2.0)], [])
+
+        // Deterministic PRNG differential fuzzing (50 randomized scenarios).
+        var seed: UInt64 = 0xCAFE_BABE_1234_5678
+        func nextUnit() -> Double {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return Double((seed >> 11) & 0x1F_FFFF) / Double(0x20_0000)
+        }
+
+        for _ in 0..<50 {
+            var intervals: [(TimeInterval, TimeInterval)] = []
+            var cursor = 0.0
+            for _ in 0..<12 {
+                cursor += 0.1 + nextUnit() * 1.5
+                let len = 0.2 + nextUnit() * 3.0
+                intervals.append((cursor, cursor + len))
+                cursor += len
+            }
+
+            var exclusions: [(TimeInterval, TimeInterval)] = []
+            for _ in 0..<25 {
+                let start = nextUnit() * (cursor + 2.0)
+                let len = nextUnit() * 4.0
+                exclusions.append((start, start + len))
+            }
+
+            assertMatches(intervals, exclusions)
+        }
+
+        // Scale check: 1,000 silence intervals with 20,000 word exclusions must stay linear.
+        let largeIntervals: [(TimeInterval, TimeInterval)] = (0..<1_000).map { i in
+            (Double(i) * 2.0, Double(i) * 2.0 + 1.5)
+        }
+        let largeExclusions: [(TimeInterval, TimeInterval)] = (0..<20_000).map { j in
+            let s = Double(j) * 0.1
+            return (s, s + 0.04)
+        }
+        let clock = ContinuousClock()
+        let t0 = clock.now
+        let subtracted = AcousticEditAnalyzer.subtractIntervals(largeIntervals, removing: largeExclusions)
+        let elapsed = clock.now - t0
+        #expect(!subtracted.isEmpty)
+        #expect(elapsed < .seconds(1), "subtractIntervals should run linearly on 20k exclusions, took \(elapsed)")
+    }
+
+    @Test("AcousticEditAnalyzer honors task cancellation cleanly during WAV analysis")
+    func analyzeMediaURLHonorsCancellation() async throws {
+        let wavURL = try makeAudioFixture(
+            fileExtension: "wav",
+            sampleRate: 16_000,
+            segments: [(2.0, 0.3, 440)]
+        )
+        defer { try? FileManager.default.removeItem(at: wavURL) }
+
+        let task = Task {
+            try await AcousticEditAnalyzer().analyze(mediaURL: wavURL)
+        }
+        task.cancel()
+
+        do {
+            _ = try await task.value
+            Issue.record("Expected CancellationError from cancelled AcousticEditAnalyzer.analyze")
+        } catch is CancellationError {
+            // Expected
+        }
+    }
 }

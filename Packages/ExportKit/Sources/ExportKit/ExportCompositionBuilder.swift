@@ -387,13 +387,18 @@ public enum ExportCompositionBuilder {
             composition.duration.seconds.isFinite ? composition.duration.seconds : 0
         )
 
-        let resolvedDuckingRamps = await AudioMixHelper.resolveDuckingRamps(
-            asset: asset,
-            audioTracks: sourceAudioTracks,
-            trackRoles: sourceAudioRoles,
-            settings: audioMixSettings,
-            providedRamps: duckingRamps
-        )
+        let resolvedDuckingRamps: [AudioVolumeRamp]
+        do {
+            resolvedDuckingRamps = try await AudioMixHelper.resolveDuckingRampsThrowing(
+                asset: asset,
+                audioTracks: sourceAudioTracks,
+                trackRoles: sourceAudioRoles,
+                settings: audioMixSettings,
+                providedRamps: duckingRamps
+            )
+        } catch is CancellationError {
+            throw ExportError.cancelled
+        }
 
         let effectiveRamps: [AudioVolumeRamp]
         if duckingRampsInSourceTime || duckingRamps.isEmpty {
@@ -413,13 +418,17 @@ public enum ExportCompositionBuilder {
                 loudnessGainDB: nil,
                 totalDuration: finalDuration
             )
-            resolvedLoudnessDB = await AudioMixHelper.measureLoudnessGainDB(
-                asset: composition,
-                audioTracks: compAudioTracks,
-                audioMix: prelim.audioMix,
-                targetDBFS: audioMixSettings.targetLoudnessDBFS,
-                preGain: prelim.postMixGain
-            )
+            do {
+                resolvedLoudnessDB = try await AudioMixHelper.measureLoudnessGainDBThrowing(
+                    asset: composition,
+                    audioTracks: compAudioTracks,
+                    audioMix: prelim.audioMix,
+                    targetDBFS: audioMixSettings.targetLoudnessDBFS,
+                    preGain: prelim.postMixGain
+                )
+            } catch is CancellationError {
+                throw ExportError.cancelled
+            }
         } else {
             resolvedLoudnessDB = nil
         }

@@ -274,6 +274,11 @@ public struct AVAudioTrackExtractor: AudioTrackExtracting, Sendable {
             let reason = reader.error?.localizedDescription ?? "Unknown AVAssetReader start failure."
             throw SpeechTranscriptionError.audioExtractionFailed(reason)
         }
+        defer {
+            if reader.status == .reading {
+                reader.cancelReading()
+            }
+        }
 
         let tempURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("capso-speech-\(UUID().uuidString)")
@@ -294,7 +299,6 @@ public struct AVAudioTrackExtractor: AudioTrackExtracting, Sendable {
             channels: 1,
             interleaved: false
         ) else {
-            reader.cancelReading()
             throw SpeechTranscriptionError.audioExtractionFailed("Could not create 16kHz mono AVAudioFormat.")
         }
 
@@ -307,37 +311,52 @@ public struct AVAudioTrackExtractor: AudioTrackExtracting, Sendable {
                 interleaved: false
             )
         } catch {
-            reader.cancelReading()
             throw SpeechTranscriptionError.audioExtractionFailed(error.localizedDescription)
         }
 
+        var reusablePCMBuffer: AVAudioPCMBuffer?
+
         do {
-            while let sampleBuffer = output.copyNextSampleBuffer() {
+            while reader.status == .reading {
                 try Task.checkCancellation()
-                guard let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { continue }
-                let byteLength = CMBlockBufferGetDataLength(blockBuffer)
-                let sampleCount = byteLength / MemoryLayout<Float>.size
-                guard sampleCount > 0 else { continue }
+                let hasMore: Bool = try autoreleasepool {
+                    guard let sampleBuffer = output.copyNextSampleBuffer() else { return false }
+                    guard let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return true }
+                    let byteLength = CMBlockBufferGetDataLength(blockBuffer)
+                    let sampleCount = byteLength / MemoryLayout<Float>.size
+                    guard sampleCount > 0 else { return true }
 
-                guard let pcmBuffer = AVAudioPCMBuffer(
-                    pcmFormat: processingFormat,
-                    frameCapacity: AVAudioFrameCount(sampleCount)
-                ), let channelData = pcmBuffer.floatChannelData else {
-                    continue
+                    let frameCount = AVAudioFrameCount(sampleCount)
+                    let pcmBuffer: AVAudioPCMBuffer
+                    if let existing = reusablePCMBuffer, existing.frameCapacity >= frameCount {
+                        pcmBuffer = existing
+                    } else if let allocated = AVAudioPCMBuffer(
+                        pcmFormat: processingFormat,
+                        frameCapacity: frameCount
+                    ) {
+                        reusablePCMBuffer = allocated
+                        pcmBuffer = allocated
+                    } else {
+                        return true
+                    }
+
+                    guard let channelData = pcmBuffer.floatChannelData else { return true }
+                    pcmBuffer.frameLength = frameCount
+                    let copyStatus = CMBlockBufferCopyDataBytes(
+                        blockBuffer,
+                        atOffset: 0,
+                        dataLength: byteLength,
+                        destination: channelData[0]
+                    )
+                    guard copyStatus == kCMBlockBufferNoErr else {
+                        throw SpeechTranscriptionError.audioExtractionFailed("CMBlockBufferCopyDataBytes failed (\(copyStatus)).")
+                    }
+
+                    try audioFile.write(from: pcmBuffer)
+                    return true
                 }
-
-                pcmBuffer.frameLength = AVAudioFrameCount(sampleCount)
-                let copyStatus = CMBlockBufferCopyDataBytes(
-                    blockBuffer,
-                    atOffset: 0,
-                    dataLength: byteLength,
-                    destination: channelData[0]
-                )
-                guard copyStatus == kCMBlockBufferNoErr else {
-                    throw SpeechTranscriptionError.audioExtractionFailed("CMBlockBufferCopyDataBytes failed (\(copyStatus)).")
-                }
-
-                try audioFile.write(from: pcmBuffer)
+                try Task.checkCancellation()
+                if !hasMore { break }
             }
             audioFile.close()
         } catch is CancellationError {
@@ -365,6 +384,132 @@ public struct AVAudioTrackExtractor: AudioTrackExtracting, Sendable {
     }
 }
 
+// MARK: - Cancellation State Machine
+
+/// Lock-protected cancellation state machine for callback-based speech recognition tasks.
+///
+/// Guarantees:
+/// - The awaiting continuation is resumed **at most once** (and immediately on cancellation,
+///   even if the underlying recognizer never invokes a terminal callback).
+/// - Late-bound recognition tasks registered after cancellation are cancelled immediately
+///   outside the lock so no orphaned task continues running.
+/// - Duplicate or late callbacks after termination/cancellation are dropped cleanly.
+final class SpeechRecognitionCancellationCoordinator<Output: Sendable>: @unchecked Sendable {
+    private struct State {
+        var continuation: CheckedContinuation<Output, Error>?
+        var cancelTask: (@Sendable () -> Void)?
+        var isCancelled = false
+        var isTerminated = false
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    var isActive: Bool {
+        state.withLock { !$0.isCancelled && !$0.isTerminated }
+    }
+
+    func installContinuation(_ continuation: CheckedContinuation<Output, Error>) -> Bool {
+        let shouldCancelImmediately = state.withLock { s -> Bool in
+            if s.isCancelled || s.isTerminated {
+                s.isTerminated = true
+                return true
+            }
+            s.continuation = continuation
+            return false
+        }
+        if shouldCancelImmediately {
+            continuation.resume(throwing: SpeechTranscriptionError.cancelled)
+            return false
+        }
+        return true
+    }
+
+    func registerTaskCancel(_ cancelTask: @escaping @Sendable () -> Void) {
+        let shouldCancelNow = state.withLock { s -> Bool in
+            if s.isCancelled || s.isTerminated {
+                return true
+            }
+            s.cancelTask = cancelTask
+            return false
+        }
+        if shouldCancelNow {
+            cancelTask()
+        }
+    }
+
+    @discardableResult
+    func finish(
+        returning output: Output,
+        beforeResume: (() -> Void)? = nil
+    ) -> Bool {
+        let continuation = state.withLock { s -> CheckedContinuation<Output, Error>? in
+            guard !s.isTerminated, !s.isCancelled else { return nil }
+            s.isTerminated = true
+            s.cancelTask = nil
+            let cont = s.continuation
+            s.continuation = nil
+            return cont
+        }
+        guard let continuation else { return false }
+        beforeResume?()
+        continuation.resume(returning: output)
+        return true
+    }
+
+    @discardableResult
+    func finish(throwing error: Error) -> Bool {
+        let (continuation, wasCancelled) = state.withLock { s -> (CheckedContinuation<Output, Error>?, Bool) in
+            guard !s.isTerminated else { return (nil, s.isCancelled) }
+            s.isTerminated = true
+            s.cancelTask = nil
+            let cont = s.continuation
+            s.continuation = nil
+            return (cont, s.isCancelled)
+        }
+        guard let continuation else { return false }
+        continuation.resume(throwing: wasCancelled ? SpeechTranscriptionError.cancelled : error)
+        return true
+    }
+
+    func cancel() {
+        let (cancelTask, continuation) = state.withLock {
+            s -> ((@Sendable () -> Void)?, CheckedContinuation<Output, Error>?) in
+            s.isCancelled = true
+            let task = s.cancelTask
+            s.cancelTask = nil
+            if s.isTerminated {
+                return (task, nil)
+            }
+            s.isTerminated = true
+            let cont = s.continuation
+            s.continuation = nil
+            return (task, cont)
+        }
+        cancelTask?()
+        continuation?.resume(throwing: SpeechTranscriptionError.cancelled)
+    }
+
+    static func run(
+        start: (SpeechRecognitionCancellationCoordinator<Output>) -> (@Sendable () -> Void)
+    ) async throws -> Output {
+        if Task.isCancelled {
+            throw SpeechTranscriptionError.cancelled
+        }
+        let coordinator = SpeechRecognitionCancellationCoordinator<Output>()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                guard coordinator.installContinuation(continuation) else {
+                    return
+                }
+                let cancelHandle = start(coordinator)
+                coordinator.registerTaskCancel(cancelHandle)
+            }
+        } onCancel: {
+            coordinator.cancel()
+        }
+    }
+}
+
 // MARK: - Apple Speech Recognition Engine
 
 /// Production macOS `SFSpeechRecognizer` engine preferring on-device recognition.
@@ -376,6 +521,10 @@ public struct AppleSpeechRecognitionEngine: SpeechRecognitionEngine, Sendable {
         options: SpeechTranscriptionOptions,
         progress: (@Sendable (Double) -> Void)?
     ) async throws -> SpeechRecognitionOutput {
+        if Task.isCancelled {
+            throw SpeechTranscriptionError.cancelled
+        }
+
         guard SFSpeechRecognizer.authorizationStatus() == .authorized else {
             throw SpeechTranscriptionError.permissionDenied
         }
@@ -395,77 +544,54 @@ public struct AppleSpeechRecognitionEngine: SpeechRecognitionEngine, Sendable {
             throw SpeechTranscriptionError.recognizerUnavailable(localeIdentifier: options.localeIdentifier)
         }
 
-        let asset = AVURLAsset(url: audioFileURL)
-        let totalDuration = (try? await asset.load(.duration).seconds) ?? 0
+        let totalDuration: Double
+        if progress != nil {
+            let asset = AVURLAsset(url: audioFileURL)
+            totalDuration = (try? await asset.load(.duration).seconds) ?? 0
+        } else {
+            totalDuration = 0
+        }
+
+        if Task.isCancelled {
+            throw SpeechTranscriptionError.cancelled
+        }
 
         let request = SFSpeechURLRecognitionRequest(url: audioFileURL)
         request.requiresOnDeviceRecognition = options.requireOnDevice
             ? true
             : recognizer.supportsOnDeviceRecognition
         request.addsPunctuation = options.addsPunctuation
-        request.shouldReportPartialResults = true
+        request.shouldReportPartialResults = (progress != nil)
 
-        final class RecognitionTaskState: @unchecked Sendable {
-            let lock = OSAllocatedUnfairLock()
-            var task: SFSpeechRecognitionTask?
-            var finished = false
-        }
+        return try await SpeechRecognitionCancellationCoordinator<SpeechRecognitionOutput>.run { coordinator in
+            let task = recognizer.recognitionTask(with: request) { result, error in
+                if let result {
+                    guard coordinator.isActive else { return }
 
-        let state = RecognitionTaskState()
+                    if let progress, totalDuration > 0, let lastSegment = result.bestTranscription.segments.last {
+                        let ratio = min(0.99, max(0, (lastSegment.timestamp + lastSegment.duration) / totalDuration))
+                        progress(ratio)
+                    }
 
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                let task = recognizer.recognitionTask(with: request) { result, error in
-                    if let result {
-                        if totalDuration > 0, let lastSegment = result.bestTranscription.segments.last {
-                            let ratio = min(0.99, max(0, (lastSegment.timestamp + lastSegment.duration) / totalDuration))
-                            progress?(ratio)
-                        }
-
-                        if result.isFinal {
-                            let shouldResume = state.lock.withLock { () -> Bool in
-                                guard !state.finished else { return false }
-                                state.finished = true
-                                return true
-                            }
-                            guard shouldResume else { return }
-
-                            let output = Self.extractOutput(from: result.bestTranscription)
+                    if result.isFinal {
+                        let output = Self.extractOutput(from: result.bestTranscription)
+                        coordinator.finish(returning: output) {
                             progress?(1.0)
-                            continuation.resume(returning: output)
-                        }
-                        return
-                    }
-
-                    if let error {
-                        let shouldResume = state.lock.withLock { () -> Bool in
-                            guard !state.finished else { return false }
-                            state.finished = true
-                            return true
-                        }
-                        guard shouldResume else { return }
-
-                        if Task.isCancelled {
-                            continuation.resume(throwing: SpeechTranscriptionError.cancelled)
-                        } else {
-                            continuation.resume(
-                                throwing: SpeechTranscriptionError.recognitionFailed(error.localizedDescription)
-                            )
                         }
                     }
+                    return
                 }
 
-                state.lock.withLock {
-                    state.task = task
+                if let error {
+                    coordinator.finish(
+                        throwing: SpeechTranscriptionError.recognitionFailed(error.localizedDescription)
+                    )
                 }
             }
-        } onCancel: {
-            let taskToCancel = state.lock.withLock { () -> SFSpeechRecognitionTask? in
-                let current = state.task
-                state.task = nil
-                return current
+
+            return {
+                task.cancel()
             }
-            taskToCancel?.cancel()
         }
     }
 
@@ -811,13 +937,23 @@ public final class LocalSpeechTranscriber: Sendable {
         try Task.checkCancellation()
         progress?(0.2)
 
+        let engineProgress: (@Sendable (Double) -> Void)?
+        if let progress {
+            engineProgress = { engineFraction in
+                let clamped = min(1.0, max(0.0, engineFraction))
+                progress(0.2 + clamped * 0.75)
+            }
+        } else {
+            engineProgress = nil
+        }
+
         let recognitionOutput = try await engine.recognize(
             audioFileURL: extractedAudioURL,
-            options: options
-        ) { engineProgress in
-            let clamped = min(1.0, max(0.0, engineProgress))
-            progress?(0.2 + clamped * 0.75)
-        }
+            options: options,
+            progress: engineProgress
+        )
+
+        try Task.checkCancellation()
 
         let cues = SubtitleCueSegmenter.segment(
             words: recognitionOutput.words,
