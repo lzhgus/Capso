@@ -6,10 +6,10 @@
     <description>Open-source screenshot and screen recording for macOS</description>
     <language>en</language>
     <item>
-      <title>Version 1.4.0</title>
-      <pubDate>Sun, 20 Dec 2026 02:11:35 +0000</pubDate>
-      <sparkle:version>77</sparkle:version>
-      <sparkle:shortVersionString>1.4.0</sparkle:shortVersionString>
+      <title>Version 1.4.1</title>
+      <pubDate>Sun, 20 Dec 2026 22:06:48 +0000</pubDate>
+      <sparkle:version>78</sparkle:version>
+      <sparkle:shortVersionString>1.4.1</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
       <description>&lt;style&gt;
   :root { color-scheme: light dark; }
@@ -28,54 +28,17 @@
     .footer { color: #a1a1a6; }
   }
 &lt;/style&gt;
-&lt;h2&gt;What&amp;#x27;s New in Capso v1.4.0&lt;/h2&gt;
-&lt;p&gt;A major upgrade to Capso&amp;#x27;s core screenshot, selection, redaction, OCR, and annotation workflow.&lt;/p&gt;
-&lt;h3&gt;Highlights&lt;/h3&gt;
+&lt;h2&gt;What&amp;#x27;s Changed&lt;/h2&gt;
 &lt;ul&gt;
-&lt;li&gt;&lt;strong&gt;Unified All-in-One Chrome Toolbar&lt;/strong&gt; (#483)
-&lt;ul&gt;
-&lt;li&gt;Consolidated the All-in-One overlay into a single screen-width-anchored panel (main bar + fixed 44pt contextual options row), eliminating toolbar collapsing on small and medium selections.
+&lt;li&gt;feat(preferences,release): add More Apps section, Sparkle HTML release notes, and unify README links by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/488"&gt;#488&lt;/a&gt;
 &lt;/li&gt;
-&lt;li&gt;Added all 4 Arrow Head styles (&lt;code&gt;Standard&lt;/code&gt;, &lt;code&gt;Filled&lt;/code&gt;, &lt;code&gt;Double&lt;/code&gt;, &lt;code&gt;Tapered&lt;/code&gt;) and a per-session &lt;strong&gt;Beautify&lt;/strong&gt; toggle (initialized from &lt;code&gt;Auto-Beautify Screenshots&lt;/code&gt;, applied to Copy &amp;amp; Save without affecting Pin or OCR).
+&lt;li&gt;feat: add Daydreamer to More Apps, Sparkle appcast, and READMEs by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/490"&gt;#490&lt;/a&gt;
 &lt;/li&gt;
-&lt;li&gt;Keeps the annotation canvas as the sole key window with a 4-rung &lt;code&gt;Esc&lt;/code&gt; ladder (commit text → close color panel → pass through external windows → clear selection → cancel capture) and non-blocking placement animations.
+&lt;li&gt;chore: release 1.4.1 by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/491"&gt;#491&lt;/a&gt;
 &lt;/li&gt;&lt;/ul&gt;
-&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;Pixel Magnifier, Live Color Picker &amp;amp; Selection Nudge&lt;/strong&gt; (#484)
-&lt;ul&gt;
-&lt;li&gt;Crisp 13×13 nearest-neighbor pixel loupe with live sRGB color readout during area selection (&lt;code&gt;Tab&lt;/code&gt; toggles &lt;code&gt;#RRGGBB&lt;/code&gt; / &lt;code&gt;rgb(...)&lt;/code&gt;, &lt;code&gt;⌘C&lt;/code&gt; copies the color and shows a tinted toast).
-&lt;/li&gt;
-&lt;li&gt;Re-enabled &lt;strong&gt;Show Magnifier&lt;/strong&gt; under &lt;em&gt;Preferences → Screenshots&lt;/em&gt; (enabled by default).
-&lt;/li&gt;
-&lt;li&gt;Added 1pt / &lt;code&gt;⇧&lt;/code&gt; 10pt arrow-key selection nudging in All-in-One, and fixed Retina annotation/redaction offset &amp;amp; undo-snapshot drift when moving or resizing a selection.
-&lt;/li&gt;&lt;/ul&gt;
-&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;On-Device PII Auto-Redact &amp;amp; QR Code OCR&lt;/strong&gt; (#485)
-&lt;ul&gt;
-&lt;li&gt;One-click &lt;strong&gt;Auto-Redact&lt;/strong&gt; inside the redaction tool in both All-in-One and the Annotation Editor using local Apple Vision OCR + substring bounding boxes for emails, phone numbers, SSNs, Luhn-validated credit cards, IPv4 addresses, AWS keys, Bearer tokens, JWTs, and API secrets — added in a single undo step with deduplication.
-&lt;/li&gt;
-&lt;li&gt;Native Apple Vision QR code recognition across both Instant OCR and Visual OCR (with &lt;code&gt;QR&lt;/code&gt; badges and safe &lt;code&gt;http/https&lt;/code&gt; link opening).
-&lt;/li&gt;&lt;/ul&gt;
-&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;Loupe Magnifier Tool &amp;amp; Annotation Polish&lt;/strong&gt; (#486)
-&lt;ul&gt;
-&lt;li&gt;New circular &lt;code&gt;1.5×–4×&lt;/code&gt; &lt;strong&gt;Loupe&lt;/strong&gt; magnifier annotation tool (shortcut &lt;code&gt;M&lt;/code&gt;), guaranteed never to leak redacted content regardless of draw order.
-&lt;/li&gt;
-&lt;li&gt;Added 1pt / &lt;code&gt;⇧&lt;/code&gt; 10pt arrow-key nudging for selected annotations in both All-in-One and the Annotation Editor.
-&lt;/li&gt;
-&lt;li&gt;Fixed dotted shaft rendering on filled and double-headed arrows.
-&lt;/li&gt;&lt;/ul&gt;
-&lt;/li&gt;&lt;/ul&gt;
-&lt;h3&gt;Install / Update&lt;/h3&gt;
-&lt;ul&gt;
-&lt;li&gt;&lt;strong&gt;DMG&lt;/strong&gt;: Download &lt;code&gt;Capso-1.4.0.dmg&lt;/code&gt; below (Developer ID signed &amp;amp; Apple notarized, macOS 15+).
-&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;Homebrew&lt;/strong&gt;: &lt;code&gt;brew upgrade --cask capso&lt;/code&gt; (or &lt;code&gt;brew install --cask lzhgus/tap/capso&lt;/code&gt;).
-&lt;/li&gt;
-&lt;li&gt;&lt;strong&gt;Auto-Update&lt;/strong&gt;: Existing Capso users can update in-app via &lt;em&gt;Check for Updates…&lt;/em&gt; (Sparkle).
-&lt;/li&gt;&lt;/ul&gt;
+&lt;p&gt;&lt;strong&gt;Full Changelog&lt;/strong&gt;: &lt;a href="https://github.com/lzhgus/Capso/compare/v1.4.0...v1.4.1"&gt;https://github.com/lzhgus/Capso/compare/v1.4.0...v1.4.1&lt;/a&gt;&lt;/p&gt;
 &lt;div class="footer"&gt;More native Mac apps by the author: &lt;a href="https://lzhgus.com/app/macquit"&gt;MacQuit&lt;/a&gt; · &lt;a href="https://shiguang.lzhgus.com/"&gt;Shiguang 拾光&lt;/a&gt; · &lt;a href="https://lzhgus.com/app/daydreamer"&gt;Daydreamer&lt;/a&gt; · &lt;a href="https://lzhgus.com/"&gt;lzhgus.com&lt;/a&gt;&lt;/div&gt;</description>
-      <enclosure url="https://github.com/lzhgus/Capso/releases/download/v1.4.0/Capso-1.4.0.dmg" type="application/octet-stream" sparkle:edSignature="zCG+YrssAa58SjdQBqlgaUSt2Ic5bl0JNshbdwMGwib7GwYf5qv1hwPuOFFRQVQTDq5koO4aOy8++8ioTaXtAQ==" length="11961906" />
+      <enclosure url="https://github.com/lzhgus/Capso/releases/download/v1.4.1/Capso-1.4.1.dmg" type="application/octet-stream" sparkle:edSignature="1NVMVg6LZBd6yg62dnzxAJQGb2UFrdlr31hTFw7SkNkHNDqvJrfxaElULv4kL1v+eC5qNbLkv/kjeHw/+05gBQ==" length="12060168" />
     </item>
   </channel>
 </rss>
