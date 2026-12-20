@@ -53,7 +53,8 @@ LEGACY_RAW_NSPANEL_ALLOWLIST = {
 }
 
 
-def extract_specifiers(text: str) -> list[str]:
+def extract_specifiers(text: str) -> tuple[dict[int, str], list[str]]:
+    """Return ({1-based arg index: conversion}, errors) for printf-style specifiers."""
     cleaned = text.replace("%%", "")
     numbered: list[tuple[int, str]] = []
     unnumbered: list[str] = []
@@ -63,9 +64,28 @@ def extract_specifiers(text: str) -> list[str]:
             numbered.append((int(pos), conv))
         else:
             unnumbered.append(conv)
+
+    errors: list[str] = []
+    if numbered and unnumbered:
+        errors.append("mixes positional and unnumbered format specifiers")
+        return {}, errors
+
     if numbered:
-        return [conv for _, conv in sorted(numbered, key=lambda item: item[0])]
-    return unnumbered
+        mapping: dict[int, str] = {}
+        for pos, conv in numbered:
+            if pos < 1:
+                errors.append(f"invalid positional index %{pos}${conv}")
+                continue
+            existing = mapping.get(pos)
+            if existing is not None and existing != conv:
+                errors.append(
+                    f"conflicting conversions for position {pos}: %{pos}${existing} vs %{pos}${conv}"
+                )
+                continue
+            mapping[pos] = conv
+        return mapping, errors
+
+    return {idx: conv for idx, conv in enumerate(unnumbered, start=1)}, errors
 
 
 def collect_unit_values(loc_entry: dict) -> list[tuple[str, str]]:
@@ -128,9 +148,9 @@ def check_xcstrings() -> list[str]:
 
             # Determine expected format specifiers from English entry (or raw key).
             en_entry = locs.get("en", {})
-            en_specs = extract_specifiers(key)
+            en_source_text = key
             if "stringUnit" in en_entry and "value" in en_entry["stringUnit"]:
-                en_specs = extract_specifiers(en_entry["stringUnit"]["value"])
+                en_source_text = en_entry["stringUnit"]["value"]
 
             # Skip specifier count parity for multi-substitution entries (e.g. %#@arg1@),
             # where individual substitutions carry their own %lld specifiers.
@@ -139,15 +159,27 @@ def check_xcstrings() -> list[str]:
             ):
                 continue
 
+            en_specs, en_spec_errors = extract_specifiers(en_source_text)
+            for spec_err in en_spec_errors:
+                errors.append(
+                    f"{rel}: key {key!r} [en] {spec_err} (value={en_source_text!r})"
+                )
+
             for lang, loc_entry in locs.items():
                 if not isinstance(loc_entry, dict) or "substitutions" in loc_entry:
                     continue
                 for label, val in collect_unit_values(loc_entry):
                     if "%#@" in val:
                         continue
-                    got_specs = extract_specifiers(val)
+                    got_specs, spec_errors = extract_specifiers(val)
+                    if spec_errors:
+                        for spec_err in spec_errors:
+                            errors.append(
+                                f"{rel}: key {key!r} [{lang}:{label}] {spec_err} (value={val!r})"
+                            )
+                        continue
                     # Plural "zero" forms in some locales may omit the numeric placeholder.
-                    if label.endswith(".zero") and len(got_specs) == 0:
+                    if label.endswith(".zero") and not got_specs:
                         continue
                     if got_specs != en_specs:
                         errors.append(
