@@ -11,6 +11,35 @@
       <sparkle:version>77</sparkle:version>
       <sparkle:shortVersionString>1.4.0</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 13px; line-height: 1.5; margin: 12px 16px; color: #1d1d1f; }
+  h2 { font-size: 15px; margin: 0 0 8px 0; }
+  ul { margin: 6px 0 12px 0; padding-left: 18px; }
+  li { margin: 5px 0; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; background: rgba(128,128,128,0.14); padding: 1px 4px; border-radius: 4px; }
+  .footer { margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(128,128,128,0.22); font-size: 12px; color: #6e6e73; }
+  .footer a { color: #0066cc; text-decoration: none; }
+  @media (prefers-color-scheme: dark) {
+    body { color: #f5f5f7; }
+    .footer { color: #a1a1a6; }
+    .footer a { color: #4da6ff; }
+  }
+</style>
+<h2>What&#8217;s New in Capso 1.4.0</h2>
+<ul>
+  <li><strong>Unified All-in-One Toolbar</strong>: Single-panel screen-width-anchored bar with a fixed contextual options row, 4 arrow head styles, per-session Beautify toggle, and a 4-rung <code>Esc</code> ladder.</li>
+  <li><strong>Pixel Magnifier &amp; Live Color Picker</strong>: Crisp 13&times;13 pixel loupe during area selection (<code>Tab</code> switches HEX/RGB, <code>&#8984;C</code> copies color) plus 1pt / <code>&#8679;</code> 10pt arrow-key selection nudging.</li>
+  <li><strong>On-Device Auto-Redact PII &amp; QR Code OCR</strong>: One-click Apple Vision sensitive data redaction (emails, cards, IPv4, API keys, JWTs) with single-step undo, plus QR code recognition in Instant &amp; Visual OCR.</li>
+  <li><strong>Loupe Magnifier Tool &amp; Annotation Polish</strong>: Circular <code>1.5&times;&ndash;4&times;</code> Loupe annotation (<code>M</code>) with zero redaction leak, arrow-key nudging for selected annotations, and dotted arrow fixes.</li>
+</ul>
+<div class="footer">
+  More native Mac apps by the author:
+  <a href="https://www.awesomemacapp.com/app/macquit">MacQuit</a> &middot;
+  <a href="https://shiguang.lzhgus.com/">Shiguang &#25342;&#20809;</a> &middot;
+  <a href="https://www.awesomemacapp.com/">awesomemacapp.com</a>
+</div>
+      ]]></description>
       <enclosure
         url="https://github.com/lzhgus/Capso/releases/download/v1.4.0/Capso-1.4.0.dmg"
         type="application/octet-stream"
