@@ -176,7 +176,15 @@ final class AnnotationFocusTests: XCTestCase {
         XCTAssertTrue(canvas.isEditingText)
     }
 
+    private func requireActiveSession() throws {
+        try XCTSkipIf(
+            !NSApp.isActive,
+            "Requires an unlocked active GUI session so test windows can become key"
+        )
+    }
+
     func testAllInOneRestoreCanvasFocusRestoresActiveTextEditorAndKeyWindow() throws {
+        try requireActiveSession()
         let previousTool = UserDefaults.standard.object(forKey: "annotationLastTool")
         UserDefaults.standard.set(AnnotationTool.text.rawValue, forKey: "annotationLastTool")
         defer { UserDefaults.standard.set(previousTool, forKey: "annotationLastTool") }
@@ -243,6 +251,7 @@ final class AnnotationFocusTests: XCTestCase {
     }
 
     func testAllInOneRestoreCanvasFocusRestoresCanvasViewWhenNotEditingTextAndRespectsUnrelatedWindows() throws {
+        try requireActiveSession()
         let previousTool = UserDefaults.standard.object(forKey: "annotationLastTool")
         UserDefaults.standard.set(AnnotationTool.arrow.rawValue, forKey: "annotationLastTool")
         defer { UserDefaults.standard.set(previousTool, forKey: "annotationLastTool") }
@@ -317,6 +326,7 @@ final class AnnotationFocusTests: XCTestCase {
     }
 
     func testAllInOneSubbarPopoversRestoreCanvasFocusWithoutStealingFromUnrelatedWindow() throws {
+        try requireActiveSession()
         let screen = try XCTUnwrap(NSScreen.main)
         let overlay = CaptureAllInOneAnnotationOverlay(screen: screen)
         let (unrelatedWindow, _) = makeKeyRecordingPanel()

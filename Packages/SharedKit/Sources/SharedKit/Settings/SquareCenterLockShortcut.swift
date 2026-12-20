@@ -43,13 +43,18 @@ public struct SquareCenterLockShortcut: Equatable, Sendable {
     /// Records the extra key from a key-down event. Returns `nil` for reserved
     /// keys, repeats, and chords that include Command, Option, or Control.
     /// Shift may be held so the recorder can capture the key during ⇧+key.
-    public init?(event: NSEvent) {
+    public init?(
+        event: NSEvent,
+        unshiftedCharacter: (UInt16) -> String? = Self.unshiftedCharacter(for:)
+    ) {
         guard !event.isARepeat else { return nil }
         guard event.modifierFlags.intersection([.command, .option, .control]).isEmpty else {
             return nil
         }
         guard !Self.reservedKeyCodes.contains(event.keyCode) else { return nil }
-        guard let display = Self.displayName(for: event) else { return nil }
+        guard let display = Self.displayName(for: event, unshiftedCharacter: unshiftedCharacter) else {
+            return nil
+        }
 
         self.keyCode = event.keyCode
         self.displayCharacter = display
@@ -112,12 +117,15 @@ public struct SquareCenterLockShortcut: Equatable, Sendable {
         UInt16(kVK_PageUp): "⇞", UInt16(kVK_PageDown): "⇟",
     ]
 
-    private static func displayName(for event: NSEvent) -> String? {
+    private static func displayName(
+        for event: NSEvent,
+        unshiftedCharacter: (UInt16) -> String?
+    ) -> String? {
         if let special = specialDisplayNames[event.keyCode] {
             return special
         }
 
-        let raw = unshiftedCharacter(for: event.keyCode)
+        let raw = unshiftedCharacter(event.keyCode)
             ?? event.charactersIgnoringModifiers
             ?? ""
         guard raw.count == 1, let character = raw.first else { return nil }

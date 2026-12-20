@@ -226,6 +226,18 @@ final class DockPresenceControllerIntegrationTests: XCTestCase {
         }
     }
 
+    private static var isScreenLocked: Bool {
+        guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        return (session["CGSSessionScreenIsLocked"] as? Bool) == true
+    }
+
+    private func requireDesktopSpace(for window: NSWindow) throws {
+        try XCTSkipIf(
+            Self.isScreenLocked || DockPresenceController.activeSpace(of: [window]) != .normal,
+            "Run from an unlocked desktop Space; locked screens and full-screen Spaces keep Capso out of the Dock"
+        )
+    }
+
     func testPolicyFollowsEditorLifecycle() throws {
         let originalPolicy = NSApp.activationPolicy()
         defer {
@@ -247,10 +259,7 @@ final class DockPresenceControllerIntegrationTests: XCTestCase {
 
         window.makeKeyAndOrderFront(nil)
         drainMainQueue()
-        try XCTSkipIf(
-            DockPresenceController.activeSpace(of: [window]) == .otherAppFullScreen,
-            "Run from a desktop Space; another app's full-screen Space keeps Capso out of the Dock"
-        )
+        try requireDesktopSpace(for: window)
         XCTAssertEqual(NSApp.activationPolicy(), .regular)
 
         window.close()
@@ -296,10 +305,7 @@ final class DockPresenceControllerIntegrationTests: XCTestCase {
 
         presentWindow(window)
         drainMainQueue()
-        try XCTSkipIf(
-            DockPresenceController.activeSpace(of: [window]) == .otherAppFullScreen,
-            "Run from a desktop Space; another app's full-screen Space keeps Capso out of the Dock"
-        )
+        try requireDesktopSpace(for: window)
         XCTAssertEqual(NSApp.activationPolicy(), .regular, file: file, line: line)
         XCTAssertEqual(activateCount, expectedActivateCount, file: file, line: line)
     }
