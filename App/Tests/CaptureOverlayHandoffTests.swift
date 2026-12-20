@@ -232,7 +232,7 @@ final class CaptureOverlayHandoffTests: XCTestCase {
         defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
         settings.quickAccessAutoClose = false
 
-        let coordinator = CaptureCoordinator(settings: settings)
+        let coordinator = CaptureCoordinator(settings: settings, shouldReduceMotion: { false })
         defer {
             coordinator.closeAllQuickAccess()
             for window in NSApp.windows where window is PinnedScreenshotWindow {
@@ -289,6 +289,7 @@ final class CaptureOverlayHandoffTests: XCTestCase {
             autoUpload: false
         )
         defer { card.orderOut(nil) }
+        card.shouldReduceMotion = { false }
 
         card.show(from: NSRect(x: 100, y: 100, width: 400, height: 300))
         XCTAssertNotNil(card.activeTransitionWindow)
