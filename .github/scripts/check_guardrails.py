@@ -33,9 +33,15 @@ REQUIRED_NON_EN_LOCALES = [
 ]
 
 # printf-style format specifiers used in Apple string catalogs (skipping literal %%)
-# Group 1: optional 1-based positional index; Group 2: length modifier + conversion specifier.
+# Groups: (1) value position, (2) dynamic width '*', (3) width position,
+# (4) dynamic precision '*', (5) precision position, (6) length modifier + conversion.
 FORMAT_SPEC_RE = re.compile(
-    r"%(?:(\d+)\$)?[-+#0 ]*(?:\*|\d+)?(?:\.(?:\*|\d+))?((?:hh|h|ll|l|q|z|t|j)?[@dDuUxXoOfeEgGcCsSpPaAf])"
+    r"%"
+    r"(?:(\d+)\$)?"
+    r"[-+#0 ]*"
+    r"(?:(\*)(?:(\d+)\$)?|\d+)?"
+    r"(?:\.(?:(\*)(?:(\d+)\$)?|\d*))?"
+    r"((?:hh|h|ll|l|q|z|t|j|L)?[@dDiuUxXoOfeEgGcCsSpPaAF])"
 )
 
 # Legacy NSPanel files predating the installContent/sizingOptions guardrail.
@@ -59,12 +65,20 @@ def extract_specifiers(text: str) -> tuple[dict[int, str], list[str]]:
     cleaned = text.replace("%%", "")
     numbered: list[tuple[int, str]] = []
     unnumbered: list[str] = []
-    for match in FORMAT_SPEC_RE.finditer(cleaned):
-        pos, conv = match.group(1), match.group(2)
-        if pos is not None:
-            numbered.append((int(pos), conv))
+
+    def record(pos_str: str | None, conv: str) -> None:
+        if pos_str is not None:
+            numbered.append((int(pos_str), conv))
         else:
             unnumbered.append(conv)
+
+    for match in FORMAT_SPEC_RE.finditer(cleaned):
+        val_pos, width_star, width_pos, prec_star, prec_pos, conv = match.groups()
+        if width_star is not None:
+            record(width_pos, "d")
+        if prec_star is not None:
+            record(prec_pos, "d")
+        record(val_pos, conv)
 
     errors: list[str] = []
     if numbered and unnumbered:
