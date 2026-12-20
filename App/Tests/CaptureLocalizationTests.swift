@@ -1,5 +1,5 @@
 import AnnotationKit
-import Foundation
+import AppKit
 import MotionKit
 import XCTest
 @testable import Capso
@@ -10,7 +10,10 @@ final class CaptureLocalizationTests: XCTestCase {
     }
 
     func testRecordingEditorStringsShipInEverySupportedLanguage() throws {
-        try checkTranslations(in: "RecordingEditor", including: ["Frame", "Audio", "Motion", "%lld markers"])
+        try checkTranslations(in: "RecordingEditor", including: [
+            "Frame", "Audio", "Motion", "%lld markers", "%.2fs", "This recording has no audio track.",
+            "The SRT file contains no valid subtitles.", "Duplicate template parameter: %@"
+        ])
     }
 
     func testBuiltInMotionControlsHaveLocalizedLabelsAndChoices() throws {
@@ -43,6 +46,24 @@ final class CaptureLocalizationTests: XCTestCase {
         XCTAssertEqual(summary(1, 7), "1 region · 7 chars")
         XCTAssertEqual(summary(2, 1), "2 regions · 1 char")
         XCTAssertEqual(summary(0, 0), "0 regions · 0 chars")
+        let one = 1
+        let two = 2
+        XCTAssertEqual(String(localized: "Copied \(one) characters", bundle: english), "Copied 1 character")
+        XCTAssertEqual(String(localized: "Copied \(two) characters", bundle: english), "Copied 2 characters")
+    }
+
+    @MainActor
+    func testLongRecognitionToastFitsTheVisibleScreen() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let short = ToastWindow(message: "OCR", screen: screen)
+        let long = ToastWindow(message: String(repeating: "Texterkennung fehlgeschlagen. ", count: 50), screen: screen)
+        defer {
+            short.orderOut(nil)
+            long.orderOut(nil)
+        }
+        XCTAssertTrue(screen.visibleFrame.contains(long.frame))
+        XCTAssertGreaterThan(long.frame.height, short.frame.height)
+        XCTAssertLessThan(short.frame.width, long.frame.width)
     }
 
     private func checkTranslations(in table: String, including required: Set<String>) throws {

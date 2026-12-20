@@ -21,6 +21,18 @@ final class TranslationResultUXTests: XCTestCase {
         )
     }
 
+    func testProviderErrorsKeepTheStatusAndOriginalResponse() throws {
+        let response = "未授权 100% %@"
+        let message = try XCTUnwrap(TranslationResultView.visibleFailureMessage(
+            for: ProviderTranslationError.httpStatus(403, response)
+        ))
+        XCTAssertTrue(message.contains("403"))
+        XCTAssertTrue(message.contains(response))
+        let missing = ProviderTranslationError.missingAPIKey
+        let missingMessage = TranslationResultView.visibleFailureMessage(for: missing)
+        XCTAssertEqual(missingMessage, String(localized: "Add an API key for the translation provider in Settings."))
+    }
+
     func testShortTranslationUsesCompactCardHeight() {
         XCTAssertLessThan(TranslationResultWindow.preferredHeight(for: "Hello"), 400)
     }

@@ -171,7 +171,7 @@ final class TranslationCoordinator {
                 guard translationGeneration.isCurrent(requestID), !Task.isCancelled else { return }
                 translationTask = nil
                 translationGeneration.invalidate()
-                showToast("Translation: \(error.localizedDescription)", icon: "xmark.circle.fill", iconColor: .systemRed, screen: screen)
+                showToast(String(localized: "Translation: \(error.localizedDescription)"), icon: "xmark.circle.fill", iconColor: .systemRed, screen: screen)
             }
         }
     }
@@ -199,7 +199,7 @@ final class TranslationCoordinator {
                 if regions.isEmpty {
                     closeResultWindow(window)
                     showToast(
-                        "No text detected",
+                        String(localized: "No text detected"),
                         icon: "info.circle.fill",
                         iconColor: .systemYellow,
                         screen: anchorScreen
@@ -221,7 +221,7 @@ final class TranslationCoordinator {
                       !Task.isCancelled else { return }
                 closeResultWindow(window)
                 showToast(
-                    "OCR failed: \(error.localizedDescription)",
+                    String(localized: "OCR failed: \(error.localizedDescription)"),
                     icon: "xmark.circle.fill",
                     iconColor: .systemRed,
                     screen: anchorScreen
@@ -312,7 +312,7 @@ final class TranslationCoordinator {
                 _ = AXIsProcessTrustedWithOptions(options)
                 NotificationCenter.default.post(name: .openPreferencesTab, object: PreferencesTab.permissions)
                 NSWorkspace.shared.open(PermissionKind.accessibility.settingsURL)
-                showToast("Allow Accessibility to translate selected text", icon: "lock.fill", iconColor: .systemYellow)
+                showToast(String(localized: "Allow Accessibility to translate selected text"), icon: "lock.fill", iconColor: .systemYellow)
                 finishTranslationRequest(requestID)
                 return
             }
@@ -320,7 +320,7 @@ final class TranslationCoordinator {
             guard let text = await SelectedTextReader.readSelectedText(),
                   !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 guard translationGeneration.isCurrent(requestID), !Task.isCancelled else { return }
-                showToast("No selected text found", icon: "text.cursor", iconColor: .systemYellow)
+                showToast(String(localized: "No selected text found"), icon: "text.cursor", iconColor: .systemYellow)
                 finishTranslationRequest(requestID)
                 return
             }

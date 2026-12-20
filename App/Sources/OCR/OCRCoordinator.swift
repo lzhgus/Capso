@@ -94,16 +94,16 @@ final class OCRCoordinator {
 
 
                 if text.isEmpty {
-                    showToast("No text detected", icon: "info.circle.fill", iconColor: .systemYellow, screen: screen)
+                    showToast(String(localized: "No text detected"), icon: "info.circle.fill", iconColor: .systemYellow, screen: screen)
                 } else {
                     let pasteboard = NSPasteboard.general
                     pasteboard.clearContents()
                     pasteboard.setString(text, forType: .string)
-                    showToast("Copied \(text.count) characters", screen: screen)
+                    showToast(String(localized: "Copied \(text.count) characters"), screen: screen)
                 }
             } catch {
                 logger.error("Instant OCR failed: \(error.localizedDescription, privacy: .public)")
-                showToast("OCR: \(error.localizedDescription)", icon: "xmark.circle.fill", iconColor: .systemRed, screen: screen)
+                showToast(String(localized: "OCR failed: \(error.localizedDescription)"), icon: "xmark.circle.fill", iconColor: .systemRed, screen: screen)
             }
         }
     }
@@ -133,14 +133,14 @@ final class OCRCoordinator {
                 )
 
                 if regions.isEmpty {
-                    showToast("No text detected", icon: "info.circle.fill", iconColor: .systemYellow)
+                    showToast(String(localized: "No text detected"), icon: "info.circle.fill", iconColor: .systemYellow)
                     return
                 }
 
                 showOCROverlay(image: image, regions: regions, anchorScreen: anchorScreen)
             } catch {
                 logger.error("Visual OCR failed: \(error.localizedDescription, privacy: .public)")
-                showToast("OCR: \(error.localizedDescription)", icon: "xmark.circle.fill", iconColor: .systemRed)
+                showToast(String(localized: "OCR failed: \(error.localizedDescription)"), icon: "xmark.circle.fill", iconColor: .systemRed)
             }
         }
     }

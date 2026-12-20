@@ -377,7 +377,7 @@ struct TranslationResultView: View {
         // BEFORE calling Apple at all.
         if let detected, Self.normalizedCode(detected) == Self.normalizedCode(target) {
             let name = Locale.current.localizedString(forIdentifier: target) ?? target
-            phase = .failed("Source is already \(name). Change target via the language pill above.")
+            phase = .failed(String(localized: "This text is already in \(name). Choose another target language."))
             runConfig = nil   // don't trigger the translationTask
             return
         }
@@ -454,13 +454,28 @@ struct TranslationResultView: View {
         if let urlError = error as? URLError, urlError.code == .cancelled {
             return nil
         }
-        return error.localizedDescription
+        guard let providerError = error as? ProviderTranslationError else {
+            return error.localizedDescription
+        }
+        switch providerError {
+        case .missingAPIKey:
+            return String(localized: "Add an API key for the translation provider in Settings.")
+        case .badEndpoint:
+            return String(localized: "Check the translation service URL in Settings.")
+        case .badResponse:
+            return String(localized: "Could not read the translation service’s response.")
+        case .responseTooLarge:
+            return String(localized: "The translation response is too large. Try a shorter selection.")
+        case .httpStatus(let code, let body):
+            let title = String(localized: "Translation service error (HTTP \(String(code)))")
+            return body.isEmpty ? title : "\(title)\n\(body)"
+        }
     }
 
     private func runTranslation(using session: TranslationSession) async {
         let joinedOriginal = sourceText
         guard !joinedOriginal.isEmpty else {
-            phase = .failed("No text to translate")
+            phase = .failed(String(localized: "No text to translate."))
             return
         }
 
@@ -472,12 +487,12 @@ struct TranslationResultView: View {
 
             if !detectedSource.isEmpty && detectedSource == target {
                 let name = Locale.current.localizedString(forIdentifier: target) ?? target
-                phase = .failed("Source is already \(name). Change target via the language pill above.")
+                phase = .failed(String(localized: "This text is already in \(name). Choose another target language."))
                 return
             }
 
             if translation.isEmpty {
-                phase = .failed("Translation returned no results. Try changing the target language.")
+                phase = .failed(String(localized: "Translation returned no results. Try changing the target language."))
                 return
             }
 
@@ -508,7 +523,7 @@ struct TranslationResultView: View {
     private func runProviderTranslation() async {
         let joinedOriginal = sourceText
         guard !joinedOriginal.isEmpty else {
-            phase = .failed("No text to translate")
+            phase = .failed(String(localized: "No text to translate."))
             return
         }
         let merged = TextRegion(
@@ -533,7 +548,7 @@ struct TranslationResultView: View {
                 ))
             }
             guard let response, !response.text.isEmpty else {
-                phase = .failed("Translation returned no results. Try changing the target language.")
+                phase = .failed(String(localized: "Translation returned no results. Try changing the target language."))
                 return
             }
 
