@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreMedia
 import Foundation
+import os
 
 /// Builds short `.mov` fixtures that mirror Capso's real recording pipeline:
 /// H.264 video + one or two AAC audio tracks in a QuickTime container.
@@ -69,21 +70,39 @@ enum DualAudioFixture {
         let audioFormat = try makeSilenceAudioFormat()
         let totalAudioFrames = Int(48_000.0 * durationSeconds)
 
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            let state = WriterState(
-                writer: writer,
-                videoInput: videoInput,
-                pbAdaptor: pbAdaptor,
-                width: width,
-                height: height,
-                frameDuration: frameDuration,
-                frameCount: frameCount,
-                audioInputs: audioInputs,
-                audioFormat: audioFormat,
-                totalAudioFrames: totalAudioFrames,
-                continuation: continuation
-            )
-            state.start()
+        let slot = OSAllocatedUnfairLock<WriterState?>(initialState: nil)
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                let state = WriterState(
+                    writer: writer,
+                    videoInput: videoInput,
+                    pbAdaptor: pbAdaptor,
+                    width: width,
+                    height: height,
+                    frameDuration: frameDuration,
+                    frameCount: frameCount,
+                    audioInputs: audioInputs,
+                    audioFormat: audioFormat,
+                    totalAudioFrames: totalAudioFrames,
+                    continuation: continuation
+                )
+                let alreadyCancelled = slot.withLock { current -> Bool in
+                    if Task.isCancelled { return true }
+                    current = state
+                    return false
+                }
+                if alreadyCancelled {
+                    state.cancel()
+                } else {
+                    state.start()
+                }
+            }
+        } onCancel: {
+            slot.withLock { current -> WriterState? in
+                let s = current
+                current = nil
+                return s
+            }?.cancel()
         }
 
         await writer.finishWriting()
@@ -115,6 +134,7 @@ enum DualAudioFixture {
         var audioWritten: [Int]
         var audioDone: [Bool]
         var completed = false
+        var statusObservation: NSKeyValueObservation?
 
         init(
             writer: AVAssetWriter,
@@ -144,83 +164,123 @@ enum DualAudioFixture {
             self.audioDone = Array(repeating: false, count: audioInputs.count)
         }
 
+        deinit {
+            statusObservation?.invalidate()
+        }
+
         func start() {
-            videoInput.requestMediaDataWhenReady(on: queue) { [self] in
-                guard !completed, !videoDone else { return }
-                while videoInput.isReadyForMoreMediaData {
-                    guard writer.status == .writing else {
-                        fail(FixtureError.writerFinishFailed(writer.error))
-                        return
-                    }
-                    if videoIndex >= frameCount {
-                        videoInput.markAsFinished()
-                        videoDone = true
-                        checkFinished()
-                        return
-                    }
-                    do {
-                        let pb = try DualAudioFixture.makeBlackPixelBuffer(width: width, height: height)
-                        let pts = CMTimeMultiply(frameDuration, multiplier: Int32(videoIndex))
-                        if !pbAdaptor.append(pb, withPresentationTime: pts) {
-                            fail(FixtureError.writerFinishFailed(writer.error))
-                            return
-                        }
-                        videoIndex += 1
-                    } catch {
-                        fail(error)
-                        return
+            queue.async { [self] in
+                guard !completed else { return }
+                if writer.status != .writing {
+                    fail(FixtureError.writerFinishFailed(writer.error))
+                    return
+                }
+                statusObservation = writer.observe(\.status, options: [.new]) { [weak self] _, _ in
+                    guard let self else { return }
+                    self.queue.async { [self] in
+                        guard !self.completed, self.writer.status != .writing else { return }
+                        self.fail(FixtureError.writerFinishFailed(self.writer.error))
                     }
                 }
-            }
-
-            for trackIndex in audioInputs.indices {
-                audioInputs[trackIndex].requestMediaDataWhenReady(on: queue) { [self] in
-                    guard !completed, !audioDone[trackIndex] else { return }
-                    let input = audioInputs[trackIndex]
-                    let chunkFrames = 1024
-                    while input.isReadyForMoreMediaData {
+                videoInput.requestMediaDataWhenReady(on: queue) { [self] in
+                    guard !completed, !videoDone else { return }
+                    while videoInput.isReadyForMoreMediaData {
                         guard writer.status == .writing else {
                             fail(FixtureError.writerFinishFailed(writer.error))
                             return
                         }
-                        let written = audioWritten[trackIndex]
-                        if written >= totalAudioFrames {
-                            input.markAsFinished()
-                            audioDone[trackIndex] = true
+                        if videoIndex >= frameCount {
+                            videoInput.markAsFinished()
+                            videoDone = true
                             checkFinished()
                             return
                         }
-                        let frames = min(chunkFrames, totalAudioFrames - written)
                         do {
-                            let sample = try DualAudioFixture.makeSilenceSampleBuffer(
-                                format: audioFormat,
-                                startFrame: written,
-                                frameCount: frames
-                            )
-                            if !input.append(sample) {
-                                fail(FixtureError.sampleBufferCreateFailed)
+                            let pb = try DualAudioFixture.makeBlackPixelBuffer(width: width, height: height)
+                            let pts = CMTimeMultiply(frameDuration, multiplier: Int32(videoIndex))
+                            if !pbAdaptor.append(pb, withPresentationTime: pts) {
+                                fail(FixtureError.writerFinishFailed(writer.error))
                                 return
                             }
-                            audioWritten[trackIndex] = written + frames
+                            videoIndex += 1
                         } catch {
                             fail(error)
                             return
                         }
                     }
                 }
+
+                for trackIndex in audioInputs.indices {
+                    audioInputs[trackIndex].requestMediaDataWhenReady(on: queue) { [self] in
+                        guard !completed, !audioDone[trackIndex] else { return }
+                        let input = audioInputs[trackIndex]
+                        let chunkFrames = 1024
+                        while input.isReadyForMoreMediaData {
+                            guard writer.status == .writing else {
+                                fail(FixtureError.writerFinishFailed(writer.error))
+                                return
+                            }
+                            let written = audioWritten[trackIndex]
+                            if written >= totalAudioFrames {
+                                input.markAsFinished()
+                                audioDone[trackIndex] = true
+                                checkFinished()
+                                return
+                            }
+                            let frames = min(chunkFrames, totalAudioFrames - written)
+                            do {
+                                let sample = try DualAudioFixture.makeSilenceSampleBuffer(
+                                    format: audioFormat,
+                                    startFrame: written,
+                                    frameCount: frames
+                                )
+                                if !input.append(sample) {
+                                    fail(FixtureError.sampleBufferCreateFailed)
+                                    return
+                                }
+                                audioWritten[trackIndex] = written + frames
+                            } catch {
+                                fail(error)
+                                return
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        func cancel() {
+            queue.async { [self] in
+                guard !completed else { return }
+                completed = true
+                statusObservation?.invalidate()
+                statusObservation = nil
+                if writer.status == .writing {
+                    if !videoDone { videoInput.markAsFinished(); videoDone = true }
+                    for i in audioInputs.indices where !audioDone[i] {
+                        audioInputs[i].markAsFinished()
+                        audioDone[i] = true
+                    }
+                }
+                writer.cancelWriting()
+                continuation.resume(throwing: CancellationError())
             }
         }
 
         private func fail(_ error: Error) {
             guard !completed else { return }
             completed = true
-            if !videoDone {
-                videoInput.markAsFinished()
-                videoDone = true
-            }
-            for i in audioInputs.indices where !audioDone[i] {
-                audioInputs[i].markAsFinished()
-                audioDone[i] = true
+            statusObservation?.invalidate()
+            statusObservation = nil
+            if writer.status == .writing {
+                if !videoDone {
+                    videoInput.markAsFinished()
+                    videoDone = true
+                }
+                for i in audioInputs.indices where !audioDone[i] {
+                    audioInputs[i].markAsFinished()
+                    audioDone[i] = true
+                }
             }
             continuation.resume(throwing: error)
         }
@@ -228,6 +288,8 @@ enum DualAudioFixture {
         private func checkFinished() {
             guard !completed, videoDone, audioDone.allSatisfy({ $0 }) else { return }
             completed = true
+            statusObservation?.invalidate()
+            statusObservation = nil
             continuation.resume()
         }
     }

@@ -503,6 +503,9 @@ struct ExportPerformanceFixTests {
 
         for ts in frameTimestamps {
             while !videoInput.isReadyForMoreMediaData {
+                guard writer.status == .writing else {
+                    throw DualAudioFixture.FixtureError.writerFinishFailed(writer.error)
+                }
                 try await Task.sleep(for: .milliseconds(2))
             }
             let pts = CMTime(seconds: ts, preferredTimescale: 600)

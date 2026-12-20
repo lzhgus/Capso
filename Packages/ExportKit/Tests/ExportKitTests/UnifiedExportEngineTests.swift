@@ -6,6 +6,7 @@ import CoreMedia
 import EditorKit
 import Foundation
 import ImageIO
+import os
 import SharedKit
 import Testing
 @testable import ExportKit
@@ -105,6 +106,7 @@ private enum ExportTestFixtures {
             var audioWritten: [Int]
             var audioDone: [Bool]
             var completed = false
+            var statusObservation: NSKeyValueObservation?
 
             init(
                 writer: AVAssetWriter,
@@ -142,86 +144,126 @@ private enum ExportTestFixtures {
                 self.audioDone = Array(repeating: false, count: audioInputs.count)
             }
 
+            deinit {
+                statusObservation?.invalidate()
+            }
+
             func start() {
-                videoInput.requestMediaDataWhenReady(on: queue) { [self] in
-                    guard !completed, !videoDone else { return }
-                    while videoInput.isReadyForMoreMediaData {
-                        guard writer.status == .writing else {
-                            fail(FixtureError.writeFailed(writer.error))
-                            return
-                        }
-                        if videoIndex >= frameCount {
-                            videoInput.markAsFinished()
-                            videoDone = true
-                            checkFinished()
-                            return
-                        }
-                        do {
-                            let color = frameColor?(videoIndex) ?? bgra
-                            let pb = try ExportTestFixtures.makeSolidPixelBuffer(
-                                width: width, height: height, bgra: color
-                            )
-                            let pts = CMTimeMultiply(frameDuration, multiplier: Int32(videoIndex))
-                            guard adaptor.append(pb, withPresentationTime: pts) else {
-                                fail(FixtureError.writeFailed(writer.error))
-                                return
-                            }
-                            videoIndex += 1
-                        } catch {
-                            fail(error)
-                            return
+                queue.async { [self] in
+                    guard !completed else { return }
+                    if writer.status != .writing {
+                        fail(FixtureError.writeFailed(writer.error))
+                        return
+                    }
+                    statusObservation = writer.observe(\.status, options: [.new]) { [weak self] _, _ in
+                        guard let self else { return }
+                        self.queue.async { [self] in
+                            guard !self.completed, self.writer.status != .writing else { return }
+                            self.fail(FixtureError.writeFailed(self.writer.error))
                         }
                     }
-                }
-
-                for idx in audioInputs.indices {
-                    audioInputs[idx].requestMediaDataWhenReady(on: queue) { [self] in
-                        guard !completed, !audioDone[idx] else { return }
-                        let input = audioInputs[idx]
-                        let amp = trackAmplitudes[idx]
-                        let freq = idx < trackFrequencies.count ? trackFrequencies[idx] : 440
-                        while input.isReadyForMoreMediaData {
+                    videoInput.requestMediaDataWhenReady(on: queue) { [self] in
+                        guard !completed, !videoDone else { return }
+                        while videoInput.isReadyForMoreMediaData {
                             guard writer.status == .writing else {
                                 fail(FixtureError.writeFailed(writer.error))
                                 return
                             }
-                            let written = audioWritten[idx]
-                            if written >= totalAudioFrames {
-                                input.markAsFinished()
-                                audioDone[idx] = true
+                            if videoIndex >= frameCount {
+                                videoInput.markAsFinished()
+                                videoDone = true
                                 checkFinished()
                                 return
                             }
-                            let frames = min(1024, totalAudioFrames - written)
                             do {
-                                let sb = try ExportTestFixtures.makeSineSampleBuffer(
-                                    format: audioFormat,
-                                    startFrame: written,
-                                    frameCount: frames,
-                                    amplitude: amp,
-                                    frequency: freq
+                                let color = frameColor?(videoIndex) ?? bgra
+                                let pb = try ExportTestFixtures.makeSolidPixelBuffer(
+                                    width: width, height: height, bgra: color
                                 )
-                                guard input.append(sb) else {
+                                let pts = CMTimeMultiply(frameDuration, multiplier: Int32(videoIndex))
+                                guard adaptor.append(pb, withPresentationTime: pts) else {
                                     fail(FixtureError.writeFailed(writer.error))
                                     return
                                 }
-                                audioWritten[idx] = written + frames
+                                videoIndex += 1
                             } catch {
                                 fail(error)
                                 return
                             }
                         }
                     }
+
+                    for idx in audioInputs.indices {
+                        audioInputs[idx].requestMediaDataWhenReady(on: queue) { [self] in
+                            guard !completed, !audioDone[idx] else { return }
+                            let input = audioInputs[idx]
+                            let amp = trackAmplitudes[idx]
+                            let freq = idx < trackFrequencies.count ? trackFrequencies[idx] : 440
+                            while input.isReadyForMoreMediaData {
+                                guard writer.status == .writing else {
+                                    fail(FixtureError.writeFailed(writer.error))
+                                    return
+                                }
+                                let written = audioWritten[idx]
+                                if written >= totalAudioFrames {
+                                    input.markAsFinished()
+                                    audioDone[idx] = true
+                                    checkFinished()
+                                    return
+                                }
+                                let frames = min(1024, totalAudioFrames - written)
+                                do {
+                                    let sb = try ExportTestFixtures.makeSineSampleBuffer(
+                                        format: audioFormat,
+                                        startFrame: written,
+                                        frameCount: frames,
+                                        amplitude: amp,
+                                        frequency: freq
+                                    )
+                                    guard input.append(sb) else {
+                                        fail(FixtureError.writeFailed(writer.error))
+                                        return
+                                    }
+                                    audioWritten[idx] = written + frames
+                                } catch {
+                                    fail(error)
+                                    return
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            func cancel() {
+                queue.async { [self] in
+                    guard !completed else { return }
+                    completed = true
+                    statusObservation?.invalidate()
+                    statusObservation = nil
+                    if writer.status == .writing {
+                        if !videoDone { videoInput.markAsFinished(); videoDone = true }
+                        for i in audioInputs.indices where !audioDone[i] {
+                            audioInputs[i].markAsFinished()
+                            audioDone[i] = true
+                        }
+                    }
+                    writer.cancelWriting()
+                    continuation.resume(throwing: CancellationError())
                 }
             }
 
             private func fail(_ error: Error) {
                 guard !completed else { return }
                 completed = true
-                if !videoDone { videoInput.markAsFinished(); videoDone = true }
-                for i in audioInputs.indices where !audioDone[i] {
-                    audioInputs[i].markAsFinished()
-                    audioDone[i] = true
+                statusObservation?.invalidate()
+                statusObservation = nil
+                if writer.status == .writing {
+                    if !videoDone { videoInput.markAsFinished(); videoDone = true }
+                    for i in audioInputs.indices where !audioDone[i] {
+                        audioInputs[i].markAsFinished()
+                        audioDone[i] = true
+                    }
                 }
                 continuation.resume(throwing: error)
             }
@@ -229,29 +271,49 @@ private enum ExportTestFixtures {
             private func checkFinished() {
                 guard !completed, videoDone, audioDone.allSatisfy({ $0 }) else { return }
                 completed = true
+                statusObservation?.invalidate()
+                statusObservation = nil
                 continuation.resume()
             }
         }
 
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            let state = State(
-                writer: writer,
-                videoInput: videoInput,
-                adaptor: adaptor,
-                width: width,
-                height: height,
-                bgra: bgra,
-                frameColor: frameColor,
-                frameDuration: frameDuration,
-                frameCount: frameCount,
-                audioInputs: audioInputs,
-                trackAmplitudes: trackAmplitudes,
-                trackFrequencies: trackFrequencies,
-                audioFormat: audioFormat,
-                totalAudioFrames: totalAudioFrames,
-                continuation: cont
-            )
-            state.start()
+        let slot = OSAllocatedUnfairLock<State?>(initialState: nil)
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                let state = State(
+                    writer: writer,
+                    videoInput: videoInput,
+                    adaptor: adaptor,
+                    width: width,
+                    height: height,
+                    bgra: bgra,
+                    frameColor: frameColor,
+                    frameDuration: frameDuration,
+                    frameCount: frameCount,
+                    audioInputs: audioInputs,
+                    trackAmplitudes: trackAmplitudes,
+                    trackFrequencies: trackFrequencies,
+                    audioFormat: audioFormat,
+                    totalAudioFrames: totalAudioFrames,
+                    continuation: cont
+                )
+                let alreadyCancelled = slot.withLock { current -> Bool in
+                    if Task.isCancelled { return true }
+                    current = state
+                    return false
+                }
+                if alreadyCancelled {
+                    state.cancel()
+                } else {
+                    state.start()
+                }
+            }
+        } onCancel: {
+            slot.withLock { current -> State? in
+                let s = current
+                current = nil
+                return s
+            }?.cancel()
         }
 
         await writer.finishWriting()
@@ -1659,6 +1721,9 @@ struct UnifiedExportEngineTests {
 
         for i in 0..<4 {
             while !videoInput.isReadyForMoreMediaData {
+                guard writer.status == .writing else {
+                    throw ExportTestFixtures.FixtureError.writeFailed(writer.error)
+                }
                 try await Task.sleep(for: .milliseconds(2))
             }
             #expect(adaptor.append(pb, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: 10)))
@@ -2269,6 +2334,9 @@ struct UnifiedExportEngineTests {
 
         for i in 0..<10 {
             while !videoInput.isReadyForMoreMediaData {
+                guard writer.status == .writing else {
+                    throw ExportTestFixtures.FixtureError.writeFailed(writer.error)
+                }
                 try await Task.sleep(for: .milliseconds(2))
             }
             #expect(adaptor.append(pb, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: 10)))
@@ -2424,6 +2492,9 @@ struct UnifiedExportEngineTests {
 
         for ptsSeconds in [0.0, 1.8] {
             while !videoInput.isReadyForMoreMediaData {
+                guard writer.status == .writing else {
+                    throw ExportTestFixtures.FixtureError.writeFailed(writer.error)
+                }
                 try await Task.sleep(for: .milliseconds(2))
             }
             let pts = CMTime(seconds: ptsSeconds, preferredTimescale: 600)

@@ -21,6 +21,7 @@ enum AssetReaderWriterDrainer {
         var videoDone: Bool
         var audioDone: Bool
         var completed = false
+        var statusObservation: NSKeyValueObservation?
 
         init(
             queueLabel: String,
@@ -50,30 +51,52 @@ enum AssetReaderWriterDrainer {
             self.audioDone = audioPair == nil
         }
 
+        deinit {
+            statusObservation?.invalidate()
+        }
+
         func start() {
-            if let pair = videoPair {
-                pair.input.requestMediaDataWhenReady(on: queue) { [self] in
-                    guard !self.videoDone, let pair = self.videoPair else { return }
-                    self.drain(
-                        output: pair.output,
-                        input: pair.input,
-                        isAudio: false,
-                        failureMessage: "Failed to append video sample"
-                    ) {
-                        self.videoDone = true
+            queue.async { [self] in
+                guard !completed else { return }
+                if writer.status != .writing {
+                    fail(writer.error?.localizedDescription ?? "Writer stopped before draining samples")
+                    return
+                }
+                statusObservation = writer.observe(\.status, options: [.new]) { [weak self] _, _ in
+                    guard let self else { return }
+                    self.queue.async { [self] in
+                        guard !self.completed, self.writer.status != .writing else { return }
+                        if self.writer.status == .cancelled {
+                            self.cancelOnQueue()
+                        } else {
+                            self.fail(self.writer.error?.localizedDescription ?? "Writer failed while draining samples")
+                        }
                     }
                 }
-            }
-            if let pair = audioPair {
-                pair.input.requestMediaDataWhenReady(on: queue) { [self] in
-                    guard !self.audioDone, let pair = self.audioPair else { return }
-                    self.drain(
-                        output: pair.output,
-                        input: pair.input,
-                        isAudio: true,
-                        failureMessage: "Failed to append audio sample"
-                    ) {
-                        self.audioDone = true
+                if let pair = videoPair {
+                    pair.input.requestMediaDataWhenReady(on: queue) { [self] in
+                        guard !self.videoDone, let pair = self.videoPair else { return }
+                        self.drain(
+                            output: pair.output,
+                            input: pair.input,
+                            isAudio: false,
+                            failureMessage: "Failed to append video sample"
+                        ) {
+                            self.videoDone = true
+                        }
+                    }
+                }
+                if let pair = audioPair {
+                    pair.input.requestMediaDataWhenReady(on: queue) { [self] in
+                        guard !self.audioDone, let pair = self.audioPair else { return }
+                        self.drain(
+                            output: pair.output,
+                            input: pair.input,
+                            isAudio: true,
+                            failureMessage: "Failed to append audio sample"
+                        ) {
+                            self.audioDone = true
+                        }
                     }
                 }
             }
@@ -81,20 +104,30 @@ enum AssetReaderWriterDrainer {
 
         func cancel() {
             queue.async { [self] in
-                guard !completed else { return }
-                completed = true
-                if !videoDone {
-                    videoPair?.input.markAsFinished()
-                    videoDone = true
-                }
-                if !audioDone {
-                    audioPair?.input.markAsFinished()
-                    audioDone = true
-                }
-                reader.cancelReading()
-                writer.cancelWriting()
-                continuation.resume(throwing: ExportError.cancelled)
+                self.cancelOnQueue()
             }
+        }
+
+        private func cancelOnQueue() {
+            guard !completed else { return }
+            completed = true
+            statusObservation?.invalidate()
+            statusObservation = nil
+            if !videoDone {
+                if writer.status == .writing {
+                    videoPair?.input.markAsFinished()
+                }
+                videoDone = true
+            }
+            if !audioDone {
+                if writer.status == .writing {
+                    audioPair?.input.markAsFinished()
+                }
+                audioDone = true
+            }
+            reader.cancelReading()
+            writer.cancelWriting()
+            continuation.resume(throwing: ExportError.cancelled)
         }
 
         private func drain(
@@ -146,12 +179,18 @@ enum AssetReaderWriterDrainer {
         private func fail(_ message: String) {
             guard !completed else { return }
             completed = true
+            statusObservation?.invalidate()
+            statusObservation = nil
             if !videoDone {
-                videoPair?.input.markAsFinished()
+                if writer.status == .writing {
+                    videoPair?.input.markAsFinished()
+                }
                 videoDone = true
             }
             if !audioDone {
-                audioPair?.input.markAsFinished()
+                if writer.status == .writing {
+                    audioPair?.input.markAsFinished()
+                }
                 audioDone = true
             }
             continuation.resume(throwing: ExportError.exportSessionFailed(message))
@@ -160,6 +199,8 @@ enum AssetReaderWriterDrainer {
         private func checkFinished() {
             guard !completed, videoDone, audioDone else { return }
             completed = true
+            statusObservation?.invalidate()
+            statusObservation = nil
             continuation.resume()
         }
     }
