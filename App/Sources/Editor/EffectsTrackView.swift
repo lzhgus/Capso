@@ -362,7 +362,8 @@ struct EffectsTrackView: View {
             }
         }
         .gesture(
-            DragGesture(minimumDistance: 3)
+            // Layout moves the recording pin’s local origin as it follows the pointer.
+            DragGesture(minimumDistance: 3, coordinateSpace: coordinator.project.ownsSourceFile ? .global : .local)
                 .onChanged { value in
                     if activeDrag == nil {
                         coordinator.beginUndoGroup()

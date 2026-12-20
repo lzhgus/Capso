@@ -66,6 +66,50 @@ final class RecordingEditorPresentationTests: XCTestCase {
         XCTAssertEqual(recording.stickerName(for: .init()), recording.recordingText("Sticker"))
     }
 
+    func testDraggingFreezePinTracksThePointerAcrossRelayoutAndUndoesInOneStep() throws {
+        let source = try EditorVideoFixture.make()
+        defer { try? FileManager.default.removeItem(at: source) }
+        for recording in [true, false] {
+            let editor = makeEditor(source: source, duration: 10, recording: recording)
+            defer { editor.closeEditor() }
+            editor.addFreezeFrame(at: 5, duration: 10)
+
+            let host = NSHostingView(rootView: EffectsTrackView(coordinator: editor))
+            host.sizingOptions = []
+            // Six points of padding on each side leave a 600 pt track, or 60 pt per second.
+            let panel = NSPanel(
+                contentRect: NSRect(x: -6000, y: -6000, width: 612, height: 148),
+                styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false
+            )
+            panel.contentView = host
+            panel.orderFrontRegardless()
+            defer { panel.orderOut(nil) }
+            host.layoutSubtreeIfNeeded()
+
+            func send(_ type: NSEvent.EventType, at second: Int) throws {
+                let event = try XCTUnwrap(NSEvent.mouseEvent(
+                    with: type, location: NSPoint(x: 6 + 60 * second, y: 130), modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1
+                ))
+                panel.sendEvent(event)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.025))
+                host.layoutSubtreeIfNeeded()
+            }
+
+            try send(.leftMouseDown, at: 5)
+            for second in [6, 8, 10, 9, 6, 3, 0, 2] {
+                try send(.leftMouseDragged, at: second)
+                let time = try XCTUnwrap(editor.project.freezeFrameSegments.first?.sourceTime)
+                XCTAssertEqual(time, Double(second), accuracy: 0.02, "recording = \(recording)")
+            }
+            try send(.leftMouseUp, at: 2)
+            XCTAssertNil(editor.activeSnapGuideTime)
+            editor.undo()
+            XCTAssertEqual(editor.project.freezeFrameSegments.first?.sourceTime, 5)
+        }
+    }
+
     func testCustomMotionTemplateKeepsItsNameAndEmptySchemaWhenItMatchesABuiltInID() throws {
         let source = try EditorVideoFixture.make()
         defer { try? FileManager.default.removeItem(at: source) }
