@@ -76,11 +76,11 @@ final class RecordingEditorPresentationTests: XCTestCase {
             imported.closeEditor()
         }
 
-        let separator = Locale.current.decimalSeparator ?? "."
-        for format in ["%.1fx", "%.2gx", "%.2fx"] {
-            XCTAssertEqual(recording.effectMultiplier(1.25, importedFormat: format), "1\(separator)25x")
-            XCTAssertEqual(recording.effectMultiplier(1.75, importedFormat: format), "1\(separator)75x")
-            XCTAssertEqual(imported.effectMultiplier(1.25, importedFormat: format), String(format: format, 1.25))
+        for value in [1.25, 1.75] {
+            for format in ["%.1fx", "%.2gx", "%.2fx"] {
+                XCTAssertEqual(recording.effectMultiplier(value, importedFormat: format), "\(value.formatted())x")
+                XCTAssertEqual(imported.effectMultiplier(value, importedFormat: format), String(format: format, value))
+            }
         }
     }
 
@@ -116,12 +116,13 @@ final class RecordingEditorPresentationTests: XCTestCase {
             }
 
             try send(.leftMouseDown, at: 5)
-            for second in [6, 8, 10, 9, 6, 3, 0, 2] {
+            for second in [6, 8, 10, 9, 6, 3, 2, 0] {
                 try send(.leftMouseDragged, at: second)
                 let time = try XCTUnwrap(editor.project.freezeFrameSegments.first?.sourceTime)
                 XCTAssertEqual(time, Double(second), accuracy: 0.02, "recording = \(recording)")
             }
-            try send(.leftMouseUp, at: 2)
+            XCTAssertEqual(editor.activeSnapGuideTime, 0)
+            try send(.leftMouseUp, at: 0)
             XCTAssertNil(editor.activeSnapGuideTime)
             editor.undo()
             XCTAssertEqual(editor.project.freezeFrameSegments.first?.sourceTime, 5)
