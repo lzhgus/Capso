@@ -10,6 +10,7 @@ struct AnnotationCanvasView: NSViewRepresentable {
     let currentTool: AnnotationTool
     let currentStyle: AnnotationKit.StrokeStyle
     let redactionMode: RedactionMode
+    let loupeMagnification: CGFloat
     /// Font size for the text tool / active inline edit. Bound to the
     /// font-size slider in SwiftUI.
     let textFontSize: CGFloat
@@ -46,7 +47,7 @@ struct AnnotationCanvasView: NSViewRepresentable {
     /// another tool or presses Esc.
     static let stickyTools: Set<AnnotationTool> = [
         .arrow, .line, .rectangle, .ellipse, .text, .pixelate,
-        .counter, .freehand, .highlighter, .spotlight
+        .counter, .freehand, .highlighter, .spotlight, .loupe
     ]
 
     func makeNSView(context: Context) -> AnnotationCanvasNSView {
@@ -56,6 +57,7 @@ struct AnnotationCanvasView: NSViewRepresentable {
         view.currentTool = currentTool
         view.currentStyle = currentStyle
         view.redactionMode = redactionMode
+        view.loupeMagnification = loupeMagnification
         view.currentTextFontSize = textFontSize
         view.currentTextFillColor = textFillColor
         view.currentTextOutlineColor = textOutlineColor
@@ -92,6 +94,7 @@ struct AnnotationCanvasView: NSViewRepresentable {
         nsView.currentTool = currentTool
         nsView.currentStyle = currentStyle
         nsView.redactionMode = redactionMode
+        nsView.loupeMagnification = loupeMagnification
         nsView.currentTextFontSize = textFontSize
         nsView.currentTextFillColor = textFillColor
         nsView.currentTextOutlineColor = textOutlineColor

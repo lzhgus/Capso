@@ -195,6 +195,8 @@ final class AllInOneAnnotationSession: ObservableObject {
     @Published var strokePattern: StrokePattern
     @Published var arrowHead: ArrowHeadStyle
     @Published var redactionMode: RedactionMode
+    /// Magnification of new loupes.
+    @Published private(set) var savedLoupeMagnification: CGFloat
     @Published var isEditingText = false
     @Published var refreshTrigger = 0
     @Published var commitEditingTrigger = 0
@@ -235,6 +237,7 @@ final class AllInOneAnnotationSession: ObservableObject {
         self.strokePattern = Self.storedStrokePattern()
         self.arrowHead = Self.storedArrowHead()
         self.redactionMode = Self.storedRedactionMode()
+        self.savedLoupeMagnification = Self.storedLoupeMagnification()
 
         Task { [weak self] in
             guard let self else { return }
@@ -303,6 +306,21 @@ final class AllInOneAnnotationSession: ObservableObject {
         arrowHead = style
         UserDefaults.standard.set(style.rawValue, forKey: "annotationArrowHead")
         updateSelectedStyle()
+    }
+
+    /// The selected loupe's own magnification, else the one for new loupes.
+    var loupeMagnification: CGFloat {
+        (document.selectedObject as? LoupeObject)?.magnification ?? savedLoupeMagnification
+    }
+
+    func setLoupeMagnification(_ magnification: CGFloat) {
+        savedLoupeMagnification = magnification
+        UserDefaults.standard.set(
+            Double(magnification), forKey: AnnotationToolbarLoupeMagnificationControl.storageKey
+        )
+        guard let loupe = document.selectedObject as? LoupeObject else { return }
+        loupe.magnification = magnification
+        markChanged()
     }
 
     /// Scales the text box with the font so lines keep wrapping at the same words.
@@ -459,6 +477,11 @@ final class AllInOneAnnotationSession: ObservableObject {
         return RedactionMode(rawValue: value) ?? .pixelate
     }
 
+    private static func storedLoupeMagnification() -> CGFloat {
+        (UserDefaults.standard.object(forKey: AnnotationToolbarLoupeMagnificationControl.storageKey) as? Double)
+            .map { CGFloat($0) } ?? LoupeObject.defaultMagnification
+    }
+
     private static func storedTextStrokeEnabled() -> Bool {
         UserDefaults.standard.object(forKey: "annotationTextStrokeEnabled") as? Bool ?? true
     }
@@ -493,6 +516,7 @@ private struct AllInOneAnnotationCanvasView: View {
             currentTool: session.currentTool,
             currentStyle: session.currentStyle,
             redactionMode: session.redactionMode,
+            loupeMagnification: session.savedLoupeMagnification,
             textFontSize: session.textFontSize,
             textFillColor: session.textFillColor,
             textOutlineColor: session.textOutlineColor,

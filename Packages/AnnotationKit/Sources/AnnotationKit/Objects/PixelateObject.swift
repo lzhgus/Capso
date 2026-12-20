@@ -8,6 +8,16 @@ public final class PixelateObject: AnnotationObject, @unchecked Sendable {
     public var rect: CGRect
     public var blockSize: CGFloat = 12
     public var mode: RedactionMode
+    /// The last redacted pixels, so redraws don't filter them again.
+    private var cache: RedactedCache?
+
+    private struct RedactedCache {
+        let source: CGImage
+        let rect: CGRect
+        let blockSize: CGFloat
+        let mode: RedactionMode
+        let image: CGImage
+    }
 
     public init(rect: CGRect, blockSize: CGFloat = 12, mode: RedactionMode = .pixelate) {
         self.rect = rect
@@ -76,11 +86,20 @@ public final class PixelateObject: AnnotationObject, @unchecked Sendable {
         ))
 
         guard !cropRect.isEmpty,
-              let cropped = sourceImage.cropping(to: cropRect),
-              let redacted = Self.makeRedactedImage(from: cropped, blockSize: blockSize, mode: mode)
+              let redacted = redactedImage(from: sourceImage, in: cropRect)
         else { return }
 
         draw(redacted, in: cropRect, context: ctx)
+    }
+
+    private func redactedImage(from source: CGImage, in rect: CGRect) -> CGImage? {
+        if let cache, cache.source === source, cache.rect == rect, cache.blockSize == blockSize, cache.mode == mode {
+            return cache.image
+        }
+        guard let cropped = source.cropping(to: rect),
+              let image = Self.makeRedactedImage(from: cropped, blockSize: blockSize, mode: mode) else { return nil }
+        cache = RedactedCache(source: source, rect: rect, blockSize: blockSize, mode: mode, image: image)
+        return image
     }
 
     private static func makeRedactedImage(

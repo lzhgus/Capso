@@ -18,6 +18,7 @@ public enum AnnotationToolShortcut {
         "n": .counter,
         "h": .highlighter,
         "g": .spotlight,
+        "m": .loupe,
     ]
 
     private static let displayKeys: [AnnotationTool: String] = [
@@ -32,6 +33,7 @@ public enum AnnotationToolShortcut {
         .counter: "C",
         .highlighter: "H",
         .spotlight: "G",
+        .loupe: "M",
     ]
 
     public static func tool(for key: String) -> AnnotationTool? {

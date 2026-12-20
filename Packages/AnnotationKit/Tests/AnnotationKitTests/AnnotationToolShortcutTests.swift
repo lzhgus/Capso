@@ -25,6 +25,8 @@ struct AnnotationToolShortcutTests {
             "p": .pixelate,
             "c": .counter,
             "h": .highlighter,
+            "g": .spotlight,
+            "m": .loupe,
         ]
 
         for (key, tool) in shortcuts {

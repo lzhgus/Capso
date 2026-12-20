@@ -384,7 +384,224 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
         XCTAssertEqual(window.document.objects.compactMap { ($0 as? TextObject)?.text }, ["Inline 1", "Inline 2"])
     }
 
+    // MARK: - Loupe
+
+    func testDraggingTheLoupeToolSetsItsRadiusFromTheCenter() throws {
+        let (view, document) = makeCanvas(tool: .loupe)
+        view.loupeMagnification = 3
+        drag(view, from: NSPoint(x: 200, y: 400), to: NSPoint(x: 260, y: 320))
+
+        let loupe = try XCTUnwrap(document.objects.first as? LoupeObject)
+        XCTAssertEqual(loupe.center, CGPoint(x: 200, y: 200))
+        XCTAssertEqual(loupe.radius, 100, accuracy: 0.001)
+        XCTAssertEqual(loupe.magnification, 3)
+        XCTAssertEqual(document.selectedObjectID, loupe.id)
+    }
+
+    func testClickingWithTheLoupeToolMakesAComfortableSize() throws {
+        let (view, document) = makeCanvas(tool: .loupe)
+        view.zoomScale = 0.5
+        click(view, at: NSPoint(x: 200, y: 400))
+
+        let loupe = try XCTUnwrap(document.objects.first as? LoupeObject)
+        XCTAssertEqual(loupe.center, CGPoint(x: 400, y: 400))
+        XCTAssertEqual(loupe.radius, 120, "60 pt on screen")
+    }
+
+    func testLoupeMovesResizesCopiesAndUndoes() throws {
+        let (view, document) = makeCanvas(tool: .select)
+        view.annotationClipboard = AnnotationClipboard()
+        document.addObject(LoupeObject(center: CGPoint(x: 300, y: 300), radius: 80))
+
+        drag(view, from: NSPoint(x: 300, y: 300), to: NSPoint(x: 340, y: 320))
+        XCTAssertEqual((document.selectedObject as? LoupeObject)?.center, CGPoint(x: 340, y: 280))
+
+        // Each handle sits on the round border: radius, half the ring, then 6 pt.
+        let offset = (80 + 1.5 + 6) / 2.0.squareRoot()
+        for (x, y) in [(-1.0, -1.0), (1, -1), (-1, 1), (1, 1)] {
+            let loupe = try XCTUnwrap(document.objects.first as? LoupeObject)
+            document.selectObject(id: loupe.id)
+            let handle = NSPoint(x: 340 + x * offset, y: 600 - (280 + y * offset))
+            drag(view, from: handle, to: NSPoint(x: handle.x + x * 20, y: handle.y - y * 20))
+            XCTAssertEqual(loupe.radius, 80 + 20 * 2.0.squareRoot(), accuracy: 0.001)
+            XCTAssertEqual(loupe.center, CGPoint(x: 340, y: 280))
+            view.keyDown(with: keyEvent(keyCode: 6, characters: "z", modifierFlags: .command))
+            XCTAssertEqual((document.objects.first as? LoupeObject)?.radius, 80)
+        }
+
+        document.selectObject(id: document.objects.first?.id)
+        view.keyDown(with: keyEvent(keyCode: 8, characters: "c", modifierFlags: .command))
+        view.keyDown(with: keyEvent(keyCode: 9, characters: "v", modifierFlags: .command))
+        XCTAssertEqual(document.objects.compactMap { ($0 as? LoupeObject)?.radius }, [80, 80])
+        view.keyDown(with: keyEvent(keyCode: 51, characters: "\u{7F}", modifierFlags: []))
+        XCTAssertEqual(document.objects.count, 1)
+        view.keyDown(with: keyEvent(keyCode: 6, characters: "z", modifierFlags: .command))
+        XCTAssertEqual(document.objects.count, 2)
+        view.keyDown(with: keyEvent(keyCode: 6, characters: "z", modifierFlags: [.command, .shift]))
+        XCTAssertEqual(document.objects.count, 1)
+    }
+
+    /// Checks what is on screen, during the drag and after it, not the export.
+    func testLiveLoupeEnlargesContentButNotRedactedContent() throws {
+        let secret = CGRect(x: 180, y: 180, width: 40, height: 40)
+        for mode in [nil] + RedactionMode.allCases.map(Optional.some) {
+            let (view, document) = makeCanvas(tool: .loupe)
+            view.sourceImage = try makeImage(width: 800, height: 600, red: secret)
+            if let mode {
+                let redaction = PixelateObject(rect: secret, blockSize: 12, mode: mode)
+                redaction.style = StrokeStyle(color: .black)
+                document.addObject(redaction)
+                document.clearSelection()
+            }
+            func isEnlarged() throws -> Bool {
+                let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+                view.cacheDisplay(in: view.bounds, to: bitmap)
+                let scale = CGFloat(bitmap.pixelsWide) / view.bounds.width
+                // Outside the original, where only the enlarged copy can be red.
+                let color = try XCTUnwrap(bitmap.colorAt(x: Int(170 * scale), y: Int(200 * scale))?.usingColorSpace(.deviceRGB))
+                return color.redComponent > 0.6 && color.greenComponent < 0.5
+            }
+            // A uniform secret keeps its color when pixelated or blurred; only solid hides it.
+            let expected = mode != .solid
+            XCTAssertFalse(try isEnlarged())
+            view.mouseDown(with: mouseEvent(.leftMouseDown, at: NSPoint(x: 200, y: 400)))
+            view.mouseDragged(with: mouseEvent(.leftMouseDragged, at: NSPoint(x: 280, y: 400)))
+            XCTAssertEqual(try isEnlarged(), expected, "\(String(describing: mode)) while dragging")
+            view.mouseUp(with: mouseEvent(.leftMouseUp, at: NSPoint(x: 280, y: 400)))
+            XCTAssertEqual(try isEnlarged(), expected, "\(String(describing: mode))")
+        }
+    }
+
+    func testEditorMagnificationControlUpdatesTheSelectedLoupe() throws {
+        let keys = ["annotationLastTool", AnnotationToolbarLoupeMagnificationControl.storageKey]
+        let previous = keys.map { UserDefaults.standard.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, previous) { UserDefaults.standard.set(value, forKey: key) } }
+        UserDefaults.standard.set(AnnotationTool.arrow.rawValue, forKey: keys[0])
+        UserDefaults.standard.removeObject(forKey: keys[1])
+
+        let window = try makeEditor()
+        defer { window.close() }
+        window.show()
+        pumpRunLoop()
+        let canvas = try XCTUnwrap(window.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
+        NSApp.sendEvent(keyEvent(keyCode: 46, characters: "m", modifierFlags: [], windowNumber: window.windowNumber))
+        pumpRunLoop(until: { canvas.currentTool == .loupe })
+        XCTAssertEqual(canvas.currentTool, .loupe)
+
+        click(canvas, at: canvas.convert(NSPoint(x: 150, y: 100), to: nil), windowNumber: window.windowNumber)
+        pumpRunLoop()
+        let loupe = try XCTUnwrap(window.document.selectedObject as? LoupeObject)
+        XCTAssertEqual(loupe.magnification, 2)
+        for (index, magnification) in LoupeObject.magnifications.enumerated() {
+            try clickMagnification(index, in: window)
+            XCTAssertEqual(loupe.magnification, magnification)
+            XCTAssertEqual(canvas.loupeMagnification, magnification)
+            XCTAssertEqual(UserDefaults.standard.double(forKey: keys[1]), Double(magnification))
+        }
+
+        // Picked again with the Select tool; a choice equal to the stored one must still apply.
+        UserDefaults.standard.set(AnnotationTool.select.rawValue, forKey: keys[0])
+        pumpRunLoop(until: { canvas.currentTool == .select })
+        loupe.magnification = 3
+        window.document.selectObject(id: loupe.id)
+        pumpRunLoop()
+        try clickMagnification(3, in: window)
+        XCTAssertEqual(loupe.magnification, 4)
+    }
+
+    // MARK: - Arrow keys
+
+    func testArrowKeysNudgeTheSelectedObjectInScreenPoints() throws {
+        for (zoom, small, large) in [(CGFloat(1), CGFloat(1), CGFloat(10)), (0.5, 2, 20), (4, 1, 2.5)] {
+            let (view, document) = makeCanvas(tool: .rectangle)
+            view.zoomScale = zoom
+            var changes = 0
+            view.onDocumentChanged = { changes += 1 }
+            let start = CGRect(x: 100, y: 100, width: 50, height: 40)
+            document.addObject(RectangleObject(rect: start))
+            func rect() -> CGRect? { (document.objects.first as? RectangleObject)?.rect }
+
+            for (key, dx, dy) in [(UInt16(123), CGFloat(-1), CGFloat(0)), (124, 1, 0), (125, 0, 1), (126, 0, -1)] {
+                for (modifiers, step) in [(NSEvent.ModifierFlags(), small), (.shift, large)] {
+                    document.selectObject(id: document.objects.first?.id)
+                    sendArrow(key, modifiers, to: view)
+                    XCTAssertEqual(rect(), start.offsetBy(dx: dx * step, dy: dy * step))
+                    view.keyDown(with: keyEvent(keyCode: 6, characters: "z", modifierFlags: .command))
+                    XCTAssertEqual(rect(), start)
+                }
+            }
+            XCTAssertEqual(changes, 16)
+        }
+    }
+
+    func testRepeatedNudgesUndoOneByOneAndRedo() throws {
+        let (view, document) = makeCanvas(tool: .select)
+        document.addObject(LoupeObject(center: CGPoint(x: 100, y: 100), radius: 40))
+        for _ in 0..<3 { sendArrow(124, [], to: view) }
+        func x() -> CGFloat? { (document.objects.first as? LoupeObject)?.center.x }
+        XCTAssertEqual(x(), 103)
+        document.undo()
+        XCTAssertEqual(x(), 102)
+        document.undo()
+        document.undo()
+        XCTAssertEqual(x(), 100)
+        document.redo()
+        XCTAssertEqual(x(), 101)
+    }
+
+    func testArrowKeysWithOtherModifiersOrWithoutASelectionDoNotNudge() throws {
+        let (view, document) = makeCanvas(tool: .select)
+        let object = RectangleObject(rect: CGRect(x: 100, y: 100, width: 50, height: 40))
+        document.addObject(object)
+        for modifiers in [NSEvent.ModifierFlags.command, .option, .control, [.command, .shift]] {
+            sendArrow(124, modifiers, to: view)
+        }
+        document.clearSelection()
+        sendArrow(124, [], to: view)
+        XCTAssertEqual(object.rect.minX, 100)
+    }
+
+    func testArrowKeysNudgeTheSelectedObjectInTheEditorWindow() throws {
+        let window = try makeEditor()
+        defer { window.close() }
+        window.show()
+        pumpRunLoop()
+        let canvas = try XCTUnwrap(window.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
+        let object = RectangleObject(rect: CGRect(x: 100, y: 100, width: 50, height: 40))
+        window.document.addObject(object)
+        let function = String(try XCTUnwrap(NSEvent.SpecialKey.rightArrow.unicodeScalar))
+        NSApp.sendEvent(keyEvent(
+            keyCode: 124, characters: function, modifierFlags: [.numericPad, .function], windowNumber: window.windowNumber
+        ))
+        XCTAssertEqual(object.rect.minX, 100 + max(1, 1 / canvas.zoomScale), accuracy: 0.001)
+    }
+
     // MARK: - Helpers
+
+    private func sendArrow(_ keyCode: UInt16, _ modifiers: NSEvent.ModifierFlags, to view: AnnotationCanvasNSView) {
+        let key = [123: NSEvent.SpecialKey.leftArrow, 124: .rightArrow, 125: .downArrow, 126: .upArrow][Int(keyCode)]!
+        view.keyDown(with: keyEvent(
+            keyCode: keyCode, characters: String(key.unicodeScalar), modifierFlags: modifiers.union([.numericPad, .function])
+        ))
+    }
+
+    private func makeEditor() throws -> AnnotationEditorWindow {
+        AnnotationEditorWindow(
+            image: try makeImage(width: 400, height: 300),
+            anchorScreen: try XCTUnwrap(NSScreen.main),
+            screenshotOutput: ScreenshotOutputOptions(format: .png, quality: 0.85),
+            screenshotFilenameTemplate: "Screenshot",
+            onSave: { _ in true }, onCopy: { _ in }, onPin: { _, _ in }, onClose: {}
+        )
+    }
+
+    private func clickMagnification(_ index: Int, in window: NSWindow) throws {
+        let point = try loupeMagnificationSegment(index, in: window)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            NSApp.sendEvent(mouseEvent(type, at: point, windowNumber: window.windowNumber))
+        }
+        pumpRunLoop()
+    }
 
     private func pumpRunLoop(_ duration: TimeInterval = 0.05) {
         RunLoop.main.run(until: Date(timeIntervalSinceNow: duration))
@@ -397,7 +614,7 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
         }
     }
 
-    private func makeImage(width: Int, height: Int) throws -> CGImage {
+    private func makeImage(width: Int, height: Int, red: CGRect? = nil) throws -> CGImage {
         let context = try XCTUnwrap(CGContext(
             data: nil,
             width: width,
@@ -407,6 +624,12 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ))
+        if let red {
+            context.setFillColor(NSColor.white.cgColor)
+            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            context.setFillColor(NSColor.red.cgColor)
+            context.fill(CGRect(x: red.minX, y: CGFloat(height) - red.maxY, width: red.width, height: red.height))
+        }
         return try XCTUnwrap(context.makeImage())
     }
 
@@ -504,4 +727,25 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
             keyCode: keyCode
         )!
     }
+}
+
+/// Center of a magnification button, scrolled into view in case the toolbar doesn't fit the display.
+@MainActor
+func loupeMagnificationSegment(
+    _ index: Int, in window: NSWindow, file: StaticString = #filePath, line: UInt = #line
+) throws -> NSPoint {
+    func anchors(_ view: NSView) -> [NSView] {
+        (view is FloatingTooltipAnchorView ? [view] : []) + view.subviews.flatMap(anchors)
+    }
+    func frame(_ view: NSView) -> NSRect { view.convert(view.bounds, to: nil) }
+    let content = try XCTUnwrap(window.contentView, file: file, line: line)
+    content.layoutSubtreeIfNeeded()
+    let segments = anchors(content).filter { $0.bounds.width == 38 }.sorted { frame($0).minX < frame($1).minX }
+    XCTAssertEqual(segments.count, LoupeObject.magnifications.count, file: file, line: line)
+    let segment = try XCTUnwrap(segments.indices.contains(index) ? segments[index] : nil, file: file, line: line)
+    segment.scrollToVisible(segment.bounds)
+    content.layoutSubtreeIfNeeded()
+    let clip = segment.enclosingScrollView.map(frame) ?? frame(content)
+    XCTAssertTrue(clip.insetBy(dx: -1, dy: -1).contains(frame(segment)), file: file, line: line)
+    return NSPoint(x: frame(segment).midX, y: frame(segment).midY)
 }

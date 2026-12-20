@@ -14,6 +14,8 @@ struct AnnotationToolbar: View {
     @Binding var textOutlineEnabled: Bool
     @Binding var textStrokeEnabled: Bool
     @Binding var redactionMode: RedactionMode
+    @Binding var loupeMagnification: CGFloat
+    let showsLoupeMagnification: Bool
     let isAutoRedacting: Bool
     let onAutoRedact: () -> Void
     @Binding var showBeautifyPanel: Bool
@@ -50,12 +52,12 @@ struct AnnotationToolbar: View {
     }
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 6) {
             // Only the editing tools scroll. The actions stay pinned so
             // Save/Copy/Close never slide out of reach on a display too
             // narrow for the toolbar's full width (issue #236).
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
+                HStack(spacing: 6) {
                     toolGroup
                     AnnotationToolbarDivider()
                     AnnotationColorControls(
@@ -141,7 +143,9 @@ struct AnnotationToolbar: View {
                 )
             }
 
-            if AnnotationToolbarChrome.showsFillToggle(for: currentTool, isFontSizeMode: isFontSizeMode) {
+            if showsLoupeMagnification {
+                AnnotationToolbarLoupeMagnificationControl(selection: $loupeMagnification)
+            } else if AnnotationToolbarChrome.showsFillToggle(for: currentTool, isFontSizeMode: isFontSizeMode) {
                 AnnotationToolbarIconButton(
                     systemName: filled ? "square.fill" : "square",
                     help: "Fill Shape",
@@ -321,6 +325,7 @@ extension AnnotationTool {
         case .counter: return String(localized: "Counter")
         case .highlighter: return String(localized: "Highlighter")
         case .spotlight: return String(localized: "Spotlight")
+        case .loupe: return String(localized: "Magnifier")
         }
     }
 }

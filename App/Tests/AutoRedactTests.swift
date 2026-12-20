@@ -48,8 +48,8 @@ final class AutoRedactTests: XCTestCase {
         }
     }
 
-    /// The default width, and the one a small CI display allows.
-    private let editorWidths: [CGFloat?] = [nil, 800]
+    /// The default width, and narrower ones where the tools scroll. At 1024 a fixed button lines up just before Auto-Redact.
+    private let editorWidths: [CGFloat?] = [nil, 800, 900, 1000, 1024]
 
     private func show(_ window: AnnotationEditorWindow, width: CGFloat?) {
         window.show()
@@ -98,26 +98,29 @@ final class AutoRedactTests: XCTestCase {
             try await settle()
             let openedWidth = window.frame.width
 
-            UserDefaults.standard.set("pixelate", forKey: "annotationLastTool")
-            UserDefaults.standard.set(RedactionMode.pixelate.rawValue, forKey: "annotationRedactionMode")
-            try await settle()
-            let content = try XCTUnwrap(window.contentView)
-            let needed = content.fittingSize.width
-            XCTAssertLessThanOrEqual(needed, 1440, "Must fit a 1440 pt display")
-            XCTAssertEqual(window.frame.width, openedWidth, tool)
-            XCTAssertGreaterThanOrEqual(window.frame.width, min(needed, visibleWidth) - 1, tool)
+            for target in ["pixelate", "loupe"] {
+                let label = "\(tool) to \(target)"
+                UserDefaults.standard.set(target, forKey: "annotationLastTool")
+                UserDefaults.standard.set(RedactionMode.pixelate.rawValue, forKey: "annotationRedactionMode")
+                try await settle()
+                let content = try XCTUnwrap(window.contentView)
+                let needed = content.fittingSize.width
+                XCTAssertLessThanOrEqual(needed, 1440, "Must fit a 1440 pt display")
+                XCTAssertEqual(window.frame.width, openedWidth, label)
+                XCTAssertGreaterThanOrEqual(window.frame.width, min(needed, visibleWidth) - 1, label)
 
-            // On displays too narrow for the toolbar the tools scroll instead.
-            guard visibleWidth >= needed else { continue }
-            let toolbarScroll = try XCTUnwrap(scrollViews(in: content).first {
-                !anchors(in: $0).isEmpty
-            })
-            let document = try XCTUnwrap(toolbarScroll.documentView)
-            XCTAssertLessThanOrEqual(document.frame.width, toolbarScroll.contentView.bounds.width + 1, tool)
-            let visible = toolbarScroll.convert(toolbarScroll.bounds, to: nil).insetBy(dx: -1, dy: 0)
-            for anchor in anchors(in: toolbarScroll) {
-                let frame = anchor.convert(anchor.bounds, to: nil)
-                XCTAssertTrue(frame.minX >= visible.minX && frame.maxX <= visible.maxX, "\(tool): \(frame)")
+                // On displays too narrow for the toolbar the tools scroll instead.
+                guard visibleWidth >= needed else { continue }
+                let toolbarScroll = try XCTUnwrap(scrollViews(in: content).first {
+                    !anchors(in: $0).isEmpty
+                })
+                let document = try XCTUnwrap(toolbarScroll.documentView)
+                XCTAssertLessThanOrEqual(document.frame.width, toolbarScroll.contentView.bounds.width + 1, label)
+                let visible = toolbarScroll.convert(toolbarScroll.bounds, to: nil).insetBy(dx: -1, dy: 0)
+                for anchor in anchors(in: toolbarScroll) {
+                    let frame = anchor.convert(anchor.bounds, to: nil)
+                    XCTAssertTrue(frame.minX >= visible.minX && frame.maxX <= visible.maxX, "\(label): \(frame)")
+                }
             }
         }
     }
@@ -182,6 +185,7 @@ final class AutoRedactTests: XCTestCase {
 
         for width in editorWidths {
             let window = try makeEditor()
+            defer { window.close() }
             show(window, width: width)
             try await settle()
             let button = try autoRedactButton(in: window)
@@ -291,15 +295,17 @@ final class AutoRedactTests: XCTestCase {
 
     /// Center of the button, found as the control after the three redaction modes.
     /// Scrolls it into view first: on a narrow display the editor's tools don't all fit.
+    /// Looks only among the scrolling tools, as the fixed buttons can share their x positions.
     private func autoRedactButton(in window: NSWindow) throws -> NSPoint {
         let content = try XCTUnwrap(window.contentView)
         func frame(_ view: NSView) -> NSRect { view.convert(view.bounds, to: nil) }
-        let all = anchors(in: content)
+        let scope = scrollViews(in: content).first { !anchors(in: $0).isEmpty } ?? content
+        let all = anchors(in: scope)
         let lastMode = try XCTUnwrap(all.filter { $0.bounds.width == 48 }.map(frame).max { $0.minX < $1.minX })
         let button = try XCTUnwrap(all
             .filter { frame($0).minX >= lastMode.maxX && abs(frame($0).midY - lastMode.midY) < 4 }
             .min { frame($0).minX < frame($1).minX })
-        button.scrollToVisible(button.bounds)
+        button.scrollToVisible(button.bounds.insetBy(dx: -24, dy: 0))
         content.layoutSubtreeIfNeeded()
 
         let visible = frame(button)

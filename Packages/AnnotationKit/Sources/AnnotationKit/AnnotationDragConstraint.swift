@@ -8,7 +8,7 @@ public enum AnnotationDragConstraintKind: Sendable, Equatable {
     case square
     /// Line-like tools snap to 45° increments.
     case angle
-    /// Shift has no effect (freehand strokes, text, counters).
+    /// Shift has no effect (freehand strokes, text, counters, magnifiers).
     case none
 }
 
@@ -21,7 +21,7 @@ public enum AnnotationDragConstraint {
             return .square
         case .arrow, .line:
             return .angle
-        case .select, .text, .freehand, .highlighter, .counter:
+        case .select, .text, .freehand, .highlighter, .counter, .loupe:
             return .none
         }
     }

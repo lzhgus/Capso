@@ -299,7 +299,14 @@ private struct AllInOneAnnotationChrome: View {
                     action: { session.autoRedact() }
                 )
             default:
-                if session.showsFillToggle {
+                if AnnotationToolbarChrome.showsLoupeMagnification(
+                    for: session.currentTool, selectedObject: session.document.selectedObject
+                ) {
+                    AnnotationToolbarLoupeMagnificationControl(selection: Binding(
+                        get: { session.loupeMagnification },
+                        set: { session.setLoupeMagnification($0) }
+                    ))
+                } else if session.showsFillToggle {
                     let filled = persisted(\.filled, key: "annotationFilled", raw: \.self)
                     AnnotationToolbarIconButton(
                         systemName: session.filled ? "square.fill" : "square",

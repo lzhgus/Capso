@@ -627,6 +627,33 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         XCTAssertEqual(canvasWindow.frame, start.offsetBy(dx: -14, dy: 0))
     }
 
+    func testArrowKeysMoveTheSelectedObjectUntilEscapeDeselectsIt() throws {
+        let (toolbar, canvasWindow) = try showNudgeToolbar(x: 200)
+        defer { toolbar.close() }
+        let start = canvasWindow.frame
+        let session = try XCTUnwrap(toolbar.annotationOverlay?.session)
+        let point = max(1, 1 / session.displayScale)
+        let origin = CGRect(x: 60, y: 60, width: 80, height: 50)
+        session.document.addObject(RectangleObject(rect: origin))
+        func rect() -> CGRect? { (session.document.objects.first as? RectangleObject)?.rect }
+
+        try sendArrow(124)
+        XCTAssertEqual(rect(), origin.offsetBy(dx: point, dy: 0))
+        try sendArrow(126, modifiers: .shift)
+        let moved = origin.offsetBy(dx: point, dy: -max(1, 10 / session.displayScale))
+        XCTAssertEqual(rect(), moved)
+        XCTAssertEqual(canvasWindow.frame, start)
+
+        NSApp.sendEvent(try commandEvent(
+            character: "z", keyCode: 6, modifiers: .command, windowNumber: canvasWindow.windowNumber
+        ))
+        XCTAssertEqual(rect(), origin.offsetBy(dx: point, dy: 0))
+        session.document.selectObject(id: session.document.objects.first?.id)
+        try sendEscape()
+        try sendArrow(124)
+        XCTAssertEqual(canvasWindow.frame, start.offsetBy(dx: 1, dy: 0))
+    }
+
     func testArrowKeysLeaveTheSelectionAloneWhileAnObjectIsSelected() throws {
         let (toolbar, canvasWindow) = try showNudgeToolbar(x: 200)
         defer { toolbar.close() }

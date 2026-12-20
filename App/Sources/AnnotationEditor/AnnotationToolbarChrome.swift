@@ -48,11 +48,16 @@ enum AnnotationToolbarChrome {
 
     static func showsFillToggle(for tool: AnnotationTool, isFontSizeMode: Bool) -> Bool {
         switch tool {
-        case .counter, .arrow, .line, .highlighter, .pixelate:
+        case .counter, .arrow, .line, .highlighter, .pixelate, .loupe:
             return false
         default:
             return !isFontSizeMode
         }
+    }
+
+    /// Also offered for a loupe picked with the Select tool.
+    static func showsLoupeMagnification(for tool: AnnotationTool, selectedObject: (any AnnotationObject)?) -> Bool {
+        tool == .loupe || (tool == .select && selectedObject is LoupeObject)
     }
 }
 
@@ -70,6 +75,7 @@ extension AnnotationTool {
         case .counter: return "number.circle.fill"
         case .highlighter: return "highlighter"
         case .spotlight: return "flashlight.on.fill"
+        case .loupe: return "plus.magnifyingglass"
         }
     }
 }
@@ -228,6 +234,30 @@ struct AnnotationToolbarRedactionModeControl: View {
     }
 }
 
+struct AnnotationToolbarLoupeMagnificationControl: View {
+    static let storageKey = "annotationLoupeMagnification"
+
+    @Binding var selection: CGFloat
+
+    var body: some View {
+        AnnotationToolbarSegmentedControl(
+            options: LoupeObject.magnifications,
+            selection: $selection,
+            itemWidth: 38,
+            help: "Magnification",
+            itemHelp: Self.title
+        ) { magnification in
+            Text(verbatim: Self.title(magnification))
+                .font(.system(size: 11, weight: .semibold))
+                .monospacedDigit()
+        }
+    }
+
+    private static func title(_ magnification: CGFloat) -> String {
+        "\(Double(magnification).formatted())×"
+    }
+}
+
 struct AnnotationToolbarAutoRedactButton: View {
     let isRunning: Bool
     /// Without the label it is as compact as the other toolbar icon buttons, in every language.
@@ -247,6 +277,7 @@ struct AnnotationToolbarAutoRedactButton: View {
         .fixedSize()
         .disabled(isRunning)
         .accessibilityLabel(Text(showsLabel ? "Auto-Redact" : "Auto-Redact Sensitive Data"))
+        .accessibilityIdentifier("auto-redact-button")
         .floatingHelp(showsLabel
             ? "Find and redact emails, phone numbers, card numbers, and keys"
             : "Auto-Redact Sensitive Data")
