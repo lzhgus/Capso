@@ -76,10 +76,22 @@ final class EditorCoordinator {
 
     var project: RecordingProject {
         didSet {
+            if isSubtitleTextOnlyMutation {
+                subtitleCuesRevision &+= 1
+                subtitleTextRevision &+= 1
+                return
+            }
+
             let subtitlesChanged = oldValue.subtitleCues != project.subtitleCues
+            var subtitleIDsChanged = false
             if subtitlesChanged {
                 subtitleCuesRevision &+= 1
-                if !Self.idsMatch(oldValue.subtitleCues, project.subtitleCues) {
+                subtitleTextRevision &+= 1
+                subtitleIDsChanged = !Self.idsMatch(oldValue.subtitleCues, project.subtitleCues)
+                if subtitleIDsChanged || Self.subtitleTimingsChanged(oldValue.subtitleCues, project.subtitleCues) {
+                    subtitleTimingRevision &+= 1
+                }
+                if subtitleIDsChanged {
                     subtitleCueIndexByID.removeAll(keepingCapacity: true)
                 }
             }
@@ -89,7 +101,7 @@ final class EditorCoordinator {
                 || !Self.idsMatch(oldValue.trimRegions, project.trimRegions)
                 || !Self.idsMatch(oldValue.speedSegments, project.speedSegments)
                 || !Self.idsMatch(oldValue.freezeFrameSegments, project.freezeFrameSegments)
-                || !Self.idsMatch(oldValue.subtitleCues, project.subtitleCues) {
+                || subtitleIDsChanged {
                 timelineStructureVersion &+= 1
             }
 
@@ -135,6 +147,16 @@ final class EditorCoordinator {
         }
         return true
     }
+
+    private static func subtitleTimingsChanged(_ lhs: [SubtitleCue], _ rhs: [SubtitleCue]) -> Bool {
+        guard lhs.count == rhs.count else { return true }
+        for index in lhs.indices {
+            if lhs[index].startTime != rhs[index].startTime || lhs[index].endTime != rhs[index].endTime {
+                return true
+            }
+        }
+        return false
+    }
     var outputFormat: EditorOutputFormat
     var exportCodec: VideoCodec
     var exportQuality: ExportQuality = .maximum
@@ -161,6 +183,7 @@ final class EditorCoordinator {
     enum UndoGroupOwner: Hashable, Sendable {
         case slider
         case timelineDrag
+        case canvasRegionDrag
         case deviceFrameTitle
         case deviceFrameURL
         case subtitleText(cueID: UUID, isSecondary: Bool)
@@ -187,7 +210,7 @@ final class EditorCoordinator {
 
     func beginUndoGroup(owner: UndoGroupOwner? = nil) {
         if undoStack.isCoalescing {
-            if let owner, activeUndoGroupOwner != owner {
+            if isImplicitOwnedUndoGroup || activeUndoGroupOwner != owner {
                 commitUndoGroup()
             } else {
                 return
@@ -545,10 +568,16 @@ final class EditorCoordinator {
         candidatePreviewTask = nil
         transcriptionTask?.cancel()
         transcriptionTask = nil
+        cancelActiveTranscription?()
+        cancelActiveTranscription = nil
         translationTask?.cancel()
         translationTask = nil
+        cancelActiveTranslation?()
+        cancelActiveTranslation = nil
         acousticAnalysisTask?.cancel()
         acousticAnalysisTask = nil
+        cancelActiveAcousticAnalysis?()
+        cancelActiveAcousticAnalysis = nil
         undoCoalesceIdleTask?.cancel()
         undoCoalesceIdleTask = nil
 
@@ -571,16 +600,19 @@ final class EditorCoordinator {
             Task { await rasterizer.shutdown() }
         }
 
-        if !didDecrementSessionCounter {
-            didDecrementSessionCounter = true
-            let remaining = Self.activeSessionCounter.withLock { count -> Int in
-                count = max(0, count - 1)
-                return count
-            }
-            if remaining == 0 {
-                EditorRenderCacheManager.shrinkAllRenderCaches(aggressive: true)
-                DefaultEditorServices.clearMediaAnalyzerCache()
-            }
+        releaseSessionSlotIfNeeded()
+    }
+
+    nonisolated private func releaseSessionSlotIfNeeded() {
+        guard !didDecrementSessionCounter else { return }
+        didDecrementSessionCounter = true
+        let remaining = Self.activeSessionCounter.withLock { count -> Int in
+            count = max(0, count - 1)
+            return count
+        }
+        if remaining == 0 {
+            EditorRenderCacheManager.shared.trimAllCaches()
+            DefaultEditorServices.clearMediaAnalyzerCache()
         }
     }
 
@@ -602,8 +634,11 @@ final class EditorCoordinator {
     @ObservationIgnored nonisolated(unsafe) private var audioMixTask: Task<Void, Never>?
     @ObservationIgnored nonisolated(unsafe) private var candidatePreviewTask: Task<Void, Never>?
     @ObservationIgnored nonisolated(unsafe) private var transcriptionTask: Task<Void, Never>?
+    @ObservationIgnored nonisolated(unsafe) private var cancelActiveTranscription: (@Sendable () -> Void)?
     @ObservationIgnored nonisolated(unsafe) private var translationTask: Task<Void, Never>?
+    @ObservationIgnored nonisolated(unsafe) private var cancelActiveTranslation: (@Sendable () -> Void)?
     @ObservationIgnored nonisolated(unsafe) private var acousticAnalysisTask: Task<Void, Never>?
+    @ObservationIgnored nonisolated(unsafe) private var cancelActiveAcousticAnalysis: (@Sendable () -> Void)?
     @ObservationIgnored private var audioMixGeneration: UInt64 = 0
     @ObservationIgnored private var isEditingAudioMixSlider: Bool = false
     @ObservationIgnored private var audioMixDebouncePending: Bool = false
@@ -613,6 +648,11 @@ final class EditorCoordinator {
     @ObservationIgnored private var translationGeneration: UInt64 = 0
     @ObservationIgnored private var acousticAnalysisGeneration: UInt64 = 0
     @ObservationIgnored private var subtitleCuesRevision: UInt64 = 0
+    /// Incremented only when subtitle cue identities, ordering, or time bounds change.
+    private(set) var subtitleTimingRevision: UInt64 = 0
+    /// Incremented on every subtitle text or timing mutation.
+    private(set) var subtitleTextRevision: UInt64 = 0
+    @ObservationIgnored private var isSubtitleTextOnlyMutation = false
     @ObservationIgnored private var subtitleCueIndexByID: [UUID: Int] = [:]
     @ObservationIgnored private var appliedLiveAudioTimePitchAlgorithm: AVAudioTimePitchAlgorithm?
     @ObservationIgnored private var triggeredFreezeIDs: Set<UUID> = []
@@ -733,8 +773,11 @@ final class EditorCoordinator {
         freezeHoldTask?.cancel()
         candidatePreviewTask?.cancel()
         transcriptionTask?.cancel()
+        cancelActiveTranscription?()
         translationTask?.cancel()
+        cancelActiveTranslation?()
         acousticAnalysisTask?.cancel()
+        cancelActiveAcousticAnalysis?()
         undoCoalesceIdleTask?.cancel()
         if let timeObserver {
             player.removeTimeObserver(timeObserver)
@@ -742,12 +785,7 @@ final class EditorCoordinator {
         if let endObserverToken {
             NotificationCenter.default.removeObserver(endObserverToken)
         }
-        if !didDecrementSessionCounter {
-            didDecrementSessionCounter = true
-            Self.activeSessionCounter.withLock { count in
-                count = max(0, count - 1)
-            }
-        }
+        releaseSessionSlotIfNeeded()
     }
 
     private func startTimelineMediaLoad() {
@@ -1933,6 +1971,26 @@ final class EditorCoordinator {
         }
     }
 
+    private func runManagedOperation<T: Sendable>(
+        registerCancel: ((@Sendable () -> Void)?) -> Void,
+        operation: @escaping @Sendable () async throws -> T
+    ) async -> Result<T, Error> {
+        let work = Task<Result<T, Error>, Never> {
+            do {
+                return .success(try await operation())
+            } catch {
+                return .failure(error)
+            }
+        }
+        registerCancel { work.cancel() }
+        defer { registerCancel(nil) }
+        return await withTaskCancellationHandler {
+            await work.value
+        } onCancel: {
+            work.cancel()
+        }
+    }
+
     func transcribeAudio() async {
         guard !isShutDown, !isTranscribing else { return }
         transcriptionGeneration &+= 1
@@ -1945,6 +2003,7 @@ final class EditorCoordinator {
             if transcriptionGeneration == generation {
                 isTranscribing = false
                 transcriptionTask = nil
+                cancelActiveTranscription = nil
             }
         }
 
@@ -1954,30 +2013,18 @@ final class EditorCoordinator {
         let locale = Locale(identifier: transcriptionLocaleID)
         let source = transcriptionSource
 
-        let work = Task<Result<SpeechTranscriptionResult?, Error>, Never> {
-            let granted = await permissionRequester()
-            guard !Task.isCancelled else { return .failure(CancellationError()) }
-            guard granted else { return .success(nil) }
-            do {
-                let result = try await transcriber(sourceURL, locale, source)
-                return .success(result)
-            } catch {
-                return .failure(error)
+        let outcome: Result<SpeechTranscriptionResult?, Error> = await runManagedOperation(
+            registerCancel: { [weak self] cancel in
+                guard let self, self.transcriptionGeneration == generation else { return }
+                self.cancelActiveTranscription = cancel
+            },
+            operation: {
+                let granted = await permissionRequester()
+                try Task.checkCancellation()
+                guard granted else { return nil }
+                return try await transcriber(sourceURL, locale, source)
             }
-        }
-        transcriptionTask = Task {
-            await withTaskCancellationHandler {
-                _ = await work.value
-            } onCancel: {
-                work.cancel()
-            }
-        }
-
-        let outcome = await withTaskCancellationHandler {
-            await work.value
-        } onCancel: {
-            work.cancel()
-        }
+        )
 
         guard !isShutDown, !Task.isCancelled, transcriptionGeneration == generation else { return }
 
@@ -2010,6 +2057,7 @@ final class EditorCoordinator {
             if translationGeneration == generation {
                 isTranslatingSubtitles = false
                 translationTask = nil
+                cancelActiveTranslation = nil
             }
         }
 
@@ -2021,29 +2069,17 @@ final class EditorCoordinator {
         )
 
         let translator = services.bilingualTranslator
-        let work = Task<Result<[SubtitleCue], Error>, Never> {
-            do {
+        let outcome: Result<[SubtitleCue], Error> = await runManagedOperation(
+            registerCancel: { [weak self] cancel in
+                guard let self, self.translationGeneration == generation else { return }
+                self.cancelActiveTranslation = cancel
+            },
+            operation: {
                 // Pass `sourceLanguage: nil` so `SubtitleTranslator` auto-detects the actual cue
                 // language via `NLLanguageRecognizer` (including imported foreign `.srt` cues).
-                let translated = try await translator(snapshotCues, targetLanguage, nil)
-                return .success(translated)
-            } catch {
-                return .failure(error)
+                try await translator(snapshotCues, targetLanguage, nil)
             }
-        }
-        translationTask = Task {
-            await withTaskCancellationHandler {
-                _ = await work.value
-            } onCancel: {
-                work.cancel()
-            }
-        }
-
-        let outcome = await withTaskCancellationHandler {
-            await work.value
-        } onCancel: {
-            work.cancel()
-        }
+        )
 
         guard !isShutDown, !Task.isCancelled, translationGeneration == generation else { return }
 
@@ -2099,6 +2135,7 @@ final class EditorCoordinator {
             if acousticAnalysisGeneration == generation {
                 isAnalyzingAcoustics = false
                 acousticAnalysisTask = nil
+                cancelActiveAcousticAnalysis = nil
             }
         }
 
@@ -2107,27 +2144,15 @@ final class EditorCoordinator {
         let words = transcriptWords
         let options = acousticOptions
 
-        let work = Task<Result<[AcousticCutCandidate], Error>, Never> {
-            do {
-                let candidates = try await analyzer(sourceURL, words, options)
-                return .success(candidates)
-            } catch {
-                return .failure(error)
+        let outcome: Result<[AcousticCutCandidate], Error> = await runManagedOperation(
+            registerCancel: { [weak self] cancel in
+                guard let self, self.acousticAnalysisGeneration == generation else { return }
+                self.cancelActiveAcousticAnalysis = cancel
+            },
+            operation: {
+                try await analyzer(sourceURL, words, options)
             }
-        }
-        acousticAnalysisTask = Task {
-            await withTaskCancellationHandler {
-                _ = await work.value
-            } onCancel: {
-                work.cancel()
-            }
-        }
-
-        let outcome = await withTaskCancellationHandler {
-            await work.value
-        } onCancel: {
-            work.cancel()
-        }
+        )
 
         guard !isShutDown, !Task.isCancelled, acousticAnalysisGeneration == generation else { return }
 
@@ -2224,7 +2249,9 @@ final class EditorCoordinator {
         guard changed else { return }
 
         beginOrContinueOwnedUndoGroup(.subtitleText(cueID: id, isSecondary: isSecondaryEdit))
+        isSubtitleTextOnlyMutation = true
         project.subtitleCues[idx] = cue
+        isSubtitleTextOnlyMutation = false
     }
 
     /// Updates a subtitle cue's time bounds, re-sorting only when ordering changes.
@@ -2261,7 +2288,9 @@ final class EditorCoordinator {
             }
             project.subtitleCues = list
         } else {
+            isSubtitleTextOnlyMutation = true
             project.subtitleCues[idx] = updated
+            isSubtitleTextOnlyMutation = false
         }
     }
 
@@ -2643,13 +2672,14 @@ final class EditorCoordinator {
 
     /// Awaits any in-flight telemetry loading, cursor smoothing, and overlay provider
     /// rebuild tasks so exports never drop cursor overlays or follow-cursor zoom.
-    func prepareTelemetryForExport() async -> (
+    func prepareTelemetryForExport(for targetProject: RecordingProject? = nil) async -> (
         cursorTimeline: SmoothedCursorTimeline?,
         cursorOverlayProvider: CursorOverlayProvider?
     ) {
+        let resolvedProject = targetProject ?? project
         flushDeferredCursorTimelineRebuildIfNeeded()
-        let needsOverlay = shouldRenderCursorOverlay
-        guard needsOverlay || !project.zoomSegments.isEmpty else { return (nil, nil) }
+        let needsOverlay = Self.shouldRenderCursorOverlay(for: resolvedProject)
+        guard needsOverlay || !resolvedProject.zoomSegments.isEmpty else { return (nil, nil) }
         let timeline = cursorTimelineTask
         let overlay = needsOverlay ? cursorOverlayProviderTask : nil
         exportTelemetry = (telemetryLoadTask, timeline, overlay)
@@ -2789,15 +2819,75 @@ final class EditorCoordinator {
 
     // MARK: - Export
 
+    /// Small-budget `HTMLMotionRasterizer` defaults for sequential offline export so export
+    /// never evicts the 128 MiB live preview cache or lingers after export completes.
+    static let exportHTMLRasterizerMaxCacheEntries = 4
+    static let exportHTMLRasterizerMaxCacheBytes = 16 * 1024 * 1024
+
+    @ObservationIgnored var makeExportHTMLRasterizer: @MainActor () -> HTMLMotionRasterizer = {
+        HTMLMotionRasterizer(
+            maxCacheEntries: EditorCoordinator.exportHTMLRasterizerMaxCacheEntries,
+            maxCacheBytes: EditorCoordinator.exportHTMLRasterizerMaxCacheBytes
+        )
+    }
+
+    private static func shouldRenderCursorOverlay(for targetProject: RecordingProject) -> Bool {
+        targetProject.showsCursor && targetProject.cursorTelemetryURL != nil
+    }
+
     /// Use CompositorExporter when visual effects need to be baked into the export.
     var hasCompositingEffects: Bool {
-        project.backgroundStyle.enabled ||
-            !project.effectSegments.isEmpty ||
-            shouldRenderCursorOverlay ||
-            project.cropRect != nil ||
-            project.aspectRatio != .auto ||
-            project.deviceFrame.kind != .none ||
-            (project.subtitleStyle.enabled && !project.subtitleCues.isEmpty)
+        hasCompositingEffects(for: project)
+    }
+
+    func hasCompositingEffects(for targetProject: RecordingProject) -> Bool {
+        targetProject.backgroundStyle.enabled ||
+            !targetProject.effectSegments.isEmpty ||
+            Self.shouldRenderCursorOverlay(for: targetProject) ||
+            targetProject.cropRect != nil ||
+            targetProject.aspectRatio != .auto ||
+            targetProject.deviceFrame.kind != .none ||
+            (targetProject.subtitleStyle.enabled && !targetProject.subtitleCues.isEmpty)
+    }
+
+    func hasTimelineEdits(for targetProject: RecordingProject) -> Bool {
+        !targetProject.trimRegions.isEmpty ||
+            !targetProject.speedSegments.isEmpty ||
+            !targetProject.freezeFrameSegments.isEmpty
+    }
+
+    private var hasTimelineEdits: Bool {
+        hasTimelineEdits(for: project)
+    }
+
+    /// Computes the effective `GIFExportPlan` (dimensions, frame rate, frame count, and
+    /// budget-constraint flag) matching the actual GIF export pipeline.
+    func gifExportPlan(
+        for targetProject: RecordingProject? = nil,
+        quality: ExportQuality? = nil
+    ) -> GIFExportPlan {
+        let resolvedProject = targetProject ?? project
+        let resolvedQuality = quality ?? exportQuality
+        let outputDuration = targetProject.map { TimelineMap(project: $0).outputDuration } ?? effectiveOutputDuration
+        let sourceSize: CGSize
+        if hasCompositingEffects(for: resolvedProject) || hasTimelineEdits(for: resolvedProject) {
+            sourceSize = FrameCompositor.Layout(project: resolvedProject, outputScale: 1.0).outputSize
+        } else {
+            sourceSize = resolvedProject.videoSize
+        }
+        return GIFExportPlan.make(
+            sourceSize: sourceSize,
+            quality: resolvedQuality,
+            totalSeconds: outputDuration
+        )
+    }
+
+    /// Returns the constrained `GIFExportPlan` when GIF is selected and memory-budget
+    /// limits adjust the output resolution or frame rate; otherwise `nil`.
+    var gifBudgetConstrainedPlan: GIFExportPlan? {
+        guard outputFormat == .gif else { return nil }
+        let plan = gifExportPlan()
+        return plan.wasConstrainedByBudget ? plan : nil
     }
 
     func exportVideo(
@@ -2807,11 +2897,12 @@ final class EditorCoordinator {
         destination: URL,
         copyToClipboard: ((URL) -> Bool)? = nil
     ) async throws -> URL {
-        if project.ownsSourceFile {
+        let exportedProject = project
+        if exportedProject.ownsSourceFile {
             lastExportBanner = nil
             // Closing the editor removes its temporary recording. Saving over
             // that file would also delete the user's completed export.
-            guard destination.resolvingSymlinksInPath() != project.sourceVideoURL.resolvingSymlinksInPath() else {
+            guard destination.resolvingSymlinksInPath() != exportedProject.sourceVideoURL.resolvingSymlinksInPath() else {
                 throw CocoaError(.fileWriteFileExists)
             }
         }
@@ -2823,7 +2914,6 @@ final class EditorCoordinator {
             exportStatusMessage = nil
         }
 
-        let exportedProject = project
         let effectiveCodec = codec ?? exportCodec
         let savingVideo = exportedProject.ownsSourceFile && copyToClipboard == nil && format != .m4a
         let staging = savingVideo ? ExportStagingFile(destination: destination, fallbackExtension: format.rawValue) : nil
@@ -2835,7 +2925,7 @@ final class EditorCoordinator {
             encodedURL = try await exportGIF(exportedProject, quality: quality, destination: output)
         case .m4a:
             do {
-                encodedURL = try await exportM4A(quality: quality, destination: output)
+                encodedURL = try await exportM4A(exportedProject, quality: quality, destination: output)
             } catch {
                 if exportedProject.ownsSourceFile, case ExportError.exportSessionFailed = error,
                    let tracks = try? await playerItem.asset.loadTracks(withMediaType: .audio), tracks.isEmpty {
@@ -2883,10 +2973,27 @@ final class EditorCoordinator {
         return exportedURL
     }
 
-    private var hasTimelineEdits: Bool {
-        !project.trimRegions.isEmpty ||
-            !project.speedSegments.isEmpty ||
-            !project.freezeFrameSegments.isEmpty
+    private func withExportHTMLRasterizer<T>(
+        hasHTMLOverlays: Bool,
+        operation: ((any HTMLFrameRasterizing)?) async throws -> T
+    ) async throws -> T {
+        guard hasHTMLOverlays else {
+            return try await operation(nil)
+        }
+        // Preserve explicitly injected test doubles while isolating production sequential exports
+        // from the 128 MiB live-preview HTMLMotionRasterizer cache.
+        if let customRasterizer = htmlFrameRasterizer, !(customRasterizer is HTMLMotionRasterizer) {
+            return try await operation(customRasterizer)
+        }
+        let exportRasterizer = makeExportHTMLRasterizer()
+        do {
+            let result = try await operation(exportRasterizer)
+            await exportRasterizer.shutdown()
+            return result
+        } catch {
+            await exportRasterizer.shutdown()
+            throw error
+        }
     }
 
     private func exportMP4(
@@ -2895,7 +3002,7 @@ final class EditorCoordinator {
         codec: VideoCodec,
         destination: URL
     ) async throws -> URL {
-        if hasCompositingEffects {
+        if hasCompositingEffects(for: project) {
             return try await exportWithCompositor(
                 project,
                 quality: quality,
@@ -2904,7 +3011,7 @@ final class EditorCoordinator {
             )
         }
 
-        if hasTimelineEdits {
+        if hasTimelineEdits(for: project) {
             return try await CutExporter.exportMP4(
                 source: project.sourceVideoURL,
                 trimRegions: project.trimRegions,
@@ -2944,7 +3051,11 @@ final class EditorCoordinator {
         }
     }
 
-    private func exportM4A(quality: ExportQuality, destination: URL) async throws -> URL {
+    private func exportM4A(
+        _ project: RecordingProject,
+        quality: ExportQuality,
+        destination: URL
+    ) async throws -> URL {
         try await M4AExporter.export(
             source: project.sourceVideoURL,
             quality: quality,
@@ -2966,41 +3077,32 @@ final class EditorCoordinator {
     }
 
     private func exportGIF(_ project: RecordingProject, quality: ExportQuality, destination: URL) async throws -> URL {
-        if hasCompositingEffects || hasTimelineEdits {
-            let cursorImage = SendableCIImage(cursorCIImage)
+        if hasCompositingEffects(for: project) || hasTimelineEdits(for: project) {
+            let cursorImage = SendableCIImage(Self.shouldRenderCursorOverlay(for: project) ? cursorCIImage : nil)
             let hasHTMLOverlays = project.effectSegments.contains { $0.kind == .htmlOverlay }
             let (cursorTimeline, overlayProvider, zoomInterpolator) = await prepareCompositorExportInputs(for: project)
-            let fallbackRasterizer: HTMLMotionRasterizer? = (hasHTMLOverlays && htmlFrameRasterizer == nil)
-                ? HTMLMotionRasterizer()
-                : nil
-            let activeRasterizer: (any HTMLFrameRasterizing)? = hasHTMLOverlays
-                ? (htmlFrameRasterizer ?? fallbackRasterizer)
-                : nil
-            defer {
-                if let fallbackRasterizer {
-                    Task { await fallbackRasterizer.shutdown() }
-                }
-            }
 
-            return try await CompositorExporter.exportGIF(
-                source: project.sourceVideoURL,
-                project: project,
-                cursorTimeline: cursorTimeline,
-                zoomInterpolator: zoomInterpolator,
-                cursorImage: cursorImage,
-                cursorOverlayProvider: overlayProvider,
-                applyTrimRegions: true,
-                destination: destination,
-                quality: quality,
-                htmlRasterizer: activeRasterizer
-            ) { [weak self] progress in
-                Task { @MainActor in
-                    self?.exportProgress = progress
-                }
-            } status: { [weak self] status in
-                Task { @MainActor in
-                    self?.exportProgress = status.fractionCompleted
-                    self?.exportStatusMessage = status.stage.userDescription
+            return try await withExportHTMLRasterizer(hasHTMLOverlays: hasHTMLOverlays) { activeRasterizer in
+                try await CompositorExporter.exportGIF(
+                    source: project.sourceVideoURL,
+                    project: project,
+                    cursorTimeline: cursorTimeline,
+                    zoomInterpolator: zoomInterpolator,
+                    cursorImage: cursorImage,
+                    cursorOverlayProvider: overlayProvider,
+                    applyTrimRegions: true,
+                    destination: destination,
+                    quality: quality,
+                    htmlRasterizer: activeRasterizer
+                ) { [weak self] progress in
+                    Task { @MainActor in
+                        self?.exportProgress = progress
+                    }
+                } status: { [weak self] status in
+                    Task { @MainActor in
+                        self?.exportProgress = status.fractionCompleted
+                        self?.exportStatusMessage = status.stage.userDescription
+                    }
                 }
             }
         }
@@ -3026,7 +3128,7 @@ final class EditorCoordinator {
         overlayProvider: CursorOverlayProvider?,
         zoomInterpolator: ZoomInterpolator?
     ) {
-        let telemetryInputs = await prepareTelemetryForExport()
+        let telemetryInputs = await prepareTelemetryForExport(for: project)
         let cursorTimeline = telemetryInputs.cursorTimeline
         let overlayProvider = telemetryInputs.cursorOverlayProvider
 
@@ -3056,41 +3158,32 @@ final class EditorCoordinator {
         codec: VideoCodec,
         destination: URL
     ) async throws -> URL {
-        let cursorImage = SendableCIImage(cursorCIImage)
+        let cursorImage = SendableCIImage(Self.shouldRenderCursorOverlay(for: project) ? cursorCIImage : nil)
         let hasHTMLOverlays = project.effectSegments.contains { $0.kind == .htmlOverlay }
         let (cursorTimeline, overlayProvider, zoomInterpolator) = await prepareCompositorExportInputs(for: project)
-        let fallbackRasterizer: HTMLMotionRasterizer? = (hasHTMLOverlays && htmlFrameRasterizer == nil)
-            ? HTMLMotionRasterizer()
-            : nil
-        let activeRasterizer: (any HTMLFrameRasterizing)? = hasHTMLOverlays
-            ? (htmlFrameRasterizer ?? fallbackRasterizer)
-            : nil
-        defer {
-            if let fallbackRasterizer {
-                Task { await fallbackRasterizer.shutdown() }
-            }
-        }
 
-        return try await CompositorExporter.export(
-            source: project.sourceVideoURL,
-            project: project,
-            cursorTimeline: cursorTimeline,
-            zoomInterpolator: zoomInterpolator,
-            cursorImage: cursorImage,
-            cursorOverlayProvider: overlayProvider,
-            applyTrimRegions: true,
-            destination: destination,
-            quality: quality,
-            codec: codec,
-            htmlRasterizer: activeRasterizer
-        ) { [weak self] progress in
-            Task { @MainActor in
-                self?.exportProgress = progress
-            }
-        } status: { [weak self] status in
-            Task { @MainActor in
-                self?.exportProgress = status.fractionCompleted
-                self?.exportStatusMessage = status.stage.userDescription
+        return try await withExportHTMLRasterizer(hasHTMLOverlays: hasHTMLOverlays) { activeRasterizer in
+            try await CompositorExporter.export(
+                source: project.sourceVideoURL,
+                project: project,
+                cursorTimeline: cursorTimeline,
+                zoomInterpolator: zoomInterpolator,
+                cursorImage: cursorImage,
+                cursorOverlayProvider: overlayProvider,
+                applyTrimRegions: true,
+                destination: destination,
+                quality: quality,
+                codec: codec,
+                htmlRasterizer: activeRasterizer
+            ) { [weak self] progress in
+                Task { @MainActor in
+                    self?.exportProgress = progress
+                }
+            } status: { [weak self] status in
+                Task { @MainActor in
+                    self?.exportProgress = status.fractionCompleted
+                    self?.exportStatusMessage = status.stage.userDescription
+                }
             }
         }
     }

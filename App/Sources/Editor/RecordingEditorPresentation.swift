@@ -127,4 +127,30 @@ extension EditorCoordinator {
         }
         return recordingText("Exported %@", banner.url.lastPathComponent)
     }
+
+    /// Pre-export notice shown when GIF memory-budget limits adjust output resolution or frame rate.
+    var gifBudgetAdjustmentNotice: String? {
+        guard let plan = gifBudgetConstrainedPlan else { return nil }
+        return gifBudgetAdjustmentMessage(for: plan)
+    }
+
+    func gifBudgetAdjustmentMessage(for plan: GIFExportPlan) -> String {
+        let fpsText: String
+        if project.ownsSourceFile {
+            fpsText = plan.targetFps.formatted(.number.precision(.fractionLength(0...1)))
+        } else {
+            let rounded = plan.targetFps.rounded()
+            if abs(plan.targetFps - rounded) < 0.05 {
+                fpsText = String(format: "%.0f", rounded)
+            } else {
+                fpsText = String(format: "%.1f", plan.targetFps)
+            }
+        }
+        return recordingText(
+            "GIF output will be adjusted to %lld×%lld at %@ fps to fit the memory limit.",
+            plan.targetWidth,
+            plan.targetHeight,
+            fpsText
+        )
+    }
 }

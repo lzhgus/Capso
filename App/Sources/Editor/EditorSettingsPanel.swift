@@ -50,6 +50,24 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                 }
                 .padding(14)
             }
+
+            if let notice = coordinator.gifBudgetAdjustmentNotice {
+                Divider()
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "info.circle.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.orange)
+                        .padding(.top, 1)
+                    Text(notice)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color.orange.opacity(0.08))
+            }
         }
     }
 

@@ -314,15 +314,15 @@ public struct TimelineMap: Sendable, Equatable {
             guard seg.sourceTime >= -Self.epsilon && seg.sourceTime <= sourceDuration + Self.epsilon else {
                 return false
             }
-            return Self.isSourceTimeInSlices(seg.sourceTime, slices: compiledSlices)
+            return Self.sourceSliceIndex(containing: seg.sourceTime, in: compiledSlices) != nil
         }
     }
 
-    private static func isSourceTimeInSlices(
-        _ sourceTime: TimeInterval,
-        slices: [CompositionTimelineSlice]
-    ) -> Bool {
-        guard !slices.isEmpty else { return false }
+    private static func sourceSliceIndex(
+        containing sourceTime: TimeInterval,
+        in slices: [CompositionTimelineSlice]
+    ) -> Int? {
+        guard !slices.isEmpty else { return nil }
         var lo = 0
         var hi = slices.count
         while lo < hi {
@@ -333,9 +333,12 @@ public struct TimelineMap: Sendable, Equatable {
                 lo = mid + 1
             }
         }
-        guard lo < slices.count else { return false }
+        guard lo < slices.count else { return nil }
         let slice = slices[lo]
-        return sourceTime >= slice.sourceStart - Self.epsilon && sourceTime <= slice.sourceEnd + Self.epsilon
+        guard sourceTime >= slice.sourceStart - Self.epsilon && sourceTime <= slice.sourceEnd + Self.epsilon else {
+            return nil
+        }
+        return lo
     }
 
     /// Convenience initializer extracting timeline inputs from a `RecordingProject`.
@@ -420,24 +423,10 @@ public struct TimelineMap: Sendable, Equatable {
             return nil
         }
 
-        // Binary search for the smallest index with sourceEnd >= sourceTime - epsilon.
-        var lo = 0
-        var hi = slices.count
-        while lo < hi {
-            let mid = (lo + hi) / 2
-            if slices[mid].sourceEnd >= sourceTime - Self.epsilon {
-                hi = mid
-            } else {
-                lo = mid + 1
-            }
-        }
-
-        guard lo < slices.count else { return nil }
-        let slice = slices[lo]
-
-        guard sourceTime >= slice.sourceStart - Self.epsilon && sourceTime <= slice.sourceEnd + Self.epsilon else {
+        guard let index = Self.sourceSliceIndex(containing: sourceTime, in: slices) else {
             return nil
         }
+        let slice = slices[index]
 
         switch slice.kind {
         case .freezeFrame:

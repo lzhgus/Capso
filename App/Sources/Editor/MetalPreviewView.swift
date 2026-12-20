@@ -33,6 +33,8 @@ struct MetalPreviewView: NSViewRepresentable {
     var deviceFrame: DeviceFrameStyle = .none
     var subtitleCues: [SubtitleCue] = []
     var subtitleStyle: SubtitleStyle = .default
+    var subtitleTimingRevision: UInt64? = nil
+    var subtitleTextRevision: UInt64? = nil
     var htmlFrameRasterizer: (any HTMLFrameRasterizing)? = nil
 
     // MARK: - Coordinator
@@ -89,7 +91,12 @@ struct MetalPreviewView: NSViewRepresentable {
             )
             renderer.updateZoom(segments: zoomSegments, frameSize: videoSize)
             renderer.updateEffects(effectSegments)
-            renderer.updateSubtitles(cues: subtitleCues, style: subtitleStyle)
+            renderer.updateSubtitles(
+                cues: subtitleCues,
+                style: subtitleStyle,
+                timingRevision: subtitleTimingRevision,
+                textRevision: subtitleTextRevision
+            )
             renderer.updateHTMLRasterizer(htmlFrameRasterizer)
             renderer.updateCursorTimeline(cursorTimeline, revision: cursorTimelineRevision)
             renderer.updateCursor(image: cursorCIImage, provider: cursorOverlayProvider)
@@ -135,7 +142,12 @@ struct MetalPreviewView: NSViewRepresentable {
         if renderer.updateEffects(effectSegments) {
             settingsChanged = true
         }
-        if renderer.updateSubtitles(cues: subtitleCues, style: subtitleStyle) {
+        if renderer.updateSubtitles(
+            cues: subtitleCues,
+            style: subtitleStyle,
+            timingRevision: subtitleTimingRevision,
+            textRevision: subtitleTextRevision
+        ) {
             settingsChanged = true
         }
         renderer.updateHTMLRasterizer(htmlFrameRasterizer)

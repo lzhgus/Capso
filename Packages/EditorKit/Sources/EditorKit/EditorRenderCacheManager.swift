@@ -32,6 +32,11 @@ public final class EditorRenderCacheManager: Sendable {
         _ = self
     }
 
+    /// Aggressively evicts all cached bitmaps across EditorKit's shared render caches.
+    public func trimAllCaches() {
+        Self.shrinkAllRenderCaches(aggressive: true)
+    }
+
     /// Shrinks EditorKit's shared bitmap caches.
     ///
     /// - Parameter aggressive: When `true` (last editor session closed or critical memory pressure),

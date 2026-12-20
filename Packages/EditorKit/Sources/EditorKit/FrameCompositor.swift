@@ -240,24 +240,25 @@ public final class FrameCompositor: Sendable {
     private static let cursorHotspotYRatio: CGFloat = 0.88
 
     public let layout: Layout
-    private let sourceSize: CGSize
-    private let normalizedCrop: NormalizedRect
-    private let croppedSourceRect: CGRect
-    private let hasCrop: Bool
-    private let renderSize: CGSize
-    private let frameScaleX: CGFloat
-    private let frameScaleY: CGFloat
-    private let effectiveScale: CGFloat
-    private let needsDownscale: Bool
     private let backgroundStyle: BackgroundStyle
     private let aspectRatio: CanvasAspectRatio
-    private let deviceFrame: DeviceFrameStyle
-    private let deviceLayout: DeviceFrameLayout
-    private let scale: CGFloat
-    private let frameRect: CGRect
     private let cachedRoundedRectMask: CIImage?
     private let cachedShadow: CIImage?
     private let cachedStaticCanvas: CIImage?
+
+    private var sourceSize: CGSize { layout.sourceSize }
+    private var normalizedCrop: NormalizedRect { layout.normalizedCrop }
+    private var croppedSourceRect: CGRect { layout.croppedSourceRect }
+    private var hasCrop: Bool { layout.hasCrop }
+    private var renderSize: CGSize { layout.renderSize }
+    private var frameScaleX: CGFloat { layout.frameScaleX }
+    private var frameScaleY: CGFloat { layout.frameScaleY }
+    private var effectiveScale: CGFloat { layout.effectiveScale }
+    private var needsDownscale: Bool { layout.needsDownscale }
+    private var deviceFrame: DeviceFrameStyle { layout.deviceFrame }
+    private var deviceLayout: DeviceFrameLayout { layout.deviceLayout }
+    private var scale: CGFloat { layout.scale }
+    private var frameRect: CGRect { layout.frameRect }
 
     /// Exposes the pre-rasterized shadow image for unit tests.
     var debugCachedShadow: CIImage? { cachedShadow }
@@ -363,7 +364,7 @@ public final class FrameCompositor: Sendable {
     /// Whenever any canvas/aspect/crop/device framing is active, dimensions are
     /// guaranteed to be even integers so the result can be fed directly into a
     /// video encoder.
-    public let outputSize: CGSize
+    public var outputSize: CGSize { layout.outputSize }
 
     /// The full `1.0x` logical canvas pixel dimensions, invariant across `outputScale`
     /// preview or export-quality downscales.
@@ -371,7 +372,7 @@ public final class FrameCompositor: Sendable {
     /// Layout-sensitive overlays (such as HTML motion templates) render against this
     /// consistent logical canvas size before being scaled into `outputSize`, keeping CSS
     /// typography clamps and layout identical across preview resizes and export qualities.
-    public let logicalOutputSize: CGSize
+    public var logicalOutputSize: CGSize { layout.logicalOutputSize }
 
     /// Normalized `[0, 1]` rectangle of the inner video content area inside `outputSize`,
     /// using top-left origin coordinates matching `NormalizedRect` and `RegionEffectOverlay`.
@@ -391,23 +392,8 @@ public final class FrameCompositor: Sendable {
         aspectRatio: CanvasAspectRatio = .auto
     ) {
         self.layout = layout
-        self.sourceSize = layout.sourceSize
-        self.normalizedCrop = layout.normalizedCrop
-        self.croppedSourceRect = layout.croppedSourceRect
-        self.hasCrop = layout.hasCrop
-        self.renderSize = layout.renderSize
-        self.frameScaleX = layout.frameScaleX
-        self.frameScaleY = layout.frameScaleY
-        self.effectiveScale = layout.effectiveScale
-        self.needsDownscale = layout.needsDownscale
         self.backgroundStyle = backgroundStyle
         self.aspectRatio = aspectRatio
-        self.deviceFrame = layout.deviceFrame
-        self.deviceLayout = layout.deviceLayout
-        self.scale = layout.scale
-        self.outputSize = layout.outputSize
-        self.logicalOutputSize = layout.logicalOutputSize
-        self.frameRect = layout.frameRect
 
         let canvasRect = CGRect(origin: .zero, size: layout.outputSize)
         if backgroundStyle.enabled {

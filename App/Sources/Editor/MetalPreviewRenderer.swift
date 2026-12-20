@@ -196,6 +196,8 @@ final class MetalPreviewRenderer: NSObject {
     private var subtitleIndex = SubtitleTimelineIndex(cues: [])
     private var subtitleCursor = SubtitleTimelineIndex.Cursor()
     private var subtitleStyle: SubtitleStyle = .default
+    private var lastSubtitleTimingRevision: UInt64?
+    private var lastSubtitleTextRevision: UInt64?
     private var cursorTimeline: SmoothedCursorTimeline?
     private var cursorTimelineRevision: Int = -1
     private var cursorCIImage: CIImage?
@@ -257,6 +259,7 @@ final class MetalPreviewRenderer: NSObject {
     private(set) var recompositeCount = 0
     private(set) var compositorRebuildCount = 0
     private(set) var htmlOverlayRefreshCount = 0
+    private(set) var subtitleIndexRebuildCount = 0
     var currentOutputScale: CGFloat { lastOutputScale }
     var currentCompositorOutputSize: CGSize? { compositor?.outputSize }
     var currentCompositorLogicalOutputSize: CGSize? { compositor?.logicalOutputSize }
@@ -518,13 +521,50 @@ final class MetalPreviewRenderer: NSObject {
     }
 
     @discardableResult
-    func updateSubtitles(cues: [SubtitleCue], style: SubtitleStyle) -> Bool {
-        guard subtitleCues != cues || subtitleStyle != style else { return false }
-        if subtitleCues != cues {
-            subtitleCues = cues
-            subtitleIndex = SubtitleTimelineIndex(cues: cues)
-            subtitleCursor.reset()
+    func updateSubtitles(
+        cues: [SubtitleCue],
+        style: SubtitleStyle,
+        timingRevision: UInt64? = nil,
+        textRevision: UInt64? = nil
+    ) -> Bool {
+        let styleChanged = subtitleStyle != style
+        if let timingRevision, let textRevision {
+            let timingChanged = lastSubtitleTimingRevision != timingRevision || subtitleCues.count != cues.count
+            let textChanged = lastSubtitleTextRevision != textRevision
+            guard timingChanged || textChanged || styleChanged else { return false }
+
+            if timingChanged {
+                subtitleCues = cues
+                subtitleIndex = SubtitleTimelineIndex(cues: cues)
+                subtitleIndexRebuildCount += 1
+                subtitleCursor.reset()
+            } else if textChanged {
+                subtitleCues = cues
+                subtitleIndex = subtitleIndex.replacingCuesPreservingTiming(cues)
+            }
+            lastSubtitleTimingRevision = timingRevision
+            lastSubtitleTextRevision = textRevision
+            subtitleStyle = style
+            markCompositingDirty()
+            return true
         }
+
+        guard subtitleCues != cues || styleChanged else { return false }
+        if subtitleCues != cues {
+            let timingOrIDsChanged = subtitleCues.count != cues.count || zip(subtitleCues, cues).contains {
+                $0.id != $1.id || $0.startTime != $1.startTime || $0.endTime != $1.endTime
+            }
+            subtitleCues = cues
+            if timingOrIDsChanged {
+                subtitleIndex = SubtitleTimelineIndex(cues: cues)
+                subtitleIndexRebuildCount += 1
+                subtitleCursor.reset()
+            } else {
+                subtitleIndex = subtitleIndex.replacingCuesPreservingTiming(cues)
+            }
+        }
+        lastSubtitleTimingRevision = nil
+        lastSubtitleTextRevision = nil
         subtitleStyle = style
         markCompositingDirty()
         return true

@@ -6,6 +6,8 @@ struct EffectsTrackView: View {
     @Bindable var coordinator: EditorCoordinator
     @State private var activeDrag: TimelineDragState?
 
+    static let timelineCoordinateSpace = "EffectsTrackView.timeline"
+
     private let laneHeight: Double = 24
     private let laneGap: Double = 4
     private let handleWidth: Double = 9
@@ -60,6 +62,7 @@ struct EffectsTrackView: View {
                         .allowsHitTesting(false)
                 }
             }
+            .coordinateSpace(name: Self.timelineCoordinateSpace)
             .padding(6)
             .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
             .contentShape(Rectangle())
@@ -358,11 +361,11 @@ struct EffectsTrackView: View {
             }
         }
         .gesture(
-            // Layout moves the recording pin’s local origin as it follows the pointer.
-            DragGesture(minimumDistance: 3, coordinateSpace: coordinator.project.ownsSourceFile ? .global : .local)
+            // Use the fixed timeline ancestor coordinate space so relayout/offset changes never skew drag deltas.
+            DragGesture(minimumDistance: 3, coordinateSpace: .named(Self.timelineCoordinateSpace))
                 .onChanged { value in
                     if activeDrag == nil {
-                        coordinator.beginUndoGroup()
+                        coordinator.beginUndoGroup(owner: .timelineDrag)
                     }
                     let state = dragState(id: freeze.id, action: .move, startTime: freeze.sourceTime, endTime: freeze.sourceTime)
                     let proposed = state.startTime + timeDelta(for: value.translation.width, in: trackWidth)
@@ -372,7 +375,7 @@ struct EffectsTrackView: View {
                 .onEnded { _ in
                     activeDrag = nil
                     coordinator.clearSnapGuide()
-                    coordinator.commitUndoGroup()
+                    coordinator.commitUndoGroup(owner: .timelineDrag)
                 }
         )
         .onTapGesture {
@@ -422,10 +425,10 @@ struct EffectsTrackView: View {
         .frame(width: width, height: laneHeight - 4)
         .offset(x: startX)
         .gesture(
-            DragGesture(minimumDistance: 4)
+            DragGesture(minimumDistance: 4, coordinateSpace: .named(Self.timelineCoordinateSpace))
                 .onChanged { value in
                     if activeDrag == nil {
-                        coordinator.beginUndoGroup()
+                        coordinator.beginUndoGroup(owner: .timelineDrag)
                     }
                     if coordinator.selectedSubtitleCueID != cue.id {
                         coordinator.selectSubtitleCue(cue.id)
@@ -443,7 +446,7 @@ struct EffectsTrackView: View {
                 .onEnded { _ in
                     activeDrag = nil
                     coordinator.clearSnapGuide()
-                    coordinator.commitUndoGroup()
+                    coordinator.commitUndoGroup(owner: .timelineDrag)
                 }
         )
         .onTapGesture {
@@ -464,9 +467,9 @@ struct EffectsTrackView: View {
             .frame(width: handleWidth, height: laneHeight - 4)
             .contentShape(Rectangle())
             .highPriorityGesture(
-                DragGesture(minimumDistance: 2)
+                DragGesture(minimumDistance: 2, coordinateSpace: .named(Self.timelineCoordinateSpace))
                     .onChanged { value in
-                        if activeDrag == nil { coordinator.beginUndoGroup() }
+                        if activeDrag == nil { coordinator.beginUndoGroup(owner: .timelineDrag) }
                         let action: TimelineDragAction = edge == .leading ? .resizeLeading : .resizeTrailing
                         let state = dragState(id: cut.id, action: action, startTime: cut.startTime, endTime: cut.endTime)
                         let delta = timeDelta(for: value.translation.width, in: trackWidth)
@@ -491,7 +494,7 @@ struct EffectsTrackView: View {
                         }
                         activeDrag = nil
                         coordinator.clearSnapGuide()
-                        coordinator.commitUndoGroup()
+                        coordinator.commitUndoGroup(owner: .timelineDrag)
                     }
             )
             .onHover { hovering in
@@ -500,9 +503,9 @@ struct EffectsTrackView: View {
     }
 
     private func cutDragGesture(cut: TrimRegion, trackWidth: Double) -> some Gesture {
-        DragGesture(minimumDistance: 4)
+        DragGesture(minimumDistance: 4, coordinateSpace: .named(Self.timelineCoordinateSpace))
             .onChanged { value in
-                if activeDrag == nil { coordinator.beginUndoGroup() }
+                if activeDrag == nil { coordinator.beginUndoGroup(owner: .timelineDrag) }
                 if coordinator.selectedCutRegionID != cut.id {
                     coordinator.selectCut(cut.id)
                 }
@@ -530,7 +533,7 @@ struct EffectsTrackView: View {
                 coordinator.commitExactSeekIfNeeded()
                 coordinator.clearSnapGuide()
                 activeDrag = nil
-                coordinator.commitUndoGroup()
+                coordinator.commitUndoGroup(owner: .timelineDrag)
             }
     }
 
@@ -539,9 +542,9 @@ struct EffectsTrackView: View {
             .frame(width: handleWidth, height: laneHeight - 4)
             .contentShape(Rectangle())
             .highPriorityGesture(
-                DragGesture(minimumDistance: 2)
+                DragGesture(minimumDistance: 2, coordinateSpace: .named(Self.timelineCoordinateSpace))
                     .onChanged { value in
-                        if activeDrag == nil { coordinator.beginUndoGroup() }
+                        if activeDrag == nil { coordinator.beginUndoGroup(owner: .timelineDrag) }
                         let action: TimelineDragAction = edge == .leading ? .resizeLeading : .resizeTrailing
                         let state = dragState(id: speed.id, action: action, startTime: speed.startTime, endTime: speed.endTime)
                         let delta = timeDelta(for: value.translation.width, in: trackWidth)
@@ -556,7 +559,7 @@ struct EffectsTrackView: View {
                     .onEnded { _ in
                         activeDrag = nil
                         coordinator.clearSnapGuide()
-                        coordinator.commitUndoGroup()
+                        coordinator.commitUndoGroup(owner: .timelineDrag)
                     }
             )
             .onHover { hovering in
@@ -565,9 +568,9 @@ struct EffectsTrackView: View {
     }
 
     private func speedDragGesture(speed: SpeedSegment, trackWidth: Double) -> some Gesture {
-        DragGesture(minimumDistance: 4)
+        DragGesture(minimumDistance: 4, coordinateSpace: .named(Self.timelineCoordinateSpace))
             .onChanged { value in
-                if activeDrag == nil { coordinator.beginUndoGroup() }
+                if activeDrag == nil { coordinator.beginUndoGroup(owner: .timelineDrag) }
                 if coordinator.selectedSpeedSegmentID != speed.id {
                     coordinator.selectSpeed(speed.id)
                 }
@@ -584,7 +587,7 @@ struct EffectsTrackView: View {
             .onEnded { _ in
                 activeDrag = nil
                 coordinator.clearSnapGuide()
-                coordinator.commitUndoGroup()
+                coordinator.commitUndoGroup(owner: .timelineDrag)
             }
     }
 
@@ -593,9 +596,9 @@ struct EffectsTrackView: View {
             .frame(width: handleWidth, height: laneHeight - 4)
             .contentShape(Rectangle())
             .highPriorityGesture(
-                DragGesture(minimumDistance: 2)
+                DragGesture(minimumDistance: 2, coordinateSpace: .named(Self.timelineCoordinateSpace))
                     .onChanged { value in
-                        if activeDrag == nil { coordinator.beginUndoGroup() }
+                        if activeDrag == nil { coordinator.beginUndoGroup(owner: .timelineDrag) }
                         let action: TimelineDragAction = edge == .leading ? .resizeLeading : .resizeTrailing
                         let state = dragState(id: cue.id, action: action, startTime: cue.startTime, endTime: cue.endTime)
                         let delta = timeDelta(for: value.translation.width, in: trackWidth)
@@ -610,7 +613,7 @@ struct EffectsTrackView: View {
                     .onEnded { _ in
                         activeDrag = nil
                         coordinator.clearSnapGuide()
-                        coordinator.commitUndoGroup()
+                        coordinator.commitUndoGroup(owner: .timelineDrag)
                     }
             )
             .onHover { hovering in
@@ -627,9 +630,9 @@ struct EffectsTrackView: View {
             .frame(width: handleWidth, height: laneHeight - 4)
             .contentShape(Rectangle())
             .highPriorityGesture(
-                DragGesture(minimumDistance: 2)
+                DragGesture(minimumDistance: 2, coordinateSpace: .named(Self.timelineCoordinateSpace))
                     .onChanged { value in
-                        if activeDrag == nil { coordinator.beginUndoGroup() }
+                        if activeDrag == nil { coordinator.beginUndoGroup(owner: .timelineDrag) }
                         let action: TimelineDragAction = edge == .leading ? .resizeLeading : .resizeTrailing
                         let state = dragState(id: segment.id, action: action, startTime: segment.startTime, endTime: segment.endTime)
                         let delta = timeDelta(for: value.translation.width, in: trackWidth)
@@ -644,7 +647,7 @@ struct EffectsTrackView: View {
                     .onEnded { _ in
                         activeDrag = nil
                         coordinator.clearSnapGuide()
-                        coordinator.commitUndoGroup()
+                        coordinator.commitUndoGroup(owner: .timelineDrag)
                     }
             )
             .onHover { hovering in
@@ -653,9 +656,9 @@ struct EffectsTrackView: View {
     }
 
     private func dragToMoveGesture(segment: RecordingEffectSegment, trackWidth: Double) -> some Gesture {
-        DragGesture(minimumDistance: 4)
+        DragGesture(minimumDistance: 4, coordinateSpace: .named(Self.timelineCoordinateSpace))
             .onChanged { value in
-                if activeDrag == nil { coordinator.beginUndoGroup() }
+                if activeDrag == nil { coordinator.beginUndoGroup(owner: .timelineDrag) }
                 if coordinator.selectedEffectSegmentID != segment.id {
                     coordinator.selectEffect(segment.id)
                 }
@@ -672,7 +675,7 @@ struct EffectsTrackView: View {
             .onEnded { _ in
                 activeDrag = nil
                 coordinator.clearSnapGuide()
-                coordinator.commitUndoGroup()
+                coordinator.commitUndoGroup(owner: .timelineDrag)
             }
     }
 

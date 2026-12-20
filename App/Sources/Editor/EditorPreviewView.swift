@@ -55,6 +55,8 @@ struct EditorPreviewView: View {
                 deviceFrame: coordinator.project.deviceFrame,
                 subtitleCues: coordinator.project.subtitleCues,
                 subtitleStyle: coordinator.project.subtitleStyle,
+                subtitleTimingRevision: coordinator.subtitleTimingRevision,
+                subtitleTextRevision: coordinator.subtitleTextRevision,
                 htmlFrameRasterizer: coordinator.htmlFrameRasterizer
             )
 

@@ -68,6 +68,30 @@ public struct SubtitleTimelineIndex: Sendable, Equatable {
         self.maxEndTime = maxEnd
     }
 
+    private init(
+        cues: [SubtitleCue],
+        isSortedNonOverlapping: Bool,
+        minStartTime: TimeInterval,
+        maxEndTime: TimeInterval
+    ) {
+        self.cues = cues
+        self.isSortedNonOverlapping = isSortedNonOverlapping
+        self.minStartTime = minStartTime
+        self.maxEndTime = maxEndTime
+    }
+
+    /// Returns an updated index when only cue text content changed (identities, ordering,
+    /// and `[startTime, endTime]` bounds are unchanged), reusing cached timing metadata
+    /// in `O(1)` without rescanning the cue array.
+    public func replacingCuesPreservingTiming(_ updatedCues: [SubtitleCue]) -> SubtitleTimelineIndex {
+        SubtitleTimelineIndex(
+            cues: updatedCues,
+            isSortedNonOverlapping: isSortedNonOverlapping,
+            minStartTime: minStartTime,
+            maxEndTime: maxEndTime
+        )
+    }
+
     /// Stateless lookup returning the first cue in `cues` that contains `time` (closed interval).
     public func cue(at time: TimeInterval) -> SubtitleCue? {
         guard !cues.isEmpty, time.isFinite else { return nil }

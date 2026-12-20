@@ -281,4 +281,46 @@ struct EditorPerformanceFixesTests {
         // At t = 5.5 both u1 and u2 contain it; u1 is earlier in the array so u1 must win.
         #expect(unsortedIndex.cue(at: 5.5)?.id == u1.id)
     }
+
+    @Test("SubtitleTimelineIndex.replacingCuesPreservingTiming updates cue text while keeping timing index and cursor valid")
+    func subtitleTimelineIndexReplacingCuesPreservingTiming() {
+        let c1 = SubtitleCue(startTime: 0.5, endTime: 2.0, primaryText: "Hello")
+        let c2 = SubtitleCue(startTime: 3.0, endTime: 5.0, primaryText: "World")
+        let index = SubtitleTimelineIndex(cues: [c1, c2])
+        #expect(index.isSortedNonOverlapping)
+
+        var cursor = SubtitleTimelineIndex.Cursor()
+        #expect(index.cue(at: 3.5, cursor: &cursor)?.primaryText == "World")
+
+        var updatedC2 = c2
+        updatedC2.primaryText = "Updated World"
+        updatedC2.secondaryText = "更新后的世界"
+        let updatedIndex = index.replacingCuesPreservingTiming([c1, updatedC2])
+
+        #expect(updatedIndex.isSortedNonOverlapping == index.isSortedNonOverlapping)
+        #expect(updatedIndex.cue(at: 3.5, cursor: &cursor)?.primaryText == "Updated World")
+        #expect(updatedIndex.cue(at: 3.5)?.secondaryText == "更新后的世界")
+        #expect(updatedIndex.cue(at: 1.0)?.primaryText == "Hello")
+        #expect(updatedIndex.cue(at: 2.5) == nil)
+    }
+
+    @Test("FrameCompositor forwards geometry properties directly from Layout")
+    func frameCompositorForwardsLayoutProperties() {
+        let style = BackgroundStyle(enabled: true, padding: 32, cornerRadius: 16, shadowEnabled: false)
+        let crop = NormalizedRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8)
+        let layout = FrameCompositor.Layout(
+            sourceSize: CGSize(width: 1920, height: 1080),
+            backgroundStyle: style,
+            outputScale: 0.5,
+            cropRect: crop,
+            aspectRatio: .ratio16x9,
+            deviceFrame: .macOSWindowDark
+        )
+        let compositor = FrameCompositor(layout: layout, backgroundStyle: style, aspectRatio: .ratio16x9)
+        #expect(compositor.outputSize == layout.outputSize)
+        #expect(compositor.logicalOutputSize == layout.logicalOutputSize)
+        #expect(compositor.normalizedVideoContentRect == layout.normalizedVideoContentRect)
+        #expect(compositor.debugFrameRect == layout.frameRect)
+        #expect(compositor.debugCroppedSourceRect == layout.croppedSourceRect)
+    }
 }
