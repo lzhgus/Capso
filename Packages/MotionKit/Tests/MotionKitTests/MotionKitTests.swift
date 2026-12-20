@@ -4,7 +4,9 @@ import CoreGraphics
 import CoreImage
 import EditorKit
 import Foundation
+import os
 import Testing
+import WebKit
 @testable import MotionKit
 
 @Suite("MotionKit")
@@ -781,6 +783,193 @@ struct MotionKitTests {
                 canvasSize: CGSize(width: 240, height: 135)
             )
         }
+        #expect(await rasterizer.activeSlotCountForTesting() == 0)
+    }
+
+    @Test("releaseWebViews during offline rule compilation prevents stale task from creating a WebView slot")
+    func releaseWebViewsDuringRuleCompilationPreventsSlotCreation() async throws {
+        final class CompilerGate: @unchecked Sendable {
+            private let state = OSAllocatedUnfairLock<(
+                entered: CheckedContinuation<Void, Never>?,
+                didEnter: Bool,
+                resume: CheckedContinuation<Void, Never>?,
+                canResume: Bool
+            )>(initialState: (nil, false, nil, false))
+
+            func markEnteredAndWait() async {
+                let enteredToResume: CheckedContinuation<Void, Never>? = state.withLock { s in
+                    s.didEnter = true
+                    let cont = s.entered
+                    s.entered = nil
+                    return cont
+                }
+                enteredToResume?.resume()
+
+                await withCheckedContinuation { continuation in
+                    let resumeNow = state.withLock { s -> Bool in
+                        if s.canResume {
+                            return true
+                        }
+                        s.resume = continuation
+                        return false
+                    }
+                    if resumeNow {
+                        continuation.resume()
+                    }
+                }
+            }
+
+            func waitUntilEntered() async {
+                await withCheckedContinuation { continuation in
+                    let alreadyEntered = state.withLock { s -> Bool in
+                        if s.didEnter { return true }
+                        s.entered = continuation
+                        return false
+                    }
+                    if alreadyEntered {
+                        continuation.resume()
+                    }
+                }
+            }
+
+            func allowCompletion() {
+                let toResume: CheckedContinuation<Void, Never>? = state.withLock { s in
+                    s.canResume = true
+                    let cont = s.resume
+                    s.resume = nil
+                    return cont
+                }
+                toResume?.resume()
+            }
+        }
+
+        let gate = CompilerGate()
+        let rasterizer = HTMLMotionRasterizer(
+            maxCacheEntries: 8,
+            maxCacheBytes: 8 * 1024 * 1024,
+            quantizationFPS: 60.0,
+            maxPoolSize: 1,
+            offlineRuleListCompiler: {
+                await gate.markEnteredAndWait()
+                return try await HTMLMotionValidator.compileOfflineContentRuleList()
+            }
+        )
+        let payload = HTMLOverlayPayload(
+            templateID: BuiltInMotionTemplates.titleCardID,
+            rect: .fullFrame
+        )
+
+        let staleRender = Task {
+            try await rasterizer.renderFrame(
+                payload: payload,
+                localTime: 0.5,
+                duration: 2.0,
+                canvasSize: CGSize(width: 200, height: 100)
+            )
+        }
+
+        await gate.waitUntilEntered()
+        // Release WebViews while rule compilation is still in progress.
+        await rasterizer.releaseWebViews()
+        gate.allowCompletion()
+
+        await #expect(throws: HTMLMotionRasterizerError.webViewReleased) {
+            _ = try await staleRender.value
+        }
+        // Stale task MUST NOT have created any WebView slot after releaseWebViews().
+        #expect(await rasterizer.activeSlotCountForTesting() == 0)
+
+        // Rasterizer remains usable for fresh renders after releaseWebViews().
+        let image = try await rasterizer.renderFrame(
+            payload: payload,
+            localTime: 0.5,
+            duration: 2.0,
+            canvasSize: CGSize(width: 200, height: 100)
+        )
+        #expect(Int(image.extent.width) == 200)
+        #expect(Int(image.extent.height) == 100)
+
+        await rasterizer.shutdown()
+    }
+
+    @Test("cancelling a queued slotWaiter exits immediately with CancellationError without stealing the released slot")
+    func cancellingQueuedSlotWaiterDoesNotStealSlot() async throws {
+        let waiterEnqueuedCount = OSAllocatedUnfairLock(initialState: 0)
+        let rasterizer = HTMLMotionRasterizer(
+            maxCacheEntries: 16,
+            maxCacheBytes: 16 * 1024 * 1024,
+            quantizationFPS: 60.0,
+            maxPoolSize: 1,
+            offlineRuleListCompiler: {
+                try await HTMLMotionValidator.compileOfflineContentRuleList()
+            },
+            onSlotWaiterEnqueued: {
+                waiterEnqueuedCount.withLock { $0 += 1 }
+            }
+        )
+
+        // Template whose settle() holds the single pool slot briefly so queued waiters reliably enqueue.
+        let slowHTML = """
+        <!DOCTYPE html>
+        <html>
+        <head><style>html,body{margin:0;background:transparent;}</style></head>
+        <body>
+          <div style="width:80px;height:40px;background:#3366cc;">slow</div>
+          <script>
+            window.capso = {
+              applyParams: function() {},
+              seek: function() {},
+              settle: function() { return new Promise(function(resolve) { setTimeout(function() { resolve(true); }, 250); }); }
+            };
+          </script>
+        </body>
+        </html>
+        """
+        let payload = HTMLOverlayPayload(
+            templateID: "slow-waiter-test",
+            customHTMLContent: slowHTML,
+            rect: .fullFrame
+        )
+        let canvasSize = CGSize(width: 120, height: 60)
+
+        // Warm up rule list compilation first so the three renders immediately contend on the 1-slot pool.
+        _ = try await rasterizer.renderFrame(payload: payload, localTime: 0.0, duration: 5.0, canvasSize: canvasSize)
+
+        let renderA = Task {
+            try await rasterizer.renderFrame(payload: payload, localTime: 1.0, duration: 5.0, canvasSize: canvasSize)
+        }
+        // Let renderA acquire the single slot.
+        try await Task.sleep(for: .milliseconds(30))
+
+        let renderB = Task {
+            try await rasterizer.renderFrame(payload: payload, localTime: 2.0, duration: 5.0, canvasSize: canvasSize)
+        }
+        let renderC = Task {
+            try await rasterizer.renderFrame(payload: payload, localTime: 3.0, duration: 5.0, canvasSize: canvasSize)
+        }
+
+        // Wait until both B and C have enqueued in `slotWaiters`.
+        let deadline = Date(timeIntervalSinceNow: 3.0)
+        while waiterEnqueuedCount.withLock({ $0 }) < 2 && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(waiterEnqueuedCount.withLock { $0 } >= 2)
+
+        // Cancel renderB while renderA still holds the slot.
+        renderB.cancel()
+
+        await #expect(throws: CancellationError.self) {
+            _ = try await renderB.value
+        }
+
+        // Both renderA and renderC must succeed cleanly, with renderC receiving the released slot.
+        let imageA = try await renderA.value
+        let imageC = try await renderC.value
+        #expect(Int(imageA.extent.width) == 120)
+        #expect(Int(imageC.extent.width) == 120)
+        #expect(await rasterizer.pendingSlotWaiterCountForTesting() == 0)
+
+        await rasterizer.shutdown()
     }
 
     // MARK: - Pixel Inspection Helpers

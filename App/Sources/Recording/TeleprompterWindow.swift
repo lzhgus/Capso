@@ -8,12 +8,19 @@ import SwiftUI
 @Observable
 final class TeleprompterState {
     private let settings: AppSettings
+    @ObservationIgnored private let scriptPersistenceDebounceInterval: TimeInterval
+    @ObservationIgnored nonisolated(unsafe) private var persistScriptWorkItem: DispatchWorkItem?
+    @ObservationIgnored private var hasPendingScriptPersistence = false
 
     var scriptText: String {
         didSet {
             guard oldValue != scriptText else { return }
             hasReadableText = Self.computeHasReadableText(scriptText)
-            settings.teleprompterText = scriptText
+            if isEditing {
+                scheduleScriptPersistence()
+            } else {
+                flushScriptPersistence()
+            }
         }
     }
     private(set) var hasReadableText: Bool
@@ -24,7 +31,13 @@ final class TeleprompterState {
         didSet { settings.teleprompterSpeed = scrollSpeed }
     }
     var backgroundOpacity: Double = 0.78
-    var isEditing: Bool = false
+    var isEditing: Bool = false {
+        didSet {
+            if oldValue && !isEditing {
+                flushScriptPersistence()
+            }
+        }
+    }
     @ObservationIgnored var onScrollingChanged: ((Bool) -> Void)?
     var isScrolling = false {
         didSet {
@@ -42,8 +55,9 @@ final class TeleprompterState {
         text.unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
     }
 
-    init(settings: AppSettings) {
+    init(settings: AppSettings, scriptPersistenceDebounceInterval: TimeInterval = 0.3) {
         self.settings = settings
+        self.scriptPersistenceDebounceInterval = scriptPersistenceDebounceInterval
         let initialText = settings.teleprompterText
         self.scriptText = initialText
         let readable = Self.computeHasReadableText(initialText)
@@ -53,6 +67,30 @@ final class TeleprompterState {
         if !readable {
             self.isEditing = true
         }
+    }
+
+    deinit {
+        persistScriptWorkItem?.cancel()
+    }
+
+    private func scheduleScriptPersistence() {
+        hasPendingScriptPersistence = true
+        persistScriptWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                self?.flushScriptPersistence()
+            }
+        }
+        persistScriptWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + scriptPersistenceDebounceInterval, execute: work)
+    }
+
+    func flushScriptPersistence() {
+        persistScriptWorkItem?.cancel()
+        persistScriptWorkItem = nil
+        guard hasPendingScriptPersistence || settings.teleprompterText != scriptText else { return }
+        hasPendingScriptPersistence = false
+        settings.teleprompterText = scriptText
     }
 
     func toggleScrolling() {
@@ -256,6 +294,7 @@ final class TeleprompterWindow: NSPanel {
     }
 
     override func close() {
+        state.flushScriptPersistence()
         state.isScrolling = false
         scrollTimerHolder.invalidate()
         super.close()

@@ -6,6 +6,7 @@ import CoreImage
 import CryptoKit
 import EditorKit
 import Foundation
+import os
 import WebKit
 
 /// Errors thrown during offscreen HTML motion rasterization.
@@ -192,6 +193,16 @@ public final class HTMLMotionRasterizer: HTMLFrameRasterizing, Sendable {
     /// Triggers the memory pressure handler directly (tests only).
     internal func simulateMemoryPressureForTesting() async {
         await engine.handleMemoryPressure()
+    }
+
+    /// Active pooled WebView slot count (tests only).
+    internal func activeSlotCountForTesting() async -> Int {
+        await engine.activeSlotCount
+    }
+
+    /// Pending waiter count queued on busy slots (tests only).
+    internal func pendingSlotWaiterCountForTesting() async -> Int {
+        await engine.pendingSlotWaiterCount
     }
 }
 
@@ -583,8 +594,15 @@ private final class MainActorRasterEngine {
     private let maxPreparedParamsCacheEntries = 64
     private(set) var templatePreparationCount: Int = 0
 
+    private struct SlotWaiter {
+        let id: UUID
+        let expectedGeneration: UInt64
+        let continuation: CheckedContinuation<WebViewSlot, Error>
+        let cancelledFlag: OSAllocatedUnfairLock<Bool>
+    }
+
     private var slots: [WebViewSlot] = []
-    private var slotWaiters: [CheckedContinuation<WebViewSlot, Error>] = []
+    private var slotWaiters: [SlotWaiter] = []
     private var usageSequence: UInt64 = 0
     private var snapshotCount: Int = 0
     private var compiledRuleList: WKContentRuleList?
@@ -592,6 +610,9 @@ private final class MainActorRasterEngine {
     private var isShutDown: Bool = false
     private var releaseGeneration: UInt64 = 0
     private var cacheEpoch: UInt64 = 0
+
+    var activeSlotCount: Int { slots.count }
+    var pendingSlotWaiterCount: Int { slotWaiters.count }
 
     nonisolated init(
         maxCacheEntries: Int,
@@ -686,8 +707,18 @@ private final class MainActorRasterEngine {
         let pendingWaiters = slotWaiters
         slotWaiters.removeAll()
         for waiter in pendingWaiters {
-            waiter.resume(throwing: error)
+            if waiter.cancelledFlag.withLock({ $0 }) {
+                waiter.continuation.resume(throwing: CancellationError())
+            } else {
+                waiter.continuation.resume(throwing: error)
+            }
         }
+    }
+
+    private func cancelSlotWaiter(id: UUID) {
+        guard let index = slotWaiters.firstIndex(where: { $0.id == id }) else { return }
+        let waiter = slotWaiters.remove(at: index)
+        waiter.continuation.resume(throwing: CancellationError())
     }
 
     private func prepareTemplate(for payload: HTMLOverlayPayload) throws -> PreparedHTMLTemplate {
@@ -819,26 +850,33 @@ private final class MainActorRasterEngine {
         let startGeneration = releaseGeneration
         let startCacheEpoch = cacheEpoch
 
+        try Task.checkCancellation()
         let ruleList = try await resolveOfflineRuleList()
         guard !isShutDown else {
             throw HTMLMotionRasterizerError.rasterizerShutDown
         }
+        guard releaseGeneration == startGeneration else {
+            throw HTMLMotionRasterizerError.webViewReleased
+        }
+        try Task.checkCancellation()
 
         let rawSnapshotImage: CGImage
         do {
             let slot = try await acquireSlot(
                 preferredTemplateHash: templateHash,
                 targetSize: targetSize,
-                contentRuleList: ruleList
+                contentRuleList: ruleList,
+                expectedGeneration: startGeneration
             )
             defer { releaseSlot(slot) }
 
             guard !isShutDown else {
                 throw HTMLMotionRasterizerError.rasterizerShutDown
             }
-            guard !slot.isTornDown else {
+            guard !slot.isTornDown, releaseGeneration == startGeneration else {
                 throw HTMLMotionRasterizerError.webViewReleased
             }
+            try Task.checkCancellation()
 
             // Check cache once more after waiting on a pooled slot in case an identical frame just landed.
             if let cached = frameCache.get(cacheKey) {
@@ -977,11 +1015,16 @@ private final class MainActorRasterEngine {
     private func acquireSlot(
         preferredTemplateHash: String,
         targetSize: CGSize,
-        contentRuleList: WKContentRuleList
+        contentRuleList: WKContentRuleList,
+        expectedGeneration: UInt64
     ) async throws -> WebViewSlot {
         guard !isShutDown else {
             throw HTMLMotionRasterizerError.rasterizerShutDown
         }
+        guard releaseGeneration == expectedGeneration else {
+            throw HTMLMotionRasterizerError.webViewReleased
+        }
+        try Task.checkCancellation()
         usageSequence &+= 1
 
         // 1. Prefer an idle live slot already loaded with the same template.
@@ -1007,10 +1050,36 @@ private final class MainActorRasterEngine {
             return lruSlot
         }
 
-        // 4. All slots busy: suspend until one is released or pool teardown fails waiters.
-        return try await withCheckedThrowingContinuation { continuation in
-            slotWaiters.append(continuation)
-            onSlotWaiterEnqueued?()
+        // 4. All slots busy: suspend until one is released, task cancels, or pool teardown fails waiters.
+        let waiterID = UUID()
+        let cancelledFlag = OSAllocatedUnfairLock(initialState: false)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if isShutDown {
+                    continuation.resume(throwing: HTMLMotionRasterizerError.rasterizerShutDown)
+                    return
+                }
+                if releaseGeneration != expectedGeneration {
+                    continuation.resume(throwing: HTMLMotionRasterizerError.webViewReleased)
+                    return
+                }
+                if Task.isCancelled || cancelledFlag.withLock({ $0 }) {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                slotWaiters.append(SlotWaiter(
+                    id: waiterID,
+                    expectedGeneration: expectedGeneration,
+                    continuation: continuation,
+                    cancelledFlag: cancelledFlag
+                ))
+                onSlotWaiterEnqueued?()
+            }
+        } onCancel: {
+            cancelledFlag.withLock { $0 = true }
+            Task { @MainActor [weak self] in
+                self?.cancelSlotWaiter(id: waiterID)
+            }
         }
     }
 
@@ -1024,13 +1093,21 @@ private final class MainActorRasterEngine {
         usageSequence &+= 1
         slot.lastUsedSequence = usageSequence
 
-        if !slotWaiters.isEmpty {
+        while !slotWaiters.isEmpty {
             let waiter = slotWaiters.removeFirst()
+            if waiter.cancelledFlag.withLock({ $0 }) {
+                waiter.continuation.resume(throwing: CancellationError())
+                continue
+            }
+            if waiter.expectedGeneration != releaseGeneration {
+                waiter.continuation.resume(throwing: HTMLMotionRasterizerError.webViewReleased)
+                continue
+            }
             slot.isBusy = true
-            waiter.resume(returning: slot)
-        } else {
-            slot.isBusy = false
+            waiter.continuation.resume(returning: slot)
+            return
         }
+        slot.isBusy = false
     }
 
     // MARK: - JavaScript Bridge & Snapshot

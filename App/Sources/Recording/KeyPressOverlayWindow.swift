@@ -95,6 +95,11 @@ final class KeyPressOverlayWindow: NSPanel {
     func hideAndClose() {
         flushPendingOffsetIfNeeded()
         NSObject.cancelPreviousPerformRequests(withTarget: self)
+        if let subviews = contentView?.subviews {
+            for bezel in subviews.compactMap({ $0 as? KeyPressBezelView }) {
+                bezel.cancelFade()
+            }
+        }
         orderOut(nil)
         close()
     }
@@ -152,6 +157,7 @@ final class KeyPressOverlayWindow: NSPanel {
         let bezels = contentView.subviews.compactMap { $0 as? KeyPressBezelView }
         if bezels.count > maxBezels {
             for old in bezels.prefix(bezels.count - maxBezels) {
+                old.cancelFade()
                 old.removeFromSuperview()
             }
         }
@@ -275,9 +281,13 @@ private final class KeyPressBezelView: NSView {
     private(set) var measuredSize: NSSize = .zero
 
     private let label = NSTextField(labelWithString: "")
-    private var fadeWorkItem: DispatchWorkItem?
+    nonisolated(unsafe) private var fadeWorkItem: DispatchWorkItem?
     private let paddingH: CGFloat = 14
     private let paddingV: CGFloat = 10
+
+    deinit {
+        fadeWorkItem?.cancel()
+    }
 
     init(text: String, maxWidth: CGFloat) {
         super.init(frame: .zero)
@@ -332,6 +342,12 @@ private final class KeyPressBezelView: NSView {
             width: clampedLabelWidth,
             height: fitting.height
         )
+    }
+
+    func cancelFade() {
+        fadeWorkItem?.cancel()
+        fadeWorkItem = nil
+        onFullyFaded = nil
     }
 
     func scheduleFadeOut(delay: TimeInterval, duration: TimeInterval) {

@@ -463,6 +463,93 @@ struct CameraManagerTests {
         #expect(s4.microphones.first?.id == "mic-3")
     }
 
+    @Test("CaptureDeviceCatalog reflects system default microphone switch without connect/disconnect events")
+    func deviceCatalogTracksDefaultMicrophoneSwitchWithoutDeviceListRefresh() {
+        let center = NotificationCenter()
+        let queryCount = OSAllocatedUnfairLock(initialState: 0)
+        let activeDefaultMic = OSAllocatedUnfairLock<String?>(initialState: "mic-A")
+
+        let catalog = CaptureDeviceCatalog(
+            notificationCenter: center,
+            defaultMicrophoneIDProvider: { activeDefaultMic.withLock { $0 } }
+        ) {
+            queryCount.withLock { $0 += 1 }
+            let micA = CaptureDeviceDescriptor(id: "mic-A", name: "Built-in Mic", isBuiltIn: true)
+            let micB = CaptureDeviceDescriptor(id: "mic-B", name: "USB Studio Mic", isBuiltIn: false)
+            return CaptureDeviceSnapshot(
+                microphones: [micA, micB],
+                defaultMicrophoneID: activeDefaultMic.withLock { $0 },
+                cameras: [],
+                camerasIncludingContinuity: []
+            )
+        }
+
+        let initial = catalog.snapshot()
+        #expect(queryCount.withLock { $0 } == 1)
+        #expect(initial.defaultMicrophoneID == "mic-A")
+        #expect(initial.microphones.map(\.id) == ["mic-A", "mic-B"])
+
+        // Switch system default input from mic-A to mic-B without plugging/unplugging any device.
+        activeDefaultMic.withLock { $0 = "mic-B" }
+
+        let updated = catalog.snapshot()
+        #expect(updated.defaultMicrophoneID == "mic-B")
+        #expect(catalog.defaultMicrophoneID() == "mic-B")
+        #expect(updated.microphones.map(\.id) == ["mic-A", "mic-B"])
+        // Cached device list is still reused (no expensive DiscoverySession re-query).
+        #expect(queryCount.withLock { $0 } == 1)
+    }
+
+    @Test("CaptureDeviceCatalog concurrent invalidate during query keeps cache dirty via generation")
+    func deviceCatalogConcurrentInvalidatePreventsMarkingStaleResultClean() async {
+        let center = NotificationCenter()
+        let enteredFirstQuery = DispatchSemaphore(value: 0)
+        let releaseFirstQuery = DispatchSemaphore(value: 0)
+        let queryCount = OSAllocatedUnfairLock(initialState: 0)
+
+        let catalog = CaptureDeviceCatalog(notificationCenter: center) {
+            let call = queryCount.withLock { c -> Int in
+                c += 1
+                return c
+            }
+            if call == 1 {
+                enteredFirstQuery.signal()
+                releaseFirstQuery.wait()
+            }
+            let mic = CaptureDeviceDescriptor(id: "mic-v\(call)", name: "Mic v\(call)", isBuiltIn: false)
+            return CaptureDeviceSnapshot(
+                microphones: [mic],
+                defaultMicrophoneID: mic.id,
+                cameras: [],
+                camerasIncludingContinuity: []
+            )
+        }
+
+        // Start query 1 on a background thread; it pauses mid-query.
+        let firstTask = Task.detached {
+            catalog.snapshot()
+        }
+        await waitForSemaphore(enteredFirstQuery)
+
+        // While query 1 is in flight, invalidate the cache (advancing generation).
+        catalog.invalidate()
+        releaseFirstQuery.signal()
+
+        let firstSnapshot = await firstTask.value
+        #expect(firstSnapshot.microphones.first?.id == "mic-v1")
+        #expect(queryCount.withLock { $0 } == 1)
+
+        // Because generation changed during query 1, the cache MUST remain dirty and re-query now!
+        let secondSnapshot = catalog.snapshot()
+        #expect(queryCount.withLock { $0 } == 2)
+        #expect(secondSnapshot.microphones.first?.id == "mic-v2")
+
+        // Without another invalidation, subsequent reads hit the clean v2 cache.
+        let thirdSnapshot = catalog.snapshot()
+        #expect(queryCount.withLock { $0 } == 2)
+        #expect(thirdSnapshot.microphones.first?.id == "mic-v2")
+    }
+
     // MARK: - Helpers
 
     private func drainMainActor() async {

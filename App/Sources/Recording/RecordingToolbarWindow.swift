@@ -65,6 +65,7 @@ final class RecordingToolbarState {
         teleprompterEnabled: Bool = false,
         availableMicDeviceIDs: [String]? = nil,
         defaultMicDeviceID: String? = nil,
+        deviceCatalog: CaptureDeviceCatalog = .shared,
         isHEVCSupported: Bool = VideoCodec.hevc.isHardwareSupported
     ) {
         self.settings = settings
@@ -89,7 +90,7 @@ final class RecordingToolbarState {
             availableMics = availableMicDeviceIDs
             defaultMic = defaultMicDeviceID
         } else {
-            let catalogSnapshot = CaptureDeviceCatalog.shared.snapshot()
+            let catalogSnapshot = deviceCatalog.snapshot()
             availableMics = catalogSnapshot.microphones.map(\.id)
             defaultMic = defaultMicDeviceID ?? catalogSnapshot.defaultMicrophoneID
         }
@@ -262,7 +263,9 @@ final class RecordingToolbarWindow: NSPanel {
 
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53 {
-            onCancelAction()
+            if !event.isARepeat {
+                onCancelAction()
+            }
             return
         }
         let modifiers = event.modifierFlags.intersection([.command, .control, .shift, .option])

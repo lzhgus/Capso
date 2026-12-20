@@ -1,6 +1,7 @@
 // Packages/CameraKit/Sources/CameraKit/CameraManager.swift
 import Foundation
 import AVFoundation
+import CoreAudio
 import CoreImage
 import Observation
 import os
@@ -102,39 +103,48 @@ public struct CaptureDeviceSnapshot: Sendable, Equatable {
 }
 
 /// Shared, thread-safe capture device catalog that reuses `AVCaptureDevice.DiscoverySession`
-/// instances and caches immutable device snapshots until invalidated by connect/disconnect events.
+/// instances and caches immutable device lists until invalidated by connect/disconnect or
+/// default-input change events, while always resolving the live system default microphone ID.
 public final class CaptureDeviceCatalog: @unchecked Sendable {
     public static let shared = CaptureDeviceCatalog()
 
     private struct CacheState: Sendable {
         var snapshot: CaptureDeviceSnapshot?
-        var isDirty: Bool = true
+        /// Monotonically incremented on every `invalidate()`.
+        var generation: UInt64 = 0
+        /// Generation at which `snapshot` was queried. Valid iff `snapshot != nil && snapshotGeneration == generation`.
+        var snapshotGeneration: UInt64?
     }
 
     private let discoveryQueue = DispatchQueue(label: "com.capso.camera.device-catalog", qos: .userInitiated)
     private let cacheLock = OSAllocatedUnfairLock(initialState: CacheState())
     private let notificationCenter: NotificationCenter
     private let provider: @Sendable () -> CaptureDeviceSnapshot
+    private let defaultMicrophoneIDProvider: (@Sendable () -> String?)?
 
     // Lazily created & reused on `discoveryQueue` when using the live AVFoundation provider.
     private nonisolated(unsafe) var micDiscoverySession: AVCaptureDevice.DiscoverySession?
     private nonisolated(unsafe) var cameraDiscoverySession: AVCaptureDevice.DiscoverySession?
     private nonisolated(unsafe) var continuityCameraDiscoverySession: AVCaptureDevice.DiscoverySession?
     private nonisolated(unsafe) var notificationTokens: [NSObjectProtocol] = []
+    private nonisolated(unsafe) var defaultInputPropertyListener: AudioObjectPropertyListenerBlock?
 
     public convenience init() {
-        self.init(notificationCenter: .default, provider: nil)
+        self.init(notificationCenter: .default, defaultMicrophoneIDProvider: nil, provider: nil)
     }
 
     internal init(
         notificationCenter: NotificationCenter = .default,
+        defaultMicrophoneIDProvider: (@Sendable () -> String?)? = nil,
         provider: (@Sendable () -> CaptureDeviceSnapshot)?
     ) {
         self.notificationCenter = notificationCenter
+        let liveDiscovery = (provider == nil)
+        self.useLiveDiscovery = liveDiscovery
         if let provider {
             self.provider = provider
+            self.defaultMicrophoneIDProvider = defaultMicrophoneIDProvider
         } else {
-            // Placeholder replaced below once `self` is initialized.
             self.provider = {
                 CaptureDeviceSnapshot(
                     microphones: [],
@@ -143,9 +153,14 @@ public final class CaptureDeviceCatalog: @unchecked Sendable {
                     camerasIncludingContinuity: []
                 )
             }
+            self.defaultMicrophoneIDProvider = defaultMicrophoneIDProvider ?? {
+                AVCaptureDevice.default(for: .audio)?.uniqueID
+            }
         }
-        self.useLiveDiscovery = (provider == nil)
         installObservers(on: notificationCenter)
+        if liveDiscovery {
+            installDefaultInputAudioListener()
+        }
     }
 
     private let useLiveDiscovery: Bool
@@ -154,14 +169,71 @@ public final class CaptureDeviceCatalog: @unchecked Sendable {
         for token in notificationTokens {
             notificationCenter.removeObserver(token)
         }
+        if let listener = defaultInputPropertyListener {
+            var address = Self.defaultInputDeviceAddress
+            AudioObjectRemovePropertyListenerBlock(
+                AudioObjectID(kAudioObjectSystemObject),
+                &address,
+                discoveryQueue,
+                listener
+            )
+            defaultInputPropertyListener = nil
+        }
     }
 
-    /// Returns the cached device snapshot, refreshing only on first access, after a device
-    /// connect/disconnect notification, or when `forceRefresh` is `true`.
+    /// Returns the cached device snapshot, refreshing the device lists on first access, after
+    /// connect/disconnect/default-input invalidations, or when `forceRefresh` is `true`.
+    /// When a live default-microphone provider is configured, `defaultMicrophoneID` is always
+    /// resolved fresh so System Settings default-input switches are reflected immediately.
     public func snapshot(forceRefresh: Bool = false) -> CaptureDeviceSnapshot {
+        let base = cachedDeviceListSnapshot(forceRefresh: forceRefresh)
+        guard let defaultMicrophoneIDProvider else {
+            return base
+        }
+        let liveDefaultMic = defaultMicrophoneIDProvider()
+        guard liveDefaultMic != base.defaultMicrophoneID else {
+            return base
+        }
+        return CaptureDeviceSnapshot(
+            microphones: base.microphones,
+            defaultMicrophoneID: liveDefaultMic,
+            cameras: base.cameras,
+            camerasIncludingContinuity: base.camerasIncludingContinuity
+        )
+    }
+
+    /// Returns the current system default microphone unique ID independently of device-list caching.
+    public func defaultMicrophoneID() -> String? {
+        if let defaultMicrophoneIDProvider {
+            return defaultMicrophoneIDProvider()
+        }
+        return cachedDeviceListSnapshot(forceRefresh: false).defaultMicrophoneID
+    }
+
+    public func cameras(includeContinuity: Bool = false, forceRefresh: Bool = false) -> [CaptureDeviceDescriptor] {
+        let current = cachedDeviceListSnapshot(forceRefresh: forceRefresh)
+        return includeContinuity ? current.camerasIncludingContinuity : current.cameras
+    }
+
+    public func microphones(forceRefresh: Bool = false) -> [CaptureDeviceDescriptor] {
+        cachedDeviceListSnapshot(forceRefresh: forceRefresh).microphones
+    }
+
+    /// Marks the cached snapshot dirty by advancing the monotonic generation so any
+    /// in-flight concurrent query cannot mark the cache clean with stale results.
+    public func invalidate() {
+        cacheLock.withLock { state in
+            state.generation &+= 1
+        }
+    }
+
+    private func cachedDeviceListSnapshot(forceRefresh: Bool) -> CaptureDeviceSnapshot {
         if !forceRefresh {
             let cached: CaptureDeviceSnapshot? = cacheLock.withLock { state in
-                state.isDirty ? nil : state.snapshot
+                guard let snapshot = state.snapshot, state.snapshotGeneration == state.generation else {
+                    return nil
+                }
+                return snapshot
             }
             if let cached {
                 return cached
@@ -169,37 +241,52 @@ public final class CaptureDeviceCatalog: @unchecked Sendable {
         }
 
         return discoveryQueue.sync {
-            if !forceRefresh {
-                let cached: CaptureDeviceSnapshot? = cacheLock.withLock { state in
-                    state.isDirty ? nil : state.snapshot
+            let check: (cached: CaptureDeviceSnapshot?, generation: UInt64) = cacheLock.withLock { state in
+                if !forceRefresh,
+                   let snapshot = state.snapshot,
+                   state.snapshotGeneration == state.generation {
+                    return (snapshot, state.generation)
                 }
-                if let cached {
-                    return cached
-                }
+                return (nil, state.generation)
+            }
+            if let cached = check.cached {
+                return cached
             }
 
+            let queryGeneration = check.generation
             let fresh = useLiveDiscovery ? queryLiveDevicesOnQueue() : provider()
             cacheLock.withLock { state in
-                state.snapshot = fresh
-                state.isDirty = false
+                // Only mark the cache clean if no `invalidate()` occurred while querying.
+                if state.generation == queryGeneration {
+                    state.snapshot = fresh
+                    state.snapshotGeneration = queryGeneration
+                }
             }
             return fresh
         }
     }
 
-    public func cameras(includeContinuity: Bool = false, forceRefresh: Bool = false) -> [CaptureDeviceDescriptor] {
-        let current = snapshot(forceRefresh: forceRefresh)
-        return includeContinuity ? current.camerasIncludingContinuity : current.cameras
+    private static var defaultInputDeviceAddress: AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
     }
 
-    public func microphones(forceRefresh: Bool = false) -> [CaptureDeviceDescriptor] {
-        snapshot(forceRefresh: forceRefresh).microphones
-    }
-
-    /// Marks the cached snapshot dirty so the next query refreshes from hardware.
-    public func invalidate() {
-        cacheLock.withLock { state in
-            state.isDirty = true
+    private func installDefaultInputAudioListener() {
+        var address = Self.defaultInputDeviceAddress
+        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            self?.invalidate()
+        }
+        let status = AudioObjectAddPropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            discoveryQueue,
+            listener
+        )
+        if status == noErr {
+            defaultInputPropertyListener = listener
         }
     }
 

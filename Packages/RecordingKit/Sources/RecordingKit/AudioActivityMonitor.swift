@@ -64,7 +64,7 @@ final class AudioActivityMonitor: @unchecked Sendable {
     }
 
     var needsMicrophonePeak: Bool {
-        lock.withLock { !microphoneHeard && !reported.contains(.microphoneSilent) }
+        lock.withLock { pausedAt == nil && !microphoneHeard && !reported.contains(.microphoneSilent) }
     }
 
     func microphoneBuffer(peakDecibels: Float?, at time: Date) {
@@ -74,6 +74,7 @@ final class AudioActivityMonitor: @unchecked Sendable {
 
     func microphoneBuffer(peak: MicrophonePeakSample, at time: Date) {
         lock.withLock {
+            guard pausedAt == nil else { return }
             lastMicrophoneBuffer = time
             switch peak {
             case .measured(let decibels):
@@ -89,7 +90,10 @@ final class AudioActivityMonitor: @unchecked Sendable {
     }
 
     func systemAudioBuffer(at time: Date) {
-        lock.withLock { lastSystemAudioBuffer = time }
+        lock.withLock {
+            guard pausedAt == nil else { return }
+            lastSystemAudioBuffer = time
+        }
     }
 
     func newIssues(at now: Date) -> [AudioIssue] {

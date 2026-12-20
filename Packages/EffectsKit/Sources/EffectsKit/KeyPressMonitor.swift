@@ -58,6 +58,7 @@ public final class MainRunLoopEventTap {
     private nonisolated(unsafe) var runLoopSource: CFRunLoopSource?
     private nonisolated(unsafe) var callbackContextPointer: UnsafeMutableRawPointer?
     private nonisolated(unsafe) var callbackContext: CallbackContext?
+    private nonisolated(unsafe) var onMainTeardownForTesting: (@Sendable () -> Void)?
     private(set) public var generation: UInt64 = 0
 
     public var isInstalled: Bool {
@@ -65,6 +66,23 @@ public final class MainRunLoopEventTap {
     }
 
     public init() {}
+
+    internal func installSyntheticContextForTesting(
+        onMainTeardown: @escaping @Sendable () -> Void
+    ) -> (@Sendable () -> Bool) {
+        stop()
+        generation &+= 1
+        let context = CallbackContext(generation: generation) { _, event, _ in
+            Unmanaged.passUnretained(event)
+        }
+        let refcon = Unmanaged.passRetained(context).toOpaque()
+        self.callbackContext = context
+        self.callbackContextPointer = refcon
+        self.onMainTeardownForTesting = onMainTeardown
+        return { [weak context] in
+            context?.activeHandler() != nil
+        }
+    }
 
     /// Installs a `CGEventTap` on the main RunLoop. Returns `true` on success.
     @discardableResult
@@ -144,7 +162,8 @@ public final class MainRunLoopEventTap {
             context: &callbackContext,
             contextPointer: &callbackContextPointer,
             tap: &eventTap,
-            source: &runLoopSource
+            source: &runLoopSource,
+            onMainTeardown: &onMainTeardownForTesting
         )
     }
 
@@ -153,7 +172,8 @@ public final class MainRunLoopEventTap {
             context: &callbackContext,
             contextPointer: &callbackContextPointer,
             tap: &eventTap,
-            source: &runLoopSource
+            source: &runLoopSource,
+            onMainTeardown: &onMainTeardownForTesting
         )
     }
 
@@ -161,24 +181,49 @@ public final class MainRunLoopEventTap {
         context: inout CallbackContext?,
         contextPointer: inout UnsafeMutableRawPointer?,
         tap: inout CFMachPort?,
-        source: inout CFRunLoopSource?
+        source: inout CFRunLoopSource?,
+        onMainTeardown: inout (@Sendable () -> Void)?
     ) {
+        // Synchronously deactivate the callback context first so any concurrent
+        // main-RunLoop invocation immediately sees an inactive context.
         context?.deactivate()
         context = nil
 
-        if let activeTap = tap {
-            CGEvent.tapEnable(tap: activeTap, enable: false)
-            CFMachPortInvalidate(activeTap)
-            tap = nil
+        let activeTap = tap
+        tap = nil
+        let activeSource = source
+        source = nil
+        let ptr = contextPointer
+        contextPointer = nil
+        let teardownHook = onMainTeardown
+        onMainTeardown = nil
+
+        guard activeTap != nil || activeSource != nil || ptr != nil || teardownHook != nil else {
+            return
         }
-        if let activeSource = source {
-            CFRunLoopSourceInvalidate(activeSource)
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), activeSource, .commonModes)
-            source = nil
+
+        nonisolated(unsafe) let capturedTap = activeTap
+        nonisolated(unsafe) let capturedSource = activeSource
+        nonisolated(unsafe) let capturedPtr = ptr
+        let performMainThreadTeardown: @Sendable () -> Void = {
+            if let capturedTap {
+                CGEvent.tapEnable(tap: capturedTap, enable: false)
+                CFMachPortInvalidate(capturedTap)
+            }
+            if let capturedSource {
+                CFRunLoopSourceInvalidate(capturedSource)
+                CFRunLoopRemoveSource(CFRunLoopGetMain(), capturedSource, .commonModes)
+            }
+            if let capturedPtr {
+                Unmanaged<CallbackContext>.fromOpaque(capturedPtr).release()
+            }
+            teardownHook?()
         }
-        if let ptr = contextPointer {
-            contextPointer = nil
-            Unmanaged<CallbackContext>.fromOpaque(ptr).release()
+
+        if Thread.isMainThread {
+            performMainThreadTeardown()
+        } else {
+            DispatchQueue.main.async(execute: performMainThreadTeardown)
         }
     }
 }
@@ -251,8 +296,18 @@ public final class KeyPressMonitor {
     }
 
     deinit {
-        if let m = globalMonitor { NSEvent.removeMonitor(m) }
-        if let m = localMonitor { NSEvent.removeMonitor(m) }
+        nonisolated(unsafe) let gm = globalMonitor
+        nonisolated(unsafe) let lm = localMonitor
+        guard gm != nil || lm != nil else { return }
+        if Thread.isMainThread {
+            if let gm { NSEvent.removeMonitor(gm) }
+            if let lm { NSEvent.removeMonitor(lm) }
+        } else {
+            DispatchQueue.main.async {
+                if let gm { NSEvent.removeMonitor(gm) }
+                if let lm { NSEvent.removeMonitor(lm) }
+            }
+        }
     }
 
     // MARK: - NSEvent fallback
