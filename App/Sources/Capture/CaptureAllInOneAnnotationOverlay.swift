@@ -2063,7 +2063,8 @@ private struct AllInOneUnifiedToolbarView: View {
                 }
                 .buttonStyle(.plain)
                 .focusEffectDisabled()
-                .help(Text(color.displayName))
+                .accessibilityLabel(color.localizedDisplayName)
+                .help(color.localizedDisplayName)
             }
 
             Button {
@@ -2218,7 +2219,8 @@ private struct AllInOneUnifiedToolbarView: View {
                         .minimumScaleFactor(0.8)
                 }
                 .foregroundStyle(.white)
-                .frame(width: 72, height: 24)
+                .padding(.horizontal, 6)
+                .frame(width: 88, height: 24)
                 .background(
                     RoundedRectangle(cornerRadius: 6.5, style: .continuous)
                         .fill(session.filled ? Color.accentColor.opacity(0.45) : Color.white.opacity(0.09))

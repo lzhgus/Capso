@@ -74,14 +74,22 @@ struct OCROverlayView: View {
 
     private var textPanel: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("Recognized Text")
-                    .font(.system(size: 13, weight: .semibold))
-                Spacer()
-                Text("\(regions.count) regions · \(totalChars) chars")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.tertiary)
+            let title = Text("Recognized Text").font(.system(size: 13, weight: .semibold))
+            let counts = Text("\(regions.count) regions · \(totalChars) chars")
+                .font(.system(size: 11).monospacedDigit())
+                .foregroundStyle(.tertiary)
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    title
+                    Spacer()
+                    counts
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    title
+                    counts
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
 

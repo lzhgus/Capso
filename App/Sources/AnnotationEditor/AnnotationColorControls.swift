@@ -2,6 +2,22 @@ import AppKit
 import SwiftUI
 import AnnotationKit
 
+extension AnnotationColor {
+    var localizedDisplayName: String {
+        switch self {
+        case .red: String(localized: "Red")
+        case .orange: String(localized: "Orange")
+        case .yellow: String(localized: "Yellow")
+        case .green: String(localized: "Green")
+        case .blue: String(localized: "Blue")
+        case .purple: String(localized: "Purple")
+        case .white: String(localized: "White")
+        case .black: String(localized: "Black")
+        default: displayName
+        }
+    }
+}
+
 struct AnnotationColorControls: View {
     @Binding var currentColor: AnnotationColor
 
@@ -28,7 +44,8 @@ struct AnnotationColorControls: View {
                         )
                 }
                 .buttonStyle(.plain)
-                .help(Text(color.displayName))
+                .accessibilityLabel(color.localizedDisplayName)
+                .help(color.localizedDisplayName)
             }
 
             Button(action: showCustomColorPanel) {

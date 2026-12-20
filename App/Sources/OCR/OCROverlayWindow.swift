@@ -28,7 +28,7 @@ final class OCROverlayWindow: NSPanel {
         )
 
         self.level = .floating
-        self.title = "OCR — Text Recognition"
+        self.title = String(localized: "OCR — Text Recognition")
         self.isMovableByWindowBackground = false
         self.minSize = NSSize(width: 600, height: 400)
         self.hidesOnDeactivate = false

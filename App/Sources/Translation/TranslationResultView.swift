@@ -303,7 +303,7 @@ struct TranslationResultView: View {
         .overlay(Divider().padding(.horizontal, 12), alignment: .top)
     }
 
-    private func sectionLabel(_ text: String) -> some View {
+    private func sectionLabel(_ text: LocalizedStringKey) -> some View {
         Text(text)
             .font(.system(size: 10, weight: .semibold))
             .foregroundStyle(.tertiary)
