@@ -19,6 +19,8 @@ MORE_APPS = [
      "Quit, force quit, and manage running Mac apps from the menu bar"),
     ("Shiguang 拾光", "https://shiguang.lzhgus.com/",
      "Photo viewer that shrinks images with no visible difference"),
+    ("Daydreamer", "https://lzhgus.com/app/daydreamer",
+     "Open-source eye-care breaks and screen softening for macOS"),
     ("lzhgus.com", "https://lzhgus.com/",
      "Explore all native macOS apps by the author"),
 ]
