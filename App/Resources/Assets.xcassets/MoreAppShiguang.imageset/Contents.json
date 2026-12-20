@@ -1,0 +1,7 @@
+{
+  "images" : [
+    { "filename" : "shiguang.png", "idiom" : "universal", "scale" : "1x" },
+    { "filename" : "shiguang@2x.png", "idiom" : "universal", "scale" : "2x" }
+  ],
+  "info" : { "author" : "xcode", "version" : 1 }
+}

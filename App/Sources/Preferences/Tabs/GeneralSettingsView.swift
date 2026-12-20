@@ -201,6 +201,8 @@ struct GeneralSettingsView: View {
                     }
                 }
             }
+
+            MoreAppsSection()
         }
         .sheet(isPresented: $showingAutomationURLs) {
             AutomationURLsSheetView(isPresented: $showingAutomationURLs)
@@ -261,7 +263,7 @@ private struct MenuBarClickActionPicker: View {
     }
 }
 
-private struct ExternalLinkButton: View {
+struct ExternalLinkButton: View {
     let title: LocalizedStringKey
     let icon: String
     let action: () -> Void

@@ -44,7 +44,7 @@ brew install --cask capso
 
 > 首次使用时需要授予屏幕录制、摄像头和麦克风权限，App 会自动弹窗引导。
 
-> **作者的另一款应用：**[拾光 Shiguang](https://shiguang.lzhgus.com/zh/)，Mac 照片浏览与压缩工具，照片体积大幅变小，画质看不出差别。可免费试用。
+> **作者的其他应用：**[MacQuit](https://lzhgus.com/app/macquit)，在菜单栏退出、强制退出和管理正在运行的 Mac 应用；[拾光 Shiguang](https://shiguang.lzhgus.com/zh/)，照片浏览与压缩工具，照片体积大幅变小，画质看不出差别。全部应用见 [lzhgus.com](https://lzhgus.com/)。
 
 ---
 
@@ -293,5 +293,5 @@ Capso 采用 [MIT 许可证](LICENSE)。
 </p>
 
 <p align="center">
-  <sub>作者的其他 Mac 应用： <a href="https://shiguang.lzhgus.com/zh/">拾光</a> · <a href="https://github.com/lzhgus/menubloom">Menubloom</a> · <a href="https://github.com/lzhgus/agent-kanban">Agent Kanban</a></sub>
+  <sub>作者的其他 Mac 应用： <a href="https://lzhgus.com/app/macquit">MacQuit</a> · <a href="https://shiguang.lzhgus.com/zh/">拾光 Shiguang</a> · <a href="https://lzhgus.com/">lzhgus.com</a></sub>
 </p>
