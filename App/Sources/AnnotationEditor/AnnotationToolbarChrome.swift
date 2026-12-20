@@ -277,6 +277,7 @@ struct AnnotationToolbarAutoRedactButton: View {
         .fixedSize()
         .disabled(isRunning)
         .accessibilityLabel(Text(showsLabel ? "Auto-Redact" : "Auto-Redact Sensitive Data"))
+        .accessibilityIdentifier("auto-redact-button")
         .floatingHelp(showsLabel
             ? "Find and redact emails, phone numbers, card numbers, and keys"
             : "Auto-Redact Sensitive Data")

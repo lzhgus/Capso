@@ -867,10 +867,10 @@ final class AnnotationCanvasNSView: NSView {
     /// too short to give a usable circle, makes one of a comfortable size instead.
     private func makeLoupe(from start: CGPoint, to end: CGPoint) -> LoupeObject {
         let dragged = hypot(end.x - start.x, end.y - start.y)
-        let isTooSmall = dragged < max(LoupeObject.minimumRadius, 12 / zoomScale)
+        let isTooSmall = dragged < max(LoupeObject.minimumRadius, 12 / max(zoomScale, 0.1))
         return LoupeObject(
             center: start,
-            radius: isTooSmall ? 60 / zoomScale : dragged,
+            radius: isTooSmall ? 60 / max(zoomScale, 0.1) : dragged,
             magnification: loupeMagnification,
             style: currentStyle
         )
