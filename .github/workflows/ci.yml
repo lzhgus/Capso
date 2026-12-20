@@ -49,7 +49,7 @@ jobs:
         run: sudo xcode-select -s /Applications/Xcode_26.6.app
 
       - name: Test ${{ matrix.package }}
-        run: script -q /dev/null swift test --package-path "Packages/${{ matrix.package }}"
+        run: script -q /dev/null swift test --no-parallel --package-path "Packages/${{ matrix.package }}"
 
   app-tests:
     runs-on: macos-26
