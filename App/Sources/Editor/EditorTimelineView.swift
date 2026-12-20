@@ -34,30 +34,65 @@ struct EditorTimelineView: View {
 
     // MARK: - Header Row
 
-    private var timelineHeaderRow: some View {
+    @ViewBuilder private var timelineHeaderRow: some View {
+        if coordinator.project.ownsSourceFile {
+            ViewThatFits(in: .horizontal) {
+                timelineHeader(compact: false)
+                timelineHeader(compact: true)
+            }
+            .lineLimit(1)
+        } else {
+            timelineHeader(compact: false)
+        }
+    }
+
+    @ViewBuilder
+    private func editCount(_ key: String, _ count: Int, icon: String, compact: Bool) -> some View {
+        let title = coordinator.recordingText(key, count)
+        if compact {
+            Label(count.formatted(), systemImage: icon)
+                .accessibilityLabel(title)
+                .help(title)
+        } else {
+            Label(title, systemImage: icon)
+        }
+    }
+
+    private func timelineHeader(compact: Bool) -> some View {
         HStack(spacing: 10) {
             let segmentTrims = coordinator.project.trimRegions.filter {
                 $0.startTime > 0.01 && $0.endTime < coordinator.duration - 0.01
             }
             if !segmentTrims.isEmpty {
-                Label(coordinator.recordingText("%lld cuts", segmentTrims.count), systemImage: "scissors")
+                editCount("%lld cuts", segmentTrims.count, icon: "scissors", compact: compact)
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(.secondary)
             }
 
             if !coordinator.project.markers.isEmpty {
-                Label(coordinator.recordingText("%lld markers", coordinator.project.markers.count),
-                      systemImage: coordinator.project.ownsSourceFile ? "flag.fill" : "diamond.fill")
+                editCount("%lld markers", coordinator.project.markers.count,
+                          icon: coordinator.project.ownsSourceFile ? "flag.fill" : "diamond.fill", compact: compact)
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(.yellow.opacity(0.9))
             }
 
-            if !coordinator.project.speedSegments.isEmpty || !coordinator.project.freezeFrameSegments.isEmpty {
-                Label(
-                    coordinator.recordingText("%lld speed · %lld freeze", coordinator.project.speedSegments.count,
-                                              coordinator.project.freezeFrameSegments.count),
-                    systemImage: "gauge.with.needle"
-                )
+            let speeds = coordinator.project.speedSegments.count
+            let freezes = coordinator.project.freezeFrameSegments.count
+            if speeds > 0 || freezes > 0 {
+                let title = coordinator.recordingText("%lld speed · %lld freeze", speeds, freezes)
+                Group {
+                    if compact {
+                        HStack(spacing: 10) {
+                            Label(speeds.formatted(), systemImage: "gauge.with.needle")
+                            Label(freezes.formatted(), systemImage: "snowflake")
+                        }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(title)
+                        .help(title)
+                    } else {
+                        Label(title, systemImage: "gauge.with.needle")
+                    }
+                }
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(.cyan.opacity(0.9))
             }
@@ -108,9 +143,11 @@ struct EditorTimelineView: View {
             ForEach(coordinator.project.markers) { marker in
                 let x = timeToX(marker.time, in: trackWidth)
                 let time = coordinator.formatTime(marker.time)
-                MarkerDiamondPin(title: marker.label.isEmpty
+                let title = marker.label.isEmpty
                     ? coordinator.recordingText("Marker @ %@", time)
-                    : "\(marker.label) (\(time))")
+                    : "\(marker.label) (\(time))"
+                MarkerDiamondPin(title: title)
+                    .accessibilityLabel(Text(title), isEnabled: coordinator.project.ownsSourceFile)
                     .position(x: max(7, min(trackWidth - 7, x)), y: markerRulerHeight / 2)
                     .onTapGesture {
                         coordinator.seek(to: marker.time, exact: true)
@@ -390,7 +427,6 @@ private struct MarkerDiamondPin: View {
             .frame(width: 8, height: 8)
             .rotationEffect(.degrees(45))
             .help(title)
-            .accessibilityLabel(Text(title))
     }
 }
 

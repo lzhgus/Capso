@@ -1,11 +1,31 @@
 import AnnotationKit
 import Foundation
+import MotionKit
 import XCTest
 @testable import Capso
 
 final class CaptureLocalizationTests: XCTestCase {
     func testCaptureStringsShipInEverySupportedLanguage() throws {
         try checkTranslations(in: "Localizable", including: ["OCR — Text Recognition", "TRANSLATION", "Red", "Hollow"])
+    }
+
+    func testRecordingEditorStringsShipInEverySupportedLanguage() throws {
+        try checkTranslations(in: "RecordingEditor", including: ["Frame", "Audio", "Motion", "%lld markers"])
+    }
+
+    func testBuiltInMotionControlsHaveLocalizedLabelsAndChoices() throws {
+        let parameters = BuiltInMotionTemplates.all.flatMap(\.schema)
+        XCTAssertFalse(parameters.isEmpty)
+        let labels = parameters.map(\.label) + parameters.flatMap { ($0.options ?? []).map(\.capitalized) }
+        for language in Bundle.main.localizations where language != "Base" && language != "en" {
+            let folder = try XCTUnwrap(Bundle.main.resourceURL).appendingPathComponent("\(language).lproj")
+            let bundle = try XCTUnwrap(Bundle(url: folder))
+            for label in Set(labels) {
+                let shared = bundle.localizedString(forKey: label, value: "MISSING", table: nil)
+                let result = bundle.localizedString(forKey: label, value: shared, table: "RecordingEditor")
+                XCTAssertNotEqual(result, "MISSING", "\(language) lacks \(label)")
+            }
+        }
     }
 
     func testAnnotationColorsPreserveCustomHexAndDistinguishThePresets() throws {

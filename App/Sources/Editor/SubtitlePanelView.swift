@@ -31,38 +31,24 @@ struct SubtitlePanelView: EditorInspectorStyling {
             sectionLabel("On-Device Transcription")
 
             settingCard {
-                HStack {
-                    Text(coordinator.recordingText("Language"))
-                        .font(.system(size: 12.5))
-                    Spacer()
+                inspectorMenu(Text(coordinator.recordingText("Language"))) {
                     Picker("", selection: $coordinator.transcriptionLocaleID) {
                         ForEach(LocalSpeechTranscriber.speechLocaleOptions) { item in
                             Text(coordinator.recordingText(item.name)).tag(item.id)
                         }
                     }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .controlSize(.small)
-                    .frame(width: 145)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
 
                 cardDivider
 
-                HStack {
-                    Text(coordinator.recordingText("Audio Source"))
-                        .font(.system(size: 12.5))
-                    Spacer()
+                inspectorMenu(Text(coordinator.recordingText("Audio Source"))) {
                     Picker("", selection: $coordinator.transcriptionSource) {
                         ForEach(SpeechTranscriptionSource.allCases) { src in
                             Text(coordinator.recordingText(src.displayName)).tag(src)
                         }
                     }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .controlSize(.small)
-                    .frame(width: 145)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
@@ -167,19 +153,12 @@ struct SubtitlePanelView: EditorInspectorStyling {
 
                 cardDivider
 
-                HStack {
-                    Text("Target Language")
-                        .font(.system(size: 12.5))
-                    Spacer()
+                inspectorMenu(Text("Target Language"), width: 140) {
                     Picker("", selection: $coordinator.translationTargetLanguage) {
                         ForEach(translationLanguages, id: \.code) { lang in
                             Text(lang.name).tag(lang.code)
                         }
                     }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .controlSize(.small)
-                    .frame(width: 140)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
@@ -270,6 +249,7 @@ struct SubtitlePanelView: EditorInspectorStyling {
                 HStack {
                     Text(coordinator.recordingText("Burn / Preview Captions"))
                         .font(.system(size: 12.5))
+                        .fixedSize(horizontal: false, vertical: coordinator.project.ownsSourceFile)
                     Spacer()
                     Toggle("", isOn: coordinator.undoableBinding(\.subtitleStyle.enabled))
                         .toggleStyle(.switch)

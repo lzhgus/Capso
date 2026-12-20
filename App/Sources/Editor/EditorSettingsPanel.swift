@@ -85,7 +85,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
             sectionLabel("Scene Presets")
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
+                HStack(alignment: coordinator.project.ownsSourceFile ? .top : .center, spacing: 8) {
                     ForEach(ScenePreset.builtInPresets) { preset in
                         Button {
                             coordinator.applyScenePreset(preset)
@@ -106,7 +106,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                                 Text(coordinator.recordingText(preset.name))
                                     .font(.system(size: 10, weight: .medium))
                                     .foregroundStyle(.primary)
-                                    .lineLimit(1)
+                                    .lineLimit(coordinator.project.ownsSourceFile ? nil : 1)
                             }
                             .frame(width: 78)
                         }
@@ -1061,17 +1061,10 @@ struct EditorSettingsPanel: EditorInspectorStyling {
         selection: Binding<SelectionValue>,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        HStack {
-            inspectorLabel(label)
-                .font(.system(size: 12.5))
-            Spacer()
+        inspectorMenu(inspectorLabel(label), width: 124) {
             Picker("", selection: selection) {
                 content()
             }
-            .labelsHidden()
-            .frame(width: 124)
-            .pickerStyle(.menu)
-            .controlSize(.small)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)

@@ -1,4 +1,6 @@
+import EditorKit
 import Foundation
+import MotionKit
 
 extension EditorCoordinator {
     /// Only the live recording workflow uses these additional labels. Imported files
@@ -11,7 +13,14 @@ extension EditorCoordinator {
         } else {
             format = key
         }
-        return arguments.isEmpty ? format : String(format: format, arguments: arguments)
+        let locale = project.ownsSourceFile ? Locale.current : nil
+        return arguments.isEmpty ? format : String(format: format, locale: locale, arguments: arguments)
+    }
+
+    func motionTemplateName(for payload: HTMLOverlayPayload) -> String {
+        if project.ownsSourceFile, payload.customHTMLContent != nil { return payload.templateID }
+        return BuiltInMotionTemplates.template(id: payload.templateID)
+            .map { recordingText($0.name) } ?? payload.templateID
     }
 
     /// The playhead and frame steps on a recording use source time; the timeline reports output time.

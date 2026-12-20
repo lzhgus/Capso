@@ -1244,10 +1244,9 @@ final class EditorCoordinator {
     }
 
     func paramSchema(for payload: HTMLOverlayPayload) -> [HTMLParamSchema] {
-        if let customHTML = payload.customHTMLContent,
-           let parsed = try? HTMLMotionContract.parseSchema(from: customHTML),
-           !parsed.isEmpty {
-            return parsed
+        if let customHTML = payload.customHTMLContent {
+            let parsed = (try? HTMLMotionContract.parseSchema(from: customHTML)) ?? []
+            if project.ownsSourceFile || !parsed.isEmpty { return parsed }
         }
         return BuiltInMotionTemplates.schema(forTemplateID: payload.templateID)
     }

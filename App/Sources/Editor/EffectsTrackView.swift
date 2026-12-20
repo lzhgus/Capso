@@ -725,8 +725,7 @@ struct EffectsTrackView: View {
         case .sticker(let payload):
             payload.assetIdentifier.isEmpty ? coordinator.recordingText("Sticker") : payload.assetIdentifier
         case .htmlOverlay(let payload):
-            BuiltInMotionTemplates.template(id: payload.templateID)
-                .map { coordinator.recordingText($0.name) } ?? payload.templateID
+            coordinator.motionTemplateName(for: payload)
         }
     }
 

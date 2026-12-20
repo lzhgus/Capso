@@ -27,6 +27,34 @@ extension EditorInspectorStyling {
             : Text(LocalizedStringKey(title))
     }
 
+    @ViewBuilder
+    func inspectorMenu<MenuContent: View>(
+        _ title: Text, width: CGFloat = 145, @ViewBuilder content: () -> MenuContent
+    ) -> some View {
+        let menu = content().labelsHidden().pickerStyle(.menu).controlSize(.small)
+        let label = title.font(.system(size: 12.5))
+        if coordinator.project.ownsSourceFile {
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    label
+                    Spacer()
+                    menu.frame(minWidth: width).fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 5) {
+                    label
+                    menu
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            HStack {
+                label
+                Spacer()
+                menu.frame(width: width)
+            }
+        }
+    }
+
     func sectionLabel(_ title: String) -> some View {
         sectionLabel(inspectorLabel(title))
     }

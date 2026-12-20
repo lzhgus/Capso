@@ -3,6 +3,7 @@ import EditorKit
 import EffectsKit
 import ExportKit
 import ImageIO
+import MotionKit
 import SwiftUI
 import XCTest
 @testable import Capso
@@ -16,6 +17,43 @@ final class RecordingEditorPresentationTests: XCTestCase {
             recordingAreaSize: size, ownsSourceFile: recording
         )
         return EditorCoordinator(project: project, outputFormat: .mp4)
+    }
+
+    func testRecordingCountsUseLocalizedFormsWithoutChangingImportedVideo() throws {
+        let source = try EditorVideoFixture.make()
+        defer { try? FileManager.default.removeItem(at: source) }
+        let recording = makeEditor(source: source, duration: 5, recording: true)
+        let imported = makeEditor(source: source, duration: 5, recording: false)
+        defer {
+            recording.closeEditor()
+            imported.closeEditor()
+        }
+        XCTAssertEqual(imported.recordingText("%lld cuts", 1), "1 cuts")
+        XCTAssertEqual(imported.recordingText("%lld markers", 1), "1 markers")
+        XCTAssertEqual(imported.recordingText("%lld speed · %lld freeze", 2, 1), "2 speed · 1 freeze")
+        for count in [0, 1, 2, 5, 21] {
+            let label = recording.recordingText("%lld markers", count)
+            XCTAssertTrue(label.contains(String(count)))
+            if Bundle.main.preferredLocalizations.first == "en" {
+                XCTAssertEqual(label, count == 1 ? "1 marker" : "\(count) markers")
+                XCTAssertEqual(recording.recordingText("%lld cuts", count), count == 1 ? "1 cut" : "\(count) cuts")
+            }
+        }
+    }
+
+    func testCustomMotionTemplateKeepsItsNameAndEmptySchemaWhenItMatchesABuiltInID() throws {
+        let source = try EditorVideoFixture.make()
+        defer { try? FileManager.default.removeItem(at: source) }
+        let editor = makeEditor(source: source, duration: 5, recording: true)
+        defer { editor.closeEditor() }
+        let template = try XCTUnwrap(BuiltInMotionTemplates.all.first)
+        let builtIn = template.makeDefaultPayload()
+        XCTAssertEqual(editor.motionTemplateName(for: builtIn), editor.recordingText(template.name))
+        XCTAssertFalse(editor.paramSchema(for: builtIn).isEmpty)
+
+        let custom = HTMLOverlayPayload(templateID: template.id, customHTMLContent: "<html></html>")
+        XCTAssertEqual(editor.motionTemplateName(for: custom), template.id)
+        XCTAssertTrue(editor.paramSchema(for: custom).isEmpty)
     }
 
     func testPlaybackRowFitsEveryFormatAtMinimumIntermediateAndDefaultWidths() throws {
