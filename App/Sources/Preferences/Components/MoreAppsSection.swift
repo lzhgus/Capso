@@ -43,6 +43,15 @@ enum MoreAppsCatalog {
             buttonIcon: "arrow.down.circle"
         ),
         MoreAppItem(
+            id: "daydreamer",
+            assetName: "MoreAppDaydreamer",
+            nameKey: "Daydreamer",
+            taglineKey: "Eye-care breaks and screen softening from the menu bar",
+            url: URL(string: "https://lzhgus.com/app/daydreamer")!,
+            buttonTitleKey: "Get",
+            buttonIcon: "arrow.down.circle"
+        ),
+        MoreAppItem(
             id: "awesomemacapp",
             assetName: "MoreAppAwesomeMacApp",
             nameKey: "Awesome Mac App",

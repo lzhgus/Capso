@@ -44,7 +44,7 @@ brew install --cask capso
 
 > 初回利用時に、画面収録・カメラ・マイクの権限が必要です。アプリが案内を表示します。
 
-> **作者のその他のアプリ：** [MacQuit](https://lzhgus.com/app/macquit) は、実行中の Mac アプリの終了・強制終了・管理をメニューバーから行えるアプリです。[Shiguang 拾光](https://shiguang.lzhgus.com/) は、見た目を変えずに写真の容量を減らせるフォトビューアです。すべてのアプリは [lzhgus.com](https://lzhgus.com/) でご覧いただけます。
+> **作者のその他のアプリ：** [MacQuit](https://lzhgus.com/app/macquit) は、実行中の Mac アプリの終了・強制終了・管理をメニューバーから行えるアプリです。[Shiguang 拾光](https://shiguang.lzhgus.com/) は、見た目を変えずに写真の容量を減らせるフォトビューアです。[Daydreamer](https://lzhgus.com/app/daydreamer) は、目の休憩と集中をサポートするオープンソースの macOS アプリです。すべてのアプリは [lzhgus.com](https://lzhgus.com/) でご覧いただけます。
 
 ---
 
@@ -274,5 +274,5 @@ Capso が作業時間を節約できたなら、ちょっとしたご支援が�
 </p>
 
 <p align="center">
-  <sub>作者のその他の Mac アプリ： <a href="https://lzhgus.com/app/macquit">MacQuit</a> · <a href="https://shiguang.lzhgus.com/">Shiguang 拾光</a> · <a href="https://lzhgus.com/">lzhgus.com</a></sub>
+  <sub>作者のその他の Mac アプリ： <a href="https://lzhgus.com/app/macquit">MacQuit</a> · <a href="https://shiguang.lzhgus.com/">Shiguang 拾光</a> · <a href="https://lzhgus.com/app/daydreamer">Daydreamer</a> · <a href="https://lzhgus.com/">lzhgus.com</a></sub>
 </p>
