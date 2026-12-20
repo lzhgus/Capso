@@ -252,7 +252,7 @@ struct EffectsTrackView: View {
             HStack(spacing: 4) {
                 Image(systemName: "scissors")
                     .font(.system(size: 8.5, weight: .semibold))
-                Text(String(format: "%.1fs", cut.duration))
+                Text(coordinator.recordingText("%.1fs", cut.duration))
                     .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                     .lineLimit(1)
             }
@@ -334,10 +334,10 @@ struct EffectsTrackView: View {
         let x = timeToX(freeze.sourceTime, in: trackWidth)
         let isSelected = coordinator.selectedFreezeSegmentID == freeze.id
 
-        return HStack(spacing: 2) {
+        let pin = HStack(spacing: 2) {
             Image(systemName: "snowflake")
                 .font(.system(size: 8.5, weight: .bold))
-            Text(String(format: "%.1fs", freeze.duration))
+            Text(coordinator.recordingText("%.1fs", freeze.duration))
                 .font(.system(size: 8.5, weight: .semibold, design: .rounded))
         }
         .foregroundStyle(.white)
@@ -351,7 +351,16 @@ struct EffectsTrackView: View {
                         .strokeBorder(isSelected ? Color.white : Color.white.opacity(0.25), lineWidth: isSelected ? 1.2 : 0.5)
                 )
         )
-        .offset(x: max(0, min(trackWidth - 42, x - 21)))
+
+        return Group {
+            if coordinator.project.ownsSourceFile {
+                pin.alignmentGuide(.leading) { size in
+                    -max(0, min(trackWidth - size.width, x - size.width / 2))
+                }
+            } else {
+                pin.offset(x: max(0, min(trackWidth - 42, x - 21)))
+            }
+        }
         .gesture(
             DragGesture(minimumDistance: 3)
                 .onChanged { value in
@@ -723,7 +732,7 @@ struct EffectsTrackView: View {
         case .motion3d:
             "3D"
         case .sticker(let payload):
-            payload.assetIdentifier.isEmpty ? coordinator.recordingText("Sticker") : payload.assetIdentifier
+            coordinator.stickerName(for: payload)
         case .htmlOverlay(let payload):
             coordinator.motionTemplateName(for: payload)
         }

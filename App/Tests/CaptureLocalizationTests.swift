@@ -25,7 +25,7 @@ final class CaptureLocalizationTests: XCTestCase {
 
     func testRecordingEditorStringsShipInEverySupportedLanguage() throws {
         try checkTranslations(in: "RecordingEditor", including: [
-            "Frame", "Audio", "Motion", "%lld markers", "%.2fs", "This recording has no audio track.",
+            "Frame", "Audio", "Motion", "%lld markers", "%.2fs", "%.1fs", "%lldms", "This recording has no audio track.",
             "The SRT file contains no valid subtitles.", "Duplicate template parameter: %@"
         ])
     }

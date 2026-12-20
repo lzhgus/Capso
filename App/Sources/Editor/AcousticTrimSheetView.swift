@@ -72,8 +72,11 @@ struct AcousticTrimSheetView: View {
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(.secondary)
                         Spacer()
-                        Text("\(Int(coordinator.acousticOptions.breathingBuffer * 1000))ms")
-                            .font(.system(size: 11, design: .monospaced))
+                        let milliseconds = Int(coordinator.acousticOptions.breathingBuffer * 1000)
+                        let value = coordinator.project.ownsSourceFile
+                            ? Text(coordinator.recordingText("%lldms", milliseconds))
+                            : Text("\(milliseconds)ms")
+                        value.font(.system(size: 11, design: .monospaced))
                     }
                     Slider(value: $coordinator.acousticOptions.breathingBuffer, in: 0.02...0.20, step: 0.01)
                         .controlSize(.small)

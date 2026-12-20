@@ -816,13 +816,9 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                     set: { coordinator.updateSticker(id: segment.id, assetIdentifier: $0) }
                 )
             ) {
-                Text(coordinator.recordingText("Star")).tag("badge.star")
-                Text("Arrow").tag("badge.arrow")
-                Text(coordinator.recordingText("Checkmark")).tag("badge.check")
-                Text(coordinator.recordingText("Sparkle")).tag("badge.sparkle")
-                Text(coordinator.recordingText("Warning")).tag("badge.warning")
-                Text(coordinator.recordingText("New")).tag("badge.new")
-                Text(coordinator.recordingText("Tip")).tag("badge.tip")
+                ForEach(EditorCoordinator.stickerChoices, id: \.id) { choice in
+                    inspectorLabel(choice.title).tag(choice.id)
+                }
             }
 
             HStack {
@@ -1035,7 +1031,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                     .foregroundStyle(.secondary)
                 Spacer()
                 if precision > 0 {
-                    Text(String(format: "%.\(precision)f\(unit)", value.wrappedValue))
+                    Text(coordinator.recordingText("%.\(precision)f\(unit)", value.wrappedValue))
                         .font(.system(size: 11, weight: .medium, design: .monospaced))
                         .foregroundStyle(.tertiary)
                 } else {

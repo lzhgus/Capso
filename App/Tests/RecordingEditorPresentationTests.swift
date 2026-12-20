@@ -44,6 +44,28 @@ final class RecordingEditorPresentationTests: XCTestCase {
         }
     }
 
+    func testRecordingStickerLabelsUseThePickerNamesAndKeepImportedAssetIDs() throws {
+        let source = try EditorVideoFixture.make()
+        defer { try? FileManager.default.removeItem(at: source) }
+        let recording = makeEditor(source: source, duration: 5, recording: true)
+        let imported = makeEditor(source: source, duration: 5, recording: false)
+        defer {
+            recording.closeEditor()
+            imported.closeEditor()
+        }
+
+        for choice in EditorCoordinator.stickerChoices {
+            let sticker = StickerEffectPayload(assetIdentifier: choice.id)
+            XCTAssertEqual(recording.stickerName(for: sticker), recording.recordingText(choice.title))
+            XCTAssertEqual(imported.stickerName(for: sticker), choice.id)
+        }
+        let custom = StickerEffectPayload(assetIdentifier: "badge.new", customImagePath: "/tmp/自定义.png")
+        XCTAssertEqual(recording.stickerName(for: custom), recording.recordingText("Custom Image"))
+        XCTAssertEqual(imported.stickerName(for: custom), "badge.new")
+        XCTAssertEqual(recording.stickerName(for: .init(assetIdentifier: "用户 100% %@")), "用户 100% %@")
+        XCTAssertEqual(recording.stickerName(for: .init()), recording.recordingText("Sticker"))
+    }
+
     func testCustomMotionTemplateKeepsItsNameAndEmptySchemaWhenItMatchesABuiltInID() throws {
         let source = try EditorVideoFixture.make()
         defer { try? FileManager.default.removeItem(at: source) }

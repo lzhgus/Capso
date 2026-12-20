@@ -77,6 +77,26 @@ extension EditorCoordinator {
         }
     }
 
+    static let stickerChoices: [(id: String, title: String)] = [
+        ("badge.star", "Star"),
+        ("badge.arrow", "Arrow"),
+        ("badge.check", "Checkmark"),
+        ("badge.sparkle", "Sparkle"),
+        ("badge.warning", "Warning"),
+        ("badge.new", "New"),
+        ("badge.tip", "Tip")
+    ]
+
+    func stickerName(for payload: StickerEffectPayload) -> String {
+        let id = payload.assetIdentifier
+        guard project.ownsSourceFile else { return id.isEmpty ? "Sticker" : id }
+        if let path = payload.customImagePath, !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return recordingText("Custom Image")
+        }
+        guard !id.isEmpty else { return recordingText("Sticker") }
+        return Self.stickerChoices.first { $0.id == id }.map { recordingText($0.title) } ?? id
+    }
+
     func motionTemplateName(for payload: HTMLOverlayPayload) -> String {
         if project.ownsSourceFile, payload.nonBlankCustomHTML != nil { return payload.templateID }
         return BuiltInMotionTemplates.template(id: payload.templateID)
