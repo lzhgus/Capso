@@ -42,6 +42,19 @@ swift test --package-path Packages/SpeechKit
 swift test --package-path Packages/TranslationKit
 ```
 
+Or run the static guardrails and all 13 packages in one command:
+
+```bash
+.github/scripts/verify.sh          # guardrails + all 13 Swift packages
+.github/scripts/verify.sh --app    # also runs CapsoTests via xcodebuild
+```
+
+Enable the repo pre-commit hook locally to catch missing localizations and panel/tap guardrails before committing:
+
+```bash
+git config core.hooksPath .githooks
+```
+
 Or run all tests via Xcode:
 
 ```bash
@@ -57,7 +70,7 @@ Capso uses a modular architecture with 13 independent SPM packages. See [README.
 ## Code Style
 
 - **Swift 6.0 strict concurrency** is enforced. All UI coordinators are `@MainActor`.
-- **No linter or formatter** is configured. Follow existing code patterns.
+- **Deterministic guardrails** run via `python3 .github/scripts/check_guardrails.py` (CI + `.githooks/pre-commit`) covering 12-locale `.xcstrings` parity, `CGEvent` tap recovery, and `NSPanel` SwiftUI sizing. No Swift style formatter is configured; follow existing code patterns.
 - Use `@preconcurrency import` for frameworks that haven't adopted Sendable.
 - Types crossing actor boundaries must conform to `Sendable`.
 - Prefer SwiftUI for new UI; use AppKit (`NSPanel`, `NSWindow`) for overlays and system-level UI.
@@ -93,7 +106,7 @@ Look for issues labeled [`good first issue`](../../labels/good%20first%20issue) 
 
 Some areas that are particularly welcoming:
 - Adding new annotation tools (see `Packages/AnnotationKit/`)
-- Improving localization (currently EN + ZH-Hans)
+- Improving localization across the 12 shipped locales in `App/Resources/*.xcstrings`
 - Writing tests for existing packages
 - UI polish and accessibility improvements
 
