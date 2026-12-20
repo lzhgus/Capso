@@ -229,22 +229,79 @@ enum AudioTrackSelector {
 
 /// Extracts target audio track(s) from a video or audio URL into a temporary 16kHz mono 16-bit WAV file.
 public struct AVAudioTrackExtractor: AudioTrackExtracting, Sendable {
-    public init() {}
+    private let pcmExecutor: SpeechPCMExecutor
+    private let onSampleBufferRead: (@Sendable () -> Void)?
+
+    public init() {
+        self.pcmExecutor = .shared
+        self.onSampleBufferRead = nil
+    }
+
+    init(
+        pcmExecutor: SpeechPCMExecutor = .shared,
+        onSampleBufferRead: (@Sendable () -> Void)? = nil
+    ) {
+        self.pcmExecutor = pcmExecutor
+        self.onSampleBufferRead = onSampleBufferRead
+    }
+
+    private struct SendableExtractionContext: @unchecked Sendable {
+        let asset: AVURLAsset
+        let selectedTracks: [AVAssetTrack]
+    }
 
     public func extractMono16kAudio(
         from mediaURL: URL,
         selection: AudioTrackSelection
     ) async throws -> URL {
+        if Task.isCancelled {
+            throw SpeechTranscriptionError.cancelled
+        }
+
         let asset = AVURLAsset(url: mediaURL)
-        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        let audioTracks: [AVAssetTrack]
+        do {
+            audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        } catch is CancellationError {
+            throw SpeechTranscriptionError.cancelled
+        }
         let selectedTracks = await AudioTrackSelector.selectTracks(from: audioTracks, selection: selection)
+        if Task.isCancelled {
+            throw SpeechTranscriptionError.cancelled
+        }
         guard !selectedTracks.isEmpty else {
             throw SpeechTranscriptionError.noAudioTrack
         }
 
+        let context = SendableExtractionContext(asset: asset, selectedTracks: selectedTracks)
+        let onSampleBufferRead = self.onSampleBufferRead
+        do {
+            return try await pcmExecutor.run { flag in
+                try Self.extractSynchronously(
+                    context: context,
+                    cancellationFlag: flag,
+                    onSampleBufferRead: onSampleBufferRead
+                )
+            }
+        } catch is CancellationError {
+            throw SpeechTranscriptionError.cancelled
+        } catch let error as SpeechTranscriptionError {
+            throw error
+        } catch {
+            throw SpeechTranscriptionError.audioExtractionFailed(error.localizedDescription)
+        }
+    }
+
+    private static func extractSynchronously(
+        context: SendableExtractionContext,
+        cancellationFlag: SpeechCancellationFlag,
+        onSampleBufferRead: (@Sendable () -> Void)?
+    ) throws -> URL {
+        try cancellationFlag.checkCancellation()
+
         let reader: AVAssetReader
         do {
-            reader = try AVAssetReader(asset: asset)
+            reader = try AVAssetReader(asset: context.asset)
         } catch {
             throw SpeechTranscriptionError.audioExtractionFailed(error.localizedDescription)
         }
@@ -260,7 +317,7 @@ public struct AVAudioTrackExtractor: AudioTrackExtracting, Sendable {
         ]
 
         let output = AVAssetReaderAudioMixOutput(
-            audioTracks: selectedTracks,
+            audioTracks: context.selectedTracks,
             audioSettings: readerSettings
         )
         output.alwaysCopiesSampleData = false
@@ -318,9 +375,10 @@ public struct AVAudioTrackExtractor: AudioTrackExtracting, Sendable {
 
         do {
             while reader.status == .reading {
-                try Task.checkCancellation()
+                try cancellationFlag.checkCancellation()
                 let hasMore: Bool = try autoreleasepool {
                     guard let sampleBuffer = output.copyNextSampleBuffer() else { return false }
+                    onSampleBufferRead?()
                     guard let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return true }
                     let byteLength = CMBlockBufferGetDataLength(blockBuffer)
                     let sampleCount = byteLength / MemoryLayout<Float>.size
@@ -355,7 +413,7 @@ public struct AVAudioTrackExtractor: AudioTrackExtracting, Sendable {
                     try audioFile.write(from: pcmBuffer)
                     return true
                 }
-                try Task.checkCancellation()
+                try cancellationFlag.checkCancellation()
                 if !hasMore { break }
             }
             audioFile.close()
@@ -426,8 +484,11 @@ final class SpeechRecognitionCancellationCoordinator<Output: Sendable>: @uncheck
 
     func registerTaskCancel(_ cancelTask: @escaping @Sendable () -> Void) {
         let shouldCancelNow = state.withLock { s -> Bool in
-            if s.isCancelled || s.isTerminated {
+            if s.isCancelled {
                 return true
+            }
+            if s.isTerminated {
+                return false
             }
             s.cancelTask = cancelTask
             return false

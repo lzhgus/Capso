@@ -698,7 +698,7 @@ public enum CompositorExporter {
                 }
 
                 do {
-                    try await group.waitForAll()
+                    while let _ = try await group.next() {}
                 } catch {
                     group.cancelAll()
                     videoFeeder.cancel()
@@ -706,12 +706,12 @@ public enum CompositorExporter {
                 }
             }
         } catch is CancellationError {
-            videoFeeder.cancel()
+            await videoFeeder.cancelAndDrain()
             reader.cancelReading()
             writer.cancelWriting()
             throw ExportError.cancelled
         } catch {
-            videoFeeder.cancel()
+            await videoFeeder.cancelAndDrain()
             reader.cancelReading()
             writer.cancelWriting()
             throw error
@@ -784,13 +784,16 @@ public enum CompositorExporter {
             throw ExportError.frameExtractionFailed
         }
 
-        // Allow < 1.0 fps for long (> 600s) clips so submitted frames strictly match `plan.maxFrameCount`.
+        // Enable independent frame timing whenever sub-1fps or source fps exceeds GIF target fps
+        // so AVFoundation decodes at `plan.frameDuration` instead of decoding all 60fps source frames.
+        let useIndependentFrameTiming = plan.targetFps < 1.0
+            || (built.nominalFrameRate.isFinite && Double(built.nominalFrameRate) > plan.targetFps + 1e-3)
         let videoOutput = try await makeUprightVideoReaderOutput(
             for: built,
             compVideo: compVideo,
             targetFPS: plan.targetFps,
             frameDurationOverride: plan.frameDuration,
-            useIndependentFrameTiming: plan.targetFps < 1.0
+            useIndependentFrameTiming: useIndependentFrameTiming
         )
         guard reader.canAdd(videoOutput) else {
             throw ExportError.frameExtractionFailed
@@ -817,26 +820,16 @@ public enum CompositorExporter {
         let pixelBufferPool = makePixelBufferPool(size: outSize)
         let timelineMap = built.timelineMap
 
-        // Keep CGImageDestination strictly scoped so all retained standalone RGBA8 frame buffers
-        // are freed immediately after CGImageDestinationFinalize returns (before staging.commit).
-        var dest: CGImageDestination? = try GIFExporter.createGIFDestination(
+        // Keep GIFFrameWriter / CGImageDestination strictly scoped so all retained standalone
+        // RGBA8 frame buffers are freed immediately after finalize returns (before staging.commit).
+        var gifWriter = try GIFFrameWriter(
             url: staging.stagingURL,
-            estimatedFrameCount: plan.maxFrameCount
+            plan: plan,
+            totalSeconds: totalSeconds
         )
-        defer { dest = nil }
+        defer { gifWriter.discard() }
 
         var frameSampler = VideoFrameSampler(output: videoOutput)
-        var pendingImage: CGImage?
-        var writtenCentiseconds = 0
-        var emittedCount = 0
-
-        func writeFrame(_ image: CGImage, until end: Double) {
-            guard let activeDest = dest, emittedCount < plan.maxFrameCount else { return }
-            let delay = max(2, Int((end * 100).rounded()) - writtenCentiseconds)
-            GIFExporter.addGifFrame(dest: activeDest, image: image, delay: Double(delay) / 100)
-            writtenCentiseconds += delay
-            emittedCount += 1
-        }
 
         tracker.report(stage: .compositing, fraction: 0.08, forceEmit: true)
 
@@ -896,13 +889,7 @@ public enum CompositorExporter {
                 }
 
                 guard let cgImage else { continue }
-                if let prev = pendingImage {
-                    writeFrame(prev, until: pts)
-                }
-                if emittedCount < plan.maxFrameCount {
-                    pendingImage = cgImage
-                } else {
-                    pendingImage = nil
+                if !gifWriter.append(cgImage, at: pts) {
                     break
                 }
 
@@ -929,23 +916,9 @@ public enum CompositorExporter {
             reader.cancelReading()
         }
 
-        if let last = pendingImage {
-            writeFrame(last, until: totalSeconds)
-            pendingImage = nil
+        try gifWriter.finalize {
+            tracker.report(stage: .finalizing, fraction: 0.98)
         }
-        guard emittedCount > 0 else {
-            throw ExportError.frameExtractionFailed
-        }
-
-        if Task.isCancelled {
-            throw ExportError.cancelled
-        }
-
-        tracker.report(stage: .finalizing, fraction: 0.98)
-        guard let activeDest = dest, CGImageDestinationFinalize(activeDest) else {
-            throw ExportError.gifCreationFailed
-        }
-        dest = nil
 
         if Task.isCancelled {
             throw ExportError.cancelled
@@ -958,14 +931,14 @@ public enum CompositorExporter {
 
     // MARK: - Event-Driven HTML Pipeline Helpers
 
-    private struct SendablePixelBufferFrame: @unchecked Sendable {
+    struct SendablePixelBufferFrame: @unchecked Sendable {
         let pixelBuffer: CVPixelBuffer
         let pts: CMTime
     }
 
     /// Event-driven bounded queue feeding composited video frames to `AVAssetWriterInput`
     /// via `requestMediaDataWhenReady(on:using:)`, eliminating sleep-polling backpressure.
-    private final class AsyncVideoWriterFeeder: @unchecked Sendable {
+    final class AsyncVideoWriterFeeder: @unchecked Sendable {
         private let queue = DispatchQueue(label: "com.capso.exportkit.html.video.feeder")
         private let lock = NSLock()
         private let writer: AVAssetWriter
@@ -976,9 +949,12 @@ public enum CompositorExporter {
         private var pendingFrames: [SendablePixelBufferFrame] = []
         private var producerFinished = false
         private var finished = false
+        private var inputMarkedFinished = false
         private var terminatedError: Error?
         private var spaceWaiter: CheckedContinuation<Void, Error>?
         private var completionWaiter: CheckedContinuation<Void, Error>?
+        // Owned strictly by `queue`.
+        private var statusObservation: NSKeyValueObservation?
 
         init(
             writer: AVAssetWriter,
@@ -992,9 +968,32 @@ public enum CompositorExporter {
             self.maxBufferedFrames = max(1, maxBufferedFrames)
         }
 
+        deinit {
+            statusObservation?.invalidate()
+        }
+
         func start() {
-            input.requestMediaDataWhenReady(on: queue) { [self] in
-                self.drainOnQueue()
+            queue.async { [self] in
+                let shouldStart = lock.withLock { !finished && terminatedError == nil }
+                guard shouldStart else { return }
+
+                if writer.status != .writing {
+                    handleWriterNotWritingOnQueue()
+                    return
+                }
+
+                statusObservation = writer.observe(\.status, options: [.new]) { [weak self] _, _ in
+                    guard let self else { return }
+                    self.queue.async { [self] in
+                        let active = self.lock.withLock { !self.finished && self.terminatedError == nil }
+                        guard active, self.writer.status != .writing else { return }
+                        self.handleWriterNotWritingOnQueue()
+                    }
+                }
+
+                input.requestMediaDataWhenReady(on: queue) { [self] in
+                    self.drainOnQueue()
+                }
             }
         }
 
@@ -1029,6 +1028,9 @@ public enum CompositorExporter {
                                 if let err = terminatedError {
                                     return .failure(err)
                                 }
+                                if Task.isCancelled {
+                                    return .failure(ExportError.cancelled)
+                                }
                                 if pendingFrames.count < maxBufferedFrames {
                                     return .success(())
                                 }
@@ -1054,6 +1056,9 @@ public enum CompositorExporter {
                     let immediate: Result<Void, Error>? = lock.withLock {
                         if let err = terminatedError {
                             return .failure(err)
+                        }
+                        if Task.isCancelled {
+                            return .failure(ExportError.cancelled)
                         }
                         if finished {
                             return .success(())
@@ -1089,23 +1094,57 @@ public enum CompositorExporter {
             space?.resume(throwing: ExportError.cancelled)
             completion?.resume(throwing: ExportError.cancelled)
             queue.async { [self] in
-                let shouldMarkFinished = lock.withLock { () -> Bool in
-                    guard !finished else { return false }
-                    finished = true
-                    return true
-                }
-                if shouldMarkFinished {
-                    input.markAsFinished()
+                self.finalizeCancellationOnQueue()
+            }
+        }
+
+        /// Terminates feeder state, performs conditional `input.markAsFinished()` on `queue`
+        /// (only when `writer.status == .writing`), and waits until `queue` is completely drained
+        /// so callers can safely invoke `writer.cancelWriting()` with zero AVFoundation races.
+        func cancelAndDrain() async {
+            cancel()
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                queue.async { [self] in
+                    self.finalizeCancellationOnQueue()
+                    cont.resume()
                 }
             }
         }
 
-        private func drainOnQueue() {
-            if writer.status != .writing {
-                let alreadyDone = lock.withLock { finished || terminatedError != nil }
-                if !alreadyDone {
-                    fail(ExportError.exportSessionFailed(writer.error?.localizedDescription ?? "Writer failed during HTML export."))
+        private func finalizeCancellationOnQueue() {
+            statusObservation?.invalidate()
+            statusObservation = nil
+            let shouldMarkFinished = lock.withLock { () -> Bool in
+                if terminatedError == nil && !finished {
+                    terminatedError = ExportError.cancelled
                 }
+                finished = true
+                pendingFrames.removeAll()
+                guard !inputMarkedFinished else { return false }
+                inputMarkedFinished = true
+                return true
+            }
+            if shouldMarkFinished, writer.status == .writing {
+                input.markAsFinished()
+            }
+        }
+
+        private func handleWriterNotWritingOnQueue() {
+            if writer.status == .cancelled {
+                failOnQueue(ExportError.cancelled)
+            } else {
+                failOnQueue(ExportError.exportSessionFailed(
+                    writer.error?.localizedDescription ?? "Writer failed during HTML export."
+                ))
+            }
+        }
+
+        private func drainOnQueue() {
+            let shouldStop = lock.withLock { finished || terminatedError != nil }
+            if shouldStop { return }
+
+            if writer.status != .writing {
+                handleWriterNotWritingOnQueue()
                 return
             }
 
@@ -1136,7 +1175,7 @@ public enum CompositorExporter {
                 }
 
                 guard writer.status == .writing else {
-                    fail(ExportError.exportSessionFailed(writer.error?.localizedDescription ?? "Writer failed during HTML export."))
+                    handleWriterNotWritingOnQueue()
                     return
                 }
 
@@ -1144,27 +1183,35 @@ public enum CompositorExporter {
                     adaptor.append(frame.pixelBuffer, withPresentationTime: frame.pts)
                 }
                 if !appended {
-                    fail(ExportError.exportSessionFailed(writer.error?.localizedDescription ?? "Failed to append composited video frame."))
+                    failOnQueue(ExportError.exportSessionFailed(writer.error?.localizedDescription ?? "Failed to append composited video frame."))
                     return
                 }
             }
 
-            let completionToResume: CheckedContinuation<Void, Error>? = lock.withLock {
+            let (completionToResume, shouldMarkFinished): (CheckedContinuation<Void, Error>?, Bool) = lock.withLock {
                 guard !finished, terminatedError == nil, producerFinished, pendingFrames.isEmpty else {
-                    return nil
+                    return (nil, false)
                 }
                 finished = true
+                let mark = !inputMarkedFinished
+                inputMarkedFinished = true
                 let c = completionWaiter
                 completionWaiter = nil
-                return c
+                return (c, mark)
             }
             if let completionToResume {
-                input.markAsFinished()
+                statusObservation?.invalidate()
+                statusObservation = nil
+                if shouldMarkFinished, writer.status == .writing {
+                    input.markAsFinished()
+                }
                 completionToResume.resume()
             }
         }
 
-        private func fail(_ error: Error) {
+        private func failOnQueue(_ error: Error) {
+            statusObservation?.invalidate()
+            statusObservation = nil
             let (space, completion, shouldMarkFinished) = lock.withLock {
                 () -> (CheckedContinuation<Void, Error>?, CheckedContinuation<Void, Error>?, Bool) in
                 guard terminatedError == nil && !finished else {
@@ -1173,13 +1220,15 @@ public enum CompositorExporter {
                 terminatedError = error
                 finished = true
                 pendingFrames.removeAll()
+                let mark = !inputMarkedFinished
+                inputMarkedFinished = true
                 let s = spaceWaiter
                 spaceWaiter = nil
                 let c = completionWaiter
                 completionWaiter = nil
-                return (s, c, true)
+                return (s, c, mark)
             }
-            if shouldMarkFinished {
+            if shouldMarkFinished, writer.status == .writing {
                 input.markAsFinished()
             }
             space?.resume(throwing: error)
@@ -1189,7 +1238,7 @@ public enum CompositorExporter {
 
     /// Event-driven audio drainer for the HTML MP4 pipeline so audio interleaving progresses
     /// independently of async WebKit HTML frame rendering, with local `autoreleasepool` scoping.
-    private enum EventDrivenAudioDrainer {
+    enum EventDrivenAudioDrainer {
         private final class State: @unchecked Sendable {
             let queue = DispatchQueue(label: "com.capso.exportkit.html.audio.drainer")
             let writer: AVAssetWriter
@@ -1198,7 +1247,9 @@ public enum CompositorExporter {
             let readerLock: NSLock
             let postMixGain: Float
             let continuation: CheckedContinuation<Void, Error>
+            // Owned strictly by `queue`.
             var completed = false
+            var statusObservation: NSKeyValueObservation?
 
             init(
                 writer: AVAssetWriter,
@@ -1216,36 +1267,63 @@ public enum CompositorExporter {
                 self.continuation = continuation
             }
 
+            deinit {
+                statusObservation?.invalidate()
+            }
+
             func start() {
-                input.requestMediaDataWhenReady(on: queue) { [self] in
-                    self.drain()
+                queue.async { [self] in
+                    guard !self.completed else { return }
+                    if self.writer.status != .writing {
+                        self.handleWriterNotWriting()
+                        return
+                    }
+                    self.statusObservation = self.writer.observe(\.status, options: [.new]) { [weak self] _, _ in
+                        guard let self else { return }
+                        self.queue.async { [self] in
+                            guard !self.completed, self.writer.status != .writing else { return }
+                            self.handleWriterNotWriting()
+                        }
+                    }
+                    self.input.requestMediaDataWhenReady(on: self.queue) { [self] in
+                        self.drain()
+                    }
                 }
             }
 
             func cancel() {
                 queue.async { [self] in
-                    guard !completed else { return }
-                    completed = true
-                    input.markAsFinished()
-                    continuation.resume(throwing: ExportError.cancelled)
+                    self.finish(throwing: ExportError.cancelled)
+                }
+            }
+
+            private func handleWriterNotWriting() {
+                guard !completed else { return }
+                if writer.status == .cancelled {
+                    finish(throwing: ExportError.cancelled)
+                } else {
+                    finish(throwing: ExportError.exportSessionFailed(
+                        writer.error?.localizedDescription ?? "Writer failed during HTML audio export."
+                    ))
                 }
             }
 
             private func drain() {
                 guard !completed else { return }
+                if writer.status != .writing {
+                    handleWriterNotWriting()
+                    return
+                }
                 while input.isReadyForMoreMediaData {
+                    guard !completed else { return }
                     guard writer.status == .writing else {
-                        finish(throwing: ExportError.exportSessionFailed(
-                            writer.error?.localizedDescription ?? "Writer failed during HTML audio export."
-                        ))
+                        handleWriterNotWriting()
                         return
                     }
                     let keepGoing: Bool = autoreleasepool {
                         let rawAudio = readerLock.withLock { output.copyNextSampleBuffer() }
                         guard let rawAudio else {
-                            input.markAsFinished()
-                            completed = true
-                            continuation.resume()
+                            completeSuccessfully()
                             return false
                         }
                         let processed = AudioMixHelper.applyPostMixGain(postMixGain, to: rawAudio)
@@ -1261,10 +1339,25 @@ public enum CompositorExporter {
                 }
             }
 
+            private func completeSuccessfully() {
+                guard !completed else { return }
+                completed = true
+                statusObservation?.invalidate()
+                statusObservation = nil
+                if writer.status == .writing {
+                    input.markAsFinished()
+                }
+                continuation.resume()
+            }
+
             private func finish(throwing error: Error) {
                 guard !completed else { return }
                 completed = true
-                input.markAsFinished()
+                statusObservation?.invalidate()
+                statusObservation = nil
+                if writer.status == .writing {
+                    input.markAsFinished()
+                }
                 continuation.resume(throwing: error)
             }
         }

@@ -28,28 +28,70 @@ public struct GIFExportPlan: Sendable, Equatable {
     public let totalSeconds: Double
     public let estimatedUncompressedBytes: UInt64
     public let wasConstrainedByBudget: Bool
+    /// Single rational `CMTime` duration for one output GIF frame (supports `< 1.0` fps).
+    /// Shared across video composition timing, reader output cadence, HTML overlay sampling,
+    /// and centisecond delay accumulation so no dual-timebase drift can occur.
+    public let frameDuration: CMTime
 
     public var targetWidth: Int { max(1, Int(targetSize.width.rounded())) }
     public var targetHeight: Int { max(1, Int(targetSize.height.rounded())) }
 
-    /// Exact rational `CMTime` duration for one output GIF frame (supports `< 1.0` fps).
-    public var frameDuration: CMTime {
-        guard targetFps.isFinite, targetFps > 0 else {
+    /// Exact rational output timestamp for frame `index` in `0..<maxFrameCount`.
+    public func sampleCMTime(at index: Int) -> CMTime {
+        guard index > 0, frameDuration.isValid, frameDuration.value > 0, frameDuration.timescale > 0 else {
+            return .zero
+        }
+        let (ticks, overflow) = frameDuration.value.multipliedReportingOverflow(by: Int64(index))
+        if overflow {
+            return CMTime(seconds: totalSeconds, preferredTimescale: frameDuration.timescale)
+        }
+        return CMTime(value: ticks, timescale: frameDuration.timescale)
+    }
+
+    /// Output timestamp (in seconds) for frame `index` in `0..<maxFrameCount`,
+    /// derived from the single rational `frameDuration` timebase.
+    public func sampleTime(at index: Int) -> Double {
+        guard index > 0 else { return 0 }
+        return sampleCMTime(at: index).seconds
+    }
+
+    /// Computes the next minimum PTS (in seconds) to accept after capturing a frame at `pts`.
+    /// Aligns to the next rational grid step past `pts` so VFR static gaps cannot cause
+    /// subsequent high-frame-rate bursts to exhaust `maxFrameCount` and truncate the tail.
+    func nextSampleTime(after pts: Double, emittedCount: Int) -> Double {
+        let step = frameDuration.seconds
+        guard step.isFinite, step > 0 else {
+            return sampleTime(at: emittedCount + 1)
+        }
+        let clampedPTS = max(0, pts)
+        let nextGridIndex = max(emittedCount + 1, Int(floor((clampedPTS + 1e-6) / step)) + 1)
+        let gridTime = sampleTime(at: nextGridIndex)
+        let minDelayStep = min(step, 0.02)
+        return max(gridTime, clampedPTS + minDelayStep) - 1e-6
+    }
+
+    static func makeRationalFrameDuration(
+        forTargetFps fps: Double,
+        frameCount: Int,
+        totalSeconds: Double
+    ) -> CMTime {
+        guard fps.isFinite, fps > 0 else {
             return CMTime(value: 1, timescale: 15)
         }
-        let rounded = targetFps.rounded()
-        if targetFps >= 1.0 && abs(targetFps - rounded) < 1e-6 && rounded <= 120 {
+        let rounded = fps.rounded()
+        if fps >= 1.0 && abs(fps - rounded) < 1e-6 && rounded <= 120 {
             return CMTime(value: 1, timescale: CMTimeScale(Int32(rounded)))
         }
         let timescale: CMTimeScale = 60_000
-        let value = max(1, Int64((Double(timescale) / targetFps).rounded()))
+        let rawTicks = Double(timescale) / fps
+        var value = max(1, Int64(rawTicks.rounded()))
+        if frameCount > 1, totalSeconds.isFinite, totalSeconds > 0 {
+            let lastSampleSec = (Double(value) * Double(frameCount - 1)) / Double(timescale)
+            if lastSampleSec >= totalSeconds - 1e-6 {
+                value = max(1, Int64(rawTicks.rounded(.down)))
+            }
+        }
         return CMTime(value: value, timescale: timescale)
-    }
-
-    /// Output timestamp (in seconds) for frame `index` in `0..<maxFrameCount`.
-    public func sampleTime(at index: Int) -> Double {
-        guard index > 0, targetFps.isFinite, targetFps > 0 else { return 0 }
-        return Double(index) / targetFps
     }
 
     /// Overflow-safe estimate of uncompressed RGBA8 bytes for `frameCount` frames of `width × height`.
@@ -173,14 +215,94 @@ public struct GIFExportPlan: Sendable, Equatable {
         }
 
         let estimatedBytes = estimatedRGBA8Bytes(width: dstW, height: dstH, frameCount: frameCount)
+        let rationalFrameDuration = makeRationalFrameDuration(
+            forTargetFps: targetFps,
+            frameCount: frameCount,
+            totalSeconds: safeDuration
+        )
+        let effectiveTargetFps = Double(rationalFrameDuration.timescale) / Double(rationalFrameDuration.value)
         return GIFExportPlan(
             targetSize: CGSize(width: dstW, height: dstH),
-            targetFps: targetFps,
+            targetFps: effectiveTargetFps,
             maxFrameCount: frameCount,
             totalSeconds: safeDuration,
             estimatedUncompressedBytes: estimatedBytes,
-            wasConstrainedByBudget: constrainedByBudget
+            wasConstrainedByBudget: constrainedByBudget,
+            frameDuration: rationalFrameDuration
         )
+    }
+}
+
+/// Shared GIF frame timing, cumulative centisecond delay accounting, and `CGImageDestination`
+/// commit state used by both standard (`GIFExporter`) and async HTML (`CompositorExporter`) paths.
+struct GIFFrameWriter {
+    private var destination: CGImageDestination?
+    private let plan: GIFExportPlan
+    private let totalSeconds: Double
+    private var pendingImage: CGImage?
+    private(set) var writtenCentiseconds: Int = 0
+    private(set) var emittedCount: Int = 0
+
+    init(url: URL, plan: GIFExportPlan, totalSeconds: Double) throws {
+        self.destination = try GIFExporter.createGIFDestination(
+            url: url,
+            estimatedFrameCount: plan.maxFrameCount
+        )
+        self.plan = plan
+        self.totalSeconds = totalSeconds
+    }
+
+    var isAtFrameLimit: Bool {
+        emittedCount + (pendingImage != nil ? 1 : 0) >= plan.maxFrameCount
+    }
+
+    @discardableResult
+    mutating func append(_ image: CGImage, at pts: Double) -> Bool {
+        if let prev = pendingImage {
+            flushFrame(prev, until: pts)
+        }
+        if emittedCount < plan.maxFrameCount {
+            pendingImage = image
+            return true
+        } else {
+            pendingImage = nil
+            return false
+        }
+    }
+
+    mutating func finalize(beforeFinalize: (() -> Void)? = nil) throws {
+        defer {
+            pendingImage = nil
+            destination = nil
+        }
+        if let last = pendingImage {
+            flushFrame(last, until: totalSeconds)
+            pendingImage = nil
+        }
+        guard emittedCount > 0 else {
+            throw ExportError.frameExtractionFailed
+        }
+        if Task.isCancelled {
+            throw ExportError.cancelled
+        }
+        beforeFinalize?()
+        guard let activeDest = destination, CGImageDestinationFinalize(activeDest) else {
+            throw ExportError.gifCreationFailed
+        }
+    }
+
+    mutating func discard() {
+        pendingImage = nil
+        destination = nil
+    }
+
+    private mutating func flushFrame(_ image: CGImage, until endSeconds: Double) {
+        guard let activeDest = destination, emittedCount < plan.maxFrameCount else { return }
+        let targetCentiseconds = Int((endSeconds * 100.0).rounded())
+        let delayCentiseconds = max(2, targetCentiseconds - writtenCentiseconds)
+        GIFExporter.addGifFrame(dest: activeDest, image: image, delay: Double(delayCentiseconds) / 100.0)
+        writtenCentiseconds += delayCentiseconds
+        emittedCount += 1
     }
 }
 
@@ -378,28 +500,18 @@ public enum GIFExporter {
         let staging = try ExportStagingFile.prepare(for: destination, fallbackExtension: "gif")
         defer { staging.cleanup() }
 
-        // Keep CGImageDestination strictly scoped so all retained standalone RGBA8 frame buffers
-        // are freed immediately after CGImageDestinationFinalize returns (before staging.commit).
+        // Keep GIFFrameWriter / CGImageDestination strictly scoped so all retained standalone
+        // RGBA8 frame buffers are freed immediately after finalize returns (before staging.commit).
         try {
-            var dest: CGImageDestination? = try createGIFDestination(
+            var gifWriter = try GIFFrameWriter(
                 url: staging.stagingURL,
-                estimatedFrameCount: plan.maxFrameCount
+                plan: plan,
+                totalSeconds: totalSeconds
             )
-            defer { dest = nil }
+            defer { gifWriter.discard() }
 
             var nextSampleTime: Double = 0
-            var pendingImage: CGImage?
-            var writtenCentiseconds = 0
-            var emittedCount = 0
             let sRGB = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-
-            func writeFrame(_ image: CGImage, until end: Double) {
-                guard let activeDest = dest, emittedCount < plan.maxFrameCount else { return }
-                let delay = max(2, Int((end * 100).rounded()) - writtenCentiseconds)
-                addGifFrame(dest: activeDest, image: image, delay: Double(delay) / 100)
-                writtenCentiseconds += delay
-                emittedCount += 1
-            }
 
             while reader.status == .reading {
                 if Task.isCancelled {
@@ -408,7 +520,7 @@ public enum GIFExporter {
                 }
 
                 // Stop once we have already captured the maximum declared number of frames.
-                if emittedCount + (pendingImage != nil ? 1 : 0) >= plan.maxFrameCount {
+                if gifWriter.isAtFrameLimit {
                     break
                 }
 
@@ -428,15 +540,8 @@ public enum GIFExporter {
                         colorSpace: sRGB
                     ) else { return true }
 
-                    if let prev = pendingImage {
-                        writeFrame(prev, until: pts)
-                    }
-
-                    if emittedCount < plan.maxFrameCount {
-                        pendingImage = cgImage
-                        nextSampleTime = plan.sampleTime(at: emittedCount + 1)
-                    } else {
-                        pendingImage = nil
+                    if gifWriter.append(cgImage, at: pts) {
+                        nextSampleTime = plan.nextSampleTime(after: pts, emittedCount: gifWriter.emittedCount)
                     }
 
                     tracker.reportPTS(
@@ -458,24 +563,9 @@ public enum GIFExporter {
                 reader.cancelReading()
             }
 
-            if let last = pendingImage {
-                writeFrame(last, until: totalSeconds)
-                pendingImage = nil
+            try gifWriter.finalize {
+                tracker.report(stage: .finalizing, fraction: 0.98)
             }
-
-            guard emittedCount > 0 else {
-                throw ExportError.frameExtractionFailed
-            }
-
-            if Task.isCancelled {
-                throw ExportError.cancelled
-            }
-
-            tracker.report(stage: .finalizing, fraction: 0.98)
-            guard let activeDest = dest, CGImageDestinationFinalize(activeDest) else {
-                throw ExportError.gifCreationFailed
-            }
-            dest = nil
         }()
 
         if Task.isCancelled {
@@ -528,7 +618,7 @@ public enum GIFExporter {
 
         let composition = AVMutableVideoComposition()
         composition.renderSize = renderSize
-        if sourceFPS > plan.targetFps + 1e-3 {
+        if plan.targetFps < 1.0 || sourceFPS > plan.targetFps + 1e-3 {
             composition.sourceTrackIDForFrameTiming = kCMPersistentTrackID_Invalid
             composition.frameDuration = plan.frameDuration
         } else {
