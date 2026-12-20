@@ -838,6 +838,8 @@ private struct CaptureAllInOneToolbarView: View {
             divider
             dimensionPill
             presetMenu
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(2)
             Spacer(minLength: 0)
             divider
             SelectionResultActions(hasCanvas: false, onPin: onPin, onSave: onSave, onCancel: onCancel, onCopy: onCopy)

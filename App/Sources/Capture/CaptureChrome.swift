@@ -109,23 +109,27 @@ struct SelectionResultActions: View {
                               shortcut: "⌘S", action: onSave)
             CaptureIconButton(symbol: "xmark", title: String(localized: "Cancel"), shortcut: "Esc", action: onCancel)
             Button(action: onCopy) {
-                Label(copyTitle, systemImage: "checkmark")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-                    .fixedSize(horizontal: hasCanvas, vertical: true)
-                    .padding(.horizontal, 11)
-                    .frame(height: 32)
-                    .background(Color.accentColor.opacity(hoveringCopy ? 0.92 : 1), in: RoundedRectangle(cornerRadius: 8))
-                    .overlay(alignment: .topTrailing) {
-                        if hoveringCopy { CaptureShortcutBadge(text: "⌘C").offset(x: 4, y: -5) }
+                ViewThatFits(in: .horizontal) {
+                    Label(copyTitle, systemImage: "checkmark").fixedSize()
+                    if !hasCanvas {
+                        Label("Copy", systemImage: "checkmark").fixedSize()
+                        Image(systemName: "doc.on.doc")
                     }
+                }
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 11)
+                .frame(height: 32)
+                .background(Color.accentColor.opacity(hoveringCopy ? 0.92 : 1), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(alignment: .topTrailing) {
+                    if hoveringCopy { CaptureShortcutBadge(text: "⌘C").offset(x: 4, y: -5) }
+                }
             }
             .padding(.leading, 3)
             .buttonStyle(.plain)
             .focusEffectDisabled()
             .onHover { hoveringCopy = $0 }
+            .accessibilityLabel(copyTitle)
             .help(copyHelp)
         }
     }

@@ -324,10 +324,16 @@ struct CaptureResultCaption: View {
             }
             .layoutPriority(1)
             Spacer(minLength: 0)
-            Text(metadata)
-                .font(.system(size: 10, weight: .medium, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .minimumScaleFactor(0.85)
+            ViewThatFits(in: .horizontal) {
+                Text(metadata)
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .fixedSize()
+                Text(metadata)
+                    .font(.system(size: 10, weight: .medium).monospacedDigit().width(.condensed))
+                    .minimumScaleFactor(0.85)
+            }
+            .foregroundStyle(.secondary)
+            .help(metadata)
         }
         .lineLimit(1)
         .padding(.horizontal, 6)

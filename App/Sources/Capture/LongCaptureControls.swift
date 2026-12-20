@@ -28,13 +28,13 @@ struct LongCaptureControls: View {
                     Label(error, systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
                         .font(.callout)
-                        .frame(maxWidth: min(availableWidth - 24, 400))
+                        .frame(width: min(availableWidth - 24, 400))
                         .fixedSize(horizontal: false, vertical: true)
                 } else if model.editingBand {
                     Text("Drag to select the subtitle strip. Drag its edges to resize.")
                         .font(.callout)
                         .foregroundStyle(.white.opacity(0.85))
-                        .frame(maxWidth: min(availableWidth - 24, 440))
+                        .frame(width: min(availableWidth - 24, 440))
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if narrow, let subtitles, model.phase == .ready || model.phase == .capturing {
