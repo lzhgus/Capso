@@ -582,6 +582,207 @@ struct MotionKitTests {
         await rasterizer.releaseWebViews()
     }
 
+    // MARK: - P0-6: Hard Byte Budget, Template Preparation, Zero-Copy Normalization, Shutdown
+
+    @Test("LRUFrameCache enforces hard byte budget, replacement subtraction, and oversized skip")
+    @MainActor
+    func lruFrameCacheByteBudgetEnforcement() throws {
+        func makeRGBAImage(width: Int, height: Int) throws -> CGImage {
+            let colorSpace = CGColorSpaceCreateDeviceRGB()
+            let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
+            let ctx = try #require(CGContext(
+                data: nil,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: colorSpace,
+                bitmapInfo: bitmapInfo.rawValue
+            ))
+            return try #require(ctx.makeImage())
+        }
+
+        // Each 10x10 RGBA image is 400 bytes; 20x10 is 800 bytes.
+        let smallA = try makeRGBAImage(width: 10, height: 10)
+        let smallB = try makeRGBAImage(width: 10, height: 10)
+        let medium = try makeRGBAImage(width: 20, height: 10)
+        let oversized = try makeRGBAImage(width: 40, height: 10) // 1600 bytes
+
+        let costSmall = try #require(HTMLMotionImageNormalizer.imageByteCost(smallA))
+        let costMedium = try #require(HTMLMotionImageNormalizer.imageByteCost(medium))
+        let costOversized = try #require(HTMLMotionImageNormalizer.imageByteCost(oversized))
+        #expect(costSmall == 400)
+        #expect(costMedium == 800)
+        #expect(costOversized == 1600)
+
+        let cache = LRUFrameCache<String>(capacity: 10, maxBytes: 1000)
+
+        // Insert two 400-byte frames -> 800 bytes total.
+        #expect(cache.set(smallA, for: "a"))
+        #expect(cache.set(smallB, for: "b"))
+        #expect(cache.count == 2)
+        #expect(cache.currentBytes == 800)
+
+        // Touch "a" so "b" becomes LRU, then insert 800-byte "c" -> must evict both "b" and "a" to fit <= 1000.
+        _ = cache.get("a")
+        #expect(cache.set(medium, for: "c"))
+        #expect(cache.count == 1)
+        #expect(cache.currentBytes == 800)
+        #expect(cache.get("b") == nil)
+        #expect(cache.get("a") == nil)
+        #expect(cache.get("c") != nil)
+
+        // Replacing "c" (800 bytes) with smallA (400 bytes) must accurately subtract old cost.
+        #expect(cache.set(smallA, for: "c"))
+        #expect(cache.count == 1)
+        #expect(cache.currentBytes == 400)
+
+        // Inserting oversized frame (1600 > 1000) skips caching and removes any old value for that key.
+        #expect(!cache.set(oversized, for: "c"))
+        #expect(cache.count == 0)
+        #expect(cache.currentBytes == 0)
+        #expect(cache.get("c") == nil)
+    }
+
+    @Test("HTMLMotionImageNormalizer zero-copy returns exact RGBA and normalizes mismatched images off-main")
+    func imageNormalizerZeroCopyAndBackgroundPath() async throws {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+
+        // 1. Exact RGBA premultipliedLast DeviceRGB image -> zero-copy identical reference.
+        let rgbaCtx = try #require(CGContext(
+            data: nil,
+            width: 32,
+            height: 24,
+            bitsPerComponent: 8,
+            bytesPerRow: 32 * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        let exactImage = try #require(rgbaCtx.makeImage())
+        #expect(HTMLMotionImageNormalizer.matchesExactRGBAContract(exactImage, width: 32, height: 24))
+        let fastNormalized = try await HTMLMotionImageNormalizer.normalize(exactImage, width: 32, height: 24)
+        #expect(fastNormalized === exactImage)
+
+        // 2. Mismatched BGRA / 2x dimensions -> normalized to exact 32x24 RGBA8 premultipliedLast.
+        let bgraInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+        let bgraCtx = try #require(CGContext(
+            data: nil,
+            width: 64,
+            height: 48,
+            bitsPerComponent: 8,
+            bytesPerRow: 64 * 4,
+            space: colorSpace,
+            bitmapInfo: bgraInfo
+        ))
+        let bgraImage = try #require(bgraCtx.makeImage())
+        #expect(!HTMLMotionImageNormalizer.matchesExactRGBAContract(bgraImage, width: 32, height: 24))
+
+        let normalized = try await HTMLMotionImageNormalizer.normalize(bgraImage, width: 32, height: 24)
+        #expect(normalized !== bgraImage)
+        #expect(normalized.width == 32)
+        #expect(normalized.height == 24)
+        #expect(HTMLMotionImageNormalizer.matchesExactRGBAContract(normalized, width: 32, height: 24))
+    }
+
+    @Test("rasterizer caches PreparedHTMLTemplate and invalidates custom HTML by content hash")
+    func rasterizerTemplatePreparationCachingAndInvalidation() async throws {
+        let rasterizer = HTMLMotionRasterizer(
+            maxCacheEntries: 16,
+            maxCacheBytes: 16 * 1024 * 1024,
+            quantizationFPS: 60.0,
+            maxPoolSize: 1
+        )
+        let canvasSize = CGSize(width: 200, height: 100)
+
+        let customHTMLv1 = """
+        <!DOCTYPE html>
+        <html>
+        <head><style>html,body{margin:0;background:transparent;}</style></head>
+        <body><div style="width:100px;height:50px;background:#22aa44;">v1</div></body>
+        </html>
+        """
+        let customHTMLv2 = """
+        <!DOCTYPE html>
+        <html>
+        <head><style>html,body{margin:0;background:transparent;}</style></head>
+        <body><div style="width:100px;height:50px;background:#aa2244;">v2</div></body>
+        </html>
+        """
+
+        let payloadV1 = HTMLOverlayPayload(
+            templateID: "custom-same-id",
+            customHTMLContent: customHTMLv1,
+            rect: .fullFrame
+        )
+        let payloadV2 = HTMLOverlayPayload(
+            templateID: "custom-same-id",
+            customHTMLContent: customHTMLv2,
+            rect: .fullFrame
+        )
+
+        _ = try await rasterizer.renderFrame(payload: payloadV1, localTime: 0.0, duration: 2.0, canvasSize: canvasSize)
+        #expect(await rasterizer.templatePreparationCount() == 1)
+
+        // Different time with same custom HTML reuses prepared template (no re-validation/re-parse).
+        _ = try await rasterizer.renderFrame(payload: payloadV1, localTime: 0.5, duration: 2.0, canvasSize: canvasSize)
+        #expect(await rasterizer.templatePreparationCount() == 1)
+
+        // Same templateID but modified custom HTML content MUST invalidate by content hash.
+        _ = try await rasterizer.renderFrame(payload: payloadV2, localTime: 0.5, duration: 2.0, canvasSize: canvasSize)
+        #expect(await rasterizer.templatePreparationCount() == 2)
+
+        // Memory pressure clears cached bytes and frames.
+        let statsBeforePressure = await rasterizer.stats()
+        #expect(statsBeforePressure.cachedFrameCount == 3)
+        #expect(statsBeforePressure.cachedBytes > 0)
+
+        await rasterizer.simulateMemoryPressureForTesting()
+        let statsAfterPressure = await rasterizer.stats()
+        #expect(statsAfterPressure.cachedFrameCount == 0)
+        #expect(statsAfterPressure.cachedBytes == 0)
+
+        await rasterizer.shutdown()
+    }
+
+    @Test("shutdown clears caches permanently and rejects subsequent renders")
+    func rasterizerShutdownIsPermanent() async throws {
+        let rasterizer = HTMLMotionRasterizer(
+            maxCacheEntries: 8,
+            maxCacheBytes: 16 * 1024 * 1024,
+            quantizationFPS: 60.0,
+            maxPoolSize: 1
+        )
+        let payload = HTMLOverlayPayload(
+            templateID: BuiltInMotionTemplates.titleCardID,
+            rect: .fullFrame
+        )
+
+        _ = try await rasterizer.renderFrame(
+            payload: payload,
+            localTime: 1.0,
+            duration: 3.5,
+            canvasSize: CGSize(width: 240, height: 135)
+        )
+        let beforeShutdown = await rasterizer.stats()
+        #expect(beforeShutdown.cachedFrameCount == 1)
+        #expect(beforeShutdown.cachedBytes == 240 * 135 * 4)
+
+        await rasterizer.shutdown()
+
+        let afterShutdown = await rasterizer.stats()
+        #expect(afterShutdown.cachedFrameCount == 0)
+        #expect(afterShutdown.cachedBytes == 0)
+
+        await #expect(throws: HTMLMotionRasterizerError.rasterizerShutDown) {
+            _ = try await rasterizer.renderFrame(
+                payload: payload,
+                localTime: 1.0,
+                duration: 3.5,
+                canvasSize: CGSize(width: 240, height: 135)
+            )
+        }
+    }
+
     // MARK: - Pixel Inspection Helpers
 
     private func renderToRGBABytes(_ image: CIImage, width: Int, height: Int) throws -> [UInt8] {

@@ -1,6 +1,7 @@
 // App/Sources/Recording/RecordingToolbar.swift
 import SwiftUI
 import AVFoundation
+import CameraKit
 import SharedKit
 
 import enum RecordingKit.RecordingVideoGeometry
@@ -106,8 +107,8 @@ struct RecordingToolbarView: View {
 
     @State private var cameraMenuRevision = 0
     @State private var cameraToggleTask: Task<Void, Never>?
-    @State private var availableMics: [AVCaptureDevice] = []
-    @State private var availableCameras: [AVCaptureDevice] = []
+    @State private var availableMics: [CaptureDeviceDescriptor] = []
+    @State private var availableCameras: [CaptureDeviceDescriptor] = []
 
     var body: some View {
         VStack(spacing: 11) {
@@ -183,7 +184,7 @@ struct RecordingToolbarView: View {
                 if state.format == .mp4 {
                     Picker("Video Codec", selection: $state.codec) {
                         Text("H.264").tag(VideoCodec.h264)
-                        if VideoCodec.hevc.isHardwareSupported {
+                        if state.isHEVCSupported {
                             Text("HEVC").tag(VideoCodec.hevc)
                         }
                     }
@@ -244,22 +245,23 @@ struct RecordingToolbarView: View {
                 updateCamera(enabled: true, deviceID: deviceID)
             }
         }
-        .onAppear { refreshAvailableDevices() }
+        .onAppear { refreshAvailableDevices(forceRefresh: false) }
         .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasConnectedNotification)) { _ in
-            refreshAvailableDevices()
+            refreshAvailableDevices(forceRefresh: true)
         }
         .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification)) { _ in
-            refreshAvailableDevices()
+            refreshAvailableDevices(forceRefresh: true)
             state.removeDisconnectedInputs(
-                microphoneIDs: availableMics.map(\.uniqueID), cameraIDs: availableCameras.map(\.uniqueID)
+                microphoneIDs: availableMics.map(\.id), cameraIDs: availableCameras.map(\.id)
             )
         }
         .onDisappear { cameraToggleTask?.cancel() }
     }
 
-    private func refreshAvailableDevices() {
-        availableMics = micDevices()
-        availableCameras = cameraDevices()
+    private func refreshAvailableDevices(forceRefresh: Bool) {
+        let snapshot = CaptureDeviceCatalog.shared.snapshot(forceRefresh: forceRefresh)
+        availableMics = snapshot.microphones
+        availableCameras = snapshot.cameras
     }
 
     private func updateCamera(enabled: Bool, deviceID: String?) {
@@ -292,16 +294,16 @@ struct RecordingToolbarView: View {
 
             Divider()
 
-            ForEach(availableMics, id: \.uniqueID) { device in
+            ForEach(availableMics) { device in
                 Button {
                     state.micEnabled = true
-                    state.selectedMicID = device.uniqueID
+                    state.selectedMicID = device.id
                     persistMicSelection()
                 } label: {
-                    if state.micEnabled && state.selectedMicID == device.uniqueID {
-                        Label(device.localizedName, systemImage: "checkmark")
+                    if state.micEnabled && state.selectedMicID == device.id {
+                        Label(device.name, systemImage: "checkmark")
                     } else {
-                        Text(device.localizedName)
+                        Text(device.name)
                     }
                 }
             }
@@ -392,15 +394,15 @@ struct RecordingToolbarView: View {
             }
         }
 
-        ForEach(availableCameras, id: \.uniqueID) { device in
+        ForEach(availableCameras) { device in
             Button {
                 state.cameraEnabled = true
-                state.selectedCameraID = device.uniqueID
+                state.selectedCameraID = device.id
             } label: {
-                if state.cameraEnabled && state.selectedCameraID == device.uniqueID {
-                    Label(device.localizedName, systemImage: "checkmark")
+                if state.cameraEnabled && state.selectedCameraID == device.id {
+                    Label(device.name, systemImage: "checkmark")
                 } else {
-                    Text(device.localizedName)
+                    Text(device.name)
                 }
             }
         }
@@ -474,22 +476,6 @@ struct RecordingToolbarView: View {
         .help(tooltip)
         .accessibilityLabel(tooltip)
         .accessibilityAddTraits(isOn.wrappedValue ? .isSelected : [])
-    }
-
-    private func micDevices() -> [AVCaptureDevice] {
-        AVCaptureDevice.DiscoverySession(
-            deviceTypes: [.microphone, .external],
-            mediaType: .audio,
-            position: .unspecified
-        ).devices
-    }
-
-    private func cameraDevices() -> [AVCaptureDevice] {
-        AVCaptureDevice.DiscoverySession(
-            deviceTypes: [.builtInWideAngleCamera, .external],
-            mediaType: .video,
-            position: .unspecified
-        ).devices
     }
 }
 

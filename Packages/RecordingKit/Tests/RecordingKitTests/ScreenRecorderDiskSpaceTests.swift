@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import os
 @testable import RecordingKit
 
 @Suite("ScreenRecorder disk space")
@@ -51,5 +52,39 @@ struct ScreenRecorderDiskSpaceTests {
     func readsRealVolume() {
         let available = DiskSpace.availableBytes(at: ScreenRecorder.recordingDirectory)
         #expect((available ?? 0) > 0)
+    }
+
+    @Test("Background disk space check runs off-main and ignores stale sessions")
+    func backgroundDiskSpaceCheckGuardsSessionID() async throws {
+        let recorder = ScreenRecorder()
+        recorder.state = .recording
+        let started = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let ranOffMain = OSAllocatedUnfairLock(initialState: false)
+        recorder.availableDiskBytes = { _ in
+            ranOffMain.withLock { $0 = !Thread.isMainThread }
+            started.signal()
+            _ = release.wait(timeout: .now() + 2)
+            return DiskSpace.minimumToKeepRecording - 1
+        }
+        var reports = 0
+        recorder.onDiskSpaceLow = { reports += 1 }
+
+        recorder.scheduleDiskSpaceCheckIfDue(elapsed: ScreenRecorder.diskSpaceCheckInterval)
+        // Wait for background check to start without blocking async executor.
+        let startedOK: Bool = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: started.wait(timeout: .now() + 2) == .success)
+            }
+        }
+        #expect(startedOK)
+
+        // End recording before background check finishes -> stale callback must be ignored.
+        recorder.state = .idle
+        release.signal()
+        try await Task.sleep(for: .milliseconds(50))
+
+        #expect(ranOffMain.withLock { $0 })
+        #expect(reports == 0)
     }
 }

@@ -2,9 +2,12 @@ import AppKit
 import AVFoundation
 import CaptureKit
 import EditorKit
+import ExportKit
 import KeyboardShortcuts
+import os
 @testable import RecordingKit
 import SharedKit
+import ShareKit
 import XCTest
 @testable import Capso
 
@@ -543,6 +546,144 @@ final class W2RecordingUXTests: XCTestCase {
         XCTAssertEqual(requestOptions.codec, .hevc)
 
         coordinator.hideRecordingUIForTesting()
+    }
+
+    // MARK: - 7. Performance Fixes (Single-Flight Export, Border Outset, Camera Menu, KeyPress HUD, Teleprompter)
+
+    func testFinishRecordingSingleFlightExportsOnceAcrossSaveClipboardAndUpload() async throws {
+        final class CountingShareDestination: ShareDestination, @unchecked Sendable {
+            private let state = OSAllocatedUnfairLock<(uploads: Int, uploadedPaths: [String])>(initialState: (0, []))
+            var uploadCount: Int { state.withLock { $0.uploads } }
+            var uploadedPaths: [String] { state.withLock { $0.uploadedPaths } }
+
+            func upload(file: URL, key: String, contentType: String) async throws -> URL {
+                XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+                state.withLock {
+                    $0.uploads += 1
+                    $0.uploadedPaths.append(file.path)
+                }
+                return publicURL(for: key)
+            }
+
+            nonisolated func publicURL(for key: String) -> URL {
+                URL(string: "https://share.example.com/\(key)")!
+            }
+
+            func delete(key: String) async throws {}
+            func validateConfig() async throws {}
+        }
+
+        let suite = "W2RecordingUXTests.SingleFlight.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(suite, isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let source = tempDir.appendingPathComponent("source.mov")
+        try Data("raw-recording-bytes".utf8).write(to: source)
+        defer {
+            closeAllRecordingWindows()
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let settings = AppSettings(defaults: defaults)
+        settings.setExportLocation(tempDir)
+        settings.recordingAutoCopy = true
+        settings.cloudShareAutoUploadEnabled = true
+
+        let shareDest = CountingShareDestination()
+        let coordinator = RecordingCoordinator(settings: settings)
+        coordinator.shareCoordinator = ShareCoordinator(destination: shareDest)
+
+        let exportCalls = OSAllocatedUnfairLock(initialState: 0)
+        let exportedArtifactPaths = OSAllocatedUnfairLock<[String]>(initialState: [])
+        coordinator.exportRecordingArtifact = { _, options, progress in
+            exportCalls.withLock { $0 += 1 }
+            try Data("exported-mp4-bytes".utf8).write(to: options.destination)
+            exportedArtifactPaths.withLock { $0.append(options.destination.path) }
+            progress?(1.0)
+            return options.destination
+        }
+
+        var clipboardFilePath: String?
+        coordinator.copyRecordingFile = { url in
+            clipboardFilePath = url.path
+            // Verify clipboard received its own independent file, never the shared staging artifact.
+            let sharedPaths = exportedArtifactPaths.withLock { $0 }
+            XCTAssertFalse(sharedPaths.contains(url.path))
+            return FileManager.default.fileExists(atPath: url.path)
+        }
+
+        let result = RecordingResult(
+            fileURL: source,
+            duration: 2.0,
+            format: .video,
+            size: CGSize(width: 1280, height: 720)
+        )
+        let savedURL = await coordinator.finishRecording(
+            result,
+            cursorTelemetryURL: nil,
+            completion: .save
+        )
+
+        let unwrappedSaved = try XCTUnwrap(savedURL)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: unwrappedSaved.path))
+        XCTAssertEqual(exportCalls.withLock { $0 }, 1, "Save + auto-copy + auto-upload must share a single export")
+        XCTAssertNotNil(clipboardFilePath)
+        XCTAssertEqual(shareDest.uploadCount, 1)
+        let sharedPath = try XCTUnwrap(exportedArtifactPaths.withLock { $0.first })
+        XCTAssertFalse(shareDest.uploadedPaths.contains(sharedPath), "Upload must use an independent lease copy")
+    }
+
+    func testCameraMenuBuilderSkipsCameraSectionWhenSelectionHandlerIsNil() throws {
+        let suite = "W2RecordingUXTests.CameraMenu.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+
+        let builder = CameraMenuBuilder(settings: settings)
+        builder.onCameraSelected = nil
+        let menu = builder.buildMenu()
+
+        let titles = menu.items.map(\.title)
+        XCTAssertFalse(titles.contains(String(localized: "Camera").uppercased()))
+        XCTAssertFalse(titles.contains(String(localized: "None")))
+        XCTAssertTrue(titles.contains(String(localized: "Shape").uppercased()))
+    }
+
+    func testTeleprompterStateCachesHasReadableTextAndKeyPressOverlayDoesNotPolluteOffsetOnAutoLayout() throws {
+        let suite = "W2RecordingUXTests.HUD.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        settings.teleprompterText = "   \n\t  "
+
+        let teleprompterState = TeleprompterState(settings: settings)
+        XCTAssertFalse(teleprompterState.hasReadableText)
+        XCTAssertTrue(teleprompterState.isEditing)
+
+        teleprompterState.scriptText = "  Hello Capso  "
+        XCTAssertTrue(teleprompterState.hasReadableText)
+
+        teleprompterState.scriptText = "\n  "
+        XCTAssertFalse(teleprompterState.hasReadableText)
+
+        // KeyPressOverlayWindow programmatic layout should not overwrite user's saved offset
+        // and long continuous input should wrap onto new bezels within capture width.
+        settings.keyPressOverlayOffsetX = 0.25
+        settings.keyPressOverlayOffsetY = 0.25
+        let recordingFrame = CGRect(x: 0, y: 0, width: 320, height: 240)
+        let hud = KeyPressOverlayWindow(settings: settings, recordingFrame: recordingFrame)
+        defer { hud.hideAndClose() }
+
+        for _ in 0..<40 {
+            hud.appendChip("A", isCommand: false)
+        }
+        let bezelCount = hud.contentView?.subviews.count ?? 0
+        XCTAssertGreaterThan(bezelCount, 1, "Rapid typing beyond single-line cap must wrap to a new bezel")
+        XCTAssertLessThanOrEqual(hud.frame.width, recordingFrame.width)
+        XCTAssertEqual(try XCTUnwrap(settings.keyPressOverlayOffsetX), 0.25, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(settings.keyPressOverlayOffsetY), 0.25, accuracy: 0.001)
     }
 
     // MARK: - Helpers

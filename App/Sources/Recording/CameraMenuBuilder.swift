@@ -1,6 +1,6 @@
 // App/Sources/Recording/CameraMenuBuilder.swift
 import AppKit
-import AVFoundation
+import CameraKit
 import SharedKit
 
 @MainActor
@@ -27,26 +27,29 @@ final class CameraMenuBuilder: NSObject, NSMenuDelegate {
         let menu = NSMenu()
         menu.delegate = self
 
-        // CAMERA section
-        addSectionHeader(menu, title: String(localized: "Camera"))
-        let noneItem = makeItem(
-            title: String(localized: "None"),
-            isSelected: selectedCameraID == nil,
-            action: #selector(selectNone)
-        )
-        menu.addItem(noneItem)
-
-        for device in cameraDevices() {
-            let item = makeItem(
-                title: device.localizedName,
-                isSelected: selectedCameraID == device.uniqueID,
-                action: #selector(selectCamera(_:))
+        // CAMERA section (skip device enumeration when the caller doesn't handle selection,
+        // e.g. CameraPiPWindow right-click menu).
+        if onCameraSelected != nil {
+            addSectionHeader(menu, title: String(localized: "Camera"))
+            let noneItem = makeItem(
+                title: String(localized: "None"),
+                isSelected: selectedCameraID == nil,
+                action: #selector(selectNone)
             )
-            item.representedObject = device.uniqueID
-            menu.addItem(item)
-        }
+            menu.addItem(noneItem)
 
-        menu.addItem(.separator())
+            for device in CaptureDeviceCatalog.shared.cameras(includeContinuity: false) {
+                let item = makeItem(
+                    title: device.name,
+                    isSelected: selectedCameraID == device.id,
+                    action: #selector(selectCamera(_:))
+                )
+                item.representedObject = device.id
+                menu.addItem(item)
+            }
+
+            menu.addItem(.separator())
+        }
 
         // SHAPE section
         addSectionHeader(menu, title: String(localized: "Shape"))
@@ -125,14 +128,6 @@ final class CameraMenuBuilder: NSObject, NSMenuDelegate {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
         item.state = isSelected ? .on : .off
         return item
-    }
-
-    private func cameraDevices() -> [AVCaptureDevice] {
-        AVCaptureDevice.DiscoverySession(
-            deviceTypes: [.builtInWideAngleCamera, .external],
-            mediaType: .video,
-            position: .unspecified
-        ).devices
     }
 
     // MARK: - Actions

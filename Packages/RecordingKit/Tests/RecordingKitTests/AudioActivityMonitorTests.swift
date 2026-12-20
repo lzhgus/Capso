@@ -82,6 +82,49 @@ struct AudioActivityMonitorTests {
         #expect(monitor.needsMicrophonePeak == true)
     }
 
+    @Test("Peak calculation stops after silence warning while stall detection continues")
+    func needsMicrophonePeakStopsAfterSilenceWarning() {
+        let monitor = AudioActivityMonitor()
+        monitor.start(expectMicrophone: true, expectSystemAudio: false, at: t0)
+        feed(monitor, mic: -140, from: 0, to: AudioActivityMonitor.silenceWindow + 0.1)
+
+        #expect(monitor.needsMicrophonePeak == true)
+        #expect(monitor.newIssues(at: t0 + AudioActivityMonitor.silenceWindow) == [.microphoneSilent])
+        #expect(monitor.needsMicrophonePeak == false)
+
+        // Feeding skipped peak samples keeps lastMicrophoneBuffer fresh without re-reporting silence.
+        monitor.microphoneBuffer(peak: .skipped, at: t0 + AudioActivityMonitor.silenceWindow + 2.0)
+        #expect(monitor.newIssues(at: t0 + AudioActivityMonitor.silenceWindow + 4.0).isEmpty)
+
+        // If mic stops arriving for > stallTimeout, stall detection still fires.
+        #expect(monitor.newIssues(at: t0 + AudioActivityMonitor.silenceWindow + 7.5) == [.microphoneStopped])
+    }
+
+    @Test("Pausing beyond stallTimeout and resuming does not trigger false stall or premature silence")
+    func pauseSuspendsStallAndSilenceTimers() {
+        let monitor = AudioActivityMonitor()
+        monitor.start(expectMicrophone: true, expectSystemAudio: true, at: t0)
+        monitor.microphoneBuffer(peak: .measured(-120), at: t0 + 1.0)
+        monitor.systemAudioBuffer(at: t0 + 1.0)
+
+        // Pause at t = 2s for 15s (well over both 5s stall and 8s silence windows).
+        monitor.pause(at: t0 + 2.0)
+        #expect(monitor.newIssues(at: t0 + 10.0).isEmpty)
+
+        monitor.resume(at: t0 + 17.0)
+        // Immediately after resume (effective active time is still ~2s), no false stall or silence!
+        #expect(monitor.newIssues(at: t0 + 17.5).isEmpty)
+
+        // Feeding buffers after resume keeps everything healthy until 8s of active silence accrues.
+        monitor.microphoneBuffer(peak: .measured(-120), at: t0 + 18.0)
+        monitor.systemAudioBuffer(at: t0 + 18.0)
+        #expect(monitor.newIssues(at: t0 + 22.0).isEmpty)
+        // Active elapsed = (23.0 - 15.0) = 8.0s -> silence fires on schedule.
+        monitor.microphoneBuffer(peak: .measured(-120), at: t0 + 22.9)
+        monitor.systemAudioBuffer(at: t0 + 22.9)
+        #expect(monitor.newIssues(at: t0 + 23.0) == [.microphoneSilent])
+    }
+
     @Test("Peak level of float PCM buffers", arguments: [
         (Float(1.0), Float(0)),
         (Float(-0.5), Float(-6.0206)),

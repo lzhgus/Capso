@@ -28,15 +28,232 @@ public enum CameraError: Error, LocalizedError {
     }
 }
 
-public struct CameraDevice: Identifiable, Sendable {
+public struct CameraDevice: Identifiable, Sendable, Equatable {
     public let id: String
     public let name: String
     public let isBuiltIn: Bool
+
+    public init(id: String, name: String, isBuiltIn: Bool) {
+        self.id = id
+        self.name = name
+        self.isBuiltIn = isBuiltIn
+    }
 
     public init(from device: AVCaptureDevice) {
         self.id = device.uniqueID
         self.name = device.localizedName
         self.isBuiltIn = device.deviceType == .builtInWideAngleCamera
+    }
+}
+
+/// Immutable, `Sendable` metadata snapshot for a discovered audio or video capture device.
+public struct CaptureDeviceDescriptor: Identifiable, Sendable, Equatable {
+    public let id: String
+    public let name: String
+    public let isBuiltIn: Bool
+    public let isContinuityCamera: Bool
+
+    public init(
+        id: String,
+        name: String,
+        isBuiltIn: Bool,
+        isContinuityCamera: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.isBuiltIn = isBuiltIn
+        self.isContinuityCamera = isContinuityCamera
+    }
+
+    public init(from device: AVCaptureDevice) {
+        self.id = device.uniqueID
+        self.name = device.localizedName
+        self.isBuiltIn = device.deviceType == .builtInWideAngleCamera
+        self.isContinuityCamera = device.deviceType == .continuityCamera
+    }
+
+    public var asCameraDevice: CameraDevice {
+        CameraDevice(id: id, name: name, isBuiltIn: isBuiltIn)
+    }
+}
+
+/// Immutable snapshot of currently discovered microphones and cameras.
+/// Preserves the product distinction between standard cameras (`[.builtInWideAngleCamera, .external]`)
+/// and Continuity Camera devices (`[.builtInWideAngleCamera, .external, .continuityCamera]`).
+public struct CaptureDeviceSnapshot: Sendable, Equatable {
+    public let microphones: [CaptureDeviceDescriptor]
+    public let defaultMicrophoneID: String?
+    /// Standard camera list (`builtInWideAngleCamera`, `external`) matching PiP/toolbar menus.
+    public let cameras: [CaptureDeviceDescriptor]
+    /// Full camera list including Continuity Camera devices.
+    public let camerasIncludingContinuity: [CaptureDeviceDescriptor]
+
+    public init(
+        microphones: [CaptureDeviceDescriptor],
+        defaultMicrophoneID: String?,
+        cameras: [CaptureDeviceDescriptor],
+        camerasIncludingContinuity: [CaptureDeviceDescriptor]
+    ) {
+        self.microphones = microphones
+        self.defaultMicrophoneID = defaultMicrophoneID
+        self.cameras = cameras
+        self.camerasIncludingContinuity = camerasIncludingContinuity
+    }
+}
+
+/// Shared, thread-safe capture device catalog that reuses `AVCaptureDevice.DiscoverySession`
+/// instances and caches immutable device snapshots until invalidated by connect/disconnect events.
+public final class CaptureDeviceCatalog: @unchecked Sendable {
+    public static let shared = CaptureDeviceCatalog()
+
+    private struct CacheState: Sendable {
+        var snapshot: CaptureDeviceSnapshot?
+        var isDirty: Bool = true
+    }
+
+    private let discoveryQueue = DispatchQueue(label: "com.capso.camera.device-catalog", qos: .userInitiated)
+    private let cacheLock = OSAllocatedUnfairLock(initialState: CacheState())
+    private let notificationCenter: NotificationCenter
+    private let provider: @Sendable () -> CaptureDeviceSnapshot
+
+    // Lazily created & reused on `discoveryQueue` when using the live AVFoundation provider.
+    private nonisolated(unsafe) var micDiscoverySession: AVCaptureDevice.DiscoverySession?
+    private nonisolated(unsafe) var cameraDiscoverySession: AVCaptureDevice.DiscoverySession?
+    private nonisolated(unsafe) var continuityCameraDiscoverySession: AVCaptureDevice.DiscoverySession?
+    private nonisolated(unsafe) var notificationTokens: [NSObjectProtocol] = []
+
+    public convenience init() {
+        self.init(notificationCenter: .default, provider: nil)
+    }
+
+    internal init(
+        notificationCenter: NotificationCenter = .default,
+        provider: (@Sendable () -> CaptureDeviceSnapshot)?
+    ) {
+        self.notificationCenter = notificationCenter
+        if let provider {
+            self.provider = provider
+        } else {
+            // Placeholder replaced below once `self` is initialized.
+            self.provider = {
+                CaptureDeviceSnapshot(
+                    microphones: [],
+                    defaultMicrophoneID: nil,
+                    cameras: [],
+                    camerasIncludingContinuity: []
+                )
+            }
+        }
+        self.useLiveDiscovery = (provider == nil)
+        installObservers(on: notificationCenter)
+    }
+
+    private let useLiveDiscovery: Bool
+
+    deinit {
+        for token in notificationTokens {
+            notificationCenter.removeObserver(token)
+        }
+    }
+
+    /// Returns the cached device snapshot, refreshing only on first access, after a device
+    /// connect/disconnect notification, or when `forceRefresh` is `true`.
+    public func snapshot(forceRefresh: Bool = false) -> CaptureDeviceSnapshot {
+        if !forceRefresh {
+            let cached: CaptureDeviceSnapshot? = cacheLock.withLock { state in
+                state.isDirty ? nil : state.snapshot
+            }
+            if let cached {
+                return cached
+            }
+        }
+
+        return discoveryQueue.sync {
+            if !forceRefresh {
+                let cached: CaptureDeviceSnapshot? = cacheLock.withLock { state in
+                    state.isDirty ? nil : state.snapshot
+                }
+                if let cached {
+                    return cached
+                }
+            }
+
+            let fresh = useLiveDiscovery ? queryLiveDevicesOnQueue() : provider()
+            cacheLock.withLock { state in
+                state.snapshot = fresh
+                state.isDirty = false
+            }
+            return fresh
+        }
+    }
+
+    public func cameras(includeContinuity: Bool = false, forceRefresh: Bool = false) -> [CaptureDeviceDescriptor] {
+        let current = snapshot(forceRefresh: forceRefresh)
+        return includeContinuity ? current.camerasIncludingContinuity : current.cameras
+    }
+
+    public func microphones(forceRefresh: Bool = false) -> [CaptureDeviceDescriptor] {
+        snapshot(forceRefresh: forceRefresh).microphones
+    }
+
+    /// Marks the cached snapshot dirty so the next query refreshes from hardware.
+    public func invalidate() {
+        cacheLock.withLock { state in
+            state.isDirty = true
+        }
+    }
+
+    private func installObservers(on center: NotificationCenter) {
+        let connected = center.addObserver(
+            forName: AVCaptureDevice.wasConnectedNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.invalidate()
+        }
+        let disconnected = center.addObserver(
+            forName: AVCaptureDevice.wasDisconnectedNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.invalidate()
+        }
+        notificationTokens = [connected, disconnected]
+    }
+
+    private func queryLiveDevicesOnQueue() -> CaptureDeviceSnapshot {
+        if micDiscoverySession == nil {
+            micDiscoverySession = AVCaptureDevice.DiscoverySession(
+                deviceTypes: [.microphone, .external],
+                mediaType: .audio,
+                position: .unspecified
+            )
+        }
+        if cameraDiscoverySession == nil {
+            cameraDiscoverySession = AVCaptureDevice.DiscoverySession(
+                deviceTypes: [.builtInWideAngleCamera, .external],
+                mediaType: .video,
+                position: .unspecified
+            )
+        }
+        if continuityCameraDiscoverySession == nil {
+            continuityCameraDiscoverySession = AVCaptureDevice.DiscoverySession(
+                deviceTypes: [.builtInWideAngleCamera, .external, .continuityCamera],
+                mediaType: .video,
+                position: .unspecified
+            )
+        }
+
+        let mics = (micDiscoverySession?.devices ?? []).map(CaptureDeviceDescriptor.init(from:))
+        let defaultMic = AVCaptureDevice.default(for: .audio)?.uniqueID
+        let standardCameras = (cameraDiscoverySession?.devices ?? []).map(CaptureDeviceDescriptor.init(from:))
+        let allCameras = (continuityCameraDiscoverySession?.devices ?? []).map(CaptureDeviceDescriptor.init(from:))
+        return CaptureDeviceSnapshot(
+            microphones: mics,
+            defaultMicrophoneID: defaultMic,
+            cameras: standardCameras,
+            camerasIncludingContinuity: allCameras
+        )
     }
 }
 
@@ -127,13 +344,12 @@ public final class CameraManager {
         coordinator.shutdown()
     }
 
-    public func refreshDevices() {
-        let discoverySession = AVCaptureDevice.DiscoverySession(
-            deviceTypes: [.builtInWideAngleCamera, .external],
-            mediaType: .video,
-            position: .unspecified
+    public func refreshDevices(force: Bool = false) {
+        let discovered = CaptureDeviceCatalog.shared.cameras(
+            includeContinuity: false,
+            forceRefresh: force
         )
-        availableDevices = discoverySession.devices.map { CameraDevice(from: $0) }
+        availableDevices = discovered.map(\.asCameraDevice)
         if selectedDeviceID == nil {
             selectedDeviceID = availableDevices.first?.id
         }

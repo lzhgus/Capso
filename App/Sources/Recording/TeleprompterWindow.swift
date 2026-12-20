@@ -10,8 +10,13 @@ final class TeleprompterState {
     private let settings: AppSettings
 
     var scriptText: String {
-        didSet { settings.teleprompterText = scriptText }
+        didSet {
+            guard oldValue != scriptText else { return }
+            hasReadableText = Self.computeHasReadableText(scriptText)
+            settings.teleprompterText = scriptText
+        }
     }
+    private(set) var hasReadableText: Bool
     var fontSize: Double {
         didSet { settings.teleprompterFontSize = fontSize }
     }
@@ -33,12 +38,19 @@ final class TeleprompterState {
     static let speedRange: ClosedRange<Double> = 10...150
     static let opacityRange: ClosedRange<Double> = 0.30...0.95
 
+    private static func computeHasReadableText(_ text: String) -> Bool {
+        text.unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
+    }
+
     init(settings: AppSettings) {
         self.settings = settings
-        self.scriptText = settings.teleprompterText
+        let initialText = settings.teleprompterText
+        self.scriptText = initialText
+        let readable = Self.computeHasReadableText(initialText)
+        self.hasReadableText = readable
         self.fontSize = min(max(settings.teleprompterFontSize, Self.fontSizeRange.lowerBound), Self.fontSizeRange.upperBound)
         self.scrollSpeed = min(max(settings.teleprompterSpeed, Self.speedRange.lowerBound), Self.speedRange.upperBound)
-        if self.scriptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if !readable {
             self.isEditing = true
         }
     }
@@ -92,7 +104,20 @@ final class TeleprompterWindow: NSPanel {
     let state: TeleprompterState
     var onClose: (() -> Void)?
 
-    private var scrollTimer: Timer?
+    private final class ScrollTimerHolder {
+        nonisolated(unsafe) var timer: Timer?
+
+        func invalidate() {
+            timer?.invalidate()
+            timer = nil
+        }
+
+        deinit {
+            timer?.invalidate()
+        }
+    }
+
+    private let scrollTimerHolder = ScrollTimerHolder()
     private var lastTickTimestamp: TimeInterval?
 
     init(screen: NSScreen, settings: AppSettings) {
@@ -201,15 +226,20 @@ final class TeleprompterWindow: NSPanel {
     }
 
     private func setScrollTimer(active: Bool) {
-        scrollTimer?.invalidate()
-        scrollTimer = nil
+        scrollTimerHolder.invalidate()
         lastTickTimestamp = nil
         guard active else { return }
-        scrollTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.tickScroll()
+        let timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] timer in
+            guard let self else {
+                timer.invalidate()
+                return
+            }
+            MainActor.assumeIsolated {
+                self.tickScroll()
             }
         }
+        timer.tolerance = 0.002
+        scrollTimerHolder.timer = timer
     }
 
     private func tickScroll() {
@@ -227,6 +257,7 @@ final class TeleprompterWindow: NSPanel {
 
     override func close() {
         state.isScrolling = false
+        scrollTimerHolder.invalidate()
         super.close()
     }
 }
@@ -335,9 +366,10 @@ private struct TeleprompterView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             GeometryReader { geo in
-                let displayText = state.scriptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ? String(localized: "Click Edit to enter your script. Press Space to pause or resume auto-scroll.")
-                    : state.scriptText
+                let hasReadableText = state.hasReadableText
+                let displayText = hasReadableText
+                    ? state.scriptText
+                    : String(localized: "Click Edit to enter your script. Press Space to pause or resume auto-scroll.")
                 ZStack(alignment: .topLeading) {
                     // Subtle reading eye-line indicator near the top third (closest to webcam)
                     Rectangle()
@@ -345,33 +377,17 @@ private struct TeleprompterView: View {
                         .frame(height: 2)
                         .offset(y: min(44, geo.size.height * 0.28))
 
-                    Text(displayText)
-                        .font(.system(size: CGFloat(state.fontSize), weight: .medium))
-                        .lineSpacing(6)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .foregroundStyle(
-                            state.scriptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                ? .white.opacity(0.45)
-                                : .white
-                        )
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 18)
-                        .padding(.top, 14)
-                        .padding(.bottom, max(60, geo.size.height * 0.6))
-                        .background(
-                            GeometryReader { textGeo in
-                                Color.clear
-                                    .onAppear {
-                                        contentHeight = textGeo.size.height
-                                        updateMaxScrollOffset()
-                                    }
-                                    .onChange(of: textGeo.size.height) { _, newHeight in
-                                        contentHeight = newHeight
-                                        updateMaxScrollOffset()
-                                    }
-                            }
-                        )
-                        .offset(y: -state.scrollOffset)
+                    TeleprompterScrollingTextView(
+                        state: state,
+                        displayText: displayText,
+                        hasReadableText: hasReadableText,
+                        fontSize: CGFloat(state.fontSize),
+                        bottomPadding: max(60, geo.size.height * 0.6),
+                        onContentHeightChanged: { newHeight in
+                            contentHeight = newHeight
+                            updateMaxScrollOffset()
+                        }
+                    )
                 }
                 .clipped()
                 .contentShape(Rectangle())
@@ -395,5 +411,40 @@ private struct TeleprompterView: View {
         if state.scrollOffset > state.maxScrollOffset {
             state.scrollOffset = state.maxScrollOffset
         }
+    }
+}
+
+/// Isolated leaf view that observes `state.scrollOffset` so 60Hz auto-scroll
+/// does not invalidate the header bar or rebuild unrelated teleprompter controls.
+private struct TeleprompterScrollingTextView: View {
+    let state: TeleprompterState
+    let displayText: String
+    let hasReadableText: Bool
+    let fontSize: CGFloat
+    let bottomPadding: CGFloat
+    let onContentHeightChanged: (CGFloat) -> Void
+
+    var body: some View {
+        Text(displayText)
+            .font(.system(size: fontSize, weight: .medium))
+            .lineSpacing(6)
+            .fixedSize(horizontal: false, vertical: true)
+            .foregroundStyle(hasReadableText ? .white : .white.opacity(0.45))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 18)
+            .padding(.top, 14)
+            .padding(.bottom, bottomPadding)
+            .background(
+                GeometryReader { textGeo in
+                    Color.clear
+                        .onAppear {
+                            onContentHeightChanged(textGeo.size.height)
+                        }
+                        .onChange(of: textGeo.size.height) { _, newHeight in
+                            onContentHeightChanged(newHeight)
+                        }
+                }
+            )
+            .offset(y: -state.scrollOffset)
     }
 }

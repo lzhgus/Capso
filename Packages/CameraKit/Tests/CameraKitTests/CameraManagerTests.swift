@@ -417,6 +417,52 @@ struct CameraManagerTests {
         #expect(backend.activeConfiguredDeviceID == "cam-1")
     }
 
+    @Test("CaptureDeviceCatalog caches snapshots, preserves Continuity Camera separation, and invalidates on device changes")
+    func deviceCatalogCachesAndInvalidates() {
+        let center = NotificationCenter()
+        let queryCount = OSAllocatedUnfairLock(initialState: 0)
+        let catalog = CaptureDeviceCatalog(notificationCenter: center) {
+            let count = queryCount.withLock { c -> Int in
+                c += 1
+                return c
+            }
+            let builtIn = CaptureDeviceDescriptor(id: "cam-built-in-\(count)", name: "FaceTime", isBuiltIn: true)
+            let continuity = CaptureDeviceDescriptor(id: "cam-iphone-\(count)", name: "iPhone", isBuiltIn: false, isContinuityCamera: true)
+            let mic = CaptureDeviceDescriptor(id: "mic-\(count)", name: "Studio Mic", isBuiltIn: false)
+            return CaptureDeviceSnapshot(
+                microphones: [mic],
+                defaultMicrophoneID: mic.id,
+                cameras: [builtIn],
+                camerasIncludingContinuity: [builtIn, continuity]
+            )
+        }
+
+        // First read queries provider once.
+        let s1 = catalog.snapshot()
+        #expect(queryCount.withLock { $0 } == 1)
+        #expect(s1.cameras.count == 1)
+        #expect(s1.camerasIncludingContinuity.count == 2)
+
+        // Repeated reads reuse cached snapshot without re-querying.
+        let s2 = catalog.snapshot()
+        #expect(s2 == s1)
+        #expect(catalog.cameras(includeContinuity: false) == s1.cameras)
+        #expect(catalog.cameras(includeContinuity: true) == s1.camerasIncludingContinuity)
+        #expect(queryCount.withLock { $0 } == 1)
+
+        // Device connect notification invalidates cache -> next read refreshes.
+        center.post(name: AVCaptureDevice.wasConnectedNotification, object: nil)
+        let s3 = catalog.snapshot()
+        #expect(queryCount.withLock { $0 } == 2)
+        #expect(s3.cameras.first?.id == "cam-built-in-2")
+
+        // Device disconnect notification also invalidates cache.
+        center.post(name: AVCaptureDevice.wasDisconnectedNotification, object: nil)
+        let s4 = catalog.snapshot()
+        #expect(queryCount.withLock { $0 } == 3)
+        #expect(s4.microphones.first?.id == "mic-3")
+    }
+
     // MARK: - Helpers
 
     private func drainMainActor() async {

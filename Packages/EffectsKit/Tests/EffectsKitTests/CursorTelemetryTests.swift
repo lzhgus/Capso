@@ -1,5 +1,6 @@
 // Packages/EffectsKit/Tests/EffectsKitTests/CursorTelemetryTests.swift
 
+import AppKit
 import Testing
 import Foundation
 import CoreGraphics
@@ -582,5 +583,90 @@ struct CursorTelemetryHotpathTests {
         // Within 1 frame at 60fps (~16.7ms)
         #expect(abs(events[1].timestamp - expectedPostResume) < 1.0 / 60.0)
         #expect(telemetry.debugAccumulatedPauseDuration >= 0.05)
+    }
+
+    @Test("stopAndExportData and saveAsync persist immutable snapshot on background I/O queue")
+    func stopAndExportDataAndSaveAsync() async throws {
+        let telemetry = CursorTelemetry(recordingRect: CGRect(x: 0, y: 0, width: 1280, height: 720))
+        telemetry.addEvent(timestamp: 0.25, globalPoint: CGPoint(x: 640, y: 360), type: .move)
+        telemetry.addEvent(timestamp: 0.50, globalPoint: CGPoint(x: 320, y: 180), type: .leftClick)
+
+        let snapshot = telemetry.stopAndExportData()
+        #expect(snapshot.recordingAreaWidth == 1280)
+        #expect(snapshot.recordingAreaHeight == 720)
+        #expect(snapshot.events.count == 2)
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-telemetry-async-\(UUID().uuidString)", isDirectory: true)
+        let url = dir.appendingPathComponent("nested/track.cursor.json")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        try await CursorTelemetry.saveAsync(snapshot, to: url)
+        let loaded = try CursorTelemetry.load(from: url)
+        #expect(loaded.recordingAreaWidth == 1280)
+        #expect(loaded.recordingAreaHeight == 720)
+        #expect(loaded.events.count == 2)
+        #expect(loaded.events[1].type == .leftClick)
+    }
+
+    @Test("start followed immediately by stop completes cleanly without deadlocking")
+    func startAndImmediateStopRaceSafe() async {
+        let (telemetry, _) = makeHookedTelemetry()
+        telemetry.start()
+        telemetry.stop()
+        // Calling startAsync on a fresh instance and stopping immediately must also return promptly.
+        let (telemetry2, _) = makeHookedTelemetry()
+        let task = Task {
+            await telemetry2.startAsync()
+        }
+        telemetry2.stop()
+        await task.value
+        #expect(telemetry2.exportData().events.isEmpty)
+    }
+}
+
+@Suite("KeyPressMonitor generation guard")
+struct KeyPressMonitorTests {
+    @Test("drops stale generation key events and ignores events after stop")
+    @MainActor
+    func generationGuardFiltersStaleEvents() throws {
+        final class Box: @unchecked Sendable {
+            var values: [String] = []
+        }
+        let monitor = KeyPressMonitor()
+        let emitted = Box()
+        monitor.onKeyDisplay = { label in
+            emitted.values.append(label)
+        }
+
+        monitor.start()
+        let firstGen = monitor.currentGeneration
+        defer { monitor.stop() }
+
+        let keyEvent = try #require(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "a",
+            charactersIgnoringModifiers: "a",
+            isARepeat: false,
+            keyCode: 0
+        ))
+
+        // Stale generation is dropped.
+        monitor.emit(from: keyEvent, generation: firstGen &- 1)
+        #expect(emitted.values.isEmpty)
+
+        // Matching generation is delivered.
+        monitor.emit(from: keyEvent, generation: firstGen)
+        #expect(emitted.values.count == 1)
+
+        // After stop, previous generation is dropped.
+        monitor.stop()
+        monitor.emit(from: keyEvent, generation: firstGen)
+        #expect(emitted.values.count == 1)
     }
 }

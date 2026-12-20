@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import CameraKit
 import Observation
 import SharedKit
 import SwiftUI
@@ -43,6 +44,7 @@ final class RecordingToolbarState {
     private var gif: RecordingProfile
     var sourceSize: CGSize
     var isCameraOnly: Bool
+    let isHEVCSupported: Bool
     var format: RecordingFormat
     var codec: VideoCodec {
         didSet { settings.recordingVideoCodec = codec }
@@ -62,17 +64,19 @@ final class RecordingToolbarState {
         initialCameraDeviceID: String? = nil,
         teleprompterEnabled: Bool = false,
         availableMicDeviceIDs: [String]? = nil,
-        defaultMicDeviceID: String? = nil
+        defaultMicDeviceID: String? = nil,
+        isHEVCSupported: Bool = VideoCodec.hevc.isHardwareSupported
     ) {
         self.settings = settings
         self.sourceSize = sourceSize
         self.isCameraOnly = isCameraOnly
+        self.isHEVCSupported = isHEVCSupported
         self.teleprompterEnabled = teleprompterEnabled
         video = settings.recordingProfile(for: .mp4)
         gif = settings.recordingProfile(for: .gif)
         format = isCameraOnly ? .mp4 : settings.recordingFormat
         let storedCodec = settings.recordingVideoCodec
-        codec = (storedCodec == .hevc && !VideoCodec.hevc.isHardwareSupported) ? .h264 : storedCodec
+        codec = (storedCodec == .hevc && !isHEVCSupported) ? .h264 : storedCodec
         completion = settings.recordingCompletion
         systemAudioEnabled = isCameraOnly ? false : settings.recordingSystemAudioEnabled
         if isCameraOnly, let initialCameraDeviceID {
@@ -85,12 +89,9 @@ final class RecordingToolbarState {
             availableMics = availableMicDeviceIDs
             defaultMic = defaultMicDeviceID
         } else {
-            availableMics = AVCaptureDevice.DiscoverySession(
-                deviceTypes: [.microphone, .external],
-                mediaType: .audio,
-                position: .unspecified
-            ).devices.map(\.uniqueID)
-            defaultMic = defaultMicDeviceID ?? AVCaptureDevice.default(for: .audio)?.uniqueID
+            let catalogSnapshot = CaptureDeviceCatalog.shared.snapshot()
+            availableMics = catalogSnapshot.microphones.map(\.id)
+            defaultMic = defaultMicDeviceID ?? catalogSnapshot.defaultMicrophoneID
         }
         let mic = RecordingMicSelection.restored(
             enabled: settings.recordingMicEnabled,
@@ -236,13 +237,17 @@ final class RecordingToolbarWindow: NSPanel {
     }
 
     func updateSelectionRect(_ selectionRect: CGRect, screen: NSScreen) {
-        toolbarState.sourceSize = selectionRect.size
+        if toolbarState.sourceSize != selectionRect.size {
+            toolbarState.sourceSize = selectionRect.size
+        }
         let origin = Self.preferredOrigin(
             forSelectionRect: selectionRect,
             toolbarSize: frame.size,
             screen: screen
         )
-        setFrameOrigin(origin)
+        if frame.origin != origin {
+            setFrameOrigin(origin)
+        }
     }
 
     func setTeleprompterEnabled(_ enabled: Bool) {

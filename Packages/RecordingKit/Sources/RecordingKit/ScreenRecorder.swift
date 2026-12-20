@@ -5,6 +5,7 @@ import AVFoundation
 import CoreMedia
 import CoreVideo
 import Observation
+import Synchronization
 import VideoToolbox
 import enum SharedKit.RecordingResolution
 import enum SharedKit.VideoCodec
@@ -52,6 +53,8 @@ public final class ScreenRecorder {
 
     public internal(set) var state: RecordingState = .idle
     public private(set) var elapsedTime: TimeInterval = 0
+    /// Whole-second elapsed time for UI labels so SwiftUI only refreshes on second transitions.
+    public private(set) var displayedElapsedSeconds: Int = 0
     public private(set) var error: Error?
 
     /// Fires at most once per recording when ScreenCaptureKit stops the stream on its own.
@@ -74,7 +77,13 @@ public final class ScreenRecorder {
     static let audioIssueCheckInterval: TimeInterval = 1
 
     @ObservationIgnored
-    var availableDiskBytes: (URL) -> Int64? = DiskSpace.availableBytes(at:)
+    var availableDiskBytes: @Sendable (URL) -> Int64? = DiskSpace.availableBytes(at:)
+    @ObservationIgnored
+    private let diskSpaceQueue = DispatchQueue(label: "com.capso.recording.diskspace", qos: .utility)
+    @ObservationIgnored
+    private var recordingSessionID: UInt64 = 0
+    @ObservationIgnored
+    private var diskSpaceCheckInFlight = false
     private var lastDiskSpaceCheck: TimeInterval = 0
     private var lastAudioIssueCheck: TimeInterval = 0
     private var diskSpaceLowReported = false
@@ -85,7 +94,9 @@ public final class ScreenRecorder {
     private var recordingQueue: DispatchQueue?
     private let writer = RecordingWriter()
     private var elapsedTimer: Timer?
-    private var recordingStartTime: Date?
+    @ObservationIgnored
+    private var recordingStartUptime: TimeInterval?
+    @ObservationIgnored
     private var elapsedTimeBase: TimeInterval = 0
     var outputFileURL: URL?
     private var recordingConfig: RecordingConfig?
@@ -93,6 +104,15 @@ public final class ScreenRecorder {
     private var streamInterrupted = false
 
     public init() {}
+
+    /// Returns instantaneous monotonic elapsed recording time (excluding paused intervals).
+    /// Suitable for high-precision recording markers and final duration calculation.
+    public func currentElapsedTime() -> TimeInterval {
+        guard state == .recording, let startUptime = recordingStartUptime else {
+            return elapsedTime
+        }
+        return elapsedTimeBase + max(0, ProcessInfo.processInfo.systemUptime - startUptime)
+    }
 
     public func startRecording(
         config: RecordingConfig,
@@ -104,7 +124,10 @@ public final class ScreenRecorder {
         state = .preparing
         error = nil
         elapsedTime = 0
+        displayedElapsedSeconds = 0
         elapsedTimeBase = 0
+        recordingSessionID &+= 1
+        diskSpaceCheckInFlight = false
         recordingConfig = config
 
         do {
@@ -186,12 +209,22 @@ public final class ScreenRecorder {
 
     public func pause() {
         guard state == .recording else { return }
-        state = .paused; writer.pause(); stopElapsedTimer()
+        state = .paused
+        streamOutput?.setPaused(true)
+        cameraPipeline?.setPaused(true)
+        writer.pause()
+        audioMonitor.pause(at: Date())
+        stopElapsedTimer()
     }
 
     public func resume() {
         guard state == .paused else { return }
-        state = .recording; writer.resume(); startElapsedTimer()
+        state = .recording
+        audioMonitor.resume(at: Date())
+        writer.resume()
+        streamOutput?.setPaused(false)
+        cameraPipeline?.setPaused(false)
+        startElapsedTimer()
     }
 
     public func stopRecording() async throws -> RecordingResult {
@@ -283,8 +316,10 @@ public final class ScreenRecorder {
             wr.appendSystemAudio(buf)
         }
         output.onMicAudio = { buf in
-            let peak = monitor.needsMicrophonePeak ? AudioLevel.peakDecibels(of: buf) : nil
-            monitor.microphoneBuffer(peakDecibels: peak, at: Date())
+            let peak: AudioActivityMonitor.MicrophonePeakSample = monitor.needsMicrophonePeak
+                ? (AudioLevel.peakDecibels(of: buf).map { .measured($0) } ?? .unknownFormat)
+                : .skipped
+            monitor.microphoneBuffer(peak: peak, at: Date())
             wr.appendMicAudio(buf)
         }
         let outputID = ObjectIdentifier(output)
@@ -410,20 +445,30 @@ public final class ScreenRecorder {
     }
 
     private func startElapsedTimer() {
-        recordingStartTime = Date()
+        recordingStartUptime = ProcessInfo.processInfo.systemUptime
         elapsedTimeBase = elapsedTime
-        elapsedTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+        let wholeSeconds = max(0, Int(elapsedTime))
+        if displayedElapsedSeconds != wholeSeconds {
+            displayedElapsedSeconds = wholeSeconds
+        }
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, let s = self.recordingStartTime else { return }
-                let now = Date()
-                self.elapsedTime = self.elapsedTimeBase + now.timeIntervalSince(s)
-                self.checkDiskSpaceIfDue(elapsed: self.elapsedTime)
-                if self.elapsedTime - self.lastAudioIssueCheck >= Self.audioIssueCheckInterval {
-                    self.lastAudioIssueCheck = self.elapsedTime
-                    self.reportAudioIssues(at: now)
+                guard let self, self.recordingStartUptime != nil else { return }
+                let elapsed = self.currentElapsedTime()
+                let whole = max(0, Int(elapsed))
+                if self.displayedElapsedSeconds != whole {
+                    self.displayedElapsedSeconds = whole
+                    self.elapsedTime = elapsed
+                }
+                self.scheduleDiskSpaceCheckIfDue(elapsed: elapsed)
+                if elapsed - self.lastAudioIssueCheck >= Self.audioIssueCheckInterval {
+                    self.lastAudioIssueCheck = elapsed
+                    self.reportAudioIssues(at: Date())
                 }
             }
         }
+        timer.tolerance = 0.05
+        elapsedTimer = timer
     }
 
     func reportAudioIssues(at now: Date) {
@@ -438,7 +483,37 @@ public final class ScreenRecorder {
         guard state == .recording, !diskSpaceLowReported,
               elapsed - lastDiskSpaceCheck >= Self.diskSpaceCheckInterval else { return }
         lastDiskSpaceCheck = elapsed
-        guard let available = availableDiskBytes(Self.recordingDirectory),
+        applyDiskSpaceCheckResult(
+            available: availableDiskBytes(Self.recordingDirectory),
+            sessionID: recordingSessionID
+        )
+    }
+
+    func scheduleDiskSpaceCheckIfDue(elapsed: TimeInterval) {
+        guard state == .recording, !diskSpaceLowReported, !diskSpaceCheckInFlight,
+              elapsed - lastDiskSpaceCheck >= Self.diskSpaceCheckInterval else { return }
+        lastDiskSpaceCheck = elapsed
+        diskSpaceCheckInFlight = true
+        let capturedSessionID = recordingSessionID
+        let provider = availableDiskBytes
+        let directory = Self.recordingDirectory
+        diskSpaceQueue.async { [weak self] in
+            let available = provider(directory)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.recordingSessionID == capturedSessionID {
+                    self.diskSpaceCheckInFlight = false
+                }
+                self.applyDiskSpaceCheckResult(available: available, sessionID: capturedSessionID)
+            }
+        }
+    }
+
+    private func applyDiskSpaceCheckResult(available: Int64?, sessionID: UInt64) {
+        guard recordingSessionID == sessionID,
+              state == .recording,
+              !diskSpaceLowReported,
+              let available,
               available < DiskSpace.minimumToKeepRecording else { return }
         capsoLog("Free disk space low (\(available) bytes), stopping recording")
         diskSpaceLowReported = true
@@ -446,13 +521,17 @@ public final class ScreenRecorder {
     }
 
     private func stopElapsedTimer() {
-        if let start = recordingStartTime {
-            elapsedTime = elapsedTimeBase + Date().timeIntervalSince(start)
+        if let start = recordingStartUptime {
+            let finalElapsed = elapsedTimeBase + max(0, ProcessInfo.processInfo.systemUptime - start)
+            elapsedTime = finalElapsed
+            displayedElapsedSeconds = max(0, Int(finalElapsed))
         }
-        elapsedTimer?.invalidate(); elapsedTimer = nil; recordingStartTime = nil
+        elapsedTimer?.invalidate(); elapsedTimer = nil; recordingStartUptime = nil
     }
 
     private func cleanup(removeOutputFile: Bool = false) async {
+        recordingSessionID &+= 1
+        diskSpaceCheckInFlight = false
         if let activeCamera = cameraPipeline {
             await activeCamera.stopRunning()
             cameraPipeline = nil
@@ -842,17 +921,11 @@ final class RecordingWriter: @unchecked Sendable {
         }
 
         let formatLabel = logCount == 0 ? label : nil
-        guard let converted = Self.createCleanAudioBuffer(buf, logFormatAs: formatLabel) else { return }
-
-        let bufferToWrite: CMSampleBuffer
-        if CMTimeCompare(accumulatedPauseOffset, .zero) != 0 {
-            guard let retimed = Self.retimeSampleBuffer(converted, subtracting: accumulatedPauseOffset) else {
-                return
-            }
-            bufferToWrite = retimed
-        } else {
-            bufferToWrite = converted
-        }
+        guard let bufferToWrite = Self.createCleanAudioBuffer(
+            buf,
+            presentationTimeStamp: adjustedPTS,
+            logFormatAs: formatLabel
+        ) else { return }
 
         if ai.append(bufferToWrite) {
             lastWrittenPTS = adjustedPTS
@@ -914,8 +987,13 @@ final class RecordingWriter: @unchecked Sendable {
 
     /// Creates a clean CMSampleBuffer from SCStream / AVCapture audio data by deep-copying
     /// the raw PCM bytes into a new contiguous CMBlockBuffer, preserving the original format
-    /// description and per-sample timing so AVAssetWriter doesn't hold on to stream-owned buffers.
-    private static func createCleanAudioBuffer(_ buf: CMSampleBuffer, logFormatAs label: String?) -> CMSampleBuffer? {
+    /// description and per-sample duration while writing `presentationTimeStamp` directly
+    /// (avoiding a secondary `retimeSampleBuffer` pass after pause/resume).
+    static func createCleanAudioBuffer(
+        _ buf: CMSampleBuffer,
+        presentationTimeStamp: CMTime? = nil,
+        logFormatAs label: String? = nil
+    ) -> CMSampleBuffer? {
         guard let formatDesc = CMSampleBufferGetFormatDescription(buf),
               let srcASBD = CMAudioFormatDescriptionGetStreamBasicDescription(formatDesc) else { return nil }
 
@@ -945,7 +1023,7 @@ final class RecordingWriter: @unchecked Sendable {
             dataBuffer, atOffset: 0, dataLength: dataLength, destination: dstPtr
         ) == noErr else { return nil }
 
-        let pts = CMSampleBufferGetPresentationTimeStamp(buf)
+        let pts = presentationTimeStamp ?? CMSampleBufferGetPresentationTimeStamp(buf)
         var srcTiming = CMSampleTimingInfo()
         let perSampleDuration: CMTime
         if CMSampleBufferGetSampleTimingInfo(buf, at: 0, timingInfoOut: &srcTiming) == noErr,
@@ -1023,13 +1101,22 @@ final class RecordingWriter: @unchecked Sendable {
 
 // MARK: - StreamOutput
 
-private final class StreamOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+final class StreamOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     var onVideo: ((CMSampleBuffer) -> Void)?
     var onSystemAudio: ((CMSampleBuffer) -> Void)?
     var onMicAudio: ((CMSampleBuffer) -> Void)?
     var onStreamStopped: (@Sendable (Error) -> Void)?
+    private let pausedFlag = Atomic<Bool>(false)
     private var sysAudioCount = 0
     private var micAudioCount = 0
+
+    func setPaused(_ paused: Bool) {
+        pausedFlag.store(paused, ordering: .releasing)
+    }
+
+    var isPaused: Bool {
+        pausedFlag.load(ordering: .acquiring)
+    }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         capsoLog("SCStream error: \(error)")
@@ -1037,7 +1124,7 @@ private final class StreamOutput: NSObject, SCStreamOutput, SCStreamDelegate, @u
     }
 
     func stream(_ s: SCStream, didOutputSampleBuffer buf: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard buf.isValid else { return }
+        guard !pausedFlag.load(ordering: .acquiring), buf.isValid else { return }
         switch type {
         case .screen:
             guard let att = CMSampleBufferGetSampleAttachmentsArray(buf, createIfNecessary: false)
