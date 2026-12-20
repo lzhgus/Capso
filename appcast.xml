@@ -6,16 +6,16 @@
     <description>Open-source screenshot and screen recording for macOS</description>
     <language>en</language>
     <item>
-      <title>Version 1.3.0</title>
-      <pubDate>Sat, 19 Dec 2026 18:46:06 +0000</pubDate>
-      <sparkle:version>76</sparkle:version>
-      <sparkle:shortVersionString>1.3.0</sparkle:shortVersionString>
+      <title>Version 1.4.0</title>
+      <pubDate>Sun, 20 Dec 2026 02:11:35 +0000</pubDate>
+      <sparkle:version>77</sparkle:version>
+      <sparkle:shortVersionString>1.4.0</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
       <enclosure
-        url="https://github.com/lzhgus/Capso/releases/download/v1.3.0/Capso-1.3.0.dmg"
+        url="https://github.com/lzhgus/Capso/releases/download/v1.4.0/Capso-1.4.0.dmg"
         type="application/octet-stream"
-        sparkle:edSignature="zqRoe6zhAlr72yVQmd4ChzWtw8vGNiZfJww2UzU55LPbkoVCwlBeQvWDycu9v2gHnT9rHX7mgtPozAq1MCrDDw=="
-        length="11891904"
+        sparkle:edSignature="zCG+YrssAa58SjdQBqlgaUSt2Ic5bl0JNshbdwMGwib7GwYf5qv1hwPuOFFRQVQTDq5koO4aOy8++8ioTaXtAQ=="
+        length="11961906"
       />
     </item>
   </channel>
