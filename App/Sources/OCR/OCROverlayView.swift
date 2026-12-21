@@ -5,10 +5,18 @@ import OCRKit
 struct OCROverlayView: View {
     let image: CGImage
     let regions: [TextRegion]
+    let totalChars: Int
     let onClose: () -> Void
 
     @State private var selectedID: UUID?
     @State private var copiedID: UUID?
+
+    init(image: CGImage, regions: [TextRegion], onClose: @escaping () -> Void) {
+        self.image = image
+        self.regions = regions
+        self.totalChars = regions.reduce(0) { $0 + $1.text.count }
+        self.onClose = onClose
+    }
 
     private var imageSize: CGSize {
         CGSize(width: CGFloat(image.width), height: CGFloat(image.height))
@@ -45,15 +53,30 @@ struct OCROverlayView: View {
                         .resizable()
                         .frame(width: scaledW, height: scaledH)
 
-                    ForEach(Array(regions.enumerated()), id: \.element.id) { index, region in
-                        let rect = scaledRect(region.boundingBox, scale: scale)
-                        RegionOverlay(
-                            isSelected: selectedID == region.id,
-                            isCopied: copiedID == region.id
-                        )
-                        .frame(width: rect.width, height: rect.height)
-                        .offset(x: rect.minX, y: rect.minY)
-                        .onTapGesture { selectAndCopy(region) }
+                    Canvas { ctx, _ in
+                        let normalFill = Color.blue.opacity(0.1)
+                        let normalStroke = Color.blue.opacity(0.4)
+                        let activeFill = Color.green.opacity(0.15)
+                        let activeStroke = Color.green.opacity(0.6)
+
+                        for region in regions {
+                            let isHighlighted = selectedID == region.id || copiedID == region.id
+                            let rect = scaledRect(region.boundingBox, scale: scale)
+                            let path = Path(roundedRect: rect, cornerRadius: 3)
+                            ctx.fill(path, with: .color(isHighlighted ? activeFill : normalFill))
+                            ctx.stroke(
+                                path,
+                                with: .color(isHighlighted ? activeStroke : normalStroke),
+                                lineWidth: isHighlighted ? 2.0 : 1.5
+                            )
+                        }
+                    }
+                    .frame(width: scaledW, height: scaledH)
+                    .contentShape(Rectangle())
+                    .onTapGesture { location in
+                        if let hit = regions.last(where: { scaledRect($0.boundingBox, scale: scale).contains(location) }) {
+                            selectAndCopy(hit)
+                        }
                     }
                 }
                 .frame(width: scaledW, height: scaledH)
@@ -125,10 +148,6 @@ struct OCROverlayView: View {
         .background(.ultraThinMaterial)
     }
 
-    private var totalChars: Int {
-        regions.reduce(0) { $0 + $1.text.count }
-    }
-
     // MARK: - Actions
 
     private func selectAndCopy(_ region: TextRegion) {
@@ -151,39 +170,6 @@ struct OCROverlayView: View {
         pasteboard.clearContents()
         pasteboard.setString(allText, forType: .string)
         onClose()
-    }
-}
-
-// MARK: - Region Overlay
-
-private struct RegionOverlay: View {
-    let isSelected: Bool
-    let isCopied: Bool
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: 3)
-            .fill(fillColor)
-            .overlay(
-                RoundedRectangle(cornerRadius: 3)
-                    .stroke(borderColor, lineWidth: 1.5)
-            )
-            .shadow(color: shadowColor, radius: isSelected ? 6 : 0)
-            .contentShape(Rectangle())
-    }
-
-    private var fillColor: Color {
-        if isCopied || isSelected { return Color.green.opacity(0.15) }
-        return Color.blue.opacity(0.1)
-    }
-
-    private var borderColor: Color {
-        if isCopied || isSelected { return Color.green.opacity(0.6) }
-        return Color.blue.opacity(0.4)
-    }
-
-    private var shadowColor: Color {
-        if isCopied || isSelected { return Color.green.opacity(0.3) }
-        return .clear
     }
 }
 

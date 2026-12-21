@@ -40,7 +40,7 @@ public enum FrostedBackdropRenderer {
     }
 
     /// Renders the frosted backdrop at the downsampled working resolution
-    /// (up to 4× smaller per axis when `targetSize` is at least 320×320).
+    /// (up to 4× smaller per axis when `max(targetSize.width, targetSize.height) >= 320`).
     /// Callers drawing directly into a target `CGContext` can let Core Graphics
     /// upscale in a single draw pass instead of materializing a full-resolution
     /// intermediate `CGImage`.
@@ -81,8 +81,9 @@ public enum FrostedBackdropRenderer {
         let srcH = CGFloat(image.height)
         guard srcW > 0, srcH > 0, targetSize.width > 0, targetSize.height > 0 else { return nil }
 
-        // Downsample 4× for large images so large-radius Gaussian blur runs ~16× faster.
-        let downsample: CGFloat = (targetSize.width >= 320 && targetSize.height >= 320) ? 4.0 : 1.0
+        // Downsample 4× when either axis is large (>= 320) so wide/tall strips
+        // also run large-radius Gaussian blur ~16× faster instead of at 1×.
+        let downsample: CGFloat = max(targetSize.width, targetSize.height) >= 320 ? 4.0 : 1.0
         let workSize = CGSize(
             width: max(1, (targetSize.width / downsample).rounded(.up)),
             height: max(1, (targetSize.height / downsample).rounded(.up))

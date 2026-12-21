@@ -362,6 +362,7 @@ private struct InlineAnnotationEditorView: View {
     @AppStorage("annotationRedactionMode") private var redactionMode: RedactionMode = .pixelate
     @AppStorage("annotationTextFontSize") private var savedTextFontSize: Double = 48
     @AppStorage("annotationStrokePattern") private var savedStrokePattern: StrokePattern = .solid
+    @AppStorage("annotationArrowHead") private var arrowHead: ArrowHeadStyle = .standard
     @AppStorage("annotationTextFillEnabled") private var textFillEnabled: Bool = false
     @AppStorage("annotationTextOutlineEnabled") private var textOutlineEnabled: Bool = false
     @AppStorage("annotationTextStrokeEnabled") private var textStrokeEnabled: Bool = true
@@ -452,7 +453,7 @@ private struct InlineAnnotationEditorView: View {
             opacity: currentTool == .highlighter ? 0.35 : 1.0,
             filled: filled,
             pattern: strokePattern,
-            arrowHead: ArrowHeadStyle(rawValue: UserDefaults.standard.string(forKey: "annotationArrowHead") ?? "") ?? .standard
+            arrowHead: arrowHead
         )
     }
 
@@ -508,6 +509,7 @@ private struct InlineAnnotationEditorView: View {
         .onAppear(perform: handleAppear)
         .onDisappear {
             exportController.cancel()
+            persistWidth(lineWidth, for: currentTool)
             ocrLoader.cancel()
         }
         .onChange(of: currentTool, handleToolChange)
@@ -635,7 +637,9 @@ private struct InlineAnnotationEditorView: View {
 
     private func handleLineWidthChange(oldValue: CGFloat, newValue: CGFloat) {
         updateSelectedStyle()
-        persistWidth(newValue, for: currentTool)
+        if !isAdjustingSizeSlider {
+            persistWidth(newValue, for: currentTool)
+        }
     }
 
     private func handleStrokePatternChange(oldValue: StrokePattern, newValue: StrokePattern) {
@@ -771,9 +775,17 @@ private struct InlineAnnotationEditorView: View {
 
     private func handleSizeSliderEditingChanged(_ isEditing: Bool) {
         isAdjustingSizeSlider = isEditing
-        if !isEditing, let pixelate = document.selectedObject as? PixelateObject {
-            let bounds = AnnotationCanvasNSView.renderBounds(for: pixelate)
-            emitLocalInvalidation(staticPrevious: bounds, staticCurrent: bounds)
+        if !isEditing {
+            persistWidth(lineWidth, for: currentTool)
+            if let pixelate = document.selectedObject as? PixelateObject {
+                let bounds = AnnotationCanvasNSView.renderBounds(for: pixelate)
+                emitLocalInvalidation(staticPrevious: bounds, staticCurrent: bounds)
+                PixelateObject.prewarmInteractiveCache(
+                    for: sourceImage,
+                    blockSize: pixelate.blockSize,
+                    mode: pixelate.mode
+                )
+            }
         }
     }
 

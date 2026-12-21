@@ -92,6 +92,33 @@ struct FrostedBackdropRendererTests {
         #expect(workingZero == nil)
     }
 
+    @Test("downsamples wide and tall banner strips when only one axis is >= 320")
+    func bannerStripDownsamplesWhenSingleAxisExceedsThreshold() throws {
+        let source = try makeCGImage(width: 64, height: 64)
+
+        let wideStrip = try #require(FrostedBackdropRenderer.renderWorkingImage(
+            from: source,
+            targetSize: CGSize(width: 1200, height: 120),
+            overshoot: 1.15,
+            saturation: 1.9,
+            contrast: 0.95,
+            blurRadius: 120
+        ))
+        #expect(wideStrip.width == 300)
+        #expect(wideStrip.height == 30)
+
+        let tallStrip = try #require(FrostedBackdropRenderer.renderWorkingImage(
+            from: source,
+            targetSize: CGSize(width: 100, height: 800),
+            overshoot: 1.15,
+            saturation: 1.9,
+            contrast: 0.95,
+            blurRadius: 120
+        ))
+        #expect(tallStrip.width == 25)
+        #expect(tallStrip.height == 200)
+    }
+
     private func makeCGImage(width: Int, height: Int) throws -> CGImage {
         let ctx = try #require(CGContext(
             data: nil,

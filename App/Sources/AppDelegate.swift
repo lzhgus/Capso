@@ -97,7 +97,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         captureCoordinator!.recordingCoordinator = recordingCoordinator
         recordingCoordinator!.desktopIconsCover = desktopIconsCover
         recordingCoordinator!.recoverInterruptedRecording()
-        preferencesWindow = PreferencesWindow(settings: settings, permissionManager: permissionManager, updateManager: updateManager)
         dockPresenceController = DockPresenceController()
         if settings.diagnosticLoggingEnabled {
             DiagnosticLogger.append(
@@ -133,7 +132,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let tabRaw = (notification.object as? PreferencesTab)?.rawValue
             MainActor.assumeIsolated {
                 let tab = tabRaw.flatMap(PreferencesTab.init(rawValue:)) ?? .screenshots
-                self?.preferencesWindow?.show(tab: tab)
+                self?.ensurePreferencesWindow().show(tab: tab)
             }
         }
         NotificationCenter.default.addObserver(
@@ -144,7 +143,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let tabRaw = (notification.object as? PreferencesTab)?.rawValue
             MainActor.assumeIsolated {
                 let tab = tabRaw.flatMap(PreferencesTab.init(rawValue:)) ?? .general
-                self?.preferencesWindow?.show(tab: tab)
+                self?.ensurePreferencesWindow().show(tab: tab)
             }
         }
         Task {
@@ -362,9 +361,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         showPreferences()
     }
 
+    private func ensurePreferencesWindow() -> PreferencesWindow {
+        if let existing = preferencesWindow {
+            return existing
+        }
+        let window = PreferencesWindow(
+            settings: settings,
+            permissionManager: permissionManager,
+            updateManager: updateManager
+        )
+        preferencesWindow = window
+        return window
+    }
+
     func showPreferences() {
         updateManager.startUpdaterIfNeeded()
-        preferencesWindow?.show()
+        ensurePreferencesWindow().show()
     }
 
     func performCaptureAreaAndShare() {

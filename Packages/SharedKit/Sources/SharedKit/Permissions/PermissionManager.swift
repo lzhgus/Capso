@@ -56,12 +56,9 @@ public final class PermissionManager {
     // MARK: - Screen Recording
 
     public func checkScreenRecordingPermission() async {
-        do {
-            _ = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-            screenRecordingGranted = true
-        } catch {
-            screenRecordingGranted = false
-        }
+        // Use the lightweight in-process TCC preflight instead of enumerating all
+        // desktop/off-screen windows via `SCShareableContent` on silent launch.
+        screenRecordingGranted = CGPreflightScreenCaptureAccess()
     }
 
     // MARK: - Camera

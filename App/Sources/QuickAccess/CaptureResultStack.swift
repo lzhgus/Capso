@@ -30,6 +30,8 @@ final class CaptureResultStack {
     @ObservationIgnored private var displayTimer: Timer?
     @ObservationIgnored private var displayChanges: AnyCancellable?
     @ObservationIgnored private var cachedDisplays: [CachedDisplay] = []
+    @ObservationIgnored private var cachedFollowsPointer: Bool
+    @ObservationIgnored private var lastPolledPointerLocation: NSPoint?
     private var captureDepth = 0
     private var pageIndices: [CGDirectDisplayID: Int] = [:]
     private var deferred: [(panel: CaptureResultPanel, sourceFrame: NSRect?)] = []
@@ -37,6 +39,7 @@ final class CaptureResultStack {
     init(settings: AppSettings, pointerLocation: @escaping () -> NSPoint = { NSEvent.mouseLocation }) {
         self.settings = settings
         self.pointerLocation = pointerLocation
+        self.cachedFollowsPointer = settings.quickAccessFollowsPointer
     }
 
     func targetScreen(for displayID: CGDirectDisplayID?) -> NSScreen? {
@@ -149,13 +152,15 @@ final class CaptureResultStack {
     }
 
     private func refreshTracking() {
+        cachedFollowsPointer = settings.quickAccessFollowsPointer
+        lastPolledPointerLocation = nil
         let screens = NSScreen.screens
         cachedDisplays = screens.map { CachedDisplay(id: $0.displayID, frame: $0.frame, screen: $0) }
         // With one display left, keep tracking just long enough to bring back
         // cards whose display was disconnected.
         let needsReanchor = screens.count == 1
             && panels.contains { $0.targetScreen.displayID != screens[0].displayID }
-        guard settings.quickAccessFollowsPointer, !panels.isEmpty,
+        guard cachedFollowsPointer, !panels.isEmpty,
               screens.count > 1 || needsReanchor else {
             displayTimer?.invalidate()
             displayTimer = nil
@@ -182,19 +187,29 @@ final class CaptureResultStack {
         displayTimer?.invalidate()
         displayTimer = nil
         cachedDisplays.removeAll()
+        lastPolledPointerLocation = nil
     }
 
     private func updateDisplay() {
-        guard settings.quickAccessFollowsPointer,
-              !isSelecting(),
+        guard cachedFollowsPointer else { return }
+
+        let pointer = pointerLocation()
+        if let last = lastPolledPointerLocation,
+           last == pointer,
+           cachedDisplays.count > 1 {
+            return
+        }
+
+        guard !isSelecting(),
               NSEvent.pressedMouseButtons == 0,
               panels.allSatisfy({ !$0.page.isVisible || $0.canFollowPointer }) else { return }
+
+        lastPolledPointerLocation = pointer
 
         if cachedDisplays.isEmpty {
             let screens = NSScreen.screens
             cachedDisplays = screens.map { CachedDisplay(id: $0.displayID, frame: $0.frame, screen: $0) }
         }
-        let pointer = pointerLocation()
         guard let target = cachedDisplays.first(where: { $0.frame.contains(pointer) }),
               panels.contains(where: { $0.targetScreen.displayID != target.id }) else { return }
 
