@@ -622,11 +622,6 @@ struct UnifiedExportEngineTests {
         #expect(abs((timelineMap.sourceTime(forOutputTime: 4.0)?.sourceTime ?? -1) - 7.0) < 1e-4)
         #expect(abs((timelineMap.sourceTime(forOutputTime: 5.75)?.sourceTime ?? -1) - 8.0) < 1e-4) // inside freeze frame
         #expect(abs((timelineMap.sourceTime(forOutputTime: 7.5)?.sourceTime ?? -1) - 9.0) < 1e-4)
-
-        // Check source -> output mapping
-        #expect(timelineMap.outputTime(forSourceTime: 1.5) == nil) // trimmed out
-        #expect(abs((timelineMap.outputTime(forSourceTime: 4.0) ?? -1) - 2.0) < 1e-4)
-        #expect(abs((timelineMap.outputTime(forSourceTime: 9.0) ?? -1) - 7.5) < 1e-4)
     }
 
     @Test("Single-pass CutExporter applies trim + speed + freeze and mixes dual audio into 1 track", .timeLimit(.minutes(1)))
@@ -1917,14 +1912,14 @@ struct UnifiedExportEngineTests {
         // Direct API check: doubling preGain reduces measured gain by ~6.02 dB.
         let moderateAsset = AVURLAsset(url: moderateSource)
         let moderateTracks = try await moderateAsset.loadTracks(withMediaType: .audio)
-        let gainAt1x = await AudioMixHelper.measureLoudnessGainDB(
+        let gainAt1x = try await AudioMixHelper.measureLoudnessGainDBThrowing(
             asset: moderateAsset,
             audioTracks: moderateTracks,
             audioMix: nil,
             targetDBFS: -16.0,
             preGain: 1.0
         )
-        let gainAt2x = await AudioMixHelper.measureLoudnessGainDB(
+        let gainAt2x = try await AudioMixHelper.measureLoudnessGainDBThrowing(
             asset: moderateAsset,
             audioTracks: moderateTracks,
             audioMix: nil,
@@ -2126,10 +2121,10 @@ struct UnifiedExportEngineTests {
         ]
 
         // 1. Cut [1.5, 3.0] starts mid-duck and removes the entire release ramp [2.0, 2.3].
-        let cutMidDuckSlices = ExportCompositionBuilder.computeSlices(
+        let cutMidDuckSlices = ExportCompositionBuilder.buildTimelineMap(
             sourceDuration: 5.0,
             trimRegions: [TrimRegion(startTime: 1.5, endTime: 3.0)]
-        )
+        ).slices
         let mapped = AudioMixHelper.mapRampsToOutputTime(sourceRamps, slices: cutMidDuckSlices)
 
         #expect(mapped.count == 4, "Expected complete envelope [0..1, 1..1.1, 1.1..1.5, 1.5..3.5], got \(mapped)")
@@ -2149,10 +2144,10 @@ struct UnifiedExportEngineTests {
         }
 
         // 2. Cut [0.8, 2.5] removes the entire speech window [1.0, 2.3] -> returns empty envelope.
-        let cutAllSpeechSlices = ExportCompositionBuilder.computeSlices(
+        let cutAllSpeechSlices = ExportCompositionBuilder.buildTimelineMap(
             sourceDuration: 5.0,
             trimRegions: [TrimRegion(startTime: 0.8, endTime: 2.5)]
-        )
+        ).slices
         let emptyMapped = AudioMixHelper.mapRampsToOutputTime(sourceRamps, slices: cutAllSpeechSlices)
         #expect(emptyMapped.isEmpty, "When all attenuated intervals are trimmed away, mapRampsToOutputTime must return []")
     }
@@ -2631,10 +2626,24 @@ struct UnifiedExportEngineTests {
             )
         ]
 
-        let expectedLogicalSize = FrameCompositor(project: project, outputScale: 1.0).outputSize
+        let expectedLogicalSize = FrameCompositor(
+            sourceSize: project.videoSize,
+            backgroundStyle: project.backgroundStyle,
+            outputScale: 1.0,
+            cropRect: project.cropRect,
+            aspectRatio: project.aspectRatio,
+            deviceFrame: project.deviceFrame
+        ).outputSize
         let expectedWebTargetSize = VideoCodecSettings.targetSize(for: expectedLogicalSize, quality: .web)
         let webScale = expectedWebTargetSize.width / expectedLogicalSize.width
-        let expectedDownscaledOutputSize = FrameCompositor(project: project, outputScale: webScale).outputSize
+        let expectedDownscaledOutputSize = FrameCompositor(
+            sourceSize: project.videoSize,
+            backgroundStyle: project.backgroundStyle,
+            outputScale: webScale,
+            cropRect: project.cropRect,
+            aspectRatio: project.aspectRatio,
+            deviceFrame: project.deviceFrame
+        ).outputSize
         #expect(expectedLogicalSize == CGSize(width: 2000, height: 1160))
         #expect(expectedDownscaledOutputSize.width < expectedLogicalSize.width)
         #expect(abs(expectedDownscaledOutputSize.width - 1280) <= 2)

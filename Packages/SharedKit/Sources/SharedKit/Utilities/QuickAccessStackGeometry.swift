@@ -4,16 +4,6 @@ public enum QuickAccessStackGeometry {
     private static let edgeInset: CGFloat = 16
     private static let stackSpacing: CGFloat = 12
 
-    public static func destinationDisplayID(
-        for pointer: CGPoint,
-        displays: [(id: CGDirectDisplayID, frame: CGRect)],
-        currentDisplayIDs: [CGDirectDisplayID]
-    ) -> CGDirectDisplayID? {
-        guard let display = displays.first(where: { $0.frame.contains(pointer) }),
-              currentDisplayIDs.contains(where: { $0 != display.id }) else { return nil }
-        return display.id
-    }
-
     public static func pageCapacity(visibleFrame: CGRect, windowSize: CGSize) -> Int {
         let grid = gridSize(visibleFrame: visibleFrame, windowSize: windowSize)
         return grid.rows * grid.columns

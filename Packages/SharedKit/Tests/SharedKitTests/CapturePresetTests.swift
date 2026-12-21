@@ -145,14 +145,14 @@ struct CapturePresetTests {
         #expect(settings.customCapturePresets.isEmpty)
     }
 
-    @Test("visiblePresets excludes hidden built-ins")
-    func visiblePresetsFiltering() {
+    @Test("visiblePresetChoices excludes hidden built-ins")
+    func visiblePresetChoicesFiltering() {
         let suite = UserDefaults(suiteName: "test-presets-\(UUID())")!
         let settings = AppSettings(defaults: suite)
         settings.hiddenBuiltinPresets = [.aspectRatio(width: 3, height: 2, name: nil)]
         settings.customCapturePresets = [.fixedSize(width: 800, height: 600, name: "Custom")]
 
-        let visible = settings.visiblePresets
+        let visible = settings.visiblePresetChoices.map(\.preset)
         #expect(!visible.contains(.aspectRatio(width: 3, height: 2, name: nil)))
         #expect(visible.contains(.fixedSize(width: 800, height: 600, name: "Custom")))
         #expect(visible.first == .freeform)

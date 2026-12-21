@@ -73,10 +73,11 @@ struct RecordingWriterHEVCTests {
         defer { try? FileManager.default.removeItem(at: url) }
 
         let config = RecordingConfig(
-            windowID: 0,
-            fps: 30,
+            target: .window(windowID: 0),
+            profile: .init(format: .mp4, resolution: .original, fps: 30),
             captureSystemAudio: false,
             captureMicrophone: false,
+            showCursor: true,
             codec: .hevc
         )
         let writer = RecordingWriter()
@@ -117,10 +118,11 @@ struct RecordingWriterHEVCTests {
         defer { try? FileManager.default.removeItem(at: url) }
 
         let config = RecordingConfig(
-            windowID: 0,
-            fps: 30,
+            target: .window(windowID: 0),
+            profile: .init(format: .mp4, resolution: .original, fps: 30),
             captureSystemAudio: false,
             captureMicrophone: false,
+            showCursor: true,
             codec: .hevc
         )
         let writer = RecordingWriter()

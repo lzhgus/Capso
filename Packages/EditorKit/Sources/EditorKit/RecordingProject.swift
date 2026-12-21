@@ -187,11 +187,6 @@ public struct RecordingProject: Codable, Sendable, Equatable {
     /// The playback/export duration after all trim regions are removed.
     ///
     /// Guaranteed to be non-negative.
-    public var effectiveDuration: TimeInterval {
-        let trimmed = trimRegions.reduce(0.0) { $0 + $1.duration }
-        return max(0, videoDuration - trimmed)
-    }
-
     // MARK: - Codable (manual — CGSize is not Codable)
 
     private enum CodingKeys: String, CodingKey {
@@ -269,32 +264,5 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         try c.encode(subtitleCues, forKey: .subtitleCues)
         try c.encode(subtitleStyle, forKey: .subtitleStyle)
         try c.encode(createdAt, forKey: .createdAt)
-    }
-
-    // MARK: - Persistence
-
-    private static var encoder: JSONEncoder {
-        let e = JSONEncoder()
-        e.outputFormatting = [.prettyPrinted, .sortedKeys]
-        e.dateEncodingStrategy = .iso8601
-        return e
-    }
-
-    private static var decoder: JSONDecoder {
-        let d = JSONDecoder()
-        d.dateDecodingStrategy = .iso8601
-        return d
-    }
-
-    /// Serializes the project to a JSON file at the given URL.
-    public func save(to url: URL) throws {
-        let data = try Self.encoder.encode(self)
-        try data.write(to: url, options: .atomic)
-    }
-
-    /// Deserializes a project from a JSON file at the given URL.
-    public static func load(from url: URL) throws -> RecordingProject {
-        let data = try Data(contentsOf: url)
-        return try decoder.decode(RecordingProject.self, from: data)
     }
 }

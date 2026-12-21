@@ -16,35 +16,41 @@ struct ScreenRecorderDiskSpaceTests {
     }
 
     @Test("Enough free space never stops the recording")
-    func enoughSpace() {
+    func enoughSpace() async throws {
         let (recorder, reports) = makeRecorder(freeBytes: DiskSpace.minimumToKeepRecording)
         for second in stride(from: 0.0, through: 60, by: 0.5) {
-            recorder.checkDiskSpaceIfDue(elapsed: second)
+            recorder.scheduleDiskSpaceCheckIfDue(elapsed: second)
         }
+        try await Task.sleep(for: .milliseconds(50))
         #expect(reports() == 0)
     }
 
     @Test("Low space is reported once, on the first check after the interval")
-    func lowSpaceReportedOnce() {
+    func lowSpaceReportedOnce() async throws {
         let (recorder, reports) = makeRecorder(freeBytes: DiskSpace.minimumToKeepRecording - 1)
 
-        recorder.checkDiskSpaceIfDue(elapsed: ScreenRecorder.diskSpaceCheckInterval - 0.1)
+        recorder.scheduleDiskSpaceCheckIfDue(elapsed: ScreenRecorder.diskSpaceCheckInterval - 0.1)
+        try await Task.sleep(for: .milliseconds(30))
         #expect(reports() == 0)
 
-        recorder.checkDiskSpaceIfDue(elapsed: ScreenRecorder.diskSpaceCheckInterval)
-        recorder.checkDiskSpaceIfDue(elapsed: ScreenRecorder.diskSpaceCheckInterval * 3)
+        recorder.scheduleDiskSpaceCheckIfDue(elapsed: ScreenRecorder.diskSpaceCheckInterval)
+        try await Task.sleep(for: .milliseconds(50))
+        recorder.scheduleDiskSpaceCheckIfDue(elapsed: ScreenRecorder.diskSpaceCheckInterval * 3)
+        try await Task.sleep(for: .milliseconds(50))
         #expect(reports() == 1)
     }
 
     @Test("Paused recordings and unknown free space are not reported")
-    func pausedOrUnknown() {
+    func pausedOrUnknown() async throws {
         let (paused, pausedReports) = makeRecorder(freeBytes: 0)
         paused.state = .paused
-        paused.checkDiskSpaceIfDue(elapsed: 60)
+        paused.scheduleDiskSpaceCheckIfDue(elapsed: 60)
+        try await Task.sleep(for: .milliseconds(50))
         #expect(pausedReports() == 0)
 
         let (unknown, unknownReports) = makeRecorder(freeBytes: nil)
-        unknown.checkDiskSpaceIfDue(elapsed: 60)
+        unknown.scheduleDiskSpaceCheckIfDue(elapsed: 60)
+        try await Task.sleep(for: .milliseconds(50))
         #expect(unknownReports() == 0)
     }
 

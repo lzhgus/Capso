@@ -133,13 +133,11 @@ final class BeautifyRendererTests: XCTestCase {
         }
 
         // Rapid ticks must not persist synchronously.
-        XCTAssertTrue(debouncer.hasPendingChanges)
         XCTAssertTrue(persistedPaddings.isEmpty)
         XCTAssertEqual(invalidations, 0)
 
         // Waiting past debounce delay persists only the latest value once.
         try await Task.sleep(nanoseconds: 120_000_000)
-        XCTAssertFalse(debouncer.hasPendingChanges)
         XCTAssertEqual(persistedPaddings, [50])
         XCTAssertEqual(invalidations, 1)
 
@@ -149,9 +147,13 @@ final class BeautifyRendererTests: XCTestCase {
         debouncer.schedule(finalStyle) {
             invalidations += 1
         }
-        XCTAssertTrue(debouncer.hasPendingChanges)
+        XCTAssertEqual(persistedPaddings, [50])
         debouncer.flush()
-        XCTAssertFalse(debouncer.hasPendingChanges)
+        XCTAssertEqual(persistedPaddings, [50, 72])
+        XCTAssertEqual(invalidations, 2)
+
+        // Subsequent flush with no pending changes is a no-op.
+        debouncer.flush()
         XCTAssertEqual(persistedPaddings, [50, 72])
         XCTAssertEqual(invalidations, 2)
     }

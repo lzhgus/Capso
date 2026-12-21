@@ -189,9 +189,6 @@ final class AnnotationCanvasNSView: NSView {
     internal var dynamicOverlayView: NSView { dynamicInteractionView }
     internal var backdropLayerView: NSView { sourceImageBackdropView }
     internal var hasPendingZoomRasterization: Bool { isDeferringZoomRasterization }
-    internal var currentOverlayBackingScale: CGFloat {
-        annotationOverlayView.layer?.contentsScale ?? 0
-    }
     internal func flushPendingZoomRasterizationForTesting() {
         commitPendingZoomRasterization(forceRedraw: true)
     }

@@ -61,10 +61,6 @@ enum AllInOneToolSlot: String, CaseIterable, Identifiable, Hashable {
         members[0]
     }
 
-    var showsSubbarWhenActive: Bool {
-        self != .select
-    }
-
     static func slot(containing tool: AnnotationTool) -> AllInOneToolSlot {
         switch tool {
         case .select: .select
@@ -843,11 +839,6 @@ final class AllInOneAnnotationSession: ObservableObject {
     var onRequestToolbarLayout: (() -> Void)?
     var onActiveToolChanged: ((AnnotationTool?) -> Void)?
 
-    private var savedLineWidth: Double {
-        get { UserDefaults.standard.object(forKey: DefaultsKey.shapeWidth) as? Double ?? 4 }
-        set { UserDefaults.standard.set(newValue, forKey: DefaultsKey.shapeWidth) }
-    }
-
     /// Tool forwarded to `AnnotationCanvasView`. When idle (`activeTool == nil`),
     /// the selection overlay intercepts body drags to move the selection directly.
     var currentTool: AnnotationTool {
@@ -1379,7 +1370,7 @@ final class AllInOneAnnotationSession: ObservableObject {
         case .text:
             UserDefaults.standard.set(Double(width), forKey: DefaultsKey.textFontSize)
         default:
-            savedLineWidth = Double(width)
+            UserDefaults.standard.set(Double(width), forKey: DefaultsKey.shapeWidth)
         }
     }
 

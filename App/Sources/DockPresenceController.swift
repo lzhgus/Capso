@@ -116,20 +116,6 @@ final class DockPresenceController {
         }
     }
 
-    static func policy(
-        windows: [NSWindow],
-        appIsHidden: Bool,
-        current: NSApplication.ActivationPolicy,
-        activeSpace: ActiveSpace = .normal
-    ) -> NSApplication.ActivationPolicy {
-        policy(
-            windows: windows,
-            appIsHidden: appIsHidden,
-            current: current,
-            resolveActiveSpace: { activeSpace }
-        )
-    }
-
     /// Evaluates Dock policy lazily so `resolveActiveSpace` (and its
     /// `CGWindowListCopyWindowInfo` query) is skipped whenever the app is
     /// hidden or has no tagged Dock-eligible window.

@@ -955,7 +955,6 @@ final class CaptureOverlayInteractionTests: XCTestCase {
         XCTAssertEqual(view.reticleLayer.position, CGPoint(x: 100 + 59 * 5, y: 120 + 59 * 3))
         XCTAssertFalse(view.coordinateLabelLayer.isHidden)
         XCTAssertNil(view.coordinateLabelLayer.contents, "Coordinate HUD must use static CALayer pill + CATextLayer without bitmap allocations")
-        XCTAssertEqual(view.coordinateLabelRenderCount, 0)
 
         // Cycling preset with R invalidates and re-renders only the preset badge cache.
         view.keyDown(with: try makeKeyEvent(keyCode: 15, characters: "r", modifierFlags: []))

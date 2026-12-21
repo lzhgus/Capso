@@ -19,11 +19,11 @@ struct FreehandObjectTests {
 
         let incremental = FreehandObject(style: style)
         for point in sampledPoints {
-            incremental.addPoint(point, minimumDistance: 0)
+            _ = incremental.addPointReturningDirtyRect(point, minimumDistance: 0)
         }
 
         let batch = FreehandObject(points: sampledPoints, style: style)
-        let referencePath = BezierSmoothing.smoothPath(from: sampledPoints)
+        let referencePath = referenceSmoothPath(from: sampledPoints)
 
         #expect(incremental.points == sampledPoints)
         #expect(incremental.smoothPath == referencePath)
@@ -66,12 +66,12 @@ struct FreehandObjectTests {
 
         let incremental = FreehandObject(style: StrokeStyle(lineWidth: 4))
         #expect(incremental.bounds.isNull)
-        #expect(incremental.smoothPath == BezierSmoothing.smoothPath(from: []))
+        #expect(incremental.smoothPath == referenceSmoothPath(from: []))
 
         for count in 1...allPoints.count {
-            incremental.addPoint(allPoints[count - 1], minimumDistance: 0)
+            _ = incremental.addPointReturningDirtyRect(allPoints[count - 1], minimumDistance: 0)
             let prefix = Array(allPoints.prefix(count))
-            let reference = BezierSmoothing.smoothPath(from: prefix)
+            let reference = referenceSmoothPath(from: prefix)
             #expect(incremental.smoothPath == reference)
             assertRectEqual(
                 incremental.bounds,
@@ -81,17 +81,17 @@ struct FreehandObjectTests {
         }
     }
 
-    @Test("addPoint decimates redundant nearby points below minimumDistance")
+    @Test("addPointReturningDirtyRect decimates redundant nearby points below minimumDistance")
     func pointDecimation() {
         let stroke = FreehandObject(style: StrokeStyle(lineWidth: 4))
 
-        #expect(stroke.addPoint(CGPoint(x: 10, y: 10), minimumDistance: 2.0))
-        #expect(!stroke.addPoint(CGPoint(x: 10, y: 10), minimumDistance: 2.0))
-        #expect(!stroke.addPoint(CGPoint(x: 11.2, y: 11.0), minimumDistance: 2.0))
+        #expect(stroke.addPointReturningDirtyRect(CGPoint(x: 10, y: 10), minimumDistance: 2.0) != nil)
+        #expect(stroke.addPointReturningDirtyRect(CGPoint(x: 10, y: 10), minimumDistance: 2.0) == nil)
+        #expect(stroke.addPointReturningDirtyRect(CGPoint(x: 11.2, y: 11.0), minimumDistance: 2.0) == nil)
         #expect(stroke.points.count == 1)
 
         // Distance = 2.5 >= 2.0 -> accepted
-        #expect(stroke.addPoint(CGPoint(x: 12.5, y: 10), minimumDistance: 2.0))
+        #expect(stroke.addPointReturningDirtyRect(CGPoint(x: 12.5, y: 10), minimumDistance: 2.0) != nil)
         #expect(stroke.points.count == 2)
 
         // Zoom-aware spacing scales inversely with zoom and clamps cleanly.
@@ -200,16 +200,16 @@ struct FreehandObjectTests {
         #expect(scaledRef !== movedRef)
 
         // Appending a new point invalidates stroked path cache and extends hit zone.
-        stroke.addPoint(CGPoint(x: 260, y: 240), minimumDistance: 0)
+        _ = stroke.addPointReturningDirtyRect(CGPoint(x: 260, y: 240), minimumDistance: 0)
         #expect(stroke.cachedStrokedPathRef == nil)
         #expect(stroke.hitTest(point: CGPoint(x: 240, y: 240), threshold: 5))
     }
 
-    @Test("addPoint appends into reserved points storage without triggering CoW reallocation")
+    @Test("addPointReturningDirtyRect appends into reserved points storage without triggering CoW reallocation")
     func incrementalAppendAvoidsCopyOnWriteBufferCopy() throws {
         let stroke = FreehandObject(style: StrokeStyle(lineWidth: 5))
         stroke.points.reserveCapacity(128)
-        #expect(stroke.addPoint(CGPoint(x: 0, y: 0), minimumDistance: 0))
+        #expect(stroke.addPointReturningDirtyRect(CGPoint(x: 0, y: 0), minimumDistance: 0) != nil)
 
         let initialCapacity = stroke.points.capacity
         #expect(initialCapacity >= 128)
@@ -230,11 +230,11 @@ struct FreehandObjectTests {
             )
         }
 
-        let referencePath = BezierSmoothing.smoothPath(from: stroke.points)
+        let referencePath = referenceSmoothPath(from: stroke.points)
         #expect(stroke.smoothPath == referencePath)
     }
 
-    @Test("addPoint after pre-populated points rebuilds incremental state and stays accurate")
+    @Test("addPointReturningDirtyRect after pre-populated points rebuilds incremental state and stays accurate")
     func appendAfterPrePopulatedPoints() throws {
         let initialPoints = [
             CGPoint(x: 10, y: 20),
@@ -247,7 +247,7 @@ struct FreehandObjectTests {
 
         #expect(!dirty1.isNull)
         #expect(!dirty2.isNull)
-        let expectedPath = BezierSmoothing.smoothPath(from: stroke.points)
+        let expectedPath = referenceSmoothPath(from: stroke.points)
         #expect(stroke.smoothPath == expectedPath)
         assertRectEqual(
             stroke.bounds,
@@ -274,7 +274,7 @@ struct FreehandObjectTests {
         #expect(copied.hitTest(point: CGPoint(x: 50, y: 30), threshold: 4))
 
         original.move(by: CGSize(width: 200, height: 200))
-        original.addPoint(CGPoint(x: 330, y: 210), minimumDistance: 0)
+        _ = original.addPointReturningDirtyRect(CGPoint(x: 330, y: 210), minimumDistance: 0)
 
         #expect(copied.hitTest(point: CGPoint(x: 50, y: 30), threshold: 4))
         #expect(!copied.hitTest(point: CGPoint(x: 250, y: 230), threshold: 4))
@@ -304,6 +304,24 @@ struct FreehandObjectTests {
     }
 
     // MARK: - Helpers
+
+    private func referenceSmoothPath(from points: [CGPoint]) -> CGPath {
+        let path = CGMutablePath()
+        guard points.count >= 2 else {
+            if let p = points.first { path.move(to: p) }
+            return path
+        }
+        path.move(to: points[0])
+        if points.count == 2 {
+            path.addLine(to: points[1])
+            return path
+        }
+        for i in 1..<points.count {
+            let segment = BezierSmoothing.cubicSegment(in: points, at: i)
+            path.addCurve(to: segment.end, control1: segment.control1, control2: segment.control2)
+        }
+        return path
+    }
 
     private func assertRectEqual(_ actual: CGRect, _ expected: CGRect, accuracy: CGFloat) {
         #expect(abs(actual.minX - expected.minX) <= accuracy)

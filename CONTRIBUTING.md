@@ -122,9 +122,9 @@ When adding features, consider which layer it belongs to:
 
 Packages follow a strict layered acyclic dependency graph (cycles are strictly prohibited; packages may also depend on system frameworks):
 
-- **Tier 0 — Base kit:** `SharedKit` (zero internal package dependencies)
-- **Tier 1 — Foundation kits:** `EffectsKit` → `SharedKit`, `OCRKit` → `SharedKit`
-- **Tier 2 — Core feature kits:** `EditorKit` (→ `EffectsKit`), `TranslationKit` (→ `SharedKit`, `OCRKit`), `RecordingKit` (→ `SharedKit`), `CaptureKit` (→ `SharedKit`), `CameraKit`, `AnnotationKit` (→ `SharedKit`), `ShareKit` (→ `SharedKit`)
+- **Tier 0 — Base kits:** `SharedKit`, `OCRKit`, `CameraKit`, `ShareKit` (zero internal package dependencies)
+- **Tier 1 — Foundation kits:** `EffectsKit` → `SharedKit`
+- **Tier 2 — Core feature kits:** `EditorKit` (→ `EffectsKit`), `TranslationKit` (→ `SharedKit`, `OCRKit`), `RecordingKit` (→ `SharedKit`), `CaptureKit` (→ `SharedKit`), `AnnotationKit` (→ `SharedKit`)
 - **Tier 3 — Composite feature kits:**
   - `ExportKit` → `SharedKit`, `EditorKit`
   - `SpeechKit` → `EditorKit`, `TranslationKit`

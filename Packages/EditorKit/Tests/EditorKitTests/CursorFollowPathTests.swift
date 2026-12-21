@@ -4,54 +4,63 @@ import Foundation
 
 @Suite("CursorFollowPath")
 struct CursorFollowPathTests {
-    /// Cursor samples every 0.05 s from a function of time.
-    private func samples(until end: Double, _ position: (Double) -> (Double, Double)) -> [CursorFollowPath.Waypoint] {
-        stride(from: 0.0, through: end, by: CursorFollowPath.sampleInterval).map { t in
-            let p = position(t)
-            return .init(time: t, x: p.0, y: p.1)
+    /// Builds a `CursorFollowPath` by sampling `position(t)` onto a `SmoothedCursorTimeline`.
+    private func followPath(until end: Double, _ position: (Double) -> (Double, Double)) -> CursorFollowPath {
+        let dt = CursorFollowPath.sampleInterval
+        let count = Int((end / dt).rounded(.down)) + 1
+        var xs = [Double]()
+        var ys = [Double]()
+        xs.reserveCapacity(count)
+        ys.reserveCapacity(count)
+        for i in 0..<count {
+            let p = position(Double(i) * dt)
+            xs.append(p.0)
+            ys.append(p.1)
         }
+        let timeline = SmoothedCursorTimeline(xs: xs, ys: ys, sampleInterval: dt, duration: end)
+        return CursorFollowPath(timeline: timeline, from: 0, to: end)
     }
 
     @Test("A cursor that stays put gives one waypoint")
     func stillCursor() {
-        let waypoints = CursorFollowPath.waypoints(from: samples(until: 5) { _ in (0.3, 0.4) })
+        let waypoints = followPath(until: 5) { _ in (0.3, 0.4) }.waypoints
         #expect(waypoints.count == 1)
         #expect(abs(waypoints[0].x - 0.3) < 1e-9 && abs(waypoints[0].y - 0.4) < 1e-9)
     }
 
     @Test("Small wandering and jitter don't move the camera")
     func jitterIsIgnored() {
-        let waypoints = CursorFollowPath.waypoints(from: samples(until: 6) { t in
+        let waypoints = followPath(until: 6) { t in
             (0.5 + 0.04 * sin(t * 3), 0.5 + 0.03 * cos(t * 7))
-        })
+        }.waypoints
         #expect(waypoints.count == 1)
     }
 
     @Test("Moderate intentional cursor moves outside tightened holdRadius trigger camera tracking")
     func moderateMoveTriggersTracking() {
-        let waypoints = CursorFollowPath.waypoints(from: samples(until: 4) { t in
+        let waypoints = followPath(until: 4) { t in
             t < 1.0 ? (0.40, 0.50) : (0.52, 0.50)
-        })
+        }.waypoints
         #expect(waypoints.count == 2)
         #expect(abs(waypoints[1].x - 0.52) < 0.01)
     }
 
     @Test("Short pause of 140ms is enough to settle and create a responsive waypoint")
     func responsiveSettleDuration() {
-        let waypoints = CursorFollowPath.waypoints(from: samples(until: 3) { t in
+        let waypoints = followPath(until: 3) { t in
             if t < 1.0 { return (0.2, 0.3) }
             if t < 1.16 { return (0.7, 0.6) }
             return (0.3, 0.8)
-        })
+        }.waypoints
         #expect(waypoints.count == 3)
         #expect(abs(waypoints[1].x - 0.7) < 0.01 && abs(waypoints[1].y - 0.6) < 0.01)
     }
 
     @Test("Moving to a new spot and settling adds a waypoint at the moment it settles")
     func moveAndSettle() {
-        let waypoints = CursorFollowPath.waypoints(from: samples(until: 6) { t in
+        let waypoints = followPath(until: 6) { t in
             t < 2 ? (0.2, 0.2) : t < 2.4 ? (0.2 + (t - 2) / 0.4 * 0.6, 0.2 + (t - 2) / 0.4 * 0.5) : (0.8, 0.7)
-        })
+        }.waypoints
         #expect(waypoints.count == 2)
         #expect(abs(waypoints[1].x - 0.8) < 0.01 && abs(waypoints[1].y - 0.7) < 0.01)
         #expect(abs(waypoints[1].time - 2.4) < 0.06)

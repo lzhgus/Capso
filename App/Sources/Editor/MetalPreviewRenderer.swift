@@ -551,26 +551,6 @@ final class MetalPreviewRenderer: NSObject {
     }
 
     @discardableResult
-    func updateCropRect(_ rect: NormalizedRect?) -> Bool {
-        guard lastCropRect != rect else { return false }
-        lastCropRect = rect
-        rebuildZoomInterpolator()
-        if let backgroundStyle = lastBackgroundStyle,
-           lastSourceSize.width > 0, lastSourceSize.height > 0,
-           currentDrawableSize.width > 0, currentDrawableSize.height > 0 {
-            rebuildCompositor(
-                sourceSize: lastSourceSize,
-                backgroundStyle: backgroundStyle,
-                outputScale: lastOutputScale
-            )
-        } else {
-            compositor = nil
-            markCompositingDirty()
-        }
-        return true
-    }
-
-    @discardableResult
     func updateSubtitles(
         cues: [SubtitleCue],
         style: SubtitleStyle,

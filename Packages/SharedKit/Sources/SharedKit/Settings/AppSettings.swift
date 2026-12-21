@@ -398,11 +398,6 @@ public final class AppSettings: @unchecked Sendable {
     }
 
     // MARK: General
-    public var startAtLogin: Bool {
-        get { bool("startAtLogin", default: false) }
-        set { defaults.set(newValue, forKey: "startAtLogin") }
-    }
-
     public var playShutterSound: Bool {
         get { bool("playShutterSound", default: true) }
         set { defaults.set(newValue, forKey: "playShutterSound") }
@@ -566,11 +561,6 @@ public final class AppSettings: @unchecked Sendable {
         set { defaults.set(newValue, forKey: "teleprompterSpeed") }
     }
 
-    public var customScenePresets: [Data] {
-        get { defaults.array(forKey: "customScenePresets") as? [Data] ?? [] }
-        set { defaults.set(newValue, forKey: "customScenePresets") }
-    }
-
     public func recordingProfile(for format: RecordingFormat) -> RecordingProfile {
         let initial: RecordingResolution = switch (format, exportQuality) {
         case (.mp4, .maximum): .original
@@ -663,16 +653,6 @@ public final class AppSettings: @unchecked Sendable {
     public var keyPressOverlayOffsetY: Double? {
         get { optionalDouble("keyPressOverlayOffsetY") }
         set { setOptionalDouble(newValue, forKey: "keyPressOverlayOffsetY") }
-    }
-
-    public var cursorSmoothing: Bool {
-        get { bool("cursorSmoothing", default: true) }
-        set { defaults.set(newValue, forKey: "cursorSmoothing") }
-    }
-
-    public var dimScreenWhileRecording: Bool {
-        get { bool("dimScreenWhileRecording", default: true) }
-        set { defaults.set(newValue, forKey: "dimScreenWhileRecording") }
     }
 
     public var showCountdown: Bool {
@@ -892,11 +872,6 @@ public final class AppSettings: @unchecked Sendable {
         set { defaults.set(newValue, forKey: "captureWindowShadow") }
     }
 
-    public var showMagnifier: Bool {
-        get { bool("showMagnifier", default: false) }
-        set { defaults.set(newValue, forKey: "showMagnifier") }
-    }
-
     public var lastCaptureSelection: StoredCaptureSelection? {
         get { codable(StoredCaptureSelection.self, forKey: "lastCaptureSelection") }
         set { setCodable(newValue, forKey: "lastCaptureSelection") }
@@ -984,10 +959,6 @@ public final class AppSettings: @unchecked Sendable {
         set { setCodable(newValue, forKey: "hiddenBuiltinPresets") }
     }
 
-    public var visiblePresets: [CapturePreset] {
-        visiblePresetChoices.map(\.preset)
-    }
-
     public var visiblePresetChoices: [CapturePreset.Choice] {
         let hidden = hiddenBuiltinPresets
         let builtins = CapturePreset.allBuiltins.filter { !hidden.contains($0) }
@@ -1036,11 +1007,6 @@ public final class AppSettings: @unchecked Sendable {
     public var ocrDetectLinks: Bool {
         get { bool("ocrDetectLinks", default: true) }
         set { defaults.set(newValue, forKey: "ocrDetectLinks") }
-    }
-
-    public var ocrPrimaryLanguage: String? {
-        get { defaults.string(forKey: "ocrPrimaryLanguage") }
-        set { defaults.set(newValue, forKey: "ocrPrimaryLanguage") }
     }
 
     public var ocrOnboardingShown: Bool {
@@ -1170,17 +1136,6 @@ public final class AppSettings: @unchecked Sendable {
         return supported.contains(code) ? code : "en"
     }
 
-    // MARK: Licensing
-    public var isProUnlocked: Bool {
-        get { bool("isProUnlocked", default: false) }
-        set { defaults.set(newValue, forKey: "isProUnlocked") }
-    }
-
-    public var trialStartDate: Double {
-        get { defaults.object(forKey: "trialStartDate") as? Double ?? 0 }
-        set { defaults.set(newValue, forKey: "trialStartDate") }
-    }
-
     // MARK: Export Location
 
     public var exportLocation: URL {
@@ -1263,33 +1218,6 @@ public final class AppSettings: @unchecked Sendable {
             return cloudShareRegion != nil
         default:
             return false
-        }
-    }
-
-    // MARK: Computed
-
-    public var isTrialActive: Bool {
-        guard !isProUnlocked else { return false }
-        guard trialStartDate > 0 else { return false }
-        let start = Date(timeIntervalSince1970: trialStartDate)
-        let daysSinceStart = Calendar.current.dateComponents([.day], from: start, to: Date()).day ?? 0
-        return daysSinceStart < 7
-    }
-
-    public var trialDaysRemaining: Int {
-        guard isTrialActive else { return 0 }
-        let start = Date(timeIntervalSince1970: trialStartDate)
-        let daysSinceStart = Calendar.current.dateComponents([.day], from: start, to: Date()).day ?? 0
-        return max(0, 7 - daysSinceStart)
-    }
-
-    public var hasProAccess: Bool {
-        isProUnlocked || isTrialActive
-    }
-
-    public func startTrial() {
-        if trialStartDate == 0 {
-            trialStartDate = Date().timeIntervalSince1970
         }
     }
 

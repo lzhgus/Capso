@@ -12,13 +12,13 @@ struct ShareProviderTests {
         #expect(ShareProvider.aliyunOSS.displayName == "Aliyun OSS")
     }
 
-    @Test("R2 compatibility initializer stores account ID in provider fields")
-    func r2CompatibilityInitializer() {
+    @Test("R2 fields initializer stores account ID and normalizes URL prefix")
+    func r2FieldsInitializer() {
         let config = ShareConfig(
             provider: .r2,
             urlPrefix: "https://pub.example.com/",
-            accountID: "abc123",
-            bucket: "capso"
+            bucket: "capso",
+            fields: ["accountID": "abc123"]
         )
 
         #expect(config.urlPrefix == "https://pub.example.com")

@@ -489,24 +489,12 @@ final class AnnotationDragSourceNSView: NSView, NSDraggingSource {
         mouseDownEvent != nil || mouseDownRevision != nil || pendingDragStart
     }
 
-    private final class WeakImageBox {
-        weak var image: NSImage?
-        init(_ image: NSImage) { self.image = image }
-    }
-
-    private struct CachedDragPreview {
-        let source: WeakImageBox
-        let size: CGSize
-        let scale: CGFloat
-        let image: NSImage
-    }
-
     private var mouseDownEvent: NSEvent?
     private var mouseDownRevision: Int?
     private var pendingDragStart = false
     private var isDragging = false
     private var activeDragFileID: UUID?
-    private var cachedDragPreview: CachedDragPreview?
+    private var dragPreviewCache = DragPreviewCache()
     private nonisolated(unsafe) var hoverPrepareWorkItem: DispatchWorkItem?
 
     deinit {
@@ -608,7 +596,7 @@ final class AnnotationDragSourceNSView: NSView, NSDraggingSource {
               let downRevision = mouseDownRevision else {
             return
         }
-        guard dragDistance(from: downEvent, to: event) >= Self.dragStartThreshold else {
+        guard DragPreviewCache.dragDistance(from: downEvent, to: event) >= Self.dragStartThreshold else {
             return
         }
         let currentRevision = dragController?.revision ?? downRevision
@@ -692,7 +680,11 @@ final class AnnotationDragSourceNSView: NSView, NSDraggingSource {
             return
         }
 
-        let preview = dragImage(previewImage: payload.thumbnail)
+        let preview = dragPreviewCache.dragImage(
+            previewImage: payload.thumbnail,
+            size: dragImageSize,
+            window: window
+        )
 
         // Pre-register active drag state identically across production and test
         // paths before calling into AppKit so synchronous reentrant teardown
@@ -721,7 +713,10 @@ final class AnnotationDragSourceNSView: NSView, NSDraggingSource {
         }
 
         let draggingItem = NSDraggingItem(pasteboardWriter: payload.fileURL as NSURL)
-        draggingItem.setDraggingFrame(draggingFrame, contents: preview)
+        draggingItem.setDraggingFrame(
+            DragPreviewCache.draggingFrame(in: bounds, size: dragImageSize),
+            contents: preview
+        )
 
         let session = beginDraggingSession(with: [draggingItem], event: event, source: self)
         session.animatesToStartingPositionsOnCancelOrFail = true
@@ -733,112 +728,5 @@ final class AnnotationDragSourceNSView: NSView, NSDraggingSource {
         isDragging = false
         activeDragFileID = nil
         onDragEnded(false, fileID)
-    }
-
-    private var draggingFrame: NSRect {
-        let size = NSSize(width: dragImageSize.width, height: dragImageSize.height)
-        let origin = NSPoint(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2)
-        return NSRect(origin: origin, size: size)
-    }
-
-    private func dragImage(previewImage: NSImage) -> NSImage {
-        let scale = max(1, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2)
-        if let cached = cachedDragPreview,
-           let cachedSource = cached.source.image,
-           cachedSource === previewImage,
-           cached.size == dragImageSize,
-           cached.scale == scale {
-            return cached.image
-        }
-
-        let size = NSSize(width: dragImageSize.width, height: dragImageSize.height)
-        let rendered = renderDragImage(previewImage: previewImage, size: size, scale: scale)
-        cachedDragPreview = CachedDragPreview(
-            source: WeakImageBox(previewImage),
-            size: dragImageSize,
-            scale: scale,
-            image: rendered
-        )
-        return rendered
-    }
-
-    private func renderDragImage(previewImage: NSImage, size: NSSize, scale: CGFloat) -> NSImage {
-        let pixelWidth = max(1, Int((size.width * scale).rounded()))
-        let pixelHeight = max(1, Int((size.height * scale).rounded()))
-
-        if let cgPreview = previewImage.cgImage(forProposedRect: nil, context: nil, hints: nil),
-           let context = CGContext(
-               data: nil,
-               width: pixelWidth,
-               height: pixelHeight,
-               bitsPerComponent: 8,
-               bytesPerRow: pixelWidth * 4,
-               space: CGColorSpaceCreateDeviceRGB(),
-               bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-           ) {
-            context.scaleBy(x: scale, y: scale)
-            let rect = CGRect(origin: .zero, size: size)
-            let clipPath = CGPath(roundedRect: rect, cornerWidth: 7, cornerHeight: 7, transform: nil)
-            context.addPath(clipPath)
-            context.clip()
-
-            context.setFillColor(CGColor(gray: 0, alpha: 0.12))
-            context.fill(rect)
-
-            context.interpolationQuality = .medium
-            let drawRect = aspectFitRect(for: previewImage.size, in: rect)
-            context.draw(cgPreview, in: drawRect)
-
-            context.setStrokeColor(CGColor(gray: 0, alpha: 0.18))
-            context.setLineWidth(1)
-            context.addPath(clipPath)
-            context.strokePath()
-
-            if let output = context.makeImage() {
-                return NSImage(cgImage: output, size: size)
-            }
-        }
-
-        return NSImage(size: size, flipped: false) { rect in
-            let clipPath = NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7)
-            clipPath.addClip()
-
-            NSColor.black.withAlphaComponent(0.12).setFill()
-            rect.fill()
-
-            previewImage.draw(
-                in: self.aspectFitRect(for: previewImage.size, in: rect),
-                from: .zero,
-                operation: .sourceOver,
-                fraction: 1,
-                respectFlipped: true,
-                hints: [.interpolation: NSImageInterpolation.medium]
-            )
-
-            NSColor.black.withAlphaComponent(0.18).setStroke()
-            clipPath.lineWidth = 1
-            clipPath.stroke()
-            return true
-        }
-    }
-
-    private func aspectFitRect(for imageSize: NSSize, in bounds: NSRect) -> NSRect {
-        guard imageSize.width > 0, imageSize.height > 0 else { return bounds }
-        let scale = min(bounds.width / imageSize.width, bounds.height / imageSize.height)
-        let size = NSSize(width: imageSize.width * scale, height: imageSize.height * scale)
-        return NSRect(
-            x: bounds.midX - size.width / 2,
-            y: bounds.midY - size.height / 2,
-            width: size.width,
-            height: size.height
-        )
-    }
-
-    private func dragDistance(from startEvent: NSEvent, to currentEvent: NSEvent) -> CGFloat {
-        let start = startEvent.locationInWindow
-        let current = currentEvent.locationInWindow
-        let dx = current.x - start.x
-        let dy = current.y - start.y
-        return sqrt(dx * dx + dy * dy)
     }
 }

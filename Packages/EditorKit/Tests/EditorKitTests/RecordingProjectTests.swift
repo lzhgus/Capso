@@ -31,12 +31,12 @@ struct RecordingProjectTests {
     @Test("Round-trip JSON encode/decode")
     func jsonRoundTrip() throws {
         let original = makeProject(duration: 42.5)
-        let url = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("test-\(UUID().uuidString).json")
-        defer { try? FileManager.default.removeItem(at: url) }
-
-        try original.save(to: url)
-        let loaded = try RecordingProject.load(from: url)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(original)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let loaded = try decoder.decode(RecordingProject.self, from: data)
 
         #expect(loaded.id == original.id)
         #expect(loaded.videoDuration == original.videoDuration)
@@ -173,29 +173,6 @@ struct RecordingProjectTests {
         decoder.dateDecodingStrategy = .iso8601
         let decoded = try decoder.decode(RecordingProject.self, from: legacyJSON)
         #expect(decoded.showsCursor == true)
-    }
-
-    @Test("effectiveDuration subtracts trim regions")
-    func effectiveDurationSubtractsTrim() {
-        let trims = [
-            TrimRegion(startTime: 0, endTime: 5),   // 5s
-            TrimRegion(startTime: 20, endTime: 25),  // 5s
-        ]
-        let project = makeProject(duration: 60.0, trimRegions: trims)
-        #expect(project.effectiveDuration == 50.0)
-    }
-
-    @Test("effectiveDuration never goes negative")
-    func effectiveDurationClampedToZero() {
-        let trims = [TrimRegion(startTime: 0, endTime: 100)]
-        let project = makeProject(duration: 30.0, trimRegions: trims)
-        #expect(project.effectiveDuration == 0.0)
-    }
-
-    @Test("effectiveDuration with no trims equals videoDuration")
-    func effectiveDurationNoTrims() {
-        let project = makeProject(duration: 120.0)
-        #expect(project.effectiveDuration == 120.0)
     }
 
     @Test("W0 new fields and effect payloads round-trip and ownsSourceFile is not serialized")

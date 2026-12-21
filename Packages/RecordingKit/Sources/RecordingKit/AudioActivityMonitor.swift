@@ -67,11 +67,6 @@ final class AudioActivityMonitor: @unchecked Sendable {
         lock.withLock { pausedAt == nil && !microphoneHeard && !reported.contains(.microphoneSilent) }
     }
 
-    func microphoneBuffer(peakDecibels: Float?, at time: Date) {
-        let sample: MicrophonePeakSample = peakDecibels.map { .measured($0) } ?? .unknownFormat
-        microphoneBuffer(peak: sample, at: time)
-    }
-
     func microphoneBuffer(peak: MicrophonePeakSample, at time: Date) {
         lock.withLock {
             guard pausedAt == nil else { return }

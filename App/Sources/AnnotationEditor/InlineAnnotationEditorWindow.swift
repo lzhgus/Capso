@@ -490,10 +490,6 @@ private struct InlineAnnotationEditorView: View {
         )
     }
 
-    private var toolbarRect: CGRect {
-        toolbarPlacement.rect
-    }
-
     var body: some View {
         ZStack(alignment: .topLeading) {
             dimmingOverlay

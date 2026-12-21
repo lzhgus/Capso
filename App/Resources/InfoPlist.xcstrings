@@ -278,7 +278,6 @@
       }
     },
     "NSScreenCaptureUsageDescription" : {
-      "extractionState" : "stale",
       "localizations" : {
         "de" : {
           "stringUnit" : {

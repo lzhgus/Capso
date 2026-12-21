@@ -70,26 +70,6 @@ public enum CaptureImageProcessing {
         return Double(cropArea) < Double(parentPixelArea) * areaThreshold
     }
 
-    /// Crops `parent` to `rect` and decouples the result from `parent` when either:
-    /// - `cursorOverlay` is present (performing compact copy + cursor draw in a
-    ///   single rasterization pass), or
-    /// - the cropped pixel area is smaller than `areaThreshold` of `parent`.
-    public static func compactCrop(
-        of parent: CGImage,
-        to rect: CGRect,
-        areaThreshold: Double = defaultCompactAreaThreshold,
-        cursorOverlay: CursorOverlaySnapshot? = nil
-    ) -> CGImage? {
-        guard let cropped = parent.cropping(to: rect) else { return nil }
-        let (parentArea, overflow) = parent.width.multipliedReportingOverflow(by: parent.height)
-        return compactImageIfNeeded(
-            cropped,
-            parentPixelArea: overflow ? nil : parentArea,
-            areaThreshold: areaThreshold,
-            cursorOverlay: cursorOverlay
-        )
-    }
-
     /// Decouples an already-cropped `image` from its parent buffer when
     /// `cursorOverlay != nil` or its area is below `areaThreshold` of `parentPixelArea`.
     public static func compactImageIfNeeded(

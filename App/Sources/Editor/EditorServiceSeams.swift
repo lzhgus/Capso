@@ -211,29 +211,6 @@ enum DefaultEditorServices {
         return await permissionManager.requestSpeechRecognitionPermission()
     }
 
-    /// Builds a live `AVAudioMix` applying per-track gain, mute, W4 `AudioDuckingPlanner`
-    /// ramps, and optional loudness normalization via W3 `AudioMixHelper`, using
-    /// metadata-resolved track roles so single-track microphone / camera-only recordings
-    /// match export behavior.
-    static func buildLiveAudioMix(
-        asset: AVAsset,
-        settings: AudioMixSettings,
-        store: AudioAnalysisStore? = nil
-    ) async -> AVAudioMix? {
-        let activeStore = store ?? AudioAnalysisStore()
-        return await activeStore.buildLiveAudioMix(asset: asset, settings: settings)
-    }
-
-    /// Throwing variant that surfaces `CancellationError` distinctly from a legitimate `nil` mix.
-    static func buildLiveAudioMixThrowing(
-        asset: AVAsset,
-        settings: AudioMixSettings,
-        store: AudioAnalysisStore? = nil
-    ) async throws -> AVAudioMix? {
-        let activeStore = store ?? AudioAnalysisStore()
-        return try await activeStore.buildLiveAudioMixThrowing(asset: asset, settings: settings)
-    }
-
     /// Transcribes recording audio on-device via W6 `SpeechKit.LocalSpeechTranscriber`.
     static func transcribeSpeech(
         url: URL,

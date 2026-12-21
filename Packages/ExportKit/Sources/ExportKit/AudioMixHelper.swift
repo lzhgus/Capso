@@ -176,26 +176,6 @@ public enum AudioMixHelper {
     /// when `settings.duckingEnabled` is true and both a system track and a microphone track
     /// exist (resolved via metadata with positional fallback), analyzes microphone RMS activity
     /// via `TimelineMediaAnalyzer` + `AudioDuckingPlanner`.
-    public static func resolveDuckingRamps(
-        asset: AVAsset,
-        audioTracks: [AVAssetTrack],
-        trackRoles: [AudioTrackRole]? = nil,
-        settings: AudioMixSettings,
-        providedRamps: [AudioVolumeRamp] = []
-    ) async -> [AudioVolumeRamp] {
-        do {
-            return try await resolveDuckingRampsThrowing(
-                asset: asset,
-                audioTracks: audioTracks,
-                trackRoles: trackRoles,
-                settings: settings,
-                providedRamps: providedRamps
-            )
-        } catch {
-            return []
-        }
-    }
-
     static func resolveDuckingRampsThrowing(
         asset: AVAsset,
         audioTracks: [AVAssetTrack],
@@ -795,31 +775,6 @@ public enum AudioMixHelper {
         guard hasAttenuation else { return [] }
 
         return coalesced
-    }
-
-    /// Measures integrated RMS and peak level of the mixed audio stream and computes a safe
-    /// normalization gain in dB toward `targetDBFS` without clipping above `-1.0 dBFS`.
-    ///
-    /// Pass `preGain` (typically `prelim.postMixGain`) when the preliminary `AVAudioMix` normalized
-    /// track gains down to `[0, 1]` and deferred a constant linear boost to post-mix PCM scaling.
-    public static func measureLoudnessGainDB(
-        asset: AVAsset,
-        audioTracks: [AVAssetTrack],
-        audioMix: AVAudioMix?,
-        targetDBFS: Double,
-        preGain: Float = 1.0
-    ) async -> Double {
-        do {
-            return try await measureLoudnessGainDBThrowing(
-                asset: asset,
-                audioTracks: audioTracks,
-                audioMix: audioMix,
-                targetDBFS: targetDBFS,
-                preGain: preGain
-            )
-        } catch {
-            return 0.0
-        }
     }
 
     /// Cancellable primitive measuring integrated pre-mix linear RMS and peak of `audioTracks`

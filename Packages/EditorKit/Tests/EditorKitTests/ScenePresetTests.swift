@@ -68,31 +68,6 @@ struct ScenePresetTests {
         }
     }
 
-    @Test("Custom preset batch encode/decode helpers skip malformed blobs")
-    func customPresetDataHelpers() {
-        let presetA = ScenePreset(
-            id: "custom-a",
-            name: "Preset A",
-            backgroundStyle: BackgroundStyle(enabled: true, colorType: .solid, solidColor: .sage),
-            deviceFrame: .bezelLight,
-            aspectRatio: .ratio1x1
-        )
-        let presetB = ScenePreset(
-            id: "custom-b",
-            name: "Preset B",
-            backgroundStyle: BackgroundStyle(enabled: true, colorType: .liquidGlass),
-            deviceFrame: .browserBarDark,
-            aspectRatio: .ratio4x3
-        )
-
-        var encoded = ScenePreset.encodeCustomPresets([presetA, presetB])
-        #expect(encoded.count == 2)
-
-        encoded.append(Data("not-json".utf8))
-        let decoded = ScenePreset.decodeCustomPresets(encoded)
-        #expect(decoded == [presetA, presetB])
-    }
-
     @Test("Applying a scene preset updates RecordingProject background, deviceFrame, and aspectRatio")
     func applyToProject() {
         var project = RecordingProject(
@@ -102,9 +77,9 @@ struct ScenePresetTests {
             recordingAreaSize: CGSize(width: 1920, height: 1080)
         )
 
-        #expect(!ScenePreset.browserShowcase.matches(project))
+        #expect(project.deviceFrame != ScenePreset.browserShowcase.deviceFrame)
         ScenePreset.browserShowcase.apply(to: &project)
-        #expect(ScenePreset.browserShowcase.matches(project))
+        #expect(project.deviceFrame == ScenePreset.browserShowcase.deviceFrame)
         #expect(project.deviceFrame.kind == .minimalBrowser)
         #expect(project.aspectRatio == .ratio16x9)
         #expect(project.backgroundStyle == ScenePreset.browserShowcase.backgroundStyle)

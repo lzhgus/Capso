@@ -507,7 +507,7 @@ final class AnnotationEditorJitterTests: XCTestCase {
         let store = QuickAccessDragFileStore(directory: tempDir)
         let controller = AnnotationDragController(dragFileStore: store)
         let image = try Self.makeSolidCGImage(width: 240, height: 180)
-        let fallback = AnnotationDragController.makeDragThumbnail(from: image)
+        let fallback = Self.makeDragThumbnail(from: image)
 
         let gate = DispatchSemaphore(value: 0)
         var startedPayload: AnnotationDragController.PreparedDrag?
@@ -660,7 +660,7 @@ final class AnnotationEditorJitterTests: XCTestCase {
         let store = QuickAccessDragFileStore(directory: tempDir)
         let controller = AnnotationDragController(dragFileStore: store)
         let image = try Self.makeSolidCGImage(width: 120, height: 80)
-        let fallback = AnnotationDragController.makeDragThumbnail(from: image)
+        let fallback = Self.makeDragThumbnail(from: image)
 
         var buttonPressed = true
         var startCount = 0
@@ -775,7 +775,7 @@ final class AnnotationEditorJitterTests: XCTestCase {
         let store = QuickAccessDragFileStore(directory: tempDir)
         let controller = AnnotationDragController(dragFileStore: store)
         let image = try Self.makeSolidCGImage(width: 120, height: 80)
-        let fallback = AnnotationDragController.makeDragThumbnail(from: image)
+        let fallback = Self.makeDragThumbnail(from: image)
 
         var events: [String] = []
         let dragView = AnnotationDragSourceNSView(
@@ -1274,6 +1274,11 @@ final class AnnotationEditorJitterTests: XCTestCase {
         ctx.setFillColor(CGColor(red: 0.2, green: 0.4, blue: 0.8, alpha: 1))
         ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
         return try XCTUnwrap(ctx.makeImage())
+    }
+
+    private static func makeDragThumbnail(from image: CGImage) -> NSImage {
+        let cg = AnnotationDragController.makeThumbnailCGImage(from: image) ?? image
+        return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
     }
 }
 

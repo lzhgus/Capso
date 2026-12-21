@@ -46,22 +46,4 @@ public enum BezierSmoothing {
         path.addCurve(to: segment.end, control1: segment.control1, control2: segment.control2)
         return path.boundingBoxOfPath
     }
-
-    public static func smoothPath(from points: [CGPoint]) -> CGPath {
-        let path = CGMutablePath()
-        guard points.count >= 2 else {
-            if let p = points.first { path.move(to: p) }
-            return path
-        }
-        path.move(to: points[0])
-        if points.count == 2 {
-            path.addLine(to: points[1])
-            return path
-        }
-        for i in 1..<points.count {
-            let segment = cubicSegment(in: points, at: i)
-            path.addCurve(to: segment.end, control1: segment.control1, control2: segment.control2)
-        }
-        return path
-    }
 }

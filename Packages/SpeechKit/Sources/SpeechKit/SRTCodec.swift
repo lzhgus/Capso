@@ -46,23 +46,10 @@ public struct SRTImportOptions: Sendable, Equatable {
     public static let `default` = SRTImportOptions()
 }
 
-/// Errors thrown during SRT file I/O or decoding.
-public enum SRTCodecError: Error, Sendable, Equatable, LocalizedError {
-    case invalidUTF8Data
-
-    public var errorDescription: String? {
-        switch self {
-        case .invalidUTF8Data:
-            return "The SRT file is not valid UTF-8 text."
-        }
-    }
-}
-
 /// SubRip (`.srt`) subtitle parser and serializer supporting single-language and
 /// bilingual stacked cues, UTF-8 BOM, `\r\n` / `\n` line endings, and resilient parsing.
 public enum SRTCodec: Sendable {
     private static let utf8BOMString = "\u{FEFF}"
-    private static let utf8BOMBytes: [UInt8] = [0xEF, 0xBB, 0xBF]
 
     // MARK: - Timestamp Formatting & Parsing
 
@@ -157,32 +144,6 @@ public enum SRTCodec: Sendable {
         return options.includeBOM ? utf8BOMString + body : body
     }
 
-    /// Serializes cues into UTF-8 `Data` (with optional UTF-8 BOM).
-    public static func serializeData(
-        _ cues: [SubtitleCue],
-        options: SRTExportOptions = .default
-    ) -> Data {
-        var stringOptions = options
-        stringOptions.includeBOM = false
-        let text = serialize(cues, options: stringOptions)
-        var data = Data()
-        if options.includeBOM {
-            data.append(contentsOf: utf8BOMBytes)
-        }
-        data.append(Data(text.utf8))
-        return data
-    }
-
-    /// Writes cues to an `.srt` file at `url`.
-    public static func write(
-        _ cues: [SubtitleCue],
-        to url: URL,
-        options: SRTExportOptions = .default
-    ) throws {
-        let data = serializeData(cues, options: options)
-        try data.write(to: url, options: .atomic)
-    }
-
     // MARK: - Parsing
 
     /// Parses an SRT string into `[SubtitleCue]`. Malformed blocks are skipped cleanly.
@@ -229,30 +190,6 @@ public enum SRTCodec: Sendable {
         }
 
         return cues
-    }
-
-    /// Parses UTF-8 SRT `Data` (stripping UTF-8 BOM if present) into `[SubtitleCue]`.
-    public static func parse(
-        data: Data,
-        options: SRTImportOptions = .default
-    ) throws -> [SubtitleCue] {
-        var slice = data
-        if slice.starts(with: utf8BOMBytes) {
-            slice = slice.dropFirst(utf8BOMBytes.count)
-        }
-        guard let string = String(data: slice, encoding: .utf8) else {
-            throw SRTCodecError.invalidUTF8Data
-        }
-        return parse(string, options: options)
-    }
-
-    /// Reads and parses an `.srt` file from `url`.
-    public static func read(
-        from url: URL,
-        options: SRTImportOptions = .default
-    ) throws -> [SubtitleCue] {
-        let data = try Data(contentsOf: url)
-        return try parse(data: data, options: options)
     }
 
     // MARK: - Private Helpers

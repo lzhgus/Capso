@@ -3,13 +3,10 @@
 import CoreGraphics
 import SharedKit
 
-/// Corner and edge handles for resizing a pre-recording selection border.
-public typealias SelectionBorderResizeHandle = SelectionResizeHandle
-
 /// Interactive hit-test result for the pre-recording selection border.
 /// Interior clicks return `nil` so underlying applications stay click-through.
 public enum SelectionBorderHitTarget: Equatable, Sendable {
-    case resize(SelectionBorderResizeHandle)
+    case resize(SelectionResizeHandle)
     case move
 }
 
@@ -31,7 +28,7 @@ public enum SelectionBorderGeometry {
         guard rect.width > 0, rect.height > 0 else { return nil }
 
         // 1. Corner handles take priority.
-        let corners: [(CGPoint, SelectionBorderResizeHandle)] = [
+        let corners: [(CGPoint, SelectionResizeHandle)] = [
             (CGPoint(x: rect.minX, y: rect.maxY), .topLeft),
             (CGPoint(x: rect.maxX, y: rect.maxY), .topRight),
             (CGPoint(x: rect.maxX, y: rect.minY), .bottomRight),

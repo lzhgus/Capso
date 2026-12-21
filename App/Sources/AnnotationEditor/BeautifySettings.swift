@@ -114,10 +114,6 @@ final class BeautifyStylePersistenceDebouncer {
         self.persist = persist
     }
 
-    var hasPendingChanges: Bool {
-        pendingSettings != nil
-    }
-
     func schedule(_ settings: BeautifySettings, afterPersist: @escaping () -> Void = {}) {
         pendingSettings = settings
         pendingAfterPersist = afterPersist

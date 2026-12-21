@@ -87,7 +87,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         CaptureShortcuts.installIfNeeded(defaults: .standard, storedNames: KeyboardShortcuts.storedNames) {
             KeyboardShortcuts.setShortcut($1, for: $0)
         }
-        settings.startTrial()
         captureCoordinator = CaptureCoordinator(settings: settings)
         recordingCoordinator = RecordingCoordinator(settings: settings, previewStack: captureCoordinator?.previewStack)
         ocrCoordinator = OCRCoordinator(settings: settings)

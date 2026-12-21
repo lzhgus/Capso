@@ -23,7 +23,7 @@ func capsoLog(_ msg: String) {
 
 public enum RecordingError: Error, LocalizedError {
     case noMatchingDisplay, writerSetupFailed(String), writerFailedToStart
-    case writerFailed(Error?), notRecording, alreadyRecording, cancelled, noFramesCaptured
+    case writerFailed(Error?), notRecording, alreadyRecording, noFramesCaptured
     case windowNotFound(CGWindowID)
     case cameraNotFound(String)
 
@@ -35,7 +35,6 @@ public enum RecordingError: Error, LocalizedError {
         case .writerFailed(let e): return "Writer: \(e?.localizedDescription ?? "?")"
         case .notRecording: return "Not recording."
         case .alreadyRecording: return "Already recording."
-        case .cancelled: return "Cancelled."
         case .noFramesCaptured: return "No frames captured."
         case .windowNotFound(let id): return "Window not found: \(id)."
         case .cameraNotFound(let id): return "Camera not found: \(id)."
@@ -55,7 +54,6 @@ public final class ScreenRecorder {
     public private(set) var elapsedTime: TimeInterval = 0
     /// Whole-second elapsed time for UI labels so SwiftUI only refreshes on second transitions.
     public private(set) var displayedElapsedSeconds: Int = 0
-    public private(set) var error: Error?
 
     /// Fires at most once per recording when ScreenCaptureKit stops the stream on its own.
     @ObservationIgnored
@@ -122,7 +120,6 @@ public final class ScreenRecorder {
         guard state == .idle else { throw RecordingError.alreadyRecording }
 
         state = .preparing
-        error = nil
         elapsedTime = 0
         displayedElapsedSeconds = 0
         elapsedTimeBase = 0
@@ -203,7 +200,7 @@ public final class ScreenRecorder {
             startElapsedTimer()
             capsoLog("Recording started")
         } catch {
-            state = .idle; self.error = error; await cleanup(removeOutputFile: true); throw error
+            state = .idle; await cleanup(removeOutputFile: true); throw error
         }
     }
 
@@ -507,16 +504,6 @@ public final class ScreenRecorder {
             capsoLog("Audio issue: \(issue)")
             onAudioIssue?(issue)
         }
-    }
-
-    func checkDiskSpaceIfDue(elapsed: TimeInterval) {
-        guard state == .recording, !diskSpaceLowReported,
-              elapsed - lastDiskSpaceCheck >= Self.diskSpaceCheckInterval else { return }
-        lastDiskSpaceCheck = elapsed
-        applyDiskSpaceCheckResult(
-            available: availableDiskBytes(Self.recordingDirectory),
-            sessionID: recordingSessionID
-        )
     }
 
     func scheduleDiskSpaceCheckIfDue(elapsed: TimeInterval) {

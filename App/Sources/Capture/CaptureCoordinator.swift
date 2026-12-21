@@ -104,7 +104,7 @@ final class CaptureCoordinator {
     }
 
     /// User's answer to the "Overwrite Original" / "Save as New Copy" prompt
-    /// shown when saving a file opened from disk (see `handleOpenedFileSave`).
+    /// shown when saving a file opened from disk (see `handleOpenedFileSaveAsync`).
     enum OpenedImageSaveChoice {
         case overwrite
         case saveAsCopy
@@ -440,36 +440,6 @@ final class CaptureCoordinator {
     /// Test seam — injected by tests so no real NSAlert appears.
     var saveChoicePrompt: ((URL) -> OpenedImageSaveChoice)?
 
-    /// Save handler for a file opened from disk (vs. a fresh capture).
-    /// Returns `false` when the user cancels (window should stay open).
-    @discardableResult
-    func handleOpenedFileSave(
-        _ rendered: CGImage,
-        originalURL: URL,
-        sourceAppName: String?,
-        sourceWindowTitle: String?,
-        date: Date
-    ) -> Bool {
-        switch settings.openedImageSaveBehavior {
-        case .overwrite:
-            return overwriteOriginalFile(rendered, at: originalURL)
-        case .copy:
-            saveRenderedImage(rendered, sourceAppName: sourceAppName, sourceWindowTitle: sourceWindowTitle, date: date)
-            return true
-        case .ask:
-            let choice = saveChoicePrompt?(originalURL) ?? promptSaveChoice(for: originalURL)
-            switch choice {
-            case .overwrite:
-                return overwriteOriginalFile(rendered, at: originalURL)
-            case .saveAsCopy:
-                saveRenderedImage(rendered, sourceAppName: sourceAppName, sourceWindowTitle: sourceWindowTitle, date: date)
-                return true
-            case .cancel:
-                return false
-            }
-        }
-    }
-
     private func promptSaveChoice(for url: URL) -> OpenedImageSaveChoice {
         let alert = NSAlert()
         alert.alertStyle = .informational
@@ -579,19 +549,6 @@ final class CaptureCoordinator {
         } catch {
             return false
         }
-    }
-
-    @discardableResult
-    private func overwriteOriginalFile(_ rendered: CGImage, at url: URL) -> Bool {
-        guard Self.encodeAndOverwriteOriginalFile(rendered, at: url) else {
-            showToast(
-                String(localized: "Couldn't overwrite file"),
-                icon: "exclamationmark.triangle",
-                iconColor: .systemRed
-            )
-            return false
-        }
-        return true
     }
 
     func captureAreaAndShare() {

@@ -53,7 +53,7 @@ struct EditorPerformanceFixesTests {
     func rendererByteBudgetAndShrink() {
         let deviceRenderer = DeviceFrameRenderer(maxCacheEntries: 16, maxCacheCostBytes: 4 * 1024 * 1024)
         let content = makeTestImage(width: 400, height: 240, color: .blue)
-        _ = deviceRenderer.composite(content: content, style: .macOSWindowDark, scale: 1.0)
+        _ = deviceRenderer.composite(content: content, style: DeviceFrameStyle(kind: .macOSWindow, appearance: .dark), scale: 1.0)
         let costAfterOne = deviceRenderer.cacheCostBytes()
         #expect(costAfterOne > 0)
         #expect(costAfterOne <= 4 * 1024 * 1024)
@@ -76,7 +76,7 @@ struct EditorPerformanceFixesTests {
     // MARK: - P1-16: CursorSmoother Linear Backfill & Cancellation
 
     @Test("CursorSmoother keptRanges monotonic backfill matches leading, interior, and trailing cut semantics")
-    func cursorSmootherLinearBackfillSemantics() {
+    func cursorSmootherLinearBackfillSemantics() throws {
         let events: [CursorEvent] = (0...100).map { i in
             let t = Double(i) * 0.1
             return CursorEvent(timestamp: t, x: Double(i) / 100.0, y: 1.0 - Double(i) / 100.0, type: .move)
@@ -90,7 +90,7 @@ struct EditorPerformanceFixesTests {
 
         // Smoothing disabled: raw positions held strictly at range boundaries across cuts.
         let unsmoothed = CursorSmoother(telemetry: telemetry, config: CursorSmoothingConfig(enabled: false))
-        let rawTimeline = unsmoothed.buildSmoothedTimeline(fps: 60, duration: 10.0, keptRanges: keptRanges)
+        let rawTimeline = try unsmoothed.buildSmoothedTimelineCancellable(fps: 60, duration: 10.0, keptRanges: keptRanges)
         #expect(rawTimeline.sampleCount == 601)
 
         // Before first kept range (t = 0.5 < 1.0): holds position at start of first range (t = 1.0 -> x = 0.1).
@@ -122,7 +122,7 @@ struct EditorPerformanceFixesTests {
             telemetry: CursorTelemetryData(recordingAreaWidth: 1000, recordingAreaHeight: 1000, events: manyEvents),
             config: .smooth
         )
-        let smoothTimeline = smoothSmoother.buildSmoothedTimeline(fps: 60, duration: 120.0, keptRanges: manyRanges)
+        let smoothTimeline = try smoothSmoother.buildSmoothedTimelineCancellable(fps: 60, duration: 120.0, keptRanges: manyRanges)
         #expect(smoothTimeline.sampleCount == 7201)
         let midPos = smoothTimeline.position(at: 60.0)
         #expect(midPos.x.isFinite && midPos.y.isFinite)
@@ -159,24 +159,6 @@ struct EditorPerformanceFixesTests {
                 }
             )
         }
-
-        // Mid-loop cancellation on TimelineMap overload.
-        let map = TimelineMap(
-            sourceDuration: 50.0,
-            trimRegions: [TrimRegion(startTime: 20, endTime: 25)],
-            speedSegments: [SpeedSegment(startTime: 0, endTime: 10, rate: 2.0)]
-        )
-        var mapPolls = 0
-        #expect(throws: CancellationError.self) {
-            _ = try smoother.buildSmoothedTimelineCancellable(
-                fps: 60,
-                timelineMap: map,
-                isCancelled: {
-                    mapPolls += 1
-                    return mapPolls > 3
-                }
-            )
-        }
     }
 
     // MARK: - P1-17: TimelineMap Source-Time Index
@@ -200,7 +182,6 @@ struct EditorPerformanceFixesTests {
         let probes: [TimeInterval] = [0.0, 0.5, 1.0, 2.0, 2.999, 3.0, 3.5, 4.0, 5.0, 6.0, 7.0, 8.0, 9.5, 10.0]
         for t in probes {
             let params = map.playbackParameters(at: t)
-            #expect(params.rate == map.playbackRate(at: t))
             #expect(params.preservesPitch == map.preservesPitch(at: t))
         }
 
@@ -314,7 +295,7 @@ struct EditorPerformanceFixesTests {
             outputScale: 0.5,
             cropRect: crop,
             aspectRatio: .ratio16x9,
-            deviceFrame: .macOSWindowDark
+            deviceFrame: DeviceFrameStyle(kind: .macOSWindow, appearance: .dark)
         )
         let compositor = FrameCompositor(layout: layout, backgroundStyle: style, aspectRatio: .ratio16x9)
         #expect(compositor.outputSize == layout.outputSize)
@@ -344,18 +325,49 @@ struct EditorPerformanceFixesTests {
         let sorted = TimelineSnapEngine.collectSortedTargets(project: project, playheadTime: 6.0)
         #expect(sorted == unsorted.sorted())
 
+        func referenceSnap(time candidateTime: TimeInterval) -> TimelineSnapEngine.SnapResult {
+            let timeThreshold = (TimelineSnapEngine.defaultThresholdPoints / 600.0) * 30.0
+            var bestTarget: TimeInterval?
+            var bestDistance = timeThreshold
+            for target in unsorted {
+                let distance = abs(candidateTime - target)
+                if distance <= bestDistance {
+                    bestDistance = distance
+                    bestTarget = target
+                }
+            }
+            if let bestTarget {
+                return TimelineSnapEngine.SnapResult(time: bestTarget, snappedTo: bestTarget)
+            }
+            return TimelineSnapEngine.SnapResult(time: candidateTime, snappedTo: nil)
+        }
+
+        func referenceSnapMoving(proposedStart: TimeInterval, segmentDuration: TimeInterval) -> TimelineSnapEngine.SnapResult {
+            let clampedStart = max(0, min(30.0 - segmentDuration, proposedStart))
+            let startSnap = referenceSnap(time: clampedStart)
+            let endSnap = referenceSnap(time: clampedStart + segmentDuration)
+            switch (startSnap.snappedTo, endSnap.snappedTo) {
+            case (let s?, let e?):
+                if abs(clampedStart - s) <= abs((clampedStart + segmentDuration) - e) {
+                    return .init(time: max(0, min(30.0 - segmentDuration, s)), snappedTo: s)
+                } else {
+                    return .init(time: max(0, min(30.0 - segmentDuration, e - segmentDuration)), snappedTo: e)
+                }
+            case (let s?, nil):
+                return .init(time: max(0, min(30.0 - segmentDuration, s)), snappedTo: s)
+            case (nil, let e?):
+                return .init(time: max(0, min(30.0 - segmentDuration, e - segmentDuration)), snappedTo: e)
+            case (nil, nil):
+                return .init(time: clampedStart, snappedTo: nil)
+            }
+        }
+
         for probe in stride(from: 0.0, through: 30.0, by: 0.13) {
-            let expected = TimelineSnapEngine.snap(time: probe, targets: unsorted, duration: 30.0, trackWidth: 600)
+            let expected = referenceSnap(time: probe)
             let actual = TimelineSnapEngine.snap(time: probe, sortedTargets: sorted, duration: 30.0, trackWidth: 600)
             #expect(actual == expected)
 
-            let expectedMove = TimelineSnapEngine.snapMovingSegment(
-                proposedStart: probe,
-                segmentDuration: 2.0,
-                targets: unsorted,
-                timelineDuration: 30.0,
-                trackWidth: 600
-            )
+            let expectedMove = referenceSnapMoving(proposedStart: probe, segmentDuration: 2.0)
             let actualMove = TimelineSnapEngine.snapMovingSegment(
                 proposedStart: probe,
                 segmentDuration: 2.0,

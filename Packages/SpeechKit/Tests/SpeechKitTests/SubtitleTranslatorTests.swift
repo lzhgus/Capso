@@ -122,7 +122,7 @@ struct SubtitleTranslatorTests {
         #expect(result.cues[2].secondaryText == "[ja] Second sentence.")
     }
 
-    @Test("surfaces missing offline language pack status cleanly via preflight and requireInstalledPack")
+    @Test("surfaces missing offline language pack status cleanly via requireInstalledPack")
     func surfacesMissingOfflineLanguagePack() async {
         let mock = MockTranslationSession()
         await mock.setPairStatus(.supported)
@@ -131,10 +131,6 @@ struct SubtitleTranslatorTests {
         let cues = [
             SubtitleCue(startTime: 0, endTime: 2, primaryText: "Hello world from macOS offline translation."),
         ]
-
-        let preflight = await translator.preflight(cues: cues, sourceLanguage: "en", targetLanguage: "zh-Hans")
-        #expect(preflight.sourceLanguage == "en")
-        #expect(preflight.status == .supported)
 
         do {
             _ = try await translator.translate(

@@ -45,19 +45,6 @@ public struct SubtitleTranslationResult: Sendable, Equatable {
     }
 }
 
-/// Preflight check result describing the detected source language and macOS offline pack status.
-public struct SubtitleLanguagePairPreflight: Sendable, Equatable {
-    public let sourceLanguage: String?
-    public let targetLanguage: String
-    public let status: LanguagePairStatus?
-
-    public init(sourceLanguage: String?, targetLanguage: String, status: LanguagePairStatus?) {
-        self.sourceLanguage = sourceLanguage
-        self.targetLanguage = targetLanguage
-        self.status = status
-    }
-}
-
 /// Zero-config bilingual subtitle translator backed directly by `TranslationKit.TranslationSessioning`
 /// (macOS 15 native offline translation). Translates `[SubtitleCue]` in bounded batches into
 /// `secondaryText`, preserving order and reporting progress.
@@ -68,38 +55,6 @@ public actor SubtitleTranslator {
     public init(session: any TranslationSessioning, batchSize: Int = 30) {
         self.session = session
         self.batchSize = max(1, batchSize)
-    }
-
-    /// Checks whether the macOS offline translation pack for `(sourceLanguage, targetLanguage)` is installed.
-    public func languagePairStatus(
-        from sourceLanguage: String,
-        to targetLanguage: String
-    ) async -> LanguagePairStatus {
-        await session.status(from: sourceLanguage, to: targetLanguage)
-    }
-
-    /// Detects the dominant language across cues using `NLLanguageRecognizer` and checks
-    /// the corresponding macOS offline language pack status.
-    public func preflight(
-        cues: [SubtitleCue],
-        sourceLanguage: String? = nil,
-        targetLanguage: String
-    ) async -> SubtitleLanguagePairPreflight {
-        let resolvedSource = normalizeExplicitLanguage(sourceLanguage)
-            ?? Self.detectSourceLanguage(for: cues)
-        guard let source = resolvedSource else {
-            return SubtitleLanguagePairPreflight(
-                sourceLanguage: nil,
-                targetLanguage: targetLanguage,
-                status: nil
-            )
-        }
-        let status = await session.status(from: source, to: targetLanguage)
-        return SubtitleLanguagePairPreflight(
-            sourceLanguage: source,
-            targetLanguage: targetLanguage,
-            status: status
-        )
     }
 
     /// Batch-translates `cues` into `secondaryText` in original order.

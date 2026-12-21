@@ -8,7 +8,6 @@ import Vision
 public struct ScrollCaptureConfig: Sendable {
     public let captureRect: CGRect
     public let displayID: CGDirectDisplayID
-    public let mode: ScrollMode
     public let maxHeight: Int
     public let maxPixels: Int
     public let maxBitmapBytes: Int
@@ -16,23 +15,16 @@ public struct ScrollCaptureConfig: Sendable {
     public init(
         captureRect: CGRect,
         displayID: CGDirectDisplayID,
-        mode: ScrollMode = .manual,
         maxHeight: Int = ScrollStitcher.defaultMaxHeight,
         maxPixels: Int = ScrollStitcher.defaultMaxPixels,
         maxBitmapBytes: Int = ScrollStitcher.defaultMaxBitmapBytes
     ) {
         self.captureRect = captureRect
         self.displayID = displayID
-        self.mode = mode
         self.maxHeight = maxHeight
         self.maxPixels = maxPixels
         self.maxBitmapBytes = maxBitmapBytes
     }
-}
-
-public enum ScrollMode: Sendable {
-    case auto
-    case manual
 }
 
 public struct ScrollCaptureProgress: Sendable {
@@ -71,7 +63,6 @@ public final class ScrollCaptureController: @unchecked Sendable {
     /// Cached ScreenCaptureKit objects (created once, reused)
     private var cachedCapture: (filter: SCContentFilter, configuration: SCStreamConfiguration)?
 
-    public var currentMergedImage: CGImage? { stitcher.mergedImage }
     public var currentPreviewImage: CGImage? { stitcher.previewImage }
     internal var lockedFixedRegionsForTesting: FixedRegions? { fixedRegions }
 
@@ -289,15 +280,8 @@ public final class ScrollCaptureController: @unchecked Sendable {
     }
 
     /// How many pixel rows `later` is scrolled down relative to `earlier`
-    /// (negative when scrolled up), measured only inside the scrolling area.
-    static func verticalOffset(from earlier: CGImage, to later: CGImage, ignoring fixed: FixedRegions) -> Int? {
-        guard let area = fixed.scrollingArea(in: earlier),
-              let a = earlier.cropping(to: area),
-              let b = later.cropping(to: area) else { return nil }
-        return verticalOffset(croppedEarlier: a, croppedLater: b)
-    }
-
-    private static func verticalOffset(croppedEarlier a: CGImage, croppedLater b: CGImage) -> Int? {
+    /// (negative when scrolled up), measured inside pre-cropped scrolling areas.
+    static func verticalOffset(croppedEarlier a: CGImage, croppedLater b: CGImage) -> Int? {
         let request = VNTranslationalImageRegistrationRequest(targetedCGImage: a)
         do {
             try VNImageRequestHandler(cgImage: b, options: [:]).perform([request])

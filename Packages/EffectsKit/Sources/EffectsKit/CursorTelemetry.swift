@@ -61,8 +61,6 @@ public final class CursorTelemetry: @unchecked Sendable {
     private var tapThreadStarted: Bool = false
     private var isStarting: Bool = false
     private var isTapActive: Bool = false
-    private var isStartReady: Bool = false
-    private var readyContinuations: [CheckedContinuation<Void, Never>] = []
     private var watchdogTimer: DispatchSourceTimer?
     private var receivedEventCount: Int = 0
     private var isStopped: Bool = false
@@ -152,16 +150,8 @@ public final class CursorTelemetry: @unchecked Sendable {
         stateLock.withLock { globalNSMonitor != nil || localNSMonitor != nil }
     }
 
-    var debugReceivedEventCount: Int {
-        stateLock.withLock { receivedEventCount }
-    }
-
     var debugNSEventCount: Int {
         stateLock.withLock { nsEventCount }
-    }
-
-    public var isPaused: Bool {
-        stateLock.withLock { _isPaused }
     }
 
     var debugAccumulatedPauseDuration: TimeInterval {
@@ -201,16 +191,6 @@ public final class CursorTelemetry: @unchecked Sendable {
         return (clampedX, clampedY)
     }
 
-    // MARK: - Manual event injection (primarily for testing)
-
-    /// Appends an event directly. Use this for testing or synthetic event injection.
-    /// The coordinates are normalized and clamped relative to the recording area.
-    public func addEvent(timestamp: TimeInterval, globalPoint: CGPoint, type: CursorEventType) {
-        let (nx, ny) = normalize(globalPoint: globalPoint)
-        let event = CursorEvent(timestamp: timestamp, x: nx, y: ny, type: type)
-        stateLock.withLock { events.append(event) }
-    }
-
     // MARK: - CGEvent tap lifecycle
 
     /// Starts capturing cursor events via a CGEvent tap on a background thread without
@@ -222,40 +202,6 @@ public final class CursorTelemetry: @unchecked Sendable {
     /// The tap runs in listen-only mode (`.listenOnly`) at `.cghidEventTap`.
     public func start() {
         beginStart()
-    }
-
-    /// Starts capturing cursor events and asynchronously awaits tap run-loop readiness
-    /// without blocking the calling executor.
-    public func startAsync() async {
-        beginStart()
-        await waitUntilReady()
-    }
-
-    private func waitUntilReady() async {
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            let resumeImmediately: Bool = stateLock.withLock {
-                if isStartReady || isStopped {
-                    return true
-                }
-                readyContinuations.append(continuation)
-                return false
-            }
-            if resumeImmediately {
-                continuation.resume()
-            }
-        }
-    }
-
-    private func signalStartReady() {
-        let waiters: [CheckedContinuation<Void, Never>] = stateLock.withLock {
-            isStartReady = true
-            let copy = readyContinuations
-            readyContinuations.removeAll()
-            return copy
-        }
-        for waiter in waiters {
-            waiter.resume()
-        }
     }
 
     private func beginStart() {
@@ -270,7 +216,6 @@ public final class CursorTelemetry: @unchecked Sendable {
             }
             isStarting = true
             isStopped = false
-            isStartReady = false
             _isPaused = false
             pauseStartUptime = nil
             accumulatedPauseDuration = 0
@@ -348,7 +293,6 @@ public final class CursorTelemetry: @unchecked Sendable {
                 Self.debugLog("tapCreate failed; activating on-demand NSEvent fallback")
                 activateNSEventFallback()
             }
-            signalStartReady()
             return
         }
 
@@ -366,7 +310,6 @@ public final class CursorTelemetry: @unchecked Sendable {
                 Self.debugLog("CFMachPortCreateRunLoopSource failed; activating on-demand NSEvent fallback")
                 activateNSEventFallback()
             }
-            signalStartReady()
             return
         }
 
@@ -375,7 +318,6 @@ public final class CursorTelemetry: @unchecked Sendable {
         let bgThread = Thread { [weak self] in
             defer {
                 if let self {
-                    self.signalStartReady()
                     let ptrToRelease: UnsafeMutableRawPointer? = self.stateLock.withLock {
                         guard let current = self.selfRetainPointer,
                               UInt(bitPattern: current) == retainedBits else {
@@ -423,8 +365,6 @@ public final class CursorTelemetry: @unchecked Sendable {
                 self.installWatchdogTimer()
             }
 
-            self.signalStartReady()
-
             if !self.stateLock.withLock({ self.isStopped }) {
                 CFRunLoopRun()
             }
@@ -457,7 +397,6 @@ public final class CursorTelemetry: @unchecked Sendable {
             CFMachPortInvalidate(tap)
             CFRunLoopSourceInvalidate(source)
             Unmanaged<CursorTelemetry>.fromOpaque(userInfo).release()
-            signalStartReady()
             return
         }
 
@@ -773,11 +712,9 @@ public final class CursorTelemetry: @unchecked Sendable {
                 tap: CFMachPort?,
                 source: CFRunLoopSource?,
                 runLoop: CFRunLoop?,
-                fallbackRetain: UnsafeMutableRawPointer?,
-                readyWaiters: [CheckedContinuation<Void, Never>]
+                fallbackRetain: UnsafeMutableRawPointer?
             ) in
             isStopped = true
-            isStartReady = true
             _isPaused = false
             pauseStartUptime = nil
             isTapActive = false
@@ -789,7 +726,6 @@ public final class CursorTelemetry: @unchecked Sendable {
             let tap = eventTap
             let source = runLoopSource
             let rl = runLoop
-            let waiters = readyContinuations
 
             watchdogTimer = nil
             globalNSMonitor = nil
@@ -798,7 +734,6 @@ public final class CursorTelemetry: @unchecked Sendable {
             runLoopSource = nil
             runLoop = nil
             tapThread = nil
-            readyContinuations.removeAll()
 
             // Release the retained pointer here only if tapThread was never started;
             // otherwise tapThread's defer releases it after CFRunLoopRun() returns.
@@ -810,12 +745,9 @@ public final class CursorTelemetry: @unchecked Sendable {
                 fallbackRetain = nil
             }
 
-            return (watchdog, g, l, tap, source, rl, fallbackRetain, waiters)
+            return (watchdog, g, l, tap, source, rl, fallbackRetain)
         }
 
-        for waiter in resources.readyWaiters {
-            waiter.resume()
-        }
         resources.watchdog?.cancel()
         removeNSEventMonitors(global: resources.globalMonitor, local: resources.localMonitor)
 
@@ -844,11 +776,6 @@ public final class CursorTelemetry: @unchecked Sendable {
             recordingAreaHeight: Double(recordingRect.height),
             events: snapshot
         )
-    }
-
-    /// Encodes the telemetry data as compact JSON and writes it to the given URL.
-    public func save(to url: URL) throws {
-        try Self.save(exportData(), to: url)
     }
 
     /// Encodes an immutable telemetry snapshot as compact JSON and writes it atomically to `url`.

@@ -310,7 +310,7 @@ struct MotionKitTests {
             )
         }
 
-        await rasterizer.releaseWebViews()
+        await rasterizer.shutdown()
     }
 
     @Test("rasterizer applies dynamic parameter overrides and renders all 6 built-in templates")
@@ -388,7 +388,7 @@ struct MotionKitTests {
             #expect(opaquePixels > 500, "Template \(template.id) should draw visible opaque pixels at t=1.2")
         }
 
-        await rasterizer.releaseWebViews()
+        await rasterizer.shutdown()
     }
 
     @Test("rasterizer scales non-full-frame templates by payload.rect exactly once on a 1000x500 canvas")
@@ -440,7 +440,7 @@ struct MotionKitTests {
             #expect(opaquePixels > 100, "Template \(templateID) should draw visible opaque pixels")
         }
 
-        await rasterizer.releaseWebViews()
+        await rasterizer.shutdown()
     }
 
     @Test("rasterizer fails closed when WKContentRuleList compilation fails")
@@ -486,8 +486,8 @@ struct MotionKitTests {
         #expect(stats.cachedFrameCount == 0)
     }
 
-    @Test("concurrent releaseWebViews fails queued renderFrame waiter promptly without hanging")
-    func concurrentReleaseWebViewsFailsQueuedWaiterPromptly() async throws {
+    @Test("concurrent shutdown fails queued renderFrame waiter promptly without hanging")
+    func concurrentShutdownFailsQueuedWaiterPromptly() async throws {
         @MainActor
         final class WaiterGate {
             private var continuation: CheckedContinuation<Void, Never>?
@@ -556,32 +556,20 @@ struct MotionKitTests {
 
         let clock = ContinuousClock()
         let start = clock.now
-        await rasterizer.releaseWebViews()
+        await rasterizer.shutdown()
 
-        await #expect(throws: HTMLMotionRasterizerError.webViewReleased) {
+        await #expect(throws: HTMLMotionRasterizerError.rasterizerShutDown) {
             _ = try await secondTask.value
         }
 
         do {
             _ = try await firstTask.value
         } catch let error as HTMLMotionRasterizerError {
-            #expect(error == .webViewReleased)
+            #expect(error == .rasterizerShutDown)
         }
 
         let elapsed = start.duration(to: clock.now)
-        #expect(elapsed < .seconds(2), "Queued waiter and in-flight render should complete promptly on releaseWebViews(), took \(elapsed)")
-
-        // Subsequent render after releaseWebViews() must allocate a fresh slot and succeed.
-        let recovered = try await rasterizer.renderFrame(
-            payload: firstPayload,
-            localTime: 1.2,
-            duration: 3.5,
-            canvasSize: canvasSize
-        )
-        #expect(recovered.extent.width == 480)
-        #expect(recovered.extent.height == 270)
-
-        await rasterizer.releaseWebViews()
+        #expect(elapsed < .seconds(2), "Queued waiter and in-flight render should complete promptly on shutdown(), took \(elapsed)")
     }
 
     // MARK: - P0-6: Hard Byte Budget, Template Preparation, Zero-Copy Normalization, Shutdown
@@ -843,8 +831,8 @@ struct MotionKitTests {
         #expect(await rasterizer.activeSlotCountForTesting() == 0)
     }
 
-    @Test("releaseWebViews during offline rule compilation prevents stale task from creating a WebView slot")
-    func releaseWebViewsDuringRuleCompilationPreventsSlotCreation() async throws {
+    @Test("shutdown during offline rule compilation prevents stale task from creating a WebView slot")
+    func shutdownDuringRuleCompilationPreventsSlotCreation() async throws {
         final class CompilerGate: @unchecked Sendable {
             private let state = OSAllocatedUnfairLock<(
                 entered: CheckedContinuation<Void, Never>?,
@@ -926,27 +914,15 @@ struct MotionKitTests {
         }
 
         await gate.waitUntilEntered()
-        // Release WebViews while rule compilation is still in progress.
-        await rasterizer.releaseWebViews()
+        // Shut down while rule compilation is still in progress.
+        await rasterizer.shutdown()
         gate.allowCompletion()
 
-        await #expect(throws: HTMLMotionRasterizerError.webViewReleased) {
+        await #expect(throws: HTMLMotionRasterizerError.rasterizerShutDown) {
             _ = try await staleRender.value
         }
-        // Stale task MUST NOT have created any WebView slot after releaseWebViews().
+        // Stale task MUST NOT have created any WebView slot after shutdown().
         #expect(await rasterizer.activeSlotCountForTesting() == 0)
-
-        // Rasterizer remains usable for fresh renders after releaseWebViews().
-        let image = try await rasterizer.renderFrame(
-            payload: payload,
-            localTime: 0.5,
-            duration: 2.0,
-            canvasSize: CGSize(width: 200, height: 100)
-        )
-        #expect(Int(image.extent.width) == 200)
-        #expect(Int(image.extent.height) == 100)
-
-        await rasterizer.shutdown()
     }
 
     @Test("cancelling a queued slotWaiter exits immediately with CancellationError without stealing the released slot")

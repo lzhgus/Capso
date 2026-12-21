@@ -79,25 +79,6 @@ public enum ExportCompositionBuilder {
         )
     }
 
-    /// Computes ordered `CompositionTimelineSlice`s combining optional `timeRange`,
-    /// `trimRegions`, `speedSegments`, and `freezeFrameSegments` by delegating directly
-    /// to `EditorKit.TimelineMap` so editor preview and export share identical timing.
-    public static func computeSlices(
-        sourceDuration: TimeInterval,
-        timeRange: CMTimeRange? = nil,
-        trimRegions: [TrimRegion] = [],
-        speedSegments: [SpeedSegment] = [],
-        freezeFrameSegments: [FreezeFrameSegment] = []
-    ) -> [CompositionTimelineSlice] {
-        buildTimelineMap(
-            sourceDuration: sourceDuration,
-            timeRange: timeRange,
-            trimRegions: trimRegions,
-            speedSegments: speedSegments,
-            freezeFrameSegments: freezeFrameSegments
-        ).slices
-    }
-
     /// Builds a single `AVMutableComposition` + `AVMutableAudioMix` applying all
     /// timeline edits (trims, speed segments, freeze frames) and audio mix settings.
     public static func build(

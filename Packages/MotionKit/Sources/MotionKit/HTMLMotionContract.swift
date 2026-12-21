@@ -279,12 +279,6 @@ public enum HTMLMotionContract: Sendable {
         return defaults
     }
 
-    /// Parses the template HTML and returns its default parameter map.
-    public static func defaultParameters(from html: String) throws -> [String: HTMLParamValue] {
-        let schemas = try parseSchema(from: html)
-        return defaultParameters(from: schemas)
-    }
-
     /// Merges caller-provided overrides onto template defaults from `schemas`.
     public static func mergedParameters(
         _ overrides: [String: HTMLParamValue],
@@ -312,23 +306,6 @@ public enum HTMLMotionContract: Sendable {
         } catch {
             throw HTMLMotionContractError.invalidParameterSerialization(error.localizedDescription)
         }
-    }
-
-    /// Injects an inline `<script>` tag containing `capso-runtime.js` if the caller is
-    /// loading HTML outside a `WKUserContentController` (e.g. standalone preview export).
-    public static func injectRuntime(into html: String) -> String {
-        let scriptTag = "<script id=\"capso-runtime\">\(runtimeScript)</script>"
-        if let headRange = html.range(of: "<head>", options: [.caseInsensitive]) {
-            var copy = html
-            copy.insert(contentsOf: "\n\(scriptTag)\n", at: headRange.upperBound)
-            return copy
-        }
-        if let headCloseRange = html.range(of: "</head>", options: [.caseInsensitive]) {
-            var copy = html
-            copy.insert(contentsOf: "\n\(scriptTag)\n", at: headCloseRange.lowerBound)
-            return copy
-        }
-        return "\(scriptTag)\n\(html)"
     }
 
     // MARK: - Private Parsing Helpers

@@ -708,7 +708,6 @@ final class EditorCoordinator {
     @ObservationIgnored private var triggeredFreezeIDs: Set<UUID> = []
     let playerItem: AVPlayerItem
 
-    @ObservationIgnored private var sortedTrimRegions: [TrimRegion] = []
     @ObservationIgnored private var mergedTrimRanges: [(start: TimeInterval, end: TimeInterval)] = []
     @ObservationIgnored private var isInteractiveTrimEdit = false
     @ObservationIgnored private var hasPendingDeferredCursorRebuild = false
@@ -1253,11 +1252,6 @@ final class EditorCoordinator {
         return project.freezeFrameSegments.first { $0.id == id }
     }
 
-    var selectedSubtitleCue: SubtitleCue? {
-        guard let id = selectedSubtitleCueID else { return nil }
-        return project.subtitleCues.first { $0.id == id }
-    }
-
     func clearSelection() {
         selectedCutRegionID = nil
         selectedEffectSegmentID = nil
@@ -1321,18 +1315,11 @@ final class EditorCoordinator {
         project.markers.removeAll { $0.id == id }
     }
 
-    func updateMarker(id: UUID, label: String) {
-        guard let idx = project.markers.firstIndex(where: { $0.id == id }) else { return }
-        recordUndoSnapshot()
-        project.markers[idx].label = label
-    }
-
     // MARK: - Trim & Cut
 
     private func rebuildTrimCache() {
         rebuildTrimCacheCount += 1
         let sorted = project.trimRegions.sorted { $0.startTime < $1.startTime }
-        sortedTrimRegions = sorted
 
         // Merge overlapping/adjacent trim intervals for O(log R) `skipTrimRegions` queries.
         var merged: [(start: TimeInterval, end: TimeInterval)] = []
@@ -1918,10 +1905,6 @@ final class EditorCoordinator {
         project.effectSegments[index].payload = .blur(payload)
     }
 
-    func setBlurRect(id: UUID, rect: NormalizedRect) {
-        setEffectRect(id: id, rect: rect)
-    }
-
     /// Unified rect updater serving Blur, Spotlight, Sticker, and HTML Overlay regions.
     func setEffectRect(id: UUID, rect: NormalizedRect) {
         guard let index = project.effectSegments.firstIndex(where: { $0.id == id }),
@@ -2364,46 +2347,6 @@ final class EditorCoordinator {
         isSubtitleTextOnlyMutation = true
         project.subtitleCues[idx] = cue
         isSubtitleTextOnlyMutation = false
-    }
-
-    /// Updates a subtitle cue's time bounds, re-sorting only when ordering changes.
-    func updateSubtitleCueTiming(id: UUID, startTime: TimeInterval, endTime: TimeInterval) {
-        guard let idx = subtitleCueIndex(for: id) else { return }
-        let existing = project.subtitleCues[idx]
-        guard existing.startTime != startTime || existing.endTime != endTime else { return }
-        recordUndoSnapshot()
-        var updated = project.subtitleCues
-        updated[idx].startTime = startTime
-        updated[idx].endTime = endTime
-        let needsSort = (idx > 0 && updated[idx - 1].startTime > startTime)
-            || (idx + 1 < updated.count && startTime > updated[idx + 1].startTime)
-        if needsSort {
-            updated.sort { $0.startTime < $1.startTime }
-        }
-        project.subtitleCues = updated
-    }
-
-    func updateSubtitleCue(_ updated: SubtitleCue) {
-        guard let idx = subtitleCueIndex(for: updated.id) else { return }
-        let existing = project.subtitleCues[idx]
-        guard existing != updated else { return }
-
-        let timingChanged = existing.startTime != updated.startTime || existing.endTime != updated.endTime
-        recordUndoSnapshot()
-        if timingChanged {
-            var list = project.subtitleCues
-            list[idx] = updated
-            let needsSort = (idx > 0 && list[idx - 1].startTime > updated.startTime)
-                || (idx + 1 < list.count && updated.startTime > list[idx + 1].startTime)
-            if needsSort {
-                list.sort { $0.startTime < $1.startTime }
-            }
-            project.subtitleCues = list
-        } else {
-            isSubtitleTextOnlyMutation = true
-            project.subtitleCues[idx] = updated
-            isSubtitleTextOnlyMutation = false
-        }
     }
 
     func moveSubtitleCue(id: UUID, to newStart: TimeInterval) {
@@ -3447,7 +3390,6 @@ final class SeekCoalescer {
 
     private(set) var isSeekInProgress = false
     private(set) var pendingRequest: Request?
-    private(set) var activeRequest: Request?
     private(set) var lastRequestedExact = true
     private var generation: UInt64 = 0
 
@@ -3475,13 +3417,11 @@ final class SeekCoalescer {
         generation &+= 1
         isSeekInProgress = false
         pendingRequest = nil
-        activeRequest = nil
         lastRequestedExact = true
     }
 
     private func dispatch(_ request: Request) {
         isSeekInProgress = true
-        activeRequest = request
         pendingRequest = nil
 
         let currentGeneration = generation
@@ -3507,7 +3447,6 @@ final class SeekCoalescer {
         guard completedGeneration == generation else { return }
 
         isSeekInProgress = false
-        activeRequest = nil
         onSeekSettled(request, finished)
 
         if let next = pendingRequest {

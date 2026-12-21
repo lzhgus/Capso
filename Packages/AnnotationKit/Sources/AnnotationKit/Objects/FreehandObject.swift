@@ -100,17 +100,6 @@ public final class FreehandObject: AnnotationObject, @unchecked Sendable {
         self.style = style
     }
 
-    /// Appends `point` when it is at least `minimumDistance` away from the
-    /// previous point (or always when `points` is empty or `minimumDistance <= 0`).
-    /// Updates the smoothed path incrementally in O(1) per point.
-    @discardableResult
-    public func addPoint(
-        _ point: CGPoint,
-        minimumDistance: CGFloat = FreehandObject.defaultMinimumPointDistance
-    ) -> Bool {
-        addPointReturningDirtyRect(point, minimumDistance: minimumDistance) != nil
-    }
-
     /// Appends `point` with distance decimation and returns the affected
     /// image-coordinate dirty rectangle (already padded for stroke width),
     /// or `nil` when the point was decimated.

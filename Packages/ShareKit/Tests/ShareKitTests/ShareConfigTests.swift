@@ -6,16 +6,13 @@ import Foundation
 
 @Suite("ShareConfig")
 struct ShareConfigTests {
-    @Test("composeURL preserves extension and inserts ID")
-    func compose() {
-        let url = ShareConfig.composePublicURL(prefix: "https://share.example.com/", id: "abc1234", ext: "png")
-        #expect(url.absoluteString == "https://share.example.com/abc1234.png")
-    }
+    @Test("publicURL preserves extension and strips trailing slash from prefix")
+    func publicURLNormalization() {
+        let withSlash = ShareConfig(provider: .r2, urlPrefix: "https://share.example.com/", bucket: "capso", fields: ["accountID": "acct"])
+        #expect(withSlash.publicURL(forObjectKey: "abc1234.png").absoluteString == "https://share.example.com/abc1234.png")
 
-    @Test("composeURL handles prefix without trailing slash")
-    func noTrailingSlash() {
-        let url = ShareConfig.composePublicURL(prefix: "https://share.example.com", id: "xyz5678", ext: "mp4")
-        #expect(url.absoluteString == "https://share.example.com/xyz5678.mp4")
+        let withoutSlash = ShareConfig(provider: .r2, urlPrefix: "https://share.example.com", bucket: "capso", fields: ["accountID": "acct"])
+        #expect(withoutSlash.publicURL(forObjectKey: "xyz5678.mp4").absoluteString == "https://share.example.com/xyz5678.mp4")
     }
 
     @Test("normalizePrefix strips trailing slash")

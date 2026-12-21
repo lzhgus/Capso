@@ -247,30 +247,6 @@ public final class TimelineMediaAnalyzer: Sendable {
         return result
     }
 
-    /// Extracts `12...30` evenly-spaced preview thumbnails for the video asset at `url`.
-    public func extractThumbnails(
-        url: URL,
-        count: Int = TimelineMediaAnalysisOptions.defaultThumbnailCount,
-        maxSize: CGSize = CGSize(width: 240, height: 135)
-    ) async throws -> [TimelineThumbnail] {
-        try Task.checkCancellation()
-        let asset = AVURLAsset(url: url)
-        let loadedDuration = try await asset.load(.duration)
-        try Task.checkCancellation()
-        let durationSeconds = loadedDuration.seconds
-        guard durationSeconds.isFinite, durationSeconds > 0 else { return [] }
-        let clampedCount = min(
-            max(count, TimelineMediaAnalysisOptions.minThumbnailCount),
-            TimelineMediaAnalysisOptions.maxThumbnailCount
-        )
-        return try await extractThumbnails(
-            from: asset,
-            duration: durationSeconds,
-            count: clampedCount,
-            maxSize: maxSize
-        )
-    }
-
     /// Extracts `200...400` normalized peak & RMS waveform buckets per audio track for `url`.
     public func extractWaveforms(
         url: URL,

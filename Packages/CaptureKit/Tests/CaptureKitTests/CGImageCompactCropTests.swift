@@ -69,9 +69,10 @@ struct CGImageCompactCropTests {
             let tracked = try makeTrackedParentImage(width: 200, height: 200)
             flag = tracked.flag
             // 40×40 = 1,600 px out of 40,000 px (4% < 50%) -> must compact copy.
-            cropped = CaptureImageProcessing.compactCrop(
-                of: tracked.image,
-                to: CGRect(x: 10, y: 10, width: 40, height: 40)
+            let rawCrop = try #require(tracked.image.cropping(to: CGRect(x: 10, y: 10, width: 40, height: 40)))
+            cropped = CaptureImageProcessing.compactImageIfNeeded(
+                rawCrop,
+                parentPixelArea: tracked.image.width * tracked.image.height
             )
         }
 
@@ -92,9 +93,10 @@ struct CGImageCompactCropTests {
             let tracked = try makeTrackedParentImage(width: 100, height: 100)
             flag = tracked.flag
             // 80×80 = 64% >= 50%, no cursor -> skips copy, retaining parent.
-            cropped = CaptureImageProcessing.compactCrop(
-                of: tracked.image,
-                to: CGRect(x: 0, y: 0, width: 80, height: 80)
+            let rawCrop = try #require(tracked.image.cropping(to: CGRect(x: 0, y: 0, width: 80, height: 80)))
+            cropped = CaptureImageProcessing.compactImageIfNeeded(
+                rawCrop,
+                parentPixelArea: tracked.image.width * tracked.image.height
             )
         }
 
@@ -113,10 +115,11 @@ struct CGImageCompactCropTests {
             colorSpace: p3,
             fillRGBA: (128, 64, 32, 128)
         )
-        let cropped = try #require(CaptureImageProcessing.compactCrop(
-            of: tracked.image,
-            to: CGRect(x: 0, y: 0, width: 20, height: 20)
-        ))
+        let rawCrop = try #require(tracked.image.cropping(to: CGRect(x: 0, y: 0, width: 20, height: 20)))
+        let cropped = CaptureImageProcessing.compactImageIfNeeded(
+            rawCrop,
+            parentPixelArea: tracked.image.width * tracked.image.height
+        )
 
         #expect(cropped.colorSpace?.name == CGColorSpace.displayP3)
         #expect(cropped.alphaInfo == .premultipliedFirst || cropped.alphaInfo == .premultipliedLast)
@@ -171,9 +174,10 @@ struct CGImageCompactCropTests {
             // Even with >= 50% area, presence of cursor triggers single rasterization and releases parent.
             let tracked = try makeTrackedParentImage(width: 100, height: 100, fillRGBA: (200, 0, 0, 255))
             flag = tracked.flag
-            cropped = CaptureImageProcessing.compactCrop(
-                of: tracked.image,
-                to: CGRect(x: 0, y: 0, width: 80, height: 80),
+            let rawCrop = try #require(tracked.image.cropping(to: CGRect(x: 0, y: 0, width: 80, height: 80)))
+            cropped = CaptureImageProcessing.compactImageIfNeeded(
+                rawCrop,
+                parentPixelArea: tracked.image.width * tracked.image.height,
                 cursorOverlay: snapshot
             )
         }

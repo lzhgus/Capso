@@ -1,6 +1,5 @@
 // Packages/EditorKit/Sources/EditorKit/AudioDuckingPlanner.swift
 
-import AVFoundation
 import Foundation
 
 /// A contiguous time interval during which speech activity was detected on the microphone track.
@@ -67,44 +66,6 @@ public struct DuckingPlan: Codable, Sendable, Equatable {
         self.volumeRamps = volumeRamps
         self.baseVolume = baseVolume
         self.duckedVolume = duckedVolume
-    }
-
-    /// Evaluates the piecewise-linear volume curve at `time`.
-    public func volume(at time: TimeInterval) -> Float {
-        guard !volumeRamps.isEmpty, time.isFinite else { return baseVolume }
-
-        for ramp in volumeRamps {
-            if time < ramp.startTime {
-                // Gaps between completed release ramps and the next attack ramp sit at baseVolume.
-                return baseVolume
-            }
-            if time <= ramp.endTime {
-                let span = ramp.endTime - ramp.startTime
-                guard span > 1e-9 else { return ramp.endVolume }
-                let fraction = Float(min(max((time - ramp.startTime) / span, 0), 1))
-                return ramp.startVolume + fraction * (ramp.endVolume - ramp.startVolume)
-            }
-        }
-        return baseVolume
-    }
-
-    /// Applies this plan's base volume and volume ramps to an `AVMutableAudioMixInputParameters`.
-    public func apply(to inputParameters: AVMutableAudioMixInputParameters, timescale: CMTimeScale = 600) {
-        let startsAtZero = volumeRamps.first.map { $0.startTime <= 1e-6 } ?? false
-        if !startsAtZero {
-            inputParameters.setVolume(baseVolume, at: .zero)
-        }
-
-        for ramp in volumeRamps {
-            let start = CMTime(seconds: ramp.startTime, preferredTimescale: timescale)
-            let end = CMTime(seconds: ramp.endTime, preferredTimescale: timescale)
-            guard end > start else { continue }
-            inputParameters.setVolumeRamp(
-                fromStartVolume: ramp.startVolume,
-                toEndVolume: ramp.endVolume,
-                timeRange: CMTimeRange(start: start, end: end)
-            )
-        }
     }
 }
 

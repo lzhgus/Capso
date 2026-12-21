@@ -197,10 +197,6 @@ final class PreferencesViewModel {
         get { read(\.capturePresetsEnabled, from: \.capturePresetsEnabled) }
         set { write(\.capturePresetsEnabled, to: \.capturePresetsEnabled, value: newValue) }
     }
-    var capturePreset: CapturePreset {
-        get { read(\.capturePreset, from: \.capturePreset) }
-        set { write(\.capturePreset, to: \.capturePreset, value: newValue) }
-    }
     var squareCenterLockShortcut: SquareCenterLockShortcut {
         get { read(\.squareCenterLockShortcut, from: \.squareCenterLockShortcut) }
         set { write(\.squareCenterLockShortcut, to: \.squareCenterLockShortcut, value: newValue) }
@@ -211,9 +207,7 @@ final class PreferencesViewModel {
     }
     func removeCustomCapturePreset(at index: Int, matching preset: CapturePreset) {
         withMutation(keyPath: \.customCapturePresets) {
-            withMutation(keyPath: \.capturePreset) {
-                settings.removeCustomCapturePreset(at: index, matching: preset)
-            }
+            settings.removeCustomCapturePreset(at: index, matching: preset)
         }
     }
     var hiddenBuiltinPresets: Set<CapturePreset> {
@@ -244,10 +238,6 @@ final class PreferencesViewModel {
         get { read(\.showKeyPressesWhileRecording, from: \.showKeyPressesWhileRecording) }
         set { write(\.showKeyPressesWhileRecording, to: \.showKeyPressesWhileRecording, value: newValue) }
     }
-    var cursorSmoothing: Bool {
-        get { read(\.cursorSmoothing, from: \.cursorSmoothing) }
-        set { write(\.cursorSmoothing, to: \.cursorSmoothing, value: newValue) }
-    }
     var showCountdown: Bool {
         get { read(\.showCountdown, from: \.showCountdown) }
         set { write(\.showCountdown, to: \.showCountdown, value: newValue) }
@@ -269,10 +259,6 @@ final class PreferencesViewModel {
         get { read(\.recordingAutoCopy, from: \.recordingAutoCopy) }
         set { write(\.recordingAutoCopy, to: \.recordingAutoCopy, value: newValue) }
     }
-    var dimScreenWhileRecording: Bool {
-        get { read(\.dimScreenWhileRecording, from: \.dimScreenWhileRecording) }
-        set { write(\.dimScreenWhileRecording, to: \.dimScreenWhileRecording, value: newValue) }
-    }
     var rememberLastRecordingArea: Bool {
         get { read(\.rememberLastRecordingArea, from: \.rememberLastRecordingArea) }
         set { write(\.rememberLastRecordingArea, to: \.rememberLastRecordingArea, value: newValue) }
@@ -280,22 +266,6 @@ final class PreferencesViewModel {
 
     // MARK: Camera
 
-    var cameraShape: CameraShape {
-        get { read(\.cameraShape, from: \.cameraShape) }
-        set { write(\.cameraShape, to: \.cameraShape, value: newValue) }
-    }
-    var cameraSize: CameraSize {
-        get { read(\.cameraSize, from: \.cameraSize) }
-        set { write(\.cameraSize, to: \.cameraSize, value: newValue) }
-    }
-    var cameraMirror: Bool {
-        get { read(\.cameraMirror, from: \.cameraMirror) }
-        set { write(\.cameraMirror, to: \.cameraMirror, value: newValue) }
-    }
-    var cameraCustomSizePt: Double {
-        get { read(\.cameraCustomSizePt, from: \.cameraCustomSizePt) }
-        set { write(\.cameraCustomSizePt, to: \.cameraCustomSizePt, value: newValue) }
-    }
     var cameraPiPFadeOnHover: Bool {
         get { read(\.cameraPiPFadeOnHover, from: \.cameraPiPFadeOnHover) }
         set { write(\.cameraPiPFadeOnHover, to: \.cameraPiPFadeOnHover, value: newValue) }

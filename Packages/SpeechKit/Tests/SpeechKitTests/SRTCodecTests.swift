@@ -63,22 +63,23 @@ struct SRTCodecTests {
     }
 
     @Test("handles UTF-8 BOM and CRLF line endings cleanly")
-    func bomAndCRLFHandling() throws {
+    func bomAndCRLFHandling() {
         let cues = [
             SubtitleCue(startTime: 0.5, endTime: 1.75, primaryText: "First cue"),
             SubtitleCue(startTime: 2.0, endTime: 3.5, primaryText: "Second cue"),
         ]
 
-        let data = SRTCodec.serializeData(
+        let serialized = SRTCodec.serialize(
             cues,
             options: SRTExportOptions(mode: .primaryOnly, lineEnding: "\r\n", includeBOM: true)
         )
-        #expect(data.starts(with: [0xEF, 0xBB, 0xBF]))
+        #expect(serialized.hasPrefix("\u{FEFF}"))
+        #expect(serialized.contains("\r\n"))
 
-        let decodedFromData = try SRTCodec.parse(data: data)
-        #expect(decodedFromData.count == 2)
-        #expect(decodedFromData[0].primaryText == "First cue")
-        #expect(decodedFromData[1].primaryText == "Second cue")
+        let decoded = SRTCodec.parse(serialized)
+        #expect(decoded.count == 2)
+        #expect(decoded[0].primaryText == "First cue")
+        #expect(decoded[1].primaryText == "Second cue")
 
         let bomString = "\u{FEFF}1\r\n00:00:01,000 --> 00:00:02,500\r\nHello BOM\r\n\r\n"
         let decodedFromString = SRTCodec.parse(bomString)
@@ -125,30 +126,5 @@ struct SRTCodecTests {
         #expect(parsed[1].primaryText == "Cue missing sequence number with dot separator")
         #expect(abs(parsed[1].startTime - 6.25) < 1e-6)
         #expect(abs(parsed[1].endTime - 8.5) < 1e-6)
-    }
-
-    @Test("rejects invalid UTF-8 data with SRTCodecError.invalidUTF8Data")
-    func invalidUTF8Throws() {
-        let badData = Data([0xFF, 0xFE, 0x80, 0x81])
-        #expect(throws: SRTCodecError.invalidUTF8Data) {
-            _ = try SRTCodec.parse(data: badData)
-        }
-    }
-
-    @Test("writes and reads SRT file on disk")
-    func diskRoundTrip() throws {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("capso-srt-test-\(UUID().uuidString)")
-            .appendingPathExtension("srt")
-        defer { try? FileManager.default.removeItem(at: url) }
-
-        let cues = [
-            SubtitleCue(startTime: 1.2, endTime: 3.4, primaryText: "主字幕", secondaryText: "Secondary"),
-        ]
-        try SRTCodec.write(cues, to: url, options: SRTExportOptions(mode: .bilingualStacked, includeBOM: true))
-        let loaded = try SRTCodec.read(from: url, options: SRTImportOptions(parseBilingualLines: true))
-        #expect(loaded.count == 1)
-        #expect(loaded[0].primaryText == "主字幕")
-        #expect(loaded[0].secondaryText == "Secondary")
     }
 }

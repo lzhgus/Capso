@@ -187,17 +187,6 @@ public final class HTMLMotionRasterizer: HTMLFrameRasterizing, Sendable {
         await engine.stats()
     }
 
-    /// Clears the in-memory quantized frame cache and resets statistics.
-    public func clearCache() async {
-        await engine.clearCache()
-    }
-
-    /// Tears down all pooled offscreen `WKWebView` instances and hidden host windows.
-    /// The rasterizer remains reusable for subsequent `renderFrame` calls.
-    public func releaseWebViews() async {
-        await engine.releaseWebViews()
-    }
-
     /// Permanently shuts down the rasterizer, cancelling queued work, tearing down host windows
     /// and WebViews, clearing all caches, and rejecting any subsequent or stale writes.
     public func shutdown() async {
@@ -686,17 +675,6 @@ private final class MainActorRasterEngine {
             cachedFrameCount: frameCache.count,
             cachedBytes: frameCache.currentBytes
         )
-    }
-
-    func clearCache() {
-        cacheEpoch &+= 1
-        ensureCache().clear(resetStats: true)
-        snapshotCount = 0
-    }
-
-    func releaseWebViews() {
-        releaseGeneration &+= 1
-        tearDownSlotsAndWaiters(with: HTMLMotionRasterizerError.webViewReleased)
     }
 
     func shutdown() {

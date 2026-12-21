@@ -1062,8 +1062,8 @@ final class MetalPreviewRendererTests: XCTestCase {
                 CursorEvent(timestamp: 5.0, x: 0.75, y: 0.5, type: .move),
             ]
         )
-        let timeline = CursorSmoother(telemetry: telemetry, config: CursorSmoothingConfig())
-            .buildSmoothedTimeline(fps: 30, duration: 5.0)
+        let timeline = try CursorSmoother(telemetry: telemetry, config: CursorSmoothingConfig())
+            .buildSmoothedTimelineCancellable(fps: 30, duration: 5.0)
 
         renderer.updateCompositor(
             sourceSize: sourceSize,
@@ -1079,10 +1079,18 @@ final class MetalPreviewRendererTests: XCTestCase {
         view.draw()
         renderer.waitUntilRenderedForTesting()
 
-        // Apply right-half crop via updateCropRect: must rebuild ZoomInterpolator so the marker centers.
+        // Apply right-half crop via updateCompositor: must rebuild ZoomInterpolator so the marker centers.
         let rightHalf = NormalizedRect(x: 0.5, y: 0.0, width: 0.5, height: 1.0)
-        XCTAssertTrue(renderer.updateCropRect(rightHalf))
-        XCTAssertFalse(renderer.updateCropRect(rightHalf))
+        XCTAssertTrue(renderer.updateCompositor(
+            sourceSize: sourceSize,
+            backgroundStyle: BackgroundStyle(enabled: false),
+            cropRect: rightHalf
+        ))
+        XCTAssertFalse(renderer.updateCompositor(
+            sourceSize: sourceSize,
+            backgroundStyle: BackgroundStyle(enabled: false),
+            cropRect: rightHalf
+        ))
         view.draw()
         renderer.waitUntilRenderedForTesting()
 

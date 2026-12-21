@@ -18,169 +18,167 @@ struct ProjectUndoStackTests {
         )
     }
 
-    @Test("Basic record, undo, redo, and branching clears redo history")
+    @Test("Basic recordBeforeMutation, undo, redo, and branching clears redo history")
     func basicRecordUndoRedo() throws {
-        let p0 = makeProject(trimEnd: nil)
+        var current = makeProject(trimEnd: nil)
         let p1 = makeProject(trimEnd: 1.0)
         let p2 = makeProject(trimEnd: 2.0)
         let p3 = makeProject(trimEnd: 3.0)
 
-        var stack = ProjectUndoStack(initialState: p0)
+        var stack = ProjectUndoStack()
         #expect(!stack.canUndo)
         #expect(!stack.canRedo)
-        let initialUndo = stack.undo()
-        let initialRedo = stack.redo()
+        let initialUndo = stack.undo(current: current)
+        let initialRedo = stack.redo(current: current)
         #expect(initialUndo == nil)
         #expect(initialRedo == nil)
 
-        stack.record(p1)
-        stack.record(p2)
+        stack.recordBeforeMutation(current)
+        current = p1
+        stack.recordBeforeMutation(current)
+        current = p2
         #expect(stack.canUndo)
         #expect(!stack.canRedo)
-        #expect(stack.undoCount == 2)
-        #expect(stack.current?.trimRegions.first?.endTime == 2.0)
 
-        let rawU1 = stack.undo()
-        let u1 = try #require(rawU1)
-        #expect(u1.trimRegions.first?.endTime == 1.0)
+        let u1 = stack.undo(current: current)
+        current = try #require(u1)
+        #expect(current.trimRegions.first?.endTime == 1.0)
         #expect(stack.canUndo)
         #expect(stack.canRedo)
 
-        let rawU0 = stack.undo()
-        let u0 = try #require(rawU0)
-        #expect(u0.trimRegions.isEmpty)
+        let u0 = stack.undo(current: current)
+        current = try #require(u0)
+        #expect(current.trimRegions.isEmpty)
         #expect(!stack.canUndo)
         #expect(stack.canRedo)
 
-        let rawR1 = stack.redo()
-        let r1 = try #require(rawR1)
-        #expect(r1.trimRegions.first?.endTime == 1.0)
+        let r1 = stack.redo(current: current)
+        current = try #require(r1)
+        #expect(current.trimRegions.first?.endTime == 1.0)
         #expect(stack.canUndo)
         #expect(stack.canRedo)
 
         // Recording a new branch clears redo stack.
-        stack.record(p3)
+        stack.recordBeforeMutation(current)
+        current = p3
         #expect(!stack.canRedo)
-        #expect(stack.redoCount == 0)
-        #expect(stack.current?.trimRegions.first?.endTime == 3.0)
+        #expect(stack.canUndo)
+        let noRedo = stack.redo(current: current)
+        #expect(noRedo == nil)
     }
 
     @Test("Snapshots are immutable value copies unaffected by later caller mutations")
     func snapshotsAreImmutable() throws {
         var working = makeProject(trimEnd: 1.0)
-        var stack = ProjectUndoStack(initialState: working)
+        var stack = ProjectUndoStack()
 
+        stack.recordBeforeMutation(working)
         working.trimRegions = [TrimRegion(startTime: 0, endTime: 4.0)]
-        stack.record(working)
 
         // Mutate caller copy after recording.
-        working.trimRegions = [TrimRegion(startTime: 0, endTime: 9.0)]
+        var mutated = working
+        mutated.trimRegions = [TrimRegion(startTime: 0, endTime: 9.0)]
 
-        #expect(stack.current?.trimRegions.first?.endTime == 4.0)
-        let rawRestored = stack.undo()
+        let rawRestored = stack.undo(current: mutated)
         let restored = try #require(rawRestored)
         #expect(restored.trimRegions.first?.endTime == 1.0)
     }
 
     @Test("Undo stack enforces default 60-entry cap by evicting oldest snapshots")
     func enforcesSixtyEntryCap() throws {
-        let initial = makeProject(duration: 100.0, trimEnd: 0.0)
-        var stack = ProjectUndoStack(initialState: initial)
+        var current = makeProject(duration: 100.0, trimEnd: 0.0)
+        var stack = ProjectUndoStack()
         #expect(stack.capacity == 60)
 
         // Record 75 edits: trimEnd = 1 ... 75.
         for step in 1...75 {
-            stack.record(makeProject(duration: 100.0, trimEnd: TimeInterval(step)))
+            stack.recordBeforeMutation(current)
+            current = makeProject(duration: 100.0, trimEnd: TimeInterval(step))
         }
-
-        #expect(stack.undoCount == 60)
-        #expect(stack.current?.trimRegions.first?.endTime == 75.0)
 
         // Undo exactly 60 times -> should reach step 15 (steps 0..14 were evicted).
-        var lastRestored: RecordingProject?
         for _ in 0..<60 {
-            lastRestored = stack.undo()
-            #expect(lastRestored != nil)
+            let prev = stack.undo(current: current)
+            current = try #require(prev)
         }
-        let oldestRemaining = try #require(lastRestored)
-        #expect(oldestRemaining.trimRegions.first?.endTime == 15.0)
+        #expect(current.trimRegions.first?.endTime == 15.0)
         #expect(!stack.canUndo)
-        let exhausted = stack.undo()
+        let exhausted = stack.undo(current: current)
         #expect(exhausted == nil)
-        #expect(stack.redoCount == 60)
+
+        // Redo all 60 steps back to 75.
+        for _ in 0..<60 {
+            let next = stack.redo(current: current)
+            current = try #require(next)
+        }
+        #expect(current.trimRegions.first?.endTime == 75.0)
+        #expect(!stack.canRedo)
     }
 
     @Test("Coalesced drag gesture collapses many intermediate edits into a single undo step")
     func coalescedDragGesture() throws {
-        let baseline = makeProject(trimEnd: 1.0)
-        var stack = ProjectUndoStack(initialState: baseline)
+        var current = makeProject(trimEnd: 1.0)
+        var stack = ProjectUndoStack()
 
         // Record one prior step so redo clearing can also be verified.
-        stack.record(makeProject(trimEnd: 2.0))
-        _ = stack.undo()
+        stack.recordBeforeMutation(current)
+        current = makeProject(trimEnd: 2.0)
+        let priorUndo = stack.undo(current: current)
+        current = try #require(priorUndo)
         #expect(stack.canRedo)
 
-        stack.beginCoalescedEdit()
+        stack.beginCoalescedEdit(current)
         #expect(stack.isCoalescing)
 
         // Nested beginCoalescedEdit must not overwrite the original baseline.
-        stack.beginCoalescedEdit()
+        stack.beginCoalescedEdit(makeProject(trimEnd: 9.9))
 
         for frame in 1...30 {
-            stack.record(makeProject(trimEnd: 1.0 + Double(frame) * 0.1))
+            stack.recordBeforeMutation(current)
+            current = makeProject(trimEnd: 1.0 + Double(frame) * 0.1)
         }
-        // Still no extra entries pushed while dragging.
-        #expect(stack.undoCount == 0)
 
-        let finalDragState = makeProject(trimEnd: 4.5)
-        stack.commitCoalescedEdit(finalDragState)
+        current = makeProject(trimEnd: 4.5)
+        stack.commitCoalescedEdit(changed: true)
 
         #expect(!stack.isCoalescing)
-        #expect(stack.undoCount == 1)
         #expect(!stack.canRedo)
-        #expect(stack.current?.trimRegions.first?.endTime == 4.5)
 
-        let rawUndone = stack.undo()
-        let undone = try #require(rawUndone)
-        #expect(undone.trimRegions.first?.endTime == 1.0)
+        let rawUndone = stack.undo(current: current)
+        current = try #require(rawUndone)
+        #expect(current.trimRegions.first?.endTime == 1.0)
         #expect(!stack.canUndo)
 
-        let rawRedone = stack.redo()
-        let redone = try #require(rawRedone)
-        #expect(redone.trimRegions.first?.endTime == 4.5)
+        let rawRedone = stack.redo(current: current)
+        current = try #require(rawRedone)
+        #expect(current.trimRegions.first?.endTime == 4.5)
     }
 
-    @Test("Cancel coalesced edit restores baseline without altering history, and empty/reset/clear work")
-    func cancelResetAndEmptyInit() throws {
+    @Test("Cancel coalesced edit restores baseline without altering history")
+    func cancelCoalescedEditRestoresBaseline() throws {
         var stack = ProjectUndoStack()
-        #expect(stack.current == nil)
         #expect(!stack.canUndo)
+        let emptyCancel = stack.cancelCoalescedEdit()
+        #expect(emptyCancel == nil)
 
         let p0 = makeProject(trimEnd: 1.0)
-        let p1 = makeProject(trimEnd: 2.0)
-        stack.record(p0)
-        #expect(!stack.canUndo) // first snapshot seeds current
-        stack.record(p1)
-        #expect(stack.undoCount == 1)
+        var current = p0
+        stack.recordBeforeMutation(current)
+        current = makeProject(trimEnd: 2.0)
+        #expect(stack.canUndo)
 
-        stack.beginCoalescedEdit()
-        stack.record(makeProject(trimEnd: 6.0))
+        stack.beginCoalescedEdit(current)
+        current = makeProject(trimEnd: 6.0)
         let rawCancelled = stack.cancelCoalescedEdit()
         let cancelled = try #require(rawCancelled)
         #expect(!stack.isCoalescing)
         #expect(cancelled.trimRegions.first?.endTime == 2.0)
-        #expect(stack.undoCount == 1)
 
-        // commitCoalescedEdit without begin falls back to record
-        stack.commitCoalescedEdit(makeProject(trimEnd: 5.0))
-        #expect(stack.undoCount == 2)
-
-        stack.reset(to: p0)
-        #expect(stack.undoCount == 0 && stack.redoCount == 0)
-        #expect(stack.current?.trimRegions.first?.endTime == 1.0)
-
-        stack.clear()
-        #expect(stack.current == nil && !stack.canUndo && !stack.canRedo)
+        // Prior undo entry remains intact.
+        let rawUndone = stack.undo(current: cancelled)
+        let undone = try #require(rawUndone)
+        #expect(undone.trimRegions.first?.endTime == 1.0)
+        #expect(!stack.canUndo)
     }
 
     @Test("recordBeforeMutation, coalesced baseline editing, and external-current undo/redo")
@@ -207,7 +205,7 @@ struct ProjectUndoStackTests {
         stack.recordBeforeMutation(current)
         current.backgroundStyle.padding = 30
 
-        #expect(stack.undoCount == 2)
+        #expect(stack.canUndo)
         #expect(!stack.canRedo)
 
         let undone1 = stack.undo(current: current)
@@ -228,7 +226,6 @@ struct ProjectUndoStackTests {
         current.backgroundStyle.padding = 45
         stack.commitCoalescedEdit(changed: true)
 
-        #expect(stack.undoCount == 3)
         let undone2 = stack.undo(current: current)
         current = try #require(undone2)
         #expect(current.backgroundStyle.padding == 30)
@@ -236,14 +233,18 @@ struct ProjectUndoStackTests {
         // Unchanged coalesced edit pushes no entry
         stack.beginCoalescedEdit(current)
         stack.commitCoalescedEdit(changed: false)
-        #expect(stack.undoCount == 2)
 
         // Capacity eviction (capacity = 3)
         for step in 1...5 {
             stack.recordBeforeMutation(current)
             current.backgroundStyle.padding = Double(50 + step)
         }
-        #expect(stack.undoCount == 3)
+        var undoSteps = 0
+        while let prev = stack.undo(current: current) {
+            current = prev
+            undoSteps += 1
+        }
+        #expect(undoSteps == 3)
     }
 
     @Test("Mid-drag undo(current:) restores coalescingBaseline consistently with canUndo")
@@ -283,7 +284,7 @@ struct ProjectUndoStackTests {
         let redoneMidDrag = stack.redo(current: current)
         current = try #require(redoneMidDrag)
         #expect(current.backgroundStyle.padding == 42)
-        #expect(stack.undoCount == 1)
+        #expect(stack.canUndo)
 
         // 2. Active coalesced edit where current has NOT changed falls back to stack undo.
         stack.beginCoalescedEdit(current)
@@ -293,7 +294,7 @@ struct ProjectUndoStackTests {
         #expect(!stack.isCoalescing)
         #expect(current.backgroundStyle.padding == 10)
         #expect(!stack.canUndo)
-        #expect(stack.redoCount == 1)
+        #expect(stack.canRedo)
 
         // 3. Diverged mid-drag undo(current:) replaces stale pre-drag redo history instead of appending.
         stack.beginCoalescedEdit(current)
@@ -301,28 +302,11 @@ struct ProjectUndoStackTests {
         let restoredAfterStaleRedo = stack.undo(current: current)
         current = try #require(restoredAfterStaleRedo)
         #expect(current.backgroundStyle.padding == 10)
-        #expect(stack.redoCount == 1)
+        #expect(stack.canRedo)
 
         let redoneNewBranch = stack.redo(current: current)
         current = try #require(redoneNewBranch)
         #expect(current.backgroundStyle.padding == 77)
         #expect(!stack.canRedo)
-
-        // 4. Diverged mid-drag undo() (internal-current API) also replaces stale pre-drag redo history.
-        var internalStack = ProjectUndoStack(initialState: makePadded(10, id: projectID))
-        internalStack.record(makePadded(20, id: projectID))
-        _ = internalStack.undo()
-        #expect(internalStack.redoCount == 1)
-
-        internalStack.beginCoalescedEdit()
-        internalStack.record(makePadded(88, id: projectID))
-        let rawInternalUndone = internalStack.undo()
-        let internalUndone = try #require(rawInternalUndone)
-        #expect(internalUndone.backgroundStyle.padding == 10)
-        #expect(internalStack.redoCount == 1)
-        let rawInternalRedone = internalStack.redo()
-        let internalRedone = try #require(rawInternalRedone)
-        #expect(internalRedone.backgroundStyle.padding == 88)
-        #expect(!internalStack.canRedo)
     }
 }

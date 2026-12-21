@@ -76,15 +76,6 @@ public enum KeystrokeFormatter {
         public var isCommand: Bool {
             modifierFlags.contains(.control) || modifierFlags.contains(.command)
         }
-
-        public var isModified: Bool {
-            !modifierFlags.intersection([.control, .command, .option, .shift]).isEmpty
-        }
-    }
-
-    public static func displayString(for event: NSEvent) -> String? {
-        guard event.type == .keyDown, !event.isARepeat else { return nil }
-        return displayString(for: Keystroke(event: event))
     }
 
     public static func displayString(for keystroke: Keystroke) -> String? {

@@ -87,10 +87,6 @@ public final class SubtitleRenderer: Sendable {
         self.cache = BoundedCache(maxEntries: maxCacheEntries, maxCost: maxCacheCostBytes)
     }
 
-    public func clearCache() {
-        cache.clear()
-    }
-
     public func shrinkCache(toCostBytes maxBytes: Int = 0) {
         cache.trim(toCost: maxBytes)
     }

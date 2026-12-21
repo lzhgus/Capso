@@ -312,13 +312,6 @@ struct LocalSpeechTranscriberTests {
         #expect(mixPeak > -20)     // Mixed includes the mic tone
     }
 
-    @Test("supportedLocales exposes non-empty macOS locale catalog with on-device metadata")
-    func supportedLocalesMetadata() {
-        let locales = LocalSpeechTranscriber.supportedLocales(displayLocale: Locale(identifier: "en_US"))
-        #expect(!locales.isEmpty)
-        #expect(locales.allSatisfy { !$0.identifier.isEmpty && !$0.displayName.isEmpty })
-    }
-
     @Test("normalizedSpeechLocaleID maps macOS locale identifiers to curated BCP-47 picker options")
     func normalizedSpeechLocaleIDMapping() {
         let availableIDs = LocalSpeechTranscriber.speechLocaleOptions.map(\.id)

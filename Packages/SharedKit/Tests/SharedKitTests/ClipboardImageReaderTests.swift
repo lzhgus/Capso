@@ -8,7 +8,7 @@ struct ClipboardImageReaderTests {
     func readsImageObjects() throws {
         let pasteboard = makePasteboard()
         let image = try makeImage(width: 7, height: 5)
-        pasteboard.writeObjects([ImageUtilities.nsImage(from: image)])
+        pasteboard.writeObjects([NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))])
 
         let result = try #require(ClipboardImageReader.image(from: pasteboard))
 
@@ -48,7 +48,7 @@ struct ClipboardImageReaderTests {
         // Clipboard A contains corrupted PNG data.
         pasteboard.setData(Data([0x00, 0x01, 0x02, 0x03]), forType: .png)
         let imageB = try makeImage(width: 15, height: 11)
-        let imageBNS = ImageUtilities.nsImage(from: imageB)
+        let imageBNS = NSImage(cgImage: imageB, size: NSSize(width: imageB.width, height: imageB.height))
         nonisolated(unsafe) let targetPasteboard = pasteboard
 
         let result = await ClipboardImageReader.imageAsync(

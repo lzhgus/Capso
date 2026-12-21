@@ -28,15 +28,6 @@ public struct ShareConfig: Sendable {
     public let bucket: String
     public let fields: [String: String]
 
-    public init(provider: ShareProvider, urlPrefix: String, accountID: String, bucket: String) {
-        self.init(
-            provider: provider,
-            urlPrefix: urlPrefix,
-            bucket: bucket,
-            fields: ["accountID": accountID]
-        )
-    }
-
     public init(provider: ShareProvider, urlPrefix: String, bucket: String, fields: [String: String]) {
         self.provider = provider
         self.urlPrefix = ShareConfig.normalizePrefix(urlPrefix)
@@ -93,16 +84,6 @@ public struct ShareConfig: Sendable {
         // `urlPrefix` is validated via `validatePrefix`; this only guards against
         // an unexpectedly unparseable encoded key.
         return URL(string: urlPrefix) ?? URL(fileURLWithPath: "/")
-    }
-
-    /// Compose a public URL from a prefix, ID, and file extension.
-    /// - Precondition: `prefix` has passed `validatePrefix(_:)`.
-    public static func composePublicURL(prefix: String, id: String, ext: String) -> URL {
-        let normalized = normalizePrefix(prefix)
-        if let url = URL(string: "\(normalized)/\(id).\(ext)") {
-            return url
-        }
-        return URL(string: normalized) ?? URL(fileURLWithPath: "/")
     }
 
     public static func normalizePrefix(_ prefix: String) -> String {

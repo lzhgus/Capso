@@ -88,13 +88,13 @@ struct RecordingClipboardTests {
 
 @Suite("RecordingClipboardState")
 struct RecordingClipboardStateTests {
-    @Test("reuses a finished automatic copy")
-    func reusesFinishedAutomaticCopy() {
-        var state = RecordingClipboardState()
-        #expect(!state.canReuseAutomaticCopy)
+    @Test("tracks copied file URL")
+    func tracksCopiedFileURL() {
+        let empty = RecordingClipboardState()
+        #expect(empty.copiedFileURL == nil)
 
-        state.markCopied(URL(fileURLWithPath: "/tmp/capso_clipboard.mp4"))
-        #expect(state.canReuseAutomaticCopy)
-        #expect(state.copiedFileURL?.lastPathComponent == "capso_clipboard.mp4")
+        let url = URL(fileURLWithPath: "/tmp/capso_clipboard.mp4")
+        let copied = RecordingClipboardState(copiedFileURL: url)
+        #expect(copied.copiedFileURL == url)
     }
 }

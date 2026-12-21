@@ -63,28 +63,6 @@ public struct ScenePreset: Codable, Sendable, Identifiable, Equatable, Hashable 
         project.aspectRatio = aspectRatio
     }
 
-    /// Returns `true` when the project's visual settings match this preset.
-    public func matches(_ project: RecordingProject) -> Bool {
-        project.backgroundStyle == backgroundStyle &&
-            project.deviceFrame == deviceFrame &&
-            project.aspectRatio == aspectRatio
-    }
-
-    // MARK: - Custom Preset Serialization Helpers
-
-    /// Encodes an array of custom user presets into JSON `Data` blobs (matching `AppSettings.customScenePresets`).
-    public static func encodeCustomPresets(_ presets: [ScenePreset]) -> [Data] {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        return presets.compactMap { try? encoder.encode($0) }
-    }
-
-    /// Decodes persisted JSON `Data` blobs into custom user presets, skipping malformed entries.
-    public static func decodeCustomPresets(_ data: [Data]) -> [ScenePreset] {
-        let decoder = JSONDecoder()
-        return data.compactMap { try? decoder.decode(ScenePreset.self, from: $0) }
-    }
-
     // MARK: - Curated Built-in Presets
 
     /// Minimal warm off-white card with gentle shadow and natural auto aspect ratio.

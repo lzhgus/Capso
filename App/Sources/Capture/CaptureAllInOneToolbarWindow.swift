@@ -1408,7 +1408,7 @@ final class AllInOneSelectionOverlayView: NSView {
         outerBorderLayer.contentsScale = scale
         if !outerHidden, cachedOuterShadowSize != outerFrame.size {
             cachedOuterShadowSize = outerFrame.size
-            outerBorderLayer.shadowPath = Self.hollowFrameShadowPath(
+            outerBorderLayer.shadowPath = CaptureOverlayView.hollowFrameShadowPath(
                 for: CGRect(origin: .zero, size: outerFrame.size),
                 borderWidth: borderWidth
             )
@@ -1416,27 +1416,6 @@ final class AllInOneSelectionOverlayView: NSView {
 
         syncDimensionHUDLayers(selectionRect: rect, backingScale: backingScale)
         syncHandleLayers(rect: rect, backingScale: backingScale)
-    }
-
-    private static func hollowFrameShadowPath(for localBounds: CGRect, borderWidth: CGFloat) -> CGPath {
-        let inner = localBounds.insetBy(dx: borderWidth, dy: borderWidth)
-        if inner.width <= 0 || inner.height <= 0 {
-            return CGPath(rect: localBounds, transform: nil)
-        }
-        let path = CGMutablePath()
-        // Outer rect (CCW)
-        path.move(to: CGPoint(x: localBounds.minX, y: localBounds.minY))
-        path.addLine(to: CGPoint(x: localBounds.maxX, y: localBounds.minY))
-        path.addLine(to: CGPoint(x: localBounds.maxX, y: localBounds.maxY))
-        path.addLine(to: CGPoint(x: localBounds.minX, y: localBounds.maxY))
-        path.closeSubpath()
-        // Inner rect (CW) so CALayer's non-zero shadow fill leaves the interior unshadowed
-        path.move(to: CGPoint(x: inner.minX, y: inner.minY))
-        path.addLine(to: CGPoint(x: inner.minX, y: inner.maxY))
-        path.addLine(to: CGPoint(x: inner.maxX, y: inner.maxY))
-        path.addLine(to: CGPoint(x: inner.maxX, y: inner.minY))
-        path.closeSubpath()
-        return path
     }
 
     override func updateTrackingAreas() {

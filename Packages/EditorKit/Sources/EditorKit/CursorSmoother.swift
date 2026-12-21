@@ -91,14 +91,6 @@ public struct SortedCursorTelemetry: Sendable {
         self.events = sortedEvents
     }
 
-    public var telemetryData: CursorTelemetryData {
-        CursorTelemetryData(
-            recordingAreaWidth: recordingAreaWidth,
-            recordingAreaHeight: recordingAreaHeight,
-            events: events
-        )
-    }
-
     public static func isSortedByTimestamp(_ events: [CursorEvent]) -> Bool {
         guard events.count > 1 else { return true }
         for index in 1..<events.count {
@@ -203,33 +195,16 @@ public final class CursorSmoother: Sendable {
         )
     }
 
-    // MARK: - Click events
-
-    /// Returns all click events (`.leftClick` or `.rightClick`) from the telemetry data.
-    public func clickEvents() -> [CursorEvent] {
-        events.filter { $0.type == .leftClick || $0.type == .rightClick }
-    }
-
     // MARK: - Smoothed timeline
 
     private static let cancellationCheckStride = 512
 
     /// Precomputes a `SmoothedCursorTimeline` by stepping through the recording at `1/fps`
-    /// intervals and feeding the raw position as the target into a `Spring2D` simulator.
+    /// intervals and feeding the raw position as the target into a `Spring2D` simulator,
+    /// periodically polling `isCancelled` (defaults to `Task.isCancelled`) and throwing
+    /// `CancellationError` promptly.
     ///
     /// When `config.enabled == false`, the raw positions are stored directly (no lag).
-    ///
-    /// - Parameters:
-    ///   - fps: Sample rate for the output timeline (e.g. 60).
-    ///   - duration: Total duration of the recording in seconds.
-    /// - Returns: A `SmoothedCursorTimeline` ready for real-time or export playback.
-    public func buildSmoothedTimeline(fps: Double, duration: TimeInterval) -> SmoothedCursorTimeline {
-        buildSmoothedTimelineInternal(fps: fps, duration: duration, isCancelled: { false })
-            ?? SmoothedCursorTimeline(xs: [], ys: [], sampleInterval: 1.0 / max(1.0, fps), duration: max(0, duration))
-    }
-
-    /// Cancellable counterpart to `buildSmoothedTimeline(fps:duration:)` that periodically polls
-    /// `isCancelled` (defaults to `Task.isCancelled`) and throws `CancellationError` promptly.
     public func buildSmoothedTimelineCancellable(
         fps: Double,
         duration: TimeInterval,
@@ -335,261 +310,10 @@ public final class CursorSmoother: Sendable {
 
     // MARK: - Cross-cut smoothed timelines
 
-    /// Precomputes an output-time `SmoothedCursorTimeline` aligned to `timelineMap`
-    /// (`0 ... timelineMap.outputDuration`), smoothing each continuous kept run independently
-    /// and bridging cut seams with a smooth cubic Hermite transition (`cutTransitionDuration`,
-    /// default 180 ms) so the cursor never teleports harshly across cuts.
-    ///
-    /// Speed changes and freeze frames in `timelineMap` are honored directly: during freeze
-    /// frames, source time stays pinned so the cursor remains steady.
-    public func buildSmoothedTimeline(
-        fps: Double,
-        timelineMap: TimelineMap,
-        cutTransitionDuration: TimeInterval = CursorSmoother.defaultCutTransitionDuration
-    ) -> SmoothedCursorTimeline {
-        buildSmoothedTimelineInternal(
-            fps: fps,
-            timelineMap: timelineMap,
-            cutTransitionDuration: cutTransitionDuration,
-            isCancelled: { false }
-        ) ?? SmoothedCursorTimeline(xs: [], ys: [], sampleInterval: 1.0 / max(1.0, fps), duration: 0)
-    }
-
-    /// Cancellable counterpart to `buildSmoothedTimeline(fps:timelineMap:cutTransitionDuration:)`.
-    public func buildSmoothedTimelineCancellable(
-        fps: Double,
-        timelineMap: TimelineMap,
-        cutTransitionDuration: TimeInterval = CursorSmoother.defaultCutTransitionDuration,
-        isCancelled: () -> Bool = { Task.isCancelled }
-    ) throws -> SmoothedCursorTimeline {
-        guard let timeline = buildSmoothedTimelineInternal(
-            fps: fps,
-            timelineMap: timelineMap,
-            cutTransitionDuration: cutTransitionDuration,
-            isCancelled: isCancelled
-        ) else {
-            throw CancellationError()
-        }
-        return timeline
-    }
-
-    private func buildSmoothedTimelineInternal(
-        fps: Double,
-        timelineMap: TimelineMap,
-        cutTransitionDuration: TimeInterval,
-        isCancelled: () -> Bool
-    ) -> SmoothedCursorTimeline? {
-        if isCancelled() { return nil }
-        guard fps > 0 else {
-            return SmoothedCursorTimeline(xs: [], ys: [], sampleInterval: 1.0 / 60.0, duration: 0)
-        }
-        let dt = 1.0 / fps
-        let outputDuration = timelineMap.outputDuration
-        guard outputDuration > 0, !timelineMap.slices.isEmpty else {
-            return SmoothedCursorTimeline(xs: [], ys: [], sampleInterval: dt, duration: 0)
-        }
-
-        if timelineMap.isIdentity {
-            return buildSmoothedTimelineInternal(fps: fps, duration: outputDuration, isCancelled: isCancelled)
-        }
-
-        let runs = Self.contiguousRuns(from: timelineMap.slices)
-        guard !runs.isEmpty else {
-            return SmoothedCursorTimeline(xs: [], ys: [], sampleInterval: dt, duration: 0)
-        }
-
-        let totalCount = Int((outputDuration / dt).rounded(.down)) + 1
-        var xs = [Double](repeating: 0, count: totalCount)
-        var ys = [Double](repeating: 0, count: totalCount)
-
-        // Smooth each continuous run in output time without leaking across cut boundaries.
-        struct SmoothedRun {
-            let outputStart: TimeInterval
-            let outputEnd: TimeInterval
-            let timeline: SmoothedCursorTimeline
-
-            func position(atOutputTime outputTime: TimeInterval) -> (x: Double, y: Double) {
-                timeline.position(at: outputTime - outputStart)
-            }
-        }
-
-        var smoothedRuns: [SmoothedRun] = []
-        smoothedRuns.reserveCapacity(runs.count)
-
-        let events = self.events
-        var eventCursor = 0
-
-        @inline(__always)
-        func monotonicRawPosition(at time: TimeInterval) -> (x: Double, y: Double) {
-            guard !events.isEmpty else { return (0, 0) }
-            if events.count == 1 || time <= events[0].timestamp {
-                return (events[0].x, events[0].y)
-            }
-            let lastIndex = events.count - 1
-            if time >= events[lastIndex].timestamp {
-                return (events[lastIndex].x, events[lastIndex].y)
-            }
-            if events[eventCursor].timestamp > time {
-                // Non-monotonic fallback (should not happen across sorted runs, kept defensive).
-                return rawPosition(at: time)
-            }
-            while eventCursor + 1 < lastIndex && events[eventCursor + 1].timestamp <= time {
-                eventCursor += 1
-            }
-            let before = events[eventCursor]
-            let after = events[eventCursor + 1]
-            let span = after.timestamp - before.timestamp
-            guard span > 0, span <= Self.maxInterpolationGap else {
-                return (before.x, before.y)
-            }
-            let t = (time - before.timestamp) / span
-            return (
-                before.x + t * (after.x - before.x),
-                before.y + t * (after.y - before.y)
-            )
-        }
-
-        for run in runs {
-            if isCancelled() { return nil }
-            let runDuration = max(0, run.outputEnd - run.outputStart)
-            let runCount = max(1, Int((runDuration / dt).rounded(.down)) + 1)
-            var runXs = [Double](repeating: 0, count: runCount)
-            var runYs = [Double](repeating: 0, count: runCount)
-            var sliceCursor = 0
-
-            for i in 0..<runCount {
-                if (i & (Self.cancellationCheckStride - 1)) == 0, isCancelled() { return nil }
-                let outT = min(run.outputEnd, run.outputStart + Double(i) * dt)
-                let srcT = run.sourceTime(forOutputTime: outT, sliceCursor: &sliceCursor)
-                let raw = monotonicRawPosition(at: srcT)
-                runXs[i] = raw.x
-                runYs[i] = raw.y
-            }
-
-            if config.enabled {
-                guard applyZeroPhaseSpring(xs: &runXs, ys: &runYs, dt: dt, isCancelled: isCancelled) else {
-                    return nil
-                }
-            }
-
-            let runTimeline = SmoothedCursorTimeline(
-                xs: runXs,
-                ys: runYs,
-                sampleInterval: dt,
-                duration: runDuration
-            )
-            smoothedRuns.append(SmoothedRun(
-                outputStart: run.outputStart,
-                outputEnd: run.outputEnd,
-                timeline: runTimeline
-            ))
-        }
-
-        // Sample the assembled output timeline from the per-run smoothed curves.
-        var activeRunIndex = 0
-        for i in 0..<totalCount {
-            if (i & (Self.cancellationCheckStride - 1)) == 0, isCancelled() { return nil }
-            let outT = min(outputDuration, Double(i) * dt)
-            while activeRunIndex + 1 < smoothedRuns.count && outT >= smoothedRuns[activeRunIndex].outputEnd - 1e-9 {
-                activeRunIndex += 1
-            }
-            let pos = smoothedRuns[activeRunIndex].position(atOutputTime: outT)
-            xs[i] = pos.x
-            ys[i] = pos.y
-        }
-
-        // Apply cubic Hermite bridges across interior cut seams when smoothing is enabled.
-        let transitionWindow = max(0, cutTransitionDuration)
-        if config.enabled, transitionWindow > 1e-6, smoothedRuns.count > 1 {
-            let halfWindow = transitionWindow * 0.5
-            for seamIndex in 0..<(smoothedRuns.count - 1) {
-                if isCancelled() { return nil }
-                let leftRun = smoothedRuns[seamIndex]
-                let rightRun = smoothedRuns[seamIndex + 1]
-                let seamTime = leftRun.outputEnd
-
-                let leftLen = max(0, leftRun.outputEnd - leftRun.outputStart)
-                let rightLen = max(0, rightRun.outputEnd - rightRun.outputStart)
-                let leftMax = seamIndex > 0 ? leftLen * 0.5 : leftLen
-                let rightMax = (seamIndex + 1 < smoothedRuns.count - 1) ? rightLen * 0.5 : rightLen
-
-                let leftSpan = min(halfWindow, leftMax)
-                let rightSpan = min(halfWindow, rightMax)
-                let span = leftSpan + rightSpan
-                guard span > 1e-6 else { continue }
-
-                let t0 = seamTime - leftSpan
-                let t1 = seamTime + rightSpan
-
-                let p0 = leftRun.position(atOutputTime: t0)
-                let p1 = rightRun.position(atOutputTime: t1)
-
-                let v0 = Self.backwardVelocity(
-                    at: t0,
-                    minTime: leftRun.outputStart,
-                    dt: dt,
-                    sample: leftRun.position(atOutputTime:)
-                )
-                let v1 = Self.forwardVelocity(
-                    at: t1,
-                    maxTime: rightRun.outputEnd,
-                    dt: dt,
-                    sample: rightRun.position(atOutputTime:)
-                )
-
-                let m0x = Self.clampedTangent(velocity: v0.x, span: span, delta: p1.x - p0.x)
-                let m0y = Self.clampedTangent(velocity: v0.y, span: span, delta: p1.y - p0.y)
-                let m1x = Self.clampedTangent(velocity: v1.x, span: span, delta: p1.x - p0.x)
-                let m1y = Self.clampedTangent(velocity: v1.y, span: span, delta: p1.y - p0.y)
-
-                let startIdx = max(0, Int((t0 / dt).rounded(.up)))
-                let endIdx = min(totalCount - 1, Int((t1 / dt).rounded(.down)))
-                guard startIdx <= endIdx else { continue }
-
-                for idx in startIdx...endIdx {
-                    let t = Double(idx) * dt
-                    let u = min(max((t - t0) / span, 0), 1)
-                    xs[idx] = Self.evaluateHermite(u: u, p0: p0.x, m0: m0x, p1: p1.x, m1: m1x)
-                    ys[idx] = Self.evaluateHermite(u: u, p0: p0.y, m0: m0y, p1: p1.y, m1: m1y)
-                }
-            }
-        }
-
-        if isCancelled() { return nil }
-
-        return SmoothedCursorTimeline(
-            xs: xs,
-            ys: ys,
-            sampleInterval: dt,
-            duration: outputDuration
-        )
-    }
-
     /// Precomputes a source-time `SmoothedCursorTimeline` (`0 ... duration`) aware of
     /// `keptRanges`, smoothing each kept range independently and bridging every cut seam
     /// `(kept[k].end -> kept[k+1].start)` over `cutTransitionDuration` (default 180 ms) so
     /// jumping across a cut during source-time playback preserves position and velocity continuity.
-    public func buildSmoothedTimeline(
-        fps: Double,
-        duration: TimeInterval,
-        keptRanges: [TrimRegion.TimeRange],
-        cutTransitionDuration: TimeInterval = CursorSmoother.defaultCutTransitionDuration
-    ) -> SmoothedCursorTimeline {
-        buildSmoothedTimelineInternal(
-            fps: fps,
-            duration: duration,
-            keptRanges: keptRanges,
-            cutTransitionDuration: cutTransitionDuration,
-            isCancelled: { false }
-        ) ?? SmoothedCursorTimeline(
-            xs: [],
-            ys: [],
-            sampleInterval: fps > 0 ? 1.0 / fps : 1.0 / 60.0,
-            duration: max(0, duration)
-        )
-    }
-
-    /// Cancellable counterpart to `buildSmoothedTimeline(fps:duration:keptRanges:cutTransitionDuration:)`.
     public func buildSmoothedTimelineCancellable(
         fps: Double,
         duration: TimeInterval,
@@ -845,66 +569,6 @@ public final class CursorSmoother: Sendable {
     }
 
     // MARK: - Private smoothing helpers
-
-    private struct ContiguousSliceRun {
-        let slices: [CompositionTimelineSlice]
-        let outputStart: TimeInterval
-        let outputEnd: TimeInterval
-
-        func sourceTime(forOutputTime outputTime: TimeInterval, sliceCursor: inout Int) -> TimeInterval {
-            let clamped = min(max(outputTime, outputStart), outputEnd)
-            guard !slices.isEmpty else { return 0 }
-            if clamped >= outputEnd {
-                let last = slices[slices.count - 1]
-                return last.kind == .freezeFrame ? last.sourceStart : last.sourceEnd
-            }
-            if sliceCursor >= slices.count || (sliceCursor > 0 && clamped < slices[sliceCursor].outputStart - 1e-9) {
-                sliceCursor = 0
-            }
-            while sliceCursor + 1 < slices.count && clamped > slices[sliceCursor].outputEnd + 1e-9 {
-                sliceCursor += 1
-            }
-            let slice = slices[sliceCursor]
-            if clamped <= slice.outputEnd + 1e-9 {
-                if slice.kind == .freezeFrame {
-                    return slice.sourceStart
-                }
-                let localOut = max(0, clamped - slice.outputStart)
-                return min(slice.sourceEnd, slice.sourceStart + localOut * slice.rate)
-            }
-            let last = slices[slices.count - 1]
-            return last.kind == .freezeFrame ? last.sourceStart : last.sourceEnd
-        }
-    }
-
-    private static func contiguousRuns(from slices: [CompositionTimelineSlice]) -> [ContiguousSliceRun] {
-        guard !slices.isEmpty else { return [] }
-        var runs: [ContiguousSliceRun] = []
-        var current: [CompositionTimelineSlice] = [slices[0]]
-
-        for slice in slices.dropFirst() {
-            let prev = current[current.count - 1]
-            if slice.sourceStart - prev.sourceEnd > 1e-9 {
-                runs.append(ContiguousSliceRun(
-                    slices: current,
-                    outputStart: current[0].outputStart,
-                    outputEnd: prev.outputEnd
-                ))
-                current = [slice]
-            } else {
-                current.append(slice)
-            }
-        }
-
-        if let first = current.first, let last = current.last {
-            runs.append(ContiguousSliceRun(
-                slices: current,
-                outputStart: first.outputStart,
-                outputEnd: last.outputEnd
-            ))
-        }
-        return runs
-    }
 
     private func applyZeroPhaseSpring(
         xs: inout [Double],

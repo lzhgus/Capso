@@ -142,19 +142,6 @@ public enum ScreenCaptureManager {
         return WindowCaptureBundle(result: result, desktopBackground: desktopBackground)
     }
 
-    public static func captureWindow(
-        windowID: CGWindowID,
-        includeShadow: Bool = true,
-        showsCursor: Bool = false
-    ) async throws -> CaptureResult {
-        try await captureWindowWithDesktopBackground(
-            windowID: windowID,
-            includeShadow: includeShadow,
-            showsCursor: showsCursor,
-            captureDesktopBackground: false
-        ).result
-    }
-
     private static func resolveWindowAndDisplay(
         windowID: CGWindowID,
         in content: SCShareableContent
@@ -362,28 +349,6 @@ public enum ScreenCaptureManager {
         return MultiWindowCompositor.Layer(image: image, frame: scWindow.frame)
     }
 
-    // MARK: - Desktop Background Capture (for window shadow compositing)
-
-    /// Capture the desktop behind a window (excluding the window itself),
-    /// cropped to the window area with extra padding for the shadow region.
-    public static func captureDesktopBehindWindow(
-        windowID: CGWindowID,
-        padding: CGFloat
-    ) async throws -> CGImage {
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-        let (scWindow, display) = try resolveWindowAndDisplay(windowID: windowID, in: content)
-        let (filter, config) = try makeDesktopBehindWindowFilterAndConfig(
-            scWindow: scWindow,
-            display: display,
-            padding: padding
-        )
-
-        return try await SCScreenshotManager.captureImage(
-            contentFilter: filter,
-            configuration: config
-        )
-    }
-
     // MARK: - Area Capture
 
     public static func captureArea(
@@ -424,7 +389,6 @@ public enum ScreenCaptureManager {
 public enum CaptureError: Error, LocalizedError {
     case noDisplayFound
     case windowNotFound(CGWindowID)
-    case capturePermissionDenied
     case captureFailed(String)
 
     public var errorDescription: String? {
@@ -433,8 +397,6 @@ public enum CaptureError: Error, LocalizedError {
             return String(localized: "No display found for capture.")
         case .windowNotFound(let id):
             return String(localized: "Window with ID \(String(id)) not found.")
-        case .capturePermissionDenied:
-            return String(localized: "Screen recording permission is required.")
         case .captureFailed(let reason):
             return String(localized: "Capture failed: \(reason)")
         }

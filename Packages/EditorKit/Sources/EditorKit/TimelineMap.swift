@@ -360,11 +360,6 @@ public struct TimelineMap: Sendable, Equatable {
             && abs(only.rate - 1.0) <= Self.epsilon
     }
 
-    /// Returns the compiled composition slices in output order.
-    public func compositionSlices() -> [CompositionTimelineSlice] {
-        slices
-    }
-
     /// Returns the composition slice covering `outputTime` (clamped to `[0, outputDuration]`),
     /// or `nil` when the timeline has no slices.
     public func slice(atOutputTime outputTime: TimeInterval) -> CompositionTimelineSlice? {
@@ -412,35 +407,6 @@ public struct TimelineMap: Sendable, Equatable {
         }
     }
 
-    /// Maps a source timestamp to its corresponding output timestamp, or `nil` if that
-    /// source timestamp falls inside a trimmed (removed) region or outside `[0, sourceDuration]`.
-    ///
-    /// When a freeze frame holds `sourceTime`, returns the earliest output timestamp at
-    /// which `sourceTime` appears (the start of the freeze hold).
-    public func outputTime(forSourceTime sourceTime: TimeInterval) -> TimeInterval? {
-        guard !slices.isEmpty, sourceTime.isFinite else { return nil }
-        guard sourceTime >= -Self.epsilon && sourceTime <= sourceDuration + Self.epsilon else {
-            return nil
-        }
-
-        guard let index = Self.sourceSliceIndex(containing: sourceTime, in: slices) else {
-            return nil
-        }
-        let slice = slices[index]
-
-        switch slice.kind {
-        case .freezeFrame:
-            return slice.outputStart
-        case .video:
-            guard slice.sourceDuration > Self.epsilon else {
-                return slice.outputStart
-            }
-            let clampedSource = min(max(sourceTime, slice.sourceStart), slice.sourceEnd)
-            let output = slice.outputStart + (clampedSource - slice.sourceStart) / slice.rate
-            return min(slice.outputEnd, max(slice.outputStart, output))
-        }
-    }
-
     private func activeVideoSlice(at sourceTime: TimeInterval) -> CompositionTimelineSlice? {
         guard !videoSlicesBySourceTime.isEmpty, sourceTime.isFinite else { return nil }
         // Video slices are sorted and non-overlapping in source time.
@@ -467,11 +433,6 @@ public struct TimelineMap: Sendable, Equatable {
             return .normal
         }
         return SourcePlaybackParameters(rate: slice.rate, preservesPitch: slice.preservesPitch)
-    }
-
-    /// Playback speed multiplier active at a given source timestamp, resolved by `slices`.
-    public func playbackRate(at sourceTime: TimeInterval) -> Double {
-        playbackParameters(at: sourceTime).rate
     }
 
     /// Whether pitch preservation is enabled at a given source timestamp, resolved by `slices`.

@@ -8,8 +8,9 @@ struct AudioActivityMonitorTests {
     private let t0 = Date(timeIntervalSinceReferenceDate: 0)
 
     private func feed(_ monitor: AudioActivityMonitor, mic decibels: Float?, from start: TimeInterval, to end: TimeInterval) {
+        let sample: AudioActivityMonitor.MicrophonePeakSample = decibels.map { .measured($0) } ?? .unknownFormat
         for t in stride(from: start, to: end, by: 0.02) {
-            monitor.microphoneBuffer(peakDecibels: decibels, at: t0 + t)
+            monitor.microphoneBuffer(peak: sample, at: t0 + t)
         }
     }
 
@@ -67,14 +68,14 @@ struct AudioActivityMonitorTests {
         monitor.start(expectMicrophone: true, expectSystemAudio: false, at: t0)
         #expect(monitor.needsMicrophonePeak == true)
 
-        monitor.microphoneBuffer(peakDecibels: -95, at: t0 + 0.5)
+        monitor.microphoneBuffer(peak: .measured(-95), at: t0 + 0.5)
         #expect(monitor.needsMicrophonePeak == true)
 
-        monitor.microphoneBuffer(peakDecibels: -20, at: t0 + 1.0)
+        monitor.microphoneBuffer(peak: .measured(-20), at: t0 + 1.0)
         #expect(monitor.needsMicrophonePeak == false)
 
-        // Passing nil after speech is heard still updates last-buffer timestamp (no stall).
-        monitor.microphoneBuffer(peakDecibels: nil, at: t0 + 4.0)
+        // Passing unknownFormat after speech is heard still updates last-buffer timestamp (no stall).
+        monitor.microphoneBuffer(peak: .unknownFormat, at: t0 + 4.0)
         #expect(monitor.newIssues(at: t0 + 8.5).isEmpty)
 
         // Restarting a fresh recording resets needsMicrophonePeak.

@@ -84,14 +84,6 @@ public final class TextObject: AnnotationObject, @unchecked Sendable {
         ]
     }
 
-    private var traceAttributes: [NSAttributedString.Key: Any]? {
-        guard let glyphStrokeColor else { return nil }
-        var attrs = fillAttributes
-        attrs[.strokeColor] = glyphStrokeColor.nsColor
-        attrs[.strokeWidth] = Self.glyphTraceStrokeWidth
-        return attrs
-    }
-
     private var textBounds: CGRect {
         if let boxSize {
             return CGRect(origin: origin, size: boxSize)

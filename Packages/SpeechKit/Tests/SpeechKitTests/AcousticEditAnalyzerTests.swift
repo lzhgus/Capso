@@ -329,9 +329,16 @@ struct AcousticEditAnalyzerTests {
             }
         }
 
+        var config = AcousticAnalysisConfig.default
+        config.detectSilencePauses = false
+        config.detectFillerWords = false
+        let analyzer = AcousticEditAnalyzer()
+
         let clock = ContinuousClock()
         let start = clock.now
-        let candidates = AcousticEditAnalyzer.detectRepeatedTakes(in: words, config: .default)
+        let candidates = analyzer.analyze(envelopeDBFS: [], words: words, config: config)
+            .candidates
+            .filter { $0.kind == .repeatedTake }
         let elapsed = clock.now - start
 
         #expect(candidates.count == expectedRepeats)

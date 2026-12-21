@@ -288,7 +288,6 @@ final class CaptureOverlayView: NSView {
     private(set) var presetBadgeRenderCount = 0
     private(set) var bottomHintBadgeRenderCount = 0
     private(set) var dimensionLabelRenderCount = 0
-    private(set) var coordinateLabelRenderCount = 0
     private(set) var windowLabelRenderCount = 0
 
     private var cachedScreenObjectID: ObjectIdentifier?
@@ -1023,10 +1022,6 @@ final class CaptureOverlayView: NSView {
 
     // MARK: - Backdrop, Selection Frame, Window Highlights & Reticle Helpers
 
-    private func hideBackdrop() {
-        backdropLayer.isHidden = true
-    }
-
     /// Returns whether `point` (in view coordinates) is covered by the dimmed
     /// backdrop under the current cutout geometry. Used by tests to verify
     /// visual cutout behavior independently of internal GPU strip layout.
@@ -1380,7 +1375,7 @@ final class CaptureOverlayView: NSView {
         }
     }
 
-    private static func hollowFrameShadowPath(for localBounds: CGRect, borderWidth: CGFloat) -> CGPath {
+    internal static func hollowFrameShadowPath(for localBounds: CGRect, borderWidth: CGFloat) -> CGPath {
         let inner = localBounds.insetBy(dx: borderWidth, dy: borderWidth)
         if inner.width <= 0 || inner.height <= 0 {
             return CGPath(rect: localBounds, transform: nil)

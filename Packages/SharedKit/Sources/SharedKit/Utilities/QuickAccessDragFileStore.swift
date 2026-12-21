@@ -308,20 +308,6 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         }
     }
 
-    @discardableResult
-    public func pruneStaleFiles(referenceDate: Date = Date()) throws -> [URL] {
-        try pruneQueue.sync {
-            try pruneStaleFilesOnPruneQueue(referenceDate: referenceDate)
-        }
-    }
-
-    public func removeFile(for id: UUID) throws {
-        markInFlightOperationsRemoved(for: id)
-        try fileIOQueue.sync {
-            try removeCachedFileOnIOQueue(for: id)
-        }
-    }
-
     /// Asynchronously removes the store-managed file for `id` on `fileIOQueue`
     /// without blocking the Swift concurrency cooperative thread pool.
     public func removeFileAsync(for id: UUID) async throws {

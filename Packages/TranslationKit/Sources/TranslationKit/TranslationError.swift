@@ -1,7 +1,7 @@
 // Packages/TranslationKit/Sources/TranslationKit/TranslationError.swift
 import Foundation
 
-/// Typed errors thrown by ``TranslationService``.
+/// Typed errors thrown by on-device translation sessions.
 ///
 /// `TranslationError` conforms to `@unchecked Sendable` because
 /// `sessionFailed(underlying:)` wraps an `any Error` existential, which the
