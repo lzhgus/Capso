@@ -351,6 +351,13 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         }
     }
 
+    @discardableResult
+    internal func pruneStaleFiles(referenceDate: Date = Date()) throws -> [URL] {
+        try pruneQueue.sync {
+            try pruneStaleFilesOnPruneQueue(referenceDate: referenceDate)
+        }
+    }
+
     private static let prunableExtensions: Set<String> = Set(
         ScreenshotOutputFormat.allCases.map { $0.fileFormat.rawValue }
     ).union(["jpg"])

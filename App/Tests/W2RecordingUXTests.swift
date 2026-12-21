@@ -3,6 +3,7 @@ import AVFoundation
 @testable import CameraKit
 import CaptureKit
 import EditorKit
+@testable import EffectsKit
 import ExportKit
 import KeyboardShortcuts
 import os
@@ -500,14 +501,17 @@ final class W2RecordingUXTests: XCTestCase {
         await coordinator.recordingStartupTaskForTesting?.value
 
         let controls = try XCTUnwrap(coordinator.controlsWindowForTesting)
-        XCTAssertNotNil(coordinator.cursorTelemetryForTesting)
+        let telemetry = try XCTUnwrap(coordinator.cursorTelemetryForTesting)
         XCTAssertEqual(coordinator.recorder.state, .recording)
+        XCTAssertFalse(telemetry.debugIsPaused)
 
         controls.onPauseForTesting()
         XCTAssertEqual(coordinator.recorder.state, .paused)
+        XCTAssertTrue(telemetry.debugIsPaused)
 
         controls.onResumeForTesting()
         XCTAssertEqual(coordinator.recorder.state, .recording)
+        XCTAssertFalse(telemetry.debugIsPaused)
 
         coordinator.recorder.state = .idle
         coordinator.hideRecordingUIForTesting()

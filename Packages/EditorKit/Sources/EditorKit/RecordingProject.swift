@@ -184,9 +184,6 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         self.ownsSourceFile = ownsSourceFile
     }
 
-    /// The playback/export duration after all trim regions are removed.
-    ///
-    /// Guaranteed to be non-negative.
     // MARK: - Codable (manual — CGSize is not Codable)
 
     private enum CodingKeys: String, CodingKey {

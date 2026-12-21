@@ -82,6 +82,10 @@ public final class ScreenRecorder {
     private var recordingSessionID: UInt64 = 0
     @ObservationIgnored
     private var diskSpaceCheckInFlight = false
+    @ObservationIgnored
+    private var pendingDiskSpaceCheckCount = 0
+    @ObservationIgnored
+    private var diskSpaceCheckWaiters: [CheckedContinuation<Void, Never>] = []
     private var lastDiskSpaceCheck: TimeInterval = 0
     private var lastAudioIssueCheck: TimeInterval = 0
     private var diskSpaceLowReported = false
@@ -511,6 +515,7 @@ public final class ScreenRecorder {
               elapsed - lastDiskSpaceCheck >= Self.diskSpaceCheckInterval else { return }
         lastDiskSpaceCheck = elapsed
         diskSpaceCheckInFlight = true
+        pendingDiskSpaceCheckCount += 1
         let capturedSessionID = recordingSessionID
         let provider = availableDiskBytes
         let directory = Self.recordingDirectory
@@ -522,7 +527,29 @@ public final class ScreenRecorder {
                     self.diskSpaceCheckInFlight = false
                 }
                 self.applyDiskSpaceCheckResult(available: available, sessionID: capturedSessionID)
+                self.finishPendingDiskSpaceCheck()
             }
+        }
+    }
+
+    internal func waitForPendingDiskSpaceCheckForTesting() async {
+        guard pendingDiskSpaceCheckCount > 0 else { return }
+        await withCheckedContinuation { continuation in
+            if pendingDiskSpaceCheckCount == 0 {
+                continuation.resume()
+            } else {
+                diskSpaceCheckWaiters.append(continuation)
+            }
+        }
+    }
+
+    private func finishPendingDiskSpaceCheck() {
+        pendingDiskSpaceCheckCount = max(0, pendingDiskSpaceCheckCount - 1)
+        guard pendingDiskSpaceCheckCount == 0, !diskSpaceCheckWaiters.isEmpty else { return }
+        let waiters = diskSpaceCheckWaiters
+        diskSpaceCheckWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume()
         }
     }
 

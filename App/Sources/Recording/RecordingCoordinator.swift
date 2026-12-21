@@ -2381,7 +2381,6 @@ final class RecordingDeliverySession {
     private var activeLeaseCount = 0
     private var pendingCleanupTasks: [Task<URL, Error>] = []
     private nonisolated(unsafe) var stagingCleanupStarted = false
-    private nonisolated(unsafe) var stagingDirectoryRemoved = false
 
     var stagingDirectoryForTesting: URL { stagingDirectory }
 
@@ -2400,7 +2399,7 @@ final class RecordingDeliverySession {
     }
 
     deinit {
-        if !stagingCleanupStarted && !stagingDirectoryRemoved {
+        if !stagingCleanupStarted {
             try? FileManager.default.removeItem(at: stagingDirectory)
         }
     }
@@ -2533,16 +2532,14 @@ final class RecordingDeliverySession {
 
         if tasksToDrain.isEmpty {
             try? FileManager.default.removeItem(at: directory)
-            stagingDirectoryRemoved = true
             return
         }
 
-        Task { @MainActor [weak self] in
+        Task { @MainActor in
             for task in tasksToDrain {
                 _ = await task.result
             }
             try? FileManager.default.removeItem(at: directory)
-            self?.stagingDirectoryRemoved = true
         }
     }
 

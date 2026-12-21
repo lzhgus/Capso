@@ -110,7 +110,7 @@ struct TimelineMapTests {
         #expect(endFreeze.isFrozen)
     }
 
-    @Test("Mixed cuts, speed segments, and freeze frames maintain bidirectional consistency")
+    @Test("Mixed cuts, speed segments, and freeze frames maintain monotonic forward mapping")
     func mixedCutSpeedAndFreeze() throws {
         // Source duration = 12s
         // Cut: [3, 5] -> kept [0, 3] and [5, 12]

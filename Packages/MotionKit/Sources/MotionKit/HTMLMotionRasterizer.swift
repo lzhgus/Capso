@@ -14,7 +14,6 @@ public enum HTMLMotionRasterizerError: Error, LocalizedError, Sendable, Equatabl
     case invalidCanvasSize(CGSize)
     case webViewLoadFailed(String)
     case webViewLoadTimedOut
-    case webViewReleased
     case rasterizerShutDown
     case scriptEvaluationFailed(String)
     case snapshotFailed(String)
@@ -28,8 +27,6 @@ public enum HTMLMotionRasterizerError: Error, LocalizedError, Sendable, Equatabl
             return "Offscreen WKWebView failed to load HTML motion template: \(reason)"
         case .webViewLoadTimedOut:
             return "Timed out waiting for offscreen WKWebView to finish loading HTML template."
-        case .webViewReleased:
-            return "Offscreen WKWebView pool was released during rasterization."
         case .rasterizerShutDown:
             return "HTML motion rasterizer has been permanently shut down."
         case .scriptEvaluationFailed(let reason):
@@ -578,7 +575,7 @@ private final class MainActorRasterEngine {
             webView.frame = rect
         }
 
-        func tearDown(error: Error = HTMLMotionRasterizerError.webViewReleased) {
+        func tearDown(error: Error = HTMLMotionRasterizerError.rasterizerShutDown) {
             guard !isTornDown else { return }
             isTornDown = true
             isBusy = false
@@ -610,7 +607,6 @@ private final class MainActorRasterEngine {
 
     private struct SlotWaiter {
         let id: UUID
-        let expectedGeneration: UInt64
         let continuation: CheckedContinuation<WebViewSlot, Error>
         let cancelledFlag: OSAllocatedUnfairLock<Bool>
     }
@@ -622,7 +618,6 @@ private final class MainActorRasterEngine {
     private var compiledRuleList: WKContentRuleList?
     private var ruleCompilationTask: Task<WKContentRuleList, Error>?
     private var isShutDown: Bool = false
-    private var releaseGeneration: UInt64 = 0
     private var cacheEpoch: UInt64 = 0
 
     var activeSlotCount: Int { slots.count }
@@ -680,7 +675,6 @@ private final class MainActorRasterEngine {
     func shutdown() {
         guard !isShutDown else { return }
         isShutDown = true
-        releaseGeneration &+= 1
         cacheEpoch &+= 1
 
         ruleCompilationTask?.cancel()
@@ -858,16 +852,12 @@ private final class MainActorRasterEngine {
             return cached
         }
 
-        let startGeneration = releaseGeneration
         let startCacheEpoch = cacheEpoch
 
         try Task.checkCancellation()
         let ruleList = try await resolveOfflineRuleList()
         guard !isShutDown else {
             throw HTMLMotionRasterizerError.rasterizerShutDown
-        }
-        guard releaseGeneration == startGeneration else {
-            throw HTMLMotionRasterizerError.webViewReleased
         }
         try Task.checkCancellation()
 
@@ -876,16 +866,12 @@ private final class MainActorRasterEngine {
             let slot = try await acquireSlot(
                 preferredTemplateHash: templateHash,
                 targetSize: layoutSize,
-                contentRuleList: ruleList,
-                expectedGeneration: startGeneration
+                contentRuleList: ruleList
             )
             defer { releaseSlot(slot) }
 
-            guard !isShutDown else {
+            guard !isShutDown, !slot.isTornDown else {
                 throw HTMLMotionRasterizerError.rasterizerShutDown
-            }
-            guard !slot.isTornDown, releaseGeneration == startGeneration else {
-                throw HTMLMotionRasterizerError.webViewReleased
             }
             try Task.checkCancellation()
 
@@ -943,9 +929,6 @@ private final class MainActorRasterEngine {
         guard !isShutDown else {
             throw HTMLMotionRasterizerError.rasterizerShutDown
         }
-        guard releaseGeneration == startGeneration else {
-            throw HTMLMotionRasterizerError.webViewReleased
-        }
 
         snapshotCount += 1
         if cacheEpoch == startCacheEpoch {
@@ -958,29 +941,20 @@ private final class MainActorRasterEngine {
         _ slot: WebViewSlot,
         operation: () async throws -> T
     ) async throws -> T {
-        guard !isShutDown else {
+        guard !isShutDown, !slot.isTornDown else {
             throw HTMLMotionRasterizerError.rasterizerShutDown
-        }
-        guard !slot.isTornDown else {
-            throw HTMLMotionRasterizerError.webViewReleased
         }
         let result: T
         do {
             result = try await operation()
         } catch {
-            if isShutDown {
+            if isShutDown || slot.isTornDown {
                 throw HTMLMotionRasterizerError.rasterizerShutDown
-            }
-            if slot.isTornDown {
-                throw HTMLMotionRasterizerError.webViewReleased
             }
             throw error
         }
-        guard !isShutDown else {
+        guard !isShutDown, !slot.isTornDown else {
             throw HTMLMotionRasterizerError.rasterizerShutDown
-        }
-        guard !slot.isTornDown else {
-            throw HTMLMotionRasterizerError.webViewReleased
         }
         return result
     }
@@ -1028,14 +1002,10 @@ private final class MainActorRasterEngine {
     private func acquireSlot(
         preferredTemplateHash: String,
         targetSize: CGSize,
-        contentRuleList: WKContentRuleList,
-        expectedGeneration: UInt64
+        contentRuleList: WKContentRuleList
     ) async throws -> WebViewSlot {
         guard !isShutDown else {
             throw HTMLMotionRasterizerError.rasterizerShutDown
-        }
-        guard releaseGeneration == expectedGeneration else {
-            throw HTMLMotionRasterizerError.webViewReleased
         }
         try Task.checkCancellation()
         usageSequence &+= 1
@@ -1072,17 +1042,12 @@ private final class MainActorRasterEngine {
                     continuation.resume(throwing: HTMLMotionRasterizerError.rasterizerShutDown)
                     return
                 }
-                if releaseGeneration != expectedGeneration {
-                    continuation.resume(throwing: HTMLMotionRasterizerError.webViewReleased)
-                    return
-                }
                 if Task.isCancelled || cancelledFlag.withLock({ $0 }) {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
                 slotWaiters.append(SlotWaiter(
                     id: waiterID,
-                    expectedGeneration: expectedGeneration,
                     continuation: continuation,
                     cancelledFlag: cancelledFlag
                 ))
@@ -1110,10 +1075,6 @@ private final class MainActorRasterEngine {
             let waiter = slotWaiters.removeFirst()
             if waiter.cancelledFlag.withLock({ $0 }) {
                 waiter.continuation.resume(throwing: CancellationError())
-                continue
-            }
-            if waiter.expectedGeneration != releaseGeneration {
-                waiter.continuation.resume(throwing: HTMLMotionRasterizerError.webViewReleased)
                 continue
             }
             slot.isBusy = true

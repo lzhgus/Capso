@@ -471,8 +471,11 @@ struct CursorTelemetryHotpathTests {
         ))
 
         // Pause at t = 2.0s for 3.0s (until t = 5.0s). Calling pause twice is idempotent.
+        #expect(!telemetry.debugIsPaused)
         telemetry.pause(at: 102.0)
+        #expect(telemetry.debugIsPaused)
         telemetry.pause(at: 103.5)
+        #expect(telemetry.debugIsPaused)
 
         // Events during pause (mouse moves, clicks, mouseUp, keyDown) must all be dropped.
         #expect(!telemetry.recordCapturedEvent(
@@ -506,7 +509,9 @@ struct CursorTelemetryHotpathTests {
 
         // Resume at t = 5.0s (accumulatedPauseDuration = 3.0s). Extra resume is a no-op.
         telemetry.resume(at: 105.0)
+        #expect(!telemetry.debugIsPaused)
         telemetry.resume(at: 105.5)
+        #expect(!telemetry.debugIsPaused)
         #expect(abs(telemetry.debugAccumulatedPauseDuration - 3.0) < 1e-9)
 
         // Post-resume event at uptime 105.5 should be recorded at relative t = 2.5s (within 1 frame).
@@ -682,6 +687,81 @@ struct KeyPressMonitorTests {
         // After stop, previous generation is dropped.
         monitor.stop()
         monitor.emit(from: keyEvent, generation: firstGen)
+        #expect(emitted.values.count == 1)
+    }
+
+    @Test("drops non-keyDown events and key-repeat events")
+    @MainActor
+    func filtersNonKeyDownAndKeyRepeatEvents() throws {
+        final class Box: @unchecked Sendable {
+            var values: [String] = []
+        }
+        let monitor = KeyPressMonitor()
+        let emitted = Box()
+        monitor.onKeyDisplayDetailed = { label, _ in
+            emitted.values.append(label)
+        }
+
+        monitor.start()
+        let activeGen: UInt64 = 1
+        defer { monitor.stop() }
+
+        let flagsChangedEvent = try #require(NSEvent.keyEvent(
+            with: .flagsChanged,
+            location: .zero,
+            modifierFlags: [.command],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "",
+            charactersIgnoringModifiers: "",
+            isARepeat: false,
+            keyCode: 55
+        ))
+        let keyUpEvent = try #require(NSEvent.keyEvent(
+            with: .keyUp,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "a",
+            charactersIgnoringModifiers: "a",
+            isARepeat: false,
+            keyCode: 0
+        ))
+        let repeatKeyDownEvent = try #require(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "a",
+            charactersIgnoringModifiers: "a",
+            isARepeat: true,
+            keyCode: 0
+        ))
+
+        monitor.emit(from: flagsChangedEvent, generation: activeGen)
+        monitor.emit(from: keyUpEvent, generation: activeGen)
+        monitor.emit(from: repeatKeyDownEvent, generation: activeGen)
+        #expect(emitted.values.isEmpty)
+
+        // Confirm a normal non-repeat .keyDown still emits on the same generation.
+        let normalKeyDown = try #require(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "a",
+            charactersIgnoringModifiers: "a",
+            isARepeat: false,
+            keyCode: 0
+        ))
+        monitor.emit(from: normalKeyDown, generation: activeGen)
         #expect(emitted.values.count == 1)
     }
 }

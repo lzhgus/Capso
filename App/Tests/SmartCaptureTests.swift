@@ -7,7 +7,6 @@ import os
 import RecordingKit
 import CaptureKit
 import KeyboardShortcuts
-import ShareKit
 import SharedKit
 import XCTest
 @testable import Capso

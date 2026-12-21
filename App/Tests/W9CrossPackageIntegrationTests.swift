@@ -187,16 +187,37 @@ final class W9CrossPackageIntegrationTests: XCTestCase {
         )
 
         let analysisStore = AudioAnalysisStore()
-        let duckedLiveMix = try await analysisStore.buildLiveAudioMixThrowing(
+        let rawDuckedLiveMix = try await analysisStore.buildLiveAudioMixThrowing(
             asset: asset,
             settings: duckingSettings
         )
-        XCTAssertNotNil(duckedLiveMix)
+        let duckedLiveMix = try XCTUnwrap(rawDuckedLiveMix)
         let duckingStats = await analysisStore.stats()
         XCTAssertGreaterThan(
             duckingStats.duckingPlanCount,
             0,
             "AudioDuckingPlanner should detect speech activity on track 1 and generate ramps"
+        )
+
+        let systemTrackID = audioTracks[0].trackID
+        let systemInputParams = try XCTUnwrap(
+            duckedLiveMix.inputParameters.first { $0.trackID == systemTrackID },
+            "Live audio mix should include input parameters for the system audio track"
+        )
+        var speechStartVol: Float = 0
+        var speechEndVol: Float = 0
+        var speechTimeRange = CMTimeRange.zero
+        let hasSpeechRamp = systemInputParams.getVolumeRamp(
+            for: CMTime(seconds: 1.0, preferredTimescale: 600),
+            startVolume: &speechStartVol,
+            endVolume: &speechEndVol,
+            timeRange: &speechTimeRange
+        )
+        XCTAssertTrue(hasSpeechRamp, "Live audio mix should provide a volume ramp for the system track during speech")
+        XCTAssertLessThan(
+            max(speechStartVol, speechEndVol),
+            0.5,
+            "Live preview AVAudioMix should attenuate the system track during the microphone speech window"
         )
 
         _ = try await M4AExporter.export(

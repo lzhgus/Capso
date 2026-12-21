@@ -154,6 +154,10 @@ public final class CursorTelemetry: @unchecked Sendable {
         stateLock.withLock { nsEventCount }
     }
 
+    var debugIsPaused: Bool {
+        stateLock.withLock { _isPaused }
+    }
+
     var debugAccumulatedPauseDuration: TimeInterval {
         stateLock.withLock { accumulatedPauseDuration }
     }

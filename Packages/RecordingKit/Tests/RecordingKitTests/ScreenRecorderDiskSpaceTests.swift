@@ -6,51 +6,67 @@ import os
 @Suite("ScreenRecorder disk space")
 @MainActor
 struct ScreenRecorderDiskSpaceTests {
-    private func makeRecorder(freeBytes: Int64?) -> (ScreenRecorder, () -> Int) {
+    private func makeRecorder(freeBytes: Int64?) -> (
+        recorder: ScreenRecorder,
+        reports: () -> Int,
+        checks: () -> Int
+    ) {
         let recorder = ScreenRecorder()
         recorder.state = .recording
-        recorder.availableDiskBytes = { _ in freeBytes }
+        let providerInvocations = OSAllocatedUnfairLock(initialState: 0)
+        recorder.availableDiskBytes = { _ in
+            providerInvocations.withLock { $0 += 1 }
+            return freeBytes
+        }
         var reports = 0
         recorder.onDiskSpaceLow = { reports += 1 }
-        return (recorder, { reports })
+        return (recorder, { reports }, { providerInvocations.withLock { $0 } })
     }
 
     @Test("Enough free space never stops the recording")
-    func enoughSpace() async throws {
-        let (recorder, reports) = makeRecorder(freeBytes: DiskSpace.minimumToKeepRecording)
+    func enoughSpace() async {
+        let (recorder, reports, checks) = makeRecorder(freeBytes: DiskSpace.minimumToKeepRecording)
         for second in stride(from: 0.0, through: 60, by: 0.5) {
             recorder.scheduleDiskSpaceCheckIfDue(elapsed: second)
+            await recorder.waitForPendingDiskSpaceCheckForTesting()
         }
-        try await Task.sleep(for: .milliseconds(50))
+        #expect(checks() == 6)
         #expect(reports() == 0)
     }
 
     @Test("Low space is reported once, on the first check after the interval")
-    func lowSpaceReportedOnce() async throws {
-        let (recorder, reports) = makeRecorder(freeBytes: DiskSpace.minimumToKeepRecording - 1)
+    func lowSpaceReportedOnce() async {
+        let (recorder, reports, checks) = makeRecorder(freeBytes: DiskSpace.minimumToKeepRecording - 1)
 
         recorder.scheduleDiskSpaceCheckIfDue(elapsed: ScreenRecorder.diskSpaceCheckInterval - 0.1)
-        try await Task.sleep(for: .milliseconds(30))
+        await recorder.waitForPendingDiskSpaceCheckForTesting()
+        #expect(checks() == 0)
         #expect(reports() == 0)
 
         recorder.scheduleDiskSpaceCheckIfDue(elapsed: ScreenRecorder.diskSpaceCheckInterval)
-        try await Task.sleep(for: .milliseconds(50))
+        await recorder.waitForPendingDiskSpaceCheckForTesting()
+        #expect(checks() == 1)
+        #expect(reports() == 1)
+
         recorder.scheduleDiskSpaceCheckIfDue(elapsed: ScreenRecorder.diskSpaceCheckInterval * 3)
-        try await Task.sleep(for: .milliseconds(50))
+        await recorder.waitForPendingDiskSpaceCheckForTesting()
+        #expect(checks() == 1)
         #expect(reports() == 1)
     }
 
     @Test("Paused recordings and unknown free space are not reported")
-    func pausedOrUnknown() async throws {
-        let (paused, pausedReports) = makeRecorder(freeBytes: 0)
+    func pausedOrUnknown() async {
+        let (paused, pausedReports, pausedChecks) = makeRecorder(freeBytes: 0)
         paused.state = .paused
         paused.scheduleDiskSpaceCheckIfDue(elapsed: 60)
-        try await Task.sleep(for: .milliseconds(50))
+        await paused.waitForPendingDiskSpaceCheckForTesting()
+        #expect(pausedChecks() == 0)
         #expect(pausedReports() == 0)
 
-        let (unknown, unknownReports) = makeRecorder(freeBytes: nil)
+        let (unknown, unknownReports, unknownChecks) = makeRecorder(freeBytes: nil)
         unknown.scheduleDiskSpaceCheckIfDue(elapsed: 60)
-        try await Task.sleep(for: .milliseconds(50))
+        await unknown.waitForPendingDiskSpaceCheckForTesting()
+        #expect(unknownChecks() == 1)
         #expect(unknownReports() == 0)
     }
 
@@ -61,7 +77,7 @@ struct ScreenRecorderDiskSpaceTests {
     }
 
     @Test("Background disk space check runs off-main and ignores stale sessions")
-    func backgroundDiskSpaceCheckGuardsSessionID() async throws {
+    func backgroundDiskSpaceCheckGuardsSessionID() async {
         let recorder = ScreenRecorder()
         recorder.state = .recording
         let started = DispatchSemaphore(value: 0)
@@ -88,7 +104,7 @@ struct ScreenRecorderDiskSpaceTests {
         // End recording before background check finishes -> stale callback must be ignored.
         recorder.state = .idle
         release.signal()
-        try await Task.sleep(for: .milliseconds(50))
+        await recorder.waitForPendingDiskSpaceCheckForTesting()
 
         #expect(ranOffMain.withLock { $0 })
         #expect(reports == 0)

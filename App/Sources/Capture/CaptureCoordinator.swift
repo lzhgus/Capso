@@ -3696,20 +3696,6 @@ final class CaptureCoordinator {
         ).savedFileURL
     }
 
-    private func saveRenderedImage(
-        _ image: CGImage,
-        sourceAppName: String? = nil,
-        sourceWindowTitle: String? = nil,
-        date: Date = Date()
-    ) {
-        saveImageToFile(
-            image,
-            sourceAppName: sourceAppName,
-            sourceWindowTitle: sourceWindowTitle,
-            date: date
-        )
-    }
-
     private func saveRenderedImageAsync(
         _ image: CGImage,
         sourceAppName: String? = nil,
