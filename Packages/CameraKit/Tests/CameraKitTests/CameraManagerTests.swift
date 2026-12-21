@@ -1,6 +1,5 @@
 // Packages/CameraKit/Tests/CameraKitTests/CameraManagerTests.swift
 import AVFoundation
-import CoreGraphics
 import Foundation
 import os
 import Testing
@@ -8,63 +7,6 @@ import Testing
 
 @Suite("CameraManager")
 struct CameraManagerTests {
-    @Test("CameraClipShape has expected cases")
-    func shapes() {
-        let shapes: [CameraClipShape] = [.circle, .roundedRect]
-        #expect(shapes.count == 2)
-    }
-
-    @Test("CameraPosition has expected cases")
-    func positions() {
-        let positions: [CameraPosition] = [.bottomLeft, .bottomRight, .topLeft, .topRight]
-        #expect(positions.count == 4)
-    }
-
-    @Test("CameraFrameCoalescer drops superseded frames and delivers the latest")
-    @MainActor
-    func coalescerDeliversLatestFrame() async {
-        var deliveredWidths: [Int] = []
-        let coalescer = CameraFrameCoalescer { image in
-            deliveredWidths.append(image.width)
-        }
-
-        // Submit multiple frames synchronously before MainActor drains them.
-        coalescer.submit(makeTestImage(width: 10))
-        coalescer.submit(makeTestImage(width: 20))
-        coalescer.submit(makeTestImage(width: 30))
-
-        await Task.yield()
-        await Task.yield()
-
-        #expect(deliveredWidths == [30])
-    }
-
-    @Test("CameraFrameCoalescer drops queued and subsequent frames after cancel")
-    @MainActor
-    func coalescerCancelDropsPendingAndSubsequentFrames() async {
-        var deliveredWidths: [Int] = []
-        let coalescer = CameraFrameCoalescer { image in
-            deliveredWidths.append(image.width)
-        }
-
-        // Queue a frame, then cancel before MainActor drains it.
-        coalescer.submit(makeTestImage(width: 10))
-        coalescer.cancel()
-
-        await Task.yield()
-        await Task.yield()
-
-        #expect(deliveredWidths.isEmpty)
-
-        // Frames submitted after cancel must also be dropped.
-        coalescer.submit(makeTestImage(width: 20))
-
-        await Task.yield()
-        await Task.yield()
-
-        #expect(deliveredWidths.isEmpty)
-    }
-
     @Test("start and stop execute off the main thread and keep state synchronized")
     @MainActor
     func startAndStopRunOnBackgroundQueueAndSyncState() async throws {
@@ -85,7 +27,7 @@ struct CameraManagerTests {
         #expect(manager.isRunning == true)
         #expect(manager.isSessionRunning == true)
         #expect(backend.snapshotEvents() == [
-            .configure(deviceID: "cam-1", captureFrames: false, hasFrameHandler: false, onMainThread: false),
+            .configure(deviceID: "cam-1", onMainThread: false),
             .startRunning(onMainThread: false),
         ])
 
@@ -106,7 +48,7 @@ struct CameraManagerTests {
         #expect(manager.isSessionRunning == false)
         #expect(backend.isRunningSnapshot == false)
         #expect(backend.snapshotEvents() == [
-            .configure(deviceID: "cam-1", captureFrames: false, hasFrameHandler: false, onMainThread: false),
+            .configure(deviceID: "cam-1", onMainThread: false),
             .startRunning(onMainThread: false),
             .stopRunningAndTeardown(onMainThread: false),
         ])
@@ -214,7 +156,7 @@ struct CameraManagerTests {
         #expect(backend.isRunningSnapshot == true)
         // Only the final intent ("cam-C") should touch hardware.
         #expect(backend.snapshotEvents() == [
-            .configure(deviceID: "cam-C", captureFrames: false, hasFrameHandler: false, onMainThread: false),
+            .configure(deviceID: "cam-C", onMainThread: false),
             .startRunning(onMainThread: false),
         ])
     }
@@ -239,9 +181,9 @@ struct CameraManagerTests {
         #expect(manager.isRunning == true)
         #expect(manager.isSessionRunning == true)
         #expect(backend.snapshotEvents() == [
-            .configure(deviceID: "cam-1", captureFrames: false, hasFrameHandler: false, onMainThread: false),
+            .configure(deviceID: "cam-1", onMainThread: false),
             .startRunning(onMainThread: false),
-            .configure(deviceID: "cam-2", captureFrames: false, hasFrameHandler: false, onMainThread: false),
+            .configure(deviceID: "cam-2", onMainThread: false),
             .startRunning(onMainThread: false),
         ])
     }
@@ -271,38 +213,6 @@ struct CameraManagerTests {
         #expect(manager.isRunning == true)
         #expect(manager.isSessionRunning == true)
         #expect(backend.isRunningSnapshot == true)
-    }
-
-    @Test("capturesFrames opt-in delivers currentFrame and stop clears it")
-    @MainActor
-    func optInFrameCaptureDeliversAndClearsCurrentFrame() async throws {
-        let backend = MockSessionController()
-        let manager = CameraManager(backend: backend)
-        manager.selectedDeviceID = "cam-frames"
-        manager.capturesFrames = true
-
-        try manager.start()
-        await manager.waitForPendingOperations()
-        await drainMainActor()
-
-        #expect(backend.snapshotEvents().first == .configure(
-            deviceID: "cam-frames",
-            captureFrames: true,
-            hasFrameHandler: true,
-            onMainThread: false
-        ))
-
-        backend.emitFrame(makeTestImage(width: 42))
-        await drainMainActor()
-        #expect(manager.currentFrame?.width == 42)
-
-        manager.stop()
-        #expect(manager.currentFrame == nil)
-
-        // Late frame arriving after stop must be dropped.
-        backend.emitFrame(makeTestImage(width: 99))
-        await drainMainActor()
-        #expect(manager.currentFrame == nil)
     }
 
     @Test("switching A -> B (in-flight) -> A reconfigures hardware back to A")
@@ -340,54 +250,12 @@ struct CameraManagerTests {
         #expect(manager.isSessionRunning == true)
         #expect(backend.activeConfiguredDeviceID == "cam-A")
         #expect(backend.snapshotEvents() == [
-            .configure(deviceID: "cam-A", captureFrames: false, hasFrameHandler: false, onMainThread: false),
+            .configure(deviceID: "cam-A", onMainThread: false),
             .startRunning(onMainThread: false),
-            .configure(deviceID: "cam-B", captureFrames: false, hasFrameHandler: false, onMainThread: false),
-            .configure(deviceID: "cam-A", captureFrames: false, hasFrameHandler: false, onMainThread: false),
+            .configure(deviceID: "cam-B", onMainThread: false),
+            .configure(deviceID: "cam-A", onMainThread: false),
             .startRunning(onMainThread: false),
         ])
-    }
-
-    @Test("capturesFrames rapid stop and restart on same device rebinds frame handler")
-    @MainActor
-    func capturesFramesRapidStopStartRebindsHandler() async throws {
-        let queue = DispatchQueue(label: "test.camera.session.rebind")
-        let gateEntered = DispatchSemaphore(value: 0)
-        let gateRelease = DispatchSemaphore(value: 0)
-        let backend = MockSessionController()
-        let manager = CameraManager(backend: backend, sessionQueue: queue)
-        manager.capturesFrames = true
-        manager.selectedDeviceID = "cam-1"
-
-        try manager.start()
-        await manager.waitForPendingOperations()
-        await drainMainActor()
-
-        backend.emitFrame(makeTestImage(width: 11))
-        await drainMainActor()
-        #expect(manager.currentFrame?.width == 11)
-
-        // Hold sessionQueue so stop() + start() coalesce before stop executes.
-        queue.async {
-            gateEntered.signal()
-            gateRelease.wait()
-        }
-        await waitForSemaphore(gateEntered)
-
-        manager.stop()
-        try manager.start()
-
-        gateRelease.signal()
-        await manager.waitForPendingOperations()
-        await drainMainActor()
-
-        #expect(manager.isRunning == true)
-        #expect(manager.isSessionRunning == true)
-
-        // Newly bound frameHandler must deliver frames to currentFrame.
-        backend.emitFrame(makeTestImage(width: 77))
-        await drainMainActor()
-        #expect(manager.currentFrame?.width == 77)
     }
 
     @Test("startRunning failure tears down configured session and allows retry")
@@ -418,7 +286,7 @@ struct CameraManagerTests {
     }
 
     @Test("CaptureDeviceCatalog caches snapshots, preserves Continuity Camera separation, and invalidates on device changes")
-    func deviceCatalogCachesAndInvalidates() {
+    func deviceCatalogCachesAndInvalidates() async {
         let center = NotificationCenter()
         let queryCount = OSAllocatedUnfairLock(initialState: 0)
         let catalog = CaptureDeviceCatalog(notificationCenter: center) {
@@ -438,13 +306,13 @@ struct CameraManagerTests {
         }
 
         // First read queries provider once.
-        let s1 = catalog.snapshot()
+        let s1 = await catalog.snapshotAsync()
         #expect(queryCount.withLock { $0 } == 1)
         #expect(s1.cameras.count == 1)
         #expect(s1.camerasIncludingContinuity.count == 2)
 
         // Repeated reads reuse cached snapshot without re-querying.
-        let s2 = catalog.snapshot()
+        let s2 = await catalog.snapshotAsync()
         #expect(s2 == s1)
         #expect(catalog.cameras(includeContinuity: false) == s1.cameras)
         #expect(catalog.cameras(includeContinuity: true) == s1.camerasIncludingContinuity)
@@ -452,19 +320,19 @@ struct CameraManagerTests {
 
         // Device connect notification invalidates cache -> next read refreshes.
         center.post(name: AVCaptureDevice.wasConnectedNotification, object: nil)
-        let s3 = catalog.snapshot()
+        let s3 = await catalog.snapshotAsync()
         #expect(queryCount.withLock { $0 } == 2)
         #expect(s3.cameras.first?.id == "cam-built-in-2")
 
         // Device disconnect notification also invalidates cache.
         center.post(name: AVCaptureDevice.wasDisconnectedNotification, object: nil)
-        let s4 = catalog.snapshot()
+        let s4 = await catalog.snapshotAsync()
         #expect(queryCount.withLock { $0 } == 3)
         #expect(s4.microphones.first?.id == "mic-3")
     }
 
     @Test("CaptureDeviceCatalog reflects system default microphone switch without connect/disconnect events")
-    func deviceCatalogTracksDefaultMicrophoneSwitchWithoutDeviceListRefresh() {
+    func deviceCatalogTracksDefaultMicrophoneSwitchWithoutDeviceListRefresh() async {
         let center = NotificationCenter()
         let queryCount = OSAllocatedUnfairLock(initialState: 0)
         let activeDefaultMic = OSAllocatedUnfairLock<String?>(initialState: "mic-A")
@@ -484,7 +352,7 @@ struct CameraManagerTests {
             )
         }
 
-        let initial = catalog.snapshot()
+        let initial = await catalog.snapshotAsync()
         #expect(queryCount.withLock { $0 } == 1)
         #expect(initial.defaultMicrophoneID == "mic-A")
         #expect(initial.microphones.map(\.id) == ["mic-A", "mic-B"])
@@ -492,7 +360,7 @@ struct CameraManagerTests {
         // Switch system default input from mic-A to mic-B without plugging/unplugging any device.
         activeDefaultMic.withLock { $0 = "mic-B" }
 
-        let updated = catalog.snapshot()
+        let updated = await catalog.snapshotAsync()
         #expect(updated.defaultMicrophoneID == "mic-B")
         #expect(catalog.defaultMicrophoneID() == "mic-B")
         #expect(updated.microphones.map(\.id) == ["mic-A", "mic-B"])
@@ -527,7 +395,7 @@ struct CameraManagerTests {
 
         // Start query 1 on a background thread; it pauses mid-query.
         let firstTask = Task.detached {
-            catalog.snapshot()
+            await catalog.snapshotAsync()
         }
         await waitForSemaphore(enteredFirstQuery)
 
@@ -540,12 +408,12 @@ struct CameraManagerTests {
         #expect(queryCount.withLock { $0 } == 1)
 
         // Because generation changed during query 1, the cache MUST remain dirty and re-query now!
-        let secondSnapshot = catalog.snapshot()
+        let secondSnapshot = await catalog.snapshotAsync()
         #expect(queryCount.withLock { $0 } == 2)
         #expect(secondSnapshot.microphones.first?.id == "mic-v2")
 
         // Without another invalidation, subsequent reads hit the clean v2 cache.
-        let thirdSnapshot = catalog.snapshot()
+        let thirdSnapshot = await catalog.snapshotAsync()
         #expect(queryCount.withLock { $0 } == 2)
         #expect(thirdSnapshot.microphones.first?.id == "mic-v2")
     }
@@ -609,24 +477,11 @@ struct CameraManagerTests {
             }
         }
     }
-
-    private func makeTestImage(width: Int) -> CGImage {
-        let context = CGContext(
-            data: nil,
-            width: width,
-            height: 10,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        )!
-        return context.makeImage()!
-    }
 }
 
 private final class MockSessionController: CameraSessionControlling, @unchecked Sendable {
     enum Event: Equatable, Sendable {
-        case configure(deviceID: String, captureFrames: Bool, hasFrameHandler: Bool, onMainThread: Bool)
+        case configure(deviceID: String, onMainThread: Bool)
         case startRunning(onMainThread: Bool)
         case stopRunningAndTeardown(onMainThread: Bool)
     }
@@ -637,7 +492,6 @@ private final class MockSessionController: CameraSessionControlling, @unchecked 
         var activeConfiguredDeviceID: String?
         var configureResult = true
         var startRunningSucceeds = true
-        var frameHandler: (@Sendable (CGImage) -> Void)?
         var onConfigureHook: (@Sendable () -> Void)?
         var onStartRunningHook: (@Sendable () -> Void)?
     }
@@ -681,25 +535,13 @@ private final class MockSessionController: CameraSessionControlling, @unchecked 
         state.withLock { $0.events }
     }
 
-    func emitFrame(_ image: CGImage) {
-        let handler = state.withLock { $0.frameHandler }
-        handler?(image)
-    }
-
-    func configure(
-        deviceID: String,
-        captureFrames: Bool,
-        frameHandler: (@Sendable (CGImage) -> Void)?
-    ) -> Bool {
+    func configure(deviceID: String) -> Bool {
         let onMain = Thread.isMainThread
         let hook = state.withLock { s -> (@Sendable () -> Void)? in
             s.events.append(.configure(
                 deviceID: deviceID,
-                captureFrames: captureFrames,
-                hasFrameHandler: frameHandler != nil,
                 onMainThread: onMain
             ))
-            s.frameHandler = frameHandler
             return s.onConfigureHook
         }
         hook?()
@@ -710,7 +552,6 @@ private final class MockSessionController: CameraSessionControlling, @unchecked 
             state.withLock {
                 $0.isRunning = false
                 $0.activeConfiguredDeviceID = nil
-                $0.frameHandler = nil
             }
         }
         return ok
@@ -733,7 +574,6 @@ private final class MockSessionController: CameraSessionControlling, @unchecked 
         state.withLock { s in
             s.isRunning = false
             s.activeConfiguredDeviceID = nil
-            s.frameHandler = nil
             s.events.append(.stopRunningAndTeardown(onMainThread: onMain))
         }
     }

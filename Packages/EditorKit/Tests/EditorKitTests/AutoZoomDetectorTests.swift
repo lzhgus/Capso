@@ -39,11 +39,18 @@ struct AutoZoomDetectorTests {
         CursorEvent(timestamp: t, x: x, y: y, type: type)
     }
 
+    private func detect(events: [CursorEvent], duration: TimeInterval) -> [ZoomSegment] {
+        let telemetry = SortedCursorTelemetry(
+            telemetry: CursorTelemetryData(recordingAreaWidth: 1920, recordingAreaHeight: 1080, events: events)
+        )
+        return AutoZoomDetector.detect(sortedTelemetry: telemetry, duration: duration)
+    }
+
     // MARK: - Empty / trivial
 
     @Test("empty events returns empty result")
     func emptyEvents() {
-        let out = AutoZoomDetector.detect(events: [], duration: 10)
+        let out = detect(events: [], duration: 10)
         #expect(out.isEmpty)
     }
 
@@ -51,7 +58,7 @@ struct AutoZoomDetectorTests {
 
     @Test("single click produces one segment with 1s pre-roll / 2s post-roll")
     func singleClick() {
-        let out = AutoZoomDetector.detect(
+        let out = detect(
             events: [click(at: 5.0, x: 0.3, y: 0.7)],
             duration: 10
         )
@@ -71,7 +78,7 @@ struct AutoZoomDetectorTests {
 
     @Test("click near left boundary shifts segment right without shrinking")
     func clickClampedToLeftBoundary() {
-        let out = AutoZoomDetector.detect(
+        let out = detect(
             events: [click(at: 0.2)],
             duration: 10
         )
@@ -82,7 +89,7 @@ struct AutoZoomDetectorTests {
 
     @Test("click near right boundary shifts segment left without shrinking")
     func clickClampedToRightBoundary() {
-        let out = AutoZoomDetector.detect(
+        let out = detect(
             events: [click(at: 9.8)],
             duration: 10
         )
@@ -96,7 +103,7 @@ struct AutoZoomDetectorTests {
     @Test("two clicks within minSpacing — only earlier accepted")
     func twoClicksWithinSpacing() {
         // Both clicks have equal strength (1000). Tie break: earlier time wins.
-        let out = AutoZoomDetector.detect(
+        let out = detect(
             events: [click(at: 5.0), click(at: 5.5)],
             duration: 10
         )
@@ -108,7 +115,7 @@ struct AutoZoomDetectorTests {
     func twoClicksBeyondSpacing() {
         // Clicks at 3 and 8: center gap 5s ≥ minSpacing(1.8). Segments [2,5] and [7,10].
         // Segment gap 7-5=2 > mergeGap(1.5). Do not merge.
-        let out = AutoZoomDetector.detect(
+        let out = detect(
             events: [click(at: 3.0), click(at: 8.0)],
             duration: 12
         )
@@ -122,7 +129,7 @@ struct AutoZoomDetectorTests {
     @Test("dwell of 2s produces 3s segment centered on dwell midpoint")
     func dwellTwoSeconds() {
         // Dwell from t=4 to t=6 → midpoint=5, duration=max(3, 2+1)=3 → [3.5, 6.5]
-        let out = AutoZoomDetector.detect(
+        let out = detect(
             events: dwell(from: 4.0, to: 6.0, x: 0.25, y: 0.75),
             duration: 10
         )
@@ -140,7 +147,7 @@ struct AutoZoomDetectorTests {
     @Test("dwell shorter than minDwellDuration produces no segment")
     func dwellTooShort() {
         // 200ms of stillness — below the 450ms threshold.
-        let out = AutoZoomDetector.detect(
+        let out = detect(
             events: dwell(from: 4.0, to: 4.2),
             duration: 10
         )
@@ -151,7 +158,7 @@ struct AutoZoomDetectorTests {
     func dwellLongerThanCapIsCapped() {
         // Long stillness still qualifies, but its influence is capped so
         // the auto segment stays reviewable instead of spanning the full pause.
-        let out = AutoZoomDetector.detect(
+        let out = detect(
             events: dwell(from: 1.0, to: 9.0, x: 0.4, y: 0.6),
             duration: 12
         )
@@ -179,7 +186,7 @@ struct AutoZoomDetectorTests {
             CursorEvent(timestamp: 13.05, x: 0.75, y: 0.7, type: .move),
         ]
 
-        let out = AutoZoomDetector.detect(events: events, duration: 18)
+        let out = detect(events: events, duration: 18)
         #expect(out.count == 2)
         #expect(abs(out[0].startTime - 0.975) < 0.001)
         #expect(abs(out[1].startTime - 10.525) < 0.001)
@@ -196,7 +203,7 @@ struct AutoZoomDetectorTests {
         let events =
             dwell(from: 8.5, to: 10.0, x: 0.7, y: 0.7) +
             [click(at: 3.0, x: 0.2, y: 0.2)]
-        let out = AutoZoomDetector.detect(events: events, duration: 12)
+        let out = detect(events: events, duration: 12)
         #expect(out.count == 2)
         #expect(out[0].startTime == 2.0)
         #expect(out[0].endTime == 5.0)
@@ -210,7 +217,7 @@ struct AutoZoomDetectorTests {
         // is below minSpacing(4.0), so spacing filter keeps only the first
         // (ties in strength broken by earlier time). Result: one segment
         // centered on the accepted click.
-        let out = AutoZoomDetector.detect(
+        let out = detect(
             events: [click(at: 3.0, x: 0.2, y: 0.2), click(at: 5.5, x: 0.8, y: 0.8)],
             duration: 12
         )
@@ -235,7 +242,7 @@ struct AutoZoomDetectorTests {
         let events =
             dwell(from: 6.0, to: 7.0, x: 0.8, y: 0.8) +
             [click(at: 2.0, x: 0.2, y: 0.2)]
-        let out = AutoZoomDetector.detect(events: events, duration: 12)
+        let out = detect(events: events, duration: 12)
         #expect(out.count == 2)
         #expect(out[0].startTime == 1.0)
         #expect(out[0].endTime == 4.0)
@@ -249,7 +256,7 @@ struct AutoZoomDetectorTests {
         // < minSpacing so only the earlier wins → single segment at t=3.
         // This is the documented tight-cluster behaviour: rapid repeat
         // clicks collapse to one zoom centered on the first.
-        let out = AutoZoomDetector.detect(
+        let out = detect(
             events: [click(at: 3.0, x: 0.2, y: 0.2), click(at: 3.2, x: 0.8, y: 0.8)],
             duration: 12
         )
@@ -266,7 +273,7 @@ struct AutoZoomDetectorTests {
 
     @Test("two distant clicks do not merge")
     func distantClicksDontMerge() {
-        let out = AutoZoomDetector.detect(
+        let out = detect(
             events: [click(at: 2.0), click(at: 8.0)],
             duration: 12
         )
@@ -285,7 +292,7 @@ struct AutoZoomDetectorTests {
         let events =
             dwell(from: 2.0, to: 2.5, x: 0.1, y: 0.1) +
             dwell(from: 3.0, to: 5.0, x: 0.9, y: 0.9)
-        let out = AutoZoomDetector.detect(events: events, duration: 10)
+        let out = detect(events: events, duration: 10)
         #expect(out.count == 1)
         if case .manual(let x, _) = out[0].focusMode {
             // Short dwell x=0.1; long dwell x=0.9. Long wins → x should be ~0.9.
@@ -303,14 +310,14 @@ struct AutoZoomDetectorTests {
 
     @Test("A lone click still zooms 1.5x")
     func loneClick() {
-        let out = AutoZoomDetector.detect(events: [click(at: 5)], duration: 12)
+        let out = detect(events: [click(at: 5)], duration: 12)
         #expect(out.count == 1)
         #expect(out[0].zoomLevel == 1.5)
     }
 
     @Test("A quick burst of nearby clicks becomes one longer, deeper zoom")
     func denseBurst() {
-        let out = AutoZoomDetector.detect(
+        let out = detect(
             events: [click(at: 3.0, x: 0.30), click(at: 3.3, x: 0.32), click(at: 3.6, x: 0.31), click(at: 5.0, x: 0.33)],
             duration: 15
         )
@@ -325,7 +332,7 @@ struct AutoZoomDetectorTests {
 
     @Test("A slow burst stays at 1.5x")
     func slowBurst() {
-        let out = AutoZoomDetector.detect(events: [click(at: 3.0), click(at: 5.0)], duration: 15)
+        let out = detect(events: [click(at: 3.0), click(at: 5.0)], duration: 15)
         #expect(out.count == 1)
         #expect(out[0].endTime == 7.0)
         #expect(out[0].zoomLevel == 1.5)
@@ -333,7 +340,7 @@ struct AutoZoomDetectorTests {
 
     @Test("Typing four or more keys in a row zooms around the run")
     func typingRun() {
-        let out = AutoZoomDetector.detect(events: keys(from: 4.0, count: 6, every: 0.3), duration: 15)
+        let out = detect(events: keys(from: 4.0, count: 6, every: 0.3), duration: 15)
         #expect(out.count == 1)
         #expect(abs(out[0].startTime - 3.7) < 1e-9)
         #expect(abs(out[0].endTime - 6.3) < 1e-9)
@@ -342,21 +349,21 @@ struct AutoZoomDetectorTests {
 
     @Test("Too few or too slow key presses don't zoom")
     func shortOrSlowTyping() {
-        #expect(AutoZoomDetector.detect(events: keys(from: 4.0, count: 3, every: 0.3), duration: 15).isEmpty)
-        #expect(AutoZoomDetector.detect(events: keys(from: 4.0, count: 6, every: 0.8), duration: 15).isEmpty)
+        #expect(detect(events: keys(from: 4.0, count: 3, every: 0.3), duration: 15).isEmpty)
+        #expect(detect(events: keys(from: 4.0, count: 6, every: 0.8), duration: 15).isEmpty)
     }
 
     @Test("A long burst doesn't swallow a nearby separate click")
     func burstKeepsSegmentsApart() {
         let burst = (0..<8).map { click(at: 2.0 + Double($0) * 0.4) }
-        let out = AutoZoomDetector.detect(events: burst + [click(at: 8.0, x: 0.9, y: 0.9)], duration: 20)
+        let out = detect(events: burst + [click(at: 8.0, x: 0.9, y: 0.9)], duration: 20)
         #expect(out.count == 1)
         #expect(out[0].zoomLevel == 2.0)
     }
 
     @Test("Clicks recorded twice by the telemetry count once")
     func duplicateClicksCountOnce() {
-        let out = AutoZoomDetector.detect(
+        let out = detect(
             events: [click(at: 3.0), click(at: 3.0), click(at: 4.0), click(at: 4.001)],
             duration: 15
         )
@@ -367,7 +374,7 @@ struct AutoZoomDetectorTests {
     @Test("Clicking a field and then typing zooms through the end of the typing", arguments: [1, 2])
     func clickThenType(clicks: Int) {
         let clickEvents = (0..<clicks).map { click(at: 5.0 + Double($0) * 0.2, x: 0.4, y: 0.6) }
-        let out = AutoZoomDetector.detect(events: clickEvents + keys(from: 6.0, count: 20, every: 0.25), duration: 20)
+        let out = detect(events: clickEvents + keys(from: 6.0, count: 20, every: 0.25), duration: 20)
         #expect(out.count == 1)
         #expect(out[0].startTime == 4.0)
         #expect(abs(out[0].endTime - (6.0 + 19 * 0.25 + 0.8)) < 1e-9)
@@ -378,7 +385,7 @@ struct AutoZoomDetectorTests {
         let events = [click(at: 2.0, x: 0.1, y: 0.1)]
             + keys(from: 4.5, count: 8, every: 0.25, x: 0.5, y: 0.5)
             + [click(at: 7.5, x: 0.9, y: 0.9)]
-        let out = AutoZoomDetector.detect(events: events, duration: 20)
+        let out = detect(events: events, duration: 20)
         #expect(!out.isEmpty)
         #expect(out.allSatisfy { $0.duration < 5 })
     }
@@ -386,7 +393,7 @@ struct AutoZoomDetectorTests {
     @Test("The click that focused the field sets where a typing zoom looks")
     func typingFocusesOnTheClickedField() {
         let events = [click(at: 5.0, x: 0.2, y: 0.8)] + keys(from: 6.0, count: 8, every: 0.25, x: 0.6, y: 0.3)
-        let out = AutoZoomDetector.detect(events: events, duration: 20)
+        let out = detect(events: events, duration: 20)
         #expect(out.count == 1)
         if case .manual(let x, let y) = out[0].focusMode {
             #expect(abs(x - 0.2) < 1e-9 && abs(y - 0.8) < 1e-9)
@@ -409,18 +416,20 @@ struct AutoZoomDetectorTests {
         #expect(SortedCursorTelemetry.isSortedByTimestamp(sortedEvents))
         #expect(!SortedCursorTelemetry.isSortedByTimestamp(unsortedEvents))
 
-        let fromSorted = AutoZoomDetector.detect(events: sortedEvents, duration: 25)
-        let fromUnsorted = AutoZoomDetector.detect(events: unsortedEvents, duration: 25)
         let fromSortedAPI = AutoZoomDetector.detect(sortedEvents: sortedEvents, duration: 25)
-        let telemetry = SortedCursorTelemetry(
+        let sortedTelemetry = SortedCursorTelemetry(
+            telemetry: CursorTelemetryData(recordingAreaWidth: 1920, recordingAreaHeight: 1080, events: sortedEvents)
+        )
+        let unsortedTelemetry = SortedCursorTelemetry(
             telemetry: CursorTelemetryData(recordingAreaWidth: 1920, recordingAreaHeight: 1080, events: unsortedEvents)
         )
-        let fromSortedTelemetry = AutoZoomDetector.detect(sortedTelemetry: telemetry, duration: 25)
+        let fromSortedTelemetry = AutoZoomDetector.detect(sortedTelemetry: sortedTelemetry, duration: 25)
+        let fromUnsortedTelemetry = AutoZoomDetector.detect(sortedTelemetry: unsortedTelemetry, duration: 25)
 
-        #expect(fromSorted.count == 3)
-        for candidate in [fromUnsorted, fromSortedAPI, fromSortedTelemetry] {
-            #expect(candidate.count == fromSorted.count)
-            for (lhs, rhs) in zip(fromSorted, candidate) {
+        #expect(fromSortedAPI.count == 3)
+        for candidate in [fromSortedTelemetry, fromUnsortedTelemetry] {
+            #expect(candidate.count == fromSortedAPI.count)
+            for (lhs, rhs) in zip(fromSortedAPI, candidate) {
                 #expect(abs(lhs.startTime - rhs.startTime) < 1e-9)
                 #expect(abs(lhs.endTime - rhs.endTime) < 1e-9)
                 #expect(abs(lhs.zoomLevel - rhs.zoomLevel) < 1e-9)

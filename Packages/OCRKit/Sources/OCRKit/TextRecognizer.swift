@@ -330,22 +330,6 @@ public enum TextRecognizer {
         context.fill(CGRect(x: 0, y: 0, width: size, height: size))
         return context.makeImage()
     }
-
-    /// Convenience: recognize and return joined text string.
-    public static func recognizeText(
-        image: CGImage,
-        keepLineBreaks: Bool = true,
-        languages: [String]? = nil
-    ) async throws -> String {
-        let regions = try await recognize(
-            image: image,
-            languages: languages,
-            level: .accurate,
-            detectURLs: false
-        )
-        let separator = keepLineBreaks ? "\n" : " "
-        return regions.map(\.text).joined(separator: separator)
-    }
 }
 
 final class OneShotContinuation<Value: Sendable>: @unchecked Sendable {

@@ -10,8 +10,6 @@ public enum TimelineSnapEngine {
         public let time: TimeInterval
         public let snappedTo: TimeInterval?
 
-        public var didSnap: Bool { snappedTo != nil }
-
         public init(time: TimeInterval, snappedTo: TimeInterval?) {
             self.time = time
             self.snappedTo = snappedTo
@@ -138,83 +136,6 @@ public enum TimelineSnapEngine {
         let endSnap = snap(
             time: clampedStart + segmentDuration,
             sortedTargets: sortedTargets,
-            duration: timelineDuration,
-            trackWidth: trackWidth,
-            thresholdPoints: thresholdPoints
-        )
-
-        switch (startSnap.snappedTo, endSnap.snappedTo) {
-        case (let s?, let e?):
-            let startDelta = abs(clampedStart - s)
-            let endDelta = abs((clampedStart + segmentDuration) - e)
-            if startDelta <= endDelta {
-                let finalStart = max(0, min(timelineDuration - segmentDuration, s))
-                return SnapResult(time: finalStart, snappedTo: s)
-            } else {
-                let finalStart = max(0, min(timelineDuration - segmentDuration, e - segmentDuration))
-                return SnapResult(time: finalStart, snappedTo: e)
-            }
-        case (let s?, nil):
-            let finalStart = max(0, min(timelineDuration - segmentDuration, s))
-            return SnapResult(time: finalStart, snappedTo: s)
-        case (nil, let e?):
-            let finalStart = max(0, min(timelineDuration - segmentDuration, e - segmentDuration))
-            return SnapResult(time: finalStart, snappedTo: e)
-        case (nil, nil):
-            return SnapResult(time: clampedStart, snappedTo: nil)
-        }
-    }
-
-    /// Snaps `candidateTime` to the nearest target within `thresholdPoints` pixels on a track of width `trackWidth`.
-    public static func snap(
-        time candidateTime: TimeInterval,
-        targets: [TimeInterval],
-        duration: TimeInterval,
-        trackWidth: Double,
-        thresholdPoints: Double = defaultThresholdPoints
-    ) -> SnapResult {
-        guard duration > 0, trackWidth > 0, thresholdPoints > 0 else {
-            return SnapResult(time: candidateTime, snappedTo: nil)
-        }
-
-        let timeThreshold = (thresholdPoints / trackWidth) * duration
-        var bestTarget: TimeInterval?
-        var bestDistance = timeThreshold
-
-        for target in targets {
-            let distance = abs(candidateTime - target)
-            if distance <= bestDistance {
-                bestDistance = distance
-                bestTarget = target
-            }
-        }
-
-        if let bestTarget {
-            return SnapResult(time: bestTarget, snappedTo: bestTarget)
-        }
-        return SnapResult(time: candidateTime, snappedTo: nil)
-    }
-
-    /// Snaps a moving segment's start or end edge to the closest snap target, preserving segment duration.
-    public static func snapMovingSegment(
-        proposedStart: TimeInterval,
-        segmentDuration: TimeInterval,
-        targets: [TimeInterval],
-        timelineDuration: TimeInterval,
-        trackWidth: Double,
-        thresholdPoints: Double = defaultThresholdPoints
-    ) -> SnapResult {
-        let clampedStart = max(0, min(timelineDuration - segmentDuration, proposedStart))
-        let startSnap = snap(
-            time: clampedStart,
-            targets: targets,
-            duration: timelineDuration,
-            trackWidth: trackWidth,
-            thresholdPoints: thresholdPoints
-        )
-        let endSnap = snap(
-            time: clampedStart + segmentDuration,
-            targets: targets,
             duration: timelineDuration,
             trackWidth: trackWidth,
             thresholdPoints: thresholdPoints

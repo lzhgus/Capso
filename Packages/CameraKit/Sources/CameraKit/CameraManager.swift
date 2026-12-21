@@ -2,21 +2,8 @@
 import Foundation
 import AVFoundation
 import CoreAudio
-import CoreImage
 import Observation
 import os
-
-public enum CameraClipShape: String, CaseIterable, Sendable {
-    case circle
-    case roundedRect
-}
-
-public enum CameraPosition: String, CaseIterable, Sendable {
-    case bottomLeft
-    case bottomRight
-    case topLeft
-    case topRight
-}
 
 public enum CameraError: Error, LocalizedError {
     case permissionDenied
@@ -188,15 +175,6 @@ public final class CaptureDeviceCatalog: @unchecked Sendable {
         }
     }
 
-    /// Returns the cached device snapshot, refreshing the device lists on first access, after
-    /// connect/disconnect/default-input invalidations, or when `forceRefresh` is `true`.
-    /// When a live default-microphone provider is configured, `defaultMicrophoneID` is resolved
-    /// without re-querying video/audio discovery sessions.
-    public func snapshot(forceRefresh: Bool = false) -> CaptureDeviceSnapshot {
-        let base = cachedDeviceListSnapshot(forceRefresh: forceRefresh)
-        return applyDefaultMicrophone(to: base)
-    }
-
     /// Asynchronously returns the device snapshot, executing any needed `AVCaptureDevice.DiscoverySession`
     /// queries (including Continuity Camera) on `discoveryQueue` without blocking the caller or `@MainActor`.
     public func snapshotAsync(forceRefresh: Bool = false) async -> CaptureDeviceSnapshot {
@@ -296,14 +274,6 @@ public final class CaptureDeviceCatalog: @unchecked Sendable {
     public func camerasAsync(includeContinuity: Bool = false, forceRefresh: Bool = false) async -> [CaptureDeviceDescriptor] {
         let current = await snapshotAsync(forceRefresh: forceRefresh)
         return includeContinuity ? current.camerasIncludingContinuity : current.cameras
-    }
-
-    public func microphones(forceRefresh: Bool = false) -> [CaptureDeviceDescriptor] {
-        cachedDeviceListSnapshot(forceRefresh: forceRefresh).microphones
-    }
-
-    public func microphonesAsync(forceRefresh: Bool = false) async -> [CaptureDeviceDescriptor] {
-        await snapshotAsync(forceRefresh: forceRefresh).microphones
     }
 
     /// Marks the cached snapshot dirty by advancing the monotonic generation so any
@@ -493,7 +463,7 @@ public final class CaptureDeviceCatalog: @unchecked Sendable {
 /// never overrides a newer start/stop/switch intent.
 enum CameraDesiredState: Equatable, Sendable {
     case stopped
-    case running(deviceID: String, captureFrames: Bool)
+    case running(deviceID: String)
 }
 
 /// Internal hardware abstraction so `CameraManager` lifecycle ordering and
@@ -502,11 +472,7 @@ enum CameraDesiredState: Equatable, Sendable {
 protocol CameraSessionControlling: AnyObject, Sendable {
     var captureSession: AVCaptureSession { get }
     var isRunningOnSessionQueue: Bool { get }
-    func configure(
-        deviceID: String,
-        captureFrames: Bool,
-        frameHandler: (@Sendable (CGImage) -> Void)?
-    ) -> Bool
+    func configure(deviceID: String) -> Bool
     func startRunning()
     func stopRunningAndTeardown()
 }
@@ -524,18 +490,7 @@ public final class CameraManager {
 
     public private(set) var availableDevices: [CameraDevice] = []
 
-    /// Populated only when ``capturesFrames`` is explicitly enabled.
-    /// Zero-copy PiP preview uses ``captureSession`` with `AVCaptureVideoPreviewLayer`
-    /// and leaves this `nil` to avoid 30fps `CIContext` pixel copies.
-    public private(set) var currentFrame: CGImage?
-
-    /// Opt-in flag for delivering `CGImage` snapshots to ``currentFrame``.
-    /// Defaults to `false` so hardware preview layers incur zero CPU/GPU readback.
-    public var capturesFrames = false
-
     public var selectedDeviceID: String?
-    public var shape: CameraClipShape = .circle
-    public var position: CameraPosition = .bottomRight
 
     /// Read-only `AVCaptureSession` for zero-copy hardware preview via
     /// `AVCaptureVideoPreviewLayer(session:)`. All mutating configuration and
@@ -552,9 +507,6 @@ public final class CameraManager {
     private var activeGeneration: UInt64 = 0
     @ObservationIgnored
     private var deviceRefreshGeneration: UInt64 = 0
-
-    @ObservationIgnored
-    private var frameCoalescer: CameraFrameCoalescer?
 
     @ObservationIgnored
     private var deviceRefreshTask: Task<Void, Never>?
@@ -644,32 +596,9 @@ public final class CameraManager {
     /// serial background queue without blocking the main thread.
     public func start() throws {
         guard let deviceID = selectedDeviceID else { return }
-        let shouldCaptureFrames = capturesFrames
-        let desired = CameraDesiredState.running(
-            deviceID: deviceID,
-            captureFrames: shouldCaptureFrames
-        )
+        let desired = CameraDesiredState.running(deviceID: deviceID)
 
         guard let generation = coordinator.commitIntent(desired) else { return }
-
-        var coalescerForRun: CameraFrameCoalescer?
-        var frameHandler: (@Sendable (CGImage) -> Void)?
-        if shouldCaptureFrames {
-            let coalescer = CameraFrameCoalescer { [weak self] image in
-                guard let self, self.isRunning, self.activeGeneration == generation else { return }
-                self.currentFrame = image
-            }
-            coalescerForRun = coalescer
-            frameHandler = { image in
-                coalescer.submit(image)
-            }
-        }
-
-        frameCoalescer?.cancel()
-        frameCoalescer = coalescerForRun
-        if !shouldCaptureFrames {
-            currentFrame = nil
-        }
 
         activeGeneration = generation
         isRunning = true
@@ -677,17 +606,13 @@ public final class CameraManager {
 
         coordinator.enqueueReconcile(
             generation: generation,
-            desired: desired,
-            frameHandler: frameHandler
+            desired: desired
         ) { [weak self] completedGeneration, sessionRunning in
             Task { @MainActor [weak self] in
                 guard let self, self.activeGeneration == completedGeneration else { return }
                 self.isSessionRunning = sessionRunning
                 if !sessionRunning {
                     self.isRunning = false
-                    self.frameCoalescer?.cancel()
-                    self.frameCoalescer = nil
-                    self.currentFrame = nil
                 }
             }
         }
@@ -698,16 +623,12 @@ public final class CameraManager {
     public func stop() {
         isRunning = false
         isSessionRunning = false
-        frameCoalescer?.cancel()
-        frameCoalescer = nil
-        currentFrame = nil
 
         guard let generation = coordinator.commitIntent(.stopped) else { return }
         activeGeneration = generation
         coordinator.enqueueReconcile(
             generation: generation,
             desired: .stopped,
-            frameHandler: nil,
             onCompleted: nil
         )
     }
@@ -731,8 +652,6 @@ private final class CameraSessionCoordinator: @unchecked Sendable {
 
     // Accessed exclusively on `sessionQueue`.
     private var activeDeviceID: String?
-    private var activeCaptureFrames = false
-    private var activeFrameGeneration: UInt64?
 
     var captureSession: AVCaptureSession {
         backend.captureSession
@@ -759,14 +678,12 @@ private final class CameraSessionCoordinator: @unchecked Sendable {
     func enqueueReconcile(
         generation: UInt64,
         desired: CameraDesiredState,
-        frameHandler: (@Sendable (CGImage) -> Void)?,
         onCompleted: (@Sendable (_ generation: UInt64, _ isSessionRunning: Bool) -> Void)?
     ) {
         sessionQueue.async { [self] in
             self.reconcile(
                 generation: generation,
                 expectedDesired: desired,
-                frameHandler: frameHandler,
                 onCompleted: onCompleted
             )
         }
@@ -782,7 +699,6 @@ private final class CameraSessionCoordinator: @unchecked Sendable {
             self.reconcile(
                 generation: generation,
                 expectedDesired: .stopped,
-                frameHandler: nil,
                 onCompleted: nil
             )
         }
@@ -811,7 +727,6 @@ private final class CameraSessionCoordinator: @unchecked Sendable {
     private func reconcile(
         generation: UInt64,
         expectedDesired: CameraDesiredState,
-        frameHandler: (@Sendable (CGImage) -> Void)?,
         onCompleted: (@Sendable (_ generation: UInt64, _ isSessionRunning: Bool) -> Void)?
     ) {
         // Coalesce superseded intents without touching hardware.
@@ -821,28 +736,18 @@ private final class CameraSessionCoordinator: @unchecked Sendable {
         case .stopped:
             backend.stopRunningAndTeardown()
             activeDeviceID = nil
-            activeCaptureFrames = false
-            activeFrameGeneration = nil
             guard isCurrent(generation) else { return }
             onCompleted?(generation, false)
 
-        case let .running(deviceID, captureFrames):
+        case let .running(deviceID):
             let needsConfigure =
                 activeDeviceID != deviceID
-                || activeCaptureFrames != captureFrames
-                || (captureFrames && activeFrameGeneration != generation)
                 || !backend.isRunningOnSessionQueue
 
             if needsConfigure {
-                let configured = backend.configure(
-                    deviceID: deviceID,
-                    captureFrames: captureFrames,
-                    frameHandler: frameHandler
-                )
+                let configured = backend.configure(deviceID: deviceID)
                 guard configured else {
                     activeDeviceID = nil
-                    activeCaptureFrames = false
-                    activeFrameGeneration = nil
                     resetDesiredToStoppedIfCurrent(generation)
                     guard isCurrent(generation) else { return }
                     onCompleted?(generation, false)
@@ -850,18 +755,14 @@ private final class CameraSessionCoordinator: @unchecked Sendable {
                 }
 
                 // Immediately record the hardware configuration that was just committed
-                // so any newer intent sees the true active device/handler even if we bail out below.
+                // so any newer intent sees the true active device even if we bail out below.
                 activeDeviceID = deviceID
-                activeCaptureFrames = captureFrames
-                activeFrameGeneration = captureFrames ? generation : nil
 
                 // A newer stop/switch may have arrived while opening the device input.
                 guard isCurrent(generation) else {
                     if intentLock.withLock({ $0.desired }) == .stopped {
                         backend.stopRunningAndTeardown()
                         activeDeviceID = nil
-                        activeCaptureFrames = false
-                        activeFrameGeneration = nil
                     }
                     return
                 }
@@ -874,8 +775,6 @@ private final class CameraSessionCoordinator: @unchecked Sendable {
                 if intentLock.withLock({ $0.desired }) == .stopped {
                     backend.stopRunningAndTeardown()
                     activeDeviceID = nil
-                    activeCaptureFrames = false
-                    activeFrameGeneration = nil
                 }
                 return
             }
@@ -884,8 +783,6 @@ private final class CameraSessionCoordinator: @unchecked Sendable {
             if !runningNow {
                 backend.stopRunningAndTeardown()
                 activeDeviceID = nil
-                activeCaptureFrames = false
-                activeFrameGeneration = nil
                 resetDesiredToStoppedIfCurrent(generation)
             }
             onCompleted?(generation, runningNow)
@@ -895,22 +792,12 @@ private final class CameraSessionCoordinator: @unchecked Sendable {
 
 private final class AVCaptureSessionController: CameraSessionControlling, @unchecked Sendable {
     let captureSession = AVCaptureSession()
-    private let videoOutputQueue = DispatchQueue(
-        label: "com.capso.camera.videoOutput",
-        qos: .userInteractive
-    )
-    private var videoOutput: AVCaptureVideoDataOutput?
-    private var frameDelegate: CameraFrameDelegate?
 
     var isRunningOnSessionQueue: Bool {
         captureSession.isRunning
     }
 
-    func configure(
-        deviceID: String,
-        captureFrames: Bool,
-        frameHandler: (@Sendable (CGImage) -> Void)?
-    ) -> Bool {
+    func configure(deviceID: String) -> Bool {
         guard let device = AVCaptureDevice(uniqueID: deviceID) else {
             stopRunningAndTeardown()
             return false
@@ -936,28 +823,10 @@ private final class AVCaptureSessionController: CameraSessionControlling, @unche
         for existingOutput in captureSession.outputs {
             captureSession.removeOutput(existingOutput)
         }
-        videoOutput?.setSampleBufferDelegate(nil, queue: nil)
-        videoOutput = nil
-        frameDelegate = nil
 
         if captureSession.canAddInput(input) {
             captureSession.addInput(input)
             didAddInput = true
-
-            if captureFrames, let frameHandler {
-                let output = AVCaptureVideoDataOutput()
-                output.alwaysDiscardsLateVideoFrames = true
-                output.videoSettings = [
-                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
-                ]
-                let delegate = CameraFrameDelegate(onFrame: frameHandler)
-                output.setSampleBufferDelegate(delegate, queue: videoOutputQueue)
-                if captureSession.canAddOutput(output) {
-                    captureSession.addOutput(output)
-                    videoOutput = output
-                    frameDelegate = delegate
-                }
-            }
         }
         captureSession.commitConfiguration()
 
@@ -977,9 +846,6 @@ private final class AVCaptureSessionController: CameraSessionControlling, @unche
         if captureSession.isRunning {
             captureSession.stopRunning()
         }
-        videoOutput?.setSampleBufferDelegate(nil, queue: nil)
-        videoOutput = nil
-        frameDelegate = nil
         guard !captureSession.inputs.isEmpty || !captureSession.outputs.isEmpty else { return }
         captureSession.beginConfiguration()
         for existingInput in captureSession.inputs {
@@ -989,77 +855,5 @@ private final class AVCaptureSessionController: CameraSessionControlling, @unche
             captureSession.removeOutput(existingOutput)
         }
         captureSession.commitConfiguration()
-    }
-}
-
-final class CameraFrameCoalescer: @unchecked Sendable {
-    private let lock = NSLock()
-    private var pendingFrame: CGImage?
-    private var isScheduled = false
-    private var isCancelled = false
-    private let deliver: @MainActor (CGImage) -> Void
-
-    init(deliver: @escaping @MainActor (CGImage) -> Void) {
-        self.deliver = deliver
-    }
-
-    func submit(_ image: CGImage) {
-        let shouldSchedule: Bool = lock.withLock {
-            guard !isCancelled else { return false }
-            pendingFrame = image
-            if isScheduled { return false }
-            isScheduled = true
-            return true
-        }
-        guard shouldSchedule else { return }
-
-        Task { @MainActor [self] in
-            self.drain()
-        }
-    }
-
-    func cancel() {
-        lock.withLock {
-            isCancelled = true
-            pendingFrame = nil
-            isScheduled = false
-        }
-    }
-
-    @MainActor
-    private func drain() {
-        while true {
-            let next: CGImage? = lock.withLock {
-                if isCancelled {
-                    pendingFrame = nil
-                    isScheduled = false
-                    return nil
-                }
-                guard let frame = pendingFrame else {
-                    isScheduled = false
-                    return nil
-                }
-                pendingFrame = nil
-                return frame
-            }
-            guard let next else { return }
-            deliver(next)
-        }
-    }
-}
-
-private final class CameraFrameDelegate: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
-    private let ciContext = CIContext(options: [.cacheIntermediates: false])
-    private let onFrame: @Sendable (CGImage) -> Void
-
-    init(onFrame: @escaping @Sendable (CGImage) -> Void) {
-        self.onFrame = onFrame
-    }
-
-    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
-        guard let imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        let ciImage = CIImage(cvImageBuffer: imageBuffer)
-        guard let cgImage = ciContext.createCGImage(ciImage, from: ciImage.extent) else { return }
-        onFrame(cgImage)
     }
 }

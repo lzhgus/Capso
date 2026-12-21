@@ -33,6 +33,7 @@ python3 .github/scripts/check_guardrails.py
 
 echo "==> Running Swift package tests"
 for pkg in Packages/*/; do
+  [[ -f "$pkg/Package.swift" ]] || continue
   name="$(basename "$pkg")"
   echo "--> swift test: $name"
   swift test --package-path "$pkg"

@@ -36,11 +36,21 @@ final class DockPresenceControllerTests: XCTestCase {
         let window = makeWindow()
         XCTAssertFalse(window.isVisible)
         XCTAssertEqual(
-            DockPresenceController.policy(windows: [window], appIsHidden: true, current: .regular),
+            DockPresenceController.policy(
+                windows: [window],
+                appIsHidden: true,
+                current: .regular,
+                resolveActiveSpace: { .normal }
+            ),
             .regular
         )
         XCTAssertEqual(
-            DockPresenceController.policy(windows: [window], appIsHidden: false, current: .regular),
+            DockPresenceController.policy(
+                windows: [window],
+                appIsHidden: false,
+                current: .regular,
+                resolveActiveSpace: { .normal }
+            ),
             .accessory
         )
     }
@@ -50,7 +60,12 @@ final class DockPresenceControllerTests: XCTestCase {
         window.orderFront(nil)
         defer { window.orderOut(nil) }
         let policy = { (space: DockPresenceController.ActiveSpace, current: NSApplication.ActivationPolicy) in
-            DockPresenceController.policy(windows: [window], appIsHidden: false, current: current, activeSpace: space)
+            DockPresenceController.policy(
+                windows: [window],
+                appIsHidden: false,
+                current: current,
+                resolveActiveSpace: { space }
+            )
         }
         XCTAssertEqual(policy(.normal, .accessory), .regular)
         XCTAssertEqual(policy(.otherAppFullScreen, .regular), .accessory)

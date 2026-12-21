@@ -124,29 +124,6 @@ struct TextAndTranslationSettingsView: View {
                     }
                 }
             }
-
-            // TODO: Re-enable the "Language" group once OCRCoordinator actually
-            // threads settings.ocrPrimaryLanguage into TextRecognizer. Today
-            // TextRecognizer.swift:86 sets `request.recognitionLanguages` from
-            // a local parameter and the setting value is never passed in —
-            // selecting a language here would have no effect on recognition.
-            // When wiring it back, also uncomment the `.onAppear` below.
-            // SettingGroup(title: "Language") {
-            //     SettingCard {
-            //         SettingRow(label: "Primary Language", sublabel: "Auto-detect if unset") {
-            //             Picker("", selection: Binding(
-            //                 get: { viewModel.ocrPrimaryLanguage ?? "auto" },
-            //                 set: { viewModel.ocrPrimaryLanguage = $0 == "auto" ? nil : $0 }
-            //             )) {
-            //                 Text("Auto").tag("auto")
-            //                 ForEach(supportedLanguages, id: \.code) { lang in
-            //                     Text(lang.name).tag(lang.code)
-            //                 }
-            //             }
-            //             .frame(width: 160)
-            //         }
-            //     }
-            // }
         }
         .task {
             let codes = await LanguagePreference.loadSupportedLanguageCodes()

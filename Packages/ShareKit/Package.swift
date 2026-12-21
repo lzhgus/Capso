@@ -7,15 +7,9 @@ let package = Package(
     products: [
         .library(name: "ShareKit", targets: ["ShareKit"]),
     ],
-    dependencies: [
-        .package(path: "../SharedKit"),
-    ],
     targets: [
         .target(
-            name: "ShareKit",
-            dependencies: [
-                "SharedKit",
-            ]
+            name: "ShareKit"
         ),
         .testTarget(
             name: "ShareKitTests",

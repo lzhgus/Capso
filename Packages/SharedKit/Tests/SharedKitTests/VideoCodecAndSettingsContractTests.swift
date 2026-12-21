@@ -54,7 +54,7 @@ struct VideoCodecAndSettingsContractTests {
         #expect(calls.withLock { $0 } == 2)
     }
 
-    @Test("AppSettings persists codec, teleprompter, and custom scene presets")
+    @Test("AppSettings persists codec and teleprompter settings")
     func newSettingsRoundTrip() {
         let suiteName = "com.capso.tests.w0.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
@@ -65,19 +65,16 @@ struct VideoCodecAndSettingsContractTests {
         #expect(settings.teleprompterText.isEmpty)
         #expect(settings.teleprompterFontSize == 24.0)
         #expect(settings.teleprompterSpeed == 40.0)
-        #expect(settings.customScenePresets.isEmpty)
 
         settings.recordingVideoCodec = .hevc
         settings.teleprompterText = "Hello world"
         settings.teleprompterFontSize = 32.0
         settings.teleprompterSpeed = 55.0
-        settings.customScenePresets = [Data("preset-1".utf8)]
 
         let reloaded = AppSettings(defaults: defaults)
         #expect(reloaded.recordingVideoCodec == .hevc)
         #expect(reloaded.teleprompterText == "Hello world")
         #expect(reloaded.teleprompterFontSize == 32.0)
         #expect(reloaded.teleprompterSpeed == 55.0)
-        #expect(reloaded.customScenePresets == [Data("preset-1".utf8)])
     }
 }

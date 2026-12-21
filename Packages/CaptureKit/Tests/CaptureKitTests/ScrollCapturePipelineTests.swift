@@ -90,6 +90,17 @@ struct ScrollCapturePipelineTests {
         }
     }
 
+    private func verticalOffset(
+        from earlier: CGImage,
+        to later: CGImage,
+        ignoring fixed: ScrollCaptureController.FixedRegions
+    ) -> Int? {
+        guard let area = fixed.scrollingArea(in: earlier),
+              let a = earlier.cropping(to: area),
+              let b = later.cropping(to: area) else { return nil }
+        return ScrollCaptureController.verticalOffset(croppedEarlier: a, croppedLater: b)
+    }
+
     @Test("Sticky header and footer are found and ignored when matching")
     func detectsFixedRegions() throws {
         let regions = ScrollCaptureController.FixedRegions.detect(
@@ -98,7 +109,7 @@ struct ScrollCapturePipelineTests {
         #expect(regions.header == header)
         #expect(regions.footer == footer)
 
-        let offset = ScrollCaptureController.verticalOffset(
+        let offset = verticalOffset(
             from: frame(scrolledTo: 0), to: frame(scrolledTo: 150), ignoring: regions
         )
         #expect(offset == 150)
@@ -107,7 +118,7 @@ struct ScrollCapturePipelineTests {
     @Test("Scrolling back up gives a negative offset")
     func upwardScrollIsNegative() {
         let regions = ScrollCaptureController.FixedRegions(header: header, footer: footer)
-        let offset = ScrollCaptureController.verticalOffset(
+        let offset = verticalOffset(
             from: frame(scrolledTo: 400), to: frame(scrolledTo: 300), ignoring: regions
         )
         #expect(offset == -100)
@@ -167,7 +178,7 @@ struct ScrollCapturePipelineTests {
                 regions = .detect(frame1: reference, frame2: shot)
                 stitcher.setFooterHeight(regions!.footer)
             }
-            guard let offset = ScrollCaptureController.verticalOffset(from: reference, to: shot, ignoring: regions!),
+            guard let offset = verticalOffset(from: reference, to: shot, ignoring: regions!),
                   offset >= 3,
                   case .stitched = stitcher.stitch(newFrame: shot, detectedOffset: offset) else { continue }
             reference = shot
@@ -175,7 +186,7 @@ struct ScrollCapturePipelineTests {
         }
 
         #expect(lastStitched == positions.last)
-        let result = try #require(stitcher.mergedImage)
+        let result = try #require(stitcher.finish())
         let expectedBodyRows = lastStitched + viewport
         #expect(result.height == header + expectedBodyRows + footer)
 

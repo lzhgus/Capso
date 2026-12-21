@@ -4,7 +4,7 @@ import XCTest
 final class RecordingClipboardStateReuseTests: XCTestCase {
     func testFinishedAutomaticCopyCanBeRestoredWithoutReencoding() throws {
         var state = RecordingClipboardState()
-        XCTAssertFalse(state.canReuseAutomaticCopy)
+        XCTAssertNil(state.copiedFileURL)
 
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("RecordingClipboardStateReuseTests.\(UUID().uuidString)")
@@ -13,9 +13,9 @@ final class RecordingClipboardStateReuseTests: XCTestCase {
 
         let fileURL = directory.appendingPathComponent("capso_clipboard.mp4")
         try Data([0x00, 0x01]).write(to: fileURL)
-        state.markCopied(fileURL)
+        state = RecordingClipboardState(copiedFileURL: fileURL)
 
-        XCTAssertTrue(state.canReuseAutomaticCopy)
+        XCTAssertEqual(state.copiedFileURL, fileURL)
         let pasteboard = NSPasteboard(name: NSPasteboard.Name("RecordingClipboardStateReuseTests.\(UUID().uuidString)"))
         pasteboard.clearContents()
         XCTAssertTrue(RecordingClipboard.copy(

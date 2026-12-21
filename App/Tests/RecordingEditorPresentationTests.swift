@@ -141,9 +141,8 @@ final class RecordingEditorPresentationTests: XCTestCase {
 
         for blank in ["", " \t\n"] {
             let empty = HTMLOverlayPayload(templateID: template.id, customHTMLContent: blank)
-            let rendered = try BuiltInMotionTemplates.resolveHTML(for: empty)
             XCTAssertEqual(editor.motionTemplateName(for: empty), editor.motionTemplateName(for: builtIn))
-            XCTAssertEqual(editor.paramSchema(for: empty), rendered.schema)
+            XCTAssertEqual(editor.paramSchema(for: empty), template.schema)
         }
 
         let custom = HTMLOverlayPayload(templateID: template.id, customHTMLContent: "<html></html>")

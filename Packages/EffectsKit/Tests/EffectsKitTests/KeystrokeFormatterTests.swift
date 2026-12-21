@@ -6,23 +6,6 @@ import Testing
 
 @Suite("KeystrokeFormatter")
 struct KeystrokeFormatterTests {
-    @Test("Ignores non key-down events")
-    func ignoresNonKeyDown() {
-        let event = NSEvent.keyEvent(
-            with: .flagsChanged,
-            location: .zero,
-            modifierFlags: [.command],
-            timestamp: 0,
-            windowNumber: 0,
-            context: nil,
-            characters: "",
-            charactersIgnoringModifiers: "",
-            isARepeat: false,
-            keyCode: UInt16(kVK_Command)
-        )
-        #expect(event.flatMap { KeystrokeFormatter.displayString(for: $0) } == nil)
-    }
-
     @Test("Formats command-letter shortcuts")
     func formatsCommandLetterShortcuts() throws {
         let event = try #require(NSEvent.keyEvent(
@@ -37,7 +20,7 @@ struct KeystrokeFormatterTests {
             isARepeat: false,
             keyCode: UInt16(kVK_ANSI_C)
         ))
-        let label = try #require(KeystrokeFormatter.displayString(for: event))
+        let label = try #require(KeystrokeFormatter.displayString(for: KeystrokeFormatter.Keystroke(event: event)))
         #expect(label.contains("⌘"))
         #expect(label.uppercased().contains("C"))
     }
@@ -57,7 +40,7 @@ struct KeystrokeFormatterTests {
             keyCode: UInt16(kVK_Space)
         ))
         // KeyCastr uses U+2423 OPEN BOX, not the word "Space".
-        #expect(KeystrokeFormatter.displayString(for: space) == "␣")
+        #expect(KeystrokeFormatter.displayString(for: KeystrokeFormatter.Keystroke(event: space)) == "␣")
 
         let esc = try #require(NSEvent.keyEvent(
             with: .keyDown,
@@ -71,25 +54,11 @@ struct KeystrokeFormatterTests {
             isARepeat: false,
             keyCode: UInt16(kVK_Escape)
         ))
-        #expect(KeystrokeFormatter.displayString(for: esc) == "⎋")
+        #expect(KeystrokeFormatter.displayString(for: KeystrokeFormatter.Keystroke(event: esc)) == "⎋")
     }
 
-    @Test("Skips key repeats and pure modifier keys")
-    func skipsRepeatsAndModifiers() throws {
-        let repeatEvent = try #require(NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: [],
-            timestamp: 0,
-            windowNumber: 0,
-            context: nil,
-            characters: "a",
-            charactersIgnoringModifiers: "a",
-            isARepeat: true,
-            keyCode: UInt16(kVK_ANSI_A)
-        ))
-        #expect(KeystrokeFormatter.displayString(for: repeatEvent) == nil)
-
+    @Test("Skips pure modifier keys")
+    func skipsModifiers() throws {
         let shiftOnly = try #require(NSEvent.keyEvent(
             with: .keyDown,
             location: .zero,
@@ -102,7 +71,7 @@ struct KeystrokeFormatterTests {
             isARepeat: false,
             keyCode: UInt16(kVK_Shift)
         ))
-        #expect(KeystrokeFormatter.displayString(for: shiftOnly) == nil)
+        #expect(KeystrokeFormatter.displayString(for: KeystrokeFormatter.Keystroke(event: shiftOnly)) == nil)
     }
 
     @Test("Keystroke isCommand matches KeyCastr Control-or-Command rule")

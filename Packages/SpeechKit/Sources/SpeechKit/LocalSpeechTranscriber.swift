@@ -16,27 +16,6 @@ public enum AudioTrackSelection: String, CaseIterable, Codable, Sendable, Equata
     case mixed
 }
 
-/// Metadata describing an Apple `SFSpeechRecognizer` locale and its on-device capability.
-public struct SpeechLocaleInfo: Identifiable, Sendable, Equatable, Hashable {
-    public var id: String { identifier }
-    public let identifier: String
-    public let displayName: String
-    public let supportsOnDeviceRecognition: Bool
-    public let isAvailable: Bool
-
-    public init(
-        identifier: String,
-        displayName: String,
-        supportsOnDeviceRecognition: Bool,
-        isAvailable: Bool
-    ) {
-        self.identifier = identifier
-        self.displayName = displayName
-        self.supportsOnDeviceRecognition = supportsOnDeviceRecognition
-        self.isAvailable = isAvailable
-    }
-}
-
 /// Tuning parameters for turning word-level timestamps into readable subtitle cues.
 public struct CueSegmentationOptions: Sendable, Equatable {
     /// Silence gap (in seconds) between consecutive words that triggers a cue break.
@@ -956,26 +935,6 @@ public final class LocalSpeechTranscriber: Sendable {
         }
 
         return availableIDs.first ?? "en-US"
-    }
-
-    /// Returns all speech recognition locales supported by macOS along with their
-    /// `supportsOnDeviceRecognition` and `isAvailable` capabilities.
-    public static func supportedLocales(displayLocale: Locale = .current) -> [SpeechLocaleInfo] {
-        SFSpeechRecognizer.supportedLocales()
-            .map { locale in
-                let identifier = locale.identifier
-                let recognizer = SFSpeechRecognizer(locale: locale)
-                let displayName = displayLocale.localizedString(forIdentifier: identifier) ?? identifier
-                return SpeechLocaleInfo(
-                    identifier: identifier,
-                    displayName: displayName,
-                    supportsOnDeviceRecognition: recognizer?.supportsOnDeviceRecognition ?? false,
-                    isAvailable: recognizer?.isAvailable ?? false
-                )
-            }
-            .sorted { lhs, rhs in
-                lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
-            }
     }
 
     /// Transcribes `mediaURL` into word timestamps and segmented `[SubtitleCue]`.

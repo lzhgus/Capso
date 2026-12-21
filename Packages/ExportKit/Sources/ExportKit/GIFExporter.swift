@@ -665,31 +665,6 @@ public enum GIFExporter {
 
     // MARK: - Shared Internal Helpers (also used by async HTML GIF pipeline)
 
-    struct SamplingConfig: Sendable {
-        let targetFps: Double
-        let maxWidth: CGFloat
-        let estimatedFrameCount: Int
-    }
-
-    static func samplingConfig(for quality: ExportQuality, totalSeconds: Double) -> SamplingConfig {
-        let fallbackWidth: CGFloat = switch quality {
-        case .maximum: 1920
-        case .social: 1080
-        case .web: 720
-        }
-        let plan = GIFExportPlan.make(
-            sourceSize: CGSize(width: fallbackWidth, height: fallbackWidth * 9.0 / 16.0),
-            quality: quality,
-            totalSeconds: totalSeconds,
-            maxUncompressedBytes: .max
-        )
-        return SamplingConfig(
-            targetFps: plan.targetFps,
-            maxWidth: fallbackWidth,
-            estimatedFrameCount: plan.maxFrameCount
-        )
-    }
-
     static func createGIFDestination(url: URL, estimatedFrameCount: Int) throws -> CGImageDestination {
         let fileProperties: [String: Any] = [
             kCGImagePropertyGIFDictionary as String: [
@@ -716,29 +691,6 @@ public enum GIFExporter {
             ]
         ]
         CGImageDestinationAddImage(dest, image, frameProperties as CFDictionary)
-    }
-
-    /// Convert a `CVPixelBuffer` (BGRA from AVAssetReader or CIContext) into a fully
-    /// self-contained `CGImage` with its own malloc'd RGBA8 sRGB pixel buffer.
-    static func makeStandaloneCGImage(
-        from pixelBuffer: CVPixelBuffer,
-        maxWidth: CGFloat,
-        colorSpace: CGColorSpace
-    ) -> CGImage? {
-        let srcWidth = CVPixelBufferGetWidth(pixelBuffer)
-        let srcHeight = CVPixelBufferGetHeight(pixelBuffer)
-        guard srcWidth > 0, srcHeight > 0 else { return nil }
-        let target: CGSize
-        if maxWidth > 0 && CGFloat(srcWidth) > maxWidth {
-            let scale = maxWidth / CGFloat(srcWidth)
-            target = CGSize(
-                width: max(1, (CGFloat(srcWidth) * scale).rounded()),
-                height: max(1, (CGFloat(srcHeight) * scale).rounded())
-            )
-        } else {
-            target = CGSize(width: srcWidth, height: srcHeight)
-        }
-        return makeStandaloneCGImage(from: pixelBuffer, targetSize: target, colorSpace: colorSpace)
     }
 
     /// Convert a `CVPixelBuffer` (BGRA) into a fully self-contained `CGImage` bounded by `targetSize`

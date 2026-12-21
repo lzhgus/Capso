@@ -7,7 +7,13 @@ struct RecordingWriterTests {
     @Test("Consecutive microphone buffers produce a microphone track with Microphone title metadata")
     func microphoneOnly() async throws {
         let titles = try await checkRecording(
-            config: RecordingConfig(windowID: 0, captureSystemAudio: false, captureMicrophone: true)
+            config: RecordingConfig(
+                target: .window(windowID: 0),
+                profile: .init(format: .mp4, resolution: .original, fps: 30),
+                captureSystemAudio: false,
+                captureMicrophone: true,
+                showCursor: true
+            )
         )
         #expect(titles == [RecordingWriter.microphoneTrackTitle])
     }
@@ -15,7 +21,13 @@ struct RecordingWriterTests {
     @Test("Camera-only microphone recording tags its single audio track as Microphone")
     func cameraOnlyMicrophoneMetadata() async throws {
         let titles = try await checkRecording(
-            config: RecordingConfig(cameraDeviceID: "cam-meta-test", captureMicrophone: true)
+            config: RecordingConfig(
+                target: .cameraOnly(deviceID: "cam-meta-test"),
+                profile: .init(format: .mp4, resolution: .original, fps: 30),
+                captureSystemAudio: false,
+                captureMicrophone: true,
+                showCursor: false
+            )
         )
         #expect(titles == [RecordingWriter.microphoneTrackTitle])
     }
@@ -23,7 +35,13 @@ struct RecordingWriterTests {
     @Test("System audio before the first microphone buffer preserves both tracks with role metadata")
     func systemAudioFirst() async throws {
         let titles = try await checkRecording(
-            config: RecordingConfig(windowID: 0, captureSystemAudio: true, captureMicrophone: true)
+            config: RecordingConfig(
+                target: .window(windowID: 0),
+                profile: .init(format: .mp4, resolution: .original, fps: 30),
+                captureSystemAudio: true,
+                captureMicrophone: true,
+                showCursor: true
+            )
         )
         #expect(titles == [RecordingWriter.systemAudioTrackTitle, RecordingWriter.microphoneTrackTitle])
     }

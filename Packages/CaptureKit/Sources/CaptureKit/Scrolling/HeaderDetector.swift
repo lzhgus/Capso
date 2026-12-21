@@ -31,25 +31,6 @@ enum HeaderDetector {
         return (header, footer)
     }
 
-    /// Detect the sticky header height by comparing two consecutive frames.
-    /// Returns the number of pixel rows at the top that are identical (frozen).
-    static func detectHeaderHeight(frame1: CGImage, frame2: CGImage) -> Int {
-        unchangedRowCount(frame1: frame1, frame2: frame2, fromBottom: false)
-    }
-
-    /// Number of pixel rows at the bottom that are identical (a sticky footer).
-    static func detectFooterHeight(frame1: CGImage, frame2: CGImage) -> Int {
-        unchangedRowCount(frame1: frame1, frame2: frame2, fromBottom: true)
-    }
-
-    private static func unchangedRowCount(frame1: CGImage, frame2: CGImage, fromBottom: Bool) -> Int {
-        guard let data1 = frame1.dataProvider?.data,
-              let data2 = frame2.dataProvider?.data,
-              let ptr1 = CFDataGetBytePtr(data1),
-              let ptr2 = CFDataGetBytePtr(data2) else { return 0 }
-        return unchangedRowCount(frame1: frame1, ptr1: ptr1, frame2: frame2, ptr2: ptr2, fromBottom: fromBottom)
-    }
-
     private static func unchangedRowCount(
         frame1: CGImage,
         ptr1: UnsafePointer<UInt8>,

@@ -10,37 +10,6 @@ import enum SharedKit.VideoCodec
 @Suite("CameraCapturePipeline config and ScreenRecorder .cameraOnly")
 @MainActor
 struct CameraOnlyRecorderTests {
-    @Test("RecordingConfig camera convenience initializer sets camera-only defaults")
-    func cameraConvenienceConfig() {
-        let videoConfig = RecordingConfig(
-            cameraDeviceID: "camera-unique-1",
-            resolution: .hd1080,
-            fps: 60,
-            captureMicrophone: true,
-            microphoneDeviceID: "mic-1",
-            codec: .hevc
-        )
-        #expect(videoConfig.target == .cameraOnly(deviceID: "camera-unique-1"))
-        #expect(videoConfig.format == .video)
-        #expect(videoConfig.resolution == .hd1080)
-        #expect(videoConfig.fps == 60)
-        #expect(videoConfig.codec == .hevc)
-        #expect(videoConfig.captureSystemAudio == false)
-        #expect(videoConfig.captureMicrophone == true)
-        #expect(videoConfig.microphoneDeviceID == "mic-1")
-        #expect(videoConfig.showCursor == false)
-
-        let gifConfig = RecordingConfig(
-            cameraDeviceID: "camera-unique-1",
-            format: .gif,
-            resolution: .gif720,
-            fps: 15,
-            captureMicrophone: true
-        )
-        #expect(gifConfig.captureMicrophone == false)
-        #expect(gifConfig.captureSystemAudio == false)
-    }
-
     @Test("normalizedConfig enforces camera-only invariants and rejects non-camera targets")
     func configNormalization() throws {
         let raw = RecordingConfig(
@@ -58,7 +27,13 @@ struct CameraOnlyRecorderTests {
         #expect(normalized.captureMicrophone == true)
         #expect(normalized.codec == .hevc)
 
-        let windowConfig = RecordingConfig(windowID: 99)
+        let windowConfig = RecordingConfig(
+            target: .window(windowID: 99),
+            profile: .init(format: .mp4, resolution: .original, fps: 30),
+            captureSystemAudio: true,
+            captureMicrophone: false,
+            showCursor: true
+        )
         do {
             _ = try CameraCapturePipeline.normalizedConfig(from: windowConfig)
             Issue.record("Expected normalizedConfig to reject non-camera targets")
@@ -120,7 +95,14 @@ struct CameraOnlyRecorderTests {
     func screenRecorderCameraOnlyIntegration() async {
         let recorder = ScreenRecorder()
         let fakeID = "capso-screen-missing-cam-\(UUID().uuidString)"
-        let config = RecordingConfig(cameraDeviceID: fakeID, captureMicrophone: false, codec: .hevc)
+        let config = RecordingConfig(
+            target: .cameraOnly(deviceID: fakeID),
+            profile: .init(format: .mp4, resolution: .original, fps: 30),
+            captureSystemAudio: false,
+            captureMicrophone: false,
+            showCursor: false,
+            codec: .hevc
+        )
 
         do {
             try await recorder.startRecording(config: config)

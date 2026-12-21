@@ -1405,21 +1405,6 @@ final class RecordingCoordinator {
         codec ?? currentRequest?.codec ?? settings.recordingVideoCodec
     }
 
-    func makeExportOptions(
-        format: RecordingKit.RecordingFormat,
-        destination: URL,
-        codec: VideoCodec? = nil
-    ) -> ExportOptions {
-        let exportFormat: ExportFormat = format == .gif ? .gif : .mp4
-        return ExportOptions(
-            format: exportFormat,
-            // ScreenRecorder has already encoded the session's selected dimensions and frame rate.
-            quality: .maximum,
-            destination: destination,
-            codec: resolvedExportCodec(override: codec)
-        )
-    }
-
     private func deliverySession(for sourceURL: URL) -> RecordingDeliverySession {
         if let existing = deliverySessions[sourceURL] {
             return existing
@@ -2321,34 +2306,6 @@ final class RecordingCoordinator {
         }
         automaticUploadNetworkTasks[url] = networkTask
     }
-
-    static func uploadRecording(
-        url: URL,
-        format: RecordingKit.RecordingFormat,
-        codec: VideoCodec = .h264,
-        using shareCoordinator: ShareCoordinator
-    ) async throws -> URL {
-        let exportFormat: ExportFormat = format == .gif ? .gif : .mp4
-        let fileExtension = format == .gif ? "gif" : "mp4"
-        let contentType = format == .gif ? "image/gif" : "video/mp4"
-
-        let temporaryURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString)
-            .appendingPathExtension(fileExtension)
-        defer { try? FileManager.default.removeItem(at: temporaryURL) }
-
-        _ = try await VideoExporter.export(
-            source: url,
-            options: ExportOptions(
-                format: exportFormat,
-                quality: .maximum,
-                destination: temporaryURL,
-                codec: codec
-            )
-        )
-
-        return try await shareCoordinator.upload(file: temporaryURL, contentType: contentType)
-    }
 }
 
 // MARK: - Bounded Background File I/O Executor
@@ -2423,9 +2380,7 @@ final class RecordingDeliverySession {
     private var isInvalidated = false
     private var activeLeaseCount = 0
     private var pendingCleanupTasks: [Task<URL, Error>] = []
-    private var cleanupWaiters: [CheckedContinuation<Void, Never>] = []
     private nonisolated(unsafe) var stagingCleanupStarted = false
-    private nonisolated(unsafe) var stagingDirectoryRemoved = false
 
     var stagingDirectoryForTesting: URL { stagingDirectory }
 
@@ -2444,7 +2399,7 @@ final class RecordingDeliverySession {
     }
 
     deinit {
-        if !stagingCleanupStarted && !stagingDirectoryRemoved {
+        if !stagingCleanupStarted {
             try? FileManager.default.removeItem(at: stagingDirectory)
         }
     }
@@ -2568,19 +2523,6 @@ final class RecordingDeliverySession {
         scheduleStagingDirectoryRemovalIfReady()
     }
 
-    /// Cancels all in-flight exports and suspends until staging directory cleanup finishes.
-    func invalidateAndWait() async {
-        invalidate()
-        guard !stagingDirectoryRemoved else { return }
-        await withCheckedContinuation { continuation in
-            if stagingDirectoryRemoved {
-                continuation.resume()
-            } else {
-                cleanupWaiters.append(continuation)
-            }
-        }
-    }
-
     private func scheduleStagingDirectoryRemovalIfReady() {
         guard isInvalidated, activeLeaseCount == 0, !stagingCleanupStarted else { return }
         stagingCleanupStarted = true
@@ -2590,25 +2532,14 @@ final class RecordingDeliverySession {
 
         if tasksToDrain.isEmpty {
             try? FileManager.default.removeItem(at: directory)
-            finishStagingDirectoryRemoval()
             return
         }
 
-        Task { @MainActor [weak self] in
+        Task { @MainActor in
             for task in tasksToDrain {
                 _ = await task.result
             }
             try? FileManager.default.removeItem(at: directory)
-            self?.finishStagingDirectoryRemoval()
-        }
-    }
-
-    private func finishStagingDirectoryRemoval() {
-        stagingDirectoryRemoved = true
-        let waiters = cleanupWaiters
-        cleanupWaiters.removeAll()
-        for waiter in waiters {
-            waiter.resume()
         }
     }
 
@@ -2663,10 +2594,6 @@ final class RecordingEscapeMonitor {
     var repeatSuppressionPollInterval: TimeInterval = 0.5
     var isEscapeKeyStillPressed: @MainActor () -> Bool = {
         CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(kVK_Escape))
-    }
-
-    var hasInstalledListenersForTesting: Bool {
-        eventTap.isInstalled || globalMonitor != nil || localMonitor != nil
     }
 
     init(onEscape: @escaping @MainActor () -> Void) {

@@ -59,7 +59,7 @@ struct QuickAccessView: View {
     }
 
     private enum HoverAction: Hashable {
-        case copy, save, drag, annotate, ocr, translate, pin, upload, linkCopied, overflow
+        case copy, save, drag, annotate, pin, upload, linkCopied
     }
 
     var body: some View {
@@ -585,10 +585,8 @@ struct QuickAccessView: View {
         case .save:      return ("s", [.command])
         case .drag:      return nil
         case .annotate:  return ("e", [.command])
-        case .ocr:       return ("o", [.command, .shift])
-        case .translate: return ("t", [.command, .shift])
         case .pin:       return ("p", [.command])
-        case .upload, .linkCopied, .overflow: return nil
+        case .upload, .linkCopied: return nil
         }
     }
 
@@ -604,12 +602,9 @@ struct QuickAccessView: View {
         case .save: return String(localized: "Save")
         case .drag: return String(localized: "Drag Screenshot")
         case .annotate: return String(localized: "Annotate")
-        case .ocr: return String(localized: "Extract Text")
-        case .translate: return String(localized: "Translate")
         case .pin: return String(localized: "Pin")
         case .upload: return String(localized: "Upload to Cloud")
         case .linkCopied: return String(localized: "Link Copied!")
-        case .overflow: return String(localized: "More actions")
         }
     }
 
@@ -619,12 +614,9 @@ struct QuickAccessView: View {
         case .save: return String(localized: "Save screenshot")
         case .drag: return String(localized: "Drag this screenshot into another app using your screenshot export settings")
         case .annotate: return String(localized: "Open annotation editor")
-        case .ocr: return String(localized: "Extract text from screenshot")
-        case .translate: return String(localized: "Translate text in screenshot")
         case .pin: return String(localized: "Pin to screen")
         case .upload: return String(localized: "Upload screenshot to cloud and copy link")
         case .linkCopied: return String(localized: "Link has been copied to clipboard")
-        case .overflow: return String(localized: "Show extract text and translation actions")
         }
     }
 }

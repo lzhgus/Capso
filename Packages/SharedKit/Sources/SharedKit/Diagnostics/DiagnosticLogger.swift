@@ -153,30 +153,6 @@ public enum DiagnosticLogger {
         return isOnLoggerQueue ? prepare() : queue.sync(execute: prepare)
     }
 
-    public static func recentCrashReportURLs(limit: Int = 10) -> [URL] {
-        let fm = FileManager.default
-        let matches = diagnosticReportDirectories.flatMap { directory -> [URL] in
-            guard let urls = try? fm.contentsOfDirectory(
-                at: directory,
-                includingPropertiesForKeys: [.contentModificationDateKey],
-                options: [.skipsHiddenFiles]
-            ) else { return [] }
-
-            return urls.filter { url in
-                let name = url.lastPathComponent.lowercased()
-                let ext = url.pathExtension.lowercased()
-                return (name.contains("capso") || name.contains("com.awesomemacapps.capso"))
-                    && ["crash", "ips", "diag"].contains(ext)
-            }
-        }
-
-        return matches
-            .map { (url: $0, date: modificationDate($0)) }
-            .sorted { $0.date > $1.date }
-            .prefix(limit)
-            .map(\.url)
-    }
-
     private static var isOnLoggerQueue: Bool {
         DispatchQueue.getSpecific(key: queueKey) != nil
     }
@@ -220,10 +196,5 @@ public enum DiagnosticLogger {
             .appendingPathExtension(fileURL.pathExtension)
         try? fm.removeItem(at: rotated)
         try? fm.moveItem(at: fileURL, to: rotated)
-    }
-
-    private static func modificationDate(_ url: URL) -> Date {
-        (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
-            ?? .distantPast
     }
 }

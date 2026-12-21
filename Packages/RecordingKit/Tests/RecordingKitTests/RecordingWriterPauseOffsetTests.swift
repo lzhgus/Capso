@@ -41,10 +41,11 @@ struct RecordingWriterPauseOffsetTests {
         let fps = 10
         let frameDuration = CMTime(value: 1, timescale: CMTimeScale(fps)) // 0.1s
         let config = RecordingConfig(
-            windowID: 0,
-            fps: fps,
+            target: .window(windowID: 0),
+            profile: .init(format: .mp4, resolution: .original, fps: fps),
             captureSystemAudio: true,
-            captureMicrophone: true
+            captureMicrophone: true,
+            showCursor: true
         )
 
         let clock = TestClock(.zero)
@@ -152,7 +153,13 @@ struct RecordingWriterPauseOffsetTests {
 
         let fps = 10
         let frameDuration = CMTime(value: 1, timescale: CMTimeScale(fps))
-        let config = RecordingConfig(windowID: 0, fps: fps, captureSystemAudio: false, captureMicrophone: false)
+        let config = RecordingConfig(
+            target: .window(windowID: 0),
+            profile: .init(format: .mp4, resolution: .original, fps: fps),
+            captureSystemAudio: false,
+            captureMicrophone: false,
+            showCursor: true
+        )
 
         // Host-clock-like base timestamp (1000.0s)
         let baseSeconds = 1000
@@ -220,7 +227,13 @@ struct RecordingWriterPauseOffsetTests {
 
         let fps = 10
         let frameDuration = CMTime(value: 1, timescale: CMTimeScale(fps))
-        let config = RecordingConfig(windowID: 0, fps: fps, captureSystemAudio: true, captureMicrophone: false)
+        let config = RecordingConfig(
+            target: .window(windowID: 0),
+            profile: .init(format: .mp4, resolution: .original, fps: fps),
+            captureSystemAudio: true,
+            captureMicrophone: false,
+            showCursor: true
+        )
 
         let writer = RecordingWriter()
         try writer.setup(outputURL: url, config: config, videoWidth: 160, videoHeight: 120)
@@ -270,7 +283,13 @@ struct RecordingWriterPauseOffsetTests {
             .appendingPathComponent("capso_prestart_pause_\(UUID().uuidString).mov")
         defer { try? FileManager.default.removeItem(at: url) }
 
-        let config = RecordingConfig(windowID: 0, fps: 10, captureSystemAudio: false, captureMicrophone: false)
+        let config = RecordingConfig(
+            target: .window(windowID: 0),
+            profile: .init(format: .mp4, resolution: .original, fps: 10),
+            captureSystemAudio: false,
+            captureMicrophone: false,
+            showCursor: true
+        )
         let clock = TestClock(CMTime(seconds: 10.0, preferredTimescale: 600))
         let writer = RecordingWriter(clock: { clock.now() })
         try writer.setup(outputURL: url, config: config, videoWidth: 160, videoHeight: 120)
@@ -319,9 +338,11 @@ struct RecordingWriterPauseOffsetTests {
 
         let fps = 10
         let config = RecordingConfig(
-            cameraDeviceID: "cam-test",
-            fps: fps,
+            target: .cameraOnly(deviceID: "cam-test"),
+            profile: .init(format: .mp4, resolution: .original, fps: fps),
+            captureSystemAudio: false,
             captureMicrophone: true,
+            showCursor: false,
             codec: .h264
         )
         let clock = TestClock(.zero)
@@ -383,10 +404,11 @@ struct RecordingWriterPauseOffsetTests {
         let fps = 10
         let frameDuration = CMTime(value: 1, timescale: CMTimeScale(fps))
         let config = RecordingConfig(
-            windowID: 0,
-            fps: fps,
+            target: .window(windowID: 0),
+            profile: .init(format: .mp4, resolution: .original, fps: fps),
             captureSystemAudio: true,
-            captureMicrophone: true
+            captureMicrophone: true,
+            showCursor: true
         )
 
         let clock = TestClock(.zero)
@@ -496,7 +518,13 @@ struct RecordingWriterPauseOffsetTests {
 
         let fps = 10
         let frameDuration = CMTime(value: 1, timescale: CMTimeScale(fps))
-        let config = RecordingConfig(windowID: 0, fps: fps, captureSystemAudio: false, captureMicrophone: false)
+        let config = RecordingConfig(
+            target: .window(windowID: 0),
+            profile: .init(format: .mp4, resolution: .original, fps: fps),
+            captureSystemAudio: false,
+            captureMicrophone: false,
+            showCursor: true
+        )
 
         let clock = TestClock(.zero)
         let writer = RecordingWriter(clock: { clock.now() })

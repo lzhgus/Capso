@@ -130,11 +130,17 @@ struct CursorTelemetryExportTests {
     @Test("exportData returns correct event count and normalized coords")
     func exportData() {
         let rect = CGRect(x: 0, y: 0, width: 200, height: 100)
-        let telemetry = CursorTelemetry(recordingRect: rect)
+        let telemetry = CursorTelemetry(
+            recordingRect: rect,
+            moveThrottleInterval: 0,
+            fallbackHooks: nil,
+            initialStartTime: 10.0
+        )
+        telemetry.applyTapHealthUpdate(isHealthy: true)
 
-        telemetry.addEvent(timestamp: 0.0, globalPoint: CGPoint(x: 100, y: 50), type: .move)
-        telemetry.addEvent(timestamp: 0.5, globalPoint: CGPoint(x: 0, y: 0), type: .leftClick)
-        telemetry.addEvent(timestamp: 1.0, globalPoint: CGPoint(x: 200, y: 100), type: .rightClick)
+        telemetry.recordCapturedEvent(uptime: 10.0, globalPoint: CGPoint(x: 100, y: 50), type: .move, throttleMove: false, source: .eventTap)
+        telemetry.recordCapturedEvent(uptime: 10.5, globalPoint: CGPoint(x: 0, y: 0), type: .leftClick, throttleMove: false, source: .eventTap)
+        telemetry.recordCapturedEvent(uptime: 11.0, globalPoint: CGPoint(x: 200, y: 100), type: .rightClick, throttleMove: false, source: .eventTap)
 
         let data = telemetry.exportData()
 
@@ -158,14 +164,20 @@ struct CursorTelemetryExportTests {
     @Test("exportData preserves timestamps")
     func exportDataTimestamps() {
         let rect = CGRect(x: 0, y: 0, width: 100, height: 100)
-        let telemetry = CursorTelemetry(recordingRect: rect)
+        let telemetry = CursorTelemetry(
+            recordingRect: rect,
+            moveThrottleInterval: 0,
+            fallbackHooks: nil,
+            initialStartTime: 0.0
+        )
+        telemetry.applyTapHealthUpdate(isHealthy: true)
 
-        telemetry.addEvent(timestamp: 0.123, globalPoint: CGPoint(x: 50, y: 50), type: .move)
-        telemetry.addEvent(timestamp: 4.567, globalPoint: CGPoint(x: 50, y: 50), type: .leftClick)
+        telemetry.recordCapturedEvent(uptime: 0.123, globalPoint: CGPoint(x: 50, y: 50), type: .move, throttleMove: false, source: .eventTap)
+        telemetry.recordCapturedEvent(uptime: 4.567, globalPoint: CGPoint(x: 50, y: 50), type: .leftClick, throttleMove: false, source: .eventTap)
 
         let data = telemetry.exportData()
-        #expect(data.events[0].timestamp == 0.123)
-        #expect(data.events[1].timestamp == 4.567)
+        #expect(abs(data.events[0].timestamp - 0.123) < 1e-9)
+        #expect(abs(data.events[1].timestamp - 4.567) < 1e-9)
     }
 
     @Test("exportData is empty when no events were added")
@@ -178,15 +190,21 @@ struct CursorTelemetryExportTests {
     @Test("save and load round-trips telemetry data via JSON")
     func saveAndLoad() throws {
         let rect = CGRect(x: 0, y: 0, width: 640, height: 480)
-        let telemetry = CursorTelemetry(recordingRect: rect)
-        telemetry.addEvent(timestamp: 0.1, globalPoint: CGPoint(x: 320, y: 240), type: .move)
-        telemetry.addEvent(timestamp: 0.2, globalPoint: CGPoint(x: 100, y: 100), type: .leftClick)
+        let telemetry = CursorTelemetry(
+            recordingRect: rect,
+            moveThrottleInterval: 0,
+            fallbackHooks: nil,
+            initialStartTime: 0.0
+        )
+        telemetry.applyTapHealthUpdate(isHealthy: true)
+        telemetry.recordCapturedEvent(uptime: 0.1, globalPoint: CGPoint(x: 320, y: 240), type: .move, throttleMove: false, source: .eventTap)
+        telemetry.recordCapturedEvent(uptime: 0.2, globalPoint: CGPoint(x: 100, y: 100), type: .leftClick, throttleMove: false, source: .eventTap)
 
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString)
             .appendingPathExtension("json")
 
-        try telemetry.save(to: url)
+        try CursorTelemetry.save(telemetry.exportData(), to: url)
         let loaded = try CursorTelemetry.load(from: url)
 
         #expect(loaded.recordingAreaWidth == 640)
@@ -453,9 +471,11 @@ struct CursorTelemetryHotpathTests {
         ))
 
         // Pause at t = 2.0s for 3.0s (until t = 5.0s). Calling pause twice is idempotent.
+        #expect(!telemetry.debugIsPaused)
         telemetry.pause(at: 102.0)
+        #expect(telemetry.debugIsPaused)
         telemetry.pause(at: 103.5)
-        #expect(telemetry.isPaused)
+        #expect(telemetry.debugIsPaused)
 
         // Events during pause (mouse moves, clicks, mouseUp, keyDown) must all be dropped.
         #expect(!telemetry.recordCapturedEvent(
@@ -489,8 +509,9 @@ struct CursorTelemetryHotpathTests {
 
         // Resume at t = 5.0s (accumulatedPauseDuration = 3.0s). Extra resume is a no-op.
         telemetry.resume(at: 105.0)
+        #expect(!telemetry.debugIsPaused)
         telemetry.resume(at: 105.5)
-        #expect(!telemetry.isPaused)
+        #expect(!telemetry.debugIsPaused)
         #expect(abs(telemetry.debugAccumulatedPauseDuration - 3.0) < 1e-9)
 
         // Post-resume event at uptime 105.5 should be recorded at relative t = 2.5s (within 1 frame).
@@ -587,9 +608,15 @@ struct CursorTelemetryHotpathTests {
 
     @Test("stopAndExportData and saveAsync persist immutable snapshot on background I/O queue")
     func stopAndExportDataAndSaveAsync() async throws {
-        let telemetry = CursorTelemetry(recordingRect: CGRect(x: 0, y: 0, width: 1280, height: 720))
-        telemetry.addEvent(timestamp: 0.25, globalPoint: CGPoint(x: 640, y: 360), type: .move)
-        telemetry.addEvent(timestamp: 0.50, globalPoint: CGPoint(x: 320, y: 180), type: .leftClick)
+        let telemetry = CursorTelemetry(
+            recordingRect: CGRect(x: 0, y: 0, width: 1280, height: 720),
+            moveThrottleInterval: 0,
+            fallbackHooks: nil,
+            initialStartTime: 0.0
+        )
+        telemetry.applyTapHealthUpdate(isHealthy: true)
+        telemetry.recordCapturedEvent(uptime: 0.25, globalPoint: CGPoint(x: 640, y: 360), type: .move, throttleMove: false, source: .eventTap)
+        telemetry.recordCapturedEvent(uptime: 0.50, globalPoint: CGPoint(x: 320, y: 180), type: .leftClick, throttleMove: false, source: .eventTap)
 
         let snapshot = telemetry.stopAndExportData()
         #expect(snapshot.recordingAreaWidth == 1280)
@@ -610,18 +637,11 @@ struct CursorTelemetryHotpathTests {
     }
 
     @Test("start followed immediately by stop completes cleanly without deadlocking")
-    func startAndImmediateStopRaceSafe() async {
+    func startAndImmediateStopRaceSafe() {
         let (telemetry, _) = makeHookedTelemetry()
         telemetry.start()
         telemetry.stop()
-        // Calling startAsync on a fresh instance and stopping immediately must also return promptly.
-        let (telemetry2, _) = makeHookedTelemetry()
-        let task = Task {
-            await telemetry2.startAsync()
-        }
-        telemetry2.stop()
-        await task.value
-        #expect(telemetry2.exportData().events.isEmpty)
+        #expect(telemetry.exportData().events.isEmpty)
     }
 }
 
@@ -635,12 +655,12 @@ struct KeyPressMonitorTests {
         }
         let monitor = KeyPressMonitor()
         let emitted = Box()
-        monitor.onKeyDisplay = { label in
+        monitor.onKeyDisplayDetailed = { label, _ in
             emitted.values.append(label)
         }
 
         monitor.start()
-        let firstGen = monitor.currentGeneration
+        let firstGen: UInt64 = 1
         defer { monitor.stop() }
 
         let keyEvent = try #require(NSEvent.keyEvent(
@@ -667,6 +687,81 @@ struct KeyPressMonitorTests {
         // After stop, previous generation is dropped.
         monitor.stop()
         monitor.emit(from: keyEvent, generation: firstGen)
+        #expect(emitted.values.count == 1)
+    }
+
+    @Test("drops non-keyDown events and key-repeat events")
+    @MainActor
+    func filtersNonKeyDownAndKeyRepeatEvents() throws {
+        final class Box: @unchecked Sendable {
+            var values: [String] = []
+        }
+        let monitor = KeyPressMonitor()
+        let emitted = Box()
+        monitor.onKeyDisplayDetailed = { label, _ in
+            emitted.values.append(label)
+        }
+
+        monitor.start()
+        let activeGen: UInt64 = 1
+        defer { monitor.stop() }
+
+        let flagsChangedEvent = try #require(NSEvent.keyEvent(
+            with: .flagsChanged,
+            location: .zero,
+            modifierFlags: [.command],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "",
+            charactersIgnoringModifiers: "",
+            isARepeat: false,
+            keyCode: 55
+        ))
+        let keyUpEvent = try #require(NSEvent.keyEvent(
+            with: .keyUp,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "a",
+            charactersIgnoringModifiers: "a",
+            isARepeat: false,
+            keyCode: 0
+        ))
+        let repeatKeyDownEvent = try #require(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "a",
+            charactersIgnoringModifiers: "a",
+            isARepeat: true,
+            keyCode: 0
+        ))
+
+        monitor.emit(from: flagsChangedEvent, generation: activeGen)
+        monitor.emit(from: keyUpEvent, generation: activeGen)
+        monitor.emit(from: repeatKeyDownEvent, generation: activeGen)
+        #expect(emitted.values.isEmpty)
+
+        // Confirm a normal non-repeat .keyDown still emits on the same generation.
+        let normalKeyDown = try #require(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            characters: "a",
+            charactersIgnoringModifiers: "a",
+            isARepeat: false,
+            keyCode: 0
+        ))
+        monitor.emit(from: normalKeyDown, generation: activeGen)
         #expect(emitted.values.count == 1)
     }
 }

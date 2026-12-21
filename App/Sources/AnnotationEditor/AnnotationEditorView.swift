@@ -1326,10 +1326,6 @@ final class AnnotationDragController {
         self.dragFileStore = dragFileStore
     }
 
-    var isPreparing: Bool {
-        preparationTask != nil
-    }
-
     func markActive() {
         isClosed = false
     }
@@ -1528,13 +1524,5 @@ final class AnnotationDragController {
         ctx.interpolationQuality = .medium
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: dstW, height: dstH))
         return ctx.makeImage()
-    }
-
-    static func makeDragThumbnail(
-        from image: CGImage,
-        maxPixelDimension: CGFloat = maxThumbnailPixelDimension
-    ) -> NSImage {
-        let cg = makeThumbnailCGImage(from: image, maxPixelDimension: maxPixelDimension) ?? image
-        return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
     }
 }

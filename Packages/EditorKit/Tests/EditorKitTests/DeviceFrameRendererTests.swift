@@ -22,15 +22,13 @@ struct DeviceFrameRendererTests {
         return bytes
     }
 
-    @Test("None style returns nil backdrop and passes content through unchanged")
+    @Test("None style passes content through unchanged")
     func noneStylePassthrough() {
         let renderer = DeviceFrameRenderer()
         let contentSize = CGSize(width: 320, height: 180)
         let layout = renderer.layout(for: contentSize, style: .none, scale: 1.0)
         #expect(layout.outerSize == contentSize)
         #expect(layout.contentRect == CGRect(origin: .zero, size: contentSize))
-        #expect(renderer.renderFrameBackdrop(contentSize: contentSize, style: .none) == nil)
-        #expect(renderer.renderFrameOverlay(contentSize: contentSize, style: .none) == nil)
 
         let source = CIImage(color: .blue).cropped(to: CGRect(origin: .zero, size: contentSize))
         let composed = renderer.composite(content: source, style: .none)
@@ -38,13 +36,13 @@ struct DeviceFrameRendererTests {
     }
 
     @Test("All decorative device frame styles produce non-empty chrome and preserve content", arguments: [
-        DeviceFrameStyle.macOSWindowDark,
-        DeviceFrameStyle.macOSWindowLight,
+        DeviceFrameStyle(kind: .macOSWindow, appearance: .dark),
+        DeviceFrameStyle(kind: .macOSWindow, appearance: .light),
         DeviceFrameStyle(kind: .macOSWindow, appearance: .dark, title: "Demo Window"),
         DeviceFrameStyle(kind: .minimalBrowser, appearance: .light, urlText: "capso.app"),
-        DeviceFrameStyle.browserBarDark,
+        DeviceFrameStyle(kind: .minimalBrowser, appearance: .dark),
         DeviceFrameStyle.bezelDark,
-        DeviceFrameStyle.bezelLight,
+        DeviceFrameStyle(kind: .bezel, appearance: .light),
     ])
     func rendersNonEmptyOutputForAllStyles(style: DeviceFrameStyle) throws {
         let renderer = DeviceFrameRenderer()
@@ -54,24 +52,19 @@ struct DeviceFrameRendererTests {
         #expect(layout.outerSize.width >= contentSize.width)
         #expect(layout.outerSize.height > contentSize.height)
 
-        let backdrop = try #require(
-            renderer.renderFrameBackdrop(contentSize: contentSize, style: style, scale: 1.0, preferredCornerRadius: 12)
-        )
-        #expect(backdrop.extent == CGRect(origin: .zero, size: layout.outerSize))
-
         let w = Int(layout.outerSize.width)
         let h = Int(layout.outerSize.height)
-        let backdropBytes = renderedBytes(backdrop, width: w, height: h)
-        let nonTransparentCount = stride(from: 3, to: backdropBytes.count, by: 4)
-            .filter { backdropBytes[$0] > 0 }
-            .count
-        #expect(nonTransparentCount > (w * h) / 2, "Expected filled vector chrome for \(style.kind)")
 
         let content = CIImage(color: .red).cropped(to: CGRect(origin: .zero, size: contentSize))
         let composed = renderer.composite(content: content, style: style, scale: 1.0, preferredCornerRadius: 12)
         #expect(composed.extent == CGRect(origin: .zero, size: layout.outerSize))
 
         let composedBytes = renderedBytes(composed, width: w, height: h)
+        let nonTransparentCount = stride(from: 3, to: composedBytes.count, by: 4)
+            .filter { composedBytes[$0] > 0 }
+            .count
+        #expect(nonTransparentCount > (w * h) / 2, "Expected filled vector chrome for \(style.kind)")
+
         // Center of contentRect should remain pure red video pixels.
         let cx = Int(layout.contentRect.midX)
         let cyFromBottom = Int(layout.contentRect.midY)
@@ -91,19 +84,22 @@ struct DeviceFrameRendererTests {
     func cachesBySizeAndStyle() {
         let renderer = DeviceFrameRenderer(maxCacheEntries: 8)
         let size = CGSize(width: 400, height: 240)
+        let content = CIImage(color: .blue).cropped(to: CGRect(origin: .zero, size: size))
+        let macOSDark = DeviceFrameStyle(kind: .macOSWindow, appearance: .dark)
+        let bezelLight = DeviceFrameStyle(kind: .bezel, appearance: .light)
 
-        _ = renderer.renderFrameBackdrop(contentSize: size, style: .macOSWindowDark, scale: 1.0)
+        _ = renderer.composite(content: content, style: macOSDark, scale: 1.0)
         let stats1 = renderer.cacheStats()
         #expect(stats1.misses == 1)
         #expect(stats1.hits == 0)
 
-        _ = renderer.renderFrameBackdrop(contentSize: size, style: .macOSWindowDark, scale: 1.0)
-        _ = renderer.renderFrameOverlay(contentSize: size, style: .macOSWindowDark, scale: 1.0)
+        _ = renderer.composite(content: content, style: macOSDark, scale: 1.0)
+        _ = renderer.composite(content: content, style: macOSDark, scale: 1.0)
         let stats2 = renderer.cacheStats()
         #expect(stats2.misses == 1)
         #expect(stats2.hits == 2)
 
-        _ = renderer.renderFrameBackdrop(contentSize: size, style: .bezelLight, scale: 1.0)
+        _ = renderer.composite(content: content, style: bezelLight, scale: 1.0)
         let stats3 = renderer.cacheStats()
         #expect(stats3.misses == 2)
         #expect(stats3.count == 2)

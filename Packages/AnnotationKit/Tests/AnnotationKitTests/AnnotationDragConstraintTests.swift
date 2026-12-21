@@ -28,7 +28,7 @@ struct AnnotationDragConstraintTests {
         for tool in [AnnotationTool.select, .text, .freehand, .highlighter, .counter] {
             #expect(AnnotationDragConstraint.kind(for: tool) == .none)
             let end = CGPoint(x: 260, y: 140)
-            #expect(AnnotationDragConstraint.constrainedEnd(from: start, to: end, tool: tool) == end)
+            #expect(AnnotationDragConstraint.constrainedDrag(from: start, to: end, tool: tool).end == end)
         }
     }
 
@@ -56,11 +56,11 @@ struct AnnotationDragConstraintTests {
 
     @Test("Squaring a rectangle drag produces equal width and height")
     func squaredRectIsSquare() {
-        let end = AnnotationDragConstraint.constrainedEnd(
+        let end = AnnotationDragConstraint.constrainedDrag(
             from: start,
             to: CGPoint(x: 340, y: 190),
             tool: .rectangle
-        )
+        ).end
         let rect = CGRect(
             x: min(start.x, end.x),
             y: min(start.y, end.y),

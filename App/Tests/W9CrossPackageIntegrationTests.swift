@@ -44,7 +44,7 @@ private actor RecordingMotionRasterizer: HTMLFrameRasterizing {
     }
 
     func release() async {
-        await inner.releaseWebViews()
+        await inner.shutdown()
     }
 
     func snapshotRecords() -> (canvasSizes: [CGSize], outputSizes: [CGSize]) {
@@ -71,12 +71,12 @@ final class W9CrossPackageIntegrationTests: XCTestCase {
             speedSegments: speeds,
             freezeFrames: freezes
         )
-        let exportSlices = ExportCompositionBuilder.computeSlices(
+        let exportSlices = ExportCompositionBuilder.buildTimelineMap(
             sourceDuration: 10.0,
             trimRegions: trims,
             speedSegments: speeds,
             freezeFrameSegments: freezes
-        )
+        ).slices
 
         XCTAssertEqual(exportSlices, map.slices)
         XCTAssertEqual(exportSlices.last?.outputEnd ?? 0, map.outputDuration, accuracy: 1e-6)
@@ -186,12 +186,39 @@ final class W9CrossPackageIntegrationTests: XCTestCase {
             duckingAttenuationDB: -12.0
         )
 
-        let resolvedRamps = await AudioMixHelper.resolveDuckingRamps(
+        let analysisStore = AudioAnalysisStore()
+        let rawDuckedLiveMix = try await analysisStore.buildLiveAudioMixThrowing(
             asset: asset,
-            audioTracks: audioTracks,
             settings: duckingSettings
         )
-        XCTAssertFalse(resolvedRamps.isEmpty, "AudioDuckingPlanner should detect speech activity on track 1 and generate ramps")
+        let duckedLiveMix = try XCTUnwrap(rawDuckedLiveMix)
+        let duckingStats = await analysisStore.stats()
+        XCTAssertGreaterThan(
+            duckingStats.duckingPlanCount,
+            0,
+            "AudioDuckingPlanner should detect speech activity on track 1 and generate ramps"
+        )
+
+        let systemTrackID = audioTracks[0].trackID
+        let systemInputParams = try XCTUnwrap(
+            duckedLiveMix.inputParameters.first { $0.trackID == systemTrackID },
+            "Live audio mix should include input parameters for the system audio track"
+        )
+        var speechStartVol: Float = 0
+        var speechEndVol: Float = 0
+        var speechTimeRange = CMTimeRange.zero
+        let hasSpeechRamp = systemInputParams.getVolumeRamp(
+            for: CMTime(seconds: 1.0, preferredTimescale: 600),
+            startVolume: &speechStartVol,
+            endVolume: &speechEndVol,
+            timeRange: &speechTimeRange
+        )
+        XCTAssertTrue(hasSpeechRamp, "Live audio mix should provide a volume ramp for the system track during speech")
+        XCTAssertLessThan(
+            max(speechStartVol, speechEndVol),
+            0.5,
+            "Live preview AVAudioMix should attenuate the system track during the microphone speech window"
+        )
 
         _ = try await M4AExporter.export(
             source: sourceURL,
@@ -430,7 +457,7 @@ final class W9CrossPackageIntegrationTests: XCTestCase {
         ]
 
         let rasterizer = HTMLMotionRasterizer(maxCacheEntries: 16, quantizationFPS: 30, maxPoolSize: 1)
-        defer { Task { await rasterizer.releaseWebViews() } }
+        defer { Task { await rasterizer.shutdown() } }
 
         let exported = try await CompositorExporter.export(
             source: sourceURL,
@@ -560,7 +587,7 @@ final class W9CrossPackageIntegrationTests: XCTestCase {
         )
 
         // 2. Live preview audio mix matches export role resolution (mutes mic when microphoneMuted == true).
-        let rawLiveMicMutedMix = await DefaultEditorServices.buildLiveAudioMix(asset: asset, settings: micMutedSettings)
+        let rawLiveMicMutedMix = try await AudioAnalysisStore().buildLiveAudioMixThrowing(asset: asset, settings: micMutedSettings)
         let liveMicMutedMix = try XCTUnwrap(rawLiveMicMutedMix)
         let liveMicMutedParams = try XCTUnwrap(liveMicMutedMix.inputParameters.first)
         var startVol: Float = -1
@@ -570,7 +597,7 @@ final class W9CrossPackageIntegrationTests: XCTestCase {
         )
         XCTAssertEqual(startVol, 0.0, accuracy: 1e-4)
 
-        let rawLiveSysMutedMix = await DefaultEditorServices.buildLiveAudioMix(asset: asset, settings: sysMutedSettings)
+        let rawLiveSysMutedMix = try await AudioAnalysisStore().buildLiveAudioMixThrowing(asset: asset, settings: sysMutedSettings)
         let liveSysMutedMix = try XCTUnwrap(rawLiveSysMutedMix)
         let liveSysMutedParams = try XCTUnwrap(liveSysMutedMix.inputParameters.first)
         startVol = -1
@@ -613,7 +640,7 @@ final class W9CrossPackageIntegrationTests: XCTestCase {
             microphoneVolume: 1.0,
             microphoneMuted: false
         )
-        let rawBoostedMix = await DefaultEditorServices.buildLiveAudioMix(asset: asset, settings: boostedSettings)
+        let rawBoostedMix = try await AudioAnalysisStore().buildLiveAudioMixThrowing(asset: asset, settings: boostedSettings)
         let boostedMix = try XCTUnwrap(rawBoostedMix)
         XCTAssertEqual(boostedMix.inputParameters.count, 2)
 
@@ -638,7 +665,7 @@ final class W9CrossPackageIntegrationTests: XCTestCase {
             microphoneVolume: 0.6,
             microphoneMuted: false
         )
-        let rawUnityMix = await DefaultEditorServices.buildLiveAudioMix(asset: asset, settings: unitySettings)
+        let rawUnityMix = try await AudioAnalysisStore().buildLiveAudioMixThrowing(asset: asset, settings: unitySettings)
         let unityMix = try XCTUnwrap(rawUnityMix)
         XCTAssertEqual(unityMix.inputParameters.count, 2)
         for params in unityMix.inputParameters {

@@ -8,18 +8,8 @@ import Foundation
 // MARK: - DeviceFrameStyle Convenience Presets
 
 public extension DeviceFrameStyle {
-    /// Dark macOS window chrome with title bar and traffic lights.
-    static let macOSWindowDark = DeviceFrameStyle(kind: .macOSWindow, appearance: .dark)
-    /// Light macOS window chrome with title bar and traffic lights.
-    static let macOSWindowLight = DeviceFrameStyle(kind: .macOSWindow, appearance: .light)
-    /// Dark minimal browser bar with traffic lights and URL pill.
-    static let browserBarDark = DeviceFrameStyle(kind: .minimalBrowser, appearance: .dark)
-    /// Light minimal browser bar with traffic lights and URL pill.
-    static let browserBarLight = DeviceFrameStyle(kind: .minimalBrowser, appearance: .light)
     /// Dark hardware-inspired bezel frame.
     static let bezelDark = DeviceFrameStyle(kind: .bezel, appearance: .dark)
-    /// Light aluminum-inspired bezel frame.
-    static let bezelLight = DeviceFrameStyle(kind: .bezel, appearance: .light)
 }
 
 // MARK: - DeviceFrameLayout
@@ -165,11 +155,6 @@ public final class DeviceFrameRenderer: Sendable {
         )
     }
 
-    public func clearCache() {
-        cache.clear()
-        labelCache.clear()
-    }
-
     public func shrinkCache(toCostBytes maxBytes: Int = 0) {
         cache.trim(toCost: maxBytes)
         labelCache.trim(toCost: min(maxBytes, Self.defaultMaxLabelCacheCostBytes))
@@ -257,48 +242,6 @@ public final class DeviceFrameRenderer: Sendable {
     }
 
     // MARK: - Rendering API
-
-    /// Renders the vector chrome backdrop (titlebar, browser bar, or bezel) as a `CIImage`.
-    /// Returns `nil` when `style.kind == .none` or `contentSize` is empty.
-    public func renderFrameBackdrop(
-        contentSize: CGSize,
-        style: DeviceFrameStyle,
-        scale: CGFloat = 1.0,
-        preferredCornerRadius: CGFloat = 12.0
-    ) -> CIImage? {
-        guard let assets = cachedAssets(
-            for: contentSize,
-            style: style,
-            scale: scale,
-            preferredCornerRadius: preferredCornerRadius
-        ) else {
-            return nil
-        }
-        let safeScale = (scale.isFinite && scale > 0) ? scale : 1.0
-        if let labelCI = cachedChromeLabel(layout: assets.layout, style: style, scale: safeScale) {
-            let outerRect = CGRect(origin: .zero, size: assets.layout.outerSize)
-            return labelCI.composited(over: assets.backdropCI).cropped(to: outerRect)
-        }
-        return assets.backdropCI
-    }
-
-    /// Renders the crisp border highlight ring drawn over the composited video and chrome.
-    public func renderFrameOverlay(
-        contentSize: CGSize,
-        style: DeviceFrameStyle,
-        scale: CGFloat = 1.0,
-        preferredCornerRadius: CGFloat = 12.0
-    ) -> CIImage? {
-        guard let assets = cachedAssets(
-            for: contentSize,
-            style: style,
-            scale: scale,
-            preferredCornerRadius: preferredCornerRadius
-        ) else {
-            return nil
-        }
-        return assets.overlayCI
-    }
 
     /// Composites `content` into the vector device frame and returns a clipped `CIImage`
     /// with extent `(0, 0, layout.outerSize.width, layout.outerSize.height)`.

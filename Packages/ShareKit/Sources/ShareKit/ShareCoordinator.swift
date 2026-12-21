@@ -1,22 +1,12 @@
 // Packages/ShareKit/Sources/ShareKit/ShareCoordinator.swift
 
 import Foundation
-import Observation
 #if canImport(AppKit)
 import AppKit
 #endif
 
-public enum UploadState: Sendable {
-    case idle
-    case uploading
-    case succeeded(URL)
-    case failed(ShareError)
-}
-
 @MainActor
-@Observable
 public final class ShareCoordinator {
-    public private(set) var state: UploadState = .idle
     public let destination: ShareDestination
     /// Read when each upload starts; when `true` the link is copied right away
     /// instead of after the upload finishes.
@@ -100,7 +90,7 @@ public final class ShareCoordinator {
     ///   fails or is cancelled while in flight, the already-copied clipboard link is not reverted.
     ///   Requests cancelled before starting never write to the clipboard or invoke `destination`.
     ///
-    /// Returns the URL on success; throws on failure or cancellation. Updates `state` for observers.
+    /// Returns the URL on success; throws on failure or cancellation.
     @discardableResult
     public func upload(file: URL, contentType: String) async throws -> URL {
         try Task.checkCancellation()
@@ -173,14 +163,13 @@ public final class ShareCoordinator {
             let key = ext.isEmpty ? id : "\(id).\(ext)"
             let copiedEarly = copiesLinkWhenUploadStarts()
 
-            // Re-check synchronous cancellation immediately before mutating state,
-            // writing an early link to the clipboard, or starting destination upload.
+            // Re-check synchronous cancellation immediately before writing an early
+            // link to the clipboard or starting destination upload.
             if request.cancellationFlag.isCancelled {
                 request.continuation.resume(throwing: CancellationError())
                 continue
             }
 
-            state = .uploading
             if copiedEarly {
                 copyToClipboard(destination.publicURL(for: key))
             }
@@ -210,46 +199,34 @@ public final class ShareCoordinator {
                 let url = try await uploadTask.value
                 activeUpload = nil
                 if active.isCancelled {
-                    if uploadQueue.isEmpty { state = .idle }
                     request.continuation.resume(throwing: CancellationError())
                     continue
                 }
-                state = .succeeded(url)
                 if !copiedEarly { copyToClipboard(url) }
                 request.continuation.resume(returning: url)
             } catch is CancellationError {
                 activeUpload = nil
-                if uploadQueue.isEmpty { state = .idle }
                 request.continuation.resume(throwing: CancellationError())
             } catch let urlError as URLError where urlError.code == .cancelled && active.isCancelled {
                 activeUpload = nil
-                if uploadQueue.isEmpty { state = .idle }
                 request.continuation.resume(throwing: CancellationError())
             } catch let error as ShareError {
                 activeUpload = nil
                 if active.isCancelled {
-                    if uploadQueue.isEmpty { state = .idle }
                     request.continuation.resume(throwing: CancellationError())
                     continue
                 }
-                state = .failed(error)
                 request.continuation.resume(throwing: error)
             } catch {
                 activeUpload = nil
                 if active.isCancelled {
-                    if uploadQueue.isEmpty { state = .idle }
                     request.continuation.resume(throwing: CancellationError())
                     continue
                 }
                 let mapped = ShareError.unknown(error.localizedDescription)
-                state = .failed(mapped)
                 request.continuation.resume(throwing: mapped)
             }
         }
-    }
-
-    public func reset() {
-        state = .idle
     }
 
     private func copyToClipboard(_ url: URL) {

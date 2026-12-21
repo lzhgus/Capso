@@ -164,28 +164,8 @@ public final class PermissionManager {
 
     // MARK: - Open System Settings
 
-    public func openScreenRecordingSettings() {
-        openSettings(for: .screenRecording)
-    }
-
-    public func openCameraSettings() {
-        openSettings(for: .camera)
-    }
-
-    public func openMicrophoneSettings() {
-        openSettings(for: .microphone)
-    }
-
-    public func openAccessibilitySettings() {
-        openSettings(for: .accessibility)
-    }
-
     public func openInputMonitoringSettings() {
         openSettings(for: .inputMonitoring)
-    }
-
-    public func openSpeechRecognitionSettings() {
-        openSettings(for: .speechRecognition)
     }
 
     public func openSettings(for kind: PermissionKind) {

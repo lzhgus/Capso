@@ -31,7 +31,7 @@ struct ScrollStitcherTests {
         stitcher.setInitialFrame(first)
         _ = stitcher.stitch(newFrame: next, detectedOffset: 2)
 
-        let result = try #require(stitcher.mergedImage)
+        let result = try #require(stitcher.finish())
         #expect(result.height == 8)
         #expect(rowsTopToBottom(in: result) == [
             .red,
@@ -45,14 +45,11 @@ struct ScrollStitcherTests {
         ])
     }
 
-    @Test("Growing buffer stitches beyond initial capacity and caches mergedImage until invalidated")
-    func growingBufferAndCacheInvalidation() throws {
+    @Test("Growing buffer stitches beyond initial capacity")
+    func growingBufferBeyondInitialCapacity() throws {
         let stitcher = ScrollStitcher()
         let initial = makeFrame(rowsTopToBottom: Array(repeating: .red, count: 600))
         stitcher.setInitialFrame(initial)
-        let cached1 = try #require(stitcher.mergedImage)
-        let cached2 = try #require(stitcher.mergedImage)
-        #expect(cached1 === cached2)
 
         // Stitch enough frames to trigger buffer reallocation beyond initial 1200-row capacity.
         let frameBlue = makeFrame(rowsTopToBottom: Array(repeating: .blue, count: 600))
@@ -63,15 +60,14 @@ struct ScrollStitcherTests {
             }
         }
         #expect(stitcher.totalHeight == 1800)
-        let finalImage = try #require(stitcher.mergedImage)
-        #expect(finalImage !== cached1)
+        let finalImage = try #require(stitcher.finish())
         #expect(finalImage.height == 1800)
         // Top row stays red, bottom row is blue.
         #expect(classify(samplePixel(finalImage, x: 16, y: 1799)) == .red)
         #expect(classify(samplePixel(finalImage, x: 16, y: 0)) == .blue)
     }
 
-    @Test("Incremental previewImage stays bounded across wide and tall stitches without reading mergedImage")
+    @Test("Incremental previewImage stays bounded across wide and tall stitches")
     func incrementalPreviewImageBoundedAcrossMultipleStitches() throws {
         let stitcher = ScrollStitcher()
         let initial = makeSolidFrame(width: 1120, height: 1000, color: .red)
@@ -163,10 +159,6 @@ struct ScrollStitcherTests {
             return
         }
 
-        // Repeatable mergedImage still works before finish().
-        let snapshot1 = try #require(stitcher.mergedImage)
-        let snapshot2 = try #require(stitcher.mergedImage)
-        #expect(snapshot1 === snapshot2)
         #expect(stitcher.hasLiveBodyBufferForTesting)
         #expect(!released.withLock { $0 })
 

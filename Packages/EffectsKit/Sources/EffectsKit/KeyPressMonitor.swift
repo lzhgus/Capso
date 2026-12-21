@@ -239,7 +239,6 @@ public final class MainRunLoopEventTap {
 /// KeyCastr is BSD-3-Clause; see `KeystrokeFormatter` and `THIRD_PARTY_NOTICES.md`.
 @MainActor
 public final class KeyPressMonitor {
-    public var onKeyDisplay: (@Sendable (String) -> Void)?
     /// Emits `true` for command-ish keystrokes (⌘/⌃) so the UI can break bezel lines.
     public var onKeyDisplayDetailed: (@Sendable (_ label: String, _ isCommand: Bool) -> Void)?
 
@@ -248,8 +247,6 @@ public final class KeyPressMonitor {
     private nonisolated(unsafe) var localMonitor: Any?
     private var sessionGeneration: UInt64 = 0
     private var isRunning = false
-
-    public var currentGeneration: UInt64 { sessionGeneration }
 
     public init() {}
 
@@ -334,6 +331,5 @@ public final class KeyPressMonitor {
         let keystroke = KeystrokeFormatter.Keystroke(event: event)
         guard let label = KeystrokeFormatter.displayString(for: keystroke) else { return }
         onKeyDisplayDetailed?(label, keystroke.isCommand)
-        onKeyDisplay?(label)
     }
 }

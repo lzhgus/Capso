@@ -13,16 +13,13 @@ struct TimelineMapTests {
         #expect(map.isIdentity)
         #expect(abs(map.outputDuration - 10.0) < 1e-9)
         #expect(map.cutBoundariesInOutputTime.isEmpty)
-        #expect(map.compositionSlices().count == 1)
+        #expect(map.slices.count == 1)
 
         for t in stride(from: 0.0, through: 10.0, by: 0.5) {
             let mappedSource = try #require(map.sourceTime(forOutputTime: t))
             #expect(abs(mappedSource.sourceTime - t) < 1e-9)
             #expect(!mappedSource.isFrozen)
             #expect(abs(mappedSource.rate - 1.0) < 1e-9)
-
-            let mappedOutput = try #require(map.outputTime(forSourceTime: t))
-            #expect(abs(mappedOutput - t) < 1e-9)
         }
     }
 
@@ -44,15 +41,6 @@ struct TimelineMapTests {
         #expect(abs(map.cutBoundariesInOutputTime[0] - 2.0) < 1e-9)
         #expect(abs(map.cutBoundariesInOutputTime[1] - 4.5) < 1e-9)
 
-        // Inside trimmed regions -> outputTime is nil.
-        #expect(map.outputTime(forSourceTime: 3.0) == nil)
-        #expect(map.outputTime(forSourceTime: 7.75) == nil)
-
-        // Kept points map accurately.
-        #expect(abs(try #require(map.outputTime(forSourceTime: 1.5)) - 1.5) < 1e-9)
-        #expect(abs(try #require(map.outputTime(forSourceTime: 5.5)) - 3.0) < 1e-9)
-        #expect(abs(try #require(map.outputTime(forSourceTime: 9.5)) - 5.5) < 1e-9)
-
         // Exact cut boundary maps forward to post-cut source start.
         let atFirstCut = try #require(map.sourceTime(forOutputTime: 2.0))
         #expect(abs(atFirstCut.sourceTime - 4.5) < 1e-9)
@@ -70,21 +58,17 @@ struct TimelineMapTests {
 
         // [0,2]@1x = 2.0s; [2,4]@2x = 1.0s; [4,8]@8x = 0.5s; [8,10]@1x = 2.0s -> total 5.5s
         #expect(abs(map.outputDuration - 5.5) < 1e-9)
-        let slices = map.compositionSlices()
+        let slices = map.slices
         #expect(slices.count == 4)
         #expect(abs(slices[1].rate - 2.0) < 1e-9 && slices[1].preservesPitch == true)
         #expect(abs(slices[2].rate - 8.0) < 1e-9 && slices[2].preservesPitch == false)
 
-        // Bidirectional check inside 2x region: source 3.0 <-> output 2.5
-        let out3 = try #require(map.outputTime(forSourceTime: 3.0))
-        #expect(abs(out3 - 2.5) < 1e-9)
+        // Check inside 2x region: output 2.5 -> source 3.0
         let src25 = try #require(map.sourceTime(forOutputTime: 2.5))
         #expect(abs(src25.sourceTime - 3.0) < 1e-9)
         #expect(abs(src25.rate - 2.0) < 1e-9)
 
-        // Bidirectional check inside 8x region: source 6.0 <-> output 3.25
-        let out6 = try #require(map.outputTime(forSourceTime: 6.0))
-        #expect(abs(out6 - 3.25) < 1e-9)
+        // Check inside 8x region: output 3.25 -> source 6.0
         let src325 = try #require(map.sourceTime(forOutputTime: 3.25))
         #expect(abs(src325.sourceTime - 6.0) < 1e-9)
         #expect(abs(src325.rate - 8.0) < 1e-9)
@@ -124,14 +108,9 @@ struct TimelineMapTests {
         let endFreeze = try #require(map.sourceTime(forOutputTime: 14.5))
         #expect(abs(endFreeze.sourceTime - 10.0) < 1e-9)
         #expect(endFreeze.isFrozen)
-
-        // outputTime(forSourceTime:) at frozen frame returns earliest appearance (start of freeze)
-        #expect(abs(try #require(map.outputTime(forSourceTime: 0.0)) - 0.0) < 1e-9)
-        #expect(abs(try #require(map.outputTime(forSourceTime: 5.0)) - 6.0) < 1e-9)
-        #expect(abs(try #require(map.outputTime(forSourceTime: 6.0)) - 9.0) < 1e-9)
     }
 
-    @Test("Mixed cuts, speed segments, and freeze frames maintain bidirectional consistency")
+    @Test("Mixed cuts, speed segments, and freeze frames maintain monotonic forward mapping")
     func mixedCutSpeedAndFreeze() throws {
         // Source duration = 12s
         // Cut: [3, 5] -> kept [0, 3] and [5, 12]
@@ -162,24 +141,17 @@ struct TimelineMapTests {
         // 7. freeze 9.0 (1.0s)  -> out [6.5, 7.5]
         // 8. video [9, 12] @1x  -> out [7.5, 10.5]
         #expect(abs(map.outputDuration - 10.5) < 1e-9)
-        #expect(map.compositionSlices().count == 8)
+        #expect(map.slices.count == 8)
         #expect(map.cutBoundariesInOutputTime.count == 1)
         #expect(abs(map.cutBoundariesInOutputTime[0] - 3.5) < 1e-9)
 
-        // Trimmed source time and trimmed freeze excluded
-        #expect(map.outputTime(forSourceTime: 4.0) == nil)
-
-        // Dense round-trip verification across output timeline
+        // Dense forward verification across output timeline: source time stays monotonic and excludes trimmed [3, 5).
+        var previousSource = -1.0
         for outT in stride(from: 0.0, through: map.outputDuration, by: 0.05) {
             let mapped = try #require(map.sourceTime(forOutputTime: outT))
-            let roundTripOut = try #require(map.outputTime(forSourceTime: mapped.sourceTime))
-            if mapped.isFrozen {
-                // During a freeze, outputTime(forSourceTime:) points to the start of the freeze.
-                let slice = try #require(map.slice(atOutputTime: outT))
-                #expect(abs(roundTripOut - slice.outputStart) < 1e-6)
-            } else if abs(outT - 3.0) > 1e-6 && abs(outT - 7.5) > 1e-6 && abs(outT - 3.5) > 1e-6 {
-                #expect(abs(roundTripOut - outT) < 1e-6, "Mismatch at outT=\(outT): got \(roundTripOut)")
-            }
+            #expect(mapped.sourceTime >= previousSource - 1e-9)
+            #expect(!(mapped.sourceTime > 3.0 + 1e-6 && mapped.sourceTime < 5.0 - 1e-6))
+            previousSource = mapped.sourceTime
         }
     }
 
@@ -187,9 +159,8 @@ struct TimelineMapTests {
     func edgeCasesAndProjectInit() throws {
         let empty = TimelineMap(sourceDuration: 0.0)
         #expect(empty.outputDuration == 0.0)
-        #expect(empty.compositionSlices().isEmpty)
+        #expect(empty.slices.isEmpty)
         #expect(empty.sourceTime(forOutputTime: 0.0) == nil)
-        #expect(empty.outputTime(forSourceTime: 0.0) == nil)
 
         let fullyTrimmed = TimelineMap(
             sourceDuration: 5.0,
@@ -197,7 +168,6 @@ struct TimelineMapTests {
         )
         #expect(fullyTrimmed.outputDuration == 0.0)
         #expect(fullyTrimmed.sourceTime(forOutputTime: 0.0) == nil)
-        #expect(fullyTrimmed.outputTime(forSourceTime: 2.5) == nil)
 
         var project = RecordingProject(
             sourceVideoURL: URL(fileURLWithPath: "/tmp/test.mov"),
@@ -218,15 +188,11 @@ struct TimelineMapTests {
         let clampedHigh = try #require(projectMap.sourceTime(forOutputTime: 99.0))
         #expect(abs(clampedHigh.sourceTime - 8.0) < 1e-9)
 
-        // Out-of-range sourceTime returns nil
-        #expect(projectMap.outputTime(forSourceTime: -0.5) == nil)
-        #expect(projectMap.outputTime(forSourceTime: 8.5) == nil)
-
         project.trimRegions = []
         #expect(TimelineMap(project: project).cutBoundariesInOutputTime.isEmpty)
     }
 
-    @Test("playbackRate(at:) and crossedFreezeSegment(from:to:) query speed and non-trimmed freezes")
+    @Test("playbackParameters(at:) and crossedFreezeSegment(from:to:) query speed and non-trimmed freezes")
     func playbackRateAndCrossedFreezeSegment() {
         let keptFreeze = FreezeFrameSegment(sourceTime: 5.0, duration: 1.5)
         let trimmedFreeze = FreezeFrameSegment(sourceTime: 2.5, duration: 1.0)
@@ -237,9 +203,9 @@ struct TimelineMapTests {
             freezeFrames: [keptFreeze, trimmedFreeze]
         )
 
-        #expect(abs(map.playbackRate(at: 1.0) - 1.0) < 1e-6)
-        #expect(abs(map.playbackRate(at: 6.5) - 2.5) < 1e-6)
-        #expect(abs(map.playbackRate(at: 8.5) - 1.0) < 1e-6)
+        #expect(abs(map.playbackParameters(at: 1.0).rate - 1.0) < 1e-6)
+        #expect(abs(map.playbackParameters(at: 6.5).rate - 2.5) < 1e-6)
+        #expect(abs(map.playbackParameters(at: 8.5).rate - 1.0) < 1e-6)
 
         // Trimmed freeze at 2.5s must not trigger
         #expect(map.crossedFreezeSegment(from: 2.0, to: 3.0) == nil)
@@ -301,7 +267,7 @@ struct TimelineMapTests {
         )
 
         // Stacked freezes at 3.0s emit sequentially in output slices (2.0 + 3.0 + 1.5 = 6.5s).
-        let freezeSlices = map.compositionSlices().filter { $0.kind == .freezeFrame && abs($0.sourceStart - 3.0) < 1e-9 }
+        let freezeSlices = map.slices.filter { $0.kind == .freezeFrame && abs($0.sourceStart - 3.0) < 1e-9 }
         #expect(freezeSlices.count == 3)
         #expect(abs(freezeSlices[0].outputDuration - 2.0) < 1e-9)
         #expect(abs(freezeSlices[1].outputDuration - 3.0) < 1e-9)

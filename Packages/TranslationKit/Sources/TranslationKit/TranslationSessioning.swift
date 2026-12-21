@@ -13,7 +13,7 @@ public struct TranslationSessionResult: Sendable {
     }
 }
 
-/// Abstraction over Apple's `TranslationSession` so `TranslationService` is testable.
+/// Abstraction over Apple's `TranslationSession` so translation callers are testable.
 /// Real implementation wraps `TranslationSession`; tests provide an in-memory fake.
 public protocol TranslationSessioning: Sendable {
     /// Translate strings in order, returning translations in matching order.

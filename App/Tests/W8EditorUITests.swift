@@ -1009,14 +1009,10 @@ final class W8EditorUITests: XCTestCase {
 
         // While translation is suspended in flight:
         // 1. Edit cue A's primaryText
-        var editedA = cueA
-        editedA.primaryText = "Alpha edited"
-        coordinator.updateSubtitleCue(editedA)
+        coordinator.updateSubtitleCueText(id: cueA.id, primaryText: "Alpha edited")
 
         // 2. Edit cue B's secondaryText manually
-        var editedB = cueB
-        editedB.secondaryText = "Manual Bravo"
-        coordinator.updateSubtitleCue(editedB)
+        coordinator.updateSubtitleCueText(id: cueB.id, secondaryText: "Manual Bravo")
 
         // 3. Move & resize cue C's timestamps (text unchanged)
         coordinator.moveSubtitleCue(id: cueC.id, to: 3.5)
@@ -1163,7 +1159,7 @@ final class W8EditorUITests: XCTestCase {
                     // Suspend the second audio mix rebuild to test async completion race.
                     await gate.enterAndSuspend(callIndex: 1)
                 }
-                return await DefaultEditorServices.buildLiveAudioMix(asset: asset, settings: settings)
+                return try await AudioAnalysisStore().buildLiveAudioMixThrowing(asset: asset, settings: settings)
             },
             htmlFrameRasterizer: nil
         )
@@ -1454,7 +1450,7 @@ final class W8EditorUITests: XCTestCase {
             normalizeLoudness: false,
             targetLoudnessDBFS: -14.0
         )
-        let quietUnnormalizedRaw = await DefaultEditorServices.buildLiveAudioMix(
+        let quietUnnormalizedRaw = try await AudioAnalysisStore().buildLiveAudioMixThrowing(
             asset: quietAsset,
             settings: quietUnnormalized
         )
@@ -1470,7 +1466,7 @@ final class W8EditorUITests: XCTestCase {
             normalizeLoudness: true,
             targetLoudnessDBFS: -14.0
         )
-        let quietNormalizedRaw = await DefaultEditorServices.buildLiveAudioMix(
+        let quietNormalizedRaw = try await AudioAnalysisStore().buildLiveAudioMixThrowing(
             asset: quietAsset,
             settings: quietNormalized
         )
@@ -1495,7 +1491,7 @@ final class W8EditorUITests: XCTestCase {
             return startVol
         }
 
-        let loudUnnormalizedRaw = await DefaultEditorServices.buildLiveAudioMix(
+        let loudUnnormalizedRaw = try await AudioAnalysisStore().buildLiveAudioMixThrowing(
             asset: loudAsset,
             settings: AudioMixSettings(systemVolume: 1.0, normalizeLoudness: false, targetLoudnessDBFS: -18.0)
         )
@@ -1504,7 +1500,7 @@ final class W8EditorUITests: XCTestCase {
         XCTAssertEqual(loudUnnormalizedVol, 1.0, accuracy: 0.01)
         XCTAssertNil(loudUnnormalizedMix.inputParameters[0].audioTapProcessor)
 
-        let loudMinus18Raw = await DefaultEditorServices.buildLiveAudioMix(
+        let loudMinus18Raw = try await AudioAnalysisStore().buildLiveAudioMixThrowing(
             asset: loudAsset,
             settings: AudioMixSettings(systemVolume: 1.0, normalizeLoudness: true, targetLoudnessDBFS: -18.0)
         )
@@ -1517,7 +1513,7 @@ final class W8EditorUITests: XCTestCase {
         )
         XCTAssertNil(loudMinus18Mix.inputParameters[0].audioTapProcessor)
 
-        let loudMinus24Raw = await DefaultEditorServices.buildLiveAudioMix(
+        let loudMinus24Raw = try await AudioAnalysisStore().buildLiveAudioMixThrowing(
             asset: loudAsset,
             settings: AudioMixSettings(systemVolume: 1.0, normalizeLoudness: true, targetLoudnessDBFS: -24.0)
         )
@@ -1649,7 +1645,7 @@ final class W8EditorUITests: XCTestCase {
 
             var editedCue = existingCue
             editedCue.primaryText = "User edited cue"
-            coordinator.updateSubtitleCue(editedCue)
+            coordinator.updateSubtitleCueText(id: existingCue.id, primaryText: editedCue.primaryText)
 
             await gate.release(callIndex: 0)
             await transcriptionTask.value
@@ -3615,7 +3611,7 @@ final class W8EditorUITests: XCTestCase {
         XCTAssertEqual(coordinator.subtitleTextRevision, initialTextRev + 1)
         XCTAssertEqual(coordinator.timelineStructureVersion, initialStructureVer)
 
-        coordinator.updateSubtitleCueTiming(id: cue.id, startTime: 1.5, endTime: 3.5)
+        coordinator.moveSubtitleCue(id: cue.id, to: 1.5)
         XCTAssertEqual(coordinator.subtitleTimingRevision, initialTimingRev + 1)
         XCTAssertEqual(coordinator.subtitleTextRevision, initialTextRev + 2)
     }
@@ -3677,7 +3673,7 @@ final class W8EditorUITests: XCTestCase {
                 if cancelGate.count() > 0 {
                     throw CancellationError()
                 }
-                return await DefaultEditorServices.buildLiveAudioMix(asset: asset, settings: settings)
+                return try await AudioAnalysisStore().buildLiveAudioMixThrowing(asset: asset, settings: settings)
             },
             htmlFrameRasterizer: nil
         )

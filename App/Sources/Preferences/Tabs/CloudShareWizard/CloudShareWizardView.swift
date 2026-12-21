@@ -547,8 +547,7 @@ private struct ProviderStep: View {
                     sub: String(localized: "10 GB free · $0 egress · S3-compatible"),
                     pillText: String(localized: "RECOMMENDED"),
                     pillColor: Color(red: 0.20, green: 0.78, blue: 0.40),
-                    selected: model.provider == .r2,
-                    enabled: true
+                    selected: model.provider == .r2
                 ) {
                     model.provider = .r2
                 }
@@ -559,8 +558,7 @@ private struct ProviderStep: View {
                     sub: String(localized: "AWS buckets and S3-compatible endpoints"),
                     pillText: nil,
                     pillColor: Color.white.opacity(0.20),
-                    selected: model.provider == .s3,
-                    enabled: true
+                    selected: model.provider == .s3
                 ) {
                     model.provider = .s3
                 }
@@ -571,8 +569,7 @@ private struct ProviderStep: View {
                     sub: String(localized: "Tencent Cloud object storage"),
                     pillText: nil,
                     pillColor: Color.white.opacity(0.20),
-                    selected: model.provider == .tencentCOS,
-                    enabled: true
+                    selected: model.provider == .tencentCOS
                 ) {
                     model.provider = .tencentCOS
                 }
@@ -583,8 +580,7 @@ private struct ProviderStep: View {
                     sub: String(localized: "Alibaba Cloud object storage"),
                     pillText: nil,
                     pillColor: Color.white.opacity(0.20),
-                    selected: model.provider == .aliyunOSS,
-                    enabled: true
+                    selected: model.provider == .aliyunOSS
                 ) {
                     model.provider = .aliyunOSS
                 }
@@ -732,8 +728,7 @@ private struct CredentialsStep: View {
                     ) {
                         MonoTextField(
                             text: $model.accountID,
-                            placeholder: model.regionPlaceholder,
-                            secure: false
+                            placeholder: model.regionPlaceholder
                         )
                         .focused($focused, equals: .accountID)
                         .onChange(of: focused) { _, newValue in
@@ -750,8 +745,7 @@ private struct CredentialsStep: View {
                     ) {
                         MonoTextField(
                             text: $model.region,
-                            placeholder: model.regionPlaceholder,
-                            secure: false
+                            placeholder: model.regionPlaceholder
                         )
                         .focused($focused, equals: .region)
                     }
@@ -765,8 +759,7 @@ private struct CredentialsStep: View {
                     ) {
                         MonoTextField(
                             text: $model.endpoint,
-                            placeholder: model.endpointPlaceholder,
-                            secure: false
+                            placeholder: model.endpointPlaceholder
                         )
                         .focused($focused, equals: .endpoint)
                     }
@@ -779,8 +772,7 @@ private struct CredentialsStep: View {
                 ) {
                     MonoTextField(
                         text: $model.bucket,
-                        placeholder: String(localized: "lowercase, hyphens OK"),
-                        secure: false
+                        placeholder: String(localized: "lowercase, hyphens OK")
                     )
                     .focused($focused, equals: .bucket)
                     .onChange(of: focused) { _, newValue in
@@ -798,8 +790,7 @@ private struct CredentialsStep: View {
                     ) {
                         MonoTextField(
                             text: $model.accessKey,
-                            placeholder: String(localized: "32+ characters"),
-                            secure: false
+                            placeholder: String(localized: "32+ characters")
                         )
                         .focused($focused, equals: .accessKey)
                         .onChange(of: focused) { _, newValue in
@@ -829,8 +820,7 @@ private struct CredentialsStep: View {
                 ) {
                     MonoTextField(
                         text: $model.pathPrefix,
-                        placeholder: String(localized: "Optional, e.g. screenshots"),
-                        secure: false
+                        placeholder: String(localized: "Optional, e.g. screenshots")
                     )
                     .focused($focused, equals: .pathPrefix)
                 }
@@ -875,8 +865,7 @@ private struct URLPrefixStep: View {
             ) {
                 MonoTextField(
                     text: $model.urlPrefix,
-                    placeholder: "https://cdn.example.com",
-                    secure: false
+                    placeholder: "https://cdn.example.com"
                 )
                 .onChange(of: model.urlPrefix) { _, _ in
                     // Any prefix change invalidates the previous test result —
@@ -1240,7 +1229,6 @@ private struct ProviderCard: View {
     let pillText: String?
     let pillColor: Color
     let selected: Bool
-    let enabled: Bool
     let onTap: () -> Void
 
     @State private var hovered = false
@@ -1287,7 +1275,7 @@ private struct ProviderCard: View {
             .padding(.vertical, 12)
             .background(
                 RoundedRectangle(cornerRadius: 10)
-                    .fill(selected ? Color.white.opacity(0.06) : (hovered && enabled ? Color.white.opacity(0.05) : Color.white.opacity(0.03)))
+                    .fill(selected ? Color.white.opacity(0.06) : (hovered ? Color.white.opacity(0.05) : Color.white.opacity(0.03)))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 10)
@@ -1300,9 +1288,7 @@ private struct ProviderCard: View {
             )
         }
         .buttonStyle(.plain)
-        .opacity(enabled ? 1.0 : 0.50)
-        .disabled(!enabled)
-        .onHover { hovered = $0 && enabled }
+        .onHover { hovered = $0 }
     }
 }
 
@@ -1408,16 +1394,9 @@ private struct FieldGroup<Content: View>: View {
 private struct MonoTextField: View {
     @Binding var text: String
     let placeholder: String
-    let secure: Bool
 
     var body: some View {
-        Group {
-            if secure {
-                SecureField(placeholder, text: $text)
-            } else {
-                TextField(placeholder, text: $text)
-            }
-        }
+        TextField(placeholder, text: $text)
         .textFieldStyle(.plain)
         .font(.system(size: 13, weight: .regular, design: .monospaced))
         .foregroundStyle(.white.opacity(0.95))

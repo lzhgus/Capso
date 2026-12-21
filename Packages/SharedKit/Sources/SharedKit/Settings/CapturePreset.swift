@@ -91,9 +91,6 @@ extension CapturePreset {
         }
         return nil
     }
-
-    @available(*, deprecated, renamed: "fixedPointSize")
-    public var fixedPixelSize: (width: Int, height: Int)? { fixedPointSize }
 }
 
 // MARK: - Built-in Presets

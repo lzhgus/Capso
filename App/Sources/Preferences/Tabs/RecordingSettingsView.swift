@@ -31,15 +31,6 @@ struct RecordingSettingsView: View {
                             .toggleStyle(.switch)
                             .controlSize(.small)
                     }
-                    // TODO: Re-enable "Cursor Smoothing" once Bézier interpolation
-                    // of the cursor path is actually implemented in the recording
-                    // pipeline. AppSettings.cursorSmoothing is stored but never
-                    // read anywhere today.
-                    // SettingRow(label: "Cursor Smoothing", sublabel: "Bézier interpolation to reduce jitter", showDivider: true) {
-                    //     Toggle("", isOn: $viewModel.cursorSmoothing)
-                    //         .toggleStyle(.switch)
-                    //         .controlSize(.small)
-                    // }
                 }
             }
 
@@ -73,15 +64,6 @@ struct RecordingSettingsView: View {
                             .toggleStyle(.switch)
                             .controlSize(.small)
                     }
-                    // TODO: Re-enable the row below once its behavior is
-                    // implemented. It is stored in AppSettings but never
-                    // consumed by RecordingCoordinator:
-                    //   - dimScreenWhileRecording: dim non-captured displays
-                    // SettingRow(label: "Dim Screen While Recording", showDivider: true) {
-                    //     Toggle("", isOn: $viewModel.dimScreenWhileRecording)
-                    //         .toggleStyle(.switch)
-                    //         .controlSize(.small)
-                    // }
                     SettingRow(label: "Remember Last Recording Area", showDivider: true) {
                         Toggle("", isOn: $viewModel.rememberLastRecordingArea)
                             .toggleStyle(.switch)

@@ -78,13 +78,7 @@ struct ShareCoordinatorTests {
         }
     }
 
-    @Test("starts idle")
-    func startsIdle() {
-        let coord = ShareCoordinator(destination: StubDestination())
-        if case .idle = coord.state {} else { Issue.record("expected idle, got \(coord.state)") }
-    }
-
-    @Test("upload success transitions idle → uploading → succeeded")
+    @Test("upload success returns public URL")
     func successPath() async throws {
         let stub = StubDestination()
         let coord = ShareCoordinator(destination: stub)
@@ -95,12 +89,9 @@ struct ShareCoordinatorTests {
 
         let url = try await coord.upload(file: tmp, contentType: "image/png")
         #expect(url.absoluteString.hasPrefix("https://stub/"))
-        if case .succeeded(let u) = coord.state { #expect(u == url) } else {
-            Issue.record("expected succeeded, got \(coord.state)")
-        }
     }
 
-    @Test("upload network failure transitions to failed")
+    @Test("upload network failure throws ShareError")
     func failurePath() async throws {
         let stub = StubDestination()
         await stub.setShouldFail(.network(underlying: "boom"))
@@ -112,48 +103,6 @@ struct ShareCoordinatorTests {
 
         await #expect(throws: ShareError.self) {
             try await coord.upload(file: tmp, contentType: "image/png")
-        }
-        if case .failed = coord.state {} else {
-            Issue.record("expected failed, got \(coord.state)")
-        }
-    }
-
-    @Test("reset from succeeded returns to idle")
-    func resetFromSucceeded() async throws {
-        let stub = StubDestination()
-        let coord = ShareCoordinator(destination: stub)
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("test.png")
-        try Data([0x89]).write(to: tmp)
-        defer { try? FileManager.default.removeItem(at: tmp) }
-
-        _ = try await coord.upload(file: tmp, contentType: "image/png")
-        if case .succeeded = coord.state {} else {
-            Issue.record("expected succeeded before reset, got \(coord.state)")
-        }
-
-        coord.reset()
-        if case .idle = coord.state {} else {
-            Issue.record("expected idle after reset, got \(coord.state)")
-        }
-    }
-
-    @Test("reset from failed returns to idle")
-    func resetFromFailed() async throws {
-        let stub = StubDestination()
-        await stub.setShouldFail(.network(underlying: "boom"))
-        let coord = ShareCoordinator(destination: stub)
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("test.png")
-        try Data([0]).write(to: tmp)
-        defer { try? FileManager.default.removeItem(at: tmp) }
-
-        _ = try? await coord.upload(file: tmp, contentType: "image/png")
-        if case .failed = coord.state {} else {
-            Issue.record("expected failed before reset, got \(coord.state)")
-        }
-
-        coord.reset()
-        if case .idle = coord.state {} else {
-            Issue.record("expected idle after reset, got \(coord.state)")
         }
     }
 

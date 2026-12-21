@@ -15,7 +15,7 @@ public enum StitchResult: Sendable {
 /// and passed in. This class only handles the pixel compositing.
 ///
 /// Rows inside a sticky footer are never appended while scrolling; the most
-/// recent frame's footer is added once at the bottom of `mergedImage`.
+/// recent frame's footer is added once at the bottom in `finish()`.
 public final class ScrollStitcher: @unchecked Sendable {
     public static let defaultMaxHeight = 30_000
     public static let defaultMaxPixels = 64_000_000
@@ -54,7 +54,6 @@ public final class ScrollStitcher: @unchecked Sendable {
     private var footerHeight = 0
     private var colorSpace: CGColorSpace = CGColorSpaceCreateDeviceRGB()
     private var lastFrame: CGImage?
-    private var cachedMergedImage: CGImage?
     private var _totalHeight = 0
 
     // Incremental downscaled preview buffer (bounded to maxPreviewWidth × maxPreviewHeight).
@@ -157,41 +156,6 @@ public final class ScrollStitcher: @unchecked Sendable {
         )
     }
 
-    /// The stitched page including the sticky footer, if any.
-    /// Keeps a repeatable snapshot contract for mid-capture reads without
-    /// transferring ownership of `bodyBytes`.
-    var mergedImage: CGImage? {
-        lock.withLock {
-            if let cachedMergedImage {
-                return cachedMergedImage
-            }
-            guard !isFinished, width > 0, _totalHeight > 0 else { return nil }
-
-            if footerHeight > 0 {
-                guard let footer = croppedFooter() else { return nil }
-                let (neededRows, overflow) = bodyHeight.addingReportingOverflow(footerHeight)
-                guard !overflow,
-                      ensureCapacityLocked(rows: neededRows),
-                      let base = bodyBytes,
-                      draw(footer, into: base.advanced(by: bodyHeight * bytesPerRow), height: footerHeight) else {
-                    return nil
-                }
-            }
-
-            guard let base = bodyBytes,
-                  let image = makeSnapshotImage(
-                      bytes: base,
-                      width: width,
-                      height: _totalHeight,
-                      bytesPerRow: bytesPerRow
-                  ) else {
-                return nil
-            }
-            cachedMergedImage = image
-            return image
-        }
-    }
-
     /// Terminal finalization that writes the sticky footer once and transfers
     /// ownership of `bodyBytes` zero-copy to `CGDataProvider` via a release
     /// callback. After calling `finish()`, no further stitching is permitted.
@@ -259,7 +223,6 @@ public final class ScrollStitcher: @unchecked Sendable {
             // Ownership of `ownedBytes` now belongs solely to `provider`.
             bodyBytes = nil
             capacityRows = 0
-            cachedMergedImage = nil
             lastFrame = nil
             isFinished = true
 
@@ -292,7 +255,6 @@ public final class ScrollStitcher: @unchecked Sendable {
             footerHeight = height
             bodyHeight -= height
             _totalHeight = bodyHeight + footerHeight
-            cachedMergedImage = nil
 
             previewBodyHeight = min(previewBodyHeight, scaledPreviewRows(for: bodyHeight))
             cachedPreviewImage = nil
@@ -340,7 +302,6 @@ public final class ScrollStitcher: @unchecked Sendable {
             bodyHeight += detectedOffset
             lastFrame = newFrame
             _totalHeight = bodyHeight + footerHeight
-            cachedMergedImage = nil
 
             appendPreviewStripLocked(newRows: newRows, previousBodyHeight: previousBodyHeight)
             return .stitched(yOffset: detectedOffset)
@@ -351,7 +312,6 @@ public final class ScrollStitcher: @unchecked Sendable {
         free(bodyBytes)
         bodyBytes = nil
         capacityRows = 0
-        cachedMergedImage = nil
         isFinished = false
 
         free(previewBytes)

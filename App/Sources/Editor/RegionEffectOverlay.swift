@@ -13,7 +13,6 @@ struct RegionEffectOverlay: View {
     @State private var activeGestureRect: NormalizedRect?
 
     private let handleSize: Double = 12
-    private let minSide: Double = 0.04
 
     private enum ActiveTarget {
         case crop(NormalizedRect)

@@ -5,7 +5,7 @@ import SharedKit
 
 @MainActor
 final class OpenedImageSaveTests: XCTestCase {
-    func testHandleOpenedFileSaveWithCopyBehaviorSavesNewFileAndLeavesOriginalUntouched() throws {
+    func testHandleOpenedFileSaveWithCopyBehaviorSavesNewFileAndLeavesOriginalUntouched() async throws {
         let (coordinator, settings, exportDir) = try makeCoordinatorWithTempExport()
         defer { try? FileManager.default.removeItem(at: exportDir) }
         settings.openedImageSaveBehavior = .copy
@@ -14,18 +14,28 @@ final class OpenedImageSaveTests: XCTestCase {
         let originalData = try Data(contentsOf: originalURL)
         let rendered = try makeTestImage(width: 9, height: 3)
 
-        let before = try FileManager.default.contentsOfDirectory(at: exportDir, includingPropertiesForKeys: nil)
-        let didProceed = coordinator.handleOpenedFileSave(
+        let before = try FileManager.default.contentsOfDirectory(
+            at: exportDir,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        )
+        let shouldCloseImmediately = coordinator.handleOpenedFileSaveAsync(
             rendered, originalURL: originalURL, sourceAppName: nil, sourceWindowTitle: nil, date: Date()
         )
-        let after = try FileManager.default.contentsOfDirectory(at: exportDir, includingPropertiesForKeys: nil)
+        let after = try await waitForDirectoryCount(before.count + 1, in: exportDir)
 
-        XCTAssertTrue(didProceed)
+        XCTAssertTrue(shouldCloseImmediately)
         XCTAssertEqual(after.count, before.count + 1)
         XCTAssertEqual(try Data(contentsOf: originalURL), originalData)
+        let newFiles = after.filter { $0.lastPathComponent != originalURL.lastPathComponent }
+        XCTAssertEqual(newFiles.count, 1)
+        let copiedURL = try XCTUnwrap(newFiles.first)
+        let copiedImage = try XCTUnwrap(ImageFileReader.image(at: copiedURL))
+        XCTAssertEqual(copiedImage.width, 9)
+        XCTAssertEqual(copiedImage.height, 3)
     }
 
-    func testHandleOpenedFileSaveWithOverwriteBehaviorRewritesOriginalFileInPlace() throws {
+    func testHandleOpenedFileSaveWithOverwriteBehaviorRewritesOriginalFileInPlace() async throws {
         let (coordinator, settings, exportDir) = try makeCoordinatorWithTempExport()
         defer { try? FileManager.default.removeItem(at: exportDir) }
         settings.openedImageSaveBehavior = .overwrite
@@ -33,17 +43,20 @@ final class OpenedImageSaveTests: XCTestCase {
         let originalURL = try writePNG(width: 5, height: 5, in: exportDir)
         let rendered = try makeTestImage(width: 9, height: 3)
 
-        let didProceed = coordinator.handleOpenedFileSave(
-            rendered, originalURL: originalURL, sourceAppName: nil, sourceWindowTitle: nil, date: Date()
+        let (shouldCloseImmediately, didOverwrite) = try await performAsyncOverwrite(
+            coordinator: coordinator,
+            rendered: rendered,
+            originalURL: originalURL
         )
 
-        XCTAssertTrue(didProceed)
+        XCTAssertFalse(shouldCloseImmediately)
+        XCTAssertTrue(didOverwrite)
         let overwritten = try XCTUnwrap(ImageFileReader.image(at: originalURL))
         XCTAssertEqual(overwritten.width, 9)
         XCTAssertEqual(overwritten.height, 3)
     }
 
-    func testHandleOpenedFileSaveWithAskBehaviorUsesInjectedPromptOverwrite() throws {
+    func testHandleOpenedFileSaveWithAskBehaviorUsesInjectedPromptOverwrite() async throws {
         let (coordinator, settings, exportDir) = try makeCoordinatorWithTempExport()
         defer { try? FileManager.default.removeItem(at: exportDir) }
         settings.openedImageSaveBehavior = .ask
@@ -52,17 +65,20 @@ final class OpenedImageSaveTests: XCTestCase {
         let originalURL = try writePNG(width: 5, height: 5, in: exportDir)
         let rendered = try makeTestImage(width: 7, height: 2)
 
-        let didProceed = coordinator.handleOpenedFileSave(
-            rendered, originalURL: originalURL, sourceAppName: nil, sourceWindowTitle: nil, date: Date()
+        let (shouldCloseImmediately, didOverwrite) = try await performAsyncOverwrite(
+            coordinator: coordinator,
+            rendered: rendered,
+            originalURL: originalURL
         )
 
-        XCTAssertTrue(didProceed)
+        XCTAssertFalse(shouldCloseImmediately)
+        XCTAssertTrue(didOverwrite)
         let overwritten = try XCTUnwrap(ImageFileReader.image(at: originalURL))
         XCTAssertEqual(overwritten.width, 7)
         XCTAssertEqual(overwritten.height, 2)
     }
 
-    func testHandleOpenedFileSaveWithAskBehaviorUsesInjectedPromptSaveAsCopy() throws {
+    func testHandleOpenedFileSaveWithAskBehaviorUsesInjectedPromptSaveAsCopy() async throws {
         let (coordinator, settings, exportDir) = try makeCoordinatorWithTempExport()
         defer { try? FileManager.default.removeItem(at: exportDir) }
         settings.openedImageSaveBehavior = .ask
@@ -72,15 +88,25 @@ final class OpenedImageSaveTests: XCTestCase {
         let originalData = try Data(contentsOf: originalURL)
         let rendered = try makeTestImage(width: 6, height: 6)
 
-        let before = try FileManager.default.contentsOfDirectory(at: exportDir, includingPropertiesForKeys: nil)
-        let didProceed = coordinator.handleOpenedFileSave(
+        let before = try FileManager.default.contentsOfDirectory(
+            at: exportDir,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        )
+        let shouldCloseImmediately = coordinator.handleOpenedFileSaveAsync(
             rendered, originalURL: originalURL, sourceAppName: nil, sourceWindowTitle: nil, date: Date()
         )
-        let after = try FileManager.default.contentsOfDirectory(at: exportDir, includingPropertiesForKeys: nil)
+        let after = try await waitForDirectoryCount(before.count + 1, in: exportDir)
 
-        XCTAssertTrue(didProceed)
+        XCTAssertTrue(shouldCloseImmediately)
         XCTAssertEqual(after.count, before.count + 1)
         XCTAssertEqual(try Data(contentsOf: originalURL), originalData)
+        let newFiles = after.filter { $0.lastPathComponent != originalURL.lastPathComponent }
+        XCTAssertEqual(newFiles.count, 1)
+        let copiedURL = try XCTUnwrap(newFiles.first)
+        let copiedImage = try XCTUnwrap(ImageFileReader.image(at: copiedURL))
+        XCTAssertEqual(copiedImage.width, 6)
+        XCTAssertEqual(copiedImage.height, 6)
     }
 
     func testHandleOpenedFileSaveWithAskBehaviorCancelLeavesEverythingUntouched() throws {
@@ -94,17 +120,21 @@ final class OpenedImageSaveTests: XCTestCase {
         let rendered = try makeTestImage(width: 6, height: 6)
 
         let before = try FileManager.default.contentsOfDirectory(at: exportDir, includingPropertiesForKeys: nil)
-        let didProceed = coordinator.handleOpenedFileSave(
+        var overwriteCallbackInvoked = false
+        let shouldCloseImmediately = coordinator.handleOpenedFileSaveAsync(
             rendered, originalURL: originalURL, sourceAppName: nil, sourceWindowTitle: nil, date: Date()
-        )
+        ) { _ in
+            overwriteCallbackInvoked = true
+        }
         let after = try FileManager.default.contentsOfDirectory(at: exportDir, includingPropertiesForKeys: nil)
 
-        XCTAssertFalse(didProceed)
+        XCTAssertFalse(shouldCloseImmediately)
+        XCTAssertFalse(overwriteCallbackInvoked)
         XCTAssertEqual(after.count, before.count)
         XCTAssertEqual(try Data(contentsOf: originalURL), originalData)
     }
 
-    func testHandleOpenedFileSaveWithOverwriteBehaviorReturnsFalseWhenWriteFails() throws {
+    func testHandleOpenedFileSaveWithOverwriteBehaviorReturnsFalseWhenWriteFails() async throws {
         let (coordinator, settings, exportDir) = try makeCoordinatorWithTempExport()
         defer { try? FileManager.default.removeItem(at: exportDir) }
         settings.openedImageSaveBehavior = .overwrite
@@ -114,14 +144,17 @@ final class OpenedImageSaveTests: XCTestCase {
             .appendingPathComponent("original.png")
         let rendered = try makeTestImage(width: 9, height: 3)
 
-        let didProceed = coordinator.handleOpenedFileSave(
-            rendered, originalURL: originalURL, sourceAppName: nil, sourceWindowTitle: nil, date: Date()
+        let (shouldCloseImmediately, didOverwrite) = try await performAsyncOverwrite(
+            coordinator: coordinator,
+            rendered: rendered,
+            originalURL: originalURL
         )
 
-        XCTAssertFalse(didProceed)
+        XCTAssertFalse(shouldCloseImmediately)
+        XCTAssertFalse(didOverwrite)
     }
 
-    func testHandleOpenedFileSaveWithAskBehaviorOverwriteReturnsFalseWhenWriteFails() throws {
+    func testHandleOpenedFileSaveWithAskBehaviorOverwriteReturnsFalseWhenWriteFails() async throws {
         let (coordinator, settings, exportDir) = try makeCoordinatorWithTempExport()
         defer { try? FileManager.default.removeItem(at: exportDir) }
         settings.openedImageSaveBehavior = .ask
@@ -132,14 +165,66 @@ final class OpenedImageSaveTests: XCTestCase {
             .appendingPathComponent("original.png")
         let rendered = try makeTestImage(width: 7, height: 2)
 
-        let didProceed = coordinator.handleOpenedFileSave(
-            rendered, originalURL: originalURL, sourceAppName: nil, sourceWindowTitle: nil, date: Date()
+        let (shouldCloseImmediately, didOverwrite) = try await performAsyncOverwrite(
+            coordinator: coordinator,
+            rendered: rendered,
+            originalURL: originalURL
         )
 
-        XCTAssertFalse(didProceed)
+        XCTAssertFalse(shouldCloseImmediately)
+        XCTAssertFalse(didOverwrite)
     }
 
     // MARK: - Helpers
+
+    private func performAsyncOverwrite(
+        coordinator: CaptureCoordinator,
+        rendered: CGImage,
+        originalURL: URL,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async throws -> (shouldCloseImmediately: Bool, didOverwrite: Bool) {
+        let completed = expectation(description: "onOverwriteCompleted")
+        var didOverwrite: Bool?
+        let shouldCloseImmediately = coordinator.handleOpenedFileSaveAsync(
+            rendered,
+            originalURL: originalURL,
+            sourceAppName: nil,
+            sourceWindowTitle: nil,
+            date: Date()
+        ) { result in
+            didOverwrite = result
+            completed.fulfill()
+        }
+        await fulfillment(of: [completed], timeout: 5.0)
+        let resolvedResult = try XCTUnwrap(
+            didOverwrite,
+            "onOverwriteCompleted did not fire before timeout",
+            file: file,
+            line: line
+        )
+        return (shouldCloseImmediately, resolvedResult)
+    }
+
+    private func waitForDirectoryCount(_ expectedCount: Int, in directory: URL) async throws -> [URL] {
+        let deadline = Date().addingTimeInterval(3.0)
+        while Date() < deadline {
+            let contents = try FileManager.default.contentsOfDirectory(
+                at: directory,
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles]
+            )
+            if contents.count >= expectedCount {
+                return contents
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        return try FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        )
+    }
 
     private func makeCoordinatorWithTempExport() throws -> (CaptureCoordinator, AppSettings, URL) {
         let suiteName = "OpenedImageSaveTests.\(UUID().uuidString)"

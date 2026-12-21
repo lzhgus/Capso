@@ -17,32 +17,31 @@ struct TimelineSnapEngineTests {
         // 25.9s is 0.9s = 4.5pt away from 25.0s -> must snap to 25.0s
         let snapped = TimelineSnapEngine.snap(
             time: 25.9,
-            targets: targets,
+            sortedTargets: targets,
             duration: duration,
             trackWidth: trackWidth,
             thresholdPoints: 6.0
         )
-        #expect(snapped.didSnap)
+        #expect(snapped.snappedTo != nil)
         #expect(abs(snapped.time - 25.0) < 1e-6)
         #expect(snapped.snappedTo == 25.0)
 
         // 27.0s is 2.0s = 10pt away -> must NOT snap
         let unsnapped = TimelineSnapEngine.snap(
             time: 27.0,
-            targets: targets,
+            sortedTargets: targets,
             duration: duration,
             trackWidth: trackWidth,
             thresholdPoints: 6.0
         )
-        #expect(!unsnapped.didSnap)
-        #expect(abs(unsnapped.time - 27.0) < 1e-6)
         #expect(unsnapped.snappedTo == nil)
+        #expect(abs(unsnapped.time - 27.0) < 1e-6)
 
         // Moving segment end edge snaps cleanly to 50.0s
         let moved = TimelineSnapEngine.snapMovingSegment(
             proposedStart: 39.2,
             segmentDuration: 10.0, // end at 49.2 -> 0.8s = 4pt from 50.0
-            targets: targets,
+            sortedTargets: targets,
             timelineDuration: duration,
             trackWidth: trackWidth,
             thresholdPoints: 6.0

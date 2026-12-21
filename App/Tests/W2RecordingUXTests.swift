@@ -3,6 +3,7 @@ import AVFoundation
 @testable import CameraKit
 import CaptureKit
 import EditorKit
+@testable import EffectsKit
 import ExportKit
 import KeyboardShortcuts
 import os
@@ -502,15 +503,15 @@ final class W2RecordingUXTests: XCTestCase {
         let controls = try XCTUnwrap(coordinator.controlsWindowForTesting)
         let telemetry = try XCTUnwrap(coordinator.cursorTelemetryForTesting)
         XCTAssertEqual(coordinator.recorder.state, .recording)
-        XCTAssertFalse(telemetry.isPaused)
+        XCTAssertFalse(telemetry.debugIsPaused)
 
         controls.onPauseForTesting()
         XCTAssertEqual(coordinator.recorder.state, .paused)
-        XCTAssertTrue(telemetry.isPaused)
+        XCTAssertTrue(telemetry.debugIsPaused)
 
         controls.onResumeForTesting()
         XCTAssertEqual(coordinator.recorder.state, .recording)
-        XCTAssertFalse(telemetry.isPaused)
+        XCTAssertFalse(telemetry.debugIsPaused)
 
         coordinator.recorder.state = .idle
         coordinator.hideRecordingUIForTesting()
@@ -528,11 +529,9 @@ final class W2RecordingUXTests: XCTestCase {
         settings.recordingVideoCodec = .hevc
 
         let coordinator = RecordingCoordinator(settings: settings)
-        let dest = FileManager.default.temporaryDirectory.appendingPathComponent("\(suite).mp4")
 
         // Falls back to settings.recordingVideoCodec when no active request exists
-        let settingsOptions = coordinator.makeExportOptions(format: .video, destination: dest)
-        XCTAssertEqual(settingsOptions.codec, .hevc)
+        XCTAssertEqual(coordinator.resolvedExportCodec(), .hevc)
 
         // Uses currentRequest.codec when set, even if settings changed afterward
         coordinator.availableCameraDeviceIDsProviderForTesting = { ["studio-cam"] }
@@ -546,8 +545,8 @@ final class W2RecordingUXTests: XCTestCase {
         await coordinator.recordingStartupTaskForTesting?.value
 
         settings.recordingVideoCodec = .h264
-        let requestOptions = coordinator.makeExportOptions(format: .video, destination: dest)
-        XCTAssertEqual(requestOptions.codec, .hevc)
+        XCTAssertEqual(coordinator.resolvedExportCodec(), .hevc)
+        XCTAssertEqual(coordinator.resolvedExportCodec(override: .h264), .h264)
 
         coordinator.hideRecordingUIForTesting()
     }
@@ -1061,12 +1060,20 @@ final class W2RecordingUXTests: XCTestCase {
         await Task.yield()
         releaseExport.withLock { $0 }?.resume()
 
+        func waitForStagingDirectoryRemoval(_ directory: URL) async throws {
+            let deadline = Date(timeIntervalSinceNow: 2.0)
+            while FileManager.default.fileExists(atPath: directory.path) && Date() < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
+
         let urlA = try await callerA.value
         let urlB = try await callerB.value
         XCTAssertEqual(urlA, urlB)
         XCTAssertEqual(progressA.withLock { $0 }, [0.25, 0.75, 1.0])
         XCTAssertEqual(progressB.withLock { $0 }, [0.25, 0.75, 1.0], "Coalesced caller must receive multicast progress updates")
-        await progressSession.invalidateAndWait()
+        progressSession.invalidate()
+        try await waitForStagingDirectoryRemoval(progressSession.stagingDirectoryForTesting)
         XCTAssertFalse(FileManager.default.fileExists(atPath: progressSession.stagingDirectoryForTesting.path))
 
         // 3. Verify invalidate() cancels in-flight task AND waits for completion before removing stagingDirectory,
@@ -1111,13 +1118,13 @@ final class W2RecordingUXTests: XCTestCase {
         XCTAssertFalse(copyRanOnMain.withLock { $0 }, "Artifact copy must run off MainActor")
 
         // Call invalidate() while copy lease is active: staging directory MUST stay alive until copy finishes.
-        let invalidateTask = Task { await leaseSession.invalidateAndWait() }
+        leaseSession.invalidate()
         try await Task.sleep(for: .milliseconds(30))
         XCTAssertTrue(FileManager.default.fileExists(atPath: leaseSession.stagingDirectoryForTesting.path))
 
         releaseCopy.withLock { $0 }?.resume()
         try await materializeTask.value
-        await invalidateTask.value
+        try await waitForStagingDirectoryRemoval(leaseSession.stagingDirectoryForTesting)
         XCTAssertTrue(FileManager.default.fileExists(atPath: materializedDest.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: leaseSession.stagingDirectoryForTesting.path))
 
@@ -1143,10 +1150,11 @@ final class W2RecordingUXTests: XCTestCase {
         while !cancelExportStarted.withLock({ $0 }) && Date() < cancelStartDeadline {
             try await Task.sleep(for: .milliseconds(5))
         }
-        await cancelSession.invalidateAndWait()
+        cancelSession.invalidate()
+        _ = await inFlightExport.result
+        try await waitForStagingDirectoryRemoval(cancelSession.stagingDirectoryForTesting)
         XCTAssertTrue(exportCancelled.withLock { $0 }, "invalidate() must cancel in-flight export tasks")
         XCTAssertFalse(FileManager.default.fileExists(atPath: cancelSession.stagingDirectoryForTesting.path))
-        _ = await inFlightExport.result
     }
 
     func testEditPathCleansClipboardCopyTaskAndEvictsDeliverySessionOnCompletion() async throws {
@@ -1210,7 +1218,7 @@ final class W2RecordingUXTests: XCTestCase {
         XCTAssertEqual(NSPasteboard.general.changeCount, initialPasteboardChangeCount)
     }
 
-    func testToolbarStatePicksUpSwitchedSystemDefaultMicrophoneFromDeviceCatalog() throws {
+    func testToolbarStatePicksUpSwitchedSystemDefaultMicrophoneFromDeviceCatalog() async throws {
         let suite = "W2RecordingUXTests.DefaultMicSwitch.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
@@ -1235,7 +1243,7 @@ final class W2RecordingUXTests: XCTestCase {
         }
 
         // Prime the stub catalog cache before constructing RecordingToolbarState.
-        _ = catalog.snapshot()
+        _ = await catalog.snapshotAsync()
 
         let firstToolbarState = RecordingToolbarState(settings: settings, deviceCatalog: catalog)
         XCTAssertEqual(firstToolbarState.selectedMicID, "mic-A")

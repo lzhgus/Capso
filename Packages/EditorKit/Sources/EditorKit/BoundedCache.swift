@@ -100,22 +100,6 @@ final class BoundedCache<Key: Hashable & Sendable, Value: Sendable>: @unchecked 
         }
     }
 
-    func trim(toEntries targetEntries: Int) {
-        let clampedTarget = max(0, targetEntries)
-        lock.lock()
-        defer { lock.unlock() }
-        if clampedTarget == 0 {
-            entries.removeAll()
-            entryCosts.removeAll()
-            order.removeAll()
-            totalCost = 0
-            return
-        }
-        while order.count > clampedTarget {
-            evictOldestLocked()
-        }
-    }
-
     func clear() {
         lock.lock()
         entries.removeAll()

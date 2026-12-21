@@ -8,10 +8,4 @@ public struct RecordingClipboardState: Sendable, Equatable {
     public init(copiedFileURL: URL? = nil) {
         self.copiedFileURL = copiedFileURL
     }
-
-    public mutating func markCopied(_ url: URL) {
-        copiedFileURL = url
-    }
-
-    public var canReuseAutomaticCopy: Bool { copiedFileURL != nil }
 }

@@ -999,9 +999,16 @@ struct FrameCompositorTests {
             recordingAreaSize: sourceSize,
             backgroundStyle: BackgroundStyle(enabled: true, colorType: .solid, solidColor: .ink, padding: 30, cornerRadius: 12),
             aspectRatio: .ratio16x9,
-            deviceFrame: .macOSWindowLight
+            deviceFrame: DeviceFrameStyle(kind: .macOSWindow, appearance: .light)
         )
-        let compositor = FrameCompositor(project: project, outputScale: 1.0)
+        let compositor = FrameCompositor(
+            sourceSize: project.videoSize,
+            backgroundStyle: project.backgroundStyle,
+            outputScale: 1.0,
+            cropRect: project.cropRect,
+            aspectRatio: project.aspectRatio,
+            deviceFrame: project.deviceFrame
+        )
         #expect(Int(compositor.outputSize.width) % 2 == 0)
         #expect(Int(compositor.outputSize.height) % 2 == 0)
 
@@ -1069,12 +1076,13 @@ struct FrameCompositorTests {
         bg.shadowEnabled = false
 
         let sourceSize = CGSize(width: 640, height: 360)
+        let macOSDark = DeviceFrameStyle(kind: .macOSWindow, appearance: .dark)
         let compositor = FrameCompositor(
             sourceSize: sourceSize,
             backgroundStyle: bg,
             outputScale: 1.0,
             aspectRatio: .ratio9x16,
-            deviceFrame: .macOSWindowDark
+            deviceFrame: macOSDark
         )
 
         let rect = compositor.normalizedVideoContentRect
@@ -1084,7 +1092,7 @@ struct FrameCompositorTests {
         // Verify exact mathematical relationship with frameRect and DeviceFrameLayout.
         let deviceLayout = DeviceFrameRenderer.shared.layout(
             for: sourceSize,
-            style: .macOSWindowDark,
+            style: macOSDark,
             scale: 1.0,
             preferredCornerRadius: CGFloat(bg.clampedCornerRadius(for: sourceSize))
         )
@@ -1188,8 +1196,8 @@ struct FrameCompositorTests {
             ("padded", paddedBackground, nil, .auto, .none),
             ("padded+crop", paddedBackground, crop, .auto, .none),
             ("padded+aspect9x16", paddedBackground, nil, .ratio9x16, .none),
-            ("padded+device", paddedBackground, nil, .auto, .macOSWindowDark),
-            ("padded+crop+aspect1x1+device", paddedBackground, crop, .ratio1x1, .browserBarLight),
+            ("padded+device", paddedBackground, nil, .auto, DeviceFrameStyle(kind: .macOSWindow, appearance: .dark)),
+            ("padded+crop+aspect1x1+device", paddedBackground, crop, .ratio1x1, DeviceFrameStyle(kind: .minimalBrowser, appearance: .light)),
         ]
 
         for config in configs {
@@ -1277,7 +1285,12 @@ struct FrameCompositorTests {
             NormalizedRect(x: 0.1, y: 0.15, width: 0.72, height: 0.65),
         ]
         let aspectRatios: [CanvasAspectRatio] = [.auto, .ratio16x9, .ratio9x16, .ratio1x1]
-        let deviceFrames: [DeviceFrameStyle] = [.none, .macOSWindowDark, .browserBarLight, .bezelDark]
+        let deviceFrames: [DeviceFrameStyle] = [
+            .none,
+            DeviceFrameStyle(kind: .macOSWindow, appearance: .dark),
+            DeviceFrameStyle(kind: .minimalBrowser, appearance: .light),
+            .bezelDark,
+        ]
         let scales: [CGFloat] = [1.0, 0.5, 0.25]
 
         for sourceSize in sourceSizes {
@@ -1319,8 +1332,10 @@ struct FrameCompositorTests {
 
     @Test("FrameCompositor.Layout performs zero shadow or device-frame rasterization")
     func layoutPerformsZeroRasterization() {
-        FrameCompositor.clearRenderCaches()
-        DeviceFrameRenderer.shared.clearCache()
+        FrameCompositor.shrinkRenderCaches(toFraction: 0)
+        DeviceFrameRenderer.shared.shrinkCache(toCostBytes: 0)
+        let shadowBefore = FrameCompositor.shadowCacheStats()
+        let deviceBefore = DeviceFrameRenderer.shared.cacheStats()
 
         let style = BackgroundStyle(
             enabled: true,
@@ -1337,7 +1352,7 @@ struct FrameCompositorTests {
             outputScale: 1.0,
             cropRect: NormalizedRect(x: 0.05, y: 0.05, width: 0.9, height: 0.9),
             aspectRatio: .ratio16x9,
-            deviceFrame: .macOSWindowDark
+            deviceFrame: DeviceFrameStyle(kind: .macOSWindow, appearance: .dark)
         )
 
         #expect(layout.outputSize.width > 0)
@@ -1345,9 +1360,9 @@ struct FrameCompositorTests {
         let shadowStats = FrameCompositor.shadowCacheStats()
         let deviceStats = DeviceFrameRenderer.shared.cacheStats()
         #expect(shadowStats.count == 0)
-        #expect(shadowStats.misses == 0)
+        #expect(shadowStats.misses == shadowBefore.misses)
         #expect(deviceStats.count == 0)
-        #expect(deviceStats.misses == 0)
+        #expect(deviceStats.misses == deviceBefore.misses)
     }
 
     @Test("Spotlight large feathering downsamples grayscale mask and preserves cutout brightness and outer dimming")

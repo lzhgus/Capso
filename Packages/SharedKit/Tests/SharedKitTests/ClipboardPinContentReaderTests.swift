@@ -10,7 +10,7 @@ struct ClipboardPinContentReaderTests {
     func keepsClipboardImages() throws {
         let pasteboard = makePasteboard()
         let source = try makeImage(width: 11, height: 7)
-        pasteboard.writeObjects([ImageUtilities.nsImage(from: source)])
+        pasteboard.writeObjects([NSImage(cgImage: source, size: NSSize(width: source.width, height: source.height))])
 
         let result = ClipboardPinContentReader.render(from: pasteboard)
 

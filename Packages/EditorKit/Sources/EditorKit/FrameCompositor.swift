@@ -365,13 +365,6 @@ public final class FrameCompositor: Sendable {
         shadowCache.trim(toCost: Int(Double(shadowCacheMaxCostBytes) * clamped))
     }
 
-    public static func clearRenderCaches() {
-        maskCache.clear()
-        spotlightMaskCache.clear()
-        stickerCache.clear()
-        shadowCache.clear()
-    }
-
     // MARK: - Computed Properties
 
     /// The pixel dimensions of the composited output image.
@@ -546,18 +539,6 @@ public final class FrameCompositor: Sendable {
             self.spotlight = spotlight
             self.sticker = sticker
         }
-    }
-
-    /// Convenience initializer pulling visual compositing configuration directly from a `RecordingProject`.
-    public convenience init(project: RecordingProject, outputScale: CGFloat = 1.0) {
-        self.init(
-            sourceSize: project.videoSize,
-            backgroundStyle: project.backgroundStyle,
-            outputScale: outputScale,
-            cropRect: project.cropRect,
-            aspectRatio: project.aspectRatio,
-            deviceFrame: project.deviceFrame
-        )
     }
 
     // MARK: - Public API

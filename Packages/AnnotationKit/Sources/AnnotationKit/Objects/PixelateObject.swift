@@ -299,13 +299,6 @@ public final class PixelateObject: AnnotationObject, @unchecked Sendable {
         cacheLock.withLock { _pixelateFilterInvocationCount }
     }
 
-    internal func resetBlurFilterInvocationCount() {
-        cacheLock.withLock {
-            _blurFilterInvocationCount = 0
-            _pixelateFilterInvocationCount = 0
-        }
-    }
-
     public static func clearInteractiveBlurCache(for sourceImage: CGImage? = nil) {
         preblurredCache.clear(for: sourceImage)
     }

@@ -90,11 +90,6 @@ final class PinnedScreenshotController {
         hoverTimer?.isValid == true
     }
 
-    /// Exposed for unit tests to verify alpha transitions after unhide/lock changes.
-    internal var contentAlphaForTesting: CGFloat {
-        contentWindow.alphaValue
-    }
-
     /// Hides or shows the pin and its controls without closing it.
     func setHidden(_ hidden: Bool) {
         if hidden {

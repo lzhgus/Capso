@@ -274,33 +274,6 @@ public struct AcousticEditAnalyzer: Sendable {
         )
     }
 
-    /// Computes a 10ms (or custom `frameDuration`) RMS dBFS envelope from raw mono Float32 PCM samples
-    /// using Accelerate `vDSP_rmsqv`.
-    public static func computeEnvelopeDBFS(
-        samples: [Float],
-        sampleRate: Double,
-        frameDuration: TimeInterval = 0.01
-    ) -> [Float] {
-        guard !samples.isEmpty, sampleRate > 0, frameDuration > 0 else { return [] }
-        let frameSize = max(1, Int((sampleRate * frameDuration).rounded()))
-        let frameCount = (samples.count + frameSize - 1) / frameSize
-        var envelope = [Float]()
-        envelope.reserveCapacity(frameCount)
-
-        samples.withUnsafeBufferPointer { buffer in
-            guard let baseAddress = buffer.baseAddress else { return }
-            var offset = 0
-            while offset < samples.count {
-                let count = min(frameSize, samples.count - offset)
-                var rms: Float = 0
-                vDSP_rmsqv(baseAddress.advanced(by: offset), 1, &rms, vDSP_Length(count))
-                envelope.append(rmsToDBFS(rms))
-                offset += frameSize
-            }
-        }
-        return envelope
-    }
-
     // MARK: - Pure Analysis Pipeline (Unit-Testable)
 
     /// Runs adaptive noise-floor silence detection, filler-word matching, and repeated-take
@@ -635,20 +608,6 @@ public struct AcousticEditAnalyzer: Sendable {
 
     // MARK: - Filler Word Detection
 
-    static func detectFillerWords(
-        in words: [TranscriptWord],
-        config: AcousticAnalysisConfig
-    ) -> [AcousticCutCandidate] {
-        guard !words.isEmpty, !config.fillerWords.isEmpty else { return [] }
-        let normalizedSet = makeNormalizedFillerSet(from: config.fillerWords)
-        let normalizedTokens = words.map { normalizeToken($0.text) }
-        return detectFillerWords(
-            in: words,
-            normalizedTokens: normalizedTokens,
-            normalizedFillerSet: normalizedSet
-        )
-    }
-
     private static func detectFillerWords(
         in words: [TranscriptWord],
         normalizedTokens: [String],
@@ -708,18 +667,6 @@ public struct AcousticEditAnalyzer: Sendable {
     }
 
     // MARK: - Repeated Take Detection
-
-    static func detectRepeatedTakes(
-        in words: [TranscriptWord],
-        config: AcousticAnalysisConfig
-    ) -> [AcousticCutCandidate] {
-        let items: [NormalizedWord] = words.compactMap { word in
-            let norm = normalizeToken(word.text)
-            return norm.isEmpty ? nil : NormalizedWord(word: word, normalized: norm)
-        }
-        let fillerSet = makeNormalizedFillerSet(from: config.fillerWords)
-        return detectRepeatedTakes(in: items, fillerSet: fillerSet, config: config)
-    }
 
     private static func detectRepeatedTakes(
         in items: [NormalizedWord],

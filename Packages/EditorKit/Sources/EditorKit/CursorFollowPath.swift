@@ -109,14 +109,6 @@ public struct CursorFollowPath: Sendable {
         return (current.x + (next.x - current.x) * p, current.y + (next.y - current.y) * p)
     }
 
-    static func waypoints(from samples: [Waypoint]) -> [Waypoint] {
-        var builder = WaypointBuilder()
-        for sample in samples {
-            builder.consume(sample)
-        }
-        return builder.finish()
-    }
-
     private struct WaypointBuilder {
         private var waypoints: [Waypoint] = []
         private var anchor: Waypoint?

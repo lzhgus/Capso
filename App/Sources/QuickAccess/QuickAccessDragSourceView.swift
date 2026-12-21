@@ -76,27 +76,12 @@ final class DragSourceNSView: NSView, NSDraggingSource {
     var onDragStarted: () -> Void
     var onDragEnded: (Bool) -> Void
 
-    private final class WeakImageBox {
-        weak var image: NSImage?
-
-        init(_ image: NSImage) {
-            self.image = image
-        }
-    }
-
-    private struct CachedDragPreview {
-        let source: WeakImageBox
-        let size: CGSize
-        let scale: CGFloat
-        let image: NSImage
-    }
-
     private var mouseDownEvent: NSEvent?
     private var isMouseDown = false
     private var isDragging = false
     private var dragAttemptID: UInt64 = 0
     private var pendingAsyncDragTask: Task<Void, Never>?
-    private var cachedDragPreview: CachedDragPreview?
+    private var dragPreviewCache = DragPreviewCache()
 
     init(
         thumbnail: NSImage,
@@ -148,7 +133,7 @@ final class DragSourceNSView: NSView, NSDraggingSource {
 
     override func mouseDragged(with event: NSEvent) {
         guard let mouseDownEvent, !isDragging else { return }
-        guard dragDistance(from: mouseDownEvent, to: event) >= Self.dragStartThreshold else { return }
+        guard DragPreviewCache.dragDistance(from: mouseDownEvent, to: event) >= Self.dragStartThreshold else { return }
 
         if let readyFileURLProvider, let asyncFileURLProvider {
             if let readyURL = readyFileURLProvider() {
@@ -221,7 +206,10 @@ final class DragSourceNSView: NSView, NSDraggingSource {
 
     private func beginDrag(for fileURL: URL, from event: NSEvent, previewImage: NSImage) {
         let draggingItem = NSDraggingItem(pasteboardWriter: fileURL as NSURL)
-        draggingItem.setDraggingFrame(draggingFrame, contents: dragImage(previewImage: previewImage))
+        draggingItem.setDraggingFrame(
+            DragPreviewCache.draggingFrame(in: bounds, size: dragImageSize),
+            contents: dragImage(previewImage: previewImage)
+        )
 
         isDragging = true
         onDragStarted()
@@ -230,34 +218,68 @@ final class DragSourceNSView: NSView, NSDraggingSource {
         session.draggingFormation = .none
     }
 
-    private var draggingFrame: NSRect {
-        let size = NSSize(width: dragImageSize.width, height: dragImageSize.height)
-        let origin = NSPoint(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2)
-        return NSRect(origin: origin, size: size)
+    func dragImage(previewImage: NSImage) -> NSImage {
+        dragPreviewCache.dragImage(previewImage: previewImage, size: dragImageSize, window: window)
+    }
+}
+
+/// Shared drag-preview image renderer, cache, and geometry helpers used by
+/// both Quick Access and Annotation Editor drag sources.
+@MainActor
+struct DragPreviewCache {
+    private final class WeakImageBox {
+        weak var image: NSImage?
+
+        init(_ image: NSImage) {
+            self.image = image
+        }
     }
 
-    func dragImage(previewImage: NSImage) -> NSImage {
+    private struct CachedEntry {
+        let source: WeakImageBox
+        let size: CGSize
+        let scale: CGFloat
+        let image: NSImage
+    }
+
+    private var cached: CachedEntry?
+
+    mutating func dragImage(previewImage: NSImage, size: CGSize, window: NSWindow?) -> NSImage {
         let scale = max(1, window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2)
-        if let cached = cachedDragPreview,
+        if let cached,
            let cachedSource = cached.source.image,
            cachedSource === previewImage,
-           cached.size == dragImageSize,
+           cached.size == size,
            cached.scale == scale {
             return cached.image
         }
 
-        let size = NSSize(width: dragImageSize.width, height: dragImageSize.height)
-        let rendered = renderDragImage(previewImage: previewImage, size: size, scale: scale)
-        cachedDragPreview = CachedDragPreview(
+        let targetSize = NSSize(width: size.width, height: size.height)
+        let rendered = Self.renderDragImage(previewImage: previewImage, size: targetSize, scale: scale)
+        cached = CachedEntry(
             source: WeakImageBox(previewImage),
-            size: dragImageSize,
+            size: size,
             scale: scale,
             image: rendered
         )
         return rendered
     }
 
-    private func renderDragImage(previewImage: NSImage, size: NSSize, scale: CGFloat) -> NSImage {
+    static func draggingFrame(in bounds: NSRect, size: CGSize) -> NSRect {
+        let targetSize = NSSize(width: size.width, height: size.height)
+        let origin = NSPoint(x: bounds.midX - targetSize.width / 2, y: bounds.midY - targetSize.height / 2)
+        return NSRect(origin: origin, size: targetSize)
+    }
+
+    static func dragDistance(from startEvent: NSEvent, to currentEvent: NSEvent) -> CGFloat {
+        let start = startEvent.locationInWindow
+        let current = currentEvent.locationInWindow
+        let dx = current.x - start.x
+        let dy = current.y - start.y
+        return sqrt(dx * dx + dy * dy)
+    }
+
+    private static func renderDragImage(previewImage: NSImage, size: NSSize, scale: CGFloat) -> NSImage {
         let pixelWidth = max(1, Int((size.width * scale).rounded()))
         let pixelHeight = max(1, Int((size.height * scale).rounded()))
 
@@ -302,7 +324,7 @@ final class DragSourceNSView: NSView, NSDraggingSource {
             rect.fill()
 
             previewImage.draw(
-                in: self.aspectFitRect(for: previewImage.size, in: rect),
+                in: Self.aspectFitRect(for: previewImage.size, in: rect),
                 from: .zero,
                 operation: .sourceOver,
                 fraction: 1,
@@ -317,7 +339,7 @@ final class DragSourceNSView: NSView, NSDraggingSource {
         }
     }
 
-    private func aspectFitRect(for imageSize: NSSize, in bounds: NSRect) -> NSRect {
+    private static func aspectFitRect(for imageSize: NSSize, in bounds: NSRect) -> NSRect {
         guard imageSize.width > 0, imageSize.height > 0 else { return bounds }
         let scale = min(bounds.width / imageSize.width, bounds.height / imageSize.height)
         let size = NSSize(width: imageSize.width * scale, height: imageSize.height * scale)
@@ -327,13 +349,5 @@ final class DragSourceNSView: NSView, NSDraggingSource {
             width: size.width,
             height: size.height
         )
-    }
-
-    private func dragDistance(from startEvent: NSEvent, to currentEvent: NSEvent) -> CGFloat {
-        let start = startEvent.locationInWindow
-        let current = currentEvent.locationInWindow
-        let dx = current.x - start.x
-        let dy = current.y - start.y
-        return sqrt(dx * dx + dy * dy)
     }
 }

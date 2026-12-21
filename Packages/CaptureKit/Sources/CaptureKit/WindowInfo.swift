@@ -1,7 +1,6 @@
 import AppKit
 import Foundation
 import CoreGraphics
-@preconcurrency import ScreenCaptureKit
 
 public struct WindowInfo: Identifiable, Sendable {
     public let id: CGWindowID
@@ -23,30 +22,6 @@ public struct WindowInfo: Identifiable, Sendable {
         self.frame = frame
         self.isOnScreen = isOnScreen
         self.windowLayer = windowLayer
-    }
-
-    public init(from scWindow: SCWindow) {
-        let title = scWindow.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let app = scWindow.owningApplication
-        self.init(
-            id: scWindow.windowID, title: title.isEmpty ? (app?.applicationName ?? "Untitled Window") : title,
-            appName: app?.applicationName ?? "", appBundleIdentifier: app?.bundleIdentifier,
-            frame: scWindow.frame, isOnScreen: scWindow.isOnScreen, windowLayer: scWindow.windowLayer
-        )
-    }
-}
-
-public struct DisplayInfo: Identifiable, Sendable {
-    public let id: CGDirectDisplayID
-    public let width: Int
-    public let height: Int
-    public let frame: CGRect
-
-    public init(from scDisplay: SCDisplay) {
-        self.id = scDisplay.displayID
-        self.width = scDisplay.width
-        self.height = scDisplay.height
-        self.frame = scDisplay.frame
     }
 }
 
@@ -183,24 +158,6 @@ public enum ContentEnumerator {
         return results
     }
 
-    /// Sorts windows to match `zOrder` (front-to-back). Windows missing from
-    /// `zOrder` keep their relative order and go after the known ones.
-    static func orderedFrontToBack<Window>(
-        _ windows: [Window],
-        id: (Window) -> CGWindowID,
-        zOrder: [CGWindowID]
-    ) -> [Window] {
-        guard !zOrder.isEmpty else { return windows }
-        let rank = Dictionary(zOrder.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
-        return windows.enumerated()
-            .sorted { lhs, rhs in
-                let l = rank[id(lhs.element)] ?? Int.max
-                let r = rank[id(rhs.element)] ?? Int.max
-                return l != r ? l < r : lhs.offset < rhs.offset
-            }
-            .map(\.element)
-    }
-
     /// System overlays that sit above app windows and steal hit testing.
     /// `com.apple.dock` owns a transparent display-sized window at layer 20.
     private static let excludedSystemOverlayBundleIDs: Set<String> = [
@@ -243,25 +200,5 @@ public enum ContentEnumerator {
                 || isOwnAppWindow
                 || isElevatedApplicationWindow
                 || isSystemMenuBar)
-    }
-
-    public static func displays() async throws -> [DisplayInfo] {
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-        return content.displays.map { DisplayInfo(from: $0) }
-    }
-
-    public static func scWindow(for windowID: CGWindowID) async throws -> SCWindow? {
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-        return content.windows.first { $0.windowID == windowID }
-    }
-
-    public static func scDisplay(for displayID: CGDirectDisplayID) async throws -> SCDisplay? {
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-        return content.displays.first { $0.displayID == displayID }
-    }
-
-    public static func mainDisplay() async throws -> SCDisplay? {
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-        return content.displays.first { $0.displayID == CGMainDisplayID() }
     }
 }

@@ -7,11 +7,6 @@ import UniformTypeIdentifiers
 public enum ImageUtilities {
     static let jpegPasteboardType = NSPasteboard.PasteboardType("public.jpeg")
 
-    public static func nsImage(from cgImage: CGImage) -> NSImage {
-        let size = NSSize(width: cgImage.width, height: cgImage.height)
-        return NSImage(cgImage: cgImage, size: size)
-    }
-
     public static func cgImage(from nsImage: NSImage) -> CGImage? {
         nsImage.cgImage(forProposedRect: nil, context: nil, hints: nil)
     }
@@ -67,10 +62,6 @@ public enum ImageUtilities {
         CGImageDestinationAddImage(destination, cgImage, properties)
         guard CGImageDestinationFinalize(destination) else { return nil }
         return data as Data
-    }
-
-    public static func dimensionString(for cgImage: CGImage) -> String {
-        "\(cgImage.width) x \(cgImage.height)"
     }
 
     public static func scaled(

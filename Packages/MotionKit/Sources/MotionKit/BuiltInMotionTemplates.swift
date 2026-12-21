@@ -6,14 +6,11 @@ import Foundation
 /// Errors thrown when resolving an HTML motion template.
 public enum BuiltInMotionTemplateError: Error, LocalizedError, Sendable, Equatable {
     case templateNotFound(String)
-    case resourceLoadFailed(String)
 
     public var errorDescription: String? {
         switch self {
         case .templateNotFound(let id):
             return "HTML motion template '\(id)' was not found."
-        case .resourceLoadFailed(let name):
-            return "Failed to load bundled HTML motion template resource '\(name)'."
         }
     }
 }
@@ -175,34 +172,9 @@ public enum BuiltInMotionTemplates: Sendable {
         return byID[normalized]
     }
 
-    /// Returns the raw HTML string for a built-in template identifier.
-    public static func html(forTemplateID id: String) -> String? {
-        template(id: id)?.html
-    }
-
     /// Returns the parsed `[HTMLParamSchema]` for a built-in template identifier.
     public static func schema(forTemplateID id: String) -> [HTMLParamSchema] {
         template(id: id)?.schema ?? []
-    }
-
-    /// Returns a default `HTMLOverlayPayload` for the given built-in template identifier.
-    public static func defaultPayload(forTemplateID id: String) -> HTMLOverlayPayload? {
-        template(id: id)?.makeDefaultPayload()
-    }
-
-    /// Resolves and validates the HTML source for an `HTMLOverlayPayload`.
-    /// Custom imported HTML is validated statically via `HTMLMotionValidator` before rendering.
-    public static func resolveHTML(for payload: HTMLOverlayPayload) throws -> (html: String, schema: [HTMLParamSchema]) {
-        if let customHTML = payload.nonBlankCustomHTML {
-            try HTMLMotionValidator.validate(html: customHTML)
-            let schema = try HTMLMotionContract.parseSchema(from: customHTML)
-            return (customHTML, schema)
-        }
-
-        guard let builtIn = template(id: payload.templateID) else {
-            throw BuiltInMotionTemplateError.templateNotFound(payload.templateID)
-        }
-        return (builtIn.html, builtIn.schema)
     }
 
     // MARK: - Private Helpers

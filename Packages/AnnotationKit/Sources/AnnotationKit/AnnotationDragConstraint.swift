@@ -26,17 +26,6 @@ public enum AnnotationDragConstraint {
         }
     }
 
-    /// The drag endpoint to use for `tool` when Shift is held. Returns `end`
-    /// unchanged for tools Shift does not constrain. Equivalent to
-    /// `constrainedDrag(..., centerLock: false).end`.
-    public static func constrainedEnd(
-        from start: CGPoint,
-        to end: CGPoint,
-        tool: AnnotationTool
-    ) -> CGPoint {
-        constrainedDrag(from: start, to: end, tool: tool, centerLock: false).end
-    }
-
     /// The start and end of a creation drag after Shift constraints.
     ///
     /// When `centerLock` is `true` and the tool honors Shift, `start` is the
