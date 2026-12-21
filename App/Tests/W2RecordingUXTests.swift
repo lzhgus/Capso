@@ -216,10 +216,10 @@ final class W2RecordingUXTests: XCTestCase {
         XCTAssertEqual(config.target, .cameraOnly(deviceID: "studio-cam"))
         XCTAssertEqual(config.codec, desiredCodec)
         XCTAssertFalse(config.captureSystemAudio)
-        // Teleprompter sets `sharingType = .none`, so WindowServer already hides it from
-        // ScreenCaptureKit and it must not be passed in `excludeWindowIDs` (which would
-        // trigger 8x `SCShareableContent` retry stalls at startup).
-        XCTAssertFalse(capturedExcludes.contains(CGWindowID(teleprompter.windowNumber)))
+        // Teleprompter sets `sharingType = .none`, AND must remain in `excludeWindowIDs`
+        // so `SCContentFilter(excludingWindows:)` explicitly excludes it whenever ScreenCaptureKit
+        // lists it (while `ScreenRecorder.retryableExcludedWindowIDs` skips futile startup retries).
+        XCTAssertTrue(capturedExcludes.contains(CGWindowID(teleprompter.windowNumber)))
         coordinator.hideRecordingUIForTesting()
     }
 
@@ -1233,6 +1233,9 @@ final class W2RecordingUXTests: XCTestCase {
                 camerasIncludingContinuity: []
             )
         }
+
+        // Prime the stub catalog cache before constructing RecordingToolbarState.
+        _ = catalog.snapshot()
 
         let firstToolbarState = RecordingToolbarState(settings: settings, deviceCatalog: catalog)
         XCTAssertEqual(firstToolbarState.selectedMicID, "mic-A")

@@ -97,11 +97,6 @@ final class RecordingToolbarState {
             defaultMic = defaultMicDeviceID ?? cached.defaultMicrophoneID
             hasAppliedInitialMicCatalog = true
             deviceCatalog.prewarm()
-        } else if !deviceCatalog.usesLiveDiscovery {
-            let catalogSnapshot = deviceCatalog.snapshot()
-            availableMics = catalogSnapshot.microphones.map(\.id)
-            defaultMic = defaultMicDeviceID ?? catalogSnapshot.defaultMicrophoneID
-            hasAppliedInitialMicCatalog = true
         } else {
             availableMics = []
             defaultMic = defaultMicDeviceID

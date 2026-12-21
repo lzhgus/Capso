@@ -365,38 +365,80 @@ struct OCRKitTests {
         let image = try blankImage()
         let limiter = VisionConcurrencyLimiter(maxConcurrent: 2)
         let counters = OSAllocatedUnfairLock(initialState: (active: 0, peak: 0))
+        let twoRunning = DispatchSemaphore(value: 0)
+        let releaseFirstTwo = DispatchSemaphore(value: 0)
 
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            for _ in 0..<6 {
-                group.addTask {
-                    _ = try await TextRecognizer.recognizeWithVision(
-                        image: image,
-                        languages: nil,
-                        level: .fast,
-                        detectURLs: false,
-                        qos: .userInitiated,
-                        limiter: limiter,
-                        onRequestCreated: nil,
-                        performRequest: { _, request in
-                            counters.withLock { c in
-                                c.active += 1
-                                c.peak = max(c.peak, c.active)
-                            }
-                            Thread.sleep(forTimeInterval: 0.02)
-                            counters.withLock { c in
-                                c.active -= 1
-                            }
-                            request.completionHandler?(request, nil)
-                        }
-                    )
-                }
+        let runner: @Sendable (CGImage, VNRecognizeTextRequest) -> Void = { _, request in
+            let currentActive = counters.withLock { c -> Int in
+                c.active += 1
+                c.peak = max(c.peak, c.active)
+                return c.active
             }
-            try await group.waitForAll()
+            if currentActive == 2 {
+                twoRunning.signal()
+            }
+            _ = releaseFirstTwo.wait(timeout: .now() + 2.0)
+            counters.withLock { c in
+                c.active -= 1
+            }
+            request.completionHandler?(request, nil)
         }
 
+        // Launch 2 active tasks to saturate both permits.
+        let t1 = Task {
+            try await TextRecognizer.recognizeWithVision(
+                image: image, languages: nil, level: .fast, detectURLs: false,
+                qos: .userInitiated, limiter: limiter, onRequestCreated: nil, performRequest: runner
+            )
+        }
+        let t2 = Task {
+            try await TextRecognizer.recognizeWithVision(
+                image: image, languages: nil, level: .fast, detectURLs: false,
+                qos: .userInitiated, limiter: limiter, onRequestCreated: nil, performRequest: runner
+            )
+        }
+
+        let deadline = ContinuousClock.now + .seconds(2)
+        while counters.withLock({ $0.active < 2 }), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(counters.withLock { $0.active == 2 })
+
+        // Queue a 3rd task and cancel it while both permits are occupied.
+        let queuedCancelled = Task {
+            try await TextRecognizer.recognizeWithVision(
+                image: image, languages: nil, level: .fast, detectURLs: false,
+                qos: .userInitiated, limiter: limiter, onRequestCreated: nil, performRequest: runner
+            )
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        queuedCancelled.cancel()
+
+        do {
+            _ = try await queuedCancelled.value
+            Issue.record("Expected queued waiter to fail with CancellationError")
+        } catch {
+            #expect(error is CancellationError)
+        }
+
+        // Release both active tasks and verify subsequent requests still acquire permits cleanly (no leak).
+        releaseFirstTwo.signal()
+        releaseFirstTwo.signal()
+        _ = try await t1.value
+        _ = try await t2.value
+
+        let followUp = try await TextRecognizer.recognizeWithVision(
+            image: image, languages: nil, level: .fast, detectURLs: false,
+            qos: .userInitiated, limiter: limiter, onRequestCreated: nil,
+            performRequest: { _, request in
+                request.completionHandler?(request, nil)
+            }
+        )
+        #expect(followUp.isEmpty)
+
         let peak = counters.withLock { $0.peak }
-        #expect(peak <= 2)
-        #expect(limiter.peakConcurrentCount <= 2)
+        #expect(peak == 2)
+        #expect(limiter.peakConcurrentCount == 2)
     }
 }
 

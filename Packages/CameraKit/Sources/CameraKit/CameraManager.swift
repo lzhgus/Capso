@@ -172,9 +172,6 @@ public final class CaptureDeviceCatalog: @unchecked Sendable {
 
     private let useLiveDiscovery: Bool
 
-    /// `true` when this catalog queries live AVFoundation/CoreAudio hardware rather than a test stub.
-    public var usesLiveDiscovery: Bool { useLiveDiscovery }
-
     deinit {
         for token in notificationTokens {
             notificationCenter.removeObserver(token)
@@ -553,6 +550,8 @@ public final class CameraManager {
 
     @ObservationIgnored
     private var activeGeneration: UInt64 = 0
+    @ObservationIgnored
+    private var deviceRefreshGeneration: UInt64 = 0
 
     @ObservationIgnored
     private var frameCoalescer: CameraFrameCoalescer?
@@ -589,6 +588,8 @@ public final class CameraManager {
                 return
             }
         }
+        deviceRefreshGeneration &+= 1
+        let generation = deviceRefreshGeneration
         deviceRefreshTask?.cancel()
         deviceRefreshTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -596,17 +597,21 @@ public final class CameraManager {
                 includeContinuity: false,
                 forceRefresh: force
             )
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, self.deviceRefreshGeneration == generation else { return }
             self.applyDiscoveredCameras(discovered)
         }
     }
 
     public func refreshDevicesAsync(force: Bool = false) async {
+        deviceRefreshGeneration &+= 1
+        let generation = deviceRefreshGeneration
+        deviceRefreshTask?.cancel()
+        deviceRefreshTask = nil
         let discovered = await CaptureDeviceCatalog.shared.camerasAsync(
             includeContinuity: false,
             forceRefresh: force
         )
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, deviceRefreshGeneration == generation else { return }
         applyDiscoveredCameras(discovered)
     }
 

@@ -106,7 +106,8 @@ struct WindowCaptureCandidateTests {
             frame: CGRect,
             layer: Int = 0,
             alpha: Double = 1.0,
-            isOnScreen: Bool = true
+            isOnScreen: Bool = true,
+            sharingState: CGWindowSharingType = .readOnly
         ) -> [String: Any] {
             [
                 kCGWindowNumber as String: NSNumber(value: id),
@@ -117,6 +118,7 @@ struct WindowCaptureCandidateTests {
                 kCGWindowLayer as String: NSNumber(value: layer),
                 kCGWindowAlpha as String: NSNumber(value: alpha),
                 kCGWindowIsOnscreen as String: NSNumber(value: isOnScreen),
+                kCGWindowSharingState as String: NSNumber(value: sharingState.rawValue),
             ]
         }
 
@@ -127,6 +129,8 @@ struct WindowCaptureCandidateTests {
             makeEntry(id: 2, title: "Menubar", owner: "Window Server", pid: 11, frame: CGRect(x: 0, y: 0, width: 1920, height: 30), layer: Int(CGWindowLevelForKey(.mainMenuWindow))),
             // Invisible alpha=0 helper window -> must be excluded
             makeEntry(id: 3, title: "Hidden", owner: "Safari", pid: 20, frame: CGRect(x: 0, y: 0, width: 900, height: 700), layer: 0, alpha: 0.0),
+            // Protected non-shareable window (sharingType == .none) -> must be excluded before PID lookup
+            makeEntry(id: 8, title: "1Password", owner: "1Password", pid: 40, frame: CGRect(x: 120, y: 120, width: 500, height: 400), layer: 0, sharingState: .none),
             // Frontmost app window
             makeEntry(id: 4, title: "Docs", owner: "Safari", pid: 20, frame: CGRect(x: 100, y: 80, width: 1000, height: 700), layer: 0),
             // Second window from same PID (should hit PID lookup cache)

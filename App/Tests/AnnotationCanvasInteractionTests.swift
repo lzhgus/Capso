@@ -1494,6 +1494,27 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
         XCTAssertFalse(view.hasPendingZoomRasterization)
         XCTAssertEqual(view.fullCanvasInvalidationCount, 1)
 
+        // Rapid zoom-only steps MUST ALSO defer full-canvas redraw when canvasOrigin != .zero.
+        _ = view.syncGeometry(sourceImage: view.sourceImage, zoomScale: 1.0, canvasOrigin: CGPoint(x: -40, y: -30))
+        view.setFrameSize(NSSize(width: 440, height: 330))
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: initCtx, flipped: true)
+        view.drawAnnotations(in: view.bounds)
+        NSGraphicsContext.restoreGraphicsState()
+        view.resetInvalidationTracking()
+
+        view.setFrameSize(NSSize(width: 484, height: 363))
+        _ = view.syncGeometry(sourceImage: view.sourceImage, zoomScale: 1.1, canvasOrigin: CGPoint(x: -40, y: -30))
+        XCTAssertTrue(view.hasPendingZoomRasterization, "Live zoom with non-zero canvasOrigin must still defer full redraw")
+        XCTAssertEqual(view.fullCanvasInvalidationCount, 0)
+
+        // Detaching from window cancels any pending deferred zoom settle work item.
+        window.contentView = nil
+        XCTAssertFalse(view.hasPendingZoomRasterization, "Detaching from window must cancel pending zoom settle")
+        window.contentView = view
+        _ = view.syncGeometry(sourceImage: view.sourceImage, zoomScale: 1.0, canvasOrigin: .zero)
+        view.resetInvalidationTracking()
+
         // Verify drawDynamicInteraction clips strictly to dirtyRect.
         view.zoomScale = 1.0
         view.setFrameSize(frame.size)

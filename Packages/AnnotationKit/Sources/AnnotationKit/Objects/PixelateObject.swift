@@ -37,6 +37,7 @@ public final class PixelateObject: AnnotationObject, @unchecked Sendable {
         private let lock = NSLock()
         private var entries: [Entry] = []
         private var inFlightPrewarms: Set<PrewarmKey> = []
+        private var clearEpoch: UInt64 = 0
         private var _maxBytes: Int = PreblurredCache.defaultMaxBytes
         private let memoryPressureSource: DispatchSourceMemoryPressure
 
@@ -112,7 +113,11 @@ public final class PixelateObject: AnnotationObject, @unchecked Sendable {
             }
         }
 
-        func beginPrewarmIfNeeded(for sourceImage: CGImage, blockSize: CGFloat, mode: RedactionMode) -> PrewarmKey? {
+        func beginPrewarmIfNeeded(
+            for sourceImage: CGImage,
+            blockSize: CGFloat,
+            mode: RedactionMode
+        ) -> (key: PrewarmKey, epoch: UInt64)? {
             lock.withLock {
                 let alreadyCached = entries.contains {
                     $0.sourceImage === sourceImage
@@ -128,7 +133,7 @@ public final class PixelateObject: AnnotationObject, @unchecked Sendable {
                     mode: mode
                 )
                 guard inFlightPrewarms.insert(key).inserted else { return nil }
-                return key
+                return (key: key, epoch: clearEpoch)
             }
         }
 
@@ -138,10 +143,19 @@ public final class PixelateObject: AnnotationObject, @unchecked Sendable {
             }
         }
 
-        func store(_ blurredImage: CGImage, for sourceImage: CGImage, blockSize: CGFloat, mode: RedactionMode) {
+        func store(
+            _ blurredImage: CGImage,
+            for sourceImage: CGImage,
+            blockSize: CGFloat,
+            mode: RedactionMode,
+            expectedEpoch: UInt64? = nil
+        ) {
             let blurredBytes = Self.estimatedImageBytes(blurredImage)
             let sourceBytes = Self.estimatedImageBytes(sourceImage)
             lock.withLock {
+                if let expectedEpoch, clearEpoch != expectedEpoch {
+                    return
+                }
                 entries.removeAll {
                     $0.sourceImage === sourceImage
                         && $0.sourceWidth == sourceImage.width
@@ -166,6 +180,7 @@ public final class PixelateObject: AnnotationObject, @unchecked Sendable {
 
         func clear(for sourceImage: CGImage?) {
             lock.withLock {
+                clearEpoch &+= 1
                 if let sourceImage {
                     entries.removeAll { $0.sourceImage === sourceImage }
                 } else {
@@ -176,6 +191,7 @@ public final class PixelateObject: AnnotationObject, @unchecked Sendable {
 
         func clear(sourceIdentifier: ObjectIdentifier) {
             lock.withLock {
+                clearEpoch &+= 1
                 entries.removeAll { $0.sourceIdentifier == sourceIdentifier }
             }
         }
@@ -307,7 +323,7 @@ public final class PixelateObject: AnnotationObject, @unchecked Sendable {
         mode: RedactionMode
     ) {
         guard mode == .blur || mode == .pixelate else { return }
-        guard let key = preblurredCache.beginPrewarmIfNeeded(
+        guard let ticket = preblurredCache.beginPrewarmIfNeeded(
             for: sourceImage,
             blockSize: blockSize,
             mode: mode
@@ -315,11 +331,17 @@ public final class PixelateObject: AnnotationObject, @unchecked Sendable {
             return
         }
         prewarmQueue.async {
-            defer { preblurredCache.finishPrewarm(key) }
+            defer { preblurredCache.finishPrewarm(ticket.key) }
             guard let generated = makeRedactedImage(from: sourceImage, blockSize: blockSize, mode: mode) else {
                 return
             }
-            preblurredCache.store(generated, for: sourceImage, blockSize: blockSize, mode: mode)
+            preblurredCache.store(
+                generated,
+                for: sourceImage,
+                blockSize: blockSize,
+                mode: mode,
+                expectedEpoch: ticket.epoch
+            )
         }
     }
 

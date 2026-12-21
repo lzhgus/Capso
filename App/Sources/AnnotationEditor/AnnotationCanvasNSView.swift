@@ -280,13 +280,14 @@ final class AnnotationCanvasNSView: NSView {
         canvasOrigin = newCanvasOrigin
         isBatchSyncingGeometry = false
 
-        let originUpdated = updateBoundsOrigin(invalidate: false)
+        let canDeferZoomOnly = zoomChanged && !imageChanged && !originChanged
+        let originUpdated = updateBoundsOrigin(invalidate: false, syncLayers: !canDeferZoomOnly)
         if zoomChanged, let editor = textEditor {
             editor.zoomScale = newZoomScale
             repositionEditor()
         }
 
-        if zoomChanged && !imageChanged && !originChanged && !originUpdated {
+        if canDeferZoomOnly {
             handleZoomOnlyChange()
             return true
         }
@@ -386,17 +387,12 @@ final class AnnotationCanvasNSView: NSView {
         didSet {
             guard !isBatchSyncingGeometry else { return }
             guard zoomScale != oldValue else { return }
-            let originInvalidated = updateBoundsOrigin(invalidate: false)
+            _ = updateBoundsOrigin(invalidate: false, syncLayers: false)
             if let editor = textEditor {
                 editor.zoomScale = zoomScale
                 repositionEditor()
             }
-            if !originInvalidated {
-                handleZoomOnlyChange()
-            } else {
-                cancelPendingZoomRasterization()
-                invalidateFullCanvas()
-            }
+            handleZoomOnlyChange()
         }
     }
 
@@ -570,10 +566,21 @@ final class AnnotationCanvasNSView: NSView {
     // keyDown events (e.g. Delete to remove selected annotation) are delivered.
     // Without this, the NSView hosted inside SwiftUI's NSHostingView never
     // receives key events and the system just beeps.
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            cancelPendingZoomRasterization()
+        }
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         lastAppliedCursor = nil
         updateScrollClipViewObserver()
+        if window == nil {
+            cancelPendingZoomRasterization()
+            return
+        }
         syncBackingLayers(forceSnapOverlays: !isDeferringZoomRasterization)
         window?.makeFirstResponder(self)
     }
@@ -637,11 +644,13 @@ final class AnnotationCanvasNSView: NSView {
     /// Shifting the bounds keeps view coordinates equal to image coordinates × zoom,
     /// so a canvas grown past the image's top-left needs no other conversions.
     @discardableResult
-    private func updateBoundsOrigin(invalidate: Bool = true) -> Bool {
+    private func updateBoundsOrigin(invalidate: Bool = true, syncLayers: Bool = true) -> Bool {
         let origin = CGPoint(x: canvasOrigin.x * effectiveZoomScale, y: canvasOrigin.y * effectiveZoomScale)
         guard bounds.origin != origin else { return false }
         setBoundsOrigin(origin)
-        syncBackingLayers()
+        if syncLayers {
+            syncBackingLayers()
+        }
         if invalidate {
             invalidateFullCanvas()
         }
@@ -757,7 +766,8 @@ final class AnnotationCanvasNSView: NSView {
         zoomSettleWorkItem?.cancel()
         let item = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
-                self?.commitPendingZoomRasterization(forceRedraw: true)
+                guard let self, self.window != nil else { return }
+                self.commitPendingZoomRasterization(forceRedraw: true)
             }
         }
         zoomSettleWorkItem = item

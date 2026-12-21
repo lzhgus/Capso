@@ -502,9 +502,6 @@ private final class TeleprompterScrollNSView: NSScrollView {
     private let documentContainer = TeleprompterFlippedDocumentView()
     private let textView = TeleprompterReadOnlyTextView()
 
-    private var currentText = ""
-    private var currentHasReadableText = false
-    private var currentFontSize: CGFloat = 0
     private var lastLayoutSize: CGSize = .zero
     private var lastContentSignature: (text: String, readable: Bool, fontSize: CGFloat)?
 
@@ -568,9 +565,6 @@ private final class TeleprompterScrollNSView: NSScrollView {
         } ?? true
         guard changed else { return }
 
-        currentText = text
-        currentHasReadableText = hasReadableText
-        currentFontSize = fontSize
         lastContentSignature = (text, hasReadableText, fontSize)
 
         let paragraph = NSMutableParagraphStyle()

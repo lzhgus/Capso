@@ -1143,6 +1143,10 @@ final class CaptureOverlayInteractionTests: XCTestCase {
             "Overlapping multi-selected windows must stay punched out"
         )
         XCTAssertTrue(view.isBackdropDimmed(at: CGPoint(x: 10, y: 10)))
+        XCTAssertNotNil(
+            view.multiWindowMaskLayerForTesting.contents,
+            "Multi-window alpha mask must produce a valid CGImage using a supported Quartz pixel format"
+        )
     }
 
     func testBackingScaleSyncsContentsScaleAcrossLayerTree() throws {

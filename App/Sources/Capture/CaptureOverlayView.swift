@@ -103,7 +103,6 @@ final class CaptureOverlayView: NSView {
     private static let dimensionBadgeFont = NSFont.safeMonospacedSystemFont(ofSize: 10, weight: .semibold)
     private static let coordinateFont = NSFont.safeMonospacedSystemFont(ofSize: 11, weight: .regular)
     private static let deviceRGBColorSpace = CGColorSpaceCreateDeviceRGB()
-    private static let deviceGrayColorSpace = CGColorSpaceCreateDeviceGray()
 
     private static let presetBadgeNameAttributes: [NSAttributedString.Key: Any] = [
         .font: NSFont.safeSystemFont(ofSize: 12, weight: .semibold),
@@ -181,6 +180,7 @@ final class CaptureOverlayView: NSView {
     private let backdropBottomRightCorner = CAShapeLayer()
     private let multiWindowBackdropLayer = CALayer()
     private let multiWindowMaskLayer = CALayer()
+    var multiWindowMaskLayerForTesting: CALayer { multiWindowMaskLayer }
 
     // Static pill + CATextLayer sublayers for 60-120Hz HUDs (zero per-frame CGContext allocation).
     private let coordinateTextLayer = CATextLayer()
@@ -1189,19 +1189,21 @@ final class CaptureOverlayView: NSView {
     ) -> CGImage? {
         let pixelWidth = max(1, Int(ceil(unionBox.width * scale)))
         let pixelHeight = max(1, Int(ceil(unionBox.height * scale)))
+        // Use a standard RGBA premultipliedLast context for `CALayer.mask` (which reads only
+        // the alpha channel); Quartz does not support pairing `.alphaOnly` with a grayscale space.
         guard let context = CGContext(
             data: nil,
             width: pixelWidth,
             height: pixelHeight,
             bitsPerComponent: 8,
             bytesPerRow: 0,
-            space: Self.deviceGrayColorSpace,
-            bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue
+            space: Self.deviceRGBColorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else {
             return nil
         }
         context.scaleBy(x: scale, y: scale)
-        context.setAlpha(1.0)
+        context.setFillColor(NSColor.black.cgColor)
         context.fill(CGRect(origin: .zero, size: unionBox.size))
         context.setBlendMode(.clear)
         for rect in rects {

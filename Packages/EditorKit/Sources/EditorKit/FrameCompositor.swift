@@ -609,17 +609,10 @@ public final class FrameCompositor: Sendable {
             } else {
                 allEffects = blurEffects + effects
             }
-            if let partitioned = partitionedEffects, allEffects.isEmpty {
-                motion3DEffects = partitioned.motion3D
-                resolvedBlurEffects = partitioned.blur
-                spotlightEffects = partitioned.spotlight
-                stickerEffects = partitioned.sticker
-            } else {
-                motion3DEffects = allEffects
-                resolvedBlurEffects = allEffects
-                spotlightEffects = allEffects
-                stickerEffects = allEffects
-            }
+            motion3DEffects = allEffects
+            resolvedBlurEffects = allEffects
+            spotlightEffects = allEffects
+            stickerEffects = allEffects
         }
 
         // 1. Crop

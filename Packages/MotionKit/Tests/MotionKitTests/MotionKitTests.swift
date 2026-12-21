@@ -811,7 +811,7 @@ struct MotionKitTests {
             rect: .fullFrame
         )
 
-        _ = try await rasterizer.renderFrame(
+        let rendered = try await rasterizer.renderFrame(
             payload: payload,
             localTime: 1.0,
             duration: 3.5,
@@ -819,7 +819,12 @@ struct MotionKitTests {
         )
         let beforeShutdown = await rasterizer.stats()
         #expect(beforeShutdown.cachedFrameCount == 1)
-        #expect(beforeShutdown.cachedBytes == 240 * 135 * 4)
+        // Zero-copy IOSurface-backed BGRA8 snapshots may have 64-byte row-stride alignment
+        // (e.g. 1024 bytes/row instead of 960), so match the actual underlying CGImage byte count.
+        if let cgImage = rendered.cgImage {
+            #expect(beforeShutdown.cachedBytes == cgImage.bytesPerRow * cgImage.height)
+        }
+        #expect(beforeShutdown.cachedBytes >= 240 * 135 * 4)
 
         await rasterizer.shutdown()
 

@@ -107,6 +107,13 @@ public enum ContentEnumerator {
             let alpha = (entry[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
             guard alpha > 0 else { continue }
 
+            // Skip protected / non-shareable windows (e.g. password managers, DRM, or
+            // privacy-protected overlays) that ScreenCaptureKit refuses to capture.
+            if let sharingState = (entry[kCGWindowSharingState as String] as? NSNumber)?.intValue,
+               sharingState == Int(CGWindowSharingType.none.rawValue) {
+                continue
+            }
+
             let isOnScreen = (entry[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue ?? true
             let windowLayer = (entry[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
             let trimmedTitle = (entry[kCGWindowName as String] as? String)?

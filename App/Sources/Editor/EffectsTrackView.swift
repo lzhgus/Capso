@@ -254,6 +254,7 @@ struct EffectsTrackView: View {
                 }
         )
         .onTapGesture(count: 2) { location in
+            guard subtitleCueHit(at: location.x, trackWidth: trackWidth) == nil else { return }
             coordinator.addSubtitleCue(at: xToTime(location.x, in: trackWidth))
         }
         .onTapGesture(count: 1) { location in

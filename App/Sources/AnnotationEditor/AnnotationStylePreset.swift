@@ -20,15 +20,18 @@ struct AnnotationStylePreset: Codable, Hashable, Identifiable {
         "\(annotationTool.localizedToolName) · \(Int(lineWidth.rounded())) pt"
     }
 
-    private static let swatchCacheLock = NSLock()
-    private nonisolated(unsafe) static var swatchCache: [AnnotationColor: NSImage] = [:]
+    @MainActor
+    private static var swatchCache: [AnnotationColor: NSImage] = [:]
+    private static let maxSwatchCacheEntries = 64
 
+    @MainActor
     var swatch: NSImage {
         Self.cachedSwatch(for: color)
     }
 
+    @MainActor
     private static func cachedSwatch(for color: AnnotationColor) -> NSImage {
-        if let cached = swatchCacheLock.withLock({ swatchCache[color] }) {
+        if let cached = swatchCache[color] {
             return cached
         }
         let image = NSImage(size: NSSize(width: 12, height: 12), flipped: false) { rect in
@@ -38,9 +41,10 @@ struct AnnotationStylePreset: Codable, Hashable, Identifiable {
             NSBezierPath(ovalIn: rect.insetBy(dx: 0.5, dy: 0.5)).stroke()
             return true
         }
-        swatchCacheLock.withLock {
-            swatchCache[color] = image
+        if swatchCache.count >= maxSwatchCacheEntries {
+            swatchCache.removeAll(keepingCapacity: true)
         }
+        swatchCache[color] = image
         return image
     }
 

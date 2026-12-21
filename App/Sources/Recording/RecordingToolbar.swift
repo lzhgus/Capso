@@ -108,6 +108,7 @@ struct RecordingToolbarView: View {
     @State private var cameraMenuRevision = 0
     @State private var cameraToggleTask: Task<Void, Never>?
     @State private var deviceRefreshTask: Task<Void, Never>?
+    @State private var pendingRemoveDisconnected = false
     @State private var availableMics: [CaptureDeviceDescriptor] = CaptureDeviceCatalog.shared.cachedSnapshot()?.microphones ?? []
     @State private var availableCameras: [CaptureDeviceDescriptor] = CaptureDeviceCatalog.shared.cachedSnapshot()?.cameras ?? []
 
@@ -242,6 +243,9 @@ struct RecordingToolbarView: View {
     }
 
     private func refreshAvailableDevices(forceRefresh: Bool, removeDisconnected: Bool) {
+        if removeDisconnected {
+            pendingRemoveDisconnected = true
+        }
         if !forceRefresh, let cached = CaptureDeviceCatalog.shared.cachedSnapshot() {
             availableMics = cached.microphones
             availableCameras = cached.cameras
@@ -254,7 +258,8 @@ struct RecordingToolbarView: View {
             availableMics = snapshot.microphones
             availableCameras = snapshot.cameras
             state.applyInitialDeviceSnapshotIfNeeded(snapshot)
-            if removeDisconnected {
+            if pendingRemoveDisconnected {
+                pendingRemoveDisconnected = false
                 state.removeDisconnectedInputs(
                     microphoneIDs: snapshot.microphones.map(\.id),
                     cameraIDs: snapshot.cameras.map(\.id)
