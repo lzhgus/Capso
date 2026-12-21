@@ -1548,25 +1548,106 @@ final class RecordingCoordinator {
 
     // MARK: - Open Local Video
 
-    static let supportedLocalVideoExtensions: Set<String> = ["mov", "mp4", "m4v"]
+    private struct LoadedLocalVideoMetadata: Sendable {
+        let duration: TimeInterval
+        let orientedSize: CGSize
+        let preferredTransform: CGAffineTransform
+    }
 
     static var supportedLocalVideoContentTypes: [UTType] {
-        var types: [UTType] = [.quickTimeMovie, .mpeg4Movie]
-        if let m4v = UTType(filenameExtension: "m4v") {
-            types.append(m4v)
-        }
-        return types
+        ImageFileOpenRequest.supportedVideoContentTypes
     }
 
     static func isSupportedLocalVideoURL(_ url: URL) -> Bool {
-        supportedLocalVideoExtensions.contains(url.pathExtension.lowercased())
+        ImageFileOpenRequest.isSupportedVideo(url)
+    }
+
+    private static func isReadableRegularVideoFile(at url: URL) -> Bool {
+        guard isSupportedLocalVideoURL(url) else { return false }
+        let resolved = url.resolvingSymlinksInPath()
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: resolved.path, isDirectory: &isDirectory),
+              !isDirectory.boolValue else {
+            return false
+        }
+        guard let values = try? resolved.resourceValues(forKeys: [.isRegularFileKey, .isReadableKey]),
+              values.isRegularFile == true,
+              values.isReadable == true else {
+            return false
+        }
+        return true
+    }
+
+    private static func loadValidatedLocalVideoMetadata(at url: URL) async -> LoadedLocalVideoMetadata? {
+        guard isReadableRegularVideoFile(at: url) else { return nil }
+        let asset = AVURLAsset(url: url)
+        guard let isReadable = try? await asset.load(.isReadable), isReadable else {
+            return nil
+        }
+        guard let rawDuration = try? await asset.load(.duration),
+              rawDuration.isNumeric,
+              !rawDuration.isIndefinite,
+              rawDuration.seconds.isFinite,
+              rawDuration.seconds > 0 else {
+            return nil
+        }
+        guard let tracks = try? await asset.loadTracks(withMediaType: .video),
+              let firstTrack = tracks.first,
+              let naturalSize = try? await firstTrack.load(.naturalSize),
+              let preferredTransform = try? await firstTrack.load(.preferredTransform) else {
+            return nil
+        }
+        let orientedSize = MetalPreviewRenderer.orientedVideoSize(
+            naturalSize: naturalSize,
+            preferredTransform: preferredTransform
+        )
+        guard orientedSize.width.isFinite, orientedSize.height.isFinite,
+              orientedSize.width > 0, orientedSize.height > 0 else {
+            return nil
+        }
+        return LoadedLocalVideoMetadata(
+            duration: rawDuration.seconds,
+            orientedSize: orientedSize,
+            preferredTransform: preferredTransform
+        )
+    }
+
+    @discardableResult
+    func openVideoFiles(_ urls: [URL]) -> Task<Bool, Never> {
+        Task { @MainActor [weak self] in
+            guard let self else { return false }
+            return await self.openVideoFilesAsync(urls)
+        }
+    }
+
+    @discardableResult
+    func openVideoFilesAsync(_ urls: [URL]) async -> Bool {
+        for url in urls {
+            guard let metadata = await Self.loadValidatedLocalVideoMetadata(at: url) else {
+                continue
+            }
+            presentEditorWindow(
+                tempURL: url,
+                cursorTelemetryURL: nil,
+                showsCursor: false,
+                videoDuration: metadata.duration,
+                orientedSize: metadata.orientedSize,
+                recordingAreaSize: metadata.orientedSize,
+                outputFormat: .mp4,
+                markers: [],
+                ownsSourceFile: false,
+                videoPreferredTransform: metadata.preferredTransform
+            )
+            return true
+        }
+        return false
     }
 
     func openVideoFileWithPanel() {
         if let openVideoPanelURLsProvider {
             let urls = openVideoPanelURLsProvider()
-            if let first = urls.first {
-                openLocalVideo(at: first)
+            if !urls.isEmpty {
+                openVideoFiles(urls)
             }
             return
         }
@@ -1575,26 +1656,17 @@ final class RecordingCoordinator {
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         SavePanelPresentation.presentOpenPanel(panel) { [weak self] urls in
-            guard let self, let first = urls.first else { return }
-            self.openLocalVideo(at: first)
+            guard let self, !urls.isEmpty else { return }
+            self.openVideoFiles(urls)
         }
     }
 
     @discardableResult
     func openLocalVideo(at url: URL) -> Bool {
-        guard Self.isSupportedLocalVideoURL(url),
-              FileManager.default.fileExists(atPath: url.path) else {
+        guard Self.isReadableRegularVideoFile(at: url) else {
             return false
         }
-        openEditor(
-            tempURL: url,
-            cursorTelemetryURL: nil,
-            showsCursor: false,
-            recordingAreaSize: .zero,
-            outputFormat: .mp4,
-            markers: [],
-            ownsSourceFile: false
-        )
+        openVideoFiles([url])
         return true
     }
 
@@ -1618,48 +1690,74 @@ final class RecordingCoordinator {
                 preferredTransform: preferredTransform
             )
 
-            let project = RecordingProject(
-                sourceVideoURL: tempURL,
+            presentEditorWindow(
+                tempURL: tempURL,
                 cursorTelemetryURL: cursorTelemetryURL,
                 showsCursor: showsCursor,
                 videoDuration: duration,
-                videoSize: orientedSize,
+                orientedSize: orientedSize,
                 recordingAreaSize: recordingAreaSize == .zero ? orientedSize : recordingAreaSize,
-                markers: markers,
-                ownsSourceFile: ownsSourceFile
-            )
-
-            let coordinator = EditorCoordinator(
-                project: project,
                 outputFormat: outputFormat,
+                markers: markers,
+                ownsSourceFile: ownsSourceFile,
                 videoPreferredTransform: preferredTransform
             )
-            let window = RecordingEditorWindow(coordinator: coordinator)
-            let sessionID = ObjectIdentifier(window)
-            var didCleanUp = false
-            coordinator.onClose = { [weak self, weak window] in
-                guard !didCleanUp else { return }
-                didCleanUp = true
-                if let self {
-                    self.editorSessions.removeAll { ObjectIdentifier($0.window) == sessionID }
-                    if project.ownsSourceFile {
-                        Task { [weak self] in
-                            await self?.waitForBackgroundSourceCopiesThenDeleteSource(tempURL)
-                        }
-                    }
-                } else if project.ownsSourceFile {
-                    try? FileManager.default.removeItem(at: tempURL)
-                }
-                if let cursorTelemetryURL {
-                    try? FileManager.default.removeItem(at: cursorTelemetryURL)
-                }
-                if let window, window.isVisible {
-                    window.close()
-                }
-            }
-            self.editorSessions.append(EditorSession(window: window, coordinator: coordinator))
-            window.showCentered()
         }
+    }
+
+    private func presentEditorWindow(
+        tempURL: URL,
+        cursorTelemetryURL: URL?,
+        showsCursor: Bool,
+        videoDuration: TimeInterval,
+        orientedSize: CGSize,
+        recordingAreaSize: CGSize,
+        outputFormat: EditorOutputFormat,
+        markers: [RecordingMarker],
+        ownsSourceFile: Bool,
+        videoPreferredTransform: CGAffineTransform
+    ) {
+        let project = RecordingProject(
+            sourceVideoURL: tempURL,
+            cursorTelemetryURL: cursorTelemetryURL,
+            showsCursor: showsCursor,
+            videoDuration: videoDuration,
+            videoSize: orientedSize,
+            recordingAreaSize: recordingAreaSize == .zero ? orientedSize : recordingAreaSize,
+            markers: markers,
+            ownsSourceFile: ownsSourceFile
+        )
+
+        let coordinator = EditorCoordinator(
+            project: project,
+            outputFormat: outputFormat,
+            videoPreferredTransform: videoPreferredTransform
+        )
+        let window = RecordingEditorWindow(coordinator: coordinator)
+        let sessionID = ObjectIdentifier(window)
+        var didCleanUp = false
+        coordinator.onClose = { [weak self, weak window] in
+            guard !didCleanUp else { return }
+            didCleanUp = true
+            if let self {
+                self.editorSessions.removeAll { ObjectIdentifier($0.window) == sessionID }
+                if project.ownsSourceFile {
+                    Task { [weak self] in
+                        await self?.waitForBackgroundSourceCopiesThenDeleteSource(tempURL)
+                    }
+                }
+            } else if project.ownsSourceFile {
+                try? FileManager.default.removeItem(at: tempURL)
+            }
+            if let cursorTelemetryURL {
+                try? FileManager.default.removeItem(at: cursorTelemetryURL)
+            }
+            if let window, window.isVisible {
+                window.close()
+            }
+        }
+        self.editorSessions.append(EditorSession(window: window, coordinator: coordinator))
+        window.showCentered()
     }
 
     private func presentRecording(_ take: RecordedTake, saveFailure: String? = nil) async {

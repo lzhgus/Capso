@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import XCTest
 import SharedKit
 @testable import Capso
@@ -19,6 +20,242 @@ final class OpenImageFileTests: XCTestCase {
         }
         XCTAssertEqual(imageEntry["CFBundleTypeRole"] as? String, "Editor")
         XCTAssertEqual(imageEntry["LSHandlerRank"] as? String, "Alternate")
+    }
+
+    func testInfoPlistDeclaresVideoDocumentTypes() throws {
+        let types = try XCTUnwrap(
+            Bundle.main.object(forInfoDictionaryKey: "CFBundleDocumentTypes") as? [[String: Any]]
+        )
+        let videoEntry = try XCTUnwrap(types.first { entry in
+            (entry["LSItemContentTypes"] as? [String])?.contains("public.mpeg-4") == true
+        })
+
+        let contentTypes = try XCTUnwrap(videoEntry["LSItemContentTypes"] as? [String])
+        for expected in ["com.apple.quicktime-movie", "public.mpeg-4", "com.apple.m4v-video"] {
+            XCTAssertTrue(contentTypes.contains(expected), "missing \(expected)")
+        }
+        XCTAssertEqual(videoEntry["CFBundleTypeRole"] as? String, "Editor")
+        XCTAssertEqual(videoEntry["LSHandlerRank"] as? String, "Alternate")
+    }
+
+    func testOpenVideoFilesReturnsFalseForUnsupportedOrMissingFiles() async throws {
+        let suiteName = "OpenVideoFileTests.\(UUID().uuidString)"
+        let settings = AppSettings(defaults: UserDefaults(suiteName: suiteName)!)
+        let recording = RecordingCoordinator(settings: settings)
+        let missing = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-missing-\(UUID().uuidString).mp4")
+        let unsupported = try writeCorruptFile(extension: "txt")
+        defer { try? FileManager.default.removeItem(at: unsupported) }
+
+        let emptyResult = await recording.openVideoFilesAsync([])
+        let badResult = await recording.openVideoFilesAsync([unsupported, missing])
+        XCTAssertFalse(emptyResult)
+        XCTAssertFalse(badResult)
+        XCTAssertEqual(recording.openEditorCountForTesting, 0)
+    }
+
+    func testOpenVideoFilesRejectsDirectorySymlinkCorruptAndAudioOnlyFiles() async throws {
+        let suiteName = "OpenVideoInvalidTests.\(UUID().uuidString)"
+        let settings = AppSettings(defaults: UserDefaults(suiteName: suiteName)!)
+        let recording = RecordingCoordinator(settings: settings)
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("capso-video-invalid-\(UUID().uuidString)")
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer {
+            closeAllEditors(on: recording)
+            try? fm.removeItem(at: tempRoot)
+        }
+
+        // 1. Directory disguised with .mp4 extension
+        let dirAsMP4 = tempRoot.appendingPathComponent("folder.mp4")
+        try fm.createDirectory(at: dirAsMP4, withIntermediateDirectories: true)
+
+        // 2. Symlink pointing to that directory
+        let dirSymlink = tempRoot.appendingPathComponent("dirlink.mp4")
+        try fm.createSymbolicLink(at: dirSymlink, withDestinationURL: dirAsMP4)
+
+        // 3. Broken symlink
+        let brokenSymlink = tempRoot.appendingPathComponent("broken.mp4")
+        try fm.createSymbolicLink(
+            at: brokenSymlink,
+            withDestinationURL: tempRoot.appendingPathComponent("nonexistent.mp4")
+        )
+
+        // 4. Corrupt .mp4 file
+        let corruptMP4 = tempRoot.appendingPathComponent("corrupt.mp4")
+        try Data([0x00, 0x01, 0x02, 0x03, 0xFF]).write(to: corruptMP4)
+
+        // 5. Valid MP4 container with audio track only (0 video tracks)
+        let audioOnlyMP4 = try await writeAudioOnlyMP4(in: tempRoot)
+
+        XCTAssertFalse(recording.openLocalVideo(at: dirAsMP4))
+        XCTAssertFalse(recording.openLocalVideo(at: dirSymlink))
+        XCTAssertFalse(recording.openLocalVideo(at: brokenSymlink))
+
+        let result = await recording.openVideoFilesAsync([
+            dirAsMP4, dirSymlink, brokenSymlink, corruptMP4, audioOnlyMP4,
+        ])
+        XCTAssertFalse(result)
+        XCTAssertEqual(recording.openEditorCountForTesting, 0)
+    }
+
+    func testOpenVideoFilesSkipsCorruptAndOpensFirstValidNonDestructively() async throws {
+        let suiteName = "OpenVideoFallbackTests.\(UUID().uuidString)"
+        let settings = AppSettings(defaults: UserDefaults(suiteName: suiteName)!)
+        let recording = RecordingCoordinator(settings: settings)
+        let corruptMP4 = try writeCorruptFile(extension: "mp4")
+        let validMOV = try EditorVideoFixture.make(timescale: 24)
+        defer {
+            closeAllEditors(on: recording)
+            try? FileManager.default.removeItem(at: corruptMP4)
+            try? FileManager.default.removeItem(at: validMOV)
+        }
+
+        let opened = await recording.openVideoFilesAsync([corruptMP4, validMOV])
+        XCTAssertTrue(opened)
+        XCTAssertEqual(recording.openEditorCountForTesting, 1)
+
+        let editor = try XCTUnwrap(recording.editorCoordinator)
+        XCTAssertEqual(editor.project.sourceVideoURL, validMOV)
+        XCTAssertFalse(editor.project.ownsSourceFile)
+
+        recording.editorWindow?.close()
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(recording.openEditorCountForTesting, 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: validMOV.path))
+    }
+
+    func testAppDelegateColdLaunchDrainsSeparateVideoRequestsIndependently() async throws {
+        let suiteName = "OpenVideoColdLaunchTests.\(UUID().uuidString)"
+        let settings = AppSettings(defaults: UserDefaults(suiteName: suiteName)!)
+        settings.automationURLsEnabled = false
+        settings.automationURLsAsked = true
+
+        let appDelegate = AppDelegate(settings: settings)
+        let capture = CaptureCoordinator(settings: settings)
+        let recording = RecordingCoordinator(settings: settings, previewStack: capture.previewStack)
+        let videoA = try EditorVideoFixture.make(timescale: 24)
+        let videoB = try EditorVideoFixture.make(timescale: 24)
+        defer {
+            closeAllEditors(on: recording)
+            try? FileManager.default.removeItem(at: videoA)
+            try? FileManager.default.removeItem(at: videoB)
+        }
+
+        // Two separate Finder open events arrive before coordinators are ready
+        appDelegate.application(NSApp, open: [videoA])
+        appDelegate.application(NSApp, open: [videoB])
+        XCTAssertEqual(recording.openEditorCountForTesting, 0)
+
+        // Setting coordinators drains both queued batches independently
+        appDelegate.setCoordinatorsForTesting(capture: capture, recording: recording)
+
+        let deadline = Date(timeIntervalSinceNow: 5)
+        while recording.openEditorCountForTesting < 2 && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(recording.openEditorCountForTesting, 2)
+    }
+
+    func testAppDelegateOpenRoutesMixedMediaBypassesAutomationConsentAndDispatchesNewURLs() async throws {
+        let suiteName = "OpenMixedMediaTests.\(UUID().uuidString)"
+        let settings = AppSettings(defaults: UserDefaults(suiteName: suiteName)!)
+        settings.automationURLsEnabled = false
+        settings.automationURLsAsked = true
+
+        let appDelegate = AppDelegate(settings: settings)
+        let capture = CaptureCoordinator(settings: settings)
+        let recording = RecordingCoordinator(settings: settings, previewStack: capture.previewStack)
+        appDelegate.setCoordinatorsForTesting(capture: capture, recording: recording)
+
+        let pngURL = try writePNG(width: 5, height: 4)
+        let videoURL = try EditorVideoFixture.make(timescale: 24)
+        var panelTriggeredCount = 0
+        recording.openVideoPanelURLsProvider = {
+            panelTriggeredCount += 1
+            return []
+        }
+        defer {
+            capture.annotationWindow?.close()
+            closeAllEditors(on: recording)
+            try? FileManager.default.removeItem(at: pngURL)
+            try? FileManager.default.removeItem(at: videoURL)
+        }
+
+        // Mixed batch with automation disabled: image & video open; capso:// is blocked
+        let openVideoURL = try XCTUnwrap(URL(string: "capso://grab/open-video"))
+        appDelegate.application(NSApp, open: [pngURL, videoURL, openVideoURL])
+
+        let deadline = Date(timeIntervalSinceNow: 5)
+        while recording.openEditorCountForTesting < 1 && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertNotNil(capture.annotationWindow)
+        XCTAssertEqual(recording.openEditorCountForTesting, 1)
+        XCTAssertEqual(panelTriggeredCount, 0)
+
+        // Enabling automation allows capso://grab/open-video and capso://grab/toggle-pins
+        settings.automationURLsEnabled = true
+        appDelegate.application(NSApp, open: [openVideoURL])
+        XCTAssertEqual(panelTriggeredCount, 1)
+
+        // Toggle pins visibility via capso://grab/toggle-pins
+        let togglePinsURL = try XCTUnwrap(URL(string: "capso://grab/toggle-pins"))
+        let beforeHidden = capture.arePinsHidden
+        appDelegate.application(NSApp, open: [togglePinsURL])
+        // No active pins -> togglePinsVisibility is a no-op; verify route runs cleanly without crashing
+        XCTAssertEqual(capture.arePinsHidden, beforeHidden)
+    }
+
+    func testMenuBarMoreCaptureToolsOmitsRedundantBaseModesAndKeepsUniqueEntries() throws {
+        let suiteName = "MenuBarPlanATests.\(UUID().uuidString)"
+        let settings = AppSettings(defaults: UserDefaults(suiteName: suiteName)!)
+        settings.showMenuBarIcon = false
+        let capture = CaptureCoordinator(settings: settings)
+        let recording = RecordingCoordinator(settings: settings, previewStack: capture.previewStack)
+        let ocr = OCRCoordinator(settings: settings)
+        let translation = TranslationCoordinator(settings: settings)
+        let cover = DesktopIconsCover()
+        let controller = MenuBarController(
+            settings: settings,
+            captureCoordinator: capture,
+            recordingCoordinator: recording,
+            ocrCoordinator: ocr,
+            translationCoordinator: translation,
+            desktopIconsCover: cover,
+            onShowPreferences: {}
+        )
+
+        let menu = controller.buildMenu()
+        let moreItem = try XCTUnwrap(menu.items.first { $0.title == String(localized: "More Capture Tools") })
+        let moreSubmenu = try XCTUnwrap(moreItem.submenu)
+        let titles = moreSubmenu.items.filter { !$0.isSeparatorItem }.map {
+            $0.attributedTitle?.string ?? $0.title
+        }
+
+        // Removed redundant base modes (covered by Smart Screenshot / Smart Recording)
+        XCTAssertFalse(titles.contains(String(localized: "Capture Area")))
+        XCTAssertFalse(titles.contains(String(localized: "Capture Fullscreen")))
+        XCTAssertFalse(titles.contains(String(localized: "Capture Window")))
+        XCTAssertFalse(titles.contains(String(localized: "Record Full Screen")))
+
+        // Retained specialized and sole-UI entries
+        XCTAssertTrue(titles.contains(String(localized: "Capture Text (OCR)")))
+        XCTAssertTrue(titles.contains(String(localized: "Capture & Translate")))
+        XCTAssertTrue(titles.contains(String(localized: "Translate Selected Text")))
+        XCTAssertTrue(titles.contains(String(localized: "Translate Typed Text")))
+        XCTAssertTrue(titles.contains(String(localized: "Scrolling Capture")))
+        XCTAssertTrue(titles.contains(String(localized: "Subtitle Capture")))
+        XCTAssertTrue(titles.contains { $0.hasPrefix(String(localized: "Self-Timer")) })
+
+        // Verify Subtitle Capture submenu preserves both sources including sole Open Video…
+        let subtitleItem = try XCTUnwrap(moreSubmenu.items.first { $0.title == String(localized: "Subtitle Capture") })
+        let subtitleSubmenu = try XCTUnwrap(subtitleItem.submenu)
+        let subtitleTitles = subtitleSubmenu.items.map(\.title)
+        XCTAssertEqual(subtitleTitles, [
+            String(localized: "Select Video Area…"),
+            String(localized: "Open Video…"),
+        ])
     }
 
     // MARK: - openImageFiles
@@ -128,6 +365,75 @@ final class OpenImageFileTests: XCTestCase {
             .appendingPathComponent("capso-openimage-corrupt-\(UUID().uuidString)")
             .appendingPathExtension(ext)
         try Data([0x00, 0x01, 0x02, 0x03]).write(to: url)
+        return url
+    }
+
+    private func closeAllEditors(on recording: RecordingCoordinator) {
+        while let window = recording.editorWindow {
+            window.close()
+        }
+    }
+
+    private func writeAudioOnlyMP4(in directory: URL) async throws -> URL {
+        let url = directory.appendingPathComponent("audio-only.mp4")
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        let audioSettings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: 44_100,
+            AVNumberOfChannelsKey: 1,
+            AVEncoderBitRateKey: 64_000,
+        ]
+        let input = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
+        input.expectsMediaDataInRealTime = false
+        writer.add(input)
+        XCTAssertTrue(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1))
+        let frameCount: AVAudioFrameCount = 2_048
+        let pcm = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount))
+        pcm.frameLength = frameCount
+        if let samples = pcm.floatChannelData?[0] {
+            for i in 0..<Int(frameCount) {
+                samples[i] = sin(Float(i) * 0.05) * 0.2
+            }
+        }
+        let byteCount = Int(frameCount) * MemoryLayout<Float>.size
+        var blockBuffer: CMBlockBuffer?
+        let blockStatus = CMBlockBufferCreateWithMemoryBlock(
+            allocator: kCFAllocatorDefault,
+            memoryBlock: nil,
+            blockLength: byteCount,
+            blockAllocator: kCFAllocatorDefault,
+            customBlockSource: nil,
+            offsetToData: 0,
+            dataLength: byteCount,
+            flags: 0,
+            blockBufferOut: &blockBuffer
+        )
+        XCTAssertEqual(blockStatus, noErr)
+        let bb = try XCTUnwrap(blockBuffer)
+        let ptr = try XCTUnwrap(pcm.floatChannelData?[0])
+        XCTAssertEqual(
+            CMBlockBufferReplaceDataBytes(with: ptr, blockBuffer: bb, offsetIntoDestination: 0, dataLength: byteCount),
+            noErr
+        )
+        var sampleBuffer: CMSampleBuffer?
+        let status = CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+            allocator: kCFAllocatorDefault,
+            dataBuffer: bb,
+            formatDescription: format.formatDescription,
+            sampleCount: CMItemCount(frameCount),
+            presentationTimeStamp: .zero,
+            packetDescriptions: nil,
+            sampleBufferOut: &sampleBuffer
+        )
+        XCTAssertEqual(status, noErr)
+        let buffer = try XCTUnwrap(sampleBuffer)
+        XCTAssertTrue(input.append(buffer))
+        input.markAsFinished()
+        await writer.finishWriting()
+        XCTAssertEqual(writer.status, .completed)
         return url
     }
 }

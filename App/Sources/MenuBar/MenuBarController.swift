@@ -67,7 +67,7 @@ final class MenuBarController: NSObject {
         statusItem?.menu = buildMenu()
     }
 
-    private func buildMenu() -> NSMenu {
+    func buildMenu() -> NSMenu {
         let menu = NSMenu()
         menu.delegate = self
 
@@ -85,20 +85,6 @@ final class MenuBarController: NSObject {
         moreItem.submenu = more
         menu.addItem(moreItem)
 
-        let captureArea = menuItem(String(localized: "Capture Area"), action: #selector(captureArea))
-        captureArea.setShortcut(for: .captureArea)
-        more.addItem(captureArea)
-
-        let captureFullscreen = menuItem(String(localized: "Capture Fullscreen"), action: #selector(captureFullscreen))
-        captureFullscreen.setShortcut(for: .captureFullscreen)
-        more.addItem(captureFullscreen)
-
-        let captureWindow = menuItem(String(localized: "Capture Window"), action: #selector(captureWindow))
-        captureWindow.setShortcut(for: .captureWindow)
-        more.addItem(captureWindow)
-
-        more.addItem(.separator())
-
         let captureText = menuItem(String(localized: "Capture Text (OCR)"), action: #selector(captureText))
         captureText.setShortcut(for: .captureText)
         more.addItem(captureText)
@@ -114,6 +100,8 @@ final class MenuBarController: NSObject {
         let translateTypedText = menuItem(String(localized: "Translate Typed Text"), action: #selector(self.translateTypedText))
         translateTypedText.setShortcut(for: .translateTypedText)
         more.addItem(translateTypedText)
+
+        more.addItem(.separator())
 
         let captureScrolling = menuItem(String(localized: "Scrolling Capture"), action: #selector(captureScrolling))
         captureScrolling.setShortcut(for: .captureScrolling)
@@ -131,12 +119,6 @@ final class MenuBarController: NSObject {
 
         let selfTimer = selfTimerMenuItem()
         more.addItem(selfTimer)
-
-        more.addItem(.separator())
-
-        let recordFullscreen = menuItem(String(localized: "Record Full Screen"), action: #selector(recordFullscreen))
-        recordFullscreen.setShortcut(for: .recordFullscreen)
-        more.addItem(recordFullscreen)
 
         menu.addItem(.separator())
 
@@ -269,20 +251,8 @@ final class MenuBarController: NSObject {
         item.attributedTitle = attributed
     }
 
-    @objc private func captureArea() {
-        captureCoordinator.captureArea()
-    }
-
     @objc private func captureAllInOne() {
         captureCoordinator.captureAllInOne()
-    }
-
-    @objc private func captureFullscreen() {
-        captureCoordinator.captureFullscreen()
-    }
-
-    @objc private func captureWindow() {
-        captureCoordinator.captureWindow()
     }
 
     @objc private func pinFromClipboard() {
@@ -337,10 +307,6 @@ final class MenuBarController: NSObject {
         recordingCoordinator.startRecordingFlow()
     }
 
-    @objc private func recordFullscreen() {
-        recordingCoordinator.startFullScreenRecordingFlow()
-    }
-
     @objc private func openPreferences() {
         onShowPreferences()
     }
@@ -393,9 +359,6 @@ extension MenuBarController: NSMenuDelegate {
                 item.isHidden = !captureCoordinator.hasQuickAccess
             case #selector(reopenQuickAccess): item.isHidden = !captureCoordinator.canReopenQuickAccess
             case #selector(captureAllInOne): item.setShortcut(for: .captureAllInOne)
-            case #selector(captureArea): item.setShortcut(for: .captureArea)
-            case #selector(captureFullscreen): item.setShortcut(for: .captureFullscreen)
-            case #selector(captureWindow): item.setShortcut(for: .captureWindow)
             case #selector(pinFromClipboard): item.setShortcut(for: .pinFromClipboard)
             case #selector(editClipboardImage): item.setShortcut(for: .editClipboardImage)
             case #selector(captureText): item.setShortcut(for: .captureText)
@@ -403,7 +366,6 @@ extension MenuBarController: NSMenuDelegate {
             case #selector(translateSelectedText): item.setShortcut(for: .translateSelectedText)
             case #selector(translateTypedText): item.setShortcut(for: .translateTypedText)
             case #selector(recordArea): item.setShortcut(for: .recordScreen)
-            case #selector(recordFullscreen): item.setShortcut(for: .recordFullscreen)
             case #selector(captureSubtitles): item.setShortcut(for: .captureSubtitles)
             case #selector(captureScrolling): item.setShortcut(for: .captureScrolling)
             case #selector(captureSelfTimer):

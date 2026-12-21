@@ -44,6 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var dockPresenceController: DockPresenceController?
     private var automationURLRequestBuffer = AutomationURLRequestBuffer()
     private var imageFileOpenBuffer = ImageFileOpenBuffer()
+    private var videoFileOpenBuffer = VideoFileOpenBuffer()
     /// Sparkle update coordinator used by preferences and manual update checks.
     /// Deferred until after menu bar and global shortcuts are ready.
     let updateManager = UpdateManager(startImmediately: false)
@@ -64,6 +65,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     ) {
         captureCoordinator = capture
         recordingCoordinator = recording
+        performPendingAutomationURLAction()
+        performPendingImageFileOpen()
+        performPendingVideoFileOpen()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -116,6 +120,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         refreshShareCoordinator()
         performPendingAutomationURLAction()
         performPendingImageFileOpen()
+        performPendingVideoFileOpen()
 
         // Start Sparkle after menu bar & shortcuts are live so update subsystem
         // setup stays off the launch critical path while retaining auto-updates.
@@ -232,13 +237,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        let (imageFiles, remainder) = ImageFileOpenRequest.partition(urls: urls)
+        let (imageFiles, videoFiles, remainder) = ImageFileOpenRequest.partition(urls: urls)
 
-        // Opening image files is never gated by the Automation URLs toggle —
+        // Opening image or video files is never gated by the Automation URLs toggle —
         // that setting only governs the `capso://` automation scheme.
         if !imageFiles.isEmpty {
             imageFileOpenBuffer.enqueue(imageFiles)
             performPendingImageFileOpen()
+        }
+        if !videoFiles.isEmpty {
+            videoFileOpenBuffer.enqueue(videoFiles)
+            performPendingVideoFileOpen()
         }
 
         guard !remainder.isEmpty else { return }
@@ -281,10 +290,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         captureCoordinator?.openImageFiles(urls)
     }
 
+    private func performPendingVideoFileOpen() {
+        guard let batches = videoFileOpenBuffer.takeBatchesIfReady(
+            coordinatorIsReady: recordingCoordinator != nil
+        ) else {
+            return
+        }
+        for batch in batches {
+            recordingCoordinator?.openVideoFiles(batch)
+        }
+    }
+
     private func performPendingAutomationURLAction() {
         let selectionIsActive = captureCoordinator?.isCaptureSelectionActive ?? false
         guard let action = automationURLRequestBuffer.takeIfReady(
-            coordinatorIsReady: captureCoordinator != nil,
+            coordinatorIsReady: captureCoordinator != nil && recordingCoordinator != nil,
             captureSelectionIsActive: selectionIsActive
         ), let captureCoordinator else {
             return
@@ -302,6 +322,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             captureCoordinator.captureAllInOne()
         case .captureScrolling:
             captureCoordinator.captureScrolling()
+        case .captureSubtitles:
+            captureCoordinator.captureSubtitles()
         case .captureSelfTimer:
             captureCoordinator.captureAreaWithSelfTimer()
         case .captureLastArea:
@@ -317,10 +339,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             captureCoordinator.captureAreaAndPin()
         case .pinFromClipboard:
             captureCoordinator.pinFromClipboard()
+        case .togglePins:
+            captureCoordinator.togglePinsVisibility()
         case .editClipboardImage:
             captureCoordinator.editClipboardImage()
         case .openImageFile:
             captureCoordinator.openImageFilesWithPanel()
+        case .openVideoFile:
+            recordingCoordinator?.openVideoFileWithPanel()
         case .captureOCR:
             ocrCoordinator?.startInstantOCR()
         case .captureAndTranslate:
