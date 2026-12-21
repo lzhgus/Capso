@@ -3,8 +3,6 @@ import Foundation
 import UniformTypeIdentifiers
 
 public enum ImageFileOpenRequest {
-    public static let supportedVideoExtensions: Set<String> = ["mov", "mp4", "m4v"]
-
     public static let supportedVideoContentTypes: [UTType] = {
         var types: [UTType] = [.quickTimeMovie, .mpeg4Movie]
         if let m4v = UTType(filenameExtension: "m4v") {
@@ -14,7 +12,11 @@ public enum ImageFileOpenRequest {
     }()
 
     public static func isSupportedVideo(_ url: URL) -> Bool {
-        url.isFileURL && supportedVideoExtensions.contains(url.pathExtension.lowercased())
+        guard url.isFileURL,
+              let type = UTType(filenameExtension: url.pathExtension.lowercased()) else {
+            return false
+        }
+        return supportedVideoContentTypes.contains { type.conforms(to: $0) }
     }
 
     public static func partition(
@@ -53,5 +55,23 @@ public struct ImageFileOpenBuffer: Sendable {
         guard coordinatorIsReady, let urls = pendingURLs else { return nil }
         pendingURLs = nil
         return urls
+    }
+}
+
+public struct VideoFileOpenBuffer: Sendable {
+    private var pendingBatches: [[URL]] = []
+
+    public init() {}
+
+    public mutating func enqueue(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        pendingBatches.append(urls)
+    }
+
+    public mutating func takeBatchesIfReady(coordinatorIsReady: Bool) -> [[URL]]? {
+        guard coordinatorIsReady, !pendingBatches.isEmpty else { return nil }
+        let batches = pendingBatches
+        pendingBatches.removeAll()
+        return batches
     }
 }

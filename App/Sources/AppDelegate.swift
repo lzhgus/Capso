@@ -44,7 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var dockPresenceController: DockPresenceController?
     private var automationURLRequestBuffer = AutomationURLRequestBuffer()
     private var imageFileOpenBuffer = ImageFileOpenBuffer()
-    private var videoFileOpenBuffer = ImageFileOpenBuffer()
+    private var videoFileOpenBuffer = VideoFileOpenBuffer()
     /// Sparkle update coordinator used by preferences and manual update checks.
     /// Deferred until after menu bar and global shortcuts are ready.
     let updateManager = UpdateManager(startImmediately: false)
@@ -65,6 +65,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     ) {
         captureCoordinator = capture
         recordingCoordinator = recording
+        performPendingAutomationURLAction()
+        performPendingImageFileOpen()
+        performPendingVideoFileOpen()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -288,16 +291,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func performPendingVideoFileOpen() {
-        guard let urls = videoFileOpenBuffer.takeIfReady(coordinatorIsReady: recordingCoordinator != nil) else {
+        guard let batches = videoFileOpenBuffer.takeBatchesIfReady(
+            coordinatorIsReady: recordingCoordinator != nil
+        ) else {
             return
         }
-        recordingCoordinator?.openVideoFiles(urls)
+        for batch in batches {
+            recordingCoordinator?.openVideoFiles(batch)
+        }
     }
 
     private func performPendingAutomationURLAction() {
         let selectionIsActive = captureCoordinator?.isCaptureSelectionActive ?? false
         guard let action = automationURLRequestBuffer.takeIfReady(
-            coordinatorIsReady: captureCoordinator != nil,
+            coordinatorIsReady: captureCoordinator != nil && recordingCoordinator != nil,
             captureSelectionIsActive: selectionIsActive
         ), let captureCoordinator else {
             return

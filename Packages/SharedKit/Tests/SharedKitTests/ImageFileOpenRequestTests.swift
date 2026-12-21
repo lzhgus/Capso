@@ -9,17 +9,18 @@ struct ImageFileOpenRequestTests {
         let photo = URL(fileURLWithPath: "/tmp/photo.png")
         let clip = URL(fileURLWithPath: "/tmp/clip.MP4")
         let quicktime = URL(fileURLWithPath: "/tmp/demo.mov")
+        let quicktimeAlt = URL(fileURLWithPath: "/tmp/legacy.qt")
         let m4v = URL(fileURLWithPath: "/tmp/demo.m4v")
         let remoteVideo = try #require(URL(string: "https://example.com/clip.mp4"))
         let automation = try #require(URL(string: "capso://grab/area"))
         let notes = URL(fileURLWithPath: "/tmp/notes.txt")
 
         let result = ImageFileOpenRequest.partition(
-            urls: [photo, clip, quicktime, m4v, remoteVideo, automation, notes]
+            urls: [photo, clip, quicktime, quicktimeAlt, m4v, remoteVideo, automation, notes]
         )
 
         #expect(result.imageFiles == [photo])
-        #expect(result.videoFiles == [clip, quicktime, m4v])
+        #expect(result.videoFiles == [clip, quicktime, quicktimeAlt, m4v])
         #expect(result.remainder == [remoteVideo, automation, notes])
     }
 
@@ -54,5 +55,22 @@ struct ImageFileOpenBufferTests {
         buffer.enqueue(second)
 
         #expect(buffer.takeIfReady(coordinatorIsReady: true) == first + second)
+    }
+}
+
+@Suite("VideoFileOpenBuffer")
+struct VideoFileOpenBufferTests {
+    @Test("buffer preserves separate video request batches until ready")
+    func preservesSeparateVideoBatches() {
+        var buffer = VideoFileOpenBuffer()
+        let first = [URL(fileURLWithPath: "/tmp/a.mov")]
+        let second = [URL(fileURLWithPath: "/tmp/b.mp4")]
+        buffer.enqueue([])
+        buffer.enqueue(first)
+        buffer.enqueue(second)
+
+        #expect(buffer.takeBatchesIfReady(coordinatorIsReady: false) == nil)
+        #expect(buffer.takeBatchesIfReady(coordinatorIsReady: true) == [first, second])
+        #expect(buffer.takeBatchesIfReady(coordinatorIsReady: true) == nil)
     }
 }

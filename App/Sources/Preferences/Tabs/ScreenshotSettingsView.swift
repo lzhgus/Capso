@@ -85,9 +85,6 @@ struct ScreenshotSettingsView: View {
                             .toggleStyle(.switch)
                             .controlSize(.small)
                     }
-                    // TODO: Re-enable the rows below once underlying
-                    // behaviors are implemented (showMagnifier,
-                    // rememberLastCaptureArea).
                 }
             }
 
