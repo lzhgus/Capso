@@ -473,18 +473,30 @@ class CaptureResultPanel: NSPanel {
             return
         }
 
-        if isAnimatingEntrance {
-            pendingPanelTargetFrame = newFrame
-        }
-
         if animated {
+            if isAnimatingEntrance {
+                pendingPanelTargetFrame = newFrame
+            }
+            guard frame != newFrame else { return }
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.25
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 self.animator().setFrame(newFrame, display: true)
             }
         } else {
-            setFrame(newFrame, display: true)
+            if isAnimatingEntrance {
+                isAnimatingEntrance = false
+                pendingPanelTargetFrame = nil
+            }
+            // Cancel any in-flight AppKit `animator()` frame animation so it
+            // cannot snap the panel back to its previous display on completion.
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0
+                self.animator().setFrame(newFrame, display: true)
+            }
+            if frame != newFrame {
+                setFrame(newFrame, display: true)
+            }
         }
     }
 
