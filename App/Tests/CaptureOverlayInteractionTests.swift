@@ -862,10 +862,12 @@ final class CaptureOverlayInteractionTests: XCTestCase {
         XCTAssertTrue(sublayers.contains(where: { $0 === view.presetBadgeLayer }))
         XCTAssertTrue(sublayers.contains(where: { $0 === view.bottomHintBadgeLayer }))
 
-        XCTAssertEqual(view.backdropLayer.fillRule, .evenOdd)
+        XCTAssertFalse(view.backdropLayer is CAShapeLayer, "Backdrop must use GPU strip CALayers instead of a full-screen CAShapeLayer")
+        XCTAssertEqual(view.backdropStripLayers.count, 4)
+        XCTAssertEqual(view.backdropCornerLayers.count, 4)
         XCTAssertEqual(view.reticleLayer.sublayers?.count, 8)
         XCTAssertTrue(view.reticleLayer.actions?["position"] is NSNull)
-        XCTAssertTrue(view.backdropLayer.actions?["path"] is NSNull)
+        XCTAssertTrue(view.backdropLayer.actions?["frame"] is NSNull)
         XCTAssertTrue(view.selectionFrameLayer.actions?["shadowPath"] is NSNull)
     }
 
@@ -880,19 +882,20 @@ final class CaptureOverlayInteractionTests: XCTestCase {
         XCTAssertFalse(view.selectionFrameLayer.isHidden)
         XCTAssertFalse(view.selectionInnerBorderLayer.isHidden)
         XCTAssertFalse(view.dimensionLabelLayer.isHidden)
+        XCTAssertNil(view.dimensionLabelLayer.contents, "Dimension HUD must use GPU pill + CATextLayer rather than bitmap contents")
         XCTAssertEqual(view.selectionFrameLayer.borderWidth, 1.5)
         XCTAssertGreaterThan(view.selectionFrameLayer.shadowOpacity, 0)
         XCTAssertGreaterThan(view.selectionFrameLayer.shadowRadius, 0)
 
-        let backdropPath = try XCTUnwrap(view.backdropLayer.path)
         XCTAssertFalse(
-            backdropPath.contains(CGPoint(x: 250, y: 200), using: .evenOdd),
+            view.isBackdropDimmed(at: CGPoint(x: 250, y: 200)),
             "Selection interior must be punched out of the dimmed backdrop"
         )
         XCTAssertTrue(
-            backdropPath.contains(CGPoint(x: 40, y: 40), using: .evenOdd),
+            view.isBackdropDimmed(at: CGPoint(x: 40, y: 40)),
             "Area outside the selection must stay dimmed"
         )
+        XCTAssertTrue(view.backdropCornerLayers.allSatisfy(\.isHidden))
 
         let shadowPath = try XCTUnwrap(view.selectionFrameLayer.shadowPath)
         let shadowBounds = view.selectionFrameLayer.bounds
@@ -909,8 +912,7 @@ final class CaptureOverlayInteractionTests: XCTestCase {
         view.mouseUp(with: try makeMouseEvent(.leftMouseUp, at: NSPoint(x: 350, y: 280)))
         XCTAssertTrue(view.selectionFrameLayer.isHidden)
         XCTAssertTrue(view.selectionInnerBorderLayer.isHidden)
-        let restoredPath = try XCTUnwrap(view.backdropLayer.path)
-        XCTAssertTrue(restoredPath.contains(CGPoint(x: 250, y: 200), using: .evenOdd))
+        XCTAssertTrue(view.isBackdropDimmed(at: CGPoint(x: 250, y: 200)))
     }
 
     func testStaticBadgesAreCachedAcrossHighFrequencyMouseMoved() throws {
@@ -952,6 +954,8 @@ final class CaptureOverlayInteractionTests: XCTestCase {
         XCTAssertFalse(view.reticleLayer.isHidden)
         XCTAssertEqual(view.reticleLayer.position, CGPoint(x: 100 + 59 * 5, y: 120 + 59 * 3))
         XCTAssertFalse(view.coordinateLabelLayer.isHidden)
+        XCTAssertNil(view.coordinateLabelLayer.contents, "Coordinate HUD must use static CALayer pill + CATextLayer without bitmap allocations")
+        XCTAssertEqual(view.coordinateLabelRenderCount, 0)
 
         // Cycling preset with R invalidates and re-renders only the preset badge cache.
         view.keyDown(with: try makeKeyEvent(keyCode: 15, characters: "r", modifierFlags: []))
@@ -1047,6 +1051,7 @@ final class CaptureOverlayInteractionTests: XCTestCase {
         view.mouseMoved(with: try makeMouseEvent(.mouseMoved, at: NSPoint(x: 300, y: 260)))
         XCTAssertEqual(view.dimensionLabelRenderCount, 1)
         let firstLabelOrigin = view.dimensionLabelLayer.frame.origin
+        let initialShadowPath = try XCTUnwrap(view.selectionFrameLayer.shadowPath)
 
         for offset in 1...20 {
             let pt = NSPoint(x: 300 + CGFloat(offset) * 4, y: 260 + CGFloat(offset) * 2)
@@ -1058,12 +1063,11 @@ final class CaptureOverlayInteractionTests: XCTestCase {
         XCTAssertNotEqual(view.dimensionLabelLayer.frame.origin, firstLabelOrigin)
         XCTAssertTrue(view.reticleLayer.isHidden)
         XCTAssertFalse(view.selectionFrameLayer.isHidden)
-        XCTAssertNotNil(view.selectionFrameLayer.shadowPath)
+        XCTAssertTrue(view.selectionFrameLayer.shadowPath === initialShadowPath, "Fixed-size translation must reuse cached shadowPath")
 
         let lastCenter = CGPoint(x: 380, y: 300)
-        let backdropPath = try XCTUnwrap(view.backdropLayer.path)
-        XCTAssertFalse(backdropPath.contains(lastCenter, using: .evenOdd))
-        XCTAssertTrue(backdropPath.contains(CGPoint(x: 10, y: 10), using: .evenOdd))
+        XCTAssertFalse(view.isBackdropDimmed(at: lastCenter))
+        XCTAssertTrue(view.isBackdropDimmed(at: CGPoint(x: 10, y: 10)))
     }
 
     func testWindowSelectionAndOverlappingMultiSelectUpdateBackdropAndHighlights() throws {
@@ -1109,12 +1113,23 @@ final class CaptureOverlayInteractionTests: XCTestCase {
         view.mouseMoved(with: try makeMouseEvent(.mouseMoved, at: firstPoint))
         XCTAssertFalse(view.windowLabelLayer.isHidden)
         XCTAssertEqual(view.windowLabelRenderCount, 1)
-        let firstBackdrop = try XCTUnwrap(view.backdropLayer.path)
-        XCTAssertFalse(firstBackdrop.contains(firstPoint, using: .evenOdd))
+        XCTAssertFalse(view.isBackdropDimmed(at: firstPoint))
+        let firstHighlight = try XCTUnwrap(view.windowHighlightSublayers.first)
+        XCTAssertFalse(firstHighlight is CAShapeLayer, "Window highlights must be plain rect-sized GPU CALayers")
+        XCTAssertEqual(firstHighlight.frame.size, CGSize(width: 260, height: 200))
+        XCTAssertEqual(firstHighlight.borderWidth, 3.0)
+        XCTAssertEqual(firstHighlight.cornerRadius, 10.0)
 
         // Moving inside the same window must not re-render the cached window label.
         view.mouseMoved(with: try makeMouseEvent(.mouseMoved, at: NSPoint(x: 165, y: 250)))
         XCTAssertEqual(view.windowLabelRenderCount, 1)
+
+        // Sweeping to secondWindow then back to firstWindow hits the bounded window label cache.
+        let secondOnlyPoint = NSPoint(x: 420, y: 180)
+        view.mouseMoved(with: try makeMouseEvent(.mouseMoved, at: secondOnlyPoint))
+        XCTAssertEqual(view.windowLabelRenderCount, 2)
+        view.mouseMoved(with: try makeMouseEvent(.mouseMoved, at: firstPoint))
+        XCTAssertEqual(view.windowLabelRenderCount, 2, "Revisiting a previously hovered window must reuse its cached label image")
 
         // Multi-select both overlapping windows and verify the overlap stays punched out.
         let hintRendersBeforeSelect = view.bottomHintBadgeRenderCount
@@ -1123,12 +1138,11 @@ final class CaptureOverlayInteractionTests: XCTestCase {
         XCTAssertGreaterThan(view.bottomHintBadgeRenderCount, hintRendersBeforeSelect)
 
         let overlapPoint = CGPoint(x: 280, y: 220)
-        let multiBackdrop = try XCTUnwrap(view.backdropLayer.path)
         XCTAssertFalse(
-            multiBackdrop.contains(overlapPoint, using: .evenOdd),
-            "Overlapping multi-selected windows must stay punched out rather than flipping even-odd parity"
+            view.isBackdropDimmed(at: overlapPoint),
+            "Overlapping multi-selected windows must stay punched out"
         )
-        XCTAssertTrue(multiBackdrop.contains(CGPoint(x: 10, y: 10), using: .evenOdd))
+        XCTAssertTrue(view.isBackdropDimmed(at: CGPoint(x: 10, y: 10)))
     }
 
     func testBackingScaleSyncsContentsScaleAcrossLayerTree() throws {

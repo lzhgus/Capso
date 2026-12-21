@@ -121,7 +121,7 @@ final class CaptureAllInOneToolbarWindow {
             monitorSessionToken &+= 1
             isMonitorSessionActive = true
             installKeyboardMonitor()
-            installSelectionMouseMonitorIfNeeded()
+            syncSelectionMouseMonitorForPassThrough()
         }
     }
 
@@ -204,7 +204,6 @@ final class CaptureAllInOneToolbarWindow {
         selectionOverlayWindow = panel
         panel.orderFrontRegardless()
         panel.makeKey()
-        installSelectionMouseMonitorIfNeeded()
     }
 
     private func showToolbar() {
@@ -402,11 +401,14 @@ final class CaptureAllInOneToolbarWindow {
             let frame = toolbarFrame(
                 for: globalSelectionRect, isLiveDrag: isLiveDrag, contentWidth: toolbarWindow.frame.width
             )
-            if abs(toolbarWindow.frame.origin.x - frame.origin.x) > 0.5
+            let originChanged = abs(toolbarWindow.frame.origin.x - frame.origin.x) > 0.5
                 || abs(toolbarWindow.frame.origin.y - frame.origin.y) > 0.5
-                || abs(toolbarWindow.frame.size.width - frame.size.width) > 0.5
-                || abs(toolbarWindow.frame.size.height - frame.size.height) > 0.5 {
-                toolbarWindow.setFrame(frame, display: true)
+            let sizeChanged = abs(toolbarWindow.frame.size.width - frame.size.width) > 0.5
+                || abs(toolbarWindow.frame.size.height - frame.size.height) > 0.5
+            if sizeChanged {
+                toolbarWindow.setFrame(frame, display: !isLiveDrag)
+            } else if originChanged {
+                toolbarWindow.setFrameOrigin(frame.origin)
             }
         }
         annotationOverlay?.repositionToolbar(
@@ -464,10 +466,28 @@ final class CaptureAllInOneToolbarWindow {
         }
         overlay.onActiveToolChanged = { [weak self] activeTool in
             guard let self else { return }
-            self.selectionOverlayView?.passesThroughSelectionBody = (activeTool != nil)
-            self.updateSelectionMouseHandling()
+            self.setSelectionBodyPassThrough(activeTool != nil)
         }
         return overlay
+    }
+
+    private func setSelectionBodyPassThrough(_ passesThrough: Bool) {
+        selectionOverlayView?.passesThroughSelectionBody = passesThrough
+        syncSelectionMouseMonitorForPassThrough()
+        updateSelectionMouseHandling()
+    }
+
+    private func syncSelectionMouseMonitorForPassThrough() {
+        if frozenImage != nil,
+           isMonitorSessionActive,
+           selectionOverlayView?.passesThroughSelectionBody == true {
+            installSelectionMouseMonitorIfNeeded()
+        } else {
+            removeSelectionMouseMonitor()
+            if selectionOverlayWindow?.ignoresMouseEvents == true {
+                selectionOverlayWindow?.ignoresMouseEvents = false
+            }
+        }
     }
 
     private func showAnnotationOverlayIfPossible() {
@@ -480,8 +500,7 @@ final class CaptureAllInOneToolbarWindow {
             actions: makeUnifiedToolbarActions(),
             cropOrigin: cropped.cropOrigin
         )
-        selectionOverlayView?.passesThroughSelectionBody = overlay.isAnnotationActive
-        updateSelectionMouseHandling()
+        setSelectionBodyPassThrough(overlay.isAnnotationActive)
     }
 
     @discardableResult
@@ -496,8 +515,7 @@ final class CaptureAllInOneToolbarWindow {
                 actions: makeUnifiedToolbarActions(),
                 cropOrigin: cropped.cropOrigin
             )
-            selectionOverlayView?.passesThroughSelectionBody = overlay.isAnnotationActive
-            updateSelectionMouseHandling()
+            setSelectionBodyPassThrough(overlay.isAnnotationActive)
         } else {
             annotationOverlay?.update(
                 sourceImage: cropped.image,
@@ -753,8 +771,15 @@ final class CaptureAllInOneToolbarWindow {
     }
 
     private func installSelectionMouseMonitorIfNeeded() {
-        removeSelectionMouseMonitor()
-        guard frozenImage != nil else { return }
+        guard frozenImage != nil,
+              selectionOverlayView?.passesThroughSelectionBody == true else {
+            removeSelectionMouseMonitor()
+            return
+        }
+        guard globalSelectionMouseMonitor == nil && localSelectionMouseMonitor == nil else {
+            updateSelectionMouseHandling()
+            return
+        }
 
         let sessionToken = monitorSessionToken
         let registrar = eventMonitorRegistrar
@@ -833,19 +858,32 @@ private final class AllInOnePanel: NSPanel {
 }
 
 private final class AllInOneToolbarHostingView<Content: View>: NSHostingView<Content> {
+    private var lastAppliedCursor: NSCursor?
+
+    private func applyCursor(_ cursor: NSCursor) {
+        guard cursor !== lastAppliedCursor else { return }
+        lastAppliedCursor = cursor
+        cursor.set()
+    }
+
     override func resetCursorRects() {
         super.resetCursorRects()
         addCursorRect(bounds, cursor: .arrow)
     }
 
     override func mouseMoved(with event: NSEvent) {
-        NSCursor.arrow.set()
+        applyCursor(.arrow)
         super.mouseMoved(with: event)
     }
 
     override func mouseEntered(with event: NSEvent) {
-        NSCursor.arrow.set()
+        applyCursor(.arrow)
         super.mouseEntered(with: event)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        lastAppliedCursor = nil
+        super.mouseExited(with: event)
     }
 }
 
@@ -1097,7 +1135,10 @@ final class AllInOneSelectionOverlayView: NSView {
     /// syncing layers so `updateSelection` does not trigger a second layer sync.
     var alignSelectionRect: ((CGRect) -> CGRect)?
     var passesThroughSelectionBody = false {
-        didSet { window?.invalidateCursorRects(for: self) }
+        didSet {
+            lastAppliedCursor = nil
+            window?.invalidateCursorRects(for: self)
+        }
     }
 
     private enum DragOperation {
@@ -1119,14 +1160,18 @@ final class AllInOneSelectionOverlayView: NSView {
 
     internal var currentSelectionRect: CGRect { selectionRect }
 
-    private let dimLayer = CAShapeLayer()
+    private let dimBackdropContainerLayer = CALayer()
+    private let dimStripLayers: [CALayer] = (0..<4).map { _ in CALayer() }
     private let innerBorderLayer = CALayer()
     private let outerBorderLayer = CALayer()
     private let dimensionPillLayer = CAShapeLayer()
     private let dimensionTextLayer = CATextLayer()
     private let handleLayers: [CAShapeLayer] = (0..<8).map { _ in CAShapeLayer() }
+    private var cachedOuterShadowSize: CGSize?
+    private var lastAppliedCursor: NSCursor?
 
-    internal var dimBackdropLayer: CAShapeLayer { dimLayer }
+    internal var dimBackdropLayer: CALayer { dimBackdropContainerLayer }
+    internal var dimBackdropStripLayers: [CALayer] { dimStripLayers }
     internal var selectionOuterBorderLayer: CALayer { outerBorderLayer }
     internal var selectionInnerBorderLayer: CALayer { innerBorderLayer }
     internal var selectionHandleLayers: [CAShapeLayer] { handleLayers }
@@ -1248,10 +1293,15 @@ final class AllInOneSelectionOverlayView: NSView {
         guard let rootLayer = layer else { return }
         rootLayer.actions = Self.disabledLayerActions
 
-        dimLayer.fillRule = .evenOdd
-        dimLayer.fillColor = NSColor.black.withAlphaComponent(Self.backdropDimAlpha).cgColor
-        dimLayer.actions = Self.disabledLayerActions
-        rootLayer.addSublayer(dimLayer)
+        let dimColor = NSColor.black.withAlphaComponent(Self.backdropDimAlpha).cgColor
+        dimBackdropContainerLayer.actions = Self.disabledLayerActions
+        dimBackdropContainerLayer.masksToBounds = true
+        for strip in dimStripLayers {
+            strip.backgroundColor = dimColor
+            strip.actions = Self.disabledLayerActions
+            dimBackdropContainerLayer.addSublayer(strip)
+        }
+        rootLayer.addSublayer(dimBackdropContainerLayer)
 
         // Match CaptureOverlayView's selection border style (1pt subtle inner
         // white border + 1.5pt crisp white outer border with hollow dark glow)
@@ -1311,12 +1361,33 @@ final class AllInOneSelectionOverlayView: NSView {
 
         rootLayer.contentsScale = backingScale
 
-        let dimPath = CGMutablePath()
-        dimPath.addRect(bounds)
-        dimPath.addRect(rect)
-        dimLayer.frame = bounds
-        dimLayer.path = dimPath
-        dimLayer.contentsScale = backingScale
+        dimBackdropContainerLayer.frame = bounds
+        dimBackdropContainerLayer.contentsScale = backingScale
+        let clamped = rect.intersection(bounds)
+        let stripRects: [CGRect]
+        if clamped.isNull || clamped.width <= 0 || clamped.height <= 0 {
+            stripRects = [bounds, .zero, .zero, .zero]
+        } else {
+            stripRects = [
+                CGRect(x: bounds.minX, y: clamped.maxY, width: bounds.width, height: max(0, bounds.maxY - clamped.maxY)),
+                CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: max(0, clamped.minY - bounds.minY)),
+                CGRect(x: bounds.minX, y: clamped.minY, width: max(0, clamped.minX - bounds.minX), height: clamped.height),
+                CGRect(x: clamped.maxX, y: clamped.minY, width: max(0, bounds.maxX - clamped.maxX), height: clamped.height)
+            ]
+        }
+        for (strip, stripRect) in zip(dimStripLayers, stripRects) {
+            if stripRect.width > 0 && stripRect.height > 0 {
+                strip.isHidden = false
+                if strip.frame != stripRect {
+                    strip.frame = stripRect
+                }
+                if strip.contentsScale != backingScale {
+                    strip.contentsScale = backingScale
+                }
+            } else {
+                strip.isHidden = true
+            }
+        }
 
         let scale = max(backingScale, 1.0)
         if rect.width > 2 && rect.height > 2 {
@@ -1331,13 +1402,17 @@ final class AllInOneSelectionOverlayView: NSView {
         let borderWidth: CGFloat = 1.5
         let outerOutset = ((borderWidth / 2) * scale).rounded() / scale
         let outerFrame = rect.insetBy(dx: -outerOutset, dy: -outerOutset)
-        outerBorderLayer.isHidden = rect.width <= 0 || rect.height <= 0
+        let outerHidden = rect.width <= 0 || rect.height <= 0
+        outerBorderLayer.isHidden = outerHidden
         outerBorderLayer.frame = outerFrame
         outerBorderLayer.contentsScale = scale
-        outerBorderLayer.shadowPath = Self.hollowFrameShadowPath(
-            for: CGRect(origin: .zero, size: outerFrame.size),
-            borderWidth: borderWidth
-        )
+        if !outerHidden, cachedOuterShadowSize != outerFrame.size {
+            cachedOuterShadowSize = outerFrame.size
+            outerBorderLayer.shadowPath = Self.hollowFrameShadowPath(
+                for: CGRect(origin: .zero, size: outerFrame.size),
+                borderWidth: borderWidth
+            )
+        }
 
         syncDimensionHUDLayers(selectionRect: rect, backingScale: backingScale)
         syncHandleLayers(rect: rect, backingScale: backingScale)
@@ -1465,7 +1540,7 @@ final class AllInOneSelectionOverlayView: NSView {
         if let fixedSize = activePreset.fixedPointSize {
             if hitTarget(at: point) != nil {
                 dragOperation = .move(startRect: selectionRect, startPoint: point)
-                NSCursor.closedHand.set()
+                applyCursor(.closedHand)
                 return
             }
 
@@ -1478,20 +1553,20 @@ final class AllInOneSelectionOverlayView: NSView {
             selectionRect = fixedRect
             dragOperation = .move(startRect: fixedRect, startPoint: point)
             onSelectionPreviewChanged?(selectionRect)
-            NSCursor.closedHand.set()
+            applyCursor(.closedHand)
             return
         }
 
         switch hitTarget(at: point) {
         case .resize(let handle):
             dragOperation = .resize(handle: handle, startRect: selectionRect)
-            cursor(for: .resize(handle), at: point).set()
+            applyCursor(cursor(for: .resize(handle), at: point))
         case .move:
             dragOperation = .move(startRect: selectionRect, startPoint: point)
-            NSCursor.closedHand.set()
+            applyCursor(.closedHand)
         case nil:
             dragOperation = .create(startPoint: point)
-            NSCursor.crosshair.set()
+            applyCursor(.crosshair)
         }
     }
 
@@ -1624,7 +1699,11 @@ final class AllInOneSelectionOverlayView: NSView {
     }
 
     override func mouseExited(with event: NSEvent) {
-        NSCursor.arrow.set()
+        let shouldReset = lastAppliedCursor !== NSCursor.arrow
+        lastAppliedCursor = nil
+        if shouldReset {
+            NSCursor.arrow.set()
+        }
     }
 
     override func keyDown(with event: NSEvent) {
@@ -1650,22 +1729,24 @@ final class AllInOneSelectionOverlayView: NSView {
         syncLayers()
     }
 
-    private func updateCursor(for point: CGPoint) {
-        guard wantsMouseEvents(at: point) else { return }
+    private func applyCursor(_ cursor: NSCursor) {
+        guard cursor !== lastAppliedCursor else { return }
+        lastAppliedCursor = cursor
+        cursor.set()
+    }
 
-        if activePreset.isFixedSize {
-            if selectionRect.contains(point) {
-                NSCursor.openHand.set()
-            } else {
-                NSCursor.arrow.set()
-            }
+    private func updateCursor(for point: CGPoint) {
+        guard wantsMouseEvents(at: point) else {
+            lastAppliedCursor = nil
             return
         }
 
-        cursor(
-            for: hitTarget(at: point),
-            at: point,
-        ).set()
+        if activePreset.isFixedSize {
+            applyCursor(selectionRect.contains(point) ? .openHand : .arrow)
+            return
+        }
+
+        applyCursor(cursor(for: hitTarget(at: point), at: point))
     }
 
     /// Hit test used by mouse handling, cursor feedback, and event pass-through.

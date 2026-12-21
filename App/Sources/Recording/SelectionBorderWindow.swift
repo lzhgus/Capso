@@ -1,5 +1,6 @@
 // App/Sources/Recording/SelectionBorderWindow.swift
 import AppKit
+import QuartzCore
 import RecordingKit
 
 /// Shows the selected recording area with interactive corner/edge resize handles and a draggable rim.
@@ -79,9 +80,9 @@ final class SelectionBorderWindow: NSPanel {
         if paddedRect.size == frame.size {
             setFrameOrigin(paddedRect.origin)
         } else {
-            setFrame(paddedRect, display: true)
+            setFrame(paddedRect, display: false)
             borderView.frame = NSRect(origin: .zero, size: paddedRect.size)
-            borderView.needsDisplay = true
+            borderView.syncLayers()
         }
     }
 
@@ -109,6 +110,20 @@ final class SelectionBorderWindow: NSPanel {
 }
 
 private final class SelectionBorderView: NSView {
+    private static let disabledLayerActions: [String: CAAction] = [
+        "position": NSNull(),
+        "bounds": NSNull(),
+        "frame": NSNull(),
+        "hidden": NSNull(),
+        "opacity": NSNull(),
+        "cornerRadius": NSNull(),
+        "borderColor": NSNull(),
+        "borderWidth": NSNull(),
+        "backgroundColor": NSNull(),
+        "contentsScale": NSNull(),
+        "sublayers": NSNull()
+    ]
+
     private let padding: CGFloat
     private let isInteractive: Bool
 
@@ -120,14 +135,77 @@ private final class SelectionBorderView: NSView {
     private var dragStartScreenPoint: CGPoint = .zero
     private var dragInitialSelectionRect: CGRect = .zero
     private var hoveredTarget: SelectionBorderHitTarget?
+    private var lastAppliedCursor: NSCursor?
+
+    // GPU CALayer tree replacing per-resize CPU draw(_:).
+    private let rimStripLayers: [CALayer] = (0..<4).map { _ in CALayer() }
+    private let borderLayer = CALayer()
+    private let handleBarLayers: [CALayer] = (0..<12).map { _ in CALayer() }
+    private var layersConfigured = false
 
     init(frame: NSRect, padding: CGFloat, isInteractive: Bool) {
         self.padding = padding
         self.isInteractive = isInteractive
         super.init(frame: frame)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .never
+        setupLayerTree()
+        syncLayers()
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func makeBackingLayer() -> CALayer {
+        let rootLayer = CALayer()
+        rootLayer.actions = Self.disabledLayerActions
+        return rootLayer
+    }
+
+    override func updateLayer() {
+        syncLayers()
+    }
+
+    override func layout() {
+        super.layout()
+        syncLayers()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        syncLayers()
+    }
+
+    private func setupLayerTree() {
+        guard !layersConfigured, let rootLayer = self.layer else { return }
+        layersConfigured = true
+        rootLayer.actions = Self.disabledLayerActions
+
+        let rimColor = NSColor.white.withAlphaComponent(0.02).cgColor
+        for strip in rimStripLayers {
+            strip.actions = Self.disabledLayerActions
+            strip.backgroundColor = rimColor
+            strip.isHidden = !isInteractive
+            rootLayer.addSublayer(strip)
+        }
+
+        borderLayer.actions = Self.disabledLayerActions
+        borderLayer.backgroundColor = nil
+        borderLayer.borderWidth = 1.0
+        rootLayer.addSublayer(borderLayer)
+
+        for bar in handleBarLayers {
+            bar.actions = Self.disabledLayerActions
+            rootLayer.addSublayer(bar)
+        }
+    }
+
+    private func applyCursor(_ cursor: NSCursor) {
+        guard cursor !== lastAppliedCursor else { return }
+        lastAppliedCursor = cursor
+        cursor.set()
+    }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
         isInteractive
@@ -164,18 +242,22 @@ private final class SelectionBorderView: NSView {
         let target = SelectionBorderGeometry.hitTarget(at: localPoint, selectionRect: selectionRect)
         if target != hoveredTarget {
             hoveredTarget = target
-            needsDisplay = true
+            syncLayers()
         }
-        cursor(for: target, isDragging: false).set()
+        applyCursor(cursor(for: target, isDragging: false))
     }
 
     override func mouseExited(with event: NSEvent) {
         guard activeDragTarget == nil else { return }
         if hoveredTarget != nil {
             hoveredTarget = nil
-            needsDisplay = true
+            syncLayers()
         }
-        NSCursor.arrow.set()
+        let shouldReset = lastAppliedCursor !== NSCursor.arrow
+        lastAppliedCursor = nil
+        if shouldReset {
+            NSCursor.arrow.set()
+        }
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -189,8 +271,8 @@ private final class SelectionBorderView: NSView {
         dragStartScreenPoint = NSEvent.mouseLocation
         dragInitialSelectionRect = currentGlobalSelectionRectProvider?() ?? .zero
         hoveredTarget = target
-        needsDisplay = true
-        cursor(for: target, isDragging: true).set()
+        syncLayers()
+        applyCursor(cursor(for: target, isDragging: true))
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -203,7 +285,7 @@ private final class SelectionBorderView: NSView {
             dragInitialSelectionRect,
             lockAspect
         )
-        cursor(for: target, isDragging: true).set()
+        applyCursor(cursor(for: target, isDragging: true))
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -211,90 +293,102 @@ private final class SelectionBorderView: NSView {
         let finishedTarget = activeDragTarget
         activeDragTarget = nil
         onDragEnded?()
-        cursor(for: finishedTarget, isDragging: false).set()
-        needsDisplay = true
+        applyCursor(cursor(for: finishedTarget, isDragging: false))
+        syncLayers()
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        guard let context = NSGraphicsContext.current?.cgContext else { return }
+    func syncLayers() {
+        if !layersConfigured {
+            setupLayerTree()
+        }
+        guard layersConfigured else { return }
 
         let selectionRect = bounds.insetBy(dx: padding, dy: padding)
+        let scale = max(window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0, 1.0)
+        let isActive = activeDragTarget != nil || hoveredTarget != nil
+        let handleColor = NSColor.white.withAlphaComponent(isActive ? 0.95 : 0.8).cgColor
+        let thinBorderColor = NSColor.white.withAlphaComponent(isActive ? 0.55 : 0.3).cgColor
+        let handleLength: CGFloat = 16
+        let midHandleLength: CGFloat = 8
+        let lineWidth: CGFloat = isActive ? 3.0 : 2.5
+        let halfLine = lineWidth / 2
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+
+        layer?.contentsScale = scale
 
         // Paint a nearly invisible alpha strip along the interactive rim and handles
         // so WindowServer routes border/handle pointer events here while leaving the
         // completely transparent interior click-through to underlying apps.
         if isInteractive {
-            let rimWidth = SelectionBorderGeometry.rimHitSlop * 2
-            context.setStrokeColor(NSColor.white.withAlphaComponent(0.02).cgColor)
-            context.setLineWidth(rimWidth)
-            context.stroke(selectionRect)
+            let slop = SelectionBorderGeometry.rimHitSlop
+            let rimThickness = slop * 2
+            let sideHeight = max(0, selectionRect.height - rimThickness)
+            let rimRects: [CGRect] = [
+                CGRect(x: selectionRect.minX - slop, y: selectionRect.maxY - slop, width: selectionRect.width + rimThickness, height: rimThickness),
+                CGRect(x: selectionRect.minX - slop, y: selectionRect.minY - slop, width: selectionRect.width + rimThickness, height: rimThickness),
+                CGRect(x: selectionRect.minX - slop, y: selectionRect.minY + slop, width: rimThickness, height: sideHeight),
+                CGRect(x: selectionRect.maxX - slop, y: selectionRect.minY + slop, width: rimThickness, height: sideHeight)
+            ]
+            for (strip, rect) in zip(rimStripLayers, rimRects) {
+                if rect.width > 0 && rect.height > 0 {
+                    strip.isHidden = false
+                    if strip.frame != rect { strip.frame = rect }
+                } else {
+                    strip.isHidden = true
+                }
+            }
+        } else {
+            for strip in rimStripLayers {
+                strip.isHidden = true
+            }
         }
 
-        let isActive = activeDragTarget != nil || hoveredTarget != nil
-        let borderColor = NSColor.white.withAlphaComponent(isActive ? 0.95 : 0.8).cgColor
-        let handleLength: CGFloat = 16
-        let lineWidth: CGFloat = isActive ? 3.0 : 2.5
-
-        // Draw selection border (thin, subtle)
-        context.setStrokeColor(NSColor.white.withAlphaComponent(isActive ? 0.55 : 0.3).cgColor)
-        context.setLineWidth(1.0)
-        context.stroke(selectionRect)
-
-        // Draw corner handles (L-shaped).
-        context.setStrokeColor(borderColor)
-        context.setLineWidth(lineWidth)
-        context.setLineCap(.round)
+        // Thin selection border centered on selectionRect
+        let borderFrame = selectionRect.insetBy(dx: -0.5, dy: -0.5)
+        if borderLayer.frame != borderFrame {
+            borderLayer.frame = borderFrame
+        }
+        borderLayer.borderColor = thinBorderColor
+        borderLayer.contentsScale = scale
 
         let minX = selectionRect.minX
         let maxX = selectionRect.maxX
         let minY = selectionRect.minY
         let maxY = selectionRect.maxY
+        let midX = selectionRect.midX
+        let midY = selectionRect.midY
 
-        // Top-left corner
-        drawCorner(context: context, x: minX, y: maxY, dx: handleLength, dy: -handleLength)
-        // Top-right corner
-        drawCorner(context: context, x: maxX, y: maxY, dx: -handleLength, dy: -handleLength)
-        // Bottom-left corner
-        drawCorner(context: context, x: minX, y: minY, dx: handleLength, dy: handleLength)
-        // Bottom-right corner
-        drawCorner(context: context, x: maxX, y: minY, dx: -handleLength, dy: handleLength)
+        let barRects: [CGRect] = [
+            // Top-left corner (horizontal + vertical)
+            CGRect(x: minX - halfLine, y: maxY - halfLine, width: handleLength + lineWidth, height: lineWidth),
+            CGRect(x: minX - halfLine, y: maxY - handleLength - halfLine, width: lineWidth, height: handleLength + lineWidth),
+            // Top-right corner
+            CGRect(x: maxX - handleLength - halfLine, y: maxY - halfLine, width: handleLength + lineWidth, height: lineWidth),
+            CGRect(x: maxX - halfLine, y: maxY - handleLength - halfLine, width: lineWidth, height: handleLength + lineWidth),
+            // Bottom-left corner
+            CGRect(x: minX - halfLine, y: minY - halfLine, width: handleLength + lineWidth, height: lineWidth),
+            CGRect(x: minX - halfLine, y: minY - halfLine, width: lineWidth, height: handleLength + lineWidth),
+            // Bottom-right corner
+            CGRect(x: maxX - handleLength - halfLine, y: minY - halfLine, width: handleLength + lineWidth, height: lineWidth),
+            CGRect(x: maxX - halfLine, y: minY - halfLine, width: lineWidth, height: handleLength + lineWidth),
+            // Edge midpoint handles (top, bottom, left, right)
+            CGRect(x: midX - midHandleLength - halfLine, y: maxY - halfLine, width: midHandleLength * 2 + lineWidth, height: lineWidth),
+            CGRect(x: midX - midHandleLength - halfLine, y: minY - halfLine, width: midHandleLength * 2 + lineWidth, height: lineWidth),
+            CGRect(x: minX - halfLine, y: midY - midHandleLength - halfLine, width: lineWidth, height: midHandleLength * 2 + lineWidth),
+            CGRect(x: maxX - halfLine, y: midY - midHandleLength - halfLine, width: lineWidth, height: midHandleLength * 2 + lineWidth)
+        ]
 
-        // Draw edge midpoint handles (small lines)
-        let midHandleLength: CGFloat = 8
-
-        // Top edge center
-        let topMidX = selectionRect.midX
-        context.move(to: CGPoint(x: topMidX - midHandleLength, y: maxY))
-        context.addLine(to: CGPoint(x: topMidX + midHandleLength, y: maxY))
-        context.strokePath()
-
-        // Bottom edge center
-        context.move(to: CGPoint(x: topMidX - midHandleLength, y: minY))
-        context.addLine(to: CGPoint(x: topMidX + midHandleLength, y: minY))
-        context.strokePath()
-
-        // Left edge center
-        let leftMidY = selectionRect.midY
-        context.move(to: CGPoint(x: minX, y: leftMidY - midHandleLength))
-        context.addLine(to: CGPoint(x: minX, y: leftMidY + midHandleLength))
-        context.strokePath()
-
-        // Right edge center
-        context.move(to: CGPoint(x: maxX, y: leftMidY - midHandleLength))
-        context.addLine(to: CGPoint(x: maxX, y: leftMidY + midHandleLength))
-        context.strokePath()
-    }
-
-    private func drawCorner(context: CGContext, x: CGFloat, y: CGFloat, dx: CGFloat, dy: CGFloat) {
-        // Horizontal arm
-        context.move(to: CGPoint(x: x, y: y))
-        context.addLine(to: CGPoint(x: x + dx, y: y))
-        context.strokePath()
-
-        // Vertical arm
-        context.move(to: CGPoint(x: x, y: y))
-        context.addLine(to: CGPoint(x: x, y: y + dy))
-        context.strokePath()
+        for (bar, rect) in zip(handleBarLayers, barRects) {
+            if bar.frame != rect {
+                bar.frame = rect
+            }
+            bar.cornerRadius = halfLine
+            bar.backgroundColor = handleColor
+            bar.contentsScale = scale
+        }
     }
 
     private func cursor(for target: SelectionBorderHitTarget?, isDragging: Bool) -> NSCursor {

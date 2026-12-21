@@ -31,8 +31,11 @@ final class PinnedScreenshotChromeWindow: NSPanel {
     }
 
     func sync(to frame: CGRect, animated: Bool = false) {
+        guard frame != self.frame else { return }
         if animated {
             animator().setFrame(frame, display: true)
+        } else if frame.size == self.frame.size {
+            setFrameOrigin(frame.origin)
         } else {
             setFrame(frame, display: true)
         }

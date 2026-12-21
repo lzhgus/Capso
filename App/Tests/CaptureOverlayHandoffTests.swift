@@ -121,9 +121,8 @@ final class CaptureOverlayHandoffTests: XCTestCase {
         XCTAssertFalse(view.windowLabelLayer.isHidden)
         XCTAssertTrue(view.selectionFrameLayer.isHidden)
         XCTAssertTrue(view.dimensionLabelLayer.isHidden)
-        let pressBackdrop = try XCTUnwrap(view.backdropLayer.path)
         XCTAssertFalse(
-            pressBackdrop.contains(pressPoint, using: .evenOdd),
+            view.isBackdropDimmed(at: pressPoint),
             "Hovered window cutout must stay punched out during mouseDown before threshold"
         )
 
@@ -153,9 +152,8 @@ final class CaptureOverlayHandoffTests: XCTestCase {
         // Near bottom-left edge: (10, 10) must clamp to (0, 0, 240, 160).
         let bottomLeftClick = NSPoint(x: 10, y: 10)
         view.mouseMoved(with: try makeMouseEvent(.mouseMoved, at: bottomLeftClick))
-        let previewBackdrop = try XCTUnwrap(view.backdropLayer.path)
-        XCTAssertFalse(previewBackdrop.contains(CGPoint(x: 230, y: 150), using: .evenOdd))
-        XCTAssertTrue(previewBackdrop.contains(CGPoint(x: 250, y: 170), using: .evenOdd))
+        XCTAssertFalse(view.isBackdropDimmed(at: CGPoint(x: 230, y: 150)))
+        XCTAssertTrue(view.isBackdropDimmed(at: CGPoint(x: 250, y: 170)))
 
         view.mouseDown(with: try makeMouseEvent(.leftMouseDown, at: bottomLeftClick))
         XCTAssertEqual(selectedRects.last, CGRect(x: 0, y: 0, width: 240, height: 160))
@@ -425,9 +423,8 @@ final class CaptureOverlayHandoffTests: XCTestCase {
         XCTAssertTrue(window.ignoresMouseEvents, "Outgoing overlay must ignore clicks while handoff is in flight")
         XCTAssertFalse(view.selectionFrameLayer.isHidden, "Selection border must stay frozen instead of flashing dark idle")
         XCTAssertTrue(view.reticleLayer.isHidden, "Crosshair reticle must stay hidden during deferred handoff")
-        let backdropPath = try XCTUnwrap(view.backdropLayer.path)
         XCTAssertFalse(
-            backdropPath.contains(CGPoint(x: 220, y: 190), using: .evenOdd),
+            view.isBackdropDimmed(at: CGPoint(x: 220, y: 190)),
             "Selection cutout must stay punched out while awaiting destination presentation"
         )
     }
