@@ -550,6 +550,49 @@ struct CameraManagerTests {
         #expect(thirdSnapshot.microphones.first?.id == "mic-v2")
     }
 
+    @Test("CaptureDeviceCatalog snapshotAsync and prewarm run off MainActor without blocking")
+    @MainActor
+    func deviceCatalogSnapshotAsyncAndPrewarmRunOffMainActor() async {
+        let center = NotificationCenter()
+        let ranOnMainThread = OSAllocatedUnfairLock(initialState: true)
+        let queryCount = OSAllocatedUnfairLock(initialState: 0)
+
+        let catalog = CaptureDeviceCatalog(notificationCenter: center) {
+            ranOnMainThread.withLock { $0 = Thread.isMainThread }
+            let count = queryCount.withLock { c -> Int in
+                c += 1
+                return c
+            }
+            let cam = CaptureDeviceDescriptor(id: "cam-\(count)", name: "Cam \(count)", isBuiltIn: true)
+            let mic = CaptureDeviceDescriptor(id: "mic-\(count)", name: "Mic \(count)", isBuiltIn: true)
+            return CaptureDeviceSnapshot(
+                microphones: [mic],
+                defaultMicrophoneID: mic.id,
+                cameras: [cam],
+                camerasIncludingContinuity: [cam]
+            )
+        }
+
+        // Before prewarm/query, cachedSnapshot() returns nil without triggering a sync query.
+        #expect(catalog.cachedSnapshot() == nil)
+        #expect(queryCount.withLock { $0 } == 0)
+
+        // snapshotAsync runs discovery off MainActor.
+        let asyncSnap = await catalog.snapshotAsync()
+        #expect(ranOnMainThread.withLock { $0 } == false)
+        #expect(queryCount.withLock { $0 } == 1)
+        #expect(asyncSnap.cameras.first?.id == "cam-1")
+        #expect(catalog.cachedSnapshot() == asyncSnap)
+
+        // Invalidate and prewarm asynchronously; cachedSnapshot() still returns stale value immediately.
+        catalog.invalidate()
+        #expect(catalog.cachedSnapshot()?.cameras.first?.id == "cam-1")
+        catalog.prewarm()
+        let refreshed = await catalog.snapshotAsync()
+        #expect(refreshed.cameras.first?.id == "cam-2")
+        #expect(queryCount.withLock { $0 } == 2)
+    }
+
     // MARK: - Helpers
 
     private func drainMainActor() async {

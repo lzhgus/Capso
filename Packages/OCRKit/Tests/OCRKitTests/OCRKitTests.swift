@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import os
 import Testing
 import Vision
 @testable import OCRKit
@@ -357,6 +358,45 @@ struct OCRKitTests {
 
         releasePerform.signal()
         #expect(await probe.waitForDeallocation())
+    }
+
+    @Test("Vision OCR concurrency limiter bounds concurrent requests and cancels queued waiters")
+    func visionConcurrencyLimiterBoundsParallelRequests() async throws {
+        let image = try blankImage()
+        let limiter = VisionConcurrencyLimiter(maxConcurrent: 2)
+        let counters = OSAllocatedUnfairLock(initialState: (active: 0, peak: 0))
+
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for _ in 0..<6 {
+                group.addTask {
+                    _ = try await TextRecognizer.recognizeWithVision(
+                        image: image,
+                        languages: nil,
+                        level: .fast,
+                        detectURLs: false,
+                        qos: .userInitiated,
+                        limiter: limiter,
+                        onRequestCreated: nil,
+                        performRequest: { _, request in
+                            counters.withLock { c in
+                                c.active += 1
+                                c.peak = max(c.peak, c.active)
+                            }
+                            Thread.sleep(forTimeInterval: 0.02)
+                            counters.withLock { c in
+                                c.active -= 1
+                            }
+                            request.completionHandler?(request, nil)
+                        }
+                    )
+                }
+            }
+            try await group.waitForAll()
+        }
+
+        let peak = counters.withLock { $0.peak }
+        #expect(peak <= 2)
+        #expect(limiter.peakConcurrentCount <= 2)
     }
 }
 

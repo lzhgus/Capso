@@ -270,7 +270,10 @@ struct GIFFrameWriter {
         }
     }
 
-    mutating func finalize(beforeFinalize: (() -> Void)? = nil) throws {
+    mutating func finalize(
+        cancellationFlag: ExportCancellationFlag? = nil,
+        beforeFinalize: (() -> Void)? = nil
+    ) throws {
         defer {
             pendingImage = nil
             destination = nil
@@ -282,7 +285,7 @@ struct GIFFrameWriter {
         guard emittedCount > 0 else {
             throw ExportError.frameExtractionFailed
         }
-        if Task.isCancelled {
+        if cancellationFlag?.isCancelled == true || Task.isCancelled {
             throw ExportError.cancelled
         }
         beforeFinalize?()
@@ -431,7 +434,7 @@ public enum GIFExporter {
             reader.timeRange = timeRange
         }
 
-        let outputSettings: [String: Any] = [
+        let baseOutputSettings: [String: Any] = [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
         ]
         let effectiveVideoComposition: AVVideoComposition?
@@ -441,12 +444,15 @@ public enum GIFExporter {
             compositionTracks = videoTracks
         } else {
             let preferredTransform = try await primaryTrack.load(.preferredTransform)
-            if isIdentityTransform(preferredTransform) {
+            let naturalSize = try await primaryTrack.load(.naturalSize)
+            let nominalFrameRate = try await primaryTrack.load(.nominalFrameRate)
+            let isIdentity = isIdentityTransform(preferredTransform)
+            let sourceFPS = (nominalFrameRate.isFinite && nominalFrameRate > 0) ? Double(nominalFrameRate) : 0
+            let shouldDecimate = plan.targetFps < 1.0 || (sourceFPS > plan.targetFps + 1e-3)
+            if isIdentity && !shouldDecimate {
                 effectiveVideoComposition = nil
                 compositionTracks = []
             } else {
-                let naturalSize = try await primaryTrack.load(.naturalSize)
-                let nominalFrameRate = try await primaryTrack.load(.nominalFrameRate)
                 let instructionEnd: CMTime
                 if let timeRange, CMTimeCompare(timeRange.end, assetDuration) > 0 {
                     instructionEnd = timeRange.end
@@ -469,15 +475,22 @@ public enum GIFExporter {
         if let effectiveVideoComposition {
             let compOutput = AVAssetReaderVideoCompositionOutput(
                 videoTracks: compositionTracks,
-                videoSettings: outputSettings
+                videoSettings: baseOutputSettings
             )
             compOutput.videoComposition = effectiveVideoComposition
             compOutput.alwaysCopiesSampleData = false
             readerOutput = compOutput
         } else {
+            var trackOutputSettings = baseOutputSettings
+            let srcW = Int(sourceDisplaySize.width.rounded())
+            let srcH = Int(sourceDisplaySize.height.rounded())
+            if plan.targetWidth < srcW || plan.targetHeight < srcH {
+                trackOutputSettings[kCVPixelBufferWidthKey as String] = plan.targetWidth
+                trackOutputSettings[kCVPixelBufferHeightKey as String] = plan.targetHeight
+            }
             let trackOutput = AVAssetReaderTrackOutput(
                 track: primaryTrack,
-                outputSettings: outputSettings
+                outputSettings: trackOutputSettings
             )
             trackOutput.alwaysCopiesSampleData = false
             readerOutput = trackOutput
@@ -488,85 +501,102 @@ public enum GIFExporter {
         }
         reader.add(readerOutput)
 
-        guard reader.startReading() else {
-            throw ExportError.frameExtractionFailed
-        }
-        defer {
-            if reader.status == .reading {
-                reader.cancelReading()
-            }
-        }
-
         let staging = try ExportStagingFile.prepare(for: destination, fallbackExtension: "gif")
         defer { staging.cleanup() }
 
-        // Keep GIFFrameWriter / CGImageDestination strictly scoped so all retained standalone
-        // RGBA8 frame buffers are freed immediately after finalize returns (before staging.commit).
-        try {
-            var gifWriter = try GIFFrameWriter(
-                url: staging.stagingURL,
-                plan: plan,
-                totalSeconds: totalSeconds
-            )
-            defer { gifWriter.discard() }
+        let readerBox = UncheckedSendableBox(reader)
+        let readerOutputBox = UncheckedSendableBox(readerOutput)
+        let stagingURL = staging.stagingURL
 
-            var nextSampleTime: Double = 0
-            let sRGB = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        // Offload blocking synchronous AVAssetReader decode + vImage/RGBA copy +
+        // CGImageDestinationFinalize (quantization/LZW) onto the bounded GCD media executor
+        // so Swift's cooperative thread pool is never starved.
+        do {
+            try await ExportBlockingExecutor.media.run { flag in
+                let reader = readerBox.value
+                let readerOutput = readerOutputBox.value
+                guard reader.startReading() else {
+                    throw ExportError.frameExtractionFailed
+                }
+                defer {
+                    if reader.status == .reading {
+                        reader.cancelReading()
+                    }
+                }
 
-            while reader.status == .reading {
-                if Task.isCancelled {
+                // Keep GIFFrameWriter / CGImageDestination strictly scoped so all retained standalone
+                // RGBA8 frame buffers are freed immediately after finalize returns.
+                var gifWriter = try GIFFrameWriter(
+                    url: stagingURL,
+                    plan: plan,
+                    totalSeconds: totalSeconds
+                )
+                defer { gifWriter.discard() }
+
+                var nextSampleTime: Double = 0
+                let sRGB = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+
+                while reader.status == .reading {
+                    if flag.isCancelled {
+                        reader.cancelReading()
+                        throw ExportError.cancelled
+                    }
+
+                    // Stop once we have already captured the maximum declared number of frames.
+                    if gifWriter.isAtFrameLimit {
+                        break
+                    }
+
+                    let hasMore: Bool = autoreleasepool {
+                        guard let sampleBuffer = readerOutput.copyNextSampleBuffer() else { return false }
+
+                        let rawPTS = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
+                        guard rawPTS.isFinite else { return true }
+                        let pts = max(0, rawPTS - startOffset)
+
+                        if pts < nextSampleTime { return true }
+
+                        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return true }
+                        guard let cgImage = makeStandaloneCGImage(
+                            from: pixelBuffer,
+                            targetSize: plan.targetSize,
+                            colorSpace: sRGB
+                        ) else { return true }
+
+                        if gifWriter.append(cgImage, at: pts) {
+                            nextSampleTime = plan.nextSampleTime(after: pts, emittedCount: gifWriter.emittedCount)
+                        }
+
+                        tracker.reportPTS(
+                            pts,
+                            totalDuration: totalSeconds,
+                            stage: .encoding,
+                            startFraction: 0.06,
+                            endFraction: 0.96
+                        )
+                        return true
+                    }
+                    if !hasMore { break }
+                }
+
+                if flag.isCancelled {
                     reader.cancelReading()
                     throw ExportError.cancelled
                 }
-
-                // Stop once we have already captured the maximum declared number of frames.
-                if gifWriter.isAtFrameLimit {
-                    break
+                if reader.status == .failed {
+                    throw ExportError.frameExtractionFailed
+                }
+                if reader.status == .reading {
+                    reader.cancelReading()
                 }
 
-                let hasMore: Bool = autoreleasepool {
-                    guard let sampleBuffer = readerOutput.copyNextSampleBuffer() else { return false }
-
-                    let rawPTS = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
-                    guard rawPTS.isFinite else { return true }
-                    let pts = max(0, rawPTS - startOffset)
-
-                    if pts < nextSampleTime { return true }
-
-                    guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return true }
-                    guard let cgImage = makeStandaloneCGImage(
-                        from: pixelBuffer,
-                        targetSize: plan.targetSize,
-                        colorSpace: sRGB
-                    ) else { return true }
-
-                    if gifWriter.append(cgImage, at: pts) {
-                        nextSampleTime = plan.nextSampleTime(after: pts, emittedCount: gifWriter.emittedCount)
-                    }
-
-                    tracker.reportPTS(
-                        pts,
-                        totalDuration: totalSeconds,
-                        stage: .encoding,
-                        startFraction: 0.06,
-                        endFraction: 0.96
-                    )
-                    return true
+                try gifWriter.finalize(cancellationFlag: flag) {
+                    tracker.report(stage: .finalizing, fraction: 0.98)
                 }
-                if !hasMore { break }
             }
-
-            if reader.status == .failed {
-                throw ExportError.frameExtractionFailed
-            }
-            if reader.status == .reading {
-                reader.cancelReading()
-            }
-
-            try gifWriter.finalize {
-                tracker.report(stage: .finalizing, fraction: 0.98)
-            }
-        }()
+        } catch is CancellationError {
+            throw ExportError.cancelled
+        }
 
         if Task.isCancelled {
             throw ExportError.cancelled
@@ -600,15 +630,20 @@ public enum GIFExporter {
         let displayRect = CGRect(origin: .zero, size: naturalSize)
             .applying(preferredTransform)
             .standardized
-        let renderSize = CGSize(
-            width: max(2, Int(displayRect.width.rounded())),
-            height: max(2, Int(displayRect.height.rounded()))
-        )
+        let orientedWidth = max(2.0, displayRect.width)
+        let orientedHeight = max(2.0, displayRect.height)
+        // Render directly at target GIF dimensions so AVFoundation downscales in hardware
+        // instead of allocating full-res 4K/5K BGRA frames just to downscale on CPU.
+        let renderWidth = max(2, min(Int(orientedWidth.rounded()), plan.targetWidth))
+        let renderHeight = max(2, min(Int(orientedHeight.rounded()), plan.targetHeight))
+        let renderSize = CGSize(width: renderWidth, height: renderHeight)
         let sourceFPS = (nominalFrameRate.isFinite && nominalFrameRate > 0) ? Double(nominalFrameRate) : 30.0
 
-        let finalTransform = preferredTransform.concatenating(
-            CGAffineTransform(translationX: -displayRect.origin.x, y: -displayRect.origin.y)
-        )
+        let scaleX = renderSize.width / orientedWidth
+        let scaleY = renderSize.height / orientedHeight
+        let finalTransform = preferredTransform
+            .concatenating(CGAffineTransform(translationX: -displayRect.origin.x, y: -displayRect.origin.y))
+            .concatenating(CGAffineTransform(scaleX: scaleX, y: scaleY))
         let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
         layerInstruction.setTransform(finalTransform, at: .zero)
 

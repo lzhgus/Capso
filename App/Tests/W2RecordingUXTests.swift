@@ -216,7 +216,10 @@ final class W2RecordingUXTests: XCTestCase {
         XCTAssertEqual(config.target, .cameraOnly(deviceID: "studio-cam"))
         XCTAssertEqual(config.codec, desiredCodec)
         XCTAssertFalse(config.captureSystemAudio)
-        XCTAssertTrue(capturedExcludes.contains(CGWindowID(teleprompter.windowNumber)))
+        // Teleprompter sets `sharingType = .none`, so WindowServer already hides it from
+        // ScreenCaptureKit and it must not be passed in `excludeWindowIDs` (which would
+        // trigger 8x `SCShareableContent` retry stalls at startup).
+        XCTAssertFalse(capturedExcludes.contains(CGWindowID(teleprompter.windowNumber)))
         coordinator.hideRecordingUIForTesting()
     }
 

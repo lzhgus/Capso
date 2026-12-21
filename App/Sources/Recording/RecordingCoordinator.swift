@@ -45,6 +45,7 @@ final class RecordingCoordinator {
     private var overlayWindows: [CaptureOverlayWindow] = []
     private var selectionModeWindow: RecordingSelectionModeWindow?
     private var windowSelectionTask: Task<Void, Never>?
+    private var cameraSelectionTask: Task<Void, Never>?
     private var toolbarWindow: RecordingToolbarWindow?
     private var selectionBorderWindow: SelectionBorderWindow?
     private var controlsWindow: RecordingControlsWindow?
@@ -177,7 +178,10 @@ final class RecordingCoordinator {
     init(settings: AppSettings, previewStack: CaptureResultStack? = nil) {
         self.settings = settings
         self.previewStack = previewStack ?? CaptureResultStack(settings: settings)
-        cameraManager.refreshDevices()
+        CaptureDeviceCatalog.shared.prewarm()
+        Task { @MainActor [weak self] in
+            await self?.cameraManager.refreshDevicesAsync()
+        }
         recorder.onStreamInterrupted = { [weak self] error in
             self?.handleRecordingInterrupted(error: error)
         }
@@ -377,21 +381,41 @@ final class RecordingCoordinator {
     }
 
     func selectCameraOnlyForRecording() {
-        let availableIDs: [String]
+        cameraSelectionTask?.cancel()
+        cameraSelectionTask = nil
+
         if let provider = availableCameraDeviceIDsProviderForTesting {
-            availableIDs = provider()
-        } else {
-            cameraManager.refreshDevices()
-            let discovered = cameraManager.availableDevices.map(\.id)
-            if !discovered.isEmpty {
-                availableIDs = discovered
-            } else if let defaultID = AVCaptureDevice.default(for: .video)?.uniqueID {
+            completeCameraOnlySelection(availableIDs: provider())
+            return
+        }
+
+        if let cached = CaptureDeviceCatalog.shared.cachedSnapshot(), !cached.cameras.isEmpty {
+            cameraManager.refreshDevices(force: false)
+            completeCameraOnlySelection(availableIDs: cached.cameras.map(\.id))
+            return
+        }
+
+        cameraSelectionTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let snapshot = await CaptureDeviceCatalog.shared.snapshotAsync(forceRefresh: false)
+            guard !Task.isCancelled else { return }
+            await self.cameraManager.refreshDevicesAsync(force: false)
+            guard !Task.isCancelled else { return }
+            let availableIDs: [String]
+            if !snapshot.cameras.isEmpty {
+                availableIDs = snapshot.cameras.map(\.id)
+            } else if let defaultID = await CaptureDeviceCatalog.shared.defaultCameraIDAsync() {
+                guard !Task.isCancelled else { return }
                 availableIDs = [defaultID]
             } else {
                 availableIDs = []
             }
+            self.cameraSelectionTask = nil
+            self.completeCameraOnlySelection(availableIDs: availableIDs)
         }
+    }
 
+    private func completeCameraOnlySelection(availableIDs: [String]) {
         let resolvedDeviceID: String?
         if let selectedID = cameraManager.selectedDeviceID, availableIDs.contains(selectedID) {
             resolvedDeviceID = selectedID
@@ -920,11 +944,11 @@ final class RecordingCoordinator {
                     self.showBorder()
                     self.borderWindow?.displayIfNeeded()
                 }
-                let excludeIDs = Self.excludedWindowIDs(
-                    borderWindowNumber: self.borderWindow?.windowNumber,
-                    teleprompterWindowNumber: self.teleprompterWindow?.windowNumber,
-                    markerHUDWindowNumber: self.markerHUDWindow?.windowNumber
-                )
+                let excludeIDs = Self.excludedWindowIDs(for: [
+                    self.borderWindow,
+                    self.teleprompterWindow,
+                    self.markerHUDWindow,
+                ])
                 if let startRecorderForTesting = self.startRecorderForTesting {
                     try await startRecorderForTesting(config, excludeIDs)
                 } else {
@@ -963,16 +987,21 @@ final class RecordingCoordinator {
         return true
     }
 
-    static func excludedWindowIDs(
-        borderWindowNumber: Int?,
-        teleprompterWindowNumber: Int?,
-        markerHUDWindowNumber: Int?
-    ) -> [CGWindowID] {
-        [borderWindowNumber, teleprompterWindowNumber, markerHUDWindowNumber]
-            .compactMap { number -> CGWindowID? in
-                guard let number, number > 0 else { return nil }
-                return CGWindowID(number)
+    /// Returns IDs of visible windows that still need `SCContentFilter` exclusion.
+    /// Windows with `sharingType == .none` (such as `RecordingBorderWindow`,
+    /// `TeleprompterWindow`, and `RecordingMarkerHUDWindow`) are already omitted by
+    /// WindowServer/ScreenCaptureKit — excluding them here avoids 8x `SCShareableContent`
+    /// startup retry stalls waiting for windows ScreenCaptureKit never enumerates.
+    static func excludedWindowIDs(for windows: [NSWindow?]) -> [CGWindowID] {
+        windows.compactMap { window -> CGWindowID? in
+            guard let window,
+                  window.isVisible,
+                  window.sharingType != .none,
+                  window.windowNumber > 0 else {
+                return nil
             }
+            return CGWindowID(window.windowNumber)
+        }
     }
 
     private func installMarkerShortcut() {
@@ -1909,6 +1938,8 @@ final class RecordingCoordinator {
     private func dismissOverlay() {
         windowSelectionTask?.cancel()
         windowSelectionTask = nil
+        cameraSelectionTask?.cancel()
+        cameraSelectionTask = nil
         for window in overlayWindows {
             window.deactivate()
         }

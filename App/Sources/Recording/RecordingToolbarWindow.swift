@@ -56,6 +56,8 @@ final class RecordingToolbarState {
     var selectedMicID: String?
     var systemAudioEnabled: Bool
     var teleprompterEnabled: Bool = false
+    @ObservationIgnored private var hasAppliedInitialMicCatalog = false
+    @ObservationIgnored private var userModifiedMicSelection = false
 
     init(
         settings: AppSettings,
@@ -89,10 +91,22 @@ final class RecordingToolbarState {
         if let availableMicDeviceIDs {
             availableMics = availableMicDeviceIDs
             defaultMic = defaultMicDeviceID
-        } else {
+            hasAppliedInitialMicCatalog = true
+        } else if let cached = deviceCatalog.cachedSnapshot() {
+            availableMics = cached.microphones.map(\.id)
+            defaultMic = defaultMicDeviceID ?? cached.defaultMicrophoneID
+            hasAppliedInitialMicCatalog = true
+            deviceCatalog.prewarm()
+        } else if !deviceCatalog.usesLiveDiscovery {
             let catalogSnapshot = deviceCatalog.snapshot()
             availableMics = catalogSnapshot.microphones.map(\.id)
             defaultMic = defaultMicDeviceID ?? catalogSnapshot.defaultMicrophoneID
+            hasAppliedInitialMicCatalog = true
+        } else {
+            availableMics = []
+            defaultMic = defaultMicDeviceID
+            hasAppliedInitialMicCatalog = false
+            deviceCatalog.prewarm()
         }
         let mic = RecordingMicSelection.restored(
             enabled: settings.recordingMicEnabled,
@@ -102,6 +116,23 @@ final class RecordingToolbarState {
         )
         micEnabled = mic.enabled
         selectedMicID = mic.deviceID
+    }
+
+    func applyInitialDeviceSnapshotIfNeeded(_ snapshot: CaptureDeviceSnapshot) {
+        guard !hasAppliedInitialMicCatalog, !userModifiedMicSelection else { return }
+        hasAppliedInitialMicCatalog = true
+        let mic = RecordingMicSelection.restored(
+            enabled: settings.recordingMicEnabled,
+            storedDeviceID: settings.recordingMicDeviceID,
+            availableDeviceIDs: snapshot.microphones.map(\.id),
+            defaultDeviceID: snapshot.defaultMicrophoneID
+        )
+        micEnabled = mic.enabled
+        selectedMicID = mic.deviceID
+    }
+
+    func markUserModifiedMicSelection() {
+        userModifiedMicSelection = true
     }
 
     var profile: RecordingProfile {

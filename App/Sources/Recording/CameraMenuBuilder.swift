@@ -38,7 +38,14 @@ final class CameraMenuBuilder: NSObject, NSMenuDelegate {
             )
             menu.addItem(noneItem)
 
-            for device in CaptureDeviceCatalog.shared.cameras(includeContinuity: false) {
+            let cameras: [CaptureDeviceDescriptor]
+            if let cached = CaptureDeviceCatalog.shared.cachedSnapshot() {
+                cameras = cached.cameras
+            } else {
+                cameras = []
+            }
+            CaptureDeviceCatalog.shared.prewarm()
+            for device in cameras {
                 let item = makeItem(
                     title: device.name,
                     isSelected: selectedCameraID == device.id,

@@ -44,8 +44,15 @@ final class TeleprompterState {
             if oldValue != isScrolling { onScrollingChanged?(isScrolling) }
         }
     }
-    var scrollOffset: CGFloat = 0
-    var maxScrollOffset: CGFloat = 0
+    @ObservationIgnored var onScrollOffsetChanged: ((CGFloat) -> Void)?
+    @ObservationIgnored var scrollOffset: CGFloat = 0 {
+        didSet {
+            if oldValue != scrollOffset {
+                onScrollOffsetChanged?(scrollOffset)
+            }
+        }
+    }
+    @ObservationIgnored var maxScrollOffset: CGFloat = 0
 
     static let fontSizeRange: ClosedRange<Double> = 14...48
     static let speedRange: ClosedRange<Double> = 10...150
@@ -142,20 +149,20 @@ final class TeleprompterWindow: NSPanel {
     let state: TeleprompterState
     var onClose: (() -> Void)?
 
-    private final class ScrollTimerHolder {
-        nonisolated(unsafe) var timer: Timer?
+    private final class DisplayLinkHolder {
+        nonisolated(unsafe) var displayLink: CADisplayLink?
 
         func invalidate() {
-            timer?.invalidate()
-            timer = nil
+            displayLink?.invalidate()
+            displayLink = nil
         }
 
         deinit {
-            timer?.invalidate()
+            displayLink?.invalidate()
         }
     }
 
-    private let scrollTimerHolder = ScrollTimerHolder()
+    private let displayLinkHolder = DisplayLinkHolder()
     private var lastTickTimestamp: TimeInterval?
 
     init(screen: NSScreen, settings: AppSettings) {
@@ -172,7 +179,9 @@ final class TeleprompterWindow: NSPanel {
         level = .floating
         isOpaque = false
         backgroundColor = .clear
-        hasShadow = true
+        // Disable WindowServer dynamic alpha shadow on the transparent borderless panel so
+        // 60Hz scrolling never triggers WindowServer alpha-mask shadow recomputation.
+        hasShadow = false
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         isMovableByWindowBackground = true
         hidesOnDeactivate = false
@@ -264,24 +273,16 @@ final class TeleprompterWindow: NSPanel {
     }
 
     private func setScrollTimer(active: Bool) {
-        scrollTimerHolder.invalidate()
+        displayLinkHolder.invalidate()
         lastTickTimestamp = nil
         guard active else { return }
-        let timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] timer in
-            guard let self else {
-                timer.invalidate()
-                return
-            }
-            MainActor.assumeIsolated {
-                self.tickScroll()
-            }
-        }
-        timer.tolerance = 0.002
-        scrollTimerHolder.timer = timer
+        let link = displayLink(target: self, selector: #selector(handleDisplayLink(_:)))
+        link.add(to: .main, forMode: .common)
+        displayLinkHolder.displayLink = link
     }
 
-    private func tickScroll() {
-        let now = ProcessInfo.processInfo.systemUptime
+    @objc private func handleDisplayLink(_ link: CADisplayLink) {
+        let now = link.timestamp
         defer { lastTickTimestamp = now }
         guard state.isScrolling, !state.isEditing, let last = lastTickTimestamp else { return }
         let dt = min(max(now - last, 0), 0.1)
@@ -296,7 +297,7 @@ final class TeleprompterWindow: NSPanel {
     override func close() {
         state.flushScriptPersistence()
         state.isScrolling = false
-        scrollTimerHolder.invalidate()
+        displayLinkHolder.invalidate()
         super.close()
     }
 }
@@ -307,8 +308,6 @@ private struct TeleprompterView: View {
     let onClose: () -> Void
 
     @State private var showsAdjustments = false
-    @State private var viewportHeight: CGFloat = 140
-    @State private var contentHeight: CGFloat = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -415,75 +414,212 @@ private struct TeleprompterView: View {
                         .fill(Color.accentColor.opacity(0.18))
                         .frame(height: 2)
                         .offset(y: min(44, geo.size.height * 0.28))
+                        .allowsHitTesting(false)
 
-                    TeleprompterScrollingTextView(
+                    TeleprompterScrollingTextRepresentable(
                         state: state,
                         displayText: displayText,
                         hasReadableText: hasReadableText,
-                        fontSize: CGFloat(state.fontSize),
-                        bottomPadding: max(60, geo.size.height * 0.6),
-                        onContentHeightChanged: { newHeight in
-                            contentHeight = newHeight
-                            updateMaxScrollOffset()
-                        }
+                        fontSize: CGFloat(state.fontSize)
                     )
                 }
                 .clipped()
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    state.toggleScrolling()
-                }
-                .onAppear {
-                    viewportHeight = geo.size.height
-                    updateMaxScrollOffset()
-                }
-                .onChange(of: geo.size.height) { _, newHeight in
-                    viewportHeight = newHeight
-                    updateMaxScrollOffset()
-                }
             }
-        }
-    }
-
-    private func updateMaxScrollOffset() {
-        state.maxScrollOffset = max(0, contentHeight - viewportHeight)
-        if state.scrollOffset > state.maxScrollOffset {
-            state.scrollOffset = state.maxScrollOffset
         }
     }
 }
 
-/// Isolated leaf view that observes `state.scrollOffset` so 60Hz auto-scroll
-/// does not invalidate the header bar or rebuild unrelated teleprompter controls.
-private struct TeleprompterScrollingTextView: View {
+/// Layer-backed AppKit scroll container driven directly by `CADisplayLink` mutating
+/// `NSClipView.bounds.origin` inside `CATransaction.setDisableActions(true)`,
+/// eliminating 60Hz SwiftUI body rebuilds during teleprompter auto-scroll.
+private struct TeleprompterScrollingTextRepresentable: NSViewRepresentable {
     let state: TeleprompterState
     let displayText: String
     let hasReadableText: Bool
     let fontSize: CGFloat
-    let bottomPadding: CGFloat
-    let onContentHeightChanged: (CGFloat) -> Void
 
-    var body: some View {
-        Text(displayText)
-            .font(.system(size: fontSize, weight: .medium))
-            .lineSpacing(6)
-            .fixedSize(horizontal: false, vertical: true)
-            .foregroundStyle(hasReadableText ? .white : .white.opacity(0.45))
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 18)
-            .padding(.top, 14)
-            .padding(.bottom, bottomPadding)
-            .background(
-                GeometryReader { textGeo in
-                    Color.clear
-                        .onAppear {
-                            onContentHeightChanged(textGeo.size.height)
-                        }
-                        .onChange(of: textGeo.size.height) { _, newHeight in
-                            onContentHeightChanged(newHeight)
-                        }
-                }
+    func makeNSView(context: Context) -> TeleprompterScrollNSView {
+        let view = TeleprompterScrollNSView(state: state)
+        view.updateContent(
+            text: displayText,
+            hasReadableText: hasReadableText,
+            fontSize: fontSize
+        )
+        return view
+    }
+
+    func updateNSView(_ nsView: TeleprompterScrollNSView, context: Context) {
+        nsView.bind(state: state)
+        nsView.updateContent(
+            text: displayText,
+            hasReadableText: hasReadableText,
+            fontSize: fontSize
+        )
+    }
+
+    static func dismantleNSView(_ nsView: TeleprompterScrollNSView, coordinator: ()) {
+        nsView.unbindState()
+    }
+}
+
+@MainActor
+private final class TeleprompterFlippedDocumentView: NSView {
+    override var isFlipped: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { true }
+}
+
+@MainActor
+private final class TeleprompterReadOnlyTextView: NSTextView {
+    override var mouseDownCanMoveWindow: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+@MainActor
+private final class TeleprompterScrollNSView: NSScrollView {
+    private static let horizontalPadding: CGFloat = 18
+    private static let topPadding: CGFloat = 14
+
+    private weak var state: TeleprompterState?
+    private let documentContainer = TeleprompterFlippedDocumentView()
+    private let textView = TeleprompterReadOnlyTextView()
+
+    private var currentText = ""
+    private var currentHasReadableText = false
+    private var currentFontSize: CGFloat = 0
+    private var lastLayoutSize: CGSize = .zero
+    private var lastContentSignature: (text: String, readable: Bool, fontSize: CGFloat)?
+
+    override var mouseDownCanMoveWindow: Bool { true }
+
+    init(state: TeleprompterState) {
+        super.init(frame: .zero)
+        drawsBackground = false
+        borderType = .noBorder
+        hasVerticalScroller = false
+        hasHorizontalScroller = false
+        automaticallyAdjustsContentInsets = false
+        wantsLayer = true
+        contentView.drawsBackground = false
+        contentView.wantsLayer = true
+
+        documentContainer.wantsLayer = true
+        textView.isEditable = false
+        textView.isSelectable = false
+        textView.drawsBackground = false
+        textView.isVerticallyResizable = false
+        textView.isHorizontallyResizable = false
+        textView.textContainerInset = .zero
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.textContainer?.widthTracksTextView = false
+        textView.wantsLayer = true
+
+        documentContainer.addSubview(textView)
+        documentView = documentContainer
+
+        let click = NSClickGestureRecognizer(target: self, action: #selector(handleClick))
+        click.numberOfClicksRequired = 1
+        addGestureRecognizer(click)
+
+        bind(state: state)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func bind(state: TeleprompterState) {
+        if self.state !== state {
+            self.state?.onScrollOffsetChanged = nil
+            self.state = state
+        }
+        state.onScrollOffsetChanged = { [weak self] offset in
+            self?.applyScrollOffset(offset)
+        }
+    }
+
+    func unbindState() {
+        state?.onScrollOffsetChanged = nil
+        state = nil
+    }
+
+    func updateContent(text: String, hasReadableText: Bool, fontSize: CGFloat) {
+        let changed = lastContentSignature.map {
+            $0.text != text || $0.readable != hasReadableText || $0.fontSize != fontSize
+        } ?? true
+        guard changed else { return }
+
+        currentText = text
+        currentHasReadableText = hasReadableText
+        currentFontSize = fontSize
+        lastContentSignature = (text, hasReadableText, fontSize)
+
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 6
+        let color: NSColor = hasReadableText ? .white : NSColor.white.withAlphaComponent(0.45)
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: fontSize, weight: .medium),
+            .foregroundColor: color,
+            .paragraphStyle: paragraph,
+        ]
+        textView.textStorage?.setAttributedString(NSAttributedString(string: text, attributes: attributes))
+        relayoutDocument(force: true)
+    }
+
+    override func layout() {
+        super.layout()
+        relayoutDocument(force: false)
+    }
+
+    private func relayoutDocument(force: Bool) {
+        let viewportSize = bounds.size
+        guard viewportSize.width > 1, viewportSize.height > 1 else { return }
+        guard force || lastLayoutSize != viewportSize else { return }
+        lastLayoutSize = viewportSize
+
+        let textWidth = max(1, viewportSize.width - Self.horizontalPadding * 2)
+        let bottomPadding = max(60, viewportSize.height * 0.6)
+
+        if let textContainer = textView.textContainer, let layoutManager = textView.layoutManager {
+            textContainer.containerSize = NSSize(width: textWidth, height: .greatestFiniteMagnitude)
+            layoutManager.ensureLayout(for: textContainer)
+            let usedRect = layoutManager.usedRect(for: textContainer)
+            let textHeight = ceil(usedRect.height)
+            let documentHeight = Self.topPadding + textHeight + bottomPadding
+            textView.frame = NSRect(
+                x: Self.horizontalPadding,
+                y: Self.topPadding,
+                width: textWidth,
+                height: textHeight
             )
-            .offset(y: -state.scrollOffset)
+            documentContainer.frame = NSRect(
+                x: 0,
+                y: 0,
+                width: viewportSize.width,
+                height: max(viewportSize.height, documentHeight)
+            )
+            if let state {
+                let maxOffset = max(0, documentHeight - viewportSize.height)
+                state.maxScrollOffset = maxOffset
+                if state.scrollOffset > maxOffset {
+                    state.scrollOffset = maxOffset
+                }
+                applyScrollOffset(state.scrollOffset)
+            }
+        }
+    }
+
+    func applyScrollOffset(_ offset: CGFloat) {
+        let maxOriginY = max(0, documentContainer.frame.height - bounds.height)
+        let clamped = max(0, min(offset, maxOriginY))
+        guard abs(contentView.bounds.origin.y - clamped) > 0.01 else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        contentView.setBoundsOrigin(NSPoint(x: 0, y: clamped))
+        CATransaction.commit()
+    }
+
+    @objc private func handleClick() {
+        state?.toggleScrolling()
     }
 }

@@ -107,35 +107,18 @@ struct RecordingToolbarView: View {
 
     @State private var cameraMenuRevision = 0
     @State private var cameraToggleTask: Task<Void, Never>?
-    @State private var availableMics: [CaptureDeviceDescriptor] = []
-    @State private var availableCameras: [CaptureDeviceDescriptor] = []
+    @State private var deviceRefreshTask: Task<Void, Never>?
+    @State private var availableMics: [CaptureDeviceDescriptor] = CaptureDeviceCatalog.shared.cachedSnapshot()?.microphones ?? []
+    @State private var availableCameras: [CaptureDeviceDescriptor] = CaptureDeviceCatalog.shared.cachedSnapshot()?.cameras ?? []
 
     var body: some View {
         VStack(spacing: 11) {
             HStack(spacing: 8) {
-                Button(action: onChangeArea) {
-                    if state.isCameraOnly {
-                        Label("Camera Only", systemImage: "video.fill")
-                    } else {
-                        let size = RecordingVideoGeometry.dimensions(
-                            for: CGRect(origin: .zero, size: state.sourceSize),
-                            pointPixelScale: displayScale, resolution: state.profile.resolution
-                        )
-                        Label {
-                            Text(CaptureDimensions.output(width: size.w, height: size.h))
-                                .monospacedDigit()
-                        } icon: {
-                            Image(systemName: "viewfinder")
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 13, weight: .semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-                .help(state.isCameraOnly
-                      ? String(localized: "Switch Recording Mode")
-                      : String(localized: "Change Area") + " · " + CaptureDimensions.selection(state.sourceSize))
+                RecordingSourceDimensionsButton(
+                    displayScale: displayScale,
+                    state: state,
+                    onChangeArea: onChangeArea
+                )
                 Spacer()
                 if state.format == .mp4 {
                     micMenuButton
@@ -245,23 +228,39 @@ struct RecordingToolbarView: View {
                 updateCamera(enabled: true, deviceID: deviceID)
             }
         }
-        .onAppear { refreshAvailableDevices(forceRefresh: false) }
+        .onAppear { refreshAvailableDevices(forceRefresh: false, removeDisconnected: false) }
         .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasConnectedNotification)) { _ in
-            refreshAvailableDevices(forceRefresh: true)
+            refreshAvailableDevices(forceRefresh: true, removeDisconnected: false)
         }
         .onReceive(NotificationCenter.default.publisher(for: AVCaptureDevice.wasDisconnectedNotification)) { _ in
-            refreshAvailableDevices(forceRefresh: true)
-            state.removeDisconnectedInputs(
-                microphoneIDs: availableMics.map(\.id), cameraIDs: availableCameras.map(\.id)
-            )
+            refreshAvailableDevices(forceRefresh: true, removeDisconnected: true)
         }
-        .onDisappear { cameraToggleTask?.cancel() }
+        .onDisappear {
+            cameraToggleTask?.cancel()
+            deviceRefreshTask?.cancel()
+        }
     }
 
-    private func refreshAvailableDevices(forceRefresh: Bool) {
-        let snapshot = CaptureDeviceCatalog.shared.snapshot(forceRefresh: forceRefresh)
-        availableMics = snapshot.microphones
-        availableCameras = snapshot.cameras
+    private func refreshAvailableDevices(forceRefresh: Bool, removeDisconnected: Bool) {
+        if !forceRefresh, let cached = CaptureDeviceCatalog.shared.cachedSnapshot() {
+            availableMics = cached.microphones
+            availableCameras = cached.cameras
+            state.applyInitialDeviceSnapshotIfNeeded(cached)
+        }
+        deviceRefreshTask?.cancel()
+        deviceRefreshTask = Task { @MainActor in
+            let snapshot = await CaptureDeviceCatalog.shared.snapshotAsync(forceRefresh: forceRefresh)
+            guard !Task.isCancelled else { return }
+            availableMics = snapshot.microphones
+            availableCameras = snapshot.cameras
+            state.applyInitialDeviceSnapshotIfNeeded(snapshot)
+            if removeDisconnected {
+                state.removeDisconnectedInputs(
+                    microphoneIDs: snapshot.microphones.map(\.id),
+                    cameraIDs: snapshot.cameras.map(\.id)
+                )
+            }
+        }
     }
 
     private func updateCamera(enabled: Bool, deviceID: String?) {
@@ -281,6 +280,7 @@ struct RecordingToolbarView: View {
         let input = RecordingInputControl(device: .microphone, available: !availableMics.isEmpty, enabled: state.micEnabled)
         return Menu {
             Button {
+                state.markUserModifiedMicSelection()
                 state.micEnabled = false
                 state.selectedMicID = nil
                 persistMicSelection()
@@ -296,6 +296,7 @@ struct RecordingToolbarView: View {
 
             ForEach(availableMics) { device in
                 Button {
+                    state.markUserModifiedMicSelection()
                     state.micEnabled = true
                     state.selectedMicID = device.id
                     persistMicSelection()
@@ -476,6 +477,38 @@ struct RecordingToolbarView: View {
         .help(tooltip)
         .accessibilityLabel(tooltip)
         .accessibilityAddTraits(isOn.wrappedValue ? .isSelected : [])
+    }
+}
+
+private struct RecordingSourceDimensionsButton: View {
+    let displayScale: CGFloat
+    let state: RecordingToolbarState
+    let onChangeArea: () -> Void
+
+    var body: some View {
+        Button(action: onChangeArea) {
+            if state.isCameraOnly {
+                Label("Camera Only", systemImage: "video.fill")
+            } else {
+                let size = RecordingVideoGeometry.dimensions(
+                    for: CGRect(origin: .zero, size: state.sourceSize),
+                    pointPixelScale: displayScale, resolution: state.profile.resolution
+                )
+                Label {
+                    Text(CaptureDimensions.output(width: size.w, height: size.h))
+                        .monospacedDigit()
+                } icon: {
+                    Image(systemName: "viewfinder")
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .font(.system(size: 13, weight: .semibold))
+        .lineLimit(1)
+        .minimumScaleFactor(0.85)
+        .help(state.isCameraOnly
+              ? String(localized: "Switch Recording Mode")
+              : String(localized: "Change Area") + " · " + CaptureDimensions.selection(state.sourceSize))
     }
 }
 

@@ -276,12 +276,17 @@ public enum AudioMixHelper {
         }
         try Task.checkCancellation()
         guard duration.isFinite, duration > 0 else { return [] }
-        let micBuckets = try extractMicrophoneRMSBuckets(
-            asset: asset,
-            track: micAssetTrack,
-            duration: duration,
-            bucketCount: TimelineMediaAnalysisOptions.maxWaveformBucketCount
-        )
+        let assetBox = UncheckedSendableBox(asset)
+        let trackBox = UncheckedSendableBox(micAssetTrack)
+        let micBuckets = try await ExportBlockingExecutor.audio.run { flag in
+            try extractMicrophoneRMSBuckets(
+                asset: assetBox.value,
+                track: trackBox.value,
+                duration: duration,
+                bucketCount: TimelineMediaAnalysisOptions.maxWaveformBucketCount,
+                cancellationFlag: flag
+            )
+        }
         try Task.checkCancellation()
         guard !micBuckets.isEmpty else { return [] }
         let plan = AudioDuckingPlanner.planDucking(
@@ -389,8 +394,10 @@ public enum AudioMixHelper {
         track: AVAssetTrack,
         duration: TimeInterval,
         bucketCount: Int,
+        cancellationFlag: ExportCancellationFlag? = nil,
         onSampleBufferRead: (@Sendable () -> Void)? = nil
     ) throws -> [Float] {
+        try cancellationFlag?.checkCancellation()
         try Task.checkCancellation()
         guard bucketCount > 0, let reader = try? AVAssetReader(asset: asset) else { return [] }
         let settings: [String: Any] = [
@@ -418,8 +425,11 @@ public enum AudioMixHelper {
         var scratchBuffer: [Float] = []
         let bucketDuration = duration / Double(bucketCount)
         guard bucketDuration > 0 else { return [] }
+        let invBucketDuration = 1.0 / bucketDuration
+        let sampleRate = 16_000.0
 
         while reader.status == .reading {
+            try cancellationFlag?.checkCancellation()
             try Task.checkCancellation()
             let keepGoing: Bool = autoreleasepool {
                 guard let sampleBuffer = output.copyNextSampleBuffer() else { return false }
@@ -429,20 +439,59 @@ public enum AudioMixHelper {
                     return true
                 }
                 withFloat32Samples(in: blockBuffer, scratchBuffer: &scratchBuffer) { floats in
-                    for i in 0..<floats.count {
-                        let t = pts + Double(i) / 16_000.0
-                        let idx = min(bucketCount - 1, max(0, Int(t / bucketDuration)))
-                        let v = Double(floats[i])
-                        sumSquares[idx] += v * v
-                        counts[idx] += 1
+                    guard let base = floats.baseAddress, !floats.isEmpty else { return }
+                    let totalCount = floats.count
+                    var offset = 0
+                    while offset < totalCount {
+                        let t = pts + Double(offset) / sampleRate
+                        let rawBucket = Int(t * invBucketDuration)
+                        let bucketIdx = min(bucketCount - 1, max(0, rawBucket))
+
+                        let chunkEnd: Int
+                        if bucketIdx >= bucketCount - 1 {
+                            chunkEnd = totalCount
+                        } else if rawBucket < 0 {
+                            let samplesUntilBoundary = Int(ceil((bucketDuration - pts) * sampleRate))
+                            chunkEnd = min(totalCount, max(offset + 1, samplesUntilBoundary))
+                        } else {
+                            let nextBoundaryTime = Double(bucketIdx + 1) * bucketDuration
+                            var candidate = Int(ceil((nextBoundaryTime - pts) * sampleRate))
+                            candidate = min(totalCount, max(offset + 1, candidate))
+                            while candidate > offset + 1 {
+                                let prevT = pts + Double(candidate - 1) / sampleRate
+                                if Int(prevT * invBucketDuration) > bucketIdx {
+                                    candidate -= 1
+                                } else {
+                                    break
+                                }
+                            }
+                            while candidate < totalCount {
+                                let curT = pts + Double(candidate) / sampleRate
+                                if Int(curT * invBucketDuration) <= bucketIdx {
+                                    candidate += 1
+                                } else {
+                                    break
+                                }
+                            }
+                            chunkEnd = candidate
+                        }
+
+                        let chunkCount = chunkEnd - offset
+                        var chunkSumSq: Float = 0
+                        vDSP_svesq(base.advanced(by: offset), 1, &chunkSumSq, vDSP_Length(chunkCount))
+                        sumSquares[bucketIdx] += Double(chunkSumSq)
+                        counts[bucketIdx] += chunkCount
+                        offset = chunkEnd
                     }
                 }
                 return true
             }
+            try cancellationFlag?.checkCancellation()
             try Task.checkCancellation()
             if !keepGoing { break }
         }
 
+        try cancellationFlag?.checkCancellation()
         try Task.checkCancellation()
         return (0..<bucketCount).map { idx in
             guard counts[idx] > 0 else { return 0 }
@@ -780,8 +829,10 @@ public enum AudioMixHelper {
         audioTracks: [AVAssetTrack],
         audioMix: AVAudioMix?,
         preGain: Float = 1.0,
+        cancellationFlag: ExportCancellationFlag? = nil,
         onSampleBufferRead: (@Sendable () -> Void)? = nil
     ) throws -> PreMixLoudnessMeasurement {
+        try cancellationFlag?.checkCancellation()
         try Task.checkCancellation()
         guard !audioTracks.isEmpty else {
             return PreMixLoudnessMeasurement(rms: 0, peak: 0)
@@ -816,6 +867,7 @@ public enum AudioMixHelper {
         var scratchBuffer: [Float] = []
 
         while reader.status == .reading {
+            try cancellationFlag?.checkCancellation()
             try Task.checkCancellation()
             let hasMore: Bool = autoreleasepool {
                 guard let buffer = output.copyNextSampleBuffer() else { return false }
@@ -830,10 +882,12 @@ public enum AudioMixHelper {
                 )
                 return true
             }
+            try cancellationFlag?.checkCancellation()
             try Task.checkCancellation()
             if !hasMore { break }
         }
 
+        try cancellationFlag?.checkCancellation()
         try Task.checkCancellation()
         guard totalSamples > 0 else {
             return PreMixLoudnessMeasurement(rms: 0, peak: 0)
@@ -872,12 +926,18 @@ public enum AudioMixHelper {
         targetDBFS: Double,
         preGain: Float = 1.0
     ) async throws -> Double {
-        let measurement = try measurePreMixLoudness(
-            asset: asset,
-            audioTracks: audioTracks,
-            audioMix: audioMix,
-            preGain: preGain
-        )
+        let assetBox = UncheckedSendableBox(asset)
+        let tracksBox = UncheckedSendableBox(audioTracks)
+        let mixBox = UncheckedSendableBox(audioMix)
+        let measurement = try await ExportBlockingExecutor.audio.run { flag in
+            try measurePreMixLoudness(
+                asset: assetBox.value,
+                audioTracks: tracksBox.value,
+                audioMix: mixBox.value,
+                preGain: preGain,
+                cancellationFlag: flag
+            )
+        }
         return computeLoudnessGainDB(
             rms: measurement.rms,
             peak: measurement.peak,
