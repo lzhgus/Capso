@@ -23,6 +23,8 @@ final class CameraPiPView: NSView {
     private let previewLayer: AVCaptureVideoPreviewLayer
     private let placeholderImageView = NSImageView()
     private var isInvalidated = false
+    private var lastAppliedSize: CGSize?
+    private var lastAppliedShape: CameraShape?
 
     init(
         cameraManager: CameraManager,
@@ -128,14 +130,15 @@ final class CameraPiPView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         applyAppearance()
-        applyGeometry(for: bounds.size)
+        applyGeometry(for: bounds.size, force: true)
         CATransaction.commit()
     }
 
     func updateGeometry(for size: CGSize) {
+        guard lastAppliedSize != size || lastAppliedShape != shape else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        applyGeometry(for: size)
+        applyGeometry(for: size, force: false)
         CATransaction.commit()
     }
 
@@ -213,7 +216,11 @@ final class CameraPiPView: NSView {
         applyMirroring()
     }
 
-    private func applyGeometry(for size: CGSize) {
+    private func applyGeometry(for size: CGSize, force: Bool = false) {
+        guard force || lastAppliedSize != size || lastAppliedShape != shape else { return }
+        lastAppliedSize = size
+        lastAppliedShape = shape
+
         let rect = CGRect(origin: .zero, size: size)
         shadowLayer.frame = rect
         clipLayer.frame = rect
@@ -244,6 +251,12 @@ final class CameraPiPView: NSView {
             )
         }
 
+        if !placeholderImageView.isHidden {
+            layoutPlaceholder(in: rect)
+        }
+    }
+
+    private func layoutPlaceholder(in rect: CGRect) {
         let iconSize = placeholderImageView.fittingSize
         placeholderImageView.frame = CGRect(
             x: round((rect.width - iconSize.width) / 2),
@@ -289,6 +302,9 @@ final class CameraPiPView: NSView {
         }
         previewLayer.isHidden = !isSessionRunning
         placeholderImageView.isHidden = isSessionRunning
+        if !isSessionRunning {
+            layoutPlaceholder(in: bounds)
+        }
         CATransaction.commit()
     }
 

@@ -147,6 +147,27 @@ final class AnnotationCanvasNSView: NSView {
         "backgroundColor": NSNull(),
     ]
 
+    /// Maximum backing-store pixel dimension / pixel count per overlay layer.
+    /// Viewport-sized overlay framing normally keeps layers at full native Retina
+    /// `backingScale`; this hard cap acts as a safety net if an unclipped canvas
+    /// is ever sized larger than a single screen.
+    internal static let maxOverlayBackingDimension: CGFloat = 4096
+    internal static let maxOverlayBackingPixels: CGFloat = 16_777_216
+    /// Canvases whose point area exceeds this threshold tile their overlay views
+    /// to `visibleRect` (+ `viewportTileMargin`) instead of allocating full-canvas
+    /// backing stores.
+    internal static let viewportTileThresholdArea: CGFloat = 2_500_000
+    private static let viewportTileMargin: CGFloat = 160
+    private static let zoomSettleInterval: TimeInterval = 0.085
+
+    internal static func cappedBackingScale(for size: CGSize, nativeScale: CGFloat) -> CGFloat {
+        let w = max(size.width, 1)
+        let h = max(size.height, 1)
+        let maxDimScale = maxOverlayBackingDimension / max(w, h)
+        let maxAreaScale = sqrt(maxOverlayBackingPixels / (w * h))
+        return max(0.1, min(nativeScale, min(maxDimScale, maxAreaScale)))
+    }
+
     private let sourceImageBackdropView = AnnotationBackdropNSView(frame: .zero)
     private let transparencyCheckerLayer = CALayer()
     private let sourceImageLayer = CALayer()
@@ -154,12 +175,26 @@ final class AnnotationCanvasNSView: NSView {
     private let dynamicInteractionView = AnnotationDynamicInteractionNSView(frame: .zero)
     private nonisolated(unsafe) var trackedSourceImageID: ObjectIdentifier?
     private var isBatchSyncingGeometry = false
+    private var hasRenderedOverlayContents = false
+    private var overlayRenderedImageRect: CGRect?
+    private var overlayRenderedZoomScale: CGFloat?
+    private var isDeferringZoomRasterization = false
+    private nonisolated(unsafe) var zoomSettleWorkItem: DispatchWorkItem?
+    private weak var observedScrollClipView: NSClipView?
+    private nonisolated(unsafe) var clipBoundsObserver: NSObjectProtocol?
 
     internal var sourceImageBackingLayer: CALayer { sourceImageLayer }
     internal var transparencyBackdropLayer: CALayer { transparencyCheckerLayer }
     internal var annotationDrawingView: NSView { annotationOverlayView }
     internal var dynamicOverlayView: NSView { dynamicInteractionView }
     internal var backdropLayerView: NSView { sourceImageBackdropView }
+    internal var hasPendingZoomRasterization: Bool { isDeferringZoomRasterization }
+    internal var currentOverlayBackingScale: CGFloat {
+        annotationOverlayView.layer?.contentsScale ?? 0
+    }
+    internal func flushPendingZoomRasterizationForTesting() {
+        commitPendingZoomRasterization(forceRedraw: true)
+    }
 
     /// Test hooks for observing partial vs full invalidation, static vs dynamic layer draws,
     /// and cursor deduplication.
@@ -197,6 +232,9 @@ final class AnnotationCanvasNSView: NSView {
             if let oldValue {
                 PixelateObject.clearInteractiveBlurCache(for: oldValue)
             }
+            hasRenderedOverlayContents = false
+            overlayRenderedImageRect = nil
+            overlayRenderedZoomScale = nil
             trackedSourceImageID = sourceImage.map(ObjectIdentifier.init)
             syncBackingLayers()
             invalidateFullCanvas()
@@ -228,8 +266,13 @@ final class AnnotationCanvasNSView: NSView {
         guard imageChanged || zoomChanged || originChanged else { return false }
 
         isBatchSyncingGeometry = true
-        if imageChanged, let oldImage = sourceImage {
-            PixelateObject.clearInteractiveBlurCache(for: oldImage)
+        if imageChanged {
+            hasRenderedOverlayContents = false
+            overlayRenderedImageRect = nil
+            overlayRenderedZoomScale = nil
+            if let oldImage = sourceImage {
+                PixelateObject.clearInteractiveBlurCache(for: oldImage)
+            }
         }
         sourceImage = newSourceImage
         trackedSourceImageID = newSourceImage.map(ObjectIdentifier.init)
@@ -237,13 +280,21 @@ final class AnnotationCanvasNSView: NSView {
         canvasOrigin = newCanvasOrigin
         isBatchSyncingGeometry = false
 
-        let originUpdated = updateBoundsOrigin(invalidate: false)
-        if !originUpdated {
-            syncBackingLayers()
-        }
+        let canDeferZoomOnly = zoomChanged && !imageChanged && !originChanged
+        let originUpdated = updateBoundsOrigin(invalidate: false, syncLayers: !canDeferZoomOnly)
         if zoomChanged, let editor = textEditor {
             editor.zoomScale = newZoomScale
             repositionEditor()
+        }
+
+        if canDeferZoomOnly {
+            handleZoomOnlyChange()
+            return true
+        }
+
+        cancelPendingZoomRasterization()
+        if !originUpdated {
+            syncBackingLayers(forceSnapOverlays: true)
         }
         invalidateFullCanvas()
         return true
@@ -257,6 +308,10 @@ final class AnnotationCanvasNSView: NSView {
     }
 
     deinit {
+        zoomSettleWorkItem?.cancel()
+        if let clipBoundsObserver {
+            NotificationCenter.default.removeObserver(clipBoundsObserver)
+        }
         if let trackedSourceImageID {
             PixelateObject.clearInteractiveBlurCache(sourceIdentifier: trackedSourceImageID)
         }
@@ -332,17 +387,12 @@ final class AnnotationCanvasNSView: NSView {
         didSet {
             guard !isBatchSyncingGeometry else { return }
             guard zoomScale != oldValue else { return }
-            let originInvalidated = updateBoundsOrigin()
-            if !originInvalidated {
-                syncBackingLayers()
-            }
+            _ = updateBoundsOrigin(invalidate: false, syncLayers: false)
             if let editor = textEditor {
                 editor.zoomScale = zoomScale
                 repositionEditor()
             }
-            if !originInvalidated {
-                invalidateFullCanvas()
-            }
+            handleZoomOnlyChange()
         }
     }
 
@@ -428,13 +478,15 @@ final class AnnotationCanvasNSView: NSView {
 
         annotationOverlayView.owner = self
         annotationOverlayView.wantsLayer = true
-        annotationOverlayView.layerContentsRedrawPolicy = .duringViewResize
+        annotationOverlayView.layerContentsRedrawPolicy = .onSetNeedsDisplay
+        annotationOverlayView.layerContentsPlacement = .scaleAxesIndependently
         annotationOverlayView.layer?.actions = Self.disabledLayerActions
         annotationOverlayView.layer?.backgroundColor = nil
 
         dynamicInteractionView.owner = self
         dynamicInteractionView.wantsLayer = true
-        dynamicInteractionView.layerContentsRedrawPolicy = .duringViewResize
+        dynamicInteractionView.layerContentsRedrawPolicy = .onSetNeedsDisplay
+        dynamicInteractionView.layerContentsPlacement = .scaleAxesIndependently
         dynamicInteractionView.layer?.actions = Self.disabledLayerActions
         dynamicInteractionView.layer?.backgroundColor = nil
 
@@ -495,19 +547,41 @@ final class AnnotationCanvasNSView: NSView {
         syncBackingLayers()
     }
 
+    override func setFrameOrigin(_ newOrigin: NSPoint) {
+        super.setFrameOrigin(newOrigin)
+        handleViewportChanged()
+    }
+
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
-        syncBackingLayers()
+        syncBackingLayers(forceSnapOverlays: !isDeferringZoomRasterization)
+    }
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        updateScrollClipViewObserver()
     }
 
     // Ensure we become first responder when added to a window so that
     // keyDown events (e.g. Delete to remove selected annotation) are delivered.
     // Without this, the NSView hosted inside SwiftUI's NSHostingView never
     // receives key events and the system just beeps.
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            cancelPendingZoomRasterization()
+        }
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         lastAppliedCursor = nil
-        syncBackingLayers()
+        updateScrollClipViewObserver()
+        if window == nil {
+            cancelPendingZoomRasterization()
+            return
+        }
+        syncBackingLayers(forceSnapOverlays: !isDeferringZoomRasterization)
         window?.makeFirstResponder(self)
     }
 
@@ -570,43 +644,221 @@ final class AnnotationCanvasNSView: NSView {
     /// Shifting the bounds keeps view coordinates equal to image coordinates × zoom,
     /// so a canvas grown past the image's top-left needs no other conversions.
     @discardableResult
-    private func updateBoundsOrigin(invalidate: Bool = true) -> Bool {
+    private func updateBoundsOrigin(invalidate: Bool = true, syncLayers: Bool = true) -> Bool {
         let origin = CGPoint(x: canvasOrigin.x * effectiveZoomScale, y: canvasOrigin.y * effectiveZoomScale)
         guard bounds.origin != origin else { return false }
         setBoundsOrigin(origin)
-        syncBackingLayers()
+        if syncLayers {
+            syncBackingLayers()
+        }
         if invalidate {
             invalidateFullCanvas()
         }
         return true
     }
 
+    private func updateScrollClipViewObserver() {
+        let clipView = enclosingScrollView?.contentView
+        guard clipView !== observedScrollClipView else { return }
+        if let clipBoundsObserver {
+            NotificationCenter.default.removeObserver(clipBoundsObserver)
+            self.clipBoundsObserver = nil
+        }
+        observedScrollClipView = clipView
+        guard let clipView else { return }
+        clipView.postsBoundsChangedNotifications = true
+        clipBoundsObserver = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification,
+            object: clipView,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.handleViewportChanged()
+            }
+        }
+    }
+
+    private func handleViewportChanged() {
+        let currentBounds = bounds
+        guard !currentBounds.isEmpty else { return }
+        let visible = visibleRect.intersection(currentBounds)
+        guard !visible.isNull, !visible.isEmpty else { return }
+
+        if isDeferringZoomRasterization {
+            if !annotationOverlayView.frame.insetBy(dx: -1, dy: -1).contains(visible) {
+                commitPendingZoomRasterization(forceRedraw: true)
+            }
+            return
+        }
+
+        let area = currentBounds.width * currentBounds.height
+        guard area > Self.viewportTileThresholdArea else { return }
+        if !annotationOverlayView.frame.insetBy(dx: -1, dy: -1).contains(visible) {
+            syncBackingLayers(forceSnapOverlays: true)
+            invalidateFullCanvas()
+        }
+    }
+
+    private func desiredOverlayRect(for currentBounds: CGRect) -> CGRect {
+        guard !currentBounds.isEmpty else { return currentBounds }
+        let area = currentBounds.width * currentBounds.height
+        guard area > Self.viewportTileThresholdArea else {
+            return currentBounds
+        }
+        let visible = visibleRect.intersection(currentBounds)
+        guard !visible.isNull, !visible.isEmpty else {
+            return currentBounds
+        }
+        let padded = visible
+            .insetBy(dx: -Self.viewportTileMargin, dy: -Self.viewportTileMargin)
+            .intersection(currentBounds)
+            .integral
+            .intersection(currentBounds)
+        return padded.isEmpty ? currentBounds : padded
+    }
+
+    private func handleZoomOnlyChange() {
+        let newScale = effectiveZoomScale
+        if canDeferZoomRasterization(to: newScale),
+           let renderedImageRect = overlayRenderedImageRect {
+            isDeferringZoomRasterization = true
+            let scaledFrame = CGRect(
+                x: renderedImageRect.minX * newScale,
+                y: renderedImageRect.minY * newScale,
+                width: renderedImageRect.width * newScale,
+                height: renderedImageRect.height * newScale
+            )
+            syncBackingLayers(forceSnapOverlays: false, gpuScaledOverlayFrame: scaledFrame)
+            scheduleZoomSettleRasterization()
+            return
+        }
+
+        cancelPendingZoomRasterization()
+        syncBackingLayers(forceSnapOverlays: true)
+        invalidateFullCanvas()
+    }
+
+    private func canDeferZoomRasterization(to newScale: CGFloat) -> Bool {
+        guard window != nil,
+              let renderedImageRect = overlayRenderedImageRect,
+              let renderedScale = overlayRenderedZoomScale,
+              renderedScale > 0,
+              !renderedImageRect.isEmpty,
+              (hasRenderedOverlayContents || annotationOverlayView.layer?.contents != nil) else {
+            return false
+        }
+        let ratio = newScale / renderedScale
+        guard ratio >= 0.4 && ratio <= 2.5 else { return false }
+
+        let currentBounds = bounds
+        let scaledFrame = CGRect(
+            x: renderedImageRect.minX * newScale,
+            y: renderedImageRect.minY * newScale,
+            width: renderedImageRect.width * newScale,
+            height: renderedImageRect.height * newScale
+        )
+        let visible = visibleRect.intersection(currentBounds)
+        let requiredRect = (!visible.isNull && !visible.isEmpty) ? visible : currentBounds
+        return scaledFrame.insetBy(dx: -1, dy: -1).contains(requiredRect)
+    }
+
+    private func scheduleZoomSettleRasterization() {
+        zoomSettleWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.window != nil else { return }
+                self.commitPendingZoomRasterization(forceRedraw: true)
+            }
+        }
+        zoomSettleWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.zoomSettleInterval, execute: item)
+    }
+
+    private func cancelPendingZoomRasterization() {
+        zoomSettleWorkItem?.cancel()
+        zoomSettleWorkItem = nil
+        isDeferringZoomRasterization = false
+    }
+
+    private func commitPendingZoomRasterization(forceRedraw: Bool) {
+        let wasDeferring = isDeferringZoomRasterization
+        cancelPendingZoomRasterization()
+        guard wasDeferring || forceRedraw else { return }
+        syncBackingLayers(forceSnapOverlays: true)
+        if forceRedraw {
+            invalidateFullCanvas()
+        }
+    }
+
     /// Keeps the GPU-backed `sourceImageLayer`, checkerboard layer, static
     /// annotation overlay view, and dynamic interaction overlay view
     /// pixel-aligned with `bounds`, `zoomScale`, `canvasOrigin`, and backing
     /// scale without implicit animations.
-    private func syncBackingLayers() {
+    private func syncBackingLayers(
+        forceSnapOverlays: Bool = false,
+        gpuScaledOverlayFrame: CGRect? = nil
+    ) {
         let currentBounds = bounds
         if sourceImageBackdropView.frame != currentBounds {
             sourceImageBackdropView.frame = currentBounds
         }
-        if annotationOverlayView.frame != currentBounds {
-            annotationOverlayView.frame = currentBounds
+
+        let scale = effectiveZoomScale
+        let nativeBackingScale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+
+        let targetOverlayFrame: CGRect
+        let updateOverlayBounds: Bool
+        if let gpuScaledOverlayFrame {
+            targetOverlayFrame = gpuScaledOverlayFrame
+            updateOverlayBounds = false
+        } else if isDeferringZoomRasterization, let renderedImageRect = overlayRenderedImageRect {
+            targetOverlayFrame = CGRect(
+                x: renderedImageRect.minX * scale,
+                y: renderedImageRect.minY * scale,
+                width: renderedImageRect.width * scale,
+                height: renderedImageRect.height * scale
+            )
+            updateOverlayBounds = false
+        } else {
+            let desired = desiredOverlayRect(for: currentBounds)
+            if !forceSnapOverlays,
+               !annotationOverlayView.frame.isEmpty,
+               currentBounds.width * currentBounds.height > Self.viewportTileThresholdArea,
+               let visible = Optional(visibleRect.intersection(currentBounds)),
+               !visible.isNull, !visible.isEmpty,
+               annotationOverlayView.frame.insetBy(dx: -1, dy: -1).contains(visible),
+               annotationOverlayView.frame.width <= desired.width * 1.5,
+               annotationOverlayView.frame.height <= desired.height * 1.5,
+               currentBounds.insetBy(dx: -1, dy: -1).contains(annotationOverlayView.frame) {
+                targetOverlayFrame = annotationOverlayView.frame
+            } else {
+                targetOverlayFrame = desired
+            }
+            updateOverlayBounds = true
         }
-        if annotationOverlayView.bounds.origin != currentBounds.origin {
-            annotationOverlayView.setBoundsOrigin(currentBounds.origin)
+
+        let overlayFrameChanged = annotationOverlayView.frame != targetOverlayFrame
+        if overlayFrameChanged {
+            annotationOverlayView.frame = targetOverlayFrame
         }
-        if dynamicInteractionView.frame != currentBounds {
-            dynamicInteractionView.frame = currentBounds
+        if dynamicInteractionView.frame != targetOverlayFrame {
+            dynamicInteractionView.frame = targetOverlayFrame
         }
-        if dynamicInteractionView.bounds.origin != currentBounds.origin {
-            dynamicInteractionView.setBoundsOrigin(currentBounds.origin)
+        if updateOverlayBounds {
+            if annotationOverlayView.bounds != targetOverlayFrame {
+                annotationOverlayView.bounds = targetOverlayFrame
+            }
+            if dynamicInteractionView.bounds != targetOverlayFrame {
+                dynamicInteractionView.bounds = targetOverlayFrame
+            }
         }
 
         attachBackdropSublayersIfNeeded()
 
-        let scale = effectiveZoomScale
-        let backingScale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        let overlayBackingScale = Self.cappedBackingScale(
+            for: targetOverlayFrame.size,
+            nativeScale: nativeBackingScale
+        )
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -615,19 +867,21 @@ final class AnnotationCanvasNSView: NSView {
         sourceImageBackdropView.layer?.backgroundColor = usesTransparentBackdrop
             ? nil
             : CGColor(gray: 0.12, alpha: 1)
-        if let overlayLayer = annotationOverlayView.layer, overlayLayer.contentsScale != backingScale {
-            overlayLayer.contentsScale = backingScale
-        }
-        if let dynamicLayer = dynamicInteractionView.layer, dynamicLayer.contentsScale != backingScale {
-            dynamicLayer.contentsScale = backingScale
+        if updateOverlayBounds {
+            if let overlayLayer = annotationOverlayView.layer, overlayLayer.contentsScale != overlayBackingScale {
+                overlayLayer.contentsScale = overlayBackingScale
+            }
+            if let dynamicLayer = dynamicInteractionView.layer, dynamicLayer.contentsScale != overlayBackingScale {
+                dynamicLayer.contentsScale = overlayBackingScale
+            }
         }
 
         let checkerFrame = CGRect(origin: .zero, size: currentBounds.size)
         if transparencyCheckerLayer.frame != checkerFrame {
             transparencyCheckerLayer.frame = checkerFrame
         }
-        if transparencyCheckerLayer.contentsScale != backingScale {
-            transparencyCheckerLayer.contentsScale = backingScale
+        if transparencyCheckerLayer.contentsScale != nativeBackingScale {
+            transparencyCheckerLayer.contentsScale = nativeBackingScale
         }
 
         if let img = sourceImage {
@@ -656,8 +910,8 @@ final class AnnotationCanvasNSView: NSView {
             if sourceImageLayer.frame != imageFrameInBackdrop {
                 sourceImageLayer.frame = imageFrameInBackdrop
             }
-            if sourceImageLayer.contentsScale != backingScale {
-                sourceImageLayer.contentsScale = backingScale
+            if sourceImageLayer.contentsScale != nativeBackingScale {
+                sourceImageLayer.contentsScale = nativeBackingScale
             }
             if sourceImageLayer.isHidden {
                 sourceImageLayer.isHidden = false
@@ -901,6 +1155,10 @@ final class AnnotationCanvasNSView: NSView {
     }
 
     internal func applyLocalInvalidation(_ request: AnnotationLocalInvalidation) {
+        if isDeferringZoomRasterization {
+            commitPendingZoomRasterization(forceRedraw: true)
+            return
+        }
         if request.requiresFullStaticCanvas {
             invalidateStaticFullCanvas()
         } else if request.staticPrevious != nil || request.staticCurrent != nil {
@@ -920,24 +1178,33 @@ final class AnnotationCanvasNSView: NSView {
     }
 
     internal func invalidateFullCanvas() {
+        if isDeferringZoomRasterization {
+            cancelPendingZoomRasterization()
+            syncBackingLayers(forceSnapOverlays: true)
+        }
         invalidateStaticFullCanvas()
         invalidateDynamicFullCanvas()
     }
 
     internal func invalidateDynamicFullCanvas() {
         dynamicInvalidationCount += 1
-        lastInvalidatedDynamicRect = bounds
+        lastInvalidatedDynamicRect = dynamicInteractionView.bounds.isEmpty ? bounds : dynamicInteractionView.bounds
         dynamicInteractionView.needsDisplay = true
     }
 
     internal func invalidateStaticFullCanvas() {
         fullCanvasInvalidationCount += 1
-        lastInvalidatedOverlayRect = bounds
+        lastInvalidatedOverlayRect = annotationOverlayView.bounds.isEmpty ? bounds : annotationOverlayView.bounds
         annotationOverlayView.needsDisplay = true
     }
 
     internal func invalidateCanvasRect(_ viewRect: CGRect) {
-        let clipped = viewRect.integral.intersection(bounds)
+        if isDeferringZoomRasterization {
+            commitPendingZoomRasterization(forceRedraw: true)
+            return
+        }
+        let targetBounds = annotationOverlayView.bounds.isEmpty ? bounds : annotationOverlayView.bounds
+        let clipped = viewRect.integral.intersection(targetBounds)
         guard !clipped.isNull, !clipped.isEmpty else { return }
         partialInvalidationCount += 1
         lastInvalidatedOverlayRect = clipped
@@ -945,7 +1212,12 @@ final class AnnotationCanvasNSView: NSView {
     }
 
     internal func invalidateDynamicRect(_ viewRect: CGRect) {
-        let clipped = viewRect.integral.intersection(bounds)
+        if isDeferringZoomRasterization {
+            commitPendingZoomRasterization(forceRedraw: true)
+            return
+        }
+        let targetBounds = dynamicInteractionView.bounds.isEmpty ? bounds : dynamicInteractionView.bounds
+        let clipped = viewRect.integral.intersection(targetBounds)
         guard !clipped.isNull, !clipped.isEmpty else { return }
         dynamicInvalidationCount += 1
         lastInvalidatedDynamicRect = clipped
@@ -1113,8 +1385,19 @@ final class AnnotationCanvasNSView: NSView {
     /// inline text chrome render independently on `dynamicInteractionView`.
     internal func drawAnnotations(in dirtyRect: NSRect) {
         staticLayerDrawCount += 1
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         let scale = effectiveZoomScale
+        let overlayBounds = annotationOverlayView.bounds.isEmpty ? bounds : annotationOverlayView.bounds
+        if !overlayBounds.isEmpty {
+            hasRenderedOverlayContents = true
+            overlayRenderedImageRect = CGRect(
+                x: overlayBounds.minX / scale,
+                y: overlayBounds.minY / scale,
+                width: overlayBounds.width / scale,
+                height: overlayBounds.height / scale
+            )
+            overlayRenderedZoomScale = scale
+        }
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
 
         ctx.saveGState()
         ctx.clip(to: dirtyRect)
@@ -1185,6 +1468,7 @@ final class AnnotationCanvasNSView: NSView {
         let scale = effectiveZoomScale
 
         ctx.saveGState()
+        ctx.clip(to: dirtyRect)
         ctx.scaleBy(x: scale, y: scale)
 
         let dirtyImageRect = CGRect(
@@ -1628,6 +1912,9 @@ final class AnnotationCanvasNSView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         guard !isInteractionDisabled else { return }
+        if isDeferringZoomRasterization {
+            commitPendingZoomRasterization(forceRedraw: true)
+        }
         // If we're currently editing a text object, any click *outside* the
         // editor commits the edit; clicks inside are forwarded to the editor.
         if let editor = textEditor {
@@ -1698,6 +1985,12 @@ final class AnnotationCanvasNSView: NSView {
             }
             if let text = selected as? TextObject {
                 resizeOriginalTextFontSize = text.fontSize
+            } else if let pixelate = selected as? PixelateObject, let src = sourceImage {
+                PixelateObject.prewarmInteractiveCache(
+                    for: src,
+                    blockSize: pixelate.blockSize,
+                    mode: pixelate.mode
+                )
             }
             dragObjectID = selected.id
             doc.beginDrag()
@@ -1756,6 +2049,13 @@ final class AnnotationCanvasNSView: NSView {
                 doc.selectObject(id: obj.id)
                 dragObjectID = obj.id
                 doc.beginDrag()
+                if let pixelate = obj as? PixelateObject, let src = sourceImage {
+                    PixelateObject.prewarmInteractiveCache(
+                        for: src,
+                        blockSize: pixelate.blockSize,
+                        mode: pixelate.mode
+                    )
+                }
                 applyCursorIfNeeded(.closedHand)
                 invalidateDynamicImageMutation(
                     previous: previousSelectedRect,
@@ -1985,16 +2285,9 @@ final class AnnotationCanvasNSView: NSView {
             line.start = scaledPoint(endpoints.start, from: originalBounds, to: newRect)
             line.end = scaledPoint(endpoints.end, from: originalBounds, to: newRect)
         } else if let freehand = obj as? FreehandObject {
-            // Scale all points from original bounds to new bounds
-            guard originalBounds.width > 0, originalBounds.height > 0,
-                  let originalPoints = resizeOriginalFreehandPoints else { return }
-            let scaleX = newRect.width / originalBounds.width
-            let scaleY = newRect.height / originalBounds.height
-            for i in 0..<min(freehand.points.count, originalPoints.count) {
-                freehand.points[i].x = newRect.origin.x + (originalPoints[i].x - originalBounds.origin.x) * scaleX
-                freehand.points[i].y = newRect.origin.y + (originalPoints[i].y - originalBounds.origin.y) * scaleY
-            }
-            freehand.invalidateCache()
+            // Scale all points from original bounds to new bounds in one batched mutation.
+            guard let originalPoints = resizeOriginalFreehandPoints else { return }
+            freehand.scalePoints(from: originalPoints, originalBounds: originalBounds, to: newRect)
         }
     }
 
@@ -2129,6 +2422,13 @@ final class AnnotationCanvasNSView: NSView {
                     )
                     redaction.style = currentStyle
                     doc.addObject(redaction)
+                    if let src = sourceImage {
+                        PixelateObject.prewarmInteractiveCache(
+                            for: src,
+                            blockSize: redaction.blockSize,
+                            mode: redaction.mode
+                        )
+                    }
                 }
             case .counter:
                 let number = nextCounterNumber()

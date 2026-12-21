@@ -6,6 +6,13 @@ import SharedKit
 public final class TextObject: AnnotationObject, @unchecked Sendable {
     private static let glyphTraceStrokeWidth: CGFloat = 3.0
 
+    private struct IntrinsicSizeCache {
+        let text: String
+        let fontName: String
+        let fontSize: CGFloat
+        let size: CGSize
+    }
+
     public let id = ObjectID()
     public var style: StrokeStyle
     public var text: String
@@ -16,6 +23,9 @@ public final class TextObject: AnnotationObject, @unchecked Sendable {
     public var fillColor: AnnotationColor?
     public var outlineColor: AnnotationColor?
     public var glyphStrokeColor: AnnotationColor?
+
+    private let sizeCacheLock = NSLock()
+    private var cachedIntrinsicSize: IntrinsicSizeCache?
 
     public init(
         text: String,
@@ -39,8 +49,35 @@ public final class TextObject: AnnotationObject, @unchecked Sendable {
         self.style = style
     }
 
+    private func resolvedFont(name: String, size: CGFloat) -> NSFont {
+        NSFont(name: name, size: size) ?? NSFont.safeSystemFont(ofSize: size, weight: .medium)
+    }
+
+    private func intrinsicTextSize() -> CGSize {
+        let currentText = text
+        let currentFontName = fontName
+        let currentFontSize = fontSize
+        if let cached = sizeCacheLock.withLock({ cachedIntrinsicSize }),
+           cached.text == currentText,
+           cached.fontName == currentFontName,
+           cached.fontSize == currentFontSize {
+            return cached.size
+        }
+        let font = resolvedFont(name: currentFontName, size: currentFontSize)
+        let size = (currentText as NSString).size(withAttributes: [.font: font])
+        sizeCacheLock.withLock {
+            cachedIntrinsicSize = IntrinsicSizeCache(
+                text: currentText,
+                fontName: currentFontName,
+                fontSize: currentFontSize,
+                size: size
+            )
+        }
+        return size
+    }
+
     private var fillAttributes: [NSAttributedString.Key: Any] {
-        let font = NSFont(name: fontName, size: fontSize) ?? NSFont.safeSystemFont(ofSize: fontSize, weight: .medium)
+        let font = resolvedFont(name: fontName, size: fontSize)
         return [
             .font: font,
             .foregroundColor: style.color.nsColor.withAlphaComponent(style.opacity),
@@ -59,8 +96,7 @@ public final class TextObject: AnnotationObject, @unchecked Sendable {
         if let boxSize {
             return CGRect(origin: origin, size: boxSize)
         }
-        let size = (text as NSString).size(withAttributes: fillAttributes)
-        return CGRect(origin: origin, size: size)
+        return CGRect(origin: origin, size: intrinsicTextSize())
     }
 
     private var boxPadding: CGFloat { 4 }
@@ -94,7 +130,7 @@ public final class TextObject: AnnotationObject, @unchecked Sendable {
         NSGraphicsContext.current = nsCtx
         if fillColor != nil || outlineColor != nil {
             let textRect = boxSize.map { CGRect(origin: origin, size: $0) }
-                ?? CGRect(origin: origin, size: (text as NSString).size(withAttributes: fillAttrs))
+                ?? CGRect(origin: origin, size: intrinsicTextSize())
             let bgRect = textRect.insetBy(dx: -effectPadding, dy: -effectPadding)
             let path = NSBezierPath(roundedRect: bgRect, xRadius: 4, yRadius: 4)
             if let fillColor {

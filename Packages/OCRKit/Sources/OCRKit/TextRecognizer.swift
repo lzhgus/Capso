@@ -127,6 +127,8 @@ public enum TextRecognizer {
         cachedFastLanguages
     }
 
+    static let visionConcurrencyLimiter = VisionConcurrencyLimiter(maxConcurrent: 2)
+
     private static func recognizeWithVision(
         image: CGImage,
         languages: [String]?,
@@ -140,6 +142,7 @@ public enum TextRecognizer {
             level: level,
             detectURLs: detectURLs,
             qos: qos,
+            limiter: visionConcurrencyLimiter,
             onRequestCreated: nil,
             performRequest: nil
         )
@@ -151,10 +154,12 @@ public enum TextRecognizer {
         level: RecognitionLevel,
         detectURLs: Bool,
         qos: DispatchQoS.QoSClass,
+        limiter: VisionConcurrencyLimiter = visionConcurrencyLimiter,
         onRequestCreated: (@Sendable (VNRecognizeTextRequest, VisionRequestCancellationState) -> Void)?,
         performRequest: (@Sendable (CGImage, VNRecognizeTextRequest) throws -> Void)?
     ) async throws -> [TextRegion] {
         try Task.checkCancellation()
+        let permit = try await limiter.acquire()
         let imageWidth = CGFloat(image.width)
         let imageHeight = CGFloat(image.height)
         let cancellationState = VisionRequestCancellationState()
@@ -164,6 +169,7 @@ public enum TextRecognizer {
             try await withCheckedThrowingContinuation { continuation in
                 let oneShot = OneShotContinuation(continuation)
                 if cancellationState.isCancelled {
+                    permit.release()
                     oneShot.resume(throwing: CancellationError())
                     return
                 }
@@ -233,6 +239,7 @@ public enum TextRecognizer {
                 guard cancellationState.attach(request: request, oneShot: oneShot) else {
                     request.cancel()
                     cancellationState.detach()
+                    permit.release()
                     oneShot.resume(throwing: CancellationError())
                     return
                 }
@@ -241,9 +248,12 @@ public enum TextRecognizer {
                     let handler = VNImageRequestHandler(cgImage: image, options: [:])
                     try handler.perform([request])
                 }
-                // perform blocks; keep it off the Swift concurrency thread pool.
+                // perform blocks; run off Swift's cooperative pool with bounded Vision concurrency.
                 DispatchQueue.global(qos: qos).async {
-                    defer { cancellationState.detach() }
+                    defer {
+                        permit.release()
+                        cancellationState.detach()
+                    }
                     if cancellationState.isCancelled {
                         request.cancel()
                         oneShot.resume(throwing: CancellationError())
@@ -407,5 +417,122 @@ final class VisionRequestCancellationState: @unchecked Sendable {
         }
         pendingRequest?.cancel()
         pendingOneShot?.resume(throwing: CancellationError())
+    }
+}
+
+/// Bounds concurrent Vision OCR executions to protect ANE/CPU memory and thread usage,
+/// with immediate cancellation of queued waiters.
+final class VisionConcurrencyLimiter: @unchecked Sendable {
+    final class Permit: @unchecked Sendable {
+        private let limiter: VisionConcurrencyLimiter
+        private let released = OSAllocatedUnfairLock(initialState: false)
+
+        init(limiter: VisionConcurrencyLimiter) {
+            self.limiter = limiter
+        }
+
+        func release() {
+            let shouldRelease = released.withLock { alreadyReleased -> Bool in
+                guard !alreadyReleased else { return false }
+                alreadyReleased = true
+                return true
+            }
+            if shouldRelease {
+                limiter.releasePermit()
+            }
+        }
+
+        deinit {
+            release()
+        }
+    }
+
+    private struct Waiter {
+        let id: UUID
+        let continuation: CheckedContinuation<Permit, Error>
+    }
+
+    private struct State {
+        var activeCount = 0
+        var peakActiveCount = 0
+        var waiters: [Waiter] = []
+    }
+
+    let maxConcurrent: Int
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    init(maxConcurrent: Int = 2) {
+        self.maxConcurrent = max(1, maxConcurrent)
+    }
+
+    var peakConcurrentCount: Int {
+        state.withLock { $0.peakActiveCount }
+    }
+
+    func acquire() async throws -> Permit {
+        try Task.checkCancellation()
+        let immediate: Permit? = state.withLock { s in
+            guard s.activeCount < maxConcurrent else { return nil }
+            s.activeCount += 1
+            if s.activeCount > s.peakActiveCount {
+                s.peakActiveCount = s.activeCount
+            }
+            return Permit(limiter: self)
+        }
+        if let immediate {
+            return immediate
+        }
+
+        let waiterID = UUID()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                enum Decision {
+                    case cancelled
+                    case acquired(Permit)
+                    case queued
+                }
+                let decision: Decision = state.withLock { s in
+                    if Task.isCancelled {
+                        return .cancelled
+                    }
+                    if s.activeCount < maxConcurrent {
+                        s.activeCount += 1
+                        if s.activeCount > s.peakActiveCount {
+                            s.peakActiveCount = s.activeCount
+                        }
+                        return .acquired(Permit(limiter: self))
+                    }
+                    s.waiters.append(Waiter(id: waiterID, continuation: continuation))
+                    return .queued
+                }
+                switch decision {
+                case .cancelled:
+                    continuation.resume(throwing: CancellationError())
+                case .acquired(let permit):
+                    continuation.resume(returning: permit)
+                case .queued:
+                    break
+                }
+            }
+        } onCancel: {
+            let cancelledWaiter: Waiter? = self.state.withLock { s in
+                guard let idx = s.waiters.firstIndex(where: { $0.id == waiterID }) else { return nil }
+                return s.waiters.remove(at: idx)
+            }
+            cancelledWaiter?.continuation.resume(throwing: CancellationError())
+        }
+    }
+
+    fileprivate func releasePermit() {
+        let nextWaiter: Waiter? = state.withLock { s in
+            if !s.waiters.isEmpty {
+                return s.waiters.removeFirst()
+            }
+            s.activeCount = max(0, s.activeCount - 1)
+            return nil
+        }
+        if let nextWaiter {
+            nextWaiter.continuation.resume(returning: Permit(limiter: self))
+        }
     }
 }

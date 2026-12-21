@@ -20,14 +20,32 @@ struct AnnotationStylePreset: Codable, Hashable, Identifiable {
         "\(annotationTool.localizedToolName) · \(Int(lineWidth.rounded())) pt"
     }
 
+    @MainActor
+    private static var swatchCache: [AnnotationColor: NSImage] = [:]
+    private static let maxSwatchCacheEntries = 64
+
+    @MainActor
     var swatch: NSImage {
-        NSImage(size: NSSize(width: 12, height: 12), flipped: false) { rect in
+        Self.cachedSwatch(for: color)
+    }
+
+    @MainActor
+    private static func cachedSwatch(for color: AnnotationColor) -> NSImage {
+        if let cached = swatchCache[color] {
+            return cached
+        }
+        let image = NSImage(size: NSSize(width: 12, height: 12), flipped: false) { rect in
             NSColor(cgColor: color.cgColor)?.setFill()
             NSBezierPath(ovalIn: rect.insetBy(dx: 0.5, dy: 0.5)).fill()
             NSColor.black.withAlphaComponent(0.25).setStroke()
             NSBezierPath(ovalIn: rect.insetBy(dx: 0.5, dy: 0.5)).stroke()
             return true
         }
+        if swatchCache.count >= maxSwatchCacheEntries {
+            swatchCache.removeAll(keepingCapacity: true)
+        }
+        swatchCache[color] = image
+        return image
     }
 
     static func decodeList(_ data: Data) -> [AnnotationStylePreset] {

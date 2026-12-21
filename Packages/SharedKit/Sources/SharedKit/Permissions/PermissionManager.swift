@@ -56,8 +56,10 @@ public final class PermissionManager {
     // MARK: - Screen Recording
 
     public func checkScreenRecordingPermission() async {
+        // Query ScreenCaptureKit live (on-screen non-desktop windows only to keep XPC light)
+        // so runtime System Settings toggles and macOS 15 consent expirations reflect immediately.
         do {
-            _ = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+            _ = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
             screenRecordingGranted = true
         } catch {
             screenRecordingGranted = false

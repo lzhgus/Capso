@@ -373,7 +373,7 @@ struct AnnotationCanvasView: NSViewRepresentable {
         // of swallowing it in a no-op wrapper.
         view.onMagnify = onMagnify
         view.onScroll = onScroll
-        view.squareCenterLockShortcut = context.coordinator.settings.squareCenterLockShortcut
+        view.squareCenterLockShortcut = context.coordinator.squareCenterLockShortcut
         context.coordinator.lastRefreshTrigger = refreshTrigger
         if let localInvalidation {
             context.coordinator.lastLocalInvalidationToken = localInvalidation.token
@@ -448,7 +448,7 @@ struct AnnotationCanvasView: NSViewRepresentable {
         nsView.onTextEditingEnded = { onTextEditingEnded?() }
         nsView.onMagnify = onMagnify
         nsView.onScroll = onScroll
-        let shortcut = context.coordinator.settings.squareCenterLockShortcut
+        let shortcut = context.coordinator.squareCenterLockShortcut
         if nsView.squareCenterLockShortcut != shortcut {
             nsView.squareCenterLockShortcut = shortcut
         }
@@ -497,10 +497,36 @@ struct AnnotationCanvasView: NSViewRepresentable {
         }
     }
 
+    @MainActor
     final class Coordinator {
-        let settings = AppSettings()
+        private let settings = AppSettings()
+        private(set) var squareCenterLockShortcut: SquareCenterLockShortcut
+        private nonisolated(unsafe) var defaultsObserver: NSObjectProtocol?
         var lastCommitEditingTrigger = 0
         var lastRefreshTrigger = 0
         var lastLocalInvalidationToken = 0
+
+        init() {
+            self.squareCenterLockShortcut = settings.squareCenterLockShortcut
+            defaultsObserver = NotificationCenter.default.addObserver(
+                forName: UserDefaults.didChangeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    let updated = self.settings.squareCenterLockShortcut
+                    if self.squareCenterLockShortcut != updated {
+                        self.squareCenterLockShortcut = updated
+                    }
+                }
+            }
+        }
+
+        deinit {
+            if let defaultsObserver {
+                NotificationCenter.default.removeObserver(defaultsObserver)
+            }
+        }
     }
 }

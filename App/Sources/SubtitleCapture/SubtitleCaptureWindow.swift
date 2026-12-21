@@ -23,6 +23,10 @@ final class SubtitleCaptureWindow: NSObject, NSWindowDelegate {
     }
     private(set) var activity: Activity = .idle
     private(set) var message: String?
+    /// Discrete playback state separated from 10Hz `playhead` updates so root
+    /// `SubtitleCaptureView` only re-evaluates on play/pause/end transitions.
+    private(set) var isPlaying = false
+    private(set) var isPlaybackAtEnd = false
     private(set) var playhead: TimeInterval?
     @ObservationIgnored var savePanelPresentation = SavePanelPresentation.live
     @ObservationIgnored private(set) var operation: Task<Void, Never>?
@@ -48,7 +52,10 @@ final class SubtitleCaptureWindow: NSObject, NSWindowDelegate {
 
     var isAtEnd: Bool {
         guard let duration = session.source.duration else { return false }
-        return (playhead ?? session.position) >= duration
+        if isPlaying {
+            return isPlaybackAtEnd
+        }
+        return session.position >= duration
     }
 
     func show(on screen: NSScreen) {
@@ -140,6 +147,8 @@ final class SubtitleCaptureWindow: NSObject, NSWindowDelegate {
             return
         }
         let start = isAtEnd ? 0 : session.position
+        isPlaying = true
+        isPlaybackAtEnd = session.source.duration.map { start >= $0 } ?? false
         playhead = start
         let offset = session.source.videoStart
         let time = offset + CMTime(seconds: start, preferredTimescale: 60_000)
@@ -147,8 +156,13 @@ final class SubtitleCaptureWindow: NSObject, NSWindowDelegate {
         let interval = CMTime(value: 1, timescale: 10)
         timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             MainActor.assumeIsolated {
-                guard let self, self.playhead != nil, time.seconds.isFinite else { return }
-                self.playhead = max(0, (time - offset).seconds)
+                guard let self, self.isPlaying, time.seconds.isFinite else { return }
+                let next = max(0, (time - offset).seconds)
+                self.playhead = next
+                let atEnd = self.session.source.duration.map { next >= $0 } ?? false
+                if self.isPlaybackAtEnd != atEnd {
+                    self.isPlaybackAtEnd = atEnd
+                }
             }
         }
         player.play()
@@ -160,6 +174,8 @@ final class SubtitleCaptureWindow: NSObject, NSWindowDelegate {
         player?.pause()
         if let timeObserver { player?.removeTimeObserver(timeObserver) }
         timeObserver = nil
+        isPlaying = false
+        isPlaybackAtEnd = false
         playhead = nil
         return time
     }

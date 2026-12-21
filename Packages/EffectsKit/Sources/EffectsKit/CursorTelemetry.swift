@@ -89,14 +89,16 @@ public final class CursorTelemetry: @unchecked Sendable {
         let ts = Date().ISO8601Format()
         let line = "[\(ts)] \(message)\n"
         guard let data = line.data(using: .utf8) else { return }
-        if FileManager.default.fileExists(atPath: debugLogURL.path) {
-            if let handle = try? FileHandle(forWritingTo: debugLogURL) {
-                handle.seekToEndOfFile()
-                handle.write(data)
-                try? handle.close()
+        persistenceQueue.async {
+            if FileManager.default.fileExists(atPath: debugLogURL.path) {
+                if let handle = try? FileHandle(forWritingTo: debugLogURL) {
+                    handle.seekToEndOfFile()
+                    handle.write(data)
+                    try? handle.close()
+                }
+            } else {
+                try? data.write(to: debugLogURL)
             }
-        } else {
-            try? data.write(to: debugLogURL)
         }
         #endif
     }

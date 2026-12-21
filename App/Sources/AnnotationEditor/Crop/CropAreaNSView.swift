@@ -82,13 +82,19 @@ final class CropAreaNSView: NSView {
         }
     }
 
+    private static let badgeAttributes: [NSAttributedString.Key: Any] = [
+        .font: NSFont.safeMonospacedSystemFont(ofSize: 11, weight: .semibold),
+        .foregroundColor: NSColor.white,
+    ]
+    private static let badgeFillColor = CGColor(gray: 0, alpha: 0.78)
+    private static let dimMaskColor = CGColor(gray: 0, alpha: 0.45)
+    private static let ruleOfThirdsColor = CGColor(gray: 1, alpha: 0.35)
+    private static let borderColor = CGColor(gray: 1, alpha: 0.9)
+    private static let handleColor = CGColor(gray: 1, alpha: 1.0)
+
     private func drawDimensionBadge(ctx: CGContext, cropViewRect: CGRect) {
         let text = "\(Int(cropRect.width)) × \(Int(cropRect.height)) px"
-        let font = NSFont.safeMonospacedSystemFont(ofSize: 11, weight: .semibold)
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: NSColor.white
-        ]
+        let attrs = Self.badgeAttributes
         let textSize = (text as NSString).size(withAttributes: attrs)
         let hPad: CGFloat = 7
         let vPad: CGFloat = 3
@@ -107,7 +113,7 @@ final class CropAreaNSView: NSView {
         let badgeRect = CGRect(x: badgeX, y: badgeY, width: badgeW, height: badgeH)
 
         ctx.saveGState()
-        ctx.setFillColor(CGColor(gray: 0, alpha: 0.78))
+        ctx.setFillColor(Self.badgeFillColor)
         let path = CGPath(roundedRect: badgeRect, cornerWidth: 4, cornerHeight: 4, transform: nil)
         ctx.addPath(path)
         ctx.fillPath()
@@ -119,7 +125,7 @@ final class CropAreaNSView: NSView {
 
     private func drawDimMask(ctx: CGContext, cropViewRect: CGRect) {
         ctx.saveGState()
-        ctx.setFillColor(CGColor(gray: 0, alpha: 0.45))
+        ctx.setFillColor(Self.dimMaskColor)
         ctx.fill(bounds)
         ctx.setBlendMode(.clear)
         ctx.fill(cropViewRect)
@@ -128,7 +134,7 @@ final class CropAreaNSView: NSView {
 
     private func drawRuleOfThirds(ctx: CGContext, cropViewRect: CGRect) {
         ctx.saveGState()
-        ctx.setStrokeColor(CGColor(gray: 1, alpha: 0.35))
+        ctx.setStrokeColor(Self.ruleOfThirdsColor)
         ctx.setLineWidth(0.5)
         let third = cropViewRect.width / 3
         let thirdY = cropViewRect.height / 3
@@ -146,7 +152,7 @@ final class CropAreaNSView: NSView {
 
     private func drawBorder(ctx: CGContext, cropViewRect: CGRect) {
         ctx.saveGState()
-        ctx.setStrokeColor(CGColor(gray: 1, alpha: 0.9))
+        ctx.setStrokeColor(Self.borderColor)
         ctx.setLineWidth(1.0)
         ctx.stroke(cropViewRect)
         ctx.restoreGState()
@@ -156,7 +162,7 @@ final class CropAreaNSView: NSView {
         let bracket: CGFloat = 18
         let thickness: CGFloat = 3
         ctx.saveGState()
-        ctx.setStrokeColor(CGColor(gray: 1, alpha: 1.0))
+        ctx.setStrokeColor(Self.handleColor)
         ctx.setLineWidth(thickness)
         ctx.setLineCap(.square)
 

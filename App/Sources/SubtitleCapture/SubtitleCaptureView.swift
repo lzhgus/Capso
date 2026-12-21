@@ -25,8 +25,7 @@ struct SubtitleCaptureView: View {
     }
 
     private var sourcePane: some View {
-        @Bindable var session = session
-        return VStack(spacing: 14) {
+        VStack(spacing: 14) {
             HStack {
                 Label("Video", systemImage: "film")
                     .font(.headline)
@@ -44,7 +43,7 @@ struct SubtitleCaptureView: View {
                     .resizable()
                     .aspectRatio(contentMode: .fit)
                     .overlay {
-                        if let player = controller.player, controller.playhead != nil {
+                        if let player = controller.player, controller.isPlaying {
                             SubtitlePlayerView(player: player)
                                 .onReceive(NotificationCenter.default.publisher(
                                     for: .AVPlayerItemDidPlayToEndTime, object: player.currentItem
@@ -54,8 +53,7 @@ struct SubtitleCaptureView: View {
                         }
                     }
                     .overlay {
-                        SubtitleBandOverlay(band: $session.band)
-                            .allowsHitTesting(idle)
+                        SubtitleBandOverlayHost(session: session, editable: idle)
                     }
             }
             .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -148,6 +146,18 @@ struct SubtitleCaptureView: View {
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 14)
+    }
+}
+
+/// Isolated leaf host for `SubtitleBandOverlay` so 60-120Hz strip drags do not
+/// invalidate the surrounding video pane or preview strip list.
+private struct SubtitleBandOverlayHost: View {
+    @Bindable var session: SubtitleSession
+    let editable: Bool
+
+    var body: some View {
+        SubtitleBandOverlay(band: $session.band)
+            .allowsHitTesting(editable)
     }
 }
 
@@ -286,7 +296,7 @@ private struct SubtitlePlaybackControls: View {
     var body: some View {
         HStack(spacing: 10) {
             Button(action: controller.togglePlayback) {
-                Image(systemName: controller.playhead == nil ? "play.fill" : "pause.fill").frame(width: 16)
+                Image(systemName: controller.isPlaying ? "pause.fill" : "play.fill").frame(width: 16)
             }
             .keyboardShortcut(.space, modifiers: [])
             Button { controller.stepFrame(by: -1) } label: { Image(systemName: "backward.frame.fill") }

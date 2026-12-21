@@ -441,7 +441,8 @@ struct AnnotationDragSourceView: NSViewRepresentable {
         nsView.onDragStarted = onDragStarted
         nsView.onDragEnded = onDragEnded
         bindControllerCallback(nsView)
-        if let ready = dragController?.readyDragForCurrentRevision() {
+        if nsView.hasPendingPressState,
+           let ready = dragController?.readyDragForCurrentRevision() {
             nsView.tryCompletePendingDrag(with: ready)
         }
     }
@@ -456,12 +457,14 @@ struct AnnotationDragSourceView: NSViewRepresentable {
 @MainActor
 final class AnnotationDragSourceNSView: NSView, NSDraggingSource {
     private static let dragStartThreshold: CGFloat = 4
+    private static let hoverPrepareDelay: TimeInterval = 0.2
 
     var thumbnail: NSImage
     var dragImageSize: CGSize
     var isDragDisabled: Bool {
         didSet {
             if isDragDisabled {
+                cancelPendingHoverPrepare()
                 clearPressState()
             }
         }
@@ -504,6 +507,11 @@ final class AnnotationDragSourceNSView: NSView, NSDraggingSource {
     private var isDragging = false
     private var activeDragFileID: UUID?
     private var cachedDragPreview: CachedDragPreview?
+    private nonisolated(unsafe) var hoverPrepareWorkItem: DispatchWorkItem?
+
+    deinit {
+        hoverPrepareWorkItem?.cancel()
+    }
 
     init(
         thumbnail: NSImage,
@@ -550,6 +558,7 @@ final class AnnotationDragSourceNSView: NSView, NSDraggingSource {
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
+            cancelPendingHoverPrepare()
             clearPressState()
         }
     }
@@ -557,15 +566,39 @@ final class AnnotationDragSourceNSView: NSView, NSDraggingSource {
     override func mouseEntered(with event: NSEvent) {
         super.mouseEntered(with: event)
         guard !isDragDisabled else { return }
-        onPrepareDrag()
+        scheduleHoverPrepare()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        cancelPendingHoverPrepare()
     }
 
     override func mouseDown(with event: NSEvent) {
         guard !isDragDisabled, !isDragging else { return }
+        cancelPendingHoverPrepare()
         mouseDownEvent = event
         mouseDownRevision = dragController?.revision ?? 0
         pendingDragStart = false
         onPrepareDrag()
+    }
+
+    private func scheduleHoverPrepare() {
+        hoverPrepareWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, !self.isDragDisabled, self.window != nil else { return }
+                self.hoverPrepareWorkItem = nil
+                self.onPrepareDrag()
+            }
+        }
+        hoverPrepareWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.hoverPrepareDelay, execute: item)
+    }
+
+    private func cancelPendingHoverPrepare() {
+        hoverPrepareWorkItem?.cancel()
+        hoverPrepareWorkItem = nil
     }
 
     override func mouseDragged(with event: NSEvent) {

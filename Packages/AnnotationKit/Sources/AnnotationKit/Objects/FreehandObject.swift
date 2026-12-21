@@ -153,6 +153,31 @@ public final class FreehandObject: AnnotationObject, @unchecked Sendable {
         return changedPathBounds.insetBy(dx: -padding, dy: -padding)
     }
 
+    /// Scales `originalPoints` from `originalBounds` into `targetBounds` in a
+    /// single batched mutation, avoiding `2 × N` `didSet` cache invalidations
+    /// and lock acquisitions during interactive resize drags.
+    public func scalePoints(
+        from originalPoints: [CGPoint],
+        originalBounds: CGRect,
+        to targetBounds: CGRect
+    ) {
+        guard originalBounds.width > 0, originalBounds.height > 0 else { return }
+        let count = min(points.count, originalPoints.count)
+        guard count > 0 else { return }
+        let scaleX = targetBounds.width / originalBounds.width
+        let scaleY = targetBounds.height / originalBounds.height
+
+        isPerformingInternalPointMutation = true
+        for i in 0..<count {
+            points[i] = CGPoint(
+                x: targetBounds.origin.x + (originalPoints[i].x - originalBounds.origin.x) * scaleX,
+                y: targetBounds.origin.y + (originalPoints[i].y - originalBounds.origin.y) * scaleY
+            )
+        }
+        isPerformingInternalPointMutation = false
+        invalidateCache()
+    }
+
     /// Invalidate cached smoothed path and hit-test stroked path after external point mutations.
     public func invalidateCache() {
         cacheLock.withLock {
@@ -281,7 +306,15 @@ public final class FreehandObject: AnnotationObject, @unchecked Sendable {
                 _cachedFullPathPointCount = 0
             }
 
-            _cachedStrokedPath = nil
+            if let stroked = _cachedStrokedPath,
+               let translatedStroked = stroked.path.copy(using: &transform) {
+                _cachedStrokedPath = StrokedPathCache(
+                    strokeWidth: stroked.strokeWidth,
+                    path: translatedStroked
+                )
+            } else {
+                _cachedStrokedPath = nil
+            }
         }
     }
 

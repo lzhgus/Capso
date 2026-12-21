@@ -61,20 +61,72 @@ public final class DeviceFrameRenderer: Sendable {
 
     // MARK: - Cache Types
 
+    /// Key for base frame chrome (backdrop without title/URL text, overlay, outer/inner masks).
+    /// Excludes `title` and `urlText` so editing text never rebuilds full-size frame bitmaps.
     private struct CacheKey: Hashable, Sendable {
         let contentWidth: Int
         let contentHeight: Int
-        let style: DeviceFrameStyle
+        let kind: DeviceFrameKind
+        let appearance: DeviceFrameAppearance
         let scaleTenths: Int
         let cornerRadiusTenths: Int
     }
 
-    private struct CachedAssets: Sendable {
+    /// Key for the small titlebar / URL pill text label strip composited over base chrome.
+    private struct LabelCacheKey: Hashable, Sendable {
+        let width: Int
+        let height: Int
+        let text: String
+        let fontSizeTenths: Int
+        let isDark: Bool
+    }
+
+    private struct CachedChromeLabel: @unchecked Sendable {
+        let cgImage: CGImage
+        let ciImage: CIImage
+
+        init(cgImage: CGImage) {
+            self.cgImage = cgImage
+            self.ciImage = CIImage(cgImage: cgImage)
+        }
+    }
+
+    private struct CachedAssets: @unchecked Sendable {
         let layout: DeviceFrameLayout
         let backdrop: CGImage
+        let backdropCI: CIImage
         let overlay: CGImage?
+        let overlayCI: CIImage?
         let outerMask: CGImage
+        let outerMaskCI: CIImage
         let innerMask: CGImage?
+        let innerMaskCI: CIImage?
+
+        init(
+            layout: DeviceFrameLayout,
+            backdrop: CGImage,
+            overlay: CGImage?,
+            outerMask: CGImage,
+            innerMask: CGImage?
+        ) {
+            self.layout = layout
+            self.backdrop = backdrop
+            self.backdropCI = CIImage(cgImage: backdrop)
+            self.overlay = overlay
+            self.overlayCI = overlay.map { CIImage(cgImage: $0) }
+            self.outerMask = outerMask
+            self.outerMaskCI = CIImage(cgImage: outerMask)
+            self.innerMask = innerMask
+            self.innerMaskCI = innerMask.map {
+                CIImage(cgImage: $0).transformed(
+                    by: CGAffineTransform(
+                        translationX: layout.contentRect.origin.x,
+                        y: layout.contentRect.origin.y
+                    )
+                )
+            }
+        }
+
         var byteCost: Int {
             var total = BoundedCache<CacheKey, CachedAssets>.imageByteCost(backdrop)
             total = BoundedCache<CacheKey, CachedAssets>.saturatingAdd(
@@ -98,21 +150,29 @@ public final class DeviceFrameRenderer: Sendable {
     }
 
     public static let defaultMaxCacheCostBytes: Int = 128 * 1024 * 1024
+    private static let defaultMaxLabelCacheCostBytes: Int = 4 * 1024 * 1024
 
     private static let colorSpace = CGColorSpaceCreateDeviceRGB()
     private static let graySpace = CGColorSpaceCreateDeviceGray()
     private let cache: BoundedCache<CacheKey, CachedAssets>
+    private let labelCache: BoundedCache<LabelCacheKey, CachedChromeLabel>
 
     public init(maxCacheEntries: Int = 24, maxCacheCostBytes: Int = DeviceFrameRenderer.defaultMaxCacheCostBytes) {
         self.cache = BoundedCache(maxEntries: maxCacheEntries, maxCost: maxCacheCostBytes)
+        self.labelCache = BoundedCache(
+            maxEntries: 32,
+            maxCost: min(Self.defaultMaxLabelCacheCostBytes, maxCacheCostBytes)
+        )
     }
 
     public func clearCache() {
         cache.clear()
+        labelCache.clear()
     }
 
     public func shrinkCache(toCostBytes maxBytes: Int = 0) {
         cache.trim(toCost: maxBytes)
+        labelCache.trim(toCost: min(maxBytes, Self.defaultMaxLabelCacheCostBytes))
     }
 
     public func cacheStats() -> (hits: Int, misses: Int, count: Int) {
@@ -120,7 +180,7 @@ public final class DeviceFrameRenderer: Sendable {
     }
 
     public func cacheCostBytes() -> Int {
-        cache.totalCostBytes()
+        cache.totalCostBytes() + labelCache.totalCostBytes()
     }
 
     // MARK: - Layout
@@ -214,7 +274,12 @@ public final class DeviceFrameRenderer: Sendable {
         ) else {
             return nil
         }
-        return CIImage(cgImage: assets.backdrop)
+        let safeScale = (scale.isFinite && scale > 0) ? scale : 1.0
+        if let labelCI = cachedChromeLabel(layout: assets.layout, style: style, scale: safeScale) {
+            let outerRect = CGRect(origin: .zero, size: assets.layout.outerSize)
+            return labelCI.composited(over: assets.backdropCI).cropped(to: outerRect)
+        }
+        return assets.backdropCI
     }
 
     /// Renders the crisp border highlight ring drawn over the composited video and chrome.
@@ -229,10 +294,10 @@ public final class DeviceFrameRenderer: Sendable {
             style: style,
             scale: scale,
             preferredCornerRadius: preferredCornerRadius
-        ), let overlay = assets.overlay else {
+        ) else {
             return nil
         }
-        return CIImage(cgImage: overlay)
+        return assets.overlayCI
     }
 
     /// Composites `content` into the vector device frame and returns a clipped `CIImage`
@@ -273,25 +338,22 @@ public final class DeviceFrameRenderer: Sendable {
         )
 
         // Clip video content inside bezel inner screen corners when needed.
-        if let innerMask = assets.innerMask {
-            let maskCI = CIImage(cgImage: innerMask).transformed(
-                by: CGAffineTransform(
-                    translationX: assets.layout.contentRect.origin.x,
-                    y: assets.layout.contentRect.origin.y
-                )
-            )
+        if let maskCI = assets.innerMaskCI {
             placedContent = Self.applyMask(placedContent, mask: maskCI)
         }
 
-        let backdropCI = CIImage(cgImage: assets.backdrop)
+        let safeScale = (scale.isFinite && scale > 0) ? scale : 1.0
+        var backdropCI = assets.backdropCI
+        if let labelCI = cachedChromeLabel(layout: assets.layout, style: style, scale: safeScale) {
+            backdropCI = labelCI.composited(over: backdropCI).cropped(to: outerRect)
+        }
         var assembled = placedContent.composited(over: backdropCI)
 
-        if let overlay = assets.overlay {
-            assembled = CIImage(cgImage: overlay).composited(over: assembled)
+        if let overlayCI = assets.overlayCI {
+            assembled = overlayCI.composited(over: assembled)
         }
 
-        let outerMaskCI = CIImage(cgImage: assets.outerMask)
-        return Self.applyMask(assembled, mask: outerMaskCI).cropped(to: outerRect)
+        return Self.applyMask(assembled, mask: assets.outerMaskCI).cropped(to: outerRect)
     }
 
     // MARK: - Private: Cache & Rasterization
@@ -313,7 +375,8 @@ public final class DeviceFrameRenderer: Sendable {
         let key = CacheKey(
             contentWidth: cw,
             contentHeight: ch,
-            style: style,
+            kind: style.kind,
+            appearance: style.appearance,
             scaleTenths: Int((safeScale * 10).rounded()),
             cornerRadiusTenths: Int((safeRadius * 10).rounded())
         )
@@ -327,6 +390,101 @@ public final class DeviceFrameRenderer: Sendable {
             )
             return Self.rasterizeAssets(layout: layout, style: style, scale: safeScale)
         }
+    }
+
+    private func cachedChromeLabel(
+        layout: DeviceFrameLayout,
+        style: DeviceFrameStyle,
+        scale: CGFloat
+    ) -> CIImage? {
+        guard style.kind == .macOSWindow || style.kind == .minimalBrowser else { return nil }
+
+        let outerRect = CGRect(origin: .zero, size: layout.outerSize)
+        let contentRect = layout.contentRect
+        let barHeight = outerRect.height - contentRect.height
+        guard barHeight > 0 else { return nil }
+        let barRect = CGRect(x: 0, y: contentRect.maxY, width: outerRect.width, height: barHeight)
+        let centerY = barRect.midY
+        let dotDiameter = max(5.0, min(12.0 * scale, barHeight * 0.34))
+        let leftMargin = max(dotDiameter * 1.1, min(16.0 * scale, barRect.width * 0.08))
+
+        let labelText: String
+        let labelBounds: CGRect
+        let fontSize: CGFloat
+
+        if style.kind == .minimalBrowser {
+            labelText = style.urlText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !labelText.isEmpty else { return nil }
+            let pillWidth = max(48, min(barRect.width * 0.46, 460 * scale))
+            let pillHeight = max(12, barHeight * 0.58)
+            let pillRect = CGRect(
+                x: (barRect.width - pillWidth) / 2.0,
+                y: centerY - pillHeight / 2.0,
+                width: pillWidth,
+                height: pillHeight
+            )
+            labelBounds = pillRect.insetBy(dx: max(6, 10 * scale), dy: 0)
+            fontSize = max(7, min(12.5 * scale, pillHeight * 0.56))
+        } else {
+            labelText = style.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !labelText.isEmpty else { return nil }
+            let inset = leftMargin + dotDiameter * 4.0
+            labelBounds = CGRect(
+                x: inset,
+                y: barRect.minY,
+                width: max(0, barRect.width - inset * 2.0),
+                height: barRect.height
+            )
+            guard labelBounds.width > 20 else { return nil }
+            fontSize = max(7, min(13.0 * scale, barHeight * 0.42))
+        }
+
+        let w = Int(labelBounds.width.rounded(.up))
+        let h = Int(labelBounds.height.rounded(.up))
+        guard w > 0, h > 0 else { return nil }
+
+        let isDark = style.appearance == .dark
+        let key = LabelCacheKey(
+            width: w,
+            height: h,
+            text: labelText,
+            fontSizeTenths: Int((fontSize * 10).rounded()),
+            isDark: isDark
+        )
+        guard let cached = labelCache.value(
+            for: key,
+            cost: { BoundedCache<LabelCacheKey, CachedChromeLabel>.imageByteCost($0.cgImage) },
+            create: {
+                guard let ctx = CGContext(
+                    data: nil,
+                    width: w,
+                    height: h,
+                    bitsPerComponent: 8,
+                    bytesPerRow: 0,
+                    space: Self.colorSpace,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                ) else { return nil }
+                let localBounds = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
+                ctx.clear(localBounds)
+                ctx.setShouldAntialias(true)
+                ctx.setAllowsAntialiasing(true)
+                Self.drawCenteredChromeLabel(
+                    labelText,
+                    in: ctx,
+                    bounds: localBounds,
+                    fontSize: fontSize,
+                    isDark: isDark
+                )
+                guard let cg = ctx.makeImage() else { return nil }
+                return CachedChromeLabel(cgImage: cg)
+            }
+        ) else {
+            return nil
+        }
+
+        return cached.ciImage.transformed(
+            by: CGAffineTransform(translationX: labelBounds.origin.x, y: labelBounds.origin.y)
+        )
     }
 
     private static func rasterizeAssets(
@@ -611,37 +769,6 @@ public final class DeviceFrameRenderer: Sendable {
             ctx.addPath(pillPath)
             ctx.strokePath()
             ctx.restoreGState()
-
-            let label = (urlText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !label.isEmpty {
-                drawCenteredChromeLabel(
-                    label,
-                    in: ctx,
-                    bounds: pillRect.insetBy(dx: max(6, 10 * scale), dy: 0),
-                    fontSize: max(7, min(12.5 * scale, pillHeight * 0.56)),
-                    isDark: isDark
-                )
-            }
-        } else {
-            let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmedTitle.isEmpty {
-                let inset = leftMargin + dotDiameter * 4.0
-                let labelBounds = CGRect(
-                    x: inset,
-                    y: barRect.minY,
-                    width: max(0, barRect.width - inset * 2.0),
-                    height: barRect.height
-                )
-                if labelBounds.width > 20 {
-                    drawCenteredChromeLabel(
-                        trimmedTitle,
-                        in: ctx,
-                        bounds: labelBounds,
-                        fontSize: max(7, min(13.0 * scale, barHeight * 0.42)),
-                        isDark: isDark
-                    )
-                }
-            }
         }
 
         // Crisp 1px divider below title/browser bar.

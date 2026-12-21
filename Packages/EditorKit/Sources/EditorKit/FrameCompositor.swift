@@ -1,5 +1,6 @@
 // Packages/EditorKit/Sources/EditorKit/FrameCompositor.swift
 
+import Accelerate
 import CoreGraphics
 import CoreImage
 import CoreText
@@ -278,11 +279,19 @@ public final class FrameCompositor: Sendable {
     private struct SpotlightMaskCacheKey: Hashable, Sendable {
         let canvasWidth: Int
         let canvasHeight: Int
+        let maskWidth: Int
+        let maskHeight: Int
         let rectX: Int
         let rectY: Int
         let rectW: Int
         let rectH: Int
         let cornerRadiusTenths: Int
+        let featherTenths: Int
+    }
+
+    private struct CachedSpotlightMask: @unchecked Sendable {
+        let cgImage: CGImage
+        let ciImage: CIImage
     }
 
     private struct ShadowCacheKey: Hashable, Sendable {
@@ -293,9 +302,16 @@ public final class FrameCompositor: Sendable {
         let opacityThousandths: Int
     }
 
-    private struct CachedShadowEntry: Sendable {
+    private struct CachedShadowEntry: @unchecked Sendable {
         let cgImage: CGImage
+        let ciImage: CIImage
         let expansion: CGFloat
+
+        init(cgImage: CGImage, expansion: CGFloat) {
+            self.cgImage = cgImage
+            self.ciImage = CIImage(cgImage: cgImage)
+            self.expansion = expansion
+        }
     }
 
     static let maskCacheMaxCostBytes: Int = 32 * 1024 * 1024
@@ -307,7 +323,7 @@ public final class FrameCompositor: Sendable {
         maxEntries: 8,
         maxCost: maskCacheMaxCostBytes
     )
-    private static let spotlightMaskCache = BoundedCache<SpotlightMaskCacheKey, CGImage>(
+    private static let spotlightMaskCache = BoundedCache<SpotlightMaskCacheKey, CachedSpotlightMask>(
         maxEntries: 16,
         maxCost: spotlightMaskCacheMaxCostBytes
     )
@@ -386,10 +402,15 @@ public final class FrameCompositor: Sendable {
     // MARK: - Init
 
     /// Creates a `FrameCompositor` from a precomputed pure-geometry `Layout` and visual styling.
+    ///
+    /// - Parameter prefersGPULiveShadow: When `true` (used by live preview), builds the drop
+    ///   shadow as a pure GPU `CIImage` graph without synchronous `CIContext.createCGImage`
+    ///   GPU→CPU readback on `@MainActor`. Export keeps pre-rasterized cached bitmaps (`false`).
     public init(
         layout: Layout,
         backgroundStyle: BackgroundStyle,
-        aspectRatio: CanvasAspectRatio = .auto
+        aspectRatio: CanvasAspectRatio = .auto,
+        prefersGPULiveShadow: Bool = false
     ) {
         self.layout = layout
         self.backgroundStyle = backgroundStyle
@@ -409,12 +430,23 @@ public final class FrameCompositor: Sendable {
             }
 
             if backgroundStyle.shadowEnabled && backgroundStyle.shadowOpacity > 0 {
-                self.cachedShadow = Self.buildShadow(
-                    frameRect: layout.frameRect,
-                    cornerRadius: effectiveCornerRadius,
-                    shadowRadius: CGFloat(backgroundStyle.shadowRadius) * layout.effectiveScale,
-                    shadowOpacity: CGFloat(backgroundStyle.shadowOpacity)
-                )
+                let scaledShadowRadius = CGFloat(backgroundStyle.shadowRadius) * layout.effectiveScale
+                let shadowOpacity = CGFloat(backgroundStyle.shadowOpacity)
+                if prefersGPULiveShadow {
+                    self.cachedShadow = Self.buildGPULiveShadow(
+                        frameRect: layout.frameRect,
+                        cornerRadius: effectiveCornerRadius,
+                        shadowRadius: scaledShadowRadius,
+                        shadowOpacity: shadowOpacity
+                    )
+                } else {
+                    self.cachedShadow = Self.buildShadow(
+                        frameRect: layout.frameRect,
+                        cornerRadius: effectiveCornerRadius,
+                        shadowRadius: scaledShadowRadius,
+                        shadowOpacity: shadowOpacity
+                    )
+                }
             } else {
                 self.cachedShadow = nil
             }
@@ -445,13 +477,15 @@ public final class FrameCompositor: Sendable {
     ///   - cropRect: Optional normalized crop rectangle applied before zoom.
     ///   - aspectRatio: Target output canvas aspect ratio (`.auto` preserves source ratio).
     ///   - deviceFrame: Decorative vector device/window frame style.
+    ///   - prefersGPULiveShadow: When `true`, avoids synchronous GPU→CPU shadow readback during live preview.
     public convenience init(
         sourceSize: CGSize,
         backgroundStyle: BackgroundStyle,
         outputScale: CGFloat,
         cropRect: NormalizedRect? = nil,
         aspectRatio: CanvasAspectRatio = .auto,
-        deviceFrame: DeviceFrameStyle = .none
+        deviceFrame: DeviceFrameStyle = .none,
+        prefersGPULiveShadow: Bool = false
     ) {
         let computedLayout = Layout(
             sourceSize: sourceSize,
@@ -464,8 +498,54 @@ public final class FrameCompositor: Sendable {
         self.init(
             layout: computedLayout,
             backgroundStyle: backgroundStyle,
-            aspectRatio: aspectRatio
+            aspectRatio: aspectRatio,
+            prefersGPULiveShadow: prefersGPULiveShadow
         )
+    }
+
+    /// Pre-partitioned effect segments by kind so per-frame compositing skips redundant
+    /// linear scans over unrelated effect kinds.
+    public struct PartitionedEffects: Sendable, Equatable {
+        public let motion3D: [RecordingEffectSegment]
+        public let blur: [RecordingEffectSegment]
+        public let spotlight: [RecordingEffectSegment]
+        public let sticker: [RecordingEffectSegment]
+
+        public var isEmpty: Bool {
+            motion3D.isEmpty && blur.isEmpty && spotlight.isEmpty && sticker.isEmpty
+        }
+
+        public init(
+            motion3D: [RecordingEffectSegment] = [],
+            blur: [RecordingEffectSegment] = [],
+            spotlight: [RecordingEffectSegment] = [],
+            sticker: [RecordingEffectSegment] = []
+        ) {
+            self.motion3D = motion3D
+            self.blur = blur
+            self.spotlight = spotlight
+            self.sticker = sticker
+        }
+
+        public init(effects: [RecordingEffectSegment]) {
+            var motion3D: [RecordingEffectSegment] = []
+            var blur: [RecordingEffectSegment] = []
+            var spotlight: [RecordingEffectSegment] = []
+            var sticker: [RecordingEffectSegment] = []
+            for effect in effects {
+                switch effect.kind {
+                case .motion3d: motion3D.append(effect)
+                case .blur: blur.append(effect)
+                case .spotlight: spotlight.append(effect)
+                case .sticker: sticker.append(effect)
+                case .zoom, .htmlOverlay: break
+                }
+            }
+            self.motion3D = motion3D
+            self.blur = blur
+            self.spotlight = spotlight
+            self.sticker = sticker
+        }
     }
 
     /// Convenience initializer pulling visual compositing configuration directly from a `RecordingProject`.
@@ -505,17 +585,34 @@ public final class FrameCompositor: Sendable {
         blurEffects: [RecordingEffectSegment] = [],
         time: TimeInterval = 0,
         effects: [RecordingEffectSegment] = [],
+        partitionedEffects: PartitionedEffects? = nil,
         subtitleCue: SubtitleCue? = nil,
         subtitleStyle: SubtitleStyle = .default,
         htmlOverlays: [(image: CIImage, rect: NormalizedRect)] = []
     ) -> CIImage {
-        let allEffects: [RecordingEffectSegment]
-        if effects.isEmpty {
-            allEffects = blurEffects
-        } else if blurEffects.isEmpty {
-            allEffects = effects
+        let motion3DEffects: [RecordingEffectSegment]
+        let resolvedBlurEffects: [RecordingEffectSegment]
+        let spotlightEffects: [RecordingEffectSegment]
+        let stickerEffects: [RecordingEffectSegment]
+
+        if let partitioned = partitionedEffects, blurEffects.isEmpty, effects.isEmpty {
+            motion3DEffects = partitioned.motion3D
+            resolvedBlurEffects = partitioned.blur
+            spotlightEffects = partitioned.spotlight
+            stickerEffects = partitioned.sticker
         } else {
-            allEffects = blurEffects + effects
+            let allEffects: [RecordingEffectSegment]
+            if effects.isEmpty {
+                allEffects = blurEffects
+            } else if blurEffects.isEmpty {
+                allEffects = effects
+            } else {
+                allEffects = blurEffects + effects
+            }
+            motion3DEffects = allEffects
+            resolvedBlurEffects = allEffects
+            spotlightEffects = allEffects
+            stickerEffects = allEffects
         }
 
         // 1. Crop
@@ -525,11 +622,17 @@ public final class FrameCompositor: Sendable {
         result = applyZoom(to: result, transform: zoomTransform)
 
         // 3. Motion 3D (CIPerspectiveTransform)
-        result = applyMotion3DEffects(allEffects, at: time, to: result)
+        if !motion3DEffects.isEmpty {
+            result = applyMotion3DEffects(motion3DEffects, at: time, to: result)
+        }
 
         // 4. Blur & Spotlight (coexisting cleanly)
-        result = applyBlurEffects(allEffects, at: time, to: result)
-        result = applySpotlightEffects(allEffects, at: time, to: result)
+        if !resolvedBlurEffects.isEmpty {
+            result = applyBlurEffects(resolvedBlurEffects, at: time, to: result)
+        }
+        if !spotlightEffects.isEmpty {
+            result = applySpotlightEffects(spotlightEffects, at: time, to: result)
+        }
 
         // 5. Cursor overlay — mapped into cropped frame space and zoom transform.
         if let rawPos = cursorPosition {
@@ -546,7 +649,9 @@ public final class FrameCompositor: Sendable {
         result = applyDeviceFrameAndBackground(to: result)
 
         // 7. Stickers
-        result = applyStickerEffects(allEffects, at: time, to: result)
+        if !stickerEffects.isEmpty {
+            result = applyStickerEffects(stickerEffects, at: time, to: result)
+        }
 
         // 8. Subtitles
         if let cue = subtitleCue, subtitleStyle.enabled {
@@ -921,18 +1026,12 @@ public final class FrameCompositor: Sendable {
         at time: TimeInterval,
         to image: CIImage
     ) -> CIImage {
-        let activeSpotlights: [SpotlightEffectPayload] = effects.compactMap { effect in
-            guard effect.contains(time), case .spotlight(let payload) = effect.payload else { return nil }
-            guard payload.dimOpacity > 0 else { return nil }
-            return payload
-        }
-        guard !activeSpotlights.isEmpty else { return image }
-
         let viewport = CGRect(origin: .zero, size: renderSize)
         var combinedMask: CIImage?
         var maxDimOpacity: Double = 0
 
-        for payload in activeSpotlights {
+        for effect in effects where effect.contains(time) {
+            guard case .spotlight(let payload) = effect.payload, payload.dimOpacity > 0 else { continue }
             let cutoutRect = payload.rect.cgRect(in: renderSize).intersection(viewport)
             guard cutoutRect.width > 0, cutoutRect.height > 0 else { continue }
 
@@ -1018,20 +1117,25 @@ public final class FrameCompositor: Sendable {
                 height: cutoutRect.height * scaleY
             )
         let scaledCornerRadius = cornerRadius * effectiveDownscale
+        let scaledFeather = feather > 0.1 ? (feather * effectiveDownscale) : 0
+        let viewport = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
 
         let key = SpotlightMaskCacheKey(
-            canvasWidth: maskW,
-            canvasHeight: maskH,
+            canvasWidth: w,
+            canvasHeight: h,
+            maskWidth: maskW,
+            maskHeight: maskH,
             rectX: Int(scaledCutout.origin.x.rounded()),
             rectY: Int(scaledCutout.origin.y.rounded()),
             rectW: Int(scaledCutout.width.rounded()),
             rectH: Int(scaledCutout.height.rounded()),
-            cornerRadiusTenths: Int((scaledCornerRadius * 10).rounded())
+            cornerRadiusTenths: Int((scaledCornerRadius * 10).rounded()),
+            featherTenths: Int((scaledFeather * 10).rounded())
         )
 
-        guard let baseCG = spotlightMaskCache.value(
+        guard let cached = spotlightMaskCache.value(
             for: key,
-            cost: { BoundedCache<SpotlightMaskCacheKey, CGImage>.imageByteCost($0) },
+            cost: { BoundedCache<SpotlightMaskCacheKey, CachedSpotlightMask>.imageByteCost($0.cgImage) },
             create: {
                 guard let ctx = CGContext(
                     data: nil,
@@ -1051,35 +1155,79 @@ public final class FrameCompositor: Sendable {
                 let path = continuousRoundedRectPath(rect: scaledCutout, cornerRadius: scaledCornerRadius)
                 ctx.addPath(path)
                 ctx.fillPath()
-                return ctx.makeImage()
+
+                if scaledFeather > 0.1, let data = ctx.data {
+                    Self.boxBlurPlanar8InPlace(
+                        data: data,
+                        width: maskW,
+                        height: maskH,
+                        bytesPerRow: ctx.bytesPerRow,
+                        sigma: scaledFeather
+                    )
+                }
+
+                guard let cg = ctx.makeImage() else { return nil }
+                var ci = CIImage(cgImage: cg)
+                if maskW != w || maskH != h {
+                    ci = ci
+                        .clampedToExtent()
+                        .samplingLinear()
+                        .transformed(
+                            by: CGAffineTransform(
+                                scaleX: CGFloat(w) / CGFloat(maskW),
+                                y: CGFloat(h) / CGFloat(maskH)
+                            )
+                        )
+                        .cropped(to: viewport)
+                }
+                return CachedSpotlightMask(cgImage: cg, ciImage: ci)
             }
         ) else {
             return nil
         }
 
-        let maskViewport = CGRect(x: 0, y: 0, width: CGFloat(maskW), height: CGFloat(maskH))
-        let viewport = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
-        var mask = CIImage(cgImage: baseCG)
-        if feather > 0.1 {
-            let scaledFeather = feather * effectiveDownscale
-            mask = mask
-                .clampedToExtent()
-                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: scaledFeather])
-                .cropped(to: maskViewport)
+        return cached.ciImage
+    }
+
+    /// Applies a 3-pass separable `vImageBoxConvolve_Planar8` Gaussian approximation directly
+    /// on an 8-bit grayscale mask buffer, avoiding per-frame GPU `CIGaussianBlur` execution
+    /// and avoiding any `CIContext` GPU→CPU readback.
+    private static func boxBlurPlanar8InPlace(
+        data: UnsafeMutableRawPointer,
+        width: Int,
+        height: Int,
+        bytesPerRow: Int,
+        sigma: CGFloat
+    ) {
+        guard width > 0, height > 0, bytesPerRow >= width, sigma > 0.1 else { return }
+        var kernel = Int((sqrt(4.0 * sigma * sigma + 1.0)).rounded())
+        if kernel % 2 == 0 { kernel += 1 }
+        kernel = max(3, min(255, kernel))
+        let kernelSize = UInt32(kernel)
+
+        let totalBytes = height * bytesPerRow
+        var scratch = [UInt8](repeating: 0, count: totalBytes)
+        scratch.withUnsafeMutableBytes { scratchPtr in
+            guard let scratchBase = scratchPtr.baseAddress else { return }
+            var bufA = vImage_Buffer(
+                data: data,
+                height: vImagePixelCount(height),
+                width: vImagePixelCount(width),
+                rowBytes: bytesPerRow
+            )
+            var bufB = vImage_Buffer(
+                data: scratchBase,
+                height: vImagePixelCount(height),
+                width: vImagePixelCount(width),
+                rowBytes: bytesPerRow
+            )
+            let flags = vImage_Flags(kvImageEdgeExtend)
+            // Pass 1: A -> B, Pass 2: B -> A, Pass 3: A -> B, then copy B -> A.
+            vImageBoxConvolve_Planar8(&bufA, &bufB, nil, 0, 0, kernelSize, kernelSize, 255, flags)
+            vImageBoxConvolve_Planar8(&bufB, &bufA, nil, 0, 0, kernelSize, kernelSize, 255, flags)
+            vImageBoxConvolve_Planar8(&bufA, &bufB, nil, 0, 0, kernelSize, kernelSize, 255, flags)
+            memcpy(data, scratchBase, totalBytes)
         }
-        if maskW != w || maskH != h {
-            mask = mask
-                .clampedToExtent()
-                .samplingLinear()
-                .transformed(
-                    by: CGAffineTransform(
-                        scaleX: CGFloat(w) / CGFloat(maskW),
-                        y: CGFloat(h) / CGFloat(maskH)
-                    )
-                )
-                .cropped(to: viewport)
-        }
-        return mask
     }
 
     // MARK: - Private: Cursor
@@ -1617,7 +1765,7 @@ public final class FrameCompositor: Sendable {
         let expansion = entry.expansion
         let targetWidth = frameRect.width + 2 * expansion
         let targetHeight = frameRect.height + 2 * expansion
-        let ci = CIImage(cgImage: entry.cgImage)
+        let ci = entry.ciImage
         let scaleX = targetWidth / CGFloat(entry.cgImage.width)
         let scaleY = targetHeight / CGFloat(entry.cgImage.height)
         let scaled = (abs(scaleX - 1.0) > 1e-4 || abs(scaleY - 1.0) > 1e-4)
@@ -1629,6 +1777,88 @@ public final class FrameCompositor: Sendable {
                 y: frameRect.origin.y - expansion
             )
         )
+    }
+
+    /// Builds a pure GPU `CIImage` drop shadow graph without synchronous `CIContext.createCGImage`
+    /// GPU→CPU readback on `@MainActor`, keeping live preview slider drags stutter-free.
+    static func buildGPULiveShadow(
+        frameRect: CGRect,
+        cornerRadius: CGFloat = 0,
+        shadowRadius blurRadius: CGFloat,
+        shadowOpacity opacity: CGFloat
+    ) -> CIImage {
+        let clampedOpacity = min(max(opacity, 0), 1)
+        let clampedBlur = max(blurRadius, 0)
+        let clampedCorner = max(cornerRadius, 0)
+        let w = Int(frameRect.width.rounded())
+        let h = Int(frameRect.height.rounded())
+        guard w > 0, h > 0, clampedOpacity > 0 else { return CIImage.empty() }
+
+        let shadowColor = CIColor(red: 0, green: 0, blue: 0, alpha: clampedOpacity)
+        if clampedBlur == 0 && clampedCorner == 0 {
+            return CIImage(color: shadowColor).cropped(to: frameRect)
+        }
+
+        let expansion = clampedBlur > 0 ? ceil(clampedBlur * 3.0) : 0
+        let fullWidth = frameRect.width + 2 * expansion
+        let fullHeight = frameRect.height + 2 * expansion
+
+        let maxDimension = max(fullWidth, fullHeight)
+        let downsample: CGFloat = (clampedBlur >= 4 && maxDimension > 512)
+            ? min(1.0, max(0.25, 4.0 / clampedBlur))
+            : 1.0
+
+        let scaledW = max(1, Int((frameRect.width * downsample).rounded()))
+        let scaledH = max(1, Int((frameRect.height * downsample).rounded()))
+        let effectiveScale = min(CGFloat(scaledW) / frameRect.width, CGFloat(scaledH) / frameRect.height)
+        let scaledExpansion = clampedBlur > 0 ? ceil(expansion * effectiveScale) : 0
+        let scaledShapeRect = CGRect(x: 0, y: 0, width: CGFloat(scaledW), height: CGFloat(scaledH))
+        let scaledCropRect = CGRect(
+            x: -scaledExpansion,
+            y: -scaledExpansion,
+            width: CGFloat(scaledW) + 2 * scaledExpansion,
+            height: CGFloat(scaledH) + 2 * scaledExpansion
+        )
+
+        let shapeImage: CIImage
+        if clampedCorner > 0,
+           let generator = CIFilter(name: "CIRoundedRectangleGenerator", parameters: [
+               "inputExtent": CIVector(cgRect: scaledShapeRect),
+               "inputRadius": min(clampedCorner * effectiveScale, min(scaledShapeRect.width, scaledShapeRect.height) / 2.0),
+               "inputColor": shadowColor,
+           ]),
+           let generated = generator.outputImage {
+            shapeImage = generated.cropped(to: scaledShapeRect)
+        } else {
+            shapeImage = CIImage(color: shadowColor).cropped(to: scaledShapeRect)
+        }
+
+        let blurred: CIImage
+        if clampedBlur > 0, let blurFilter = CIFilter(name: "CIGaussianBlur") {
+            blurFilter.setValue(shapeImage, forKey: kCIInputImageKey)
+            blurFilter.setValue(clampedBlur * effectiveScale, forKey: kCIInputRadiusKey)
+            blurred = (blurFilter.outputImage ?? shapeImage).cropped(to: scaledCropRect)
+        } else {
+            blurred = shapeImage.cropped(to: scaledCropRect)
+        }
+
+        let normalized = blurred.transformed(
+            by: CGAffineTransform(translationX: -scaledCropRect.origin.x, y: -scaledCropRect.origin.y)
+        )
+        let scaleX = fullWidth / scaledCropRect.width
+        let scaleY = fullHeight / scaledCropRect.height
+        let scaled = (abs(scaleX - 1.0) > 1e-4 || abs(scaleY - 1.0) > 1e-4)
+            ? normalized.samplingLinear().transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
+            : normalized
+        let finalRect = frameRect.insetBy(dx: -expansion, dy: -expansion)
+        return scaled
+            .transformed(
+                by: CGAffineTransform(
+                    translationX: frameRect.origin.x - expansion,
+                    y: frameRect.origin.y - expansion
+                )
+            )
+            .cropped(to: finalRect)
     }
 
     private static func rasterizeShadow(

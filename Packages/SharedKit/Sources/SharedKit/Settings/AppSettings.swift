@@ -354,9 +354,6 @@ public enum CameraSize: String, CaseIterable, Sendable {
 public final class AppSettings: @unchecked Sendable {
     private let defaults: UserDefaults
 
-    private static let jsonEncoder = JSONEncoder()
-    private static let jsonDecoder = JSONDecoder()
-
     private func bool(_ key: String, default defaultValue: Bool) -> Bool {
         defaults.object(forKey: key) as? Bool ?? defaultValue
     }
@@ -367,11 +364,11 @@ public final class AppSettings: @unchecked Sendable {
 
     private func codable<T: Decodable>(_ type: T.Type, forKey key: String) -> T? {
         guard let data = defaults.data(forKey: key) else { return nil }
-        return try? Self.jsonDecoder.decode(type, from: data)
+        return try? JSONDecoder().decode(type, from: data)
     }
 
     private func setCodable<T: Encodable>(_ value: T?, forKey key: String) {
-        if let value, let data = try? Self.jsonEncoder.encode(value) {
+        if let value, let data = try? JSONEncoder().encode(value) {
             defaults.set(data, forKey: key)
         } else {
             defaults.removeObject(forKey: key)

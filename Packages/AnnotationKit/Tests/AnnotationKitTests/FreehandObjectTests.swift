@@ -177,13 +177,15 @@ struct FreehandObjectTests {
         let widenedRef = try #require(stroke.cachedStrokedPathRef)
         #expect(widenedRef !== firstRef)
 
-        // Translating via move(by:) invalidates stroked path and shifts hit zone accurately.
+        // Translating via move(by:) translates the cached stroked path directly so the
+        // next mouseMoved hitTest reuses it without re-running CGPath.copy(strokingWithWidth:).
         stroke.move(by: CGSize(width: 0, height: 100))
-        #expect(stroke.cachedStrokedPathRef == nil)
+        let translatedRef = try #require(stroke.cachedStrokedPathRef)
+        #expect(translatedRef !== widenedRef)
         #expect(!stroke.hitTest(point: CGPoint(x: 60, y: 20), threshold: 5))
         #expect(stroke.hitTest(point: CGPoint(x: 60, y: 120), threshold: 5))
         let movedRef = try #require(stroke.cachedStrokedPathRef)
-        #expect(movedRef !== widenedRef)
+        #expect(movedRef === translatedRef)
 
         // Scaling points externally (as resizeObject does) + invalidateCache() updates hit zone.
         for i in 0..<stroke.points.count {
@@ -277,6 +279,28 @@ struct FreehandObjectTests {
         #expect(copied.hitTest(point: CGPoint(x: 50, y: 30), threshold: 4))
         #expect(!copied.hitTest(point: CGPoint(x: 250, y: 230), threshold: 4))
         #expect(original.hitTest(point: CGPoint(x: 250, y: 230), threshold: 4))
+    }
+
+    @Test("scalePoints rescales all points in a single batched mutation and updates bounds and hitTest")
+    func scalePointsBatchedResize() throws {
+        let originalPoints = [
+            CGPoint(x: 10, y: 20),
+            CGPoint(x: 60, y: 40),
+            CGPoint(x: 110, y: 70),
+        ]
+        let stroke = FreehandObject(points: originalPoints, style: StrokeStyle(lineWidth: 4))
+        let originalBounds = CGRect(x: 10, y: 20, width: 100, height: 50)
+        let targetBounds = CGRect(x: 50, y: 100, width: 200, height: 100)
+
+        stroke.scalePoints(from: originalPoints, originalBounds: originalBounds, to: targetBounds)
+
+        #expect(stroke.points == [
+            CGPoint(x: 50, y: 100),
+            CGPoint(x: 150, y: 140),
+            CGPoint(x: 250, y: 200),
+        ])
+        #expect(stroke.hitTest(point: CGPoint(x: 150, y: 140), threshold: 5))
+        #expect(!stroke.hitTest(point: CGPoint(x: 60, y: 40), threshold: 5))
     }
 
     // MARK: - Helpers

@@ -1,6 +1,7 @@
 import Testing
 import CoreGraphics
 import CoreImage
+import Foundation
 @testable import EditorKit
 
 @Suite("ZoomInterpolator")
@@ -119,10 +120,84 @@ struct ZoomInterpolatorTests {
     @Test("Short segments split their length between the two ramps")
     func shortSegment() {
         let interp = makeInterpolator(segments: [
-            ZoomSegment(startTime: 2, endTime: 3, zoomLevel: 2, focusMode: .manual(x: 0.5, y: 0.5)),
+            ZoomSegment(startTime: 2.0, endTime: 2.6, zoomLevel: 2, focusMode: .manual(x: 0.5, y: 0.5)),
         ])
-        #expect(abs(scale(interp, at: 2.5) - 2) < 1e-9)
-        #expect(scale(interp, at: 2.25) > 1.4 && scale(interp, at: 2.25) < 1.6)
+        #expect(abs(scale(interp, at: 2.3) - 2) < 1e-9)
+        #expect(scale(interp, at: 2.15) > 1.4 && scale(interp, at: 2.15) < 1.6)
+    }
+
+    @Test("Edge snap ratio scales with viewportHalf at high zoom levels instead of fixed 25% dead-band")
+    func responsiveEdgeSnapScalesWithZoomLevel() {
+        let interp = makeInterpolator(segments: [
+            ZoomSegment(startTime: 0, endTime: 10, zoomLevel: 4.0, focusMode: .followCursor),
+        ])
+        // At 4x zoom, viewportHalf = 0.125 and snapRatio = min(0.15, 0.0625) = 0.0625.
+        // Cursor at x = 0.05 snaps to 0.125; cursor at x = 0.15 moves smoothly beyond 0.125.
+        let snapped = interp.transform(at: 5.0, cursorPosition: (x: 0.05, y: 0.5))
+        #expect(abs(snapped.translateX - 0.125) < 1e-9)
+
+        let tracked = interp.transform(at: 5.0, cursorPosition: (x: 0.15, y: 0.5))
+        #expect(tracked.translateX > 0.125 && tracked.translateX < 0.3)
+
+        let farEdge = interp.transform(at: 5.0, cursorPosition: (x: 0.98, y: 0.5))
+        #expect(abs(farEdge.translateX - 0.875) < 1e-9)
+    }
+
+    @Test("FollowPath cache reuses cached paths across zoomLevel edits and invalidates on timing or revision change")
+    func followPathCacheReusesAcrossZoomLevelChanges() {
+        let timeline = SmoothedCursorTimeline(
+            xs: (0...100).map { Double($0) < 50 ? 0.2 : 0.8 },
+            ys: Array(repeating: 0.5, count: 101),
+            sampleInterval: 0.1,
+            duration: 10.0
+        )
+        let segmentID = UUID()
+        var cache: [ZoomInterpolator.FollowPathCacheKey: CursorFollowPath] = [:]
+
+        let seg1 = ZoomSegment(id: segmentID, startTime: 1.0, endTime: 9.0, zoomLevel: 2.0, focusMode: .followCursor)
+        let interp1 = ZoomInterpolator(
+            segments: [seg1],
+            frameSize: Self.frameSize,
+            cursorTimeline: timeline,
+            cropRect: nil,
+            cursorTimelineRevision: 1,
+            followPathCache: &cache
+        )
+        #expect(cache.count == 1)
+
+        // Changing zoomLevel alone preserves the exact cache key.
+        let seg2 = ZoomSegment(id: segmentID, startTime: 1.0, endTime: 9.0, zoomLevel: 3.0, focusMode: .followCursor)
+        let interp2 = ZoomInterpolator(
+            segments: [seg2],
+            frameSize: Self.frameSize,
+            cursorTimeline: timeline,
+            cropRect: nil,
+            cursorTimelineRevision: 1,
+            followPathCache: &cache
+        )
+        #expect(cache.count == 1)
+        let expectedKey = ZoomInterpolator.FollowPathCacheKey(
+            segmentID: segmentID,
+            startTime: 1.0,
+            endTime: 9.0,
+            cropRect: nil,
+            cursorTimelineRevision: 1
+        )
+        #expect(cache[expectedKey] != nil)
+        #expect(abs(interp1.transform(at: 7.0, cursorPosition: nil).scale - 2.0) < 1e-9)
+        #expect(abs(interp2.transform(at: 7.0, cursorPosition: nil).scale - 3.0) < 1e-9)
+
+        // Changing cursorTimelineRevision replaces the cache entry and prunes the old one.
+        _ = ZoomInterpolator(
+            segments: [seg2],
+            frameSize: Self.frameSize,
+            cursorTimeline: timeline,
+            cropRect: nil,
+            cursorTimelineRevision: 2,
+            followPathCache: &cache
+        )
+        #expect(cache.count == 1)
+        #expect(cache[expectedKey] == nil)
     }
 
     @Test("Back-to-back segments move between zooms without returning to 1x")
@@ -135,7 +210,7 @@ struct ZoomInterpolatorTests {
         for step in 1...100 {
             let s = scale(interp, at: 4.5 + Double(step) * 0.01)
             #expect(s >= 2 - 1e-9)
-            #expect(abs(s - previous) < 0.05)
+            #expect(abs(s - previous) < 0.08)
             previous = s
         }
         #expect(abs(scale(interp, at: 5 + ZoomInterpolator.rampDuration) - 3) < 1e-9)

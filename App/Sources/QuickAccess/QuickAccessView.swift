@@ -37,7 +37,6 @@ struct QuickAccessView: View {
     var delivery = CaptureDelivery()
     var page: CapturePreviewPage?
     var onFailureDismissed: () -> Void = {}
-    @State private var hoveredAction: HoverAction?
     @State private var visualState: PanelUploadState = .idle
     @State private var uploadAttemptGate = UploadAttemptGate()
     @State private var didStartAutoUpload = false
@@ -188,7 +187,10 @@ struct QuickAccessView: View {
     }
 
     private var overflowMenu: some View {
-        Menu {
+        QuickAccessHoverMenu(
+            icon: "ellipsis",
+            helpText: String(localized: "More actions")
+        ) {
             Button(action: onSaveAs) {
                 Label("Save As…", systemImage: "square.and.arrow.down.on.square")
             }
@@ -196,15 +198,7 @@ struct QuickAccessView: View {
             ForEach(QuickAccessActionLayout.overflowActions, id: \.rawValue) { action in
                 overflowTool(action)
             }
-        } label: {
-            toolFace(.overflow, icon: "ellipsis", isPrimary: false)
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .onHover { hoveredAction = $0 ? .overflow : nil }
-        .help("More actions")
-        .accessibilityLabel(Text("More actions"))
     }
 
     @ViewBuilder
@@ -252,8 +246,17 @@ struct QuickAccessView: View {
     }
 
     private var dragTool: some View {
-        ZStack {
-            dragToolFace
+        QuickAccessDragToolContainer(
+            isUnavailable: dragError != nil,
+            helpText: dragError == nil ? label(.drag) : dragUnavailableHelp,
+            accessibilityLabelText: label(.drag),
+            accessibilityHintText: dragError == nil ? hintForAccessibility(.drag) : dragUnavailableHelp,
+            onHoverEnter: {
+                cardHoverPreparationTask?.cancel()
+                cardHoverPreparationTask = nil
+                prepareDragFileIfNeeded()
+            }
+        ) {
             QuickAccessDragSourceView(
                 thumbnail: thumbnail,
                 dragImageSize: CaptureResultMetrics.mediaSize,
@@ -272,28 +275,6 @@ struct QuickAccessView: View {
             .disabled(dragError != nil)
             .accessibilityHidden(true)
         }
-        .onHover { hovering in
-            hoveredAction = hovering ? .drag : nil
-            if hovering {
-                cardHoverPreparationTask?.cancel()
-                cardHoverPreparationTask = nil
-                prepareDragFileIfNeeded()
-            }
-        }
-        .help(Text(dragError == nil ? label(.drag) : dragUnavailableHelp))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(label(.drag)))
-        .accessibilityHint(Text(dragError == nil ? hintForAccessibility(.drag) : dragUnavailableHelp))
-    }
-
-    private var dragToolFace: some View {
-        let unavailable = dragError != nil
-        return toolFace(
-            .drag,
-            icon: "hand.draw",
-            isPrimary: false
-        )
-        .opacity(unavailable ? 0.45 : 1)
     }
 
     private var dragUnavailableHelp: String {
@@ -312,7 +293,10 @@ struct QuickAccessView: View {
         cardHoverPreparationTask?.cancel()
         cardHoverPreparationTask = nil
         guard hovering else { return }
-        guard readyDragFileURL() == nil, dragPreparationTask == nil else { return }
+        // Avoid synchronous `FileManager.default.isReadableFile` syscalls on
+        // hover transitions; check only in-memory state here and defer any disk
+        // validation/preparation to the debounced task or actual drag start.
+        guard preparedDragFileURL == nil, dragPreparationTask == nil else { return }
         cardHoverPreparationTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled else { return }
@@ -574,14 +558,14 @@ struct QuickAccessView: View {
         isPrimary: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
-        let button = Button(action: action) {
-            toolFace(kind, icon: icon, isPrimary: isPrimary)
-        }
-        .buttonStyle(.plain)
-        .onHover { hoveredAction = $0 ? kind : nil }
-        .help(Text(label(kind)))
-        .accessibilityLabel(Text(label(kind)))
-        .accessibilityHint(Text(hintForAccessibility(kind)))
+        let button = QuickAccessToolButton(
+            icon: icon,
+            isPrimary: isPrimary,
+            isSucceeded: kind == .linkCopied,
+            helpText: label(kind),
+            accessibilityHintText: hintForAccessibility(kind),
+            action: action
+        )
 
         // Apply local keyboard shortcuts so pressing the hinted key activates the action
         // once the user explicitly clicks or focuses the Quick Access panel. The panel
@@ -593,10 +577,6 @@ struct QuickAccessView: View {
         } else {
             button
         }
-    }
-
-    private func toolFace(_ kind: HoverAction, icon: String, isPrimary: Bool) -> some View {
-        CaptureResultTool(icon: icon, primary: isPrimary, succeeded: kind == .linkCopied, hovered: hoveredAction == kind)
     }
 
     private func shortcut(for kind: HoverAction) -> (key: KeyEquivalent, modifiers: EventModifiers)? {
@@ -646,6 +626,89 @@ struct QuickAccessView: View {
         case .linkCopied: return String(localized: "Link has been copied to clipboard")
         case .overflow: return String(localized: "Show extract text and translation actions")
         }
+    }
+}
+
+// MARK: - Leaf Hover Controls
+
+/// Leaf toolbar button owning its own hover `@State` so moving the cursor across
+/// Quick Access actions does not re-evaluate `QuickAccessView`, `CaptureResultCard`,
+/// `Image(nsImage: thumbnail)`, `TimelineView`, or `QuickAccessDragSourceView`.
+private struct QuickAccessToolButton: View {
+    let icon: String
+    let isPrimary: Bool
+    let isSucceeded: Bool
+    let helpText: String
+    let accessibilityHintText: String
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            CaptureResultTool(
+                icon: icon,
+                primary: isPrimary,
+                succeeded: isSucceeded,
+                hovered: isHovered
+            )
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help(Text(helpText))
+        .accessibilityLabel(Text(helpText))
+        .accessibilityHint(Text(accessibilityHintText))
+    }
+}
+
+private struct QuickAccessHoverMenu<Content: View>: View {
+    let icon: String
+    let helpText: String
+    @ViewBuilder let content: () -> Content
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Menu {
+            content()
+        } label: {
+            CaptureResultTool(icon: icon, primary: false, succeeded: false, hovered: isHovered)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .onHover { isHovered = $0 }
+        .help(Text(helpText))
+        .accessibilityLabel(Text(helpText))
+    }
+}
+
+private struct QuickAccessDragToolContainer<Overlay: View>: View {
+    let isUnavailable: Bool
+    let helpText: String
+    let accessibilityLabelText: String
+    let accessibilityHintText: String
+    let onHoverEnter: () -> Void
+    @ViewBuilder let overlay: () -> Overlay
+
+    @State private var isHovered = false
+
+    var body: some View {
+        ZStack {
+            CaptureResultTool(icon: "hand.draw", primary: false, succeeded: false, hovered: isHovered)
+                .opacity(isUnavailable ? 0.45 : 1)
+            overlay()
+        }
+        .onHover { hovering in
+            isHovered = hovering
+            if hovering {
+                onHoverEnter()
+            }
+        }
+        .help(Text(helpText))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(accessibilityLabelText))
+        .accessibilityHint(Text(accessibilityHintText))
     }
 }
 

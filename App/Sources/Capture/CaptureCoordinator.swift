@@ -1201,13 +1201,18 @@ final class CaptureCoordinator {
             dismissFreezeWindows()
         }
         dismissAllInOneToolbar()
+        let preloadedSnapCandidates: [WindowInfo]? = isAllInOne
+            ? ContentEnumerator.windowsSnapshot()
+            : nil
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        var newOverlays: [CaptureOverlayWindow] = []
+        newOverlays.reserveCapacity(NSScreen.screens.count)
         for screen in NSScreen.screens {
             let overlay = CaptureOverlayWindow(
                 screen: screen,
                 settings: settings,
-                handlesGlobalKeyEvents: overlayWindows.isEmpty,
+                handlesGlobalKeyEvents: newOverlays.isEmpty,
                 smartSelection: isAllInOne ? .screenshot : nil
             )
             overlay.onAreaSelected = { [weak self] rect, screen in
@@ -1250,18 +1255,24 @@ final class CaptureCoordinator {
                 self?.pendingSourceApplication = nil
                 self?.dismissOverlay()
             }
+            newOverlays.append(overlay)
+        }
+        if let preloadedSnapCandidates {
+            let excludedIDs = Set(
+                (freezeWindows + quickAccessExclusionWindows + newOverlays).map { CGWindowID($0.windowNumber) }
+            )
+            let filtered = preloadedSnapCandidates.filter { !excludedIDs.contains($0.id) }
+            for overlay in newOverlays {
+                overlay.setWindowSnapCandidates(filtered, animated: false)
+            }
+        }
+        for overlay in newOverlays {
             overlay.activate(mode: mode, makeKey: false, flush: false)
             overlayWindows.append(overlay)
         }
         CaptureOverlayWindow.focusOverlayUnderPointer(overlayWindows)
         CATransaction.commit()
         CATransaction.flush()
-
-        if isAllInOne {
-            CaptureOverlayWindow.attachWindowSnapCandidates(
-                to: overlayWindows, excluding: freezeWindows + quickAccessExclusionWindows
-            )
-        }
     }
 
     private func showFrozenAllInOneOverlay() {

@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import SwiftUI
 
 enum RecordingSelectionMode: CaseIterable, Equatable {
@@ -49,12 +50,26 @@ enum RecordingSelectionMode: CaseIterable, Equatable {
 }
 
 @MainActor
+@Observable
+private final class RecordingSelectionModeState {
+    var selectedMode: RecordingSelectionMode
+
+    init(selectedMode: RecordingSelectionMode) {
+        self.selectedMode = selectedMode
+    }
+}
+
+@MainActor
 final class RecordingSelectionModeWindow: NSPanel {
     private let onSelect: (RecordingSelectionMode) -> Void
     private let onCancel: () -> Void
     private let onHover: (Bool) -> Void
     private let canUseLastArea: Bool
-    private var selectedMode: RecordingSelectionMode
+    private let modeState: RecordingSelectionModeState
+    private var selectedMode: RecordingSelectionMode {
+        get { modeState.selectedMode }
+        set { modeState.selectedMode = newValue }
+    }
 
     init(
         screen: NSScreen,
@@ -68,7 +83,7 @@ final class RecordingSelectionModeWindow: NSPanel {
         self.onCancel = onCancel
         self.onHover = onHover
         self.canUseLastArea = canUseLastArea
-        self.selectedMode = selectedMode
+        self.modeState = RecordingSelectionModeState(selectedMode: selectedMode)
 
         let visible = screen.visibleFrame
         let size = NSSize(width: min(630, visible.width - 24), height: 48)
@@ -109,7 +124,6 @@ final class RecordingSelectionModeWindow: NSPanel {
 
     func setSelectedMode(_ mode: RecordingSelectionMode) {
         selectedMode = mode
-        updateContent()
     }
 
     override func keyDown(with event: NSEvent) {
@@ -142,7 +156,6 @@ final class RecordingSelectionModeWindow: NSPanel {
 
     private func selectMode(_ mode: RecordingSelectionMode) {
         selectedMode = mode
-        updateContent()
         onSelect(mode)
     }
 
@@ -156,7 +169,7 @@ final class RecordingSelectionModeWindow: NSPanel {
 
     private func makeContentView() -> NSView {
         let view = NSHostingView(rootView: RecordingSelectionModeRail(
-            selectedMode: selectedMode,
+            state: modeState,
             canUseLastArea: canUseLastArea,
             onSelect: { [weak self] mode in self?.selectMode(mode) }
         ))
@@ -169,15 +182,10 @@ final class RecordingSelectionModeWindow: NSPanel {
         ))
         return view
     }
-
-    private func updateContent() {
-        contentView = makeContentView()
-        makeFirstResponder(contentView)
-    }
 }
 
 private struct RecordingSelectionModeRail: View {
-    let selectedMode: RecordingSelectionMode
+    let state: RecordingSelectionModeState
     let canUseLastArea: Bool
     let onSelect: (RecordingSelectionMode) -> Void
 
@@ -193,7 +201,7 @@ private struct RecordingSelectionModeRail: View {
     private func modes(showTitle: Bool) -> some View {
         HStack(spacing: 4) {
             ForEach(RecordingSelectionMode.allCases, id: \.self) { mode in
-                let selected = selectedMode == mode
+                let selected = state.selectedMode == mode
                 let unavailable = mode == .lastArea && !canUseLastArea
                 Button { onSelect(mode) } label: {
                     HStack(spacing: 6) {

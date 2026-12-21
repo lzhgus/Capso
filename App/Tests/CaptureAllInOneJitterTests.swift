@@ -194,8 +194,85 @@ final class CaptureAllInOneJitterTests: XCTestCase {
             minSelectionSize: CGSize(width: 24, height: 24),
             activePreset: .freeform
         )
-        let fillAlpha = try XCTUnwrap(view.dimBackdropLayer.fillColor?.alpha)
-        XCTAssertEqual(fillAlpha, 0.38, accuracy: 0.001)
+        XCTAssertFalse(view.dimBackdropLayer is CAShapeLayer, "All-in-One dim backdrop must use 4 GPU strip CALayers")
+        XCTAssertEqual(view.dimBackdropStripLayers.count, 4)
+        for strip in view.dimBackdropStripLayers {
+            XCTAssertFalse(strip is CAShapeLayer)
+            let fillAlpha = try XCTUnwrap(strip.backgroundColor?.alpha)
+            XCTAssertEqual(fillAlpha, 0.38, accuracy: 0.001)
+            XCTAssertFalse(strip.isHidden)
+        }
+        // Moving selection without resizing must reuse the cached hollow shadowPath.
+        let initialShadowPath = try XCTUnwrap(view.selectionOuterBorderLayer.shadowPath)
+        view.setSelectionRect(CGRect(x: 140, y: 130, width: 200, height: 150))
+        XCTAssertTrue(view.selectionOuterBorderLayer.shadowPath === initialShadowPath)
+    }
+
+    func testDirectCanvasSyncDoesNotEmitCanvasGeometryObjectWillChange() throws {
+        let image1 = try makeImage(width: 400, height: 300)
+        let image2 = try makeImage(width: 420, height: 310)
+        let session = AllInOneAnnotationSession(sourceImage: image1, displayScale: 0.5)
+
+        var willChangeCount = 0
+        let cancellable = session.canvasGeometry.objectWillChange.sink { _ in
+            willChangeCount += 1
+        }
+        defer { cancellable.cancel() }
+
+        session.replaceSourceImage(image2, displayScale: 0.5, isLiveDrag: true, syncedCanvasDirectly: true)
+        XCTAssertEqual(willChangeCount, 0, "Direct canvas sync during live drag must not trigger SwiftUI objectWillChange")
+
+        session.replaceSourceImage(image1, displayScale: 0.5, isLiveDrag: false, syncedCanvasDirectly: false)
+        XCTAssertEqual(willChangeCount, 1, "Non-direct updates must still trigger canvasRefreshTrigger")
+    }
+
+    func testSelectionMouseMonitorsOnlyActiveWhenPassingThroughSelectionBody() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let frozenImage = try makeImage(width: Int(screen.frame.width), height: Int(screen.frame.height))
+        var activeMasks: [Int: NSEvent.EventTypeMask] = [:]
+        var nextToken = 1
+        let registrar = EventMonitorRegistrar(
+            addGlobal: { mask, _ in
+                let token = nextToken
+                nextToken += 1
+                activeMasks[token] = mask
+                return token
+            },
+            addLocal: { mask, _ in
+                let token = nextToken
+                nextToken += 1
+                activeMasks[token] = mask
+                return token
+            },
+            remove: { token in
+                if let id = token as? Int {
+                    activeMasks.removeValue(forKey: id)
+                }
+            }
+        )
+
+        let toolbar = CaptureAllInOneToolbarWindow(
+            selectionRect: CGRect(x: 100, y: 100, width: 200, height: 150),
+            screen: screen,
+            presets: [.freeform],
+            activePreset: .freeform,
+            frozenImage: frozenImage
+        )
+        toolbar.eventMonitorRegistrar = registrar
+        defer { toolbar.close() }
+
+        toolbar.show()
+        // Idle (no tool active): only the 3 keyboard monitors should be installed, no mouse monitors.
+        XCTAssertFalse(activeMasks.values.contains(where: { $0.contains(.mouseMoved) }))
+
+        // Activating a tool enables pass-through and installs global + local selection mouse monitors.
+        let session = try XCTUnwrap(toolbar.annotationOverlay?.session)
+        session.tapSlot(.shape)
+        XCTAssertEqual(activeMasks.values.filter { $0.contains(.mouseMoved) }.count, 2)
+
+        // Deactivating the tool uninstalls the selection mouse monitors.
+        session.deactivateTool()
+        XCTAssertFalse(activeMasks.values.contains(where: { $0.contains(.mouseMoved) }))
     }
 
     func testAllInOneSelectionOverlayBorderMatchesCaptureOverlayStyle() throws {

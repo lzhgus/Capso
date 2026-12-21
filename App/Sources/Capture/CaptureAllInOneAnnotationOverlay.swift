@@ -254,10 +254,18 @@ final class CaptureAllInOneAnnotationOverlay {
         let newCanvasFrame = canvasFrame(for: selectionRect)
         if let canvasWindow {
             if !Self.framesApproximatelyEqual(canvasWindow.frame, newCanvasFrame, tolerance: 0.01) {
-                canvasWindow.setFrame(newCanvasFrame, display: false)
+                let sizeUnchanged = abs(canvasWindow.frame.width - newCanvasFrame.width) <= 0.01
+                    && abs(canvasWindow.frame.height - newCanvasFrame.height) <= 0.01
+                if sizeUnchanged {
+                    canvasWindow.setFrameOrigin(newCanvasFrame.origin)
+                } else {
+                    canvasWindow.setFrame(newCanvasFrame, display: false)
+                }
             }
             canvasView?.syncSourceImageAndZoom(sourceImage, zoomScale: newScale)
-            canvasWindow.displayIfNeeded()
+            if !isLiveDrag {
+                canvasWindow.displayIfNeeded()
+            }
         }
 
         if shouldRepositionToolbar {
@@ -705,8 +713,11 @@ private final class AllInOneAnnotationToolbarHostingView<Content: View>: NSHosti
 /// does not invalidate `AllInOneUnifiedToolbarView`.
 @MainActor
 final class AllInOneCanvasGeometryState: ObservableObject {
-    @Published var sourceImage: CGImage
-    @Published var displayScale: CGFloat
+    /// Stored non-published so direct AppKit live-drag updates (`syncedCanvasDirectly == true`)
+    /// do not fire `objectWillChange` and force redundant SwiftUI body diffs at 60-120Hz.
+    /// SwiftUI updates are driven explicitly via `canvasRefreshTrigger`.
+    var sourceImage: CGImage
+    var displayScale: CGFloat
     @Published var textRegions: [CGRect] = []
     @Published var canvasRefreshTrigger = 0
 
@@ -751,7 +762,10 @@ final class AllInOneAnnotationSession: ObservableObject {
 
     var sourceImage: CGImage {
         get { canvasGeometry.sourceImage }
-        set { canvasGeometry.sourceImage = newValue }
+        set {
+            canvasGeometry.sourceImage = newValue
+            canvasGeometry.canvasRefreshTrigger &+= 1
+        }
     }
 
     var displayScale: CGFloat {
@@ -759,6 +773,7 @@ final class AllInOneAnnotationSession: ObservableObject {
         set {
             if abs(canvasGeometry.displayScale - newValue) > 1e-6 {
                 canvasGeometry.displayScale = newValue
+                canvasGeometry.canvasRefreshTrigger &+= 1
             }
         }
     }

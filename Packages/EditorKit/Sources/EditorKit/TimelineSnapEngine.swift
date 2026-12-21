@@ -52,6 +52,119 @@ public enum TimelineSnapEngine {
         return targets
     }
 
+    /// Collects and sorts all snap targets ascending so drag operations can cache the sorted
+    /// array once at drag start and query in O(log N) per drag tick.
+    public static func collectSortedTargets(
+        project: RecordingProject,
+        playheadTime: TimeInterval,
+        excludingID: UUID? = nil
+    ) -> [TimeInterval] {
+        var targets = collectTargets(
+            project: project,
+            playheadTime: playheadTime,
+            excludingID: excludingID
+        )
+        targets.sort()
+        return targets
+    }
+
+    /// Snaps `candidateTime` against an ascending-sorted target array in O(log N).
+    public static func snap(
+        time candidateTime: TimeInterval,
+        sortedTargets: [TimeInterval],
+        duration: TimeInterval,
+        trackWidth: Double,
+        thresholdPoints: Double = defaultThresholdPoints
+    ) -> SnapResult {
+        guard !sortedTargets.isEmpty, duration > 0, trackWidth > 0, thresholdPoints > 0 else {
+            return SnapResult(time: candidateTime, snappedTo: nil)
+        }
+
+        let timeThreshold = (thresholdPoints / trackWidth) * duration
+        // Binary search for first element >= candidateTime.
+        var lo = 0
+        var hi = sortedTargets.count
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if sortedTargets[mid] < candidateTime {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+
+        var bestTarget: TimeInterval?
+        var bestDistance = timeThreshold
+        if lo > 0 {
+            let left = sortedTargets[lo - 1]
+            let dist = abs(candidateTime - left)
+            if dist <= bestDistance {
+                bestDistance = dist
+                bestTarget = left
+            }
+        }
+        if lo < sortedTargets.count {
+            let right = sortedTargets[lo]
+            let dist = abs(candidateTime - right)
+            if dist <= bestDistance {
+                bestDistance = dist
+                bestTarget = right
+            }
+        }
+
+        if let bestTarget {
+            return SnapResult(time: bestTarget, snappedTo: bestTarget)
+        }
+        return SnapResult(time: candidateTime, snappedTo: nil)
+    }
+
+    /// Snaps a moving segment's start or end edge against an ascending-sorted target array in O(log N).
+    public static func snapMovingSegment(
+        proposedStart: TimeInterval,
+        segmentDuration: TimeInterval,
+        sortedTargets: [TimeInterval],
+        timelineDuration: TimeInterval,
+        trackWidth: Double,
+        thresholdPoints: Double = defaultThresholdPoints
+    ) -> SnapResult {
+        let clampedStart = max(0, min(timelineDuration - segmentDuration, proposedStart))
+        let startSnap = snap(
+            time: clampedStart,
+            sortedTargets: sortedTargets,
+            duration: timelineDuration,
+            trackWidth: trackWidth,
+            thresholdPoints: thresholdPoints
+        )
+        let endSnap = snap(
+            time: clampedStart + segmentDuration,
+            sortedTargets: sortedTargets,
+            duration: timelineDuration,
+            trackWidth: trackWidth,
+            thresholdPoints: thresholdPoints
+        )
+
+        switch (startSnap.snappedTo, endSnap.snappedTo) {
+        case (let s?, let e?):
+            let startDelta = abs(clampedStart - s)
+            let endDelta = abs((clampedStart + segmentDuration) - e)
+            if startDelta <= endDelta {
+                let finalStart = max(0, min(timelineDuration - segmentDuration, s))
+                return SnapResult(time: finalStart, snappedTo: s)
+            } else {
+                let finalStart = max(0, min(timelineDuration - segmentDuration, e - segmentDuration))
+                return SnapResult(time: finalStart, snappedTo: e)
+            }
+        case (let s?, nil):
+            let finalStart = max(0, min(timelineDuration - segmentDuration, s))
+            return SnapResult(time: finalStart, snappedTo: s)
+        case (nil, let e?):
+            let finalStart = max(0, min(timelineDuration - segmentDuration, e - segmentDuration))
+            return SnapResult(time: finalStart, snappedTo: e)
+        case (nil, nil):
+            return SnapResult(time: clampedStart, snappedTo: nil)
+        }
+    }
+
     /// Snaps `candidateTime` to the nearest target within `thresholdPoints` pixels on a track of width `trackWidth`.
     public static func snap(
         time candidateTime: TimeInterval,

@@ -323,4 +323,47 @@ struct EditorPerformanceFixesTests {
         #expect(compositor.debugFrameRect == layout.frameRect)
         #expect(compositor.debugCroppedSourceRect == layout.croppedSourceRect)
     }
+
+    @Test("TimelineSnapEngine binary-search sorted snapping matches unsorted scan")
+    func timelineSnapEngineSortedBinarySearchParity() {
+        var project = RecordingProject(
+            sourceVideoURL: URL(fileURLWithPath: "/tmp/snap.mov"),
+            videoDuration: 30.0,
+            videoSize: CGSize(width: 1920, height: 1080),
+            recordingAreaSize: CGSize(width: 1920, height: 1080)
+        )
+        project.markers = [
+            RecordingMarker(time: 4.5),
+            RecordingMarker(time: 12.25),
+            RecordingMarker(time: 21.0),
+        ]
+        project.trimRegions = [TrimRegion(startTime: 8.0, endTime: 10.0)]
+        project.speedSegments = [SpeedSegment(startTime: 15.0, endTime: 18.0, rate: 2.0)]
+
+        let unsorted = TimelineSnapEngine.collectTargets(project: project, playheadTime: 6.0)
+        let sorted = TimelineSnapEngine.collectSortedTargets(project: project, playheadTime: 6.0)
+        #expect(sorted == unsorted.sorted())
+
+        for probe in stride(from: 0.0, through: 30.0, by: 0.13) {
+            let expected = TimelineSnapEngine.snap(time: probe, targets: unsorted, duration: 30.0, trackWidth: 600)
+            let actual = TimelineSnapEngine.snap(time: probe, sortedTargets: sorted, duration: 30.0, trackWidth: 600)
+            #expect(actual == expected)
+
+            let expectedMove = TimelineSnapEngine.snapMovingSegment(
+                proposedStart: probe,
+                segmentDuration: 2.0,
+                targets: unsorted,
+                timelineDuration: 30.0,
+                trackWidth: 600
+            )
+            let actualMove = TimelineSnapEngine.snapMovingSegment(
+                proposedStart: probe,
+                segmentDuration: 2.0,
+                sortedTargets: sorted,
+                timelineDuration: 30.0,
+                trackWidth: 600
+            )
+            #expect(actualMove == expectedMove)
+        }
+    }
 }

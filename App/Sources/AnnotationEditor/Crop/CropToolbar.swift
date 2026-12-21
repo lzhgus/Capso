@@ -192,8 +192,14 @@ struct CropToolbar: View {
     }
 
     private func syncDrafts() {
-        widthDraft = "\(Int(cropRect.width))"
-        heightDraft = "\(Int(cropRect.height))"
+        let nextWidth = "\(Int(cropRect.width))"
+        let nextHeight = "\(Int(cropRect.height))"
+        if widthDraft != nextWidth {
+            widthDraft = nextWidth
+        }
+        if heightDraft != nextHeight {
+            heightDraft = nextHeight
+        }
     }
 
     private func activeRatio() -> CGFloat? {

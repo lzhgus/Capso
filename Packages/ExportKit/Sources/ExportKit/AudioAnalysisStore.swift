@@ -665,12 +665,13 @@ public actor AudioAnalysisStore {
         guard resolvedDuration > 0 else { return nil }
         try Task.checkCancellation()
 
-        let buckets = try await runDetachedCancellable {
+        let buckets = try await runDetachedCancellable { flag in
             try AudioMixHelper.extractMicrophoneRMSBuckets(
                 asset: assetBox.asset,
                 track: trackBox.track,
                 duration: resolvedDuration,
                 bucketCount: bucketCount,
+                cancellationFlag: flag,
                 onSampleBufferRead: onSampleBufferRead
             )
         }
@@ -760,12 +761,13 @@ public actor AudioAnalysisStore {
                             try await self.acquireReaderPermit()
                             do {
                                 try Task.checkCancellation()
-                                let measured = try await Self.runDetachedCancellable {
+                                let measured = try await Self.runDetachedCancellable { flag in
                                     try AudioMixHelper.measurePreMixLoudness(
                                         asset: context.asset,
                                         audioTracks: context.tracks,
                                         audioMix: context.audioMix,
                                         preGain: context.preGain,
+                                        cancellationFlag: flag,
                                         onSampleBufferRead: onLoudnessSampleBufferRead
                                     )
                                 }
@@ -864,22 +866,12 @@ public actor AudioAnalysisStore {
 
     // MARK: - Helpers
 
-    /// Runs a synchronous blocking PCM operation in a detached task while explicitly propagating
-    /// outer task cancellation into the detached task handle via `withTaskCancellationHandler`.
+    /// Runs a synchronous blocking PCM operation on the bounded dedicated GCD audio executor
+    /// (avoiding Swift cooperative thread-pool starvation) with full task cancellation propagation.
     private nonisolated static func runDetachedCancellable<T: Sendable>(
-        priority: TaskPriority = .userInitiated,
-        _ operation: @escaping @Sendable () throws -> T
+        _ operation: @escaping @Sendable (ExportCancellationFlag) throws -> T
     ) async throws -> T {
-        try Task.checkCancellation()
-        let detached = Task.detached(priority: priority) {
-            try Task.checkCancellation()
-            return try operation()
-        }
-        return try await withTaskCancellationHandler {
-            try await detached.value
-        } onCancel: {
-            detached.cancel()
-        }
+        try await ExportBlockingExecutor.audio.run(operation)
     }
 
     private nonisolated static func quantizedMilli(_ value: Double, fallback: Double) -> Int {

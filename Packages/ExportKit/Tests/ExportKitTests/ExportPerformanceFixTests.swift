@@ -539,4 +539,67 @@ struct ExportPerformanceFixTests {
         )
         return (pixel[0], pixel[1], pixel[2], pixel[3])
     }
+
+    @Test("ExportBlockingExecutor enforces max concurrency and cancels queued waiters without leaking permits")
+    func blockingExecutorCapsConcurrencyAndCancelsQueuedWaiters() async throws {
+        let executor = ExportBlockingExecutor(maxConcurrentOperations: 2, queueLabel: "test.export.blocking")
+        let twoRunning = DispatchSemaphore(value: 0)
+        let releaseActive = DispatchSemaphore(value: 0)
+        let activeCount = OSAllocatedUnfairLock(initialState: 0)
+
+        let t1 = Task {
+            try await executor.run { _ in
+                let count = activeCount.withLock { c -> Int in
+                    c += 1
+                    return c
+                }
+                if count == 2 { twoRunning.signal() }
+                _ = releaseActive.wait(timeout: .now() + 2.0)
+                activeCount.withLock { $0 -= 1 }
+                return 1
+            }
+        }
+        let t2 = Task {
+            try await executor.run { _ in
+                let count = activeCount.withLock { c -> Int in
+                    c += 1
+                    return c
+                }
+                if count == 2 { twoRunning.signal() }
+                _ = releaseActive.wait(timeout: .now() + 2.0)
+                activeCount.withLock { $0 -= 1 }
+                return 2
+            }
+        }
+
+        let deadline = ContinuousClock.now + .seconds(2)
+        while activeCount.withLock({ $0 < 2 }), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(activeCount.withLock { $0 == 2 })
+
+        let queued = Task {
+            try await executor.run { _ in 3 }
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        queued.cancel()
+
+        do {
+            _ = try await queued.value
+            Issue.record("Expected queued ExportBlockingExecutor waiter to throw CancellationError")
+        } catch {
+            #expect(error is CancellationError)
+        }
+
+        releaseActive.signal()
+        releaseActive.signal()
+        #expect(try await t1.value == 1)
+        #expect(try await t2.value == 2)
+
+        // Subsequent operations must acquire permits cleanly without deadlocking.
+        #expect(try await executor.run { _ in 42 } == 42)
+        let stats = await executor.stats()
+        #expect(stats.activeOperations == 0)
+        #expect(stats.peakConcurrentOperations == 2)
+    }
 }

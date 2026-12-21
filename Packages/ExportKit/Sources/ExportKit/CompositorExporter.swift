@@ -512,8 +512,12 @@ public enum CompositorExporter {
         }
         writer.shouldOptimizeForNetworkUse = true
 
-        let nominalFPS = built.nominalFrameRate.isFinite ? Double(built.nominalFrameRate) : 30.0
-        let effectiveFPS = max(30.0, min(60.0, nominalFPS))
+        let nominalFPS = (built.nominalFrameRate.isFinite && built.nominalFrameRate > 0)
+            ? Double(built.nominalFrameRate)
+            : 30.0
+        // Avoid forcing 15-24fps recordings up to 30fps, while keeping sparse VFR static-screen
+        // captures (< 15fps nominal) at 30fps so animated HTML overlays still render smoothly.
+        let effectiveFPS = nominalFPS >= 15.0 ? min(60.0, nominalFPS) : 30.0
         let clampedFPS = max(1, Int32(effectiveFPS.rounded(.up)))
         let videoOutput = try await makeUprightVideoReaderOutput(
             for: built,
@@ -626,9 +630,15 @@ public enum CompositorExporter {
 
                 // Async video compositor + event-driven bounded writer feeder.
                 group.addTask {
-                    var frameSampler = VideoFrameSampler(
-                        output: videoOutputBox.value,
-                        readerLock: readerLock
+                    final class SamplerHolder: @unchecked Sendable {
+                        var sampler: VideoFrameSampler
+                        init(_ sampler: VideoFrameSampler) { self.sampler = sampler }
+                    }
+                    let samplerHolder = SamplerHolder(
+                        VideoFrameSampler(
+                            output: videoOutputBox.value,
+                            readerLock: readerLock
+                        )
                     )
                     var frameIndex: Int64 = 0
                     while true {
@@ -636,7 +646,16 @@ public enum CompositorExporter {
                         let pts = CMTime(value: frameIndex, timescale: CMTimeScale(clampedFPS))
                         let outputTimeSec = pts.seconds
                         let withinDuration = frameIndex == 0 || outputTimeSec < totalDuration - 1e-4
-                        guard withinDuration, let srcPixelBuffer = frameSampler.pixelBuffer(at: outputTimeSec) else {
+                        guard withinDuration else { break }
+
+                        let srcBufferBox: UncheckedSendableBox<CVPixelBuffer>? = try await ExportBlockingExecutor.media.run { flag in
+                            try flag.checkCancellation()
+                            guard let pb = samplerHolder.sampler.pixelBuffer(at: outputTimeSec) else {
+                                return nil
+                            }
+                            return UncheckedSendableBox(pb)
+                        }
+                        guard let srcBufferBox else {
                             break
                         }
                         frameIndex += 1
@@ -651,39 +670,44 @@ public enum CompositorExporter {
                             canvasSize: compositor.logicalOutputSize,
                             rasterizer: htmlRasterizer
                         )
+                        let overlayPairs = overlays.map { (UncheckedSendableBox($0.image), $0.rect) }
 
-                        let renderedBuffer = try autoreleasepool { () -> CVPixelBuffer in
-                            let srcCI = CIImage(cvPixelBuffer: srcPixelBuffer)
-                            let baseComposed = composeBaseFrame(
-                                sourceImage: srcCI,
-                                sourceDisplaySize: sourceDisplaySize,
-                                sourceTime: sourceTimeSec,
-                                compositor: compositor,
-                                cursorTimeline: cursorTimeline,
-                                zoomInterpolator: zoomInterpolator,
-                                effects: effects,
-                                subtitleIndex: subtitleIndex,
-                                subtitleStyle: subtitleStyle,
-                                htmlOverlays: overlays.map { ($0.image, $0.rect) },
-                                cursorImage: cursorImage.image,
-                                cursorOverlayProvider: cursorOverlayProvider
-                            )
-                            let finalCI = fitImage(baseComposed, to: outSize)
-                            let dstBuffer = try allocatePixelBuffer(
-                                from: adaptorBox.value.pixelBufferPool,
-                                size: outSize
-                            )
-                            ciContextBox.value.render(
-                                finalCI,
-                                to: dstBuffer,
-                                bounds: outputRect,
-                                colorSpace: colorSpace
-                            )
-                            return dstBuffer
+                        let renderedBufferBox: UncheckedSendableBox<CVPixelBuffer> = try await ExportBlockingExecutor.media.run { flag in
+                            try flag.checkCancellation()
+                            let dst = try autoreleasepool { () -> CVPixelBuffer in
+                                let srcCI = CIImage(cvPixelBuffer: srcBufferBox.value)
+                                let baseComposed = composeBaseFrame(
+                                    sourceImage: srcCI,
+                                    sourceDisplaySize: sourceDisplaySize,
+                                    sourceTime: sourceTimeSec,
+                                    compositor: compositor,
+                                    cursorTimeline: cursorTimeline,
+                                    zoomInterpolator: zoomInterpolator,
+                                    effects: effects,
+                                    subtitleIndex: subtitleIndex,
+                                    subtitleStyle: subtitleStyle,
+                                    htmlOverlays: overlayPairs.map { ($0.0.value, $0.1) },
+                                    cursorImage: cursorImage.image,
+                                    cursorOverlayProvider: cursorOverlayProvider
+                                )
+                                let finalCI = fitImage(baseComposed, to: outSize)
+                                let dstBuffer = try allocatePixelBuffer(
+                                    from: adaptorBox.value.pixelBufferPool,
+                                    size: outSize
+                                )
+                                ciContextBox.value.render(
+                                    finalCI,
+                                    to: dstBuffer,
+                                    bounds: outputRect,
+                                    colorSpace: colorSpace
+                                )
+                                return dstBuffer
+                            }
+                            return UncheckedSendableBox(dst)
                         }
 
                         try await videoFeeder.enqueue(
-                            SendablePixelBufferFrame(pixelBuffer: renderedBuffer, pts: pts)
+                            SendablePixelBufferFrame(pixelBuffer: renderedBufferBox.value, pts: pts)
                         )
 
                         tracker.reportPTS(
@@ -812,24 +836,34 @@ public enum CompositorExporter {
         let staging = try ExportStagingFile.prepare(for: destination, fallbackExtension: "gif")
         defer { staging.cleanup() }
 
-        let ciContext = makeExportCIContext()
+        let ciContextBox = UncheckedSendableBox(makeExportCIContext())
         let sRGB = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         let sourceDisplaySize = built.orientedSize
         let outSize = plan.targetSize
         let outputRect = CGRect(origin: .zero, size: outSize)
-        let pixelBufferPool = makePixelBufferPool(size: outSize)
+        let pixelBufferPoolBox = UncheckedSendableBox(makePixelBufferPool(size: outSize))
         let timelineMap = built.timelineMap
+
+        final class GIFPipelineState: @unchecked Sendable {
+            var gifWriter: GIFFrameWriter
+            var frameSampler: VideoFrameSampler
+            init(gifWriter: GIFFrameWriter, frameSampler: VideoFrameSampler) {
+                self.gifWriter = gifWriter
+                self.frameSampler = frameSampler
+            }
+        }
 
         // Keep GIFFrameWriter / CGImageDestination strictly scoped so all retained standalone
         // RGBA8 frame buffers are freed immediately after finalize returns (before staging.commit).
-        var gifWriter = try GIFFrameWriter(
-            url: staging.stagingURL,
-            plan: plan,
-            totalSeconds: totalSeconds
+        let pipelineState = GIFPipelineState(
+            gifWriter: try GIFFrameWriter(
+                url: staging.stagingURL,
+                plan: plan,
+                totalSeconds: totalSeconds
+            ),
+            frameSampler: VideoFrameSampler(output: videoOutput)
         )
-        defer { gifWriter.discard() }
-
-        var frameSampler = VideoFrameSampler(output: videoOutput)
+        defer { pipelineState.gifWriter.discard() }
 
         tracker.report(stage: .compositing, fraction: 0.08, forceEmit: true)
 
@@ -847,7 +881,15 @@ public enum CompositorExporter {
                 if sampleIndex > 0 && pts >= totalSeconds - 1e-4 {
                     break
                 }
-                guard let srcPixelBuffer = frameSampler.pixelBuffer(at: pts) else {
+
+                let srcBufferBox: UncheckedSendableBox<CVPixelBuffer>? = try await ExportBlockingExecutor.media.run { flag in
+                    try flag.checkCancellation()
+                    guard let pb = pipelineState.frameSampler.pixelBuffer(at: pts) else {
+                        return nil
+                    }
+                    return UncheckedSendableBox(pb)
+                }
+                guard let srcBufferBox else {
                     break
                 }
 
@@ -859,37 +901,42 @@ public enum CompositorExporter {
                     canvasSize: compositor.logicalOutputSize,
                     rasterizer: htmlRasterizer
                 )
+                let overlayPairs = overlays.map { (UncheckedSendableBox($0.image), $0.rect) }
 
-                // Render into a pooled target-sized CVPixelBuffer and immediately copy out a
-                // standalone malloc-backed RGBA8 CGImage so the pool buffer is recycled at once.
-                let cgImage: CGImage? = try autoreleasepool {
-                    let srcCI = CIImage(cvPixelBuffer: srcPixelBuffer)
-                    let baseComposed = composeBaseFrame(
-                        sourceImage: srcCI,
-                        sourceDisplaySize: sourceDisplaySize,
-                        sourceTime: sourceTimeSec,
-                        compositor: compositor,
-                        cursorTimeline: cursorTimeline,
-                        zoomInterpolator: zoomInterpolator,
-                        effects: effects,
-                        subtitleIndex: subtitleIndex,
-                        subtitleStyle: subtitleStyle,
-                        htmlOverlays: overlays.map { ($0.image, $0.rect) },
-                        cursorImage: cursorImage.image,
-                        cursorOverlayProvider: cursorOverlayProvider
-                    )
-                    let finalCI = fitImage(baseComposed, to: outSize)
-                    let dstBuffer = try allocatePixelBuffer(from: pixelBufferPool, size: outSize)
-                    ciContext.render(finalCI, to: dstBuffer, bounds: outputRect, colorSpace: sRGB)
-                    return GIFExporter.makeStandaloneCGImage(
-                        from: dstBuffer,
-                        targetSize: plan.targetSize,
-                        colorSpace: sRGB
-                    )
+                // Offload CoreImage render + vImage RGBA copy + GIF frame append onto the
+                // bounded GCD media executor so Swift's cooperative pool is never starved.
+                let keepGoing: Bool = try await ExportBlockingExecutor.media.run { flag in
+                    try flag.checkCancellation()
+                    let cgImage: CGImage? = try autoreleasepool {
+                        let srcCI = CIImage(cvPixelBuffer: srcBufferBox.value)
+                        let baseComposed = composeBaseFrame(
+                            sourceImage: srcCI,
+                            sourceDisplaySize: sourceDisplaySize,
+                            sourceTime: sourceTimeSec,
+                            compositor: compositor,
+                            cursorTimeline: cursorTimeline,
+                            zoomInterpolator: zoomInterpolator,
+                            effects: effects,
+                            subtitleIndex: subtitleIndex,
+                            subtitleStyle: subtitleStyle,
+                            htmlOverlays: overlayPairs.map { ($0.0.value, $0.1) },
+                            cursorImage: cursorImage.image,
+                            cursorOverlayProvider: cursorOverlayProvider
+                        )
+                        let finalCI = fitImage(baseComposed, to: outSize)
+                        let dstBuffer = try allocatePixelBuffer(from: pixelBufferPoolBox.value, size: outSize)
+                        ciContextBox.value.render(finalCI, to: dstBuffer, bounds: outputRect, colorSpace: sRGB)
+                        return GIFExporter.makeStandaloneCGImage(
+                            from: dstBuffer,
+                            targetSize: plan.targetSize,
+                            colorSpace: sRGB
+                        )
+                    }
+                    guard let cgImage else { return true }
+                    return pipelineState.gifWriter.append(cgImage, at: pts)
                 }
 
-                guard let cgImage else { continue }
-                if !gifWriter.append(cgImage, at: pts) {
+                if !keepGoing {
                     break
                 }
 
@@ -916,8 +963,14 @@ public enum CompositorExporter {
             reader.cancelReading()
         }
 
-        try gifWriter.finalize {
-            tracker.report(stage: .finalizing, fraction: 0.98)
+        do {
+            try await ExportBlockingExecutor.media.run { flag in
+                try pipelineState.gifWriter.finalize(cancellationFlag: flag) {
+                    tracker.report(stage: .finalizing, fraction: 0.98)
+                }
+            }
+        } catch is CancellationError {
+            throw ExportError.cancelled
         }
 
         if Task.isCancelled {

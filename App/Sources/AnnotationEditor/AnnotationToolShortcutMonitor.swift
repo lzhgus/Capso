@@ -39,9 +39,32 @@ private struct AnnotationToolShortcutMonitor: NSViewRepresentable {
         var currentTool: Binding<AnnotationTool>?
         var isEnabled = true
         var shouldHandleWindow: ((NSWindow) -> Bool)?
+        private let settings = AppSettings()
+        private var cachedCenterLockShortcut: SquareCenterLockShortcut
+        private nonisolated(unsafe) var defaultsObserver: NSObjectProtocol?
         nonisolated(unsafe) private var monitor: Any?
 
+        init() {
+            self.cachedCenterLockShortcut = settings.squareCenterLockShortcut
+            defaultsObserver = NotificationCenter.default.addObserver(
+                forName: UserDefaults.didChangeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    let updated = self.settings.squareCenterLockShortcut
+                    if self.cachedCenterLockShortcut != updated {
+                        self.cachedCenterLockShortcut = updated
+                    }
+                }
+            }
+        }
+
         deinit {
+            if let defaultsObserver {
+                NotificationCenter.default.removeObserver(defaultsObserver)
+            }
             if let monitor {
                 NSEvent.removeMonitor(monitor)
             }
@@ -75,7 +98,7 @@ private struct AnnotationToolShortcutMonitor: NSViewRepresentable {
                     for: key,
                     keyCode: event.keyCode,
                     shiftHeld: event.modifierFlags.contains(.shift),
-                    centerLockShortcut: AppSettings().squareCenterLockShortcut
+                    centerLockShortcut: cachedCenterLockShortcut
                   ) else {
                 return event
             }

@@ -38,8 +38,8 @@ final class CropTransformCoordinator {
     typealias ImageTransformer = @Sendable (CGImage, CropImageTransform) async -> CGImage?
 
     private(set) var isTransformingImage: Bool = false
-    private(set) var transformGeneration: Int = 0
-    private(set) var cropEditRevision: Int = 0
+    @ObservationIgnored private(set) var transformGeneration: Int = 0
+    @ObservationIgnored private(set) var cropEditRevision: Int = 0
 
     @ObservationIgnored private let imageTransformer: ImageTransformer
     @ObservationIgnored private var transformTask: Task<Void, Never>?
@@ -312,9 +312,6 @@ struct CropEditorView: View {
                 .onChange(of: cropRect) { _, _ in
                     if !isApplyingTransform {
                         transformCoordinator.recordUserCropEdit()
-                    }
-                    if !resizeOutputEnabled {
-                        syncOutputDraftsToCrop()
                     }
                 }
             }

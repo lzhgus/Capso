@@ -34,8 +34,9 @@ public final class CursorOverlayProvider: Sendable {
     private let releases: [TimeInterval]
     /// Pauses in pointer activity long enough to hide the cursor, as (last activity, next activity).
     private let idleGaps: [(start: TimeInterval, end: TimeInterval)]
-    /// Pre-rendered high-resolution CGImage when `styleConfig.pointerStyle != .classic`.
+    /// Pre-rendered high-resolution CGImage and cached CIImage when `styleConfig.pointerStyle != .classic`.
     private let themedCursorCGImage: CGImage?
+    private let themedCursorCIImage: CIImage?
 
     /// - Parameters:
     ///   - events: Raw cursor telemetry events (sorted if needed).
@@ -108,13 +109,15 @@ public final class CursorOverlayProvider: Sendable {
             self.idleGaps = []
         }
 
-        self.themedCursorCGImage = styleConfig.pointerStyle == .classic
+        let renderedCGImage = styleConfig.pointerStyle == .classic
             ? nil
             : Self.renderPointerCGImage(
                 style: styleConfig.pointerStyle,
                 pixelSize: Int(Self.themedCursorRenderSize),
                 accentColor: styleConfig.clickRippleColor
             )
+        self.themedCursorCGImage = renderedCGImage
+        self.themedCursorCIImage = renderedCGImage.map { CIImage(cgImage: $0) }
     }
 
     private init(
@@ -122,13 +125,15 @@ public final class CursorOverlayProvider: Sendable {
         releases: [TimeInterval],
         idleGaps: [(start: TimeInterval, end: TimeInterval)],
         styleConfig: CursorStyleConfig,
-        themedCursorCGImage: CGImage?
+        themedCursorCGImage: CGImage?,
+        themedCursorCIImage: CIImage?
     ) {
         self.clicks = clicks
         self.releases = releases
         self.idleGaps = idleGaps
         self.styleConfig = styleConfig
         self.themedCursorCGImage = themedCursorCGImage
+        self.themedCursorCIImage = themedCursorCIImage
     }
 
     /// Returns a provider with updated `hidesIdleCursor`, reusing previously extracted
@@ -143,7 +148,8 @@ public final class CursorOverlayProvider: Sendable {
                 releases: releases,
                 idleGaps: [],
                 styleConfig: styleConfig,
-                themedCursorCGImage: themedCursorCGImage
+                themedCursorCGImage: themedCursorCGImage,
+                themedCursorCIImage: themedCursorCIImage
             )
         }
         return CursorOverlayProvider(
@@ -151,32 +157,38 @@ public final class CursorOverlayProvider: Sendable {
             releases: releases,
             idleGaps: Self.computeIdleGaps(fromSortedEvents: sortedEvents),
             styleConfig: styleConfig,
-            themedCursorCGImage: themedCursorCGImage
+            themedCursorCGImage: themedCursorCGImage,
+            themedCursorCIImage: themedCursorCIImage
         )
     }
 
     /// Returns a provider with updated `styleConfig`, reusing all click, release, and idle timelines.
     public func updatingStyleConfig(_ newStyleConfig: CursorStyleConfig) -> CursorOverlayProvider {
         let nextCGImage: CGImage?
+        let nextCIImage: CIImage?
         if newStyleConfig.pointerStyle == .classic {
             nextCGImage = nil
+            nextCIImage = nil
         } else if newStyleConfig.pointerStyle == styleConfig.pointerStyle
                     && newStyleConfig.clickRippleColor == styleConfig.clickRippleColor,
                   let existing = themedCursorCGImage {
             nextCGImage = existing
+            nextCIImage = themedCursorCIImage ?? CIImage(cgImage: existing)
         } else {
             nextCGImage = Self.renderPointerCGImage(
                 style: newStyleConfig.pointerStyle,
                 pixelSize: Int(Self.themedCursorRenderSize),
                 accentColor: newStyleConfig.clickRippleColor
             )
+            nextCIImage = nextCGImage.map { CIImage(cgImage: $0) }
         }
         return CursorOverlayProvider(
             clicks: clicks,
             releases: releases,
             idleGaps: idleGaps,
             styleConfig: newStyleConfig,
-            themedCursorCGImage: nextCGImage
+            themedCursorCGImage: nextCGImage,
+            themedCursorCIImage: nextCIImage
         )
     }
 
@@ -315,10 +327,10 @@ public final class CursorOverlayProvider: Sendable {
 
     /// Renders a pointer `CIImage` matching this provider's `styleConfig.pointerStyle`.
     public func pointerImage(pointSize: CGFloat = 32) -> CIImage {
-        if let cgImage = themedCursorCGImage {
+        if let cgImage = themedCursorCGImage, let ciImage = themedCursorCIImage {
             let clampedSize = max(8, pointSize)
             let scale = clampedSize / CGFloat(cgImage.width)
-            return CIImage(cgImage: cgImage)
+            return ciImage
                 .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
         }
         return Self.renderPointerImage(

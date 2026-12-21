@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import CoreGraphics
 @preconcurrency import ScreenCaptureKit
@@ -50,41 +51,136 @@ public struct DisplayInfo: Identifiable, Sendable {
 }
 
 public enum ContentEnumerator {
-    public static func windows() async throws -> [WindowInfo] {
-        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-        let myBundleID = Bundle.main.bundleIdentifier
-        let candidates = content.windows
-            .filter { window in
-                let trimmedTitle = window.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let appName = window.owningApplication?.applicationName ?? ""
-
-                return isCaptureCandidate(
-                    frame: window.frame,
-                    isOnScreen: window.isOnScreen,
-                    title: trimmedTitle,
-                    appName: appName,
-                    appBundleIdentifier: window.owningApplication?.bundleIdentifier,
-                    hasOwningApplication: window.owningApplication != nil,
-                    windowLayer: window.windowLayer,
-                    isOwnAppWindow: window.owningApplication?.bundleIdentifier == myBundleID
-                )
-            }
-            .map { WindowInfo(from: $0) }
-        return orderedFrontToBack(candidates, id: \.id, zOrder: currentZOrder())
+    struct RunningApplicationMetadata: Sendable {
+        let bundleIdentifier: String?
+        let localizedName: String?
     }
 
-    /// `SCShareableContent.windows` is not guaranteed to be in z-order, so
-    /// hit testing against it can pick a window hidden behind the frontmost
-    /// one. `CGWindowListCopyWindowInfo` returns on-screen windows
-    /// front-to-back; use it as the authoritative stacking order.
-    private static func currentZOrder() -> [CGWindowID] {
+    /// Fast (~1-3ms) front-to-back window discovery backed directly by
+    /// `CGWindowListCopyWindowInfo` + `NSRunningApplication`, avoiding the
+    /// 150-500ms+ `SCShareableContent` XPC round-trip during hover/focus.
+    /// `SCShareableContent` is reserved for actual capture after selection.
+    public static func windowsSnapshot() -> [WindowInfo] {
         guard let list = CGWindowListCopyWindowInfo(
             [.optionOnScreenOnly, .excludeDesktopElements],
             kCGNullWindowID
         ) as? [[String: Any]] else {
             return []
         }
-        return list.compactMap { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value }
+        return windows(
+            from: list,
+            runningAppForPID: { pid in
+                guard let app = NSRunningApplication(processIdentifier: pid) else { return nil }
+                return RunningApplicationMetadata(
+                    bundleIdentifier: app.bundleIdentifier,
+                    localizedName: app.localizedName
+                )
+            },
+            ownBundleIdentifier: Bundle.main.bundleIdentifier,
+            ownPID: ProcessInfo.processInfo.processIdentifier
+        )
+    }
+
+    public static func windows() async throws -> [WindowInfo] {
+        windowsSnapshot()
+    }
+
+    static func windows(
+        from windowList: [[String: Any]],
+        runningAppForPID: (pid_t) -> RunningApplicationMetadata?,
+        ownBundleIdentifier: String? = Bundle.main.bundleIdentifier,
+        ownPID: pid_t? = ProcessInfo.processInfo.processIdentifier
+    ) -> [WindowInfo] {
+        var runningAppCache: [pid_t: RunningApplicationMetadata?] = [:]
+        runningAppCache.reserveCapacity(min(windowList.count, 32))
+
+        var results: [WindowInfo] = []
+        results.reserveCapacity(windowList.count)
+
+        for entry in windowList {
+            guard let windowID = (entry[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+                  let boundsDict = entry[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: boundsDict as CFDictionary) else {
+                continue
+            }
+
+            let alpha = (entry[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
+            guard alpha > 0 else { continue }
+
+            // Skip protected / non-shareable windows (e.g. password managers, DRM, or
+            // privacy-protected overlays) that ScreenCaptureKit refuses to capture.
+            if let sharingState = (entry[kCGWindowSharingState as String] as? NSNumber)?.intValue,
+               sharingState == Int(CGWindowSharingType.none.rawValue) {
+                continue
+            }
+
+            let isOnScreen = (entry[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue ?? true
+            let windowLayer = (entry[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
+            let trimmedTitle = (entry[kCGWindowName as String] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let rawOwnerName = (entry[kCGWindowOwnerName as String] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let pid = (entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value
+
+            let appMeta: RunningApplicationMetadata?
+            if let pid {
+                if let cached = runningAppCache[pid] {
+                    appMeta = cached
+                } else {
+                    let resolved = runningAppForPID(pid)
+                    runningAppCache[pid] = resolved
+                    appMeta = resolved
+                }
+            } else {
+                appMeta = nil
+            }
+
+            let hasOwningApplication = appMeta != nil
+            let appName: String
+            if let appMeta {
+                appName = rawOwnerName.isEmpty ? (appMeta.localizedName ?? "") : rawOwnerName
+            } else {
+                appName = ""
+            }
+            let bundleIdentifier = appMeta?.bundleIdentifier
+
+            let isOwnAppWindow: Bool = {
+                if let ownPID, let pid, pid == ownPID { return true }
+                if let ownBundleIdentifier, let bundleIdentifier, bundleIdentifier == ownBundleIdentifier {
+                    return true
+                }
+                return false
+            }()
+
+            guard isCaptureCandidate(
+                frame: frame,
+                isOnScreen: isOnScreen,
+                title: trimmedTitle,
+                appName: appName,
+                appBundleIdentifier: bundleIdentifier,
+                hasOwningApplication: hasOwningApplication,
+                windowLayer: windowLayer,
+                isOwnAppWindow: isOwnAppWindow
+            ) else {
+                continue
+            }
+
+            let resolvedTitle = trimmedTitle.isEmpty
+                ? (appName.isEmpty ? "Untitled Window" : appName)
+                : trimmedTitle
+
+            results.append(WindowInfo(
+                id: windowID,
+                title: resolvedTitle,
+                appName: appName,
+                appBundleIdentifier: bundleIdentifier,
+                frame: frame,
+                isOnScreen: isOnScreen,
+                windowLayer: windowLayer
+            ))
+        }
+
+        return results
     }
 
     /// Sorts windows to match `zOrder` (front-to-back). Windows missing from

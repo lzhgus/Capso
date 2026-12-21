@@ -49,7 +49,9 @@ struct ZoomableScrollContainer<Content: View>: NSViewRepresentable {
 
     func makeNSView(context: Context) -> FocalZoomScrollView {
         let scrollView = FocalZoomScrollView()
-        scrollView.contentView = CenteringClipView()
+        let clipView = CenteringClipView()
+        clipView.postsBoundsChangedNotifications = true
+        scrollView.contentView = clipView
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = true
         scrollView.autohidesScrollers = true

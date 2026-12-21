@@ -33,6 +33,7 @@ public final class LineObject: AnnotationObject, @unchecked Sendable {
 
     public func hitTest(point: CGPoint, threshold: CGFloat) -> Bool {
         let maxDistance = threshold + style.lineWidth / 2
+        guard bounds.insetBy(dx: -maxDistance, dy: -maxDistance).contains(point) else { return false }
         if let controlPoint {
             return AnnotationGeometry.distanceToQuadraticCurve(
                 point: point,

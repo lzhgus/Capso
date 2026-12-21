@@ -444,6 +444,45 @@ struct RedactionObjectTests {
             #expect(PixelateObject.interactiveBlurCacheBytes <= PixelateObject.maxInteractiveBlurCacheBytes)
         }
     }
+
+    @Test("Interactive pixelate drag reuses cached full-source mosaic and async prewarm avoids first-frame miss")
+    func interactivePixelateCacheAndAsyncPrewarm() async throws {
+        let source = try makeQuadrantImage(width: 160, height: 160)
+        PixelateObject.clearInteractiveBlurCache(for: source)
+        defer { PixelateObject.clearInteractiveBlurCache(for: source) }
+
+        // Prewarm off-main-thread before dragging.
+        PixelateObject.prewarmInteractiveCache(for: source, blockSize: 8, mode: .pixelate)
+        for _ in 0..<50 {
+            if PixelateObject.interactiveBlurCacheCount > 0 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(PixelateObject.interactiveBlurCacheCount >= 1)
+
+        let redaction = PixelateObject(
+            rect: CGRect(x: 10, y: 10, width: 60, height: 60),
+            blockSize: 8,
+            mode: .pixelate
+        )
+
+        // Interactive drag frames hit the prewarmed cache with 0 filter executions.
+        for x in stride(from: 10, through: 90, by: 20) {
+            redaction.rect = CGRect(x: x, y: 10, width: 60, height: 60)
+            _ = try #require(renderFlippedCanvas(
+                source: source,
+                objects: [redaction],
+                zoomScale: 1,
+                isInteractive: true
+            ))
+        }
+        #expect(redaction.pixelateFilterInvocationCount == 0)
+        #expect(redaction.cachedRedactedImage == nil)
+
+        // Settling (non-interactive) builds the exact cropped pixelate cache.
+        _ = try #require(AnnotationRenderer.render(sourceImage: source, objects: [redaction]))
+        #expect(redaction.pixelateFilterInvocationCount == 1)
+        #expect(redaction.cachedRedactedImage != nil)
+    }
 }
 
 private struct RGBA: Equatable {

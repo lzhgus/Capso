@@ -1283,13 +1283,15 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
             flushLayerDisplay(view)
         }
 
-        // Only 1 pre-blur build during the entire drag across 6 distinct integer positions.
-        XCTAssertEqual(blur.blurFilterInvocationCount, initialCount + 1)
+        // Async prewarm on mouseDown may finish before the first drag frame (0 main-thread builds)
+        // or the first frame builds the shared backdrop once (at most 1 build) across all 6 drag steps.
+        let countAfterDrag = blur.blurFilterInvocationCount
+        XCTAssertLessThanOrEqual(countAfterDrag, initialCount + 1)
 
         // Release settles exact cropped blur once for the final rect.
         view.mouseUp(with: mouseEvent(.leftMouseUp, at: NSPoint(x: 170, y: 130)))
         flushLayerDisplay(view)
-        XCTAssertEqual(blur.blurFilterInvocationCount, initialCount + 2)
+        XCTAssertEqual(blur.blurFilterInvocationCount, countAfterDrag + 1)
         XCTAssertEqual(blur.cachedCropRect, CGRect(x: 120, y: 130, width: 100, height: 80))
     }
 
@@ -1398,6 +1400,145 @@ final class AnnotationCanvasInteractionTests: XCTestCase {
         )
         hostWindow.contentView = view
         return (view, document)
+    }
+
+    // MARK: - Zoom Backing-Store & Dynamic Clipping Performance
+
+    func testOverlayBackingScaleCapsHugeUnclippedCanvasAndTilesInsideScrollView() throws {
+        // Hard safety cap for huge unclipped canvases (e.g. 5K @ 4x = 20480x11520).
+        let hugeSize = CGSize(width: 20480, height: 11520)
+        let capped = AnnotationCanvasNSView.cappedBackingScale(for: hugeSize, nativeScale: 2.0)
+        XCTAssertLessThanOrEqual(hugeSize.width * capped, AnnotationCanvasNSView.maxOverlayBackingDimension + 1)
+        XCTAssertLessThanOrEqual(
+            (hugeSize.width * capped) * (hugeSize.height * capped),
+            AnnotationCanvasNSView.maxOverlayBackingPixels + 1024
+        )
+
+        // Inside a viewport-clipped scroll view, overlay views tile to the visible
+        // viewport (+ margin) instead of allocating a 5120x2880 backing store,
+        // keeping native Retina crispness.
+        let scrollView = FocalZoomScrollView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        let docView = NSView(frame: NSRect(x: 0, y: 0, width: 5120, height: 2880))
+        let canvas = AnnotationCanvasNSView(frame: docView.bounds)
+        canvas.document = AnnotationDocument(imageSize: CGSize(width: 5120, height: 2880))
+        docView.addSubview(canvas)
+        scrollView.documentView = docView
+
+        let hostWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        hostWindow.contentView = scrollView
+        scrollView.layoutSubtreeIfNeeded()
+        canvas.layoutSubtreeIfNeeded()
+
+        XCTAssertLessThan(canvas.annotationDrawingView.frame.width, 2000)
+        XCTAssertLessThan(canvas.annotationDrawingView.frame.height, 1500)
+        XCTAssertEqual(canvas.annotationDrawingView.layerContentsRedrawPolicy, .onSetNeedsDisplay)
+        XCTAssertEqual(canvas.dynamicOverlayView.layerContentsRedrawPolicy, .onSetNeedsDisplay)
+    }
+
+    func testLiveZoomDefersOverlayRedrawUntilSettleAndDrawsDynamicClippedToDirtyRect() throws {
+        let frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        let document = AnnotationDocument(imageSize: frame.size)
+        let rect = RectangleObject(
+            rect: CGRect(x: 40, y: 40, width: 120, height: 80),
+            style: StrokeStyle(color: .red, lineWidth: 6)
+        )
+        document.addObject(rect)
+        document.selectObject(id: rect.id)
+
+        let view = AnnotationCanvasNSView(frame: frame)
+        view.document = document
+        view.sourceImage = try makeImage(width: 400, height: 300)
+
+        let window = NSWindow(
+            contentRect: frame,
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = view
+        window.displayIfNeeded()
+        view.resetInvalidationTracking()
+
+        // Prime initial static draw count so live zoom knows rendered contents exist.
+        let initCtx = try XCTUnwrap(CGContext(
+            data: nil,
+            width: 400,
+            height: 300,
+            bitsPerComponent: 8,
+            bytesPerRow: 400 * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: initCtx, flipped: true)
+        view.drawAnnotations(in: frame)
+        NSGraphicsContext.restoreGraphicsState()
+        view.resetInvalidationTracking()
+
+        // Rapid zoom-only steps defer full-canvas re-rasterization until settle.
+        view.setFrameSize(NSSize(width: 440, height: 330))
+        _ = view.syncGeometry(sourceImage: view.sourceImage, zoomScale: 1.1, canvasOrigin: .zero)
+        view.setFrameSize(NSSize(width: 480, height: 360))
+        _ = view.syncGeometry(sourceImage: view.sourceImage, zoomScale: 1.2, canvasOrigin: .zero)
+
+        XCTAssertTrue(view.hasPendingZoomRasterization)
+        XCTAssertEqual(view.fullCanvasInvalidationCount, 0)
+
+        // Settling commits one crisp full-canvas redraw.
+        view.flushPendingZoomRasterizationForTesting()
+        XCTAssertFalse(view.hasPendingZoomRasterization)
+        XCTAssertEqual(view.fullCanvasInvalidationCount, 1)
+
+        // Rapid zoom-only steps MUST ALSO defer full-canvas redraw when canvasOrigin != .zero.
+        _ = view.syncGeometry(sourceImage: view.sourceImage, zoomScale: 1.0, canvasOrigin: CGPoint(x: -40, y: -30))
+        view.setFrameSize(NSSize(width: 440, height: 330))
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: initCtx, flipped: true)
+        view.drawAnnotations(in: view.bounds)
+        NSGraphicsContext.restoreGraphicsState()
+        view.resetInvalidationTracking()
+
+        view.setFrameSize(NSSize(width: 484, height: 363))
+        _ = view.syncGeometry(sourceImage: view.sourceImage, zoomScale: 1.1, canvasOrigin: CGPoint(x: -40, y: -30))
+        XCTAssertTrue(view.hasPendingZoomRasterization, "Live zoom with non-zero canvasOrigin must still defer full redraw")
+        XCTAssertEqual(view.fullCanvasInvalidationCount, 0)
+
+        // Detaching from window cancels any pending deferred zoom settle work item.
+        window.contentView = nil
+        XCTAssertFalse(view.hasPendingZoomRasterization, "Detaching from window must cancel pending zoom settle")
+        window.contentView = view
+        _ = view.syncGeometry(sourceImage: view.sourceImage, zoomScale: 1.0, canvasOrigin: .zero)
+        view.resetInvalidationTracking()
+
+        // Verify drawDynamicInteraction clips strictly to dirtyRect.
+        view.zoomScale = 1.0
+        view.setFrameSize(frame.size)
+        view.flushPendingZoomRasterizationForTesting()
+        var pixels = [UInt8](repeating: 0, count: 400 * 300 * 4)
+        let clipCtx = try XCTUnwrap(CGContext(
+            data: &pixels,
+            width: 400,
+            height: 300,
+            bitsPerComponent: 8,
+            bytesPerRow: 400 * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        clipCtx.translateBy(x: 0, y: 300)
+        clipCtx.scaleBy(x: 1, y: -1)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: clipCtx, flipped: true)
+        // Only dirty the top-left 60x60 corner; selection handle at bottom-right (166, 126) must stay untouched.
+        view.drawDynamicInteraction(in: CGRect(x: 0, y: 0, width: 60, height: 60))
+        NSGraphicsContext.restoreGraphicsState()
+
+        let outsidePixel = pixelRGBA(in: pixels, width: 400, x: 166, y: 126)
+        XCTAssertEqual(outsidePixel.a, 0, "drawDynamicInteraction must clip drawing to dirtyRect")
     }
 
     private func click(

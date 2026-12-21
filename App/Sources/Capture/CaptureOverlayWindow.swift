@@ -254,23 +254,37 @@ final class CaptureOverlayWindow: NSPanel {
         return target
     }
 
-    /// Present first. Window enumeration can take a few hundred milliseconds on a cold launch.
+    /// Attach window snap candidates to overlays. When using the default
+    /// `CGWindowListCopyWindowInfo` snapshot (~1-3ms), candidates attach
+    /// immediately on the current frame with zero hover lag. Custom async
+    /// enumerators still run asynchronously without retaining overlays.
     static func attachWindowSnapCandidates(
         to overlays: [CaptureOverlayWindow],
         excluding panels: [NSWindow],
         excludingWindowIDs: Set<CGWindowID> = [],
-        enumerateWindows: @escaping @Sendable () async throws -> [WindowInfo] = ContentEnumerator.windows
+        enumerateWindows: (@Sendable () async throws -> [WindowInfo])? = nil
     ) {
         guard !overlays.isEmpty else { return }
         let excluded = excludingWindowIDs.union((panels + overlays).map { CGWindowID($0.windowNumber) })
-        let targets = NSHashTable<CaptureOverlayWindow>.weakObjects()
-        overlays.forEach(targets.add)
-        Task {
-            guard let windows = try? await enumerateWindows() else { return }
-            let candidates = windows.filter { !excluded.contains($0.id) }
-            for overlay in targets.allObjects where overlay.isVisible {
-                overlay.setWindowSnapCandidates(candidates, animated: true)
+
+        if let enumerateWindows {
+            let targets = NSHashTable<CaptureOverlayWindow>.weakObjects()
+            overlays.forEach(targets.add)
+            let startTime = CFAbsoluteTimeGetCurrent()
+            Task {
+                guard let windows = try? await enumerateWindows() else { return }
+                let candidates = windows.filter { !excluded.contains($0.id) }
+                let shouldAnimate = (CFAbsoluteTimeGetCurrent() - startTime) >= 0.05
+                for overlay in targets.allObjects where overlay.isVisible {
+                    overlay.setWindowSnapCandidates(candidates, animated: shouldAnimate)
+                }
             }
+            return
+        }
+
+        let candidates = ContentEnumerator.windowsSnapshot().filter { !excluded.contains($0.id) }
+        for overlay in overlays where overlay.isVisible {
+            overlay.setWindowSnapCandidates(candidates, animated: false)
         }
     }
 
