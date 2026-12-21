@@ -137,4 +137,32 @@ public protocol HTMLFrameRasterizing: Sendable {
         duration: TimeInterval,
         canvasSize: CGSize
     ) async throws -> CIImage
+
+    /// Rasterizes an HTML overlay laid out at `canvasSize` into an output bitmap scaled
+    /// by `outputScale` (in `(0, 1]`), avoiding full-4K snapshot allocations during
+    /// downscaled live preview while keeping CSS layout identical to 1.0x export.
+    func renderFrame(
+        payload: HTMLOverlayPayload,
+        localTime: TimeInterval,
+        duration: TimeInterval,
+        canvasSize: CGSize,
+        outputScale: CGFloat
+    ) async throws -> CIImage
+}
+
+public extension HTMLFrameRasterizing {
+    func renderFrame(
+        payload: HTMLOverlayPayload,
+        localTime: TimeInterval,
+        duration: TimeInterval,
+        canvasSize: CGSize,
+        outputScale: CGFloat
+    ) async throws -> CIImage {
+        try await renderFrame(
+            payload: payload,
+            localTime: localTime,
+            duration: duration,
+            canvasSize: canvasSize
+        )
+    }
 }

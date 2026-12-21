@@ -569,14 +569,24 @@ public struct TimelineMap: Sendable, Equatable {
 
         var remapped: [SubtitleCue] = []
         remapped.reserveCapacity(cues.count)
+        var cueSliceCursor = 0
 
         for cue in cues {
-            guard let mappedInterval = remapSourceInterval(start: cue.startTime, end: cue.endTime) else {
+            guard let mappedInterval = remapSourceInterval(
+                start: cue.startTime,
+                end: cue.endTime,
+                sliceCursor: &cueSliceCursor
+            ) else {
                 continue
             }
 
+            var wordSliceCursor = cueSliceCursor
             let remappedWords: [TranscriptWord] = cue.words.compactMap { word in
-                guard let wordRange = remapSourceInterval(start: word.startTime, end: word.endTime) else {
+                guard let wordRange = remapSourceInterval(
+                    start: word.startTime,
+                    end: word.endTime,
+                    sliceCursor: &wordSliceCursor
+                ) else {
                     return nil
                 }
                 return TranscriptWord(
@@ -603,27 +613,78 @@ public struct TimelineMap: Sendable, Equatable {
         return remapped
     }
 
+    private func firstCandidateSliceIndex(forSourceStart start: TimeInterval) -> Int {
+        // Binary search for the first slice whose sourceEnd >= start - epsilon.
+        // `slices` are ordered monotonically by sourceStart and sourceEnd.
+        var lo = 0
+        var hi = slices.count
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            let slice = slices[mid]
+            let sliceUpper = slice.kind == .freezeFrame ? slice.sourceStart : slice.sourceEnd
+            if sliceUpper < start - Self.epsilon {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        return lo
+    }
+
     private func remapSourceInterval(
         start: TimeInterval,
-        end: TimeInterval
+        end: TimeInterval,
+        sliceCursor: inout Int
     ) -> (start: TimeInterval, end: TimeInterval)? {
         guard start.isFinite, end.isFinite, end > start + Self.epsilon else { return nil }
+
+        // Advance cursor monotonically for sorted cues/words; binary-search back if out of order.
+        if sliceCursor > 0 {
+            let prevSlice = slices[min(sliceCursor - 1, slices.count - 1)]
+            let prevUpper = prevSlice.kind == .freezeFrame ? prevSlice.sourceStart : prevSlice.sourceEnd
+            if prevUpper >= start - Self.epsilon {
+                sliceCursor = firstCandidateSliceIndex(forSourceStart: start)
+            }
+        }
+        while sliceCursor < slices.count {
+            let slice = slices[sliceCursor]
+            let sliceUpper = slice.kind == .freezeFrame ? slice.sourceStart : slice.sourceEnd
+            if sliceUpper < start - Self.epsilon {
+                sliceCursor += 1
+            } else {
+                break
+            }
+        }
 
         var minOut: TimeInterval?
         var maxOut: TimeInterval?
         var hasVideoOverlap = false
 
-        for slice in slices {
+        var idx = sliceCursor
+        while idx < slices.count {
+            let slice = slices[idx]
+            if slice.sourceStart > end + Self.epsilon {
+                break
+            }
             switch slice.kind {
             case .video:
-                guard slice.rate > Self.epsilon else { continue }
+                guard slice.rate > Self.epsilon else {
+                    idx += 1
+                    continue
+                }
                 let overlapStart = max(start, slice.sourceStart)
                 let overlapEnd = min(end, slice.sourceEnd)
-                guard overlapEnd > overlapStart + Self.epsilon else { continue }
+                guard overlapEnd > overlapStart + Self.epsilon else {
+                    idx += 1
+                    continue
+                }
 
                 let outStart = slice.outputStart + (overlapStart - slice.sourceStart) / slice.rate
                 let outEnd = slice.outputStart + (overlapEnd - slice.sourceStart) / slice.rate
-                guard outEnd > outStart + Self.epsilon else { continue }
+                guard outEnd > outStart + Self.epsilon else {
+                    idx += 1
+                    continue
+                }
 
                 hasVideoOverlap = true
                 minOut = minOut.map { min($0, outStart) } ?? outStart
@@ -634,11 +695,15 @@ public struct TimelineMap: Sendable, Equatable {
                 let containsFreeze =
                     (start <= freezeTime + Self.epsilon && freezeTime < end - Self.epsilon)
                     || (abs(freezeTime - end) <= Self.epsilon && freezeTime >= sourceDuration - Self.epsilon)
-                guard containsFreeze else { continue }
+                guard containsFreeze else {
+                    idx += 1
+                    continue
+                }
 
                 minOut = minOut.map { min($0, slice.outputStart) } ?? slice.outputStart
                 maxOut = maxOut.map { max($0, slice.outputEnd) } ?? slice.outputEnd
             }
+            idx += 1
         }
 
         guard hasVideoOverlap,

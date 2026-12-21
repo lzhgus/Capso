@@ -1395,4 +1395,85 @@ struct FrameCompositorTests {
             #expect(Int(bytes[centerOffset]) - Int(bytes[cornerOffset]) > 80)
         }
     }
+
+    @Test("GPU live shadow avoids shadowCache CPU readback while preserving extent and feathering")
+    func gpuLiveShadowAvoidsShadowCacheReadback() throws {
+        FrameCompositor.clearShadowCache()
+        let style = BackgroundStyle(
+            enabled: true,
+            colorType: .solid,
+            solidColor: .white,
+            padding: 48,
+            cornerRadius: 20,
+            shadowEnabled: true,
+            shadowRadius: 16,
+            shadowOpacity: 0.7
+        )
+        let liveCompositor = FrameCompositor(
+            sourceSize: CGSize(width: 640, height: 360),
+            backgroundStyle: style,
+            outputScale: 1.0,
+            prefersGPULiveShadow: true
+        )
+        let stats = FrameCompositor.shadowCacheStats()
+        #expect(stats.misses == 0, "GPU live shadow must not populate shadowCache via createCGImage")
+        #expect(stats.count == 0)
+
+        let shadow = try #require(liveCompositor.debugCachedShadow)
+        #expect(shadow.extent == liveCompositor.debugFrameRect.insetBy(dx: -48, dy: -48))
+
+        let composed = liveCompositor.compose(
+            frame: makeTestImage(width: 640, height: 360, color: .red),
+            zoomTransform: .identity,
+            cursorPosition: nil,
+            cursorImage: nil
+        )
+        let w = Int(liveCompositor.outputSize.width)
+        let h = Int(liveCompositor.outputSize.height)
+        let bytes = renderedBytes(composed, width: w, height: h)
+        // Outer corner is clean white canvas; just outside frameRect is darkened and feathers smoothly outward.
+        let cornerOff = (1 * w + 1) * 4
+        let midY = h / 2
+        let nearShadowOff = (midY * w + Int(liveCompositor.debugFrameRect.maxX) + 2) * 4
+        let midShadowOff = (midY * w + Int(liveCompositor.debugFrameRect.maxX) + 16) * 4
+        #expect(bytes[cornerOff] > 245)
+        #expect(bytes[nearShadowOff] < 225)
+        #expect(bytes[midShadowOff] > bytes[nearShadowOff])
+        #expect(bytes[cornerOff] > bytes[midShadowOff])
+    }
+
+    @Test("Spotlight blurred mask is cached and reused across frames")
+    func spotlightBlurredMaskCacheHit() {
+        FrameCompositor.clearSpotlightMaskCache()
+        let size = CGSize(width: 640, height: 360)
+        let compositor = FrameCompositor(
+            sourceSize: size,
+            backgroundStyle: BackgroundStyle(enabled: false),
+            outputScale: 1.0
+        )
+        let source = makeTestImage(width: 640, height: 360, color: .white)
+        let segment = RecordingEffectSegment(
+            startTime: 0,
+            endTime: 5,
+            payload: .spotlight(
+                SpotlightEffectPayload(
+                    rect: NormalizedRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5),
+                    dimOpacity: 0.7,
+                    cornerRadius: 12,
+                    feather: 24
+                )
+            )
+        )
+        let partitioned = FrameCompositor.PartitionedEffects(effects: [segment])
+
+        _ = compositor.compose(frame: source, zoomTransform: .identity, cursorPosition: nil, cursorImage: nil, time: 1.0, partitionedEffects: partitioned)
+        let stats1 = FrameCompositor.spotlightMaskCacheStats()
+        #expect(stats1.misses == 1)
+        #expect(stats1.hits == 0)
+
+        _ = compositor.compose(frame: source, zoomTransform: .identity, cursorPosition: nil, cursorImage: nil, time: 2.0, partitionedEffects: partitioned)
+        let stats2 = FrameCompositor.spotlightMaskCacheStats()
+        #expect(stats2.misses == 1)
+        #expect(stats2.hits == 1)
+    }
 }

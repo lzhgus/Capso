@@ -52,9 +52,18 @@ public final class SubtitleRenderer: Sendable {
         let scaleTenths: Int
     }
 
-    private struct CachedSubtitle: Sendable {
+    private struct CachedSubtitle: @unchecked Sendable {
         let cgImage: CGImage
+        let ciImage: CIImage
         let origin: CGPoint
+
+        init(cgImage: CGImage, origin: CGPoint) {
+            self.cgImage = cgImage
+            self.origin = origin
+            self.ciImage = CIImage(cgImage: cgImage).transformed(
+                by: CGAffineTransform(translationX: origin.x, y: origin.y)
+            )
+        }
     }
 
     private struct MeasuredLine {
@@ -164,9 +173,7 @@ public final class SubtitleRenderer: Sendable {
             return nil
         }
 
-        return CIImage(cgImage: cached.cgImage).transformed(
-            by: CGAffineTransform(translationX: cached.origin.x, y: cached.origin.y)
-        )
+        return cached.ciImage
     }
 
     // MARK: - Private: CoreText Layout & CoreGraphics Rasterization

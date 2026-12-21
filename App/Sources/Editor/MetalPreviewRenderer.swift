@@ -176,9 +176,25 @@ final class MetalPreviewRenderer: NSObject {
         return normalizedRaw.transformed(by: ciTransform).cropped(to: targetRect)
     }
 
+    /// Computes the live preview `MTKView.preferredFramesPerSecond` target from the source
+    /// video's nominal frame rate and whether smooth 60Hz overlays (cursor/zoom/effects) are active.
+    static func preferredPreviewFrameRate(
+        nominalFrameRate: Double,
+        hasTimeVaryingOverlays: Bool = false
+    ) -> Int {
+        if hasTimeVaryingOverlays {
+            return 60
+        }
+        guard nominalFrameRate.isFinite, nominalFrameRate > 0 else {
+            return 60
+        }
+        return max(30, min(60, Int(nominalFrameRate.rounded())))
+    }
+
     // MARK: - Compositing state (mutated only on MainActor)
 
     private var videoPreferredTransform: CGAffineTransform
+    private var nominalFrameRate: Double = 60.0
     private var compositor: FrameCompositor?
     private var lastSourceSize: CGSize = .zero
     private var lastBackgroundStyle: EditorKit.BackgroundStyle?
@@ -190,7 +206,9 @@ final class MetalPreviewRenderer: NSObject {
     private var zoomInterpolator: ZoomInterpolator?
     private var zoomSegments: [ZoomSegment] = []
     private var zoomFrameSize: CGSize = .zero
+    private var followPathCache: [ZoomInterpolator.FollowPathCacheKey: CursorFollowPath] = [:]
     private var allEffects: [RecordingEffectSegment] = []
+    private var partitionedEffects = FrameCompositor.PartitionedEffects()
     private var htmlOverlayEffects: [RecordingEffectSegment] = []
     private var subtitleCues: [SubtitleCue] = []
     private var subtitleIndex = SubtitleTimelineIndex(cues: [])
@@ -205,7 +223,7 @@ final class MetalPreviewRenderer: NSObject {
 
     // MARK: - 30fps Throttled Async HTML Overlay Refresh State (W7/W9 ready)
 
-    private struct CachedHTMLOverlayFrame {
+    private struct CachedHTMLOverlayFrame: @unchecked Sendable {
         let id: UUID
         let image: CIImage
         let rect: NormalizedRect
@@ -405,7 +423,8 @@ final class MetalPreviewRenderer: NSObject {
             outputScale: outputScale,
             cropRect: lastCropRect,
             aspectRatio: lastAspectRatio,
-            deviceFrame: lastDeviceFrame
+            deviceFrame: lastDeviceFrame,
+            prefersGPULiveShadow: true
         )
         compositorRebuildCount += 1
         markCompositingDirty()
@@ -449,26 +468,51 @@ final class MetalPreviewRenderer: NSObject {
     }
 
     private func rebuildZoomInterpolator() {
-        zoomInterpolator = zoomSegments.isEmpty
-            ? nil
-            : ZoomInterpolator(
+        if zoomSegments.isEmpty {
+            zoomInterpolator = nil
+            followPathCache.removeAll(keepingCapacity: true)
+        } else {
+            zoomInterpolator = ZoomInterpolator(
                 segments: zoomSegments,
                 frameSize: zoomFrameSize,
                 cursorTimeline: cursorTimeline,
-                cropRect: lastCropRect
+                cropRect: lastCropRect,
+                cursorTimelineRevision: cursorTimelineRevision,
+                followPathCache: &followPathCache
             )
+        }
         markCompositingDirty()
     }
 
     @discardableResult
     func updateEffects(_ effects: [RecordingEffectSegment]) -> Bool {
-        let nextCompositorEffects = effects.filter {
-            switch $0.kind {
-            case .blur, .spotlight, .motion3d, .sticker: return true
-            case .zoom, .htmlOverlay: return false
+        var nextCompositorEffects: [RecordingEffectSegment] = []
+        var nextMotion3D: [RecordingEffectSegment] = []
+        var nextBlur: [RecordingEffectSegment] = []
+        var nextSpotlight: [RecordingEffectSegment] = []
+        var nextSticker: [RecordingEffectSegment] = []
+        var nextHTMLEffects: [RecordingEffectSegment] = []
+
+        for effect in effects {
+            switch effect.kind {
+            case .motion3d:
+                nextCompositorEffects.append(effect)
+                nextMotion3D.append(effect)
+            case .blur:
+                nextCompositorEffects.append(effect)
+                nextBlur.append(effect)
+            case .spotlight:
+                nextCompositorEffects.append(effect)
+                nextSpotlight.append(effect)
+            case .sticker:
+                nextCompositorEffects.append(effect)
+                nextSticker.append(effect)
+            case .htmlOverlay:
+                nextHTMLEffects.append(effect)
+            case .zoom:
+                break
             }
         }
-        let nextHTMLEffects = effects.filter { $0.kind == .htmlOverlay }
 
         let changed = allEffects != nextCompositorEffects ||
             htmlOverlayEffects != nextHTMLEffects
@@ -476,6 +520,12 @@ final class MetalPreviewRenderer: NSObject {
 
         let htmlChanged = htmlOverlayEffects != nextHTMLEffects
         allEffects = nextCompositorEffects
+        partitionedEffects = FrameCompositor.PartitionedEffects(
+            motion3D: nextMotion3D,
+            blur: nextBlur,
+            spotlight: nextSpotlight,
+            sticker: nextSticker
+        )
         htmlOverlayEffects = nextHTMLEffects
 
         if htmlChanged {
@@ -743,6 +793,7 @@ final class MetalPreviewRenderer: NSObject {
         guard canvasSize.width > 0, canvasSize.height > 0 else {
             return
         }
+        let htmlOutputScale = compositor?.layout.effectiveScale ?? lastOutputScale
 
         lastHTMLRefreshUptime = ProcessInfo.processInfo.systemUptime
         isHTMLRefreshInFlight = true
@@ -751,24 +802,66 @@ final class MetalPreviewRenderer: NSObject {
         inFlightHTMLTime = time
         inFlightHTMLCanvasSize = canvasSize
 
-        let workItems: [(id: UUID, payload: HTMLOverlayPayload, localTime: TimeInterval, duration: TimeInterval)] = activeSegments.compactMap { seg in
+        struct HTMLRenderWorkItem: Sendable {
+            let index: Int
+            let id: UUID
+            let payload: HTMLOverlayPayload
+            let localTime: TimeInterval
+            let duration: TimeInterval
+        }
+
+        let workItems: [HTMLRenderWorkItem] = activeSegments.enumerated().compactMap { index, seg in
             guard case .htmlOverlay(let payload) = seg.payload else { return nil }
             let localTime = max(0, time - seg.startTime)
-            return (seg.id, payload, localTime, max(0.01, seg.duration))
+            return HTMLRenderWorkItem(
+                index: index,
+                id: seg.id,
+                payload: payload,
+                localTime: localTime,
+                duration: max(0.01, seg.duration)
+            )
         }
 
         htmlRefreshTask = Task { @MainActor [weak self, weak view] in
             var rendered: [CachedHTMLOverlayFrame] = []
-            for item in workItems {
-                if Task.isCancelled { break }
-                if let image = try? await rasterizer.renderFrame(
-                    payload: item.payload,
-                    localTime: item.localTime,
-                    duration: item.duration,
-                    canvasSize: canvasSize
-                ) {
+            if workItems.count <= 1 {
+                if let item = workItems.first, !Task.isCancelled,
+                   let image = try? await rasterizer.renderFrame(
+                       payload: item.payload,
+                       localTime: item.localTime,
+                       duration: item.duration,
+                       canvasSize: canvasSize,
+                       outputScale: htmlOutputScale
+                   ) {
                     rendered.append(CachedHTMLOverlayFrame(id: item.id, image: image, rect: item.payload.rect))
                 }
+            } else {
+                var indexedResults: [(Int, CachedHTMLOverlayFrame)] = []
+                indexedResults.reserveCapacity(workItems.count)
+                await withTaskGroup(of: (Int, CachedHTMLOverlayFrame?).self) { group in
+                    for item in workItems {
+                        group.addTask {
+                            guard !Task.isCancelled else { return (item.index, nil) }
+                            guard let image = try? await rasterizer.renderFrame(
+                                payload: item.payload,
+                                localTime: item.localTime,
+                                duration: item.duration,
+                                canvasSize: canvasSize,
+                                outputScale: htmlOutputScale
+                            ) else {
+                                return (item.index, nil)
+                            }
+                            return (item.index, CachedHTMLOverlayFrame(id: item.id, image: image, rect: item.payload.rect))
+                        }
+                    }
+                    for await (idx, frame) in group {
+                        if let frame {
+                            indexedResults.append((idx, frame))
+                        }
+                    }
+                }
+                indexedResults.sort { $0.0 < $1.0 }
+                rendered = indexedResults.map(\.1)
             }
 
             guard let self, !Task.isCancelled else { return }
@@ -801,10 +894,30 @@ final class MetalPreviewRenderer: NSObject {
         }
     }
 
+    /// Updates `MTKView.preferredFramesPerSecond` to match the video's nominal frame rate
+    /// (up to 60fps, or 60fps when smooth cursor/zoom/effect overlays are active).
+    func updatePreferredFrameRate(nominalFrameRate: Double, in view: MTKView) {
+        self.nominalFrameRate = nominalFrameRate
+        let targetFPS = Self.preferredPreviewFrameRate(
+            nominalFrameRate: nominalFrameRate,
+            hasTimeVaryingOverlays: hasTimeVaryingOverlays
+        )
+        if view.preferredFramesPerSecond != targetFPS {
+            view.preferredFramesPerSecond = targetFPS
+        }
+    }
+
     /// Synchronizes `MTKView` pause/event-driven mode with playback and seek state.
     func syncPlaybackState(isPlaying: Bool, didSeek: Bool, settingsChanged: Bool, in view: MTKView) {
         self.isPlaying = isPlaying
         self.idleView = view
+        let targetFPS = Self.preferredPreviewFrameRate(
+            nominalFrameRate: nominalFrameRate,
+            hasTimeVaryingOverlays: hasTimeVaryingOverlays
+        )
+        if view.preferredFramesPerSecond != targetFPS {
+            view.preferredFramesPerSecond = targetFPS
+        }
         let scaleChanged = syncCompositorScaleIfNeeded(for: view.drawableSize)
         let effectiveSettingsChanged = settingsChanged || scaleChanged
 
@@ -1077,7 +1190,7 @@ final class MetalPreviewRenderer: NSObject {
             cursorImage: scaledCursor,
             clickRipple: clickRipple,
             time: time,
-            effects: allEffects,
+            partitionedEffects: partitionedEffects,
             subtitleCue: activeCue,
             subtitleStyle: subtitleStyle,
             htmlOverlays: overlays

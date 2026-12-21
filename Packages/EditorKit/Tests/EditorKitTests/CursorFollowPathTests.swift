@@ -22,9 +22,29 @@ struct CursorFollowPathTests {
     @Test("Small wandering and jitter don't move the camera")
     func jitterIsIgnored() {
         let waypoints = CursorFollowPath.waypoints(from: samples(until: 6) { t in
-            (0.5 + 0.12 * sin(t * 3), 0.5 + 0.08 * cos(t * 7))
+            (0.5 + 0.04 * sin(t * 3), 0.5 + 0.03 * cos(t * 7))
         })
         #expect(waypoints.count == 1)
+    }
+
+    @Test("Moderate intentional cursor moves outside tightened holdRadius trigger camera tracking")
+    func moderateMoveTriggersTracking() {
+        let waypoints = CursorFollowPath.waypoints(from: samples(until: 4) { t in
+            t < 1.0 ? (0.40, 0.50) : (0.52, 0.50)
+        })
+        #expect(waypoints.count == 2)
+        #expect(abs(waypoints[1].x - 0.52) < 0.01)
+    }
+
+    @Test("Short pause of 140ms is enough to settle and create a responsive waypoint")
+    func responsiveSettleDuration() {
+        let waypoints = CursorFollowPath.waypoints(from: samples(until: 3) { t in
+            if t < 1.0 { return (0.2, 0.3) }
+            if t < 1.16 { return (0.7, 0.6) }
+            return (0.3, 0.8)
+        })
+        #expect(waypoints.count == 3)
+        #expect(abs(waypoints[1].x - 0.7) < 0.01 && abs(waypoints[1].y - 0.6) < 0.01)
     }
 
     @Test("Moving to a new spot and settling adds a waypoint at the moment it settles")
@@ -37,7 +57,7 @@ struct CursorFollowPathTests {
         #expect(abs(waypoints[1].time - 2.4) < 0.06)
     }
 
-    @Test("The camera holds, pans for the pan duration, and arrives when the cursor settles")
+    @Test("The camera holds, pans responsively with ease-out, and arrives when the cursor settles")
     func panTiming() {
         let path = CursorFollowPath(waypoints: [
             .init(time: 0, x: 0.2, y: 0.2),
@@ -45,15 +65,24 @@ struct CursorFollowPathTests {
         ])
         let panStart = 3 - CursorFollowPath.panDuration
         #expect(path.position(at: panStart - 0.01) == (0.2, 0.2))
+        // Ease-out cubic starts responsively (>50% covered in first quarter) and decelerates smoothly.
+        let quarter = path.position(at: panStart + CursorFollowPath.panDuration * 0.25)
+        let expectedQuarterProgress = EditorEasing.easeOutCubic(0.25)
+        #expect(expectedQuarterProgress > 0.55)
+        #expect(abs(quarter.x - (0.2 + 0.6 * expectedQuarterProgress)) < 1e-9)
+        #expect(abs(quarter.y - (0.2 + 0.4 * expectedQuarterProgress)) < 1e-9)
+
         let middle = path.position(at: panStart + CursorFollowPath.panDuration / 2)
-        #expect(abs(middle.x - 0.5) < 1e-9 && abs(middle.y - 0.4) < 1e-9)
+        let expectedMidProgress = EditorEasing.easeOutCubic(0.5)
+        #expect(abs(middle.x - (0.2 + 0.6 * expectedMidProgress)) < 1e-9)
+        #expect(abs(middle.y - (0.2 + 0.4 * expectedMidProgress)) < 1e-9)
         #expect(path.position(at: 3) == (0.8, 0.6))
         #expect(path.position(at: 10) == (0.8, 0.6))
 
         var previous = path.position(at: 0)
         for step in 1...4000 {
             let p = path.position(at: Double(step) * 0.001)
-            #expect(hypot(p.x - previous.x, p.y - previous.y) < 0.005)
+            #expect(hypot(p.x - previous.x, p.y - previous.y) < 0.01)
             previous = p
         }
     }
@@ -70,7 +99,7 @@ struct CursorFollowPathTests {
         for step in 1...3000 {
             let time = Double(step) * 0.001
             let p = path.position(at: time)
-            #expect(hypot(p.x - previous.x, p.y - previous.y) < 0.01, "jumped at \(time)")
+            #expect(hypot(p.x - previous.x, p.y - previous.y) < 0.015, "jumped at \(time)")
             previous = p
         }
         #expect(path.position(at: 1.3) == (0.8, 0.3))

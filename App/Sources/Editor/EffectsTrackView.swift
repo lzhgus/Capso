@@ -25,7 +25,30 @@ struct EffectsTrackView: View {
         let endTime: TimeInterval
     }
 
+    private struct PartitionedLaneEffects {
+        var zoomAnd3D: [RecordingEffectSegment] = []
+        var blurAndSpotlight: [RecordingEffectSegment] = []
+        var motionAndStickers: [RecordingEffectSegment] = []
+
+        init(segments: [RecordingEffectSegment]) {
+            for segment in segments {
+                switch segment.kind {
+                case .zoom, .motion3d:
+                    zoomAnd3D.append(segment)
+                case .blur, .spotlight:
+                    blurAndSpotlight.append(segment)
+                case .htmlOverlay, .sticker:
+                    motionAndStickers.append(segment)
+                }
+            }
+            zoomAnd3D.sort { $0.startTime < $1.startTime }
+            blurAndSpotlight.sort { $0.startTime < $1.startTime }
+            motionAndStickers.sort { $0.startTime < $1.startTime }
+        }
+    }
+
     var body: some View {
+        let lanes = PartitionedLaneEffects(segments: coordinator.project.effectSegments)
         GeometryReader { geo in
             let trackWidth = max(1, geo.size.width - 12)
 
@@ -33,20 +56,20 @@ struct EffectsTrackView: View {
                 VStack(spacing: laneGap) {
                     cutSpeedFreezeLane(trackWidth: trackWidth)
                     combinedEffectLane(
-                        kinds: [.zoom, .motion3d],
+                        segments: lanes.zoomAnd3D,
                         title: "Zoom & 3D",
                         doubleClickKind: .zoom,
                         trackWidth: trackWidth
                     )
                     combinedEffectLane(
-                        kinds: [.blur, .spotlight],
+                        segments: lanes.blurAndSpotlight,
                         title: "Blur & Spotlight",
                         doubleClickKind: .blur,
                         trackWidth: trackWidth
                     )
                     subtitlesLane(trackWidth: trackWidth)
                     combinedEffectLane(
-                        kinds: [.htmlOverlay, .sticker],
+                        segments: lanes.motionAndStickers,
                         title: "Motion & Stickers",
                         doubleClickKind: .sticker,
                         trackWidth: trackWidth
@@ -102,16 +125,12 @@ struct EffectsTrackView: View {
     // MARK: - Combined Effect Lanes (Zoom & 3D, Blur & Spotlight, Motion & Stickers)
 
     private func combinedEffectLane(
-        kinds: [RecordingEffectKind],
+        segments: [RecordingEffectSegment],
         title: String,
         doubleClickKind: RecordingEffectKind,
         trackWidth: Double
     ) -> some View {
-        let segments = coordinator.project.effectSegments
-            .filter { kinds.contains($0.kind) }
-            .sorted { $0.startTime < $1.startTime }
-
-        return ZStack(alignment: .leading) {
+        ZStack(alignment: .leading) {
             laneBackground(title: title)
 
             ForEach(segments) { segment in
@@ -143,18 +162,107 @@ struct EffectsTrackView: View {
 
     // MARK: - Lane 4: Subtitles
 
+    private func subtitleCueHit(at x: Double, trackWidth: Double) -> SubtitleCue? {
+        for cue in coordinator.project.subtitleCues.reversed() {
+            let startX = timeToX(cue.startTime, in: trackWidth)
+            let endX = timeToX(cue.endTime, in: trackWidth)
+            let width = max(24, endX - startX)
+            if x >= startX && x <= startX + width {
+                return cue
+            }
+        }
+        return nil
+    }
+
     private func subtitlesLane(trackWidth: Double) -> some View {
-        ZStack(alignment: .leading) {
+        let cues = coordinator.project.subtitleCues
+        let selectedID = coordinator.selectedSubtitleCueID
+        let selectedCue = selectedID.flatMap { id in cues.first(where: { $0.id == id }) }
+        let duration = coordinator.duration
+        let blockHeight = laneHeight - 4
+        let blockY = (laneHeight - blockHeight) / 2
+
+        return ZStack(alignment: .leading) {
             laneBackground(title: "Subtitles")
 
-            ForEach(coordinator.project.subtitleCues) { cue in
-                subtitleCueView(cue, trackWidth: trackWidth)
+            // Draw all non-selected subtitle blocks in a single Canvas to avoid O(C)
+            // SwiftUI subview/gesture/hover churn on every drag or slider tick.
+            Canvas { context, size in
+                guard duration > 0, !cues.isEmpty else { return }
+                let fill = GraphicsContext.Shading.color(Color.green.opacity(0.52))
+                let stroke = GraphicsContext.Shading.color(Color.white.opacity(0.2))
+                for cue in cues where cue.id != selectedID {
+                    let startX = (cue.startTime / duration) * trackWidth
+                    let endX = (cue.endTime / duration) * trackWidth
+                    let width = max(24, endX - startX)
+                    let rect = CGRect(x: startX, y: blockY, width: width, height: blockHeight)
+                    let path = Path(roundedRect: rect, cornerRadius: 4)
+                    context.fill(path, with: fill)
+                    context.stroke(path, with: stroke, lineWidth: 0.5)
+                    if width > 32 && !cue.primaryText.isEmpty {
+                        let textRect = rect.insetBy(dx: handleWidth + 2, dy: 0)
+                        context.drawLayer { layer in
+                            layer.clip(to: Path(textRect))
+                            let text = Text(cue.primaryText)
+                                .font(.system(size: 9, weight: .medium))
+                                .foregroundStyle(.white)
+                            layer.draw(
+                                text,
+                                at: CGPoint(x: textRect.midX, y: textRect.midY),
+                                anchor: .center
+                            )
+                        }
+                    }
+                }
+            }
+            .frame(height: laneHeight)
+            .allowsHitTesting(false)
+
+            // Only the selected subtitle cue mounts full interactive resize handles + context menu.
+            if let selectedCue {
+                subtitleCueView(selectedCue, trackWidth: trackWidth)
             }
         }
         .frame(height: laneHeight)
         .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 4, coordinateSpace: .named(Self.timelineCoordinateSpace))
+                .onChanged { value in
+                    if activeDrag == nil {
+                        guard let hit = subtitleCueHit(at: value.startLocation.x, trackWidth: trackWidth) else { return }
+                        coordinator.beginUndoGroup(owner: .timelineDrag)
+                        if coordinator.selectedSubtitleCueID != hit.id {
+                            coordinator.selectSubtitleCue(hit.id)
+                        }
+                        _ = dragState(id: hit.id, action: .move, startTime: hit.startTime, endTime: hit.endTime)
+                    }
+                    guard let state = activeDrag, state.action == .move else { return }
+                    let proposed = state.startTime + timeDelta(for: value.translation.width, in: trackWidth)
+                    let snapped = coordinator.snapMovingSegmentStart(
+                        proposed,
+                        segmentDuration: state.endTime - state.startTime,
+                        trackWidth: trackWidth,
+                        excludingID: state.id
+                    )
+                    coordinator.moveSubtitleCue(id: state.id, to: snapped)
+                }
+                .onEnded { _ in
+                    guard activeDrag != nil else { return }
+                    activeDrag = nil
+                    coordinator.clearSnapGuide()
+                    coordinator.commitUndoGroup(owner: .timelineDrag)
+                }
+        )
         .onTapGesture(count: 2) { location in
             coordinator.addSubtitleCue(at: xToTime(location.x, in: trackWidth))
+        }
+        .onTapGesture(count: 1) { location in
+            if let hit = subtitleCueHit(at: location.x, trackWidth: trackWidth) {
+                coordinator.selectSubtitleCue(hit.id)
+                coordinator.seek(to: hit.startTime, exact: true)
+            } else {
+                coordinator.clearSelection()
+            }
         }
     }
 

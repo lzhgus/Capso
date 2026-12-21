@@ -10,12 +10,53 @@ public struct ZoomInterpolator: Sendable {
     // MARK: - Constants
 
     /// Upper bound for each zoom-in / zoom-out ramp; short segments use half their length.
-    static let rampDuration: TimeInterval = 0.75
+    static let rampDuration: TimeInterval = 0.40
     /// A segment starting within this long after the previous one ends is treated as back-to-back.
     private static let adjacencyTolerance: TimeInterval = 0.05
-    private static let edgeSnapRatio: Double = 0.25
+    /// Upper bound for the normalized edge dead-band; scaled down proportionally at higher zoom levels.
+    static let maxEdgeSnapRatio: Double = 0.15
     /// No zoom, focused on the centre — the state ramps start from and return to.
     private static let unzoomed = FrameTransform(scale: 1, translateX: 0.5, translateY: 0.5)
+
+    /// Cache key for reusing `CursorFollowPath` across zoom-level edits that do not change
+    /// a segment's timing, crop rectangle, or underlying cursor timeline.
+    public struct FollowPathCacheKey: Hashable, Sendable {
+        public let segmentID: UUID
+        public let startTime: TimeInterval
+        public let endTime: TimeInterval
+        public let cropRect: NormalizedRect?
+        public let cursorTimelineRevision: Int
+
+        public init(
+            segmentID: UUID,
+            startTime: TimeInterval,
+            endTime: TimeInterval,
+            cropRect: NormalizedRect?,
+            cursorTimelineRevision: Int
+        ) {
+            self.segmentID = segmentID
+            self.startTime = startTime
+            self.endTime = endTime
+            self.cropRect = cropRect
+            self.cursorTimelineRevision = cursorTimelineRevision
+        }
+
+        public func hash(into hasher: inout Hasher) {
+            hasher.combine(segmentID)
+            hasher.combine(startTime)
+            hasher.combine(endTime)
+            if let cropRect {
+                hasher.combine(true)
+                hasher.combine(cropRect.x)
+                hasher.combine(cropRect.y)
+                hasher.combine(cropRect.width)
+                hasher.combine(cropRect.height)
+            } else {
+                hasher.combine(false)
+            }
+            hasher.combine(cursorTimelineRevision)
+        }
+    }
 
     // MARK: - Stored Properties
 
@@ -57,6 +98,57 @@ public struct ZoomInterpolator: Sendable {
                 cropRect: resolvedCrop
             )
         }
+    }
+
+    /// Initializes a `ZoomInterpolator` while reusing cached `CursorFollowPath` instances
+    /// keyed by `(segmentID, startTime, endTime, cropRect, cursorTimelineRevision)`.
+    ///
+    /// Changing `zoomLevel` alone hits the cache in O(1) without re-sampling cursor waypoints.
+    public init(
+        segments: [ZoomSegment],
+        frameSize: CGSize,
+        cursorTimeline: SmoothedCursorTimeline?,
+        cropRect: NormalizedRect? = nil,
+        cursorTimelineRevision: Int,
+        followPathCache: inout [FollowPathCacheKey: CursorFollowPath]
+    ) {
+        let resolved = Self.resolvingOverlaps(segments)
+        let resolvedCrop = CursorFollowPath.effectiveCropRect(cropRect)
+        self.segments = resolved
+        self.frameSize = frameSize
+        self.cropRect = resolvedCrop
+
+        guard let cursorTimeline else {
+            self.followPaths = Array(repeating: nil, count: resolved.count)
+            followPathCache.removeAll(keepingCapacity: true)
+            return
+        }
+
+        var nextCache: [FollowPathCacheKey: CursorFollowPath] = [:]
+        nextCache.reserveCapacity(resolved.count)
+        self.followPaths = resolved.map { segment in
+            guard case .followCursor = segment.focusMode else { return nil }
+            let key = FollowPathCacheKey(
+                segmentID: segment.id,
+                startTime: segment.startTime,
+                endTime: segment.endTime,
+                cropRect: resolvedCrop,
+                cursorTimelineRevision: cursorTimelineRevision
+            )
+            if let cached = followPathCache[key] {
+                nextCache[key] = cached
+                return cached
+            }
+            let built = CursorFollowPath(
+                timeline: cursorTimeline,
+                from: segment.startTime,
+                to: segment.endTime,
+                cropRect: resolvedCrop
+            )
+            nextCache[key] = built
+            return built
+        }
+        followPathCache = nextCache
     }
 
     /// Returns a `ZoomInterpolator` configured for `cropRect`, reusing `self` when the
@@ -231,7 +323,7 @@ public struct ZoomInterpolator: Sendable {
 
     private func edgeSnapAxis(value: Double, zoomLevel: Double) -> Double {
         let viewportHalf = 0.5 / zoomLevel
-        let snapRatio = Self.edgeSnapRatio
+        let snapRatio = min(Self.maxEdgeSnapRatio, viewportHalf * 0.5)
 
         if value <= snapRatio {
             return viewportHalf
@@ -250,5 +342,12 @@ enum EditorEasing {
     static func easeInOutCubic(_ t: Double) -> Double {
         let t = min(max(t, 0), 1)
         return t < 0.5 ? 4 * t * t * t : 1 - pow(-2 * t + 2, 3) / 2
+    }
+
+    /// Immediate responsive start with smooth deceleration into the target.
+    static func easeOutCubic(_ t: Double) -> Double {
+        let t = min(max(t, 0), 1)
+        let inv = 1 - t
+        return 1 - inv * inv * inv
     }
 }

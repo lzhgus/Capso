@@ -108,4 +108,37 @@ struct DeviceFrameRendererTests {
         #expect(stats3.misses == 2)
         #expect(stats3.count == 2)
     }
+
+    @Test("Editing device frame title or URL reuses cached base chrome without rebuilding full bitmaps")
+    func titleAndURLEditsReuseBaseChromeCache() throws {
+        let renderer = DeviceFrameRenderer(maxCacheEntries: 8)
+        let size = CGSize(width: 400, height: 240)
+        let content = CIImage(color: .blue).cropped(to: CGRect(origin: .zero, size: size))
+
+        let styleA = DeviceFrameStyle(kind: .macOSWindow, appearance: .dark, title: "Draft 1")
+        let styleB = DeviceFrameStyle(kind: .macOSWindow, appearance: .dark, title: "Draft 12")
+        let styleC = DeviceFrameStyle(kind: .macOSWindow, appearance: .dark, title: "Final Release Title")
+
+        let outA = renderer.composite(content: content, style: styleA, scale: 1.0)
+        let statsAfterA = renderer.cacheStats()
+        #expect(statsAfterA.misses == 1)
+
+        let outB = renderer.composite(content: content, style: styleB, scale: 1.0)
+        let outC = renderer.composite(content: content, style: styleC, scale: 1.0)
+        let statsAfterEdits = renderer.cacheStats()
+        #expect(statsAfterEdits.misses == 1, "Title edits must hit base chrome cache without rebuilding full bitmaps")
+        #expect(statsAfterEdits.hits == 2)
+        #expect(outA.extent == outB.extent && outB.extent == outC.extent)
+
+        // Verify browser URL edits also reuse base chrome cache.
+        let urlA = DeviceFrameStyle(kind: .minimalBrowser, appearance: .light, urlText: "capso.app")
+        let urlB = DeviceFrameStyle(kind: .minimalBrowser, appearance: .light, urlText: "capso.app/docs")
+        _ = renderer.composite(content: content, style: urlA, scale: 1.0)
+        let statsAfterUrlA = renderer.cacheStats()
+        #expect(statsAfterUrlA.misses == 2)
+        _ = renderer.composite(content: content, style: urlB, scale: 1.0)
+        let statsAfterUrlB = renderer.cacheStats()
+        #expect(statsAfterUrlB.misses == 2)
+        #expect(statsAfterUrlB.hits == 3)
+    }
 }

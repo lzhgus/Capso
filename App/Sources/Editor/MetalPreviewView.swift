@@ -24,6 +24,7 @@ struct MetalPreviewView: NSViewRepresentable {
     let cursorCIImage: CIImage?
     let cursorOverlayProvider: CursorOverlayProvider?
     let isPlaying: Bool
+    var nominalFrameRate: Double = 60.0
     /// Monotonic token incremented when an explicit seek settles, avoiding
     /// 30Hz SwiftUI/updateNSView churn from `currentTime` during playback.
     let seekRevision: Int
@@ -66,7 +67,10 @@ struct MetalPreviewView: NSViewRepresentable {
         view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         view.isPaused = false
         view.enableSetNeedsDisplay = false
-        view.preferredFramesPerSecond = 30
+        view.preferredFramesPerSecond = MetalPreviewRenderer.preferredPreviewFrameRate(
+            nominalFrameRate: nominalFrameRate,
+            hasTimeVaryingOverlays: cursorTimeline != nil || !zoomSegments.isEmpty || !effectSegments.isEmpty || (subtitleStyle.enabled && !subtitleCues.isEmpty)
+        )
 
         let videoOutput = AVPlayerItemVideoOutput(pixelBufferAttributes: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
@@ -100,6 +104,7 @@ struct MetalPreviewView: NSViewRepresentable {
             renderer.updateHTMLRasterizer(htmlFrameRasterizer)
             renderer.updateCursorTimeline(cursorTimeline, revision: cursorTimelineRevision)
             renderer.updateCursor(image: cursorCIImage, provider: cursorOverlayProvider)
+            renderer.updatePreferredFrameRate(nominalFrameRate: nominalFrameRate, in: view)
             renderer.syncPlaybackState(isPlaying: isPlaying, didSeek: false, settingsChanged: false, in: view)
             view.device = renderer.device
             view.delegate = renderer
@@ -160,6 +165,7 @@ struct MetalPreviewView: NSViewRepresentable {
 
         let didSeek = !isPlaying && context.coordinator.lastSeekRevision != seekRevision
         context.coordinator.lastSeekRevision = seekRevision
+        renderer.updatePreferredFrameRate(nominalFrameRate: nominalFrameRate, in: mtkView)
         renderer.syncPlaybackState(
             isPlaying: isPlaying,
             didSeek: didSeek,

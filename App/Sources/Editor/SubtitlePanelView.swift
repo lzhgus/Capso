@@ -9,9 +9,7 @@ struct SubtitlePanelView: EditorInspectorStyling {
     @Bindable var coordinator: EditorCoordinator
     @State private var srtStatusMessage: String?
 
-    private var translationLanguages: [(code: String, name: String)] {
-        LanguagePreference.sortedLanguages()
-    }
+    private static let translationLanguages: [(code: String, name: String)] = LanguagePreference.sortedLanguages()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -155,7 +153,7 @@ struct SubtitlePanelView: EditorInspectorStyling {
 
                 inspectorPicker(Text("Target Language"), width: 140) {
                     Picker("", selection: $coordinator.translationTargetLanguage) {
-                        ForEach(translationLanguages, id: \.code) { lang in
+                        ForEach(Self.translationLanguages, id: \.code) { lang in
                             Text(lang.name).tag(lang.code)
                         }
                     }

@@ -12,14 +12,14 @@ public struct CursorFollowPath: Sendable {
         var y: Double
     }
 
-    static let sampleInterval: TimeInterval = 0.05
+    static let sampleInterval: TimeInterval = 0.04
     /// Cursor movement inside this radius (normalized) keeps the camera where it is.
-    static let holdRadius: Double = 0.2
+    static let holdRadius: Double = 0.08
     /// The cursor counts as settled once it stays inside this radius…
-    static let settleRadius: Double = 0.06
+    static let settleRadius: Double = 0.05
     /// …for at least this long.
-    static let settleDuration: TimeInterval = 0.25
-    static let panDuration: TimeInterval = 0.7
+    static let settleDuration: TimeInterval = 0.12
+    static let panDuration: TimeInterval = 0.35
 
     let waypoints: [Waypoint]
 
@@ -105,7 +105,7 @@ public struct CursorFollowPath: Sendable {
         if time < panStart {
             return (current.x, current.y)
         }
-        let p = EditorEasing.easeInOutCubic((time - panStart) / (next.time - panStart))
+        let p = EditorEasing.easeOutCubic((time - panStart) / (next.time - panStart))
         return (current.x + (next.x - current.x) * p, current.y + (next.y - current.y) * p)
     }
 
@@ -148,7 +148,7 @@ public struct CursorFollowPath: Sendable {
                 return
             }
             candidateSum = (candidateSum.x + sample.x, candidateSum.y + sample.y, candidateSum.count + 1)
-            guard sample.time - start.time >= settleDuration else { return }
+            guard sample.time - start.time >= settleDuration - 1e-6 else { return }
 
             let settled = Waypoint(time: start.time, x: candidateSum.x / candidateSum.count, y: candidateSum.y / candidateSum.count)
             let current = Waypoint(time: currentAnchor.time, x: anchorSum.x / anchorSum.count, y: anchorSum.y / anchorSum.count)

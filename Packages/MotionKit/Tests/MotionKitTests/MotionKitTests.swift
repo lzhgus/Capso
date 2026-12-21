@@ -665,8 +665,23 @@ struct MotionKitTests {
         let fastNormalized = try await HTMLMotionImageNormalizer.normalize(exactImage, width: 32, height: 24)
         #expect(fastNormalized === exactImage)
 
-        // 2. Mismatched BGRA / 2x dimensions -> normalized to exact 32x24 RGBA8 premultipliedLast.
+        // 1b. Native macOS BGRA8 premultipliedFirst + byteOrder32Little matching dimensions -> zero-copy identical reference.
         let bgraInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+        let exactBgraCtx = try #require(CGContext(
+            data: nil,
+            width: 32,
+            height: 24,
+            bitsPerComponent: 8,
+            bytesPerRow: 32 * 4,
+            space: colorSpace,
+            bitmapInfo: bgraInfo
+        ))
+        let exactBgraImage = try #require(exactBgraCtx.makeImage())
+        #expect(HTMLMotionImageNormalizer.matchesExactRGBAContract(exactBgraImage, width: 32, height: 24))
+        let fastBgraNormalized = try await HTMLMotionImageNormalizer.normalize(exactBgraImage, width: 32, height: 24)
+        #expect(fastBgraNormalized === exactBgraImage)
+
+        // 2. Mismatched 2x dimensions -> normalized to exact 32x24 RGBA8 premultipliedLast.
         let bgraCtx = try #require(CGContext(
             data: nil,
             width: 64,
@@ -684,6 +699,43 @@ struct MotionKitTests {
         #expect(normalized.width == 32)
         #expect(normalized.height == 24)
         #expect(HTMLMotionImageNormalizer.matchesExactRGBAContract(normalized, width: 32, height: 24))
+    }
+
+    @Test("rasterizer outputScale captures preview-sized bitmap while preserving logical CSS layout")
+    func rasterizerOutputScaleProducesScaledBitmap() async throws {
+        let rasterizer = HTMLMotionRasterizer(maxCacheEntries: 16, quantizationFPS: 60.0, maxPoolSize: 1)
+        let logicalCanvas = CGSize(width: 1280, height: 720)
+        let payload = HTMLOverlayPayload(
+            templateID: BuiltInMotionTemplates.titleCardID,
+            parameters: [
+                "title": .string("Preview Scaled"),
+                "subtitle": .string("Half Resolution"),
+                "alignment": .string("center"),
+            ],
+            rect: .fullFrame
+        )
+
+        let scaledFrame = try await rasterizer.renderFrame(
+            payload: payload,
+            localTime: 1.2,
+            duration: 3.5,
+            canvasSize: logicalCanvas,
+            outputScale: 0.5
+        )
+        #expect(scaledFrame.extent.width == 640)
+        #expect(scaledFrame.extent.height == 360)
+
+        let stats = await rasterizer.stats()
+        #expect(stats.cachedFrameCount == 1)
+        #expect(stats.cachedBytes == 640 * 360 * 4)
+
+        let rgba = try renderToRGBABytes(scaledFrame, width: 640, height: 360)
+        let cornerAlpha = alphaAt(x: 4, y: 4, width: 640, rgba: rgba)
+        let centerAlpha = alphaAt(x: 320, y: 180, width: 640, rgba: rgba)
+        #expect(cornerAlpha == 0)
+        #expect(centerAlpha > 180)
+
+        await rasterizer.shutdown()
     }
 
     @Test("rasterizer caches PreparedHTMLTemplate and invalidates custom HTML by content hash")

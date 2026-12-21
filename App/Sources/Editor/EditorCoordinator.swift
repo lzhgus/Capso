@@ -76,6 +76,9 @@ final class EditorCoordinator {
 
     var project: RecordingProject {
         didSet {
+            if savedRecording != nil && !isProjectDirtySinceSave {
+                isProjectDirtySinceSave = true
+            }
             if isSubtitleTextOnlyMutation {
                 subtitleCuesRevision &+= 1
                 subtitleTextRevision &+= 1
@@ -221,6 +224,7 @@ final class EditorCoordinator {
         undoGroupBaseline = project
         activeUndoGroupOwner = owner
         isImplicitOwnedUndoGroup = false
+        invalidateSnapTargetsCache()
         undoStack.beginCoalescedEdit(project)
     }
 
@@ -234,7 +238,9 @@ final class EditorCoordinator {
         undoGroupBaseline = nil
         activeUndoGroupOwner = nil
         isImplicitOwnedUndoGroup = false
+        invalidateSnapTargetsCache()
         undoStack.commitCoalescedEdit(changed: didChange)
+        refreshProjectDirtySinceSave()
         flushDeferredCursorTimelineRebuildIfNeeded()
     }
 
@@ -338,7 +344,9 @@ final class EditorCoordinator {
         activeUndoGroupOwner = nil
         isImplicitOwnedUndoGroup = false
         guard let previous = undoStack.undo(current: project) else { return }
+        invalidateSnapTargetsCache()
         project = previous
+        refreshProjectDirtySinceSave()
         reconcileSelectionsAfterProjectRestore()
     }
 
@@ -349,7 +357,9 @@ final class EditorCoordinator {
         activeUndoGroupOwner = nil
         isImplicitOwnedUndoGroup = false
         guard let next = undoStack.redo(current: project) else { return }
+        invalidateSnapTargetsCache()
         project = next
+        refreshProjectDirtySinceSave()
         reconcileSelectionsAfterProjectRestore()
     }
 
@@ -379,24 +389,45 @@ final class EditorCoordinator {
     private(set) var audioTrackCount: Int = 0
     var showsAudioWaveform: Bool = true
     var activeSnapGuideTime: TimeInterval?
+    @ObservationIgnored private var cachedSnapTargets: (excludingID: UUID?, playheadTime: TimeInterval, targets: [TimeInterval])?
+
+    private func invalidateSnapTargetsCache() {
+        cachedSnapTargets = nil
+    }
+
+    private func sortedSnapTargets(excludingID: UUID?) -> [TimeInterval] {
+        if activeUndoGroupOwner == .timelineDrag,
+           let cached = cachedSnapTargets,
+           cached.excludingID == excludingID,
+           abs(cached.playheadTime - currentTime) <= 1e-6 {
+            return cached.targets
+        }
+        let targets = TimelineSnapEngine.collectSortedTargets(
+            project: project,
+            playheadTime: currentTime,
+            excludingID: excludingID
+        )
+        if activeUndoGroupOwner == .timelineDrag {
+            cachedSnapTargets = (excludingID: excludingID, playheadTime: currentTime, targets: targets)
+        }
+        return targets
+    }
 
     func snapTime(
         _ candidate: TimeInterval,
         trackWidth: Double,
         excludingID: UUID? = nil
     ) -> TimeInterval {
-        let targets = TimelineSnapEngine.collectTargets(
-            project: project,
-            playheadTime: currentTime,
-            excludingID: excludingID
-        )
+        let targets = sortedSnapTargets(excludingID: excludingID)
         let result = TimelineSnapEngine.snap(
             time: candidate,
-            targets: targets,
+            sortedTargets: targets,
             duration: duration,
             trackWidth: trackWidth
         )
-        activeSnapGuideTime = result.snappedTo
+        if activeSnapGuideTime != result.snappedTo {
+            activeSnapGuideTime = result.snappedTo
+        }
         return max(0, min(duration, result.time))
     }
 
@@ -406,23 +437,22 @@ final class EditorCoordinator {
         trackWidth: Double,
         excludingID: UUID? = nil
     ) -> TimeInterval {
-        let targets = TimelineSnapEngine.collectTargets(
-            project: project,
-            playheadTime: currentTime,
-            excludingID: excludingID
-        )
+        let targets = sortedSnapTargets(excludingID: excludingID)
         let result = TimelineSnapEngine.snapMovingSegment(
             proposedStart: proposedStart,
             segmentDuration: segmentDuration,
-            targets: targets,
+            sortedTargets: targets,
             timelineDuration: duration,
             trackWidth: trackWidth
         )
-        activeSnapGuideTime = result.snappedTo
+        if activeSnapGuideTime != result.snappedTo {
+            activeSnapGuideTime = result.snappedTo
+        }
         return result.time
     }
 
     func clearSnapGuide() {
+        invalidateSnapTargetsCache()
         if activeSnapGuideTime != nil {
             activeSnapGuideTime = nil
         }
@@ -473,14 +503,34 @@ final class EditorCoordinator {
 
     @ObservationIgnored var publishRecording: @Sendable (ExportStagingFile) throws -> Void = { try $0.commit() }
     private var savedRecording: (project: RecordingProject, url: URL, file: ExportedFile)?
+    /// Cached dirty flag relative to `savedRecording?.project` so 60–120Hz timeline/slider
+    /// drags avoid deep `RecordingProject == RecordingProject` comparisons on every tick.
+    private var isProjectDirtySinceSave: Bool = true
+
+    private func refreshProjectDirtySinceSave() {
+        guard let savedRecording else {
+            if !isProjectDirtySinceSave { isProjectDirtySinceSave = true }
+            return
+        }
+        let dirty = savedRecording.project != project
+        if isProjectDirtySinceSave != dirty {
+            isProjectDirtySinceSave = dirty
+        }
+    }
 
     var hasUnsavedRecording: Bool {
-        project.ownsSourceFile && savedRecording?.project != project
+        project.ownsSourceFile && (savedRecording == nil || isProjectDirtySinceSave)
     }
 
     var needsRecordingSave: Bool {
-        guard !hasUnsavedRecording else { return true }
-        guard project.ownsSourceFile, let savedRecording else { return false }
+        guard project.ownsSourceFile else { return false }
+        guard let savedRecording else { return true }
+        if isProjectDirtySinceSave {
+            if savedRecording.project != project {
+                return true
+            }
+            isProjectDirtySinceSave = false
+        }
         // A second editor can replace a readable file at the same destination.
         return ExportedFile(savedRecording.url) != savedRecording.file
     }
@@ -1526,32 +1576,44 @@ final class EditorCoordinator {
 
     func moveSpeedSegment(id: UUID, to newStart: TimeInterval) {
         guard let idx = project.speedSegments.firstIndex(where: { $0.id == id }) else { return }
-        recordUndoSnapshot()
-        let dur = project.speedSegments[idx].sourceDuration
+        let existing = project.speedSegments[idx]
+        let dur = existing.sourceDuration
         let clamped = max(0, min(duration - dur, newStart))
+        let clampedEnd = clamped + dur
+        guard abs(existing.startTime - clamped) > 1e-9 || abs(existing.endTime - clampedEnd) > 1e-9 else { return }
+        recordUndoSnapshot()
         project.speedSegments[idx].startTime = clamped
-        project.speedSegments[idx].endTime = clamped + dur
+        project.speedSegments[idx].endTime = clampedEnd
     }
 
     func resizeSpeedSegment(id: UUID, newStart: TimeInterval? = nil, newEnd: TimeInterval? = nil) {
         guard let idx = project.speedSegments.firstIndex(where: { $0.id == id }) else { return }
-        recordUndoSnapshot()
+        let existing = project.speedSegments[idx]
+        var nextStart = existing.startTime
+        var nextEnd = existing.endTime
         if let newStart {
-            project.speedSegments[idx].startTime = max(0, min(project.speedSegments[idx].endTime - 0.25, newStart))
+            nextStart = max(0, min(nextEnd - 0.25, newStart))
         }
         if let newEnd {
-            project.speedSegments[idx].endTime = min(duration, max(project.speedSegments[idx].startTime + 0.25, newEnd))
+            nextEnd = min(duration, max(nextStart + 0.25, newEnd))
         }
+        guard abs(existing.startTime - nextStart) > 1e-9 || abs(existing.endTime - nextEnd) > 1e-9 else { return }
+        recordUndoSnapshot()
+        project.speedSegments[idx].startTime = nextStart
+        project.speedSegments[idx].endTime = nextEnd
     }
 
     func setSpeedRate(id: UUID, rate: Double) {
         guard let idx = project.speedSegments.firstIndex(where: { $0.id == id }) else { return }
+        let clamped = max(SpeedSegment.minRate, min(SpeedSegment.maxRate, rate))
+        guard abs(project.speedSegments[idx].rate - clamped) > 1e-9 else { return }
         recordUndoSnapshot()
-        project.speedSegments[idx].rate = max(SpeedSegment.minRate, min(SpeedSegment.maxRate, rate))
+        project.speedSegments[idx].rate = clamped
     }
 
     func setSpeedPreservesPitch(id: UUID, preservesPitch: Bool) {
         guard let idx = project.speedSegments.firstIndex(where: { $0.id == id }) else { return }
+        guard project.speedSegments[idx].preservesPitch != preservesPitch else { return }
         recordUndoSnapshot()
         project.speedSegments[idx].preservesPitch = preservesPitch
     }
@@ -1574,14 +1636,18 @@ final class EditorCoordinator {
 
     func moveFreezeFrame(id: UUID, to newSourceTime: TimeInterval) {
         guard let idx = project.freezeFrameSegments.firstIndex(where: { $0.id == id }) else { return }
+        let clamped = max(0, min(duration, newSourceTime))
+        guard abs(project.freezeFrameSegments[idx].sourceTime - clamped) > 1e-9 else { return }
         recordUndoSnapshot()
-        project.freezeFrameSegments[idx].sourceTime = max(0, min(duration, newSourceTime))
+        project.freezeFrameSegments[idx].sourceTime = clamped
     }
 
     func setFreezeDuration(id: UUID, duration holdDuration: TimeInterval) {
         guard let idx = project.freezeFrameSegments.firstIndex(where: { $0.id == id }) else { return }
+        let clamped = max(0.25, min(10.0, holdDuration))
+        guard abs(project.freezeFrameSegments[idx].duration - clamped) > 1e-9 else { return }
         recordUndoSnapshot()
-        project.freezeFrameSegments[idx].duration = max(0.25, min(10.0, holdDuration))
+        project.freezeFrameSegments[idx].duration = clamped
     }
 
     func removeFreezeFrame(id: UUID) {
@@ -1707,9 +1773,23 @@ final class EditorCoordinator {
         selectEffect(segment.id)
     }
 
+    @ObservationIgnored private var customParamSchemaCache: [String: [HTMLParamSchema]] = [:]
+    @ObservationIgnored private var customParamSchemaOrder: [String] = []
+
     func paramSchema(for payload: HTMLOverlayPayload) -> [HTMLParamSchema] {
         if let customHTML = payload.nonBlankCustomHTML {
-            let parsed = (try? HTMLMotionContract.parseSchema(from: customHTML)) ?? []
+            let parsed: [HTMLParamSchema]
+            if let cached = customParamSchemaCache[customHTML] {
+                parsed = cached
+            } else {
+                parsed = (try? HTMLMotionContract.parseSchema(from: customHTML)) ?? []
+                customParamSchemaCache[customHTML] = parsed
+                customParamSchemaOrder.append(customHTML)
+                if customParamSchemaOrder.count > 16 {
+                    let evicted = customParamSchemaOrder.removeFirst()
+                    customParamSchemaCache.removeValue(forKey: evicted)
+                }
+            }
             if project.ownsSourceFile || !parsed.isEmpty { return parsed }
         }
         return BuiltInMotionTemplates.schema(forTemplateID: payload.templateID)
@@ -1782,35 +1862,47 @@ final class EditorCoordinator {
 
     func moveEffectSegment(id: UUID, to newStart: TimeInterval) {
         guard let index = project.effectSegments.firstIndex(where: { $0.id == id }) else { return }
-        recordUndoSnapshot()
-        let dur = project.effectSegments[index].duration
+        let existing = project.effectSegments[index]
+        let dur = existing.duration
         let clamped = max(0, min(duration - dur, newStart))
+        let clampedEnd = clamped + dur
+        guard abs(existing.startTime - clamped) > 1e-9 || abs(existing.endTime - clampedEnd) > 1e-9 else { return }
+        recordUndoSnapshot()
         project.effectSegments[index].startTime = clamped
-        project.effectSegments[index].endTime = clamped + dur
+        project.effectSegments[index].endTime = clampedEnd
     }
 
     func resizeEffectSegment(id: UUID, newStart: TimeInterval? = nil, newEnd: TimeInterval? = nil) {
         guard let index = project.effectSegments.firstIndex(where: { $0.id == id }) else { return }
-        recordUndoSnapshot()
+        let existing = project.effectSegments[index]
+        var nextStart = existing.startTime
+        var nextEnd = existing.endTime
         if let newStart {
-            project.effectSegments[index].startTime = max(0, min(project.effectSegments[index].endTime - 0.5, newStart))
+            nextStart = max(0, min(nextEnd - 0.5, newStart))
         }
         if let newEnd {
-            project.effectSegments[index].endTime = min(duration, max(project.effectSegments[index].startTime + 0.5, newEnd))
+            nextEnd = min(duration, max(nextStart + 0.5, newEnd))
         }
+        guard abs(existing.startTime - nextStart) > 1e-9 || abs(existing.endTime - nextEnd) > 1e-9 else { return }
+        recordUndoSnapshot()
+        project.effectSegments[index].startTime = nextStart
+        project.effectSegments[index].endTime = nextEnd
     }
 
     func setZoomLevel(id: UUID, level: Double) {
         guard let index = project.effectSegments.firstIndex(where: { $0.id == id }),
               case .zoom(var payload) = project.effectSegments[index].payload else { return }
+        let clamped = max(1.25, min(5.0, level))
+        guard abs(payload.zoomLevel - clamped) > 1e-9 else { return }
         recordUndoSnapshot()
-        payload.zoomLevel = max(1.25, min(5.0, level))
+        payload.zoomLevel = clamped
         project.effectSegments[index].payload = .zoom(payload)
     }
 
     func setZoomFocusMode(id: UUID, mode: ZoomFocusMode) {
         guard let index = project.effectSegments.firstIndex(where: { $0.id == id }),
               case .zoom(var payload) = project.effectSegments[index].payload else { return }
+        guard payload.focusMode != mode else { return }
         recordUndoSnapshot()
         payload.focusMode = mode
         project.effectSegments[index].payload = .zoom(payload)
@@ -1819,8 +1911,10 @@ final class EditorCoordinator {
     func setBlurRadius(id: UUID, radius: Double) {
         guard let index = project.effectSegments.firstIndex(where: { $0.id == id }),
               case .blur(var payload) = project.effectSegments[index].payload else { return }
+        let clamped = max(2, min(48, radius))
+        guard abs(payload.radius - clamped) > 1e-9 else { return }
         recordUndoSnapshot()
-        payload.radius = max(2, min(48, radius))
+        payload.radius = clamped
         project.effectSegments[index].payload = .blur(payload)
     }
 
@@ -1831,8 +1925,9 @@ final class EditorCoordinator {
     /// Unified rect updater serving Blur, Spotlight, Sticker, and HTML Overlay regions.
     func setEffectRect(id: UUID, rect: NormalizedRect) {
         guard let index = project.effectSegments.firstIndex(where: { $0.id == id }),
-              project.effectSegments[index].payload.regionRect != nil else { return }
+              let existingRect = project.effectSegments[index].payload.regionRect else { return }
         let clamped = rect.clamped(minSize: 0.04)
+        guard existingRect != clamped else { return }
         recordUndoSnapshot()
         project.effectSegments[index].payload.regionRect = clamped
     }
@@ -1844,11 +1939,13 @@ final class EditorCoordinator {
         feather: Double? = nil
     ) {
         guard let index = project.effectSegments.firstIndex(where: { $0.id == id }),
-              case .spotlight(var payload) = project.effectSegments[index].payload else { return }
-        recordUndoSnapshot()
+              case .spotlight(let existing) = project.effectSegments[index].payload else { return }
+        var payload = existing
         if let dimOpacity { payload.dimOpacity = max(0, min(0.95, dimOpacity)) }
         if let cornerRadius { payload.cornerRadius = max(0, min(80, cornerRadius)) }
         if let feather { payload.feather = max(0, min(60, feather)) }
+        guard payload != existing else { return }
+        recordUndoSnapshot()
         project.effectSegments[index].payload = .spotlight(payload)
     }
 
@@ -1861,13 +1958,15 @@ final class EditorCoordinator {
         easeOut: TimeInterval? = nil
     ) {
         guard let index = project.effectSegments.firstIndex(where: { $0.id == id }),
-              case .motion3d(var payload) = project.effectSegments[index].payload else { return }
-        recordUndoSnapshot()
+              case .motion3d(let existing) = project.effectSegments[index].payload else { return }
+        var payload = existing
         if let tiltX { payload.tiltX = max(-25, min(25, tiltX)) }
         if let tiltY { payload.tiltY = max(-25, min(25, tiltY)) }
         if let pushScale { payload.pushScale = max(0.85, min(1.35, pushScale)) }
         if let easeIn { payload.easeIn = max(0.05, min(1.5, easeIn)) }
         if let easeOut { payload.easeOut = max(0.05, min(1.5, easeOut)) }
+        guard payload != existing else { return }
+        recordUndoSnapshot()
         project.effectSegments[index].payload = .motion3d(payload)
     }
 
@@ -1879,12 +1978,14 @@ final class EditorCoordinator {
         fadeDuration: TimeInterval? = nil
     ) {
         guard let index = project.effectSegments.firstIndex(where: { $0.id == id }),
-              case .sticker(var payload) = project.effectSegments[index].payload else { return }
-        recordUndoSnapshot()
+              case .sticker(let existing) = project.effectSegments[index].payload else { return }
+        var payload = existing
         if let assetIdentifier { payload.assetIdentifier = assetIdentifier }
         if let customImagePath { payload.customImagePath = customImagePath }
         if let opacity { payload.opacity = max(0, min(1, opacity)) }
         if let fadeDuration { payload.fadeDuration = max(0, min(1.5, fadeDuration)) }
+        guard payload != existing else { return }
+        recordUndoSnapshot()
         project.effectSegments[index].payload = .sticker(payload)
     }
 
@@ -2971,10 +3072,12 @@ final class EditorCoordinator {
             guard ExportedFile(destination) == file else {
                 if let previous = savedRecording, ExportedFile(previous.url) != previous.file {
                     savedRecording = nil
+                    isProjectDirtySinceSave = true
                 }
                 throw EditorServiceError.recordingExportChanged
             }
             savedRecording = (exportedProject, destination, file)
+            isProjectDirtySinceSave = (exportedProject != project)
         }
         lastExportBanner = ExportCompletionBanner(
             url: exportedURL,

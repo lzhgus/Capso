@@ -152,34 +152,11 @@ public enum HTMLMotionContract: Sendable {
         }
       }
 
-      function nextFrameWithFallback() {
-        return new Promise(function (resolve) {
-          let settled = false;
-          const finish = function () {
-            if (!settled) {
-              settled = true;
-              resolve();
-            }
-          };
-          const fallbackTimer = setTimeout(finish, 60);
-          if (typeof requestAnimationFrame === 'function') {
-            requestAnimationFrame(function () {
-              clearTimeout(fallbackTimer);
-              finish();
-            });
-          }
-        });
-      }
-
       function settle() {
-        return nextFrameWithFallback()
-          .then(nextFrameWithFallback)
-          .then(function () {
-            if (document.documentElement) {
-              void document.documentElement.offsetHeight;
-            }
-            return true;
-          });
+        if (document.documentElement) {
+          void document.documentElement.offsetHeight;
+        }
+        return Promise.resolve(true);
       }
 
       function bootstrapDefaults() {

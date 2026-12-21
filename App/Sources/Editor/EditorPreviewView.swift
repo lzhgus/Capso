@@ -48,6 +48,7 @@ struct EditorPreviewView: View {
                 cursorCIImage: coordinator.cursorTimeline != nil ? coordinator.cursorCIImage : nil,
                 cursorOverlayProvider: coordinator.cursorOverlayProvider,
                 isPlaying: coordinator.isPlaying,
+                nominalFrameRate: coordinator.nominalFrameRate,
                 seekRevision: coordinator.seekRevision,
                 cornerRadius: coordinator.project.backgroundStyle.enabled ? 0 : 4,
                 cropRect: effectiveCropRect,

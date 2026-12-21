@@ -416,18 +416,52 @@ public final class CursorSmoother: Sendable {
         var smoothedRuns: [SmoothedRun] = []
         smoothedRuns.reserveCapacity(runs.count)
 
+        let events = self.events
+        var eventCursor = 0
+
+        @inline(__always)
+        func monotonicRawPosition(at time: TimeInterval) -> (x: Double, y: Double) {
+            guard !events.isEmpty else { return (0, 0) }
+            if events.count == 1 || time <= events[0].timestamp {
+                return (events[0].x, events[0].y)
+            }
+            let lastIndex = events.count - 1
+            if time >= events[lastIndex].timestamp {
+                return (events[lastIndex].x, events[lastIndex].y)
+            }
+            if events[eventCursor].timestamp > time {
+                // Non-monotonic fallback (should not happen across sorted runs, kept defensive).
+                return rawPosition(at: time)
+            }
+            while eventCursor + 1 < lastIndex && events[eventCursor + 1].timestamp <= time {
+                eventCursor += 1
+            }
+            let before = events[eventCursor]
+            let after = events[eventCursor + 1]
+            let span = after.timestamp - before.timestamp
+            guard span > 0, span <= Self.maxInterpolationGap else {
+                return (before.x, before.y)
+            }
+            let t = (time - before.timestamp) / span
+            return (
+                before.x + t * (after.x - before.x),
+                before.y + t * (after.y - before.y)
+            )
+        }
+
         for run in runs {
             if isCancelled() { return nil }
             let runDuration = max(0, run.outputEnd - run.outputStart)
             let runCount = max(1, Int((runDuration / dt).rounded(.down)) + 1)
             var runXs = [Double](repeating: 0, count: runCount)
             var runYs = [Double](repeating: 0, count: runCount)
+            var sliceCursor = 0
 
             for i in 0..<runCount {
                 if (i & (Self.cancellationCheckStride - 1)) == 0, isCancelled() { return nil }
                 let outT = min(run.outputEnd, run.outputStart + Double(i) * dt)
-                let srcT = run.sourceTime(forOutputTime: outT)
-                let raw = rawPosition(at: srcT)
+                let srcT = run.sourceTime(forOutputTime: outT, sliceCursor: &sliceCursor)
+                let raw = monotonicRawPosition(at: srcT)
                 runXs[i] = raw.x
                 runYs[i] = raw.y
             }
@@ -817,21 +851,26 @@ public final class CursorSmoother: Sendable {
         let outputStart: TimeInterval
         let outputEnd: TimeInterval
 
-        func sourceTime(forOutputTime outputTime: TimeInterval) -> TimeInterval {
+        func sourceTime(forOutputTime outputTime: TimeInterval, sliceCursor: inout Int) -> TimeInterval {
             let clamped = min(max(outputTime, outputStart), outputEnd)
             guard !slices.isEmpty else { return 0 }
             if clamped >= outputEnd {
                 let last = slices[slices.count - 1]
                 return last.kind == .freezeFrame ? last.sourceStart : last.sourceEnd
             }
-            for slice in slices {
-                if clamped <= slice.outputEnd + 1e-9 {
-                    if slice.kind == .freezeFrame {
-                        return slice.sourceStart
-                    }
-                    let localOut = max(0, clamped - slice.outputStart)
-                    return min(slice.sourceEnd, slice.sourceStart + localOut * slice.rate)
+            if sliceCursor >= slices.count || (sliceCursor > 0 && clamped < slices[sliceCursor].outputStart - 1e-9) {
+                sliceCursor = 0
+            }
+            while sliceCursor + 1 < slices.count && clamped > slices[sliceCursor].outputEnd + 1e-9 {
+                sliceCursor += 1
+            }
+            let slice = slices[sliceCursor]
+            if clamped <= slice.outputEnd + 1e-9 {
+                if slice.kind == .freezeFrame {
+                    return slice.sourceStart
                 }
+                let localOut = max(0, clamped - slice.outputStart)
+                return min(slice.sourceEnd, slice.sourceStart + localOut * slice.rate)
             }
             let last = slices[slices.count - 1]
             return last.kind == .freezeFrame ? last.sourceStart : last.sourceEnd

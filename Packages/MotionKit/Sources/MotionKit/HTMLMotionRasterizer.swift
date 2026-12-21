@@ -147,18 +147,37 @@ public final class HTMLMotionRasterizer: HTMLFrameRasterizing, Sendable {
     /// Renders a single frame of an HTML motion overlay.
     ///
     /// - Parameter canvasSize: Full composition canvas dimensions in pixels. The rasterizer
-    ///   multiplies `canvasSize` by `payload.rect` exactly once to derive the overlay's output size.
+    ///   multiplies `canvasSize` by `payload.rect` exactly once to derive the overlay's layout size.
     public func renderFrame(
         payload: HTMLOverlayPayload,
         localTime: TimeInterval,
         duration: TimeInterval,
         canvasSize: CGSize
     ) async throws -> CIImage {
+        try await renderFrame(
+            payload: payload,
+            localTime: localTime,
+            duration: duration,
+            canvasSize: canvasSize,
+            outputScale: 1.0
+        )
+    }
+
+    /// Renders a single frame of an HTML motion overlay laid out at `canvasSize` and
+    /// rasterized into an output bitmap scaled by `outputScale` (clamped to `(0, 1]`).
+    public func renderFrame(
+        payload: HTMLOverlayPayload,
+        localTime: TimeInterval,
+        duration: TimeInterval,
+        canvasSize: CGSize,
+        outputScale: CGFloat
+    ) async throws -> CIImage {
         let cgImage = try await engine.renderCGImage(
             payload: payload,
             localTime: localTime,
             duration: duration,
-            canvasSize: canvasSize
+            canvasSize: canvasSize,
+            outputScale: outputScale
         )
         return CIImage(cgImage: cgImage)
     }
@@ -226,28 +245,32 @@ internal enum HTMLMotionImageNormalizer {
         return overflow ? nil : product
     }
 
-    /// Returns `true` when `image` already satisfies the exact RGBA8 premultipliedLast
-    /// pixel dimensions, channel layout, and RGB color space contract.
+    /// Returns `true` when `image` already satisfies exact pixel dimensions and a
+    /// Core Image zero-copy compatible 8-bit 32-bpp RGB layout (either RGBA8
+    /// `premultipliedLast` or native macOS BGRA8 `premultipliedFirst` + `byteOrder32Little`).
     static func matchesExactRGBAContract(_ image: CGImage, width: Int, height: Int) -> Bool {
         guard image.width == width,
               image.height == height,
               image.bitsPerComponent == 8,
               image.bitsPerPixel == 32,
-              image.alphaInfo == .premultipliedLast,
               !image.bitmapInfo.contains(.floatComponents)
         else {
             return false
         }
 
         let byteOrder = image.bitmapInfo.intersection(.byteOrderMask)
-        guard byteOrder == CGBitmapInfo() || byteOrder == .byteOrder32Big else {
+        let isRGBA8 = image.alphaInfo == .premultipliedLast &&
+            (byteOrder == CGBitmapInfo() || byteOrder == .byteOrder32Big)
+        let isNativeBGRA8 = image.alphaInfo == .premultipliedFirst &&
+            byteOrder == .byteOrder32Little
+        guard isRGBA8 || isNativeBGRA8 else {
             return false
         }
 
         guard let colorSpace = image.colorSpace, colorSpace.model == .rgb else {
             return false
         }
-        return colorSpace == CGColorSpaceCreateDeviceRGB() || colorSpace.name == CGColorSpace.sRGB
+        return true
     }
 
     /// Normalizes a `CGImage` to exact target dimensions with RGBA8 premultipliedLast layout.
@@ -398,6 +421,8 @@ private final class MainActorRasterEngine {
         let paramsHash: String
         let quantizedTimeBucket: Int
         let quantizedDurationBucket: Int
+        let layoutWidth: Int
+        let layoutHeight: Int
         let targetWidth: Int
         let targetHeight: Int
     }
@@ -802,7 +827,8 @@ private final class MainActorRasterEngine {
         payload: HTMLOverlayPayload,
         localTime: TimeInterval,
         duration: TimeInterval,
-        canvasSize: CGSize
+        canvasSize: CGSize,
+        outputScale: CGFloat = 1.0
     ) async throws -> CGImage {
         guard !isShutDown else {
             throw HTMLMotionRasterizerError.rasterizerShutDown
@@ -815,10 +841,15 @@ private final class MainActorRasterEngine {
             throw HTMLMotionRasterizerError.invalidCanvasSize(canvasSize)
         }
 
+        let clampedScale: CGFloat = (outputScale.isFinite && outputScale > 0)
+            ? min(1.0, outputScale)
+            : 1.0
         let clampedRect = payload.rect.clamped(minSize: 0.01)
-        let targetWidth = max(1, Int((canvasSize.width * clampedRect.width).rounded()))
-        let targetHeight = max(1, Int((canvasSize.height * clampedRect.height).rounded()))
-        let targetSize = CGSize(width: CGFloat(targetWidth), height: CGFloat(targetHeight))
+        let layoutWidth = max(1, Int((canvasSize.width * clampedRect.width).rounded()))
+        let layoutHeight = max(1, Int((canvasSize.height * clampedRect.height).rounded()))
+        let layoutSize = CGSize(width: CGFloat(layoutWidth), height: CGFloat(layoutHeight))
+        let targetWidth = max(1, Int((CGFloat(layoutWidth) * clampedScale).rounded()))
+        let targetHeight = max(1, Int((CGFloat(layoutHeight) * clampedScale).rounded()))
 
         // Prepare & cache validated template and serialized parameters before touching WebKit.
         let preparedTemplate = try prepareTemplate(for: payload)
@@ -838,6 +869,8 @@ private final class MainActorRasterEngine {
             paramsHash: paramsHash,
             quantizedTimeBucket: quantizedTimeBucket,
             quantizedDurationBucket: quantizedDurationBucket,
+            layoutWidth: layoutWidth,
+            layoutHeight: layoutHeight,
             targetWidth: targetWidth,
             targetHeight: targetHeight
         )
@@ -864,7 +897,7 @@ private final class MainActorRasterEngine {
         do {
             let slot = try await acquireSlot(
                 preferredTemplateHash: templateHash,
-                targetSize: targetSize,
+                targetSize: layoutSize,
                 contentRuleList: ruleList,
                 expectedGeneration: startGeneration
             )
@@ -884,7 +917,7 @@ private final class MainActorRasterEngine {
             }
             frameCache.recordMiss()
 
-            slot.resizeIfNeeded(to: targetSize)
+            slot.resizeIfNeeded(to: layoutSize)
 
             if slot.loadedTemplateHash != templateHash {
                 try await performOnLiveSlot(slot) {
@@ -914,6 +947,8 @@ private final class MainActorRasterEngine {
             rawSnapshotImage = try await performOnLiveSlot(slot) {
                 try await captureRawSnapshot(
                     from: slot.webView,
+                    backingScaleFactor: slot.window.backingScaleFactor,
+                    layoutSize: layoutSize,
                     targetWidth: targetWidth,
                     targetHeight: targetHeight
                 )
@@ -1147,7 +1182,9 @@ private final class MainActorRasterEngine {
                 if (typeof window.capso.settle === 'function') {
                   return await window.capso.settle();
                 }
-                await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                if (document.documentElement) {
+                  void document.documentElement.offsetHeight;
+                }
                 return true;
                 """,
                 arguments: [
@@ -1164,12 +1201,15 @@ private final class MainActorRasterEngine {
 
     private func captureRawSnapshot(
         from webView: WKWebView,
+        backingScaleFactor: CGFloat,
+        layoutSize: CGSize,
         targetWidth: Int,
         targetHeight: Int
     ) async throws -> CGImage {
+        let safeScale = (backingScaleFactor.isFinite && backingScaleFactor > 0) ? backingScaleFactor : 1.0
         let config = WKSnapshotConfiguration()
-        config.rect = CGRect(x: 0, y: 0, width: CGFloat(targetWidth), height: CGFloat(targetHeight))
-        config.snapshotWidth = NSNumber(value: targetWidth)
+        config.rect = CGRect(origin: .zero, size: layoutSize)
+        config.snapshotWidth = NSNumber(value: Double(targetWidth) / Double(safeScale))
         config.afterScreenUpdates = true
 
         let nsImage: NSImage
