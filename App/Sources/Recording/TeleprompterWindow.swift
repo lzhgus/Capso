@@ -149,6 +149,24 @@ final class TeleprompterWindow: NSPanel {
     let state: TeleprompterState
     var onClose: (() -> Void)?
 
+    @MainActor
+    private final class DisplayLinkTargetProxy: NSObject {
+        private weak var owner: TeleprompterWindow?
+
+        init(owner: TeleprompterWindow) {
+            self.owner = owner
+            super.init()
+        }
+
+        @objc func tick(_ link: CADisplayLink) {
+            guard let owner else {
+                link.invalidate()
+                return
+            }
+            owner.handleDisplayLink(link)
+        }
+    }
+
     private final class DisplayLinkHolder {
         nonisolated(unsafe) var displayLink: CADisplayLink?
 
@@ -276,12 +294,13 @@ final class TeleprompterWindow: NSPanel {
         displayLinkHolder.invalidate()
         lastTickTimestamp = nil
         guard active else { return }
-        let link = displayLink(target: self, selector: #selector(handleDisplayLink(_:)))
+        let proxy = DisplayLinkTargetProxy(owner: self)
+        let link = displayLink(target: proxy, selector: #selector(DisplayLinkTargetProxy.tick(_:)))
         link.add(to: .main, forMode: .common)
         displayLinkHolder.displayLink = link
     }
 
-    @objc private func handleDisplayLink(_ link: CADisplayLink) {
+    private func handleDisplayLink(_ link: CADisplayLink) {
         let now = link.timestamp
         defer { lastTickTimestamp = now }
         guard state.isScrolling, !state.isEditing, let last = lastTickTimestamp else { return }
