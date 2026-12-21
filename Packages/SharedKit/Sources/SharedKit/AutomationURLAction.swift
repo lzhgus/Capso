@@ -6,6 +6,7 @@ public enum AutomationURLAction: Equatable, Sendable {
     case captureWindow
     case captureAllInOne
     case captureScrolling
+    case captureSubtitles
     case captureSelfTimer
     case captureLastArea
     case captureAreaToClipboard
@@ -13,8 +14,10 @@ public enum AutomationURLAction: Equatable, Sendable {
     case captureAreaAndAnnotate
     case captureAreaAndPin
     case pinFromClipboard
+    case togglePins
     case editClipboardImage
     case openImageFile
+    case openVideoFile
     case captureOCR
     case captureAndTranslate
     case translateSelectedText
@@ -44,6 +47,7 @@ public enum AutomationURLAction: Equatable, Sendable {
         case "/window": self = .captureWindow
         case "/all-in-one": self = .captureAllInOne
         case "/scrolling": self = .captureScrolling
+        case "/subtitles", "/capture-subtitles": self = .captureSubtitles
         case "/self-timer": self = .captureSelfTimer
         case "/last-area": self = .captureLastArea
         case "/clipboard", "/area-to-clipboard": self = .captureAreaToClipboard
@@ -51,8 +55,10 @@ public enum AutomationURLAction: Equatable, Sendable {
         case "/annotate", "/area-and-annotate": self = .captureAreaAndAnnotate
         case "/area-and-pin": self = .captureAreaAndPin
         case "/pin", "/pin-from-clipboard": self = .pinFromClipboard
+        case "/toggle-pins": self = .togglePins
         case "/edit-clipboard", "/edit-clipboard-image": self = .editClipboardImage
         case "/open-image", "/open-image-file": self = .openImageFile
+        case "/open-video", "/open-video-file": self = .openVideoFile
         case "/ocr", "/text", "/capture-text": self = .captureOCR
         case "/translate", "/capture-and-translate": self = .captureAndTranslate
         case "/translate-selection", "/translate-selected-text": self = .translateSelectedText

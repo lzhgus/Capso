@@ -4,22 +4,30 @@ import Testing
 
 @Suite("ImageFileOpenRequest")
 struct ImageFileOpenRequestTests {
-    @Test("partition splits image files from other URLs")
-    func partitionSplitsImageFilesFromOtherURLs() throws {
+    @Test("partition splits image and video files from other URLs")
+    func partitionSplitsImageAndVideoFilesFromOtherURLs() throws {
         let photo = URL(fileURLWithPath: "/tmp/photo.png")
+        let clip = URL(fileURLWithPath: "/tmp/clip.MP4")
+        let quicktime = URL(fileURLWithPath: "/tmp/demo.mov")
+        let m4v = URL(fileURLWithPath: "/tmp/demo.m4v")
+        let remoteVideo = try #require(URL(string: "https://example.com/clip.mp4"))
         let automation = try #require(URL(string: "capso://grab/area"))
         let notes = URL(fileURLWithPath: "/tmp/notes.txt")
 
-        let result = ImageFileOpenRequest.partition(urls: [photo, automation, notes])
+        let result = ImageFileOpenRequest.partition(
+            urls: [photo, clip, quicktime, m4v, remoteVideo, automation, notes]
+        )
 
         #expect(result.imageFiles == [photo])
-        #expect(result.remainder == [automation, notes])
+        #expect(result.videoFiles == [clip, quicktime, m4v])
+        #expect(result.remainder == [remoteVideo, automation, notes])
     }
 
     @Test("partition of empty list is empty")
     func partitionOfEmptyListIsEmpty() {
         let result = ImageFileOpenRequest.partition(urls: [])
         #expect(result.imageFiles.isEmpty)
+        #expect(result.videoFiles.isEmpty)
         #expect(result.remainder.isEmpty)
     }
 }

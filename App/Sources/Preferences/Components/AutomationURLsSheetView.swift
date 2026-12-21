@@ -29,6 +29,7 @@ struct AutomationURLsSheetView: View {
                 AutomationCommandItem(id: "fullscreen", name: "Capture Fullscreen", urlString: "capso://grab/fullscreen"),
                 AutomationCommandItem(id: "window", name: "Capture Window", urlString: "capso://grab/window"),
                 AutomationCommandItem(id: "scrolling", name: "Scrolling Capture", urlString: "capso://grab/scrolling"),
+                AutomationCommandItem(id: "subtitles", name: "Subtitle Capture", urlString: "capso://grab/subtitles"),
                 AutomationCommandItem(id: "self-timer", name: "Self-Timer", urlString: "capso://grab/self-timer"),
                 AutomationCommandItem(id: "last-area", name: "Capture Previous Area", urlString: "capso://grab/last-area"),
                 AutomationCommandItem(id: "clipboard", name: "Capture Area to Clipboard", urlString: "capso://grab/clipboard"),
@@ -42,8 +43,10 @@ struct AutomationURLsSheetView: View {
             title: "Clipboard",
             items: [
                 AutomationCommandItem(id: "pin", name: "Pin from Clipboard", urlString: "capso://grab/pin"),
+                AutomationCommandItem(id: "toggle-pins", name: "Hide / Show All Pins", urlString: "capso://grab/toggle-pins"),
                 AutomationCommandItem(id: "edit-clipboard", name: "Edit Clipboard Image", urlString: "capso://grab/edit-clipboard"),
-                AutomationCommandItem(id: "open-image", name: "Open Image File", urlString: "capso://grab/open-image")
+                AutomationCommandItem(id: "open-image", name: "Open Image File", urlString: "capso://grab/open-image"),
+                AutomationCommandItem(id: "open-video", name: "Open Video File", urlString: "capso://grab/open-video")
             ]
         ),
         AutomationCommandSection(

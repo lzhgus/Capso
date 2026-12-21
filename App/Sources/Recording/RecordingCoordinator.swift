@@ -1548,18 +1548,24 @@ final class RecordingCoordinator {
 
     // MARK: - Open Local Video
 
-    static let supportedLocalVideoExtensions: Set<String> = ["mov", "mp4", "m4v"]
+    static let supportedLocalVideoExtensions: Set<String> = ImageFileOpenRequest.supportedVideoExtensions
 
     static var supportedLocalVideoContentTypes: [UTType] {
-        var types: [UTType] = [.quickTimeMovie, .mpeg4Movie]
-        if let m4v = UTType(filenameExtension: "m4v") {
-            types.append(m4v)
-        }
-        return types
+        ImageFileOpenRequest.supportedVideoContentTypes
     }
 
     static func isSupportedLocalVideoURL(_ url: URL) -> Bool {
-        supportedLocalVideoExtensions.contains(url.pathExtension.lowercased())
+        ImageFileOpenRequest.isSupportedVideo(url)
+    }
+
+    @discardableResult
+    func openVideoFiles(_ urls: [URL]) -> Bool {
+        for url in urls {
+            if openLocalVideo(at: url) {
+                return true
+            }
+        }
+        return false
     }
 
     func openVideoFileWithPanel() {
