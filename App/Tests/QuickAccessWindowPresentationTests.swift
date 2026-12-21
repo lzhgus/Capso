@@ -329,7 +329,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         let settings = AppSettings(defaults: defaults)
         settings.quickAccessAutoClose = false
-        let coordinator = CaptureCoordinator(settings: settings)
+        let coordinator = CaptureCoordinator(settings: settings, shouldReduceMotion: { false })
         let result = CaptureResult(
             image: try makeImage(),
             mode: .area,
@@ -364,7 +364,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         let settings = AppSettings(defaults: defaults)
         settings.quickAccessAutoClose = false
-        let coordinator = CaptureCoordinator(settings: settings)
+        let coordinator = CaptureCoordinator(settings: settings, shouldReduceMotion: { false })
         defer {
             coordinator.closeAllQuickAccess()
             settleRunLoop(for: 0.4)
@@ -390,7 +390,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         let settings = AppSettings(defaults: defaults)
         settings.quickAccessAutoClose = false
-        let coordinator = CaptureCoordinator(settings: settings)
+        let coordinator = CaptureCoordinator(settings: settings, shouldReduceMotion: { false })
         defer {
             coordinator.closeAllQuickAccess()
             settleRunLoop(for: 0.4)
@@ -507,6 +507,28 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
                 XCTAssertEqual(window.frame.minX, startFrame.minX)
             }
         }
+    }
+
+    func testReduceMotionPresentsAndClosesImmediatelyWithoutTransitionWindow() throws {
+        let (window, suiteName) = try makeWindow(autoClose: false, reduceMotion: true)
+        defer {
+            window.orderOut(nil)
+            UserDefaults.standard.removePersistentDomain(forName: suiteName)
+        }
+
+        let startFrame = window.frame
+        let contentLayer = try XCTUnwrap(window.contentView?.layer)
+
+        window.show(from: NSRect(x: 100, y: 100, width: 400, height: 300))
+        XCTAssertNil(window.activeTransitionWindow)
+        XCTAssertTrue(window.isVisible)
+        XCTAssertTrue(window.canFollowPointer)
+
+        window.close()
+        XCTAssertFalse(window.isVisible)
+        XCTAssertEqual(window.frame, startFrame)
+        XCTAssertEqual(contentLayer.transform.m11, 1)
+        XCTAssertEqual(contentLayer.transform.m22, 1)
     }
 
     func testCloseReturnsDraggedCardEntirelyToTargetScreen() throws {
@@ -1359,7 +1381,8 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         autoClose: Bool,
         interval: Int = 5,
         position: QuickAccessPosition = .bottomRight,
-        image: CGImage? = nil
+        image: CGImage? = nil,
+        reduceMotion: Bool = false
     ) throws -> (QuickAccessWindow, String) {
         let suiteName = "QuickAccessWindowPresentationTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
@@ -1369,7 +1392,7 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         settings.quickAccessAutoCloseInterval = interval
         settings.quickAccessPosition = position
 
-        return (QuickAccessWindow(
+        let window = QuickAccessWindow(
             result: CaptureResult(
                 image: try image ?? makeImage(),
                 mode: .area,
@@ -1379,7 +1402,9 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
             screen: try XCTUnwrap(NSScreen.main),
             shareCoordinator: nil,
             autoUpload: false
-        ), suiteName)
+        )
+        window.shouldReduceMotion = { reduceMotion }
+        return (window, suiteName)
     }
 
     private func makeImage(width: Int = 8, height: Int = 6) throws -> CGImage {

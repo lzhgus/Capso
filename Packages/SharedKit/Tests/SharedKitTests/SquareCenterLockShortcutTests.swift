@@ -74,7 +74,7 @@ struct SquareCenterLockShortcutTests {
             characters: "x",
             modifierFlags: .shift
         )
-        let shortcut = try #require(SquareCenterLockShortcut(event: event))
+        let shortcut = try #require(SquareCenterLockShortcut(event: event, unshiftedCharacter: Self.ansiUnshiftedCharacter))
 
         #expect(shortcut.keyCode == UInt16(kVK_ANSI_X))
         #expect(shortcut.displayCharacter == "X")
@@ -87,7 +87,7 @@ struct SquareCenterLockShortcutTests {
             characters: ";",
             modifierFlags: []
         )
-        let shortcut = try #require(SquareCenterLockShortcut(event: event))
+        let shortcut = try #require(SquareCenterLockShortcut(event: event, unshiftedCharacter: Self.ansiUnshiftedCharacter))
 
         #expect(shortcut.keyCode == UInt16(kVK_ANSI_Semicolon))
         #expect(shortcut.displayCharacter == ";")
@@ -100,7 +100,7 @@ struct SquareCenterLockShortcutTests {
             characters: "-",
             modifierFlags: []
         )
-        let shortcut = try #require(SquareCenterLockShortcut(event: event))
+        let shortcut = try #require(SquareCenterLockShortcut(event: event, unshiftedCharacter: Self.ansiUnshiftedCharacter))
 
         #expect(shortcut.keyCode == UInt16(kVK_ANSI_Minus))
         #expect(shortcut.displayCharacter == "-")
@@ -113,7 +113,7 @@ struct SquareCenterLockShortcutTests {
             characters: ":",
             modifierFlags: .shift
         )
-        let shortcut = try #require(SquareCenterLockShortcut(event: event))
+        let shortcut = try #require(SquareCenterLockShortcut(event: event, unshiftedCharacter: Self.ansiUnshiftedCharacter))
 
         #expect(shortcut.keyCode == UInt16(kVK_ANSI_Semicolon))
         #expect(shortcut.displayCharacter == ";")
@@ -205,6 +205,15 @@ struct SquareCenterLockShortcutTests {
 
         #expect(restored.keyCode == UInt16(kVK_ANSI_X))
         #expect(restored.displayCharacter == "X")
+    }
+
+    private static func ansiUnshiftedCharacter(for keyCode: UInt16) -> String? {
+        switch Int(keyCode) {
+        case kVK_ANSI_X: "x"
+        case kVK_ANSI_Semicolon: ";"
+        case kVK_ANSI_Minus: "-"
+        default: nil
+        }
     }
 
     private func makeKeyEvent(

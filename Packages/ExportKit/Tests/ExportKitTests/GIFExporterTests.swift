@@ -3,6 +3,7 @@ import CoreGraphics
 import CoreMedia
 import Foundation
 import ImageIO
+import os
 import SharedKit
 import Testing
 @testable import ExportKit
@@ -136,6 +137,7 @@ struct GIFExporterTests {
             let continuation: CheckedContinuation<Void, Error>
             var index = 0
             var done = false
+            var statusObservation: NSKeyValueObservation?
 
             init(
                 writer: AVAssetWriter,
@@ -159,56 +161,113 @@ struct GIFExporterTests {
                 self.continuation = continuation
             }
 
+            deinit {
+                statusObservation?.invalidate()
+            }
+
             func start() {
-                input.requestMediaDataWhenReady(on: queue) { [self] in
+                queue.async { [self] in
                     guard !done else { return }
-                    while input.isReadyForMoreMediaData {
-                        guard writer.status == .writing else {
-                            done = true
-                            input.markAsFinished()
-                            continuation.resume(throwing: DualAudioFixture.FixtureError.writerFinishFailed(writer.error))
-                            return
+                    if writer.status != .writing {
+                        fail(DualAudioFixture.FixtureError.writerFinishFailed(writer.error))
+                        return
+                    }
+                    statusObservation = writer.observe(\.status, options: [.new]) { [weak self] _, _ in
+                        guard let self else { return }
+                        self.queue.async { [self] in
+                            guard !self.done, self.writer.status != .writing else { return }
+                            self.fail(DualAudioFixture.FixtureError.writerFinishFailed(self.writer.error))
                         }
-                        if index >= frameCount {
-                            done = true
-                            input.markAsFinished()
-                            continuation.resume()
-                            return
-                        }
-                        do {
-                            let pb = try GIFExporterTests.makeSolidPixelBuffer(width: width, height: height, bgra: bgra)
-                            let pts = CMTimeMultiply(frameDuration, multiplier: Int32(index))
-                            if !adaptor.append(pb, withPresentationTime: pts) {
-                                done = true
-                                input.markAsFinished()
-                                continuation.resume(throwing: DualAudioFixture.FixtureError.writerFinishFailed(writer.error))
+                    }
+                    input.requestMediaDataWhenReady(on: queue) { [self] in
+                        guard !done else { return }
+                        while input.isReadyForMoreMediaData {
+                            guard writer.status == .writing else {
+                                fail(DualAudioFixture.FixtureError.writerFinishFailed(writer.error))
                                 return
                             }
-                            index += 1
-                        } catch {
-                            done = true
-                            input.markAsFinished()
-                            continuation.resume(throwing: error)
-                            return
+                            if index >= frameCount {
+                                done = true
+                                statusObservation?.invalidate()
+                                statusObservation = nil
+                                input.markAsFinished()
+                                continuation.resume()
+                                return
+                            }
+                            do {
+                                let pb = try GIFExporterTests.makeSolidPixelBuffer(width: width, height: height, bgra: bgra)
+                                let pts = CMTimeMultiply(frameDuration, multiplier: Int32(index))
+                                if !adaptor.append(pb, withPresentationTime: pts) {
+                                    fail(DualAudioFixture.FixtureError.writerFinishFailed(writer.error))
+                                    return
+                                }
+                                index += 1
+                            } catch {
+                                fail(error)
+                                return
+                            }
                         }
                     }
                 }
             }
+
+            func cancel() {
+                queue.async { [self] in
+                    guard !done else { return }
+                    done = true
+                    statusObservation?.invalidate()
+                    statusObservation = nil
+                    if writer.status == .writing {
+                        input.markAsFinished()
+                    }
+                    writer.cancelWriting()
+                    continuation.resume(throwing: CancellationError())
+                }
+            }
+
+            private func fail(_ error: Error) {
+                guard !done else { return }
+                done = true
+                statusObservation?.invalidate()
+                statusObservation = nil
+                if writer.status == .writing {
+                    input.markAsFinished()
+                }
+                continuation.resume(throwing: error)
+            }
         }
 
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            let state = VideoWriteState(
-                writer: writer,
-                input: videoInput,
-                adaptor: adaptor,
-                width: width,
-                height: height,
-                bgra: bgra,
-                frameDuration: frameDuration,
-                frameCount: frameCount,
-                continuation: continuation
-            )
-            state.start()
+        let slot = OSAllocatedUnfairLock<VideoWriteState?>(initialState: nil)
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                let state = VideoWriteState(
+                    writer: writer,
+                    input: videoInput,
+                    adaptor: adaptor,
+                    width: width,
+                    height: height,
+                    bgra: bgra,
+                    frameDuration: frameDuration,
+                    frameCount: frameCount,
+                    continuation: continuation
+                )
+                let alreadyCancelled = slot.withLock { current -> Bool in
+                    if Task.isCancelled { return true }
+                    current = state
+                    return false
+                }
+                if alreadyCancelled {
+                    state.cancel()
+                } else {
+                    state.start()
+                }
+            }
+        } onCancel: {
+            slot.withLock { current -> VideoWriteState? in
+                let s = current
+                current = nil
+                return s
+            }?.cancel()
         }
 
         await writer.finishWriting()

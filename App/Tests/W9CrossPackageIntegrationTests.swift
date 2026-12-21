@@ -946,7 +946,12 @@ final class W9CrossPackageIntegrationTests: XCTestCase {
         CVPixelBufferUnlockBaseAddress(pb, [])
 
         for i in 0..<4 {
-            while !videoInput.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.001) }
+            while !videoInput.isReadyForMoreMediaData {
+                guard writer.status == .writing else {
+                    throw writer.error ?? NSError(domain: "W9Test", code: 3)
+                }
+                Thread.sleep(forTimeInterval: 0.001)
+            }
             adaptor.append(pb, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: 10))
         }
         videoInput.markAsFinished()
@@ -1058,42 +1063,78 @@ final class W9CrossPackageIntegrationTests: XCTestCase {
         writer.startSession(atSourceTime: .zero)
 
         let totalFrames = Int((duration * Double(fps)).rounded())
-        for i in 0..<totalFrames {
-            while !videoInput.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.001) }
-            var pb: CVPixelBuffer?
-            CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, nil, &pb)
-            if let pb {
-                CVPixelBufferLockBaseAddress(pb, [])
-                if let ptr = CVPixelBufferGetBaseAddress(pb) {
-                    memset(ptr, videoFillByte, CVPixelBufferGetDataSize(pb))
-                }
-                CVPixelBufferUnlockBaseAddress(pb, [])
-                adaptor.append(pb, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: CMTimeScale(fps)))
-            }
-        }
-        videoInput.markAsFinished()
-
         let sampleRate = 48_000
         let chunkFrames = 4800 // 100ms chunks
         let totalChunks = Int((duration / 0.1).rounded())
-        for chunk in 0..<totalChunks {
-            let chunkStart = Double(chunk) * 0.1
-            let pts = CMTime(value: CMTimeValue(chunk * chunkFrames), timescale: CMTimeScale(sampleRate))
-            for (input, spec) in audioInputs {
-                while !input.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.001) }
-                if let buf = makeStereoSineBuffer(
-                    frameCount: chunkFrames,
-                    sampleRate: Double(sampleRate),
-                    frequency: spec.frequency,
-                    amplitude: spec.amplitudeAtChunkStart(chunkStart),
-                    pts: pts
-                ) {
-                    input.append(buf)
+
+        var frameIndex = 0
+        var videoFinished = totalFrames == 0
+        if videoFinished { videoInput.markAsFinished() }
+        var audioChunkIndices = Array(repeating: 0, count: audioInputs.count)
+        var audioFinished = audioInputs.map { _ in totalChunks == 0 }
+        for idx in audioInputs.indices where audioFinished[idx] {
+            audioInputs[idx].input.markAsFinished()
+        }
+
+        // Interleave video and all audio tracks whenever each input is ready so
+        // AVAssetWriter never deadlocks on multi-track backpressure.
+        let deadline = Date().addingTimeInterval(30)
+        while !videoFinished || audioFinished.contains(false) {
+            guard writer.status == .writing else {
+                throw writer.error ?? NSError(domain: "W9Test", code: 3)
+            }
+            guard Date() < deadline else {
+                writer.cancelWriting()
+                throw NSError(domain: "W9Test", code: 4)
+            }
+            var progressed = false
+
+            if !videoFinished, videoInput.isReadyForMoreMediaData {
+                var pb: CVPixelBuffer?
+                CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, nil, &pb)
+                if let pb {
+                    CVPixelBufferLockBaseAddress(pb, [])
+                    if let ptr = CVPixelBufferGetBaseAddress(pb) {
+                        memset(ptr, videoFillByte, CVPixelBufferGetDataSize(pb))
+                    }
+                    CVPixelBufferUnlockBaseAddress(pb, [])
+                    adaptor.append(pb, withPresentationTime: CMTime(value: CMTimeValue(frameIndex), timescale: CMTimeScale(fps)))
+                }
+                frameIndex += 1
+                if frameIndex >= totalFrames {
+                    videoInput.markAsFinished()
+                    videoFinished = true
+                }
+                progressed = true
+            }
+
+            for idx in audioInputs.indices where !audioFinished[idx] {
+                let (input, spec) = audioInputs[idx]
+                if input.isReadyForMoreMediaData {
+                    let chunk = audioChunkIndices[idx]
+                    let chunkStart = Double(chunk) * 0.1
+                    let pts = CMTime(value: CMTimeValue(chunk * chunkFrames), timescale: CMTimeScale(sampleRate))
+                    if let buf = makeStereoSineBuffer(
+                        frameCount: chunkFrames,
+                        sampleRate: Double(sampleRate),
+                        frequency: spec.frequency,
+                        amplitude: spec.amplitudeAtChunkStart(chunkStart),
+                        pts: pts
+                    ) {
+                        input.append(buf)
+                    }
+                    audioChunkIndices[idx] = chunk + 1
+                    if audioChunkIndices[idx] >= totalChunks {
+                        input.markAsFinished()
+                        audioFinished[idx] = true
+                    }
+                    progressed = true
                 }
             }
-        }
-        for (input, _) in audioInputs {
-            input.markAsFinished()
+
+            if !progressed {
+                Thread.sleep(forTimeInterval: 0.001)
+            }
         }
 
         let group = DispatchGroup()

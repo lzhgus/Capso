@@ -94,16 +94,39 @@ struct CrossReviewFixTests {
     @Test("HTML MP4 export cancels cleanly mid-render without writer race or staging leak", .timeLimit(.minutes(1)))
     func htmlMP4ExternalCancellationDrainsCleanly() async throws {
         final class BlockingHTMLRasterizer: HTMLFrameRasterizing, @unchecked Sendable {
-            private let firstFrameReached = DispatchSemaphore(value: 0)
-            private let signalled = OSAllocatedUnfairLock(initialState: false)
+            private struct State {
+                var reached = false
+                var aborted = false
+                var waiter: CheckedContinuation<Void, Error>?
+            }
+            private let state = OSAllocatedUnfairLock(initialState: State())
 
-            func waitForFirstFrame() async {
-                await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                    DispatchQueue.global().async {
-                        self.firstFrameReached.wait()
-                        cont.resume()
+            func waitForFirstFrame() async throws {
+                try await withTaskCancellationHandler {
+                    try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                        let immediate: Result<Void, Error>? = state.withLock { s in
+                            if s.reached { return .success(()) }
+                            if s.aborted || Task.isCancelled { return .failure(CancellationError()) }
+                            s.waiter = cont
+                            return nil
+                        }
+                        if let immediate {
+                            cont.resume(with: immediate)
+                        }
                     }
+                } onCancel: {
+                    self.abortWaiter()
                 }
+            }
+
+            func abortWaiter() {
+                let waiter: CheckedContinuation<Void, Error>? = state.withLock { s in
+                    s.aborted = true
+                    let w = s.waiter
+                    s.waiter = nil
+                    return w
+                }
+                waiter?.resume(throwing: CancellationError())
             }
 
             func renderFrame(
@@ -112,14 +135,14 @@ struct CrossReviewFixTests {
                 duration: TimeInterval,
                 canvasSize: CGSize
             ) async throws -> CIImage {
-                let shouldSignal = signalled.withLock { already -> Bool in
-                    guard !already else { return false }
-                    already = true
-                    return true
+                let waiter: CheckedContinuation<Void, Error>? = state.withLock { s in
+                    guard !s.reached else { return nil }
+                    s.reached = true
+                    let w = s.waiter
+                    s.waiter = nil
+                    return w
                 }
-                if shouldSignal {
-                    firstFrameReached.signal()
-                }
+                waiter?.resume()
                 try await Task.sleep(for: .seconds(30))
                 let rect = CGRect(origin: .zero, size: canvasSize)
                 return CIImage(color: .blue).cropped(to: rect)
@@ -156,7 +179,8 @@ struct CrossReviewFixTests {
 
         let rasterizer = BlockingHTMLRasterizer()
         let exportTask = Task {
-            try await CompositorExporter.export(
+            defer { rasterizer.abortWaiter() }
+            return try await CompositorExporter.export(
                 source: sourceURL,
                 project: project,
                 cursorTimeline: nil,
@@ -168,7 +192,7 @@ struct CrossReviewFixTests {
             )
         }
 
-        await rasterizer.waitForFirstFrame()
+        try await rasterizer.waitForFirstFrame()
         exportTask.cancel()
 
         do {
@@ -694,38 +718,62 @@ struct CrossReviewFixTests {
         )
         #expect(baselineMix != nil)
         let fullBufferCount = totalBuffersInFullRun.withLock { $0 }
-        #expect(fullBufferCount >= 10, "Expected >= 10 PCM buffers for 5s clip, got \(fullBufferCount)")
+        try #require(fullBufferCount >= 10, "Expected >= 10 PCM buffers for 5s clip, got \(fullBufferCount)")
 
         // --- Scenario A: Two waiters both cancel -> detached PCM reader aborts early & permit is freed ---
         final class PCMGate: @unchecked Sendable {
             private let lock = NSLock()
-            private let enteredSem = DispatchSemaphore(value: 0)
             private let releaseSem = DispatchSemaphore(value: 0)
             private var shouldPause = true
+            private var entered = false
+            private var aborted = false
+            private var enteredWaiter: CheckedContinuation<Void, Error>?
             private var readCount = 0
 
             func onBufferRead() {
-                let pauseNow: Bool = lock.withLock {
+                let (pauseNow, waiter): (Bool, CheckedContinuation<Void, Error>?) = lock.withLock {
                     readCount += 1
                     if shouldPause && readCount == 1 {
                         shouldPause = false
-                        return true
+                        entered = true
+                        let w = enteredWaiter
+                        enteredWaiter = nil
+                        return (true, w)
                     }
-                    return false
+                    return (false, nil)
                 }
+                waiter?.resume()
                 if pauseNow {
-                    enteredSem.signal()
-                    releaseSem.wait()
+                    _ = releaseSem.wait(timeout: .now() + .seconds(15))
                 }
             }
 
-            func waitUntilFirstBuffer() async {
-                await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                    DispatchQueue.global().async {
-                        self.enteredSem.wait()
-                        cont.resume()
+            func waitUntilFirstBuffer() async throws {
+                try await withTaskCancellationHandler {
+                    try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                        let immediate: Result<Void, Error>? = lock.withLock {
+                            if entered { return .success(()) }
+                            if aborted || Task.isCancelled { return .failure(CancellationError()) }
+                            enteredWaiter = cont
+                            return nil
+                        }
+                        if let immediate {
+                            cont.resume(with: immediate)
+                        }
                     }
+                } onCancel: {
+                    self.abortWaiters()
                 }
+            }
+
+            func abortWaiters() {
+                let waiter: CheckedContinuation<Void, Error>? = lock.withLock {
+                    aborted = true
+                    let w = enteredWaiter
+                    enteredWaiter = nil
+                    return w
+                }
+                waiter?.resume(throwing: CancellationError())
             }
 
             func release() {
@@ -740,11 +788,19 @@ struct CrossReviewFixTests {
                 lock.withLock {
                     readCount = 0
                     shouldPause = true
+                    entered = false
+                    aborted = false
+                    enteredWaiter = nil
                 }
             }
         }
 
         let gate = PCMGate()
+        defer {
+            gate.abortWaiters()
+            gate.release()
+            gate.release()
+        }
         let store = AudioAnalysisStore(
             maxConcurrentReaders: 2,
             onLoudnessSampleBufferRead: {
@@ -763,7 +819,7 @@ struct CrossReviewFixTests {
         }
 
         // Wait until the single shared PCM reader has started and paused on buffer #1.
-        await gate.waitUntilFirstBuffer()
+        try await gate.waitUntilFirstBuffer()
         let statsDuring = await store.stats()
         #expect(statsDuring.loudnessMeasurementCount == 1, "Two same-key callers must single-flight onto 1 measurement")
 
@@ -818,7 +874,7 @@ struct CrossReviewFixTests {
             return mix != nil
         }
 
-        await gate.waitUntilFirstBuffer()
+        try await gate.waitUntilFirstBuffer()
         wB1.cancel()
         do {
             _ = try await wB1.value
@@ -959,6 +1015,9 @@ struct CrossReviewFixTests {
             CVPixelBufferUnlockBaseAddress(pb, [])
 
             while !videoInput.isReadyForMoreMediaData {
+                guard writer.status == .writing else {
+                    throw DualAudioFixture.FixtureError.writerFinishFailed(writer.error)
+                }
                 try await Task.sleep(for: .milliseconds(2))
             }
             let pts = CMTime(seconds: frame.timestamp, preferredTimescale: 600)

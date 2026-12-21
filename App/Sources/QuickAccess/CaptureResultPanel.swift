@@ -18,6 +18,9 @@ class CaptureResultPanel: NSPanel {
     private var isPointerInside = false
     /// Screen location of the pointer; a test seam for `resumeAutoDismiss`.
     var pointerLocation: () -> NSPoint = { NSEvent.mouseLocation }
+    /// Whether system Reduce Motion is enabled; injectable so motion tests run
+    /// deterministically on hosts (such as CI runners) where Reduce Motion is on.
+    var shouldReduceMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     private var alphaValueBeforeDrag: CGFloat?
     private var transitionWindow: QuickAccessTransitionWindow?
     private var isAnimatingEntrance = false
@@ -195,7 +198,7 @@ class CaptureResultPanel: NSPanel {
         ignoresMouseEvents = false
         alphaValueBeforeDrag = nil
 
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        if shouldReduceMotion() {
             alphaValue = 1
             orderFrontRegardless()
             scheduleAutoDismissTimerIfNeeded()
@@ -335,7 +338,7 @@ class CaptureResultPanel: NSPanel {
             endFrame.origin.y -= min(distance, availableDistance)
         }
         endFrame = Self.frameFitted(endFrame, within: screenFrame)
-        guard isVisible, alphaValue > 0, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+        guard isVisible, alphaValue > 0, !shouldReduceMotion() else {
             finishCloseAnimation()
             return
         }
@@ -409,7 +412,7 @@ class CaptureResultPanel: NSPanel {
 
     /// Evict this preview off-screen to the left with a slide animation.
     func slideOffLeftAndClose() {
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        if shouldReduceMotion() {
             close()
             return
         }
@@ -441,7 +444,7 @@ class CaptureResultPanel: NSPanel {
     /// Reposition this window within a stack, centering the group when requested.
     func repositionForStack(index: Int, count: Int, animated: Bool = true) {
         guard !isClosing else { return }
-        let animated = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let animated = animated && !shouldReduceMotion()
         anchoredPosition = settings.quickAccessPosition
         let newFrame = QuickAccessStackGeometry.frame(
             position: anchoredPosition,

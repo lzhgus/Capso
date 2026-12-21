@@ -16,6 +16,7 @@ import ShareKit
 final class CaptureCoordinator {
     private let settings: AppSettings
     private let capturePasteboard: NSPasteboard
+    private let shouldReduceMotion: () -> Bool
     private var overlayWindows: [CaptureOverlayWindow] = []
     private var isSelectionFlowStarting = false
     private var pendingSelectionWorkItem: DispatchWorkItem?
@@ -134,10 +135,12 @@ final class CaptureCoordinator {
     init(
         settings: AppSettings,
         capturePasteboard: NSPasteboard = .general,
-        pointerLocation: @escaping () -> NSPoint = { NSEvent.mouseLocation }
+        pointerLocation: @escaping () -> NSPoint = { NSEvent.mouseLocation },
+        shouldReduceMotion: @escaping () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     ) {
         self.settings = settings
         self.capturePasteboard = capturePasteboard
+        self.shouldReduceMotion = shouldReduceMotion
         previewStack = CaptureResultStack(settings: settings, pointerLocation: pointerLocation)
         previewStack.isSelecting = { [weak self] in self?.isCaptureSelectionActive ?? false }
     }
@@ -2988,6 +2991,7 @@ final class CaptureCoordinator {
             isAutoSavePending: isAutoSavePending,
             dragFileStore: dragFileStore
         )
+        window.shouldReduceMotion = shouldReduceMotion
 
         // All callbacks capture the specific `window` weakly so the right
         // stack slot gets dismissed — not whichever one happens to be newest.
