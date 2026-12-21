@@ -25,3 +25,8 @@ Read during diff and PR review. Mechanical checks (12-locale `.xcstrings` comple
 - **Measure wrapped localized text at an explicit width before pinning panel bounds.** Floating panels hosting multi-line localized text compute height at their constrained width before setting frame size so long locales (`fr`, `de`, `ru`, `pt-BR`) never clip action rows.
 - **Track drags in a stable coordinate space.** When a dragged view dynamically resizes or repositions during interaction (e.g., localized labels on timeline chips), compute drag deltas in an ancestor/global coordinate space rather than the moving view's local space.
 - **Gate resting card visibility on real window/pointer focus.** Non-key floating cards must not rely solely on SwiftUI `@FocusState` to swap resting metadata (status, duration, size) for hover/action bars.
+
+## 5. Refactor Test Fidelity & External File Opens
+
+- **Preserve live-path regression coverage when removing test-only APIs.** Before deleting a legacy or test-only entry point, verify its tests are not the sole coverage for still-live production behavior (background pruning, pause/resume telemetry wiring, event filtering, live audio mix ramps). Migrate async tests to deterministic completion hooks rather than fixed wall-clock sleeps.
+- **Validate external file opens asynchronously and preserve request batches.** When handling Finder/Dock/OpenPanel URLs, match formats by `UTType` conformance (aligned with `Info.plist`), reject directories and broken symlinks, verify media readability and tracks before presenting an editor window, and keep separate cold-launch open events in distinct batches rather than flattening them.

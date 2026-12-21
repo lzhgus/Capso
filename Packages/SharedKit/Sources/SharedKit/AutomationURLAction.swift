@@ -1,6 +1,6 @@
 import Foundation
 
-public enum AutomationURLAction: Equatable, Sendable {
+public enum AutomationURLAction: Equatable, Sendable, CaseIterable {
     case captureArea
     case captureFullscreen
     case captureWindow

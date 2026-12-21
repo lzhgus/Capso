@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   guardrails:
-    runs-on: macos-26
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Checkout
@@ -23,24 +23,29 @@ jobs:
 
   packages:
     runs-on: macos-26
-    timeout-minutes: 8
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        package:
-          - SharedKit
-          - AnnotationKit
-          - CameraKit
-          - CaptureKit
-          - EditorKit
-          - EffectsKit
-          - ExportKit
-          - MotionKit
-          - OCRKit
-          - RecordingKit
-          - ShareKit
-          - SpeechKit
-          - TranslationKit
+        include:
+          - group: core
+            packages: >-
+              SharedKit
+              AnnotationKit
+              CameraKit
+              CaptureKit
+              EffectsKit
+              OCRKit
+              ShareKit
+              TranslationKit
+          - group: media
+            packages: >-
+              EditorKit
+              ExportKit
+              MotionKit
+              RecordingKit
+              SpeechKit
+    name: packages (${{ matrix.group }})
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -48,8 +53,14 @@ jobs:
       - name: Select Xcode
         run: sudo xcode-select -s /Applications/Xcode_26.6.app
 
-      - name: Test ${{ matrix.package }}
-        run: script -q /dev/null swift test --no-parallel --package-path "Packages/${{ matrix.package }}"
+      - name: Test ${{ matrix.group }} packages
+        run: |
+          set -euo pipefail
+          for pkg in ${{ matrix.packages }}; do
+            echo "::group::swift test $pkg"
+            script -q /dev/null swift test --no-parallel --package-path "Packages/$pkg"
+            echo "::endgroup::"
+          done
 
   app-tests:
     runs-on: macos-26

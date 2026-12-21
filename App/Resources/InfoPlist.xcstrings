@@ -346,6 +346,83 @@
           }
         }
       }
+    },
+    "NSSpeechRecognitionUsageDescription" : {
+      "comment" : "Privacy - Speech Recognition Usage Description",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso verwendet die geräteinterne Spracherkennung, um Untertitel zu erstellen und Pausen in deinen Aufnahmen zu erkennen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Capso uses on-device speech recognition to generate subtitles and detect pauses in your recordings."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso utiliza el reconocimiento de voz en el dispositivo para generar subtítulos y detectar pausas en tus grabaciones."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso utilise la reconnaissance vocale sur l'appareil pour générer des sous-titres et détecter les pauses dans vos enregistrements."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso utilizza il riconoscimento vocale sul dispositivo per generare sottotitoli e rilevare le pause nelle tue registrazioni."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso は録画の字幕生成と無音区間の検出のためにデバイス上の音声認識を使用します。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso는 녹화 영상의 자막을 생성하고 무음 구간을 감지하기 위해 기기 내 음성 인식을 사용합니다."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O Capso usa o reconhecimento de fala no dispositivo para gerar legendas e detectar pausas em suas gravações."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso использует распознавание речи на устройстве для создания субтитров и обнаружения пауз в ваших записях."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso, kayıtlarınızda altyazı oluşturmak ve duraklamaları algılamak için aygıt içi konuşma tanımayı kullanır."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso 使用设备端语音识别来为你的录屏生成字幕并检测停顿。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capso 使用裝置端語音辨識來為你的錄影產生字幕並偵測停頓。"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

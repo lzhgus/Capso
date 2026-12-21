@@ -19,7 +19,7 @@ struct AutomationURLsSheetView: View {
     @State private var copiedURL: String? = nil
     @State private var copiedAll = false
 
-    private let sections: [AutomationCommandSection] = [
+    static let sections: [AutomationCommandSection] = [
         AutomationCommandSection(
             id: "screenshots",
             title: "Screenshots",
@@ -104,7 +104,7 @@ struct AutomationURLsSheetView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    ForEach(sections) { section in
+                    ForEach(Self.sections) { section in
                         VStack(alignment: .leading, spacing: 6) {
                             Text(section.title)
                                 .font(.system(size: 11, weight: .semibold))
@@ -178,7 +178,7 @@ struct AutomationURLsSheetView: View {
 
     private func copyAllURLs() {
         var lines: [String] = []
-        for section in sections {
+        for section in Self.sections {
             for item in section.items {
                 lines.append(item.urlString)
             }
