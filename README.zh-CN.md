@@ -4,9 +4,9 @@
 
 # Capso
 
-**开源的 macOS 截图与录屏工具**
+**开源的 macOS 截图、标注与无损录屏后期工作室**
 
-一个免费、原生的 CleanShot X 替代品，使用 Swift 6.0 和 SwiftUI 构建，支持 macOS 15.0+。
+免费、原生的 CleanShot X 与 Screen Studio 替代品，基于 Swift 6.0、SwiftUI 和 Metal 构建，支持 macOS 15.0+。
 
 [![macOS 15+](https://img.shields.io/badge/macOS-15.0%2B-blue)](https://www.apple.com/macos/)
 [![Swift 6.0](https://img.shields.io/badge/Swift-6.0-orange)](https://swift.org)
@@ -78,40 +78,36 @@ Capso 是我们送给 macOS 社区的礼物。也希望它能成为一个现代 
 ## 功能特性
 
 ### All-in-One 全能截图
-- **CleanShot 风格截图 HUD**：在同一个浮动工具栏中选择区域、全屏、窗口、滚动、计时器、OCR 或录屏
-- **可调整选区**：截图前可以拖拽移动、放大或缩小选区，周围变暗、选中区域保持明亮
-- **比例与固定尺寸预设**：快速切换自由比例、1:1、4:3、16:9 以及自定义固定像素尺寸
-- **原位标注**：直接在截取区域上添加箭头、形状、文字、荧光笔和马赛克，最后再保存或复制
+- **统一单面板截图 HUD**：屏幕宽度自适应悬浮工具栏（12 种工具 + 固定上下文属性行），一站式切换区域、全屏、窗口、滚动、计时器、OCR 或录屏
+- **13×13 像素放大镜与实时取色**：选区过程中实时显示近邻放大网格与 sRGB HEX / RGB 色值（`Tab` 切换格式，`⌘C` 复制色值）
+- **像素级微调选区**：拖拽或方向键微调选区（`1pt` / `⇧` `10pt`），快速切换比例与固定尺寸预设（自由、1:1、4:3、16:9、自定义），支持按次开关美化
+- **原位标注**：在冻结选区上直接添加箭头（4 种样式）、形状、文字、荧光笔、局部放大镜和马赛克，完成后直接保存或复制
 
 ### 截图
-- **区域截图**：拖拽选择，实时显示尺寸；按 **R** 键切换宽高比与固定尺寸预设（1:1、16:9、1920×1080、自定义）
-- **全屏截图**：一键捕获整个屏幕
-- **窗口截图**：点击任意窗口即可捕获
+- **区域截图**：拖拽选择，实时显示尺寸与像素放大镜；按 **R** 键循环切换比例与固定尺寸预设
+- **全屏与窗口截图**：一键捕获全屏或智能吸附单个窗口
 - **滚动截图**：将长网页、聊天记录、文档内容拼接成一张完整长图
-- **快速操作**：浮动预览窗口，支持复制、保存、标注、OCR、钉住、拖放
+- **快速操作**：浮动预览窗口，支持复制、保存、标注、OCR、翻译、云端分享、钉住与直接拖放
 
-### 录屏
-- **视频（MP4）和 GIF** 两种格式录制
-- **摄像头画中画**：4 种形状（圆形、方形、竖屏、横屏），可拖动调整大小，自动吸附角落
-- **摄像头演示模式**：点击画中画全屏展示，再点击恢复
-- **系统音频 + 麦克风**同时录制
-- **录制控制**：暂停、停止、重新开始、删除、计时器
-- **自动复制到剪贴板**：可选将完成的录屏导出为 MP4 或 GIF 文件，随时粘贴
-- **倒计时提示**：录制前 3-2-1 倒计时
-- **导出质量预设**：最高画质、社交媒体、网页三挡可选
-- **录屏编辑器**：在一个流程里完成裁剪、缩放建议、光标平滑、背景样式和 MP4/GIF 导出
-- **实时合成预览**：导出前即可预览缩放、光标和背景效果
+### 录屏与无损后期编辑器
+- **视频（MP4 / HEVC）与 GIF 录制**：支持系统音频 + 麦克风同步录制、倒计时、暂停/重录以及可复用的 `.capso` 无损工程包
+- **Metal GPU 运动模糊与矢量光标**：4 档 Metal 运动模糊（关闭 / 轻微 / 适中 / 强烈）、9 种高清矢量光标形态、光标大小缩放（`0.5×–2.5×`）与光标平滑
+- **独立摄像头轨道**：录制为独立的 `camera.mov` 音视频流，后期随时调整形状（圆形 / 圆角矩形 / 方形）、位置、尺寸与 **缩放时自动缩小（Shrink on Zoom）**，并支持录制中点击全屏演示
+- **四轨道无损时间线**：剪切（Cut）、智能缩放（Zoom）、隐私模糊（Blur，缩放期间严密跟随零外泄）以及**保音调变速段（`0.25×–8×`，支持局部静音）**
+- **音频工作室**：时间轴居中音频波形、一键**自动剪静音（Cut Silences）**与**响度归一化（Normalize Audio，-18 dBFS + 防削波限幅器）**
+- **无损按键轨与视频字幕**：后期自由开关按键显示（支持仅显示快捷键、位置/大小/外观）；支持 Apple 端侧语音识别自动生成字幕或导入/导出 SRT/VTT，提供 Pill / Outline / Light 烧录样式并自动避让按键胶囊
+- **多画幅画布与背景**：支持 `Auto`、`16:9`、`4:3`、`1:1`、`4:5`、`9:16`，内置 6 套精选渐变、Liquid Glass、柔和投影与单遍快速导出
 
 ### 标注编辑器
-- 箭头、矩形、椭圆、文字、自由绘制、马赛克/模糊、裁剪
-- 荧光笔和计数器（编号标记）工具
-- 颜色选择器、描边控制、撤销/重做
-- **原位编辑模式**：区域截图后可以直接在原位置标注，不需要先保存原始截图
-- **截图美化**：背景色、内边距、圆角、阴影，一键出图
+- **12 种专业标注工具**：选择、箭头（标准 / 实心 / 双向 / 渐细）、直线、矩形、椭圆、文字、荧光笔、隐私遮挡（马赛克 / 模糊 / 纯色）、计数器、自由画笔、聚光灯与**圆形局部放大镜（`M`，`1.5×–4×`，保证绝不泄露已遮挡内容）**
+- **端侧一键隐私脱敏（Auto-Redact PII）**：本地 Apple Vision 自动识别邮箱、手机号、银行卡号、API Key / JWT 与 IP 地址，一键遮挡并支持单步撤销
+- **精细控制**：选中标注后支持方向键像素级微调（`1pt` / `⇧` `10pt`）、样式预设、裁剪、撤销/重做与原位编辑
+- **截图美化（Beautify）**：纯色、6 套精选渐变、Liquid Glass、多比例画布、自动边距平衡（Auto Balance）、内边距、圆角与柔和投影
 
-### OCR 文字识别
-- **即时 OCR**：选择区域后文字自动复制到剪贴板
-- **可视化 OCR**：高亮显示识别区域，点击选择单个文本块
+### OCR 文字与二维码识别
+- **即时 OCR**：框选区域后直接将识别文本复制到剪贴板
+- **可视化 OCR**：高亮识别文本区域，点选复制单个文本块
+- **原生二维码识别**：即时与可视化 OCR 均自动识别二维码，一键打开链接或复制内容
 
 ### 截图翻译
 - **截图并翻译**：选择任意屏幕区域，先用 OCR 提取文字，再用系统翻译显示结果
@@ -137,34 +133,44 @@ Capso 是我们送给 macOS 社区的礼物。也希望它能成为一个现代 
 - 即将支持：Backblaze B2、AWS S3、通用 S3 兼容存储
 
 <p align="center">
-  <img src=".github/assets/annotation.jpeg" alt="标注编辑器" width="600"><br>
-  <em>标注编辑器：绘图工具、计数器和标记</em>
+  <img src=".github/assets/recording-editor.jpg" alt="无损录屏后期编辑器" width="720"><br>
+  <em>无损录屏后期编辑器：四轨道时间线（剪切 / 缩放 / 模糊 / 变速）、音频波形、矢量光标、独立摄像头轨、按键与烧录字幕</em>
 </p>
 
 <p align="center">
-  <img src=".github/assets/beautify.jpeg" alt="截图美化" width="600"><br>
-  <em>截图美化：背景、内边距、圆角、阴影</em>
+  <img src=".github/assets/all-in-one.jpg" alt="All-in-One 全能截图 HUD" width="720"><br>
+  <em>统一单面板 All-in-One 截图 HUD：12 工具主栏 + 上下文属性行、原位放大镜与隐私遮挡</em>
 </p>
 
 <p align="center">
-  <img src=".github/assets/recording-pip.jpeg" alt="摄像头画中画录屏" width="600"><br>
-  <em>录屏 + 摄像头画中画 + GIF/视频选项</em>
+  <img src=".github/assets/magnifier.jpg" alt="13×13 像素放大镜与取色" width="540"><br>
+  <em>选区 13×13 像素放大镜与实时 sRGB HEX / RGB 取色器</em>
+</p>
+
+<p align="center">
+  <img src=".github/assets/annotation.jpeg" alt="标注编辑器" width="720"><br>
+  <em>标注编辑器：端侧一键隐私脱敏（Auto-Redact）、2× 圆形局部放大镜、渐细箭头与编号计数器</em>
+</p>
+
+<p align="center">
+  <img src=".github/assets/beautify.jpeg" alt="截图美化" width="720"><br>
+  <em>截图美化：精选渐变、Liquid Glass、多画幅预设、Auto Balance 与柔和阴影</em>
 </p>
 
 ## 功能对比
 
 | | CleanShot X | Shottr | Cap | **Capso** |
 |---|---|---|---|---|
-| 截图 | 完整 | 完整 | 基础 | **完整** |
-| All-in-One HUD | 有 | 无 | 无 | **有** |
+| 截图与滚动长图 | 完整 | 完整 | 基础 | **完整** |
+| All-in-One HUD 与放大镜 | 有 | 仅放大镜 | 无 | **完整** |
 | 录屏 | 视频 + GIF | 无 | 视频 + GIF | **视频 + GIF** |
-| 摄像头画中画 | 有 | 无 | 有 | **有（4 种形状）** |
-| OCR | 有 | 有 | 无 | **有** |
-| 标注 | 高级 | 高级 | 基础 | **高级** |
-| 钉到屏幕 | 有 | 有 | 无 | **有** |
-| 截图美化 | 有 | 无 | 有 | **有** |
-| 原生 Swift | 是 | 是 | 否（Tauri） | **是（Swift 6）** |
-| 开源 | 否 | 否 | 部分 | **是** |
+| 无损录屏后期编辑器 | 基础裁剪 | 无 | 有 | **完整（运动模糊 / 缩放 / 变速 / 字幕）** |
+| 独立摄像头轨 | 仅叠加层 | 无 | 有 | **有（缩放自动缩小）** |
+| 隐私自动脱敏 & 二维码 OCR | 手动 | OCR + 二维码 | 无 | **有（端侧 Apple Vision）** |
+| 标注与局部放大镜 | 高级 | 高级 | 基础 | **高级（12 工具 + 放大镜）** |
+| 钉到屏幕 & 截图美化 | 有 | 仅钉屏 | 仅美化 | **完整** |
+| 原生 Swift | 是 | 是 | 否（Tauri） | **是（Swift 6 + Metal）** |
+| 开源 | 否 | 否 | 部分 | **是（MIT）** |
 | 价格 | $29 | $8 | $58 | **免费** |
 
 ---
@@ -243,10 +249,10 @@ swift test --package-path Packages/AnnotationKit
 
 ## 路线图
 
-- 聚光灯、放大镜、标尺、图片叠加等标注工具
+- 标尺、图片叠加等更多标注工具
 - 文字标注支持 Emoji 和自定义字体
-- URL Scheme API
-- Raycast / 快捷指令集成
+- Raycast / Apple 快捷指令集成
+- 更多 S3 兼容云存储支持（Backblaze B2、AWS S3）
 
 查看 [Issues](https://github.com/lzhgus/Capso/issues) 了解当前进展，查看 [GitHub Releases](https://github.com/lzhgus/Capso/releases) 了解版本历史。非常欢迎 PR 和建议！
 
@@ -257,6 +263,18 @@ swift test --package-path Packages/AnnotationKit
 详见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 无论是修个 typo 还是贡献一个新功能，我们都非常欢迎。如果你有任何想法，开个 issue 聊一聊就好。
+
+---
+
+## Star History
+
+<a href="https://www.star-history.com/#lzhgus/Capso&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=lzhgus/Capso&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=lzhgus/Capso&type=Date" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=lzhgus/Capso&type=Date" />
+  </picture>
+</a>
 
 ---
 
