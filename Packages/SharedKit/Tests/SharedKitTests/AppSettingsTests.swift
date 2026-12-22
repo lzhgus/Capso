@@ -15,9 +15,18 @@ struct AppSettingsTests {
 
         settings.recordingFPS = 60
         #expect(AppSettings(defaults: defaults).recordingFPS == 60)
+        #expect(AppSettings(defaults: defaults).recordingProfile(for: .mp4).fps == 60)
+
+        // Saving a GIF profile must not overwrite the MP4 frame rate, while saving an MP4 profile syncs back.
+        settings.saveRecordingProfile(RecordingProfile(format: .gif, resolution: .gif1080, fps: 15))
+        #expect(settings.recordingFPS == 60)
+        settings.saveRecordingProfile(RecordingProfile(format: .mp4, resolution: .hd1080, fps: 30))
+        #expect(settings.recordingFPS == 30)
+        #expect(settings.recordingProfile(for: .mp4).fps == 30)
 
         settings.recordingFPS = 45
         #expect(settings.recordingFPS == 30)
+        #expect(settings.recordingProfile(for: .mp4).fps == 30)
 
         defaults.set(120, forKey: "recordingFPS")
         #expect(settings.recordingFPS == 30)

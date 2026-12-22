@@ -601,10 +601,19 @@ public final class AppSettings: @unchecked Sendable {
         case (.gif, .web): .gif720
         }
         let stored = defaults.string(forKey: "recordingResolution.\(format.rawValue)")
+        let fpsKey = "recordingFPS.\(format.rawValue)"
+        let storedFPS: Int
+        if defaults.object(forKey: fpsKey) != nil {
+            storedFPS = defaults.integer(forKey: fpsKey)
+        } else if format == .mp4, defaults.object(forKey: "recordingFPS") != nil {
+            storedFPS = defaults.integer(forKey: "recordingFPS")
+        } else {
+            storedFPS = 0
+        }
         return RecordingProfile(
             format: format,
             resolution: stored.flatMap(RecordingResolution.init(rawValue:)) ?? initial,
-            fps: defaults.integer(forKey: "recordingFPS.\(format.rawValue)")
+            fps: storedFPS
         )
     }
 
@@ -612,6 +621,9 @@ public final class AppSettings: @unchecked Sendable {
         recordingFormat = profile.format
         defaults.set(profile.resolution.rawValue, forKey: "recordingResolution.\(profile.format.rawValue)")
         defaults.set(profile.fps, forKey: "recordingFPS.\(profile.format.rawValue)")
+        if profile.format == .mp4 {
+            defaults.set(Self.validRecordingFPS(profile.fps), forKey: "recordingFPS")
+        }
     }
 
     public var recordingSystemAudioEnabled: Bool {
@@ -677,9 +689,20 @@ public final class AppSettings: @unchecked Sendable {
     public static let supportedRecordingFPS = [30, 60]
 
     /// Frames per second for video recordings. Default `30`.
+    /// Synchronized with the MP4 recording profile (`recordingFPS.mp4`) so Settings and the
+    /// recording toolbar always agree.
     public var recordingFPS: Int {
-        get { Self.validRecordingFPS(defaults.integer(forKey: "recordingFPS")) }
-        set { defaults.set(Self.validRecordingFPS(newValue), forKey: "recordingFPS") }
+        get {
+            if defaults.object(forKey: "recordingFPS.mp4") != nil {
+                return Self.validRecordingFPS(defaults.integer(forKey: "recordingFPS.mp4"))
+            }
+            return Self.validRecordingFPS(defaults.integer(forKey: "recordingFPS"))
+        }
+        set {
+            let valid = Self.validRecordingFPS(newValue)
+            defaults.set(valid, forKey: "recordingFPS")
+            defaults.set(valid, forKey: "recordingFPS.mp4")
+        }
     }
 
     private static func validRecordingFPS(_ fps: Int) -> Int {

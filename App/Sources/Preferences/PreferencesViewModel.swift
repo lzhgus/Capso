@@ -12,6 +12,7 @@ final class PreferencesViewModel {
     @ObservationIgnored private var defaultsObserver: DefaultsObservationToken?
     @ObservationIgnored private var lastObservedRecordingFormat: RecordingFormat
     @ObservationIgnored private var lastObservedRecordingCompletion: RecordingCompletion
+    @ObservationIgnored private var lastObservedRecordingFPS: Int
     private let networkPolicy: NetworkPolicy
 
     private(set) var screenRecordingGranted: Bool = false
@@ -44,6 +45,7 @@ final class PreferencesViewModel {
         self.networkPolicy = networkPolicy
         self.lastObservedRecordingFormat = settings.recordingFormat
         self.lastObservedRecordingCompletion = settings.recordingCompletion
+        self.lastObservedRecordingFPS = settings.recordingFPS
         self.defaultsObserver = settings.observeDefaultsChanges { [weak self] in
             self?.syncExternalRecordingSettings()
         }
@@ -60,6 +62,12 @@ final class PreferencesViewModel {
         if currentCompletion != lastObservedRecordingCompletion {
             withMutation(keyPath: \.recordingCompletion) {
                 lastObservedRecordingCompletion = currentCompletion
+            }
+        }
+        let currentFPS = settings.recordingFPS
+        if currentFPS != lastObservedRecordingFPS {
+            withMutation(keyPath: \.recordingFPS) {
+                lastObservedRecordingFPS = currentFPS
             }
         }
     }
@@ -301,6 +309,7 @@ final class PreferencesViewModel {
         set {
             withMutation(keyPath: \.recordingFPS) {
                 settings.recordingFPS = newValue
+                lastObservedRecordingFPS = settings.recordingFPS
             }
         }
     }
