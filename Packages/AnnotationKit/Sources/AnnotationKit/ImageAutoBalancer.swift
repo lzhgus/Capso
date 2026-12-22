@@ -27,6 +27,7 @@ public enum ImageAutoBalancer: Sendable {
                 space: Self.deviceRGB,
                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
             ) else { return false }
+            cornerCtx.setBlendMode(.copy)
             let coords = [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)]
             for (idx, (cx, cy)) in coords.enumerated() {
                 guard let pxImg = image.cropping(to: CGRect(x: cx, y: cy, width: 1, height: 1)) else {
@@ -97,6 +98,7 @@ public enum ImageAutoBalancer: Sendable {
                     space: Self.deviceRGB,
                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
                   ) else { return nil }
+            ctx.setBlendMode(.copy)
             ctx.draw(sub, in: CGRect(x: 0, y: 0, width: rw, height: rh))
             return UnsafePointer(ptr.assumingMemoryBound(to: UInt8.self))
         }

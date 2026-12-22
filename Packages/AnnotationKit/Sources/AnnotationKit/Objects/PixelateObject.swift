@@ -595,6 +595,7 @@ public final class PixelateObject: AnnotationObject, @unchecked Sendable {
             space: Self.deviceRGB,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return nil }
+        tinyCtx.setBlendMode(.copy)
         tinyCtx.interpolationQuality = .low
         tinyCtx.draw(image, in: CGRect(x: 0, y: 0, width: tinyWidth, height: tinyHeight))
 

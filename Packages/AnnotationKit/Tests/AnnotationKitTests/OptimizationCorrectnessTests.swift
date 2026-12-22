@@ -117,6 +117,52 @@ struct OptimizationCorrectnessTests {
             if let p3Img = p3Ctx.makeImage() {
                 #expect(ImageAutoBalancer.balancedCropRect(in: p3Img) == referenceBalancedCropRect(in: p3Img))
             }
+
+            // Case 6: Display P3 image with transparent (alpha=0) borders exercises strip-fallback
+            // reused buffer with `.copy` blend mode (must not blend over stale/uninitialized memory).
+            if let p3AlphaCtx = CGContext(
+                data: nil, width: 240, height: 220, bitsPerComponent: 8, bytesPerRow: 240 * 4,
+                space: p3,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) {
+                p3AlphaCtx.clear(CGRect(x: 0, y: 0, width: 240, height: 220))
+                p3AlphaCtx.setFillColor(CGColor(colorSpace: p3, components: [0.2, 0.4, 0.9, 1])!)
+                // Uneven transparent borders: left=60, right=20, bottom=30, top=70
+                p3AlphaCtx.fill(CGRect(x: 60, y: 30, width: 160, height: 120))
+                if let p3AlphaImg = p3AlphaCtx.makeImage() {
+                    let actual = ImageAutoBalancer.balancedCropRect(in: p3AlphaImg)
+                    let expected = referenceBalancedCropRect(in: p3AlphaImg)
+                    #expect(actual != nil)
+                    #expect(actual == expected)
+                }
+            }
+        }
+    }
+
+    @Test("Pixelate and blur redaction preserve alpha=0 on fully transparent regions (no uninitialized buffer bleed)")
+    func redactionPreservesTransparentAlpha() throws {
+        let w = 128, h = 128
+        let srcCtx = makeBitmapContext(width: w, height: h)
+        srcCtx.clear(CGRect(x: 0, y: 0, width: w, height: h))
+        let transparentSource = try #require(srcCtx.makeImage())
+
+        for mode in [RedactionMode.pixelate, RedactionMode.blur] {
+            let redaction = PixelateObject(
+                rect: CGRect(x: 16, y: 16, width: 96, height: 96),
+                blockSize: 8,
+                mode: mode
+            )
+            let rendered = try #require(AnnotationRenderer.render(sourceImage: transparentSource, objects: [redaction]))
+            var pixels = [UInt8](repeating: 0xFF, count: w * h * 4)
+            let readCtx = try #require(CGContext(
+                data: &pixels, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            readCtx.setBlendMode(.copy)
+            readCtx.draw(rendered, in: CGRect(x: 0, y: 0, width: w, height: h))
+            for i in stride(from: 0, to: pixels.count, by: 4) {
+                #expect(pixels[i] == 0 && pixels[i + 1] == 0 && pixels[i + 2] == 0 && pixels[i + 3] == 0)
+            }
         }
     }
 

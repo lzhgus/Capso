@@ -151,7 +151,7 @@ public enum AnnotationRenderer {
         let overlap = canvas.intersection(imageBounds)
         if !overlap.isNull && !overlap.isEmpty {
             let drawImage: CGImage
-            if overlap == imageBounds {
+            if overlap == imageBounds || overlap != overlap.integral {
                 drawImage = sourceImage
             } else {
                 drawImage = sourceImage.cropping(to: overlap) ?? sourceImage
