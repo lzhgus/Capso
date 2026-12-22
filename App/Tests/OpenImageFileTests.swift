@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import UniformTypeIdentifiers
 import XCTest
 import SharedKit
 @testable import Capso
@@ -36,6 +37,44 @@ final class OpenImageFileTests: XCTestCase {
         }
         XCTAssertEqual(videoEntry["CFBundleTypeRole"] as? String, "Editor")
         XCTAssertEqual(videoEntry["LSHandlerRank"] as? String, "Alternate")
+    }
+
+    func testInfoPlistDocumentTypesAreAcceptedBySharedKitReaders() throws {
+        let types = try XCTUnwrap(
+            Bundle.main.object(forInfoDictionaryKey: "CFBundleDocumentTypes") as? [[String: Any]]
+        )
+        var checkedUTIs: [String] = []
+        for entry in types {
+            let utis = try XCTUnwrap(entry["LSItemContentTypes"] as? [String])
+            for utiIdentifier in utis {
+                let utType = try XCTUnwrap(UTType(utiIdentifier), "Unknown UTI \(utiIdentifier)")
+                let ext = try XCTUnwrap(utType.preferredFilenameExtension, "No extension for \(utiIdentifier)")
+                let sampleURL = URL(fileURLWithPath: "/tmp/sample.\(ext)")
+                let accepted = ImageFileReader.isSupported(sampleURL)
+                    || ImageFileOpenRequest.isSupportedVideo(sampleURL)
+                XCTAssertTrue(accepted, "Info.plist UTI \(utiIdentifier) (.\(ext)) is not accepted by SharedKit")
+                checkedUTIs.append(utiIdentifier)
+            }
+        }
+        XCTAssertEqual(checkedUTIs.count, 8)
+    }
+
+    func testAutomationURLsSheetCoversEveryAutomationURLAction() throws {
+        let urls = AutomationURLsSheetView.sections.flatMap(\.items).map(\.urlString)
+        var seenActions: Set<AutomationURLAction> = []
+        for rawURL in urls {
+            let parsedURL = try XCTUnwrap(URL(string: rawURL), "Invalid URL in sheet: \(rawURL)")
+            let action = try XCTUnwrap(
+                AutomationURLAction(url: parsedURL),
+                "Sheet URL does not parse to AutomationURLAction: \(rawURL)"
+            )
+            XCTAssertTrue(
+                seenActions.insert(action).inserted,
+                "Duplicate AutomationURLAction \(action) in AutomationURLsSheetView"
+            )
+        }
+        let missing = Set(AutomationURLAction.allCases).subtracting(seenActions)
+        XCTAssertTrue(missing.isEmpty, "AutomationURLsSheetView missing actions: \(missing)")
     }
 
     func testOpenVideoFilesReturnsFalseForUnsupportedOrMissingFiles() async throws {

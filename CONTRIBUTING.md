@@ -61,6 +61,8 @@ Or run all tests via Xcode:
 xcodebuild test -project Capso.xcodeproj -scheme Capso
 ```
 
+In a fresh `git worktree`, run `xcodegen generate` first (or use `.github/scripts/verify.sh --app`), because `Capso.xcodeproj` is gitignored and generated locally.
+
 ### Project Structure
 
 Capso uses a modular architecture with 13 independent SPM packages. See [README.md](README.md#architecture) for the full breakdown.
@@ -70,7 +72,7 @@ Capso uses a modular architecture with 13 independent SPM packages. See [README.
 ## Code Style
 
 - **Swift 6.0 strict concurrency** is enforced. All UI coordinators are `@MainActor`.
-- **Deterministic guardrails** run via `python3 .github/scripts/check_guardrails.py` (CI + `.githooks/pre-commit`) covering 12-locale `.xcstrings` parity, `CGEvent` tap recovery, and `NSPanel` SwiftUI sizing. No Swift style formatter is configured; follow existing code patterns.
+- **Deterministic guardrails** run via `python3 .github/scripts/check_guardrails.py` (CI + `.githooks/pre-commit`) covering 12-locale `.xcstrings` parity, `Info.plist` usage-description coverage, unused local package dependencies, `CGEvent` tap recovery, and `NSPanel` SwiftUI sizing. Edit `App/Resources/*.xcstrings` in place rather than re-dumping with ASCII-sorted JSON (Xcode sorts string catalogs case-insensitively). No Swift style formatter is configured; follow existing code patterns.
 - Use `@preconcurrency import` for frameworks that haven't adopted Sendable.
 - Types crossing actor boundaries must conform to `Sendable`.
 - Prefer SwiftUI for new UI; use AppKit (`NSPanel`, `NSWindow`) for overlays and system-level UI.

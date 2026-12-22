@@ -5,13 +5,17 @@ Checks:
 1. String catalogs (App/Resources/*.xcstrings):
    - All 11 non-English supported locales exist for every translatable key.
    - printf-style format specifiers match between source/en and every localization.
-2. CGEvent.tapCreate call sites handle .tapDisabledByTimeout / .tapDisabledByUserInput.
-3. New NSPanel subclasses hosting NSHostingView configure sizingOptions or use installContent(_:).
+2. Info.plist NS*UsageDescription keys are localized in App/Resources/InfoPlist.xcstrings
+   and not marked extractionState=stale.
+3. Local sibling package dependencies in Packages/*/Package.swift are actually imported.
+4. CGEvent.tapCreate call sites handle .tapDisabledByTimeout / .tapDisabledByUserInput.
+5. New NSPanel subclasses hosting NSHostingView configure sizingOptions or use installContent(_:).
 """
 
 from __future__ import annotations
 
 import json
+import plistlib
 import re
 import sys
 from pathlib import Path
@@ -245,9 +249,85 @@ def check_nspanel_hosting() -> list[str]:
     return errors
 
 
+def check_infoplist_usage_descriptions() -> list[str]:
+    errors: list[str] = []
+    plist_path = ROOT / "App/Resources/Info.plist"
+    catalog_path = ROOT / "App/Resources/InfoPlist.xcstrings"
+    if not plist_path.exists() or not catalog_path.exists():
+        return []
+
+    try:
+        with plist_path.open("rb") as f:
+            plist_data = plistlib.load(f)
+    except Exception as exc:
+        return [f"App/Resources/Info.plist: invalid plist ({exc})"]
+
+    try:
+        catalog_data = json.loads(catalog_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return [f"App/Resources/InfoPlist.xcstrings: invalid JSON ({exc})"]
+
+    strings = catalog_data.get("strings", {})
+    for key in sorted(plist_data):
+        if not (key.startswith("NS") and key.endswith("UsageDescription")):
+            continue
+        entry = strings.get(key)
+        if not isinstance(entry, dict):
+            errors.append(
+                f"App/Resources/InfoPlist.xcstrings: missing localization entry for Info.plist key {key!r}"
+            )
+            continue
+        if entry.get("extractionState") == "stale":
+            errors.append(
+                f"App/Resources/InfoPlist.xcstrings: active Info.plist key {key!r} is marked extractionState='stale'"
+            )
+    return errors
+
+
+def check_unused_package_deps() -> list[str]:
+    errors: list[str] = []
+    local_dep_re = re.compile(r'\.package\(\s*path\s*:\s*"\.\./([A-Za-z0-9_]+)"\s*\)')
+    packages_dir = ROOT / "Packages"
+    if not packages_dir.exists():
+        return []
+
+    for pkg_dir in sorted(packages_dir.iterdir()):
+        manifest = pkg_dir / "Package.swift"
+        if not manifest.is_file():
+            continue
+        manifest_text = manifest.read_text(encoding="utf-8")
+        manifest_code = "\n".join(
+            line for line in manifest_text.splitlines() if not line.lstrip().startswith("//")
+        )
+        declared_deps = sorted(set(local_dep_re.findall(manifest_code)))
+        if not declared_deps:
+            continue
+
+        swift_texts: list[str] = []
+        for swift_file in pkg_dir.rglob("*.swift"):
+            if swift_file == manifest or "/.build/" in swift_file.as_posix():
+                continue
+            swift_texts.append(swift_file.read_text(encoding="utf-8", errors="ignore"))
+        combined = "\n".join(swift_texts)
+
+        for dep in declared_deps:
+            import_re = re.compile(
+                rf"^\s*(?:@(?:testable|preconcurrency)\s+)*import\s+(?:(?:struct|class|enum|protocol|func|var|let|typealias)\s+)?{re.escape(dep)}\b",
+                re.MULTILINE,
+            )
+            if not import_re.search(combined):
+                rel = manifest.relative_to(ROOT).as_posix()
+                errors.append(
+                    f"{rel}: declares local dependency {dep!r} without importing it in Sources/ or Tests/"
+                )
+    return errors
+
+
 def main() -> int:
     all_errors: list[str] = []
     all_errors.extend(check_xcstrings())
+    all_errors.extend(check_infoplist_usage_descriptions())
+    all_errors.extend(check_unused_package_deps())
     all_errors.extend(check_cgevent_taps())
     all_errors.extend(check_nspanel_hosting())
 
@@ -257,7 +337,9 @@ def main() -> int:
             print(f"  - {err}", file=sys.stderr)
         return 1
 
-    print("Guardrail checks PASSED (xcstrings, CGEvent taps, NSPanel hosting).")
+    print(
+        "Guardrail checks PASSED (xcstrings, InfoPlist usage keys, package deps, CGEvent taps, NSPanel hosting)."
+    )
     return 0
 
 
