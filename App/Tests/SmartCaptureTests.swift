@@ -949,6 +949,52 @@ final class SmartCaptureTests: XCTestCase {
         XCTAssertTrue(editor.needsRecordingSave)
     }
 
+    func testDiscardAndRestartPreservesTelemetrySnapshotOnFailedRestart() async throws {
+        let suite = "RecordingDiscardRestartSidecars.\(UUID().uuidString)"
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        settings.showCountdown = false
+        settings.showCursor = true
+        settings.showKeyPressesWhileRecording = false
+        settings.hideDesktopIconsWhileRecording = false
+        let source = try EditorVideoFixture.make()
+        let recording = RecordingCoordinator(settings: settings)
+        defer {
+            recording.editorWindow?.close()
+            recording.hideRecordingUIForTesting()
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: source)
+        }
+
+        let request = RecordingRequest(
+            profile: settings.recordingProfile(for: .mp4), completion: .edit,
+            cameraEnabled: false, cameraDeviceID: nil, micEnabled: false,
+            microphoneDeviceID: nil, systemAudioEnabled: false
+        )
+        let telemetry = CursorTelemetry(recordingRect: CGRect(x: 0, y: 0, width: 160, height: 120))
+        telemetry.start()
+        defer { telemetry.stop() }
+        telemetry.recordKeystroke(label: "⌘K", isCommand: true)
+        recording.cursorTelemetryForTesting = telemetry
+
+        let result = RecordingResult(fileURL: source, duration: 0.4, format: .video, size: CGSize(width: 160, height: 120))
+        recording.stopRecorderForTesting = { result }
+        recording.startRecorderForTesting = { _, _ in throw RecordingError.writerFailedToStart }
+
+        recording.executeConfirmedDiscard(.restart, request: request)
+
+        for _ in 0..<150 where recording.editorCoordinator == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let editor = try XCTUnwrap(recording.editorCoordinator)
+        let restoredTelemetryURL = try XCTUnwrap(
+            editor.project.cursorTelemetryURL,
+            "Failed restart must restore captured cursor/keystroke telemetry instead of discarding it"
+        )
+        defer { try? FileManager.default.removeItem(at: restoredTelemetryURL) }
+        let loaded = try CursorTelemetry.load(from: restoredTelemetryURL)
+        XCTAssertEqual(loaded.keystrokes?.map(\.label), ["⌘K"])
+    }
+
     func testRestoredPreviewKeepsItsDisplayWhenANewSelectionStarts() async throws {
         let screens = NSScreen.screens
         try XCTSkipUnless(screens.count >= 2, "Requires two displays.")

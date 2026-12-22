@@ -179,7 +179,10 @@ final class RecordingCoordinator {
     var selectionBorderWindowForTesting: SelectionBorderWindow? { selectionBorderWindow }
     var toolbarWindowForTesting: RecordingToolbarWindow? { toolbarWindow }
     var controlsWindowForTesting: RecordingControlsWindow? { controlsWindow }
-    var cursorTelemetryForTesting: CursorTelemetry? { cursorTelemetry }
+    var cursorTelemetryForTesting: CursorTelemetry? {
+        get { cursorTelemetry }
+        set { cursorTelemetry = newValue }
+    }
     var selectedRectForTesting: CGRect { selectedRect }
     var selectedTargetForTesting: RecordingTarget? { selectedTarget }
 
@@ -1428,16 +1431,28 @@ final class RecordingCoordinator {
             return
         }
 
+        executeConfirmedDiscard(action, request: request)
+    }
+
+    func executeConfirmedDiscard(_ action: DiscardAction, request: RecordingRequest) {
         stopActiveRecording { [self] result in
-            self.cameraManager.discardRecording()
-            self.discardCursorTelemetry()
             switch action {
             case .delete:
+                self.cameraManager.discardRecording()
+                self.discardCursorTelemetry()
                 try? FileManager.default.removeItem(at: result.fileURL)
                 hideRecordingUI()
             case .restart:
                 let snapshot = captureCursorTelemetrySnapshot()
-                restartAfterStop(result, request: request, cursorTelemetryURL: nil, cursorTelemetrySnapshot: snapshot)
+                let cameraVideoURL = await cameraManager.stopRecording()
+                    .map(ScreenRecorder.moveToTemporaryDirectory)
+                restartAfterStop(
+                    result,
+                    request: request,
+                    cursorTelemetryURL: nil,
+                    cursorTelemetrySnapshot: snapshot,
+                    cameraVideoURL: cameraVideoURL
+                )
             }
         }
     }
