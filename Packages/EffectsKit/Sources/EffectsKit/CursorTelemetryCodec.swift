@@ -338,8 +338,11 @@ internal enum CursorTelemetryCodec {
                 pos &+= 1
                 guard pos < count else { return nil }
             }
+            // RFC 8259 requires at least one integer digit after optional '-' (reject ".5" / "-.5").
+            let firstDigit = ptr[pos]
+            guard firstDigit >= 0x30 && firstDigit <= 0x39 else { return nil }
             // Reject JSON-invalid leading zeros (e.g. "01") so JSONDecoder throws the exact error.
-            if ptr[pos] == 0x30 && pos + 1 < count {
+            if firstDigit == 0x30 && pos + 1 < count {
                 let next = ptr[pos + 1]
                 if next >= 0x30 && next <= 0x39 { return nil }
             }
@@ -349,13 +352,11 @@ internal enum CursorTelemetryCodec {
             var digits = 0
             var fracDigits = 0
             var sawDot = false
-            var sawDigit = false
             var needsStrtod = false
 
             while pos < count {
                 let b = ptr[pos]
                 if b >= 0x30 && b <= 0x39 {
-                    sawDigit = true
                     if digits < 18 {
                         if digits > 0 || b != 0x30 {
                             mantissa = mantissa &* 10 &+ UInt64(b &- 0x30)
@@ -369,6 +370,8 @@ internal enum CursorTelemetryCodec {
                 } else if b == 0x2E && !sawDot {
                     sawDot = true
                     pos &+= 1
+                    // RFC 8259 requires at least one fractional digit after '.' (reject "1." / "1.e2").
+                    guard pos < count && ptr[pos] >= 0x30 && ptr[pos] <= 0x39 else { return nil }
                 } else if b == 0x65 || b == 0x45 { // 'e' / 'E'
                     needsStrtod = true
                     pos &+= 1
@@ -386,7 +389,6 @@ internal enum CursorTelemetryCodec {
                     break
                 }
             }
-            guard sawDigit else { return nil }
 
             if !needsStrtod && fracDigits <= 18 && digits <= 15 {
                 var val = Double(mantissa)
@@ -396,18 +398,11 @@ internal enum CursorTelemetryCodec {
                 return neg ? -val : val
             }
 
-            // Exact IEEE-754 parse via strtod on stack-allocated 64-byte buffer (zero heap alloc).
+            // Exact locale-independent IEEE-754 parse via Swift stdlib (uses C locale, immune to LC_NUMERIC).
             let len = pos - start
             guard len < 64 else { return nil }
-            return withUnsafeTemporaryAllocation(of: CChar.self, capacity: 64) { buf -> Double? in
-                guard let base = buf.baseAddress else { return nil }
-                memcpy(base, ptr.advanced(by: start), len)
-                base[len] = 0
-                var endPtr: UnsafeMutablePointer<CChar>?
-                let val = strtod(base, &endPtr)
-                guard let endPtr, base.distance(to: endPtr) == len else { return nil }
-                return val
-            }
+            let slice = UnsafeBufferPointer(start: ptr.advanced(by: start), count: len)
+            return Double(String(decoding: slice, as: UTF8.self))
         }
 
         private static let pow10: [Double] = [

@@ -367,22 +367,20 @@ public enum FileNaming {
 
         guard start < end else { return "" }
 
-        // Cap to maxBaseNameUTF8Length respecting UTF-8 scalar boundaries.
+        // Cap to maxBaseNameUTF8Length. Delegate non-ASCII strings to capToByteLength so
+        // multi-scalar grapheme clusters / Unicode boundaries behave identically.
         if end - start > maxBaseNameUTF8Length {
-            var cut = start + maxBaseNameUTF8Length
-            // Back up if cut lands in the middle of a multi-byte UTF-8 continuation byte (10xxxxxx).
-            while cut > start && (bytes[cut] & 0xC0) == 0x80 {
-                cut -= 1
+            var hasNonASCII = false
+            for idx in start..<end where bytes[idx] >= 0x80 {
+                hasNonASCII = true
+                break
             }
-            end = cut
-            // Trim trailing whitespace after capping.
-            while end > start {
-                let b = bytes[end - 1]
-                if b >= 0x80 {
-                    return String(decoding: bytes[start..<end], as: UTF8.self)
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                }
-                if isASCIIWhitespace(b) { end -= 1 } else { break }
+            if hasNonASCII {
+                return capToByteLength(String(decoding: bytes[start..<end], as: UTF8.self), bytes: maxBaseNameUTF8Length)
+            }
+            end = start + maxBaseNameUTF8Length
+            while end > start && isASCIIWhitespace(bytes[end - 1]) {
+                end -= 1
             }
         }
 

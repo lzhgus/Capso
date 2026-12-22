@@ -32,17 +32,24 @@ public enum CursorShapeDetector {
         let shape: CursorShape
     }
 
-    /// Persistent 16×16 RGBA scratch buffer & CGContext reused across uncached classifications
-    /// (safe without locking because `CursorShapeDetector` is `@MainActor`).
-    private static let scratchBuffer: UnsafeMutablePointer<UInt8> = {
-        let ptr = UnsafeMutablePointer<UInt8>.allocate(capacity: pixelByteCount)
-        ptr.initialize(repeating: 0, count: pixelByteCount)
+    /// Persistent 16-byte-aligned 16×16 RGBA scratch buffer & CGContext reused across uncached
+    /// classifications (safe without locking because `CursorShapeDetector` is `@MainActor`).
+    private static let scratchRawBuffer: UnsafeMutableRawPointer = {
+        let ptr = UnsafeMutableRawPointer.allocate(
+            byteCount: pixelByteCount,
+            alignment: MemoryLayout<SIMD16<UInt8>>.alignment
+        )
+        memset(ptr, 0, pixelByteCount)
         return ptr
     }()
 
+    private static var scratchBuffer: UnsafeMutablePointer<UInt8> {
+        scratchRawBuffer.assumingMemoryBound(to: UInt8.self)
+    }
+
     private static let scratchContext: CGContext? = {
         let ctx = CGContext(
-            data: scratchBuffer,
+            data: scratchRawBuffer,
             width: fingerprintSide,
             height: fingerprintSide,
             bitsPerComponent: 8,
@@ -242,9 +249,11 @@ public enum CursorShapeDetector {
 
         let alpha = image.alphaInfo
         let order = image.byteOrderInfo
-        let isRGBA = (alpha == .premultipliedLast || alpha == .noneSkipLast)
+        // Restrict to premultiplied alpha formats so `.noneSkip*` (whose unused alpha byte may be 0)
+        // falls back to `CGContext.draw`, which materializes opaque alpha = 255.
+        let isRGBA = alpha == .premultipliedLast
             && (order == .orderDefault || order == .order32Big)
-        let isBGRA = (alpha == .premultipliedFirst || alpha == .noneSkipFirst)
+        let isBGRA = alpha == .premultipliedFirst
             && order == .order32Little
         guard isRGBA || isBGRA else { return false }
 
@@ -385,7 +394,6 @@ struct CursorFingerprint: Sendable {
     /// exiting early as soon as the partial sum exceeds `earlyExitLimit`.
     @inline(__always)
     func pixelSAD(against otherRaw: UnsafeRawPointer, earlyExitLimit: Int) -> Int {
-        let other = otherRaw.assumingMemoryBound(to: SIMD16<UInt8>.self)
         return chunks.withUnsafeBufferPointer { buf in
             guard let base = buf.baseAddress else { return 0 }
             var total = 0
@@ -395,8 +403,9 @@ struct CursorFingerprint: Sendable {
                 let offset = block &* 16
                 var acc = SIMD16<UInt16>.zero
                 for j in 0..<16 {
-                    let a = base[offset &+ j]
-                    let b = other[offset &+ j]
+                    let idx = offset &+ j
+                    let a = base[idx]
+                    let b = otherRaw.loadUnaligned(fromByteOffset: idx &* 16, as: SIMD16<UInt8>.self)
                     let diff = pointwiseMax(a, b) &- pointwiseMin(a, b)
                     acc &+= SIMD16<UInt16>(truncatingIfNeeded: diff)
                 }

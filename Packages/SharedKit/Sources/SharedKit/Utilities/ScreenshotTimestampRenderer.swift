@@ -235,10 +235,17 @@ public enum ScreenshotTimestampRenderer {
         var value: UInt32 = 0xFFFFFF
         var parsed: UInt32 = 0
         var digits = 0
+        var sawHash = false
         var valid = true
         for b in hex.utf8 {
-            if digits == 0 && (b == 0x23 || b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D) {
-                continue
+            if digits == 0 && !sawHash {
+                if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D {
+                    continue
+                }
+                if b == 0x23 { // '#'
+                    sawHash = true
+                    continue
+                }
             }
             let nibble: UInt32
             if b >= 0x30 && b <= 0x39 {

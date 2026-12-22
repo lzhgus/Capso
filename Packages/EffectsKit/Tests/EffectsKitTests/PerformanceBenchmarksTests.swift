@@ -258,5 +258,15 @@ struct EffectsKitPerformanceBenchmarks {
         let decodedExotic = try CursorTelemetryCodec.decode(from: exoticJSON)
         #expect(decodedExotic.events.count == 1)
         #expect(decodedExotic.keystrokes == [KeystrokeEvent(timestamp: 1.1, label: "⌘S", isCommand: true)])
+
+        // RFC 8259-invalid numeric forms must fail decoding (not silently succeed).
+        for badNumber in [".5", "-.5", "1.", "01"] {
+            let badJSON = Data("""
+            {"recordingAreaWidth":100,"recordingAreaHeight":100,"events":[{"timestamp":\(badNumber),"x":0.5,"y":0.5,"type":"move"}]}
+            """.utf8)
+            #expect(throws: Error.self) {
+                _ = try CursorTelemetryCodec.decode(from: badJSON)
+            }
+        }
     }
 }
