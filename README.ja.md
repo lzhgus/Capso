@@ -4,9 +4,9 @@
 
 # Capso
 
-**macOS 向けのオープンソースなスクリーンショット・注釈・非破壊画面録画スタジオ**
+**macOS 向けの無料・オープンソースなスクリーンショット＆注釈ツール——OCR・美化・非破壊画面録画も内蔵**
 
-Swift 6.0、SwiftUI、Metal で構築された、無料・ネイティブな CleanShot X / Screen Studio 代替アプリです。macOS 15.0 以降に対応しています。
+Swift 6.0、SwiftUI、Metal で構築されたネイティブな CleanShot X 代替アプリです。macOS 15.0 以降に対応しています。
 
 [![macOS 15+](https://img.shields.io/badge/macOS-15.0%2B-blue)](https://www.apple.com/macos/)
 [![Swift 6.0](https://img.shields.io/badge/Swift-6.0-orange)](https://swift.org)
@@ -72,16 +72,7 @@ Capso は macOS コミュニティへの還元であり、Swift 6 ベースの�
 - **スクロールキャプチャ** — 長い Web ページやドキュメントを 1 枚の画像に結合
 - **Quick Access** — コピー・保存・注釈・OCR・翻訳・クラウド共有・ピン留め・ドラッグ送信に対応
 
-### 画面録画＆非破壊ビデオエディタ
-- **動画（MP4 / HEVC）・GIF 録画** — システム音声＋マイク録音、カウントダウン、一時停止/再開、再利用可能な `.capso` プロジェクトバンドル
-- **Metal GPU モーションブラー＆ベクターカーソル** — 4 段階の Metal モーションブラー、9 種の鮮明なベクターカーソル、サイズ調整（`0.5×–2.5×`）、カーソルスムージング
-- **独立カメラトラック** — 独立した `camera.mov` として収録し、録画後に形状・位置・サイズ・**ズーム時自動縮小（Shrink on Zoom）**を変更可能
-- **4 レーン非破壊タイムライン** — カット、ズーム、プライバシーぼかし（ズーム中も正確に追従）、音程を保つ**速度変更セグメント（`0.25×–8×`）**
-- **オーディオスタジオ** — 音声波形表示、ワンクリック**無音カット（Cut Silences）**、クリッピング防止リミッター付き**ラウドネス正規化（Normalize Audio）**
-- **非破壊キーストローク＆字幕** — 録画後にショートカット表示を編集可能。オンデバイス Apple Speech による自動字幕生成、SRT/VTT インポート/エクスポート、キー表示を避けて描画する焼き込み字幕（Pill / Outline / Light）
-- **マルチアスペクト比＆背景** — `Auto` / `16:9` / `4:3` / `1:1` / `4:5` / `9:16`、6 種のグラデーション、Liquid Glass、ソフトシャドウ、シングルパス書き出し
-
-### 注釈エディタ
+### 注釈エディタ＆自動伏せ字
 - **12 種のツール** — 選択、矢印（4 スタイル）、直線、矩形、楕円、テキスト、ハイライター、伏せ字（ピクセル化 / ぼかし / 単色）、カウンター、フリーハンド、スポットライト、**円形拡大鏡（`M`、`1.5×–4×`、伏せ字は決して露出しない設計）**
 - **オンデバイス PII 自動伏せ字（Auto-Redact）** — Apple Vision がメール・電話番号・カード番号・API キー/JWT・IP を自動検出し、ワンクリックで一括マスキング（1 ステップで取り消し可能）
 - **精密編集＆美化** — 矢印キーでの微調整（`1pt` / `⇧` `10pt`）、スタイルプリセット、クロップ、6 種のグラデーション、Liquid Glass、Auto Balance に対応
@@ -100,11 +91,20 @@ Capso は macOS コミュニティへの還元であり、Swift 6 ベースの�
 - **内蔵アクション** — フィルタ、コピー、保存、Finder で表示、削除を Capso 内で実行
 - **保持期間の管理** — 履歴を自動保存し、保存期間を設定可能
 
-### その他
+### Pin to Screen＆その他
 - **Pin to Screen** — スクリーンショットを常に前面のウィンドウとして固定表示し、ロック/クリック透過にも対応
 - **グローバルショートカット** — すべての操作を自由に設定可能
 - **環境設定** — Apple Liquid Glass スタイルの包括的な設定画面
 - **ローカライズ** — 英語、簡体字中国語、繁体字中国語、日本語、韓国語、ドイツ語、フランス語、スペイン語、イタリア語、ブラジルポルトガル語、ロシア語、トルコ語
+
+### 内蔵の画面録画＆非破壊ビデオエディタ
+- **動画（MP4 / HEVC）・GIF 録画** — システム音声＋マイク録音、カウントダウン、一時停止/再開、再利用可能な `.capso` プロジェクトバンドル
+- **Metal GPU モーションブラー＆ベクターカーソル** — 4 段階の Metal モーションブラー、9 種の鮮明なベクターカーソル、サイズ調整（`0.5×–2.5×`）、カーソルスムージング
+- **独立カメラトラック** — 独立した `camera.mov` として収録し、録画後に形状・位置・サイズ・**ズーム時自動縮小（Shrink on Zoom）**を変更可能
+- **4 レーン非破壊タイムライン** — カット、ズーム、プライバシーぼかし（ズーム中も正確に追従）、音程を保つ**速度変更セグメント（`0.25×–8×`）**
+- **オーディオスタジオ** — 音声波形表示、ワンクリック**無音カット（Cut Silences）**、クリッピング防止リミッター付き**ラウドネス正規化（Normalize Audio）**
+- **非破壊キーストローク＆字幕** — 録画後にショートカット表示を編集可能。オンデバイス Apple Speech による自動字幕生成、SRT/VTT インポート/エクスポート、キー表示を避けて描画する焼き込み字幕（Pill / Outline / Light）
+- **マルチアスペクト比＆背景** — `Auto` / `16:9` / `4:3` / `1:1` / `4:5` / `9:16`、6 種のグラデーション、Liquid Glass、ソフトシャドウ、シングルパス書き出し
 
 ### クラウド共有（オプション）
 - **自前のストレージ** — あなた自身の Cloudflare R2 バケットに Capso をアップロードします。私たちはホスティングサービスを運営しません
@@ -115,28 +115,48 @@ Capso は macOS コミュニティへの還元であり、Swift 6 ベースの�
 - 今後対応予定: Backblaze B2、AWS S3、汎用 S3 互換ストレージ
 
 <p align="center">
-  <img src=".github/assets/recording-editor.jpg" alt="非破壊録画エディタ" width="720"><br>
-  <em>非破壊録画エディタ — 4 レーンタイムライン（カット・ズーム・ぼかし・速度）、音声波形、ベクターカーソル、独立カメラ、キー表示、焼き込み字幕</em>
-</p>
-
-<p align="center">
   <img src=".github/assets/all-in-one.jpg" alt="オールインワンキャプチャ HUD" width="720"><br>
-  <em>統合オールインワン HUD — 12 ツール＋コンテキストオプション行、インライン拡大鏡とプライバシー伏せ字</em>
+  <em>統合オールインワン HUD — 選択・注釈・拡大鏡・伏せ字を保存前に 1 パネルで完結</em>
 </p>
 
 <p align="center">
-  <img src=".github/assets/magnifier.jpg" alt="ピクセル拡大鏡＆カラーピッカー" width="540"><br>
+  <img src=".github/assets/magnifier.jpg" alt="13×13 ピクセル拡大鏡＆カラーピッカー" width="720"><br>
   <em>選択中の 13×13 ピクセル拡大鏡とライブ sRGB HEX / RGB カラーピッカー</em>
 </p>
 
 <p align="center">
   <img src=".github/assets/annotation.jpeg" alt="注釈エディタ" width="720"><br>
-  <em>注釈エディタ — オンデバイス PII 自動伏せ字、2× 円形拡大鏡、テーパード矢印、番号カウンター</em>
+  <em>注釈エディタ — テーパード矢印、2× 円形拡大鏡、図形、番号カウンター</em>
+</p>
+
+<p align="center">
+  <img src=".github/assets/auto-redact.jpg" alt="オンデバイス PII 自動伏せ字" width="720"><br>
+  <em>ワンクリック PII 自動伏せ字 — Apple Vision がメールや機密情報をローカルで検出・保護</em>
 </p>
 
 <p align="center">
   <img src=".github/assets/beautify.jpeg" alt="スクリーンショット美化" width="720"><br>
-  <em>スクリーンショット美化 — グラデーション、Liquid Glass、アスペクト比、Auto Balance、ソフトシャドウ</em>
+  <em>スクリーンショット美化 — グラデーション、Liquid Glass、角丸、ソフトシャドウ</em>
+</p>
+
+<p align="center">
+  <img src=".github/assets/ocr.jpg" alt="OCR＆QR コード認識" width="720"><br>
+  <em>オンデバイス OCR＆QR 認識 — 画面の任意の領域からテキストを即座にコピー</em>
+</p>
+
+<p align="center">
+  <img src=".github/assets/quick-access.jpg" alt="Quick Access プレビュー" width="720"><br>
+  <em>Quick Access フローティングプレビュー — コピー・保存・注釈・OCR・ピン留め・ドラッグ共有</em>
+</p>
+
+<p align="center">
+  <img src=".github/assets/pin.jpg" alt="Pin to Screen" width="720"><br>
+  <em>Pin to Screen — 常に前面表示の参考ウィンドウ（クリック透過ロック対応）</em>
+</p>
+
+<p align="center">
+  <img src=".github/assets/recording-editor.jpg" alt="内蔵の非破壊録画エディタ" width="720"><br>
+  <em>ボーナス機能：画面録画＆非破壊 4 レーン動画エディタ（カット・ズーム・ぼかし・速度・音声・字幕）</em>
 </p>
 
 ## 比較
@@ -144,13 +164,13 @@ Capso は macOS コミュニティへの還元であり、Swift 6 ベースの�
 | | CleanShot X | Shottr | Cap | **Capso** |
 |---|---|---|---|---|
 | スクリーンショット＆スクロール | Full | Full | Basic | **Full** |
-| オールインワン HUD＆拡大鏡 | Yes | 拡大鏡のみ | No | **Yes** |
-| 画面録画 | Video + GIF | No | Video + GIF | **Video + GIF** |
+| オールインワン HUD＆13×13 拡大鏡 | Yes | 拡大鏡のみ | No | **Yes** |
+| 注釈＆2× 拡大鏡 | Advanced | Advanced | Basic | **Advanced（12 ツール＋拡大鏡）** |
+| PII 自動伏せ字＆QR OCR | 手動 | OCR + QR | No | **Yes（オンデバイス Vision）** |
+| Pin to Screen＆美化 | Yes | Pin のみ | 美化のみ | **Yes** |
+| 内蔵画面録画 | Video + GIF | No | Video + GIF | **Video + GIF** |
 | 非破壊ビデオエディタ | 基本トリム | No | Yes | **Full（モーションブラー・ズーム・速度・字幕）** |
 | 独立カメラトラック | オーバーレイのみ | No | Yes | **Yes（Shrink on Zoom）** |
-| PII 自動伏せ字＆QR OCR | 手動 | OCR + QR | No | **Yes（オンデバイス Vision）** |
-| 注釈＆拡大鏡 | Advanced | Advanced | Basic | **Advanced（12 ツール＋拡大鏡）** |
-| Pin to Screen＆美化 | Yes | Pin のみ | 美化のみ | **Yes** |
 | ネイティブ Swift | Yes | Yes | No (Tauri) | **Yes (Swift 6 + Metal)** |
 | オープンソース | No | No | Partial | **Yes (MIT)** |
 | 価格 | $29 | $8 | $58 | **Free** |

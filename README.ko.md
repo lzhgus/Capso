@@ -4,9 +4,9 @@
 
 # Capso
 
-**macOS를 위한 오픈소스 스크린샷·주석·비파괴 화면 녹화 스튜디오**
+**macOS를 위한 무료 오픈소스 스크린샷 및 주석 도구 — OCR, 꾸미기, 비파괴 화면 녹화까지 내장**
 
-Swift 6.0, SwiftUI, Metal로 만든 무료 네이티브 CleanShot X 및 Screen Studio 대안입니다. macOS 15.0 이상을 지원합니다.
+Swift 6.0, SwiftUI, Metal로 만든 네이티브 CleanShot X 대안입니다. macOS 15.0 이상을 지원합니다.
 
 [![macOS 15+](https://img.shields.io/badge/macOS-15.0%2B-blue)](https://www.apple.com/macos/)
 [![Swift 6.0](https://img.shields.io/badge/Swift-6.0-orange)](https://swift.org)
@@ -72,16 +72,7 @@ Capso는 macOS 커뮤니티에 대한 환원이자, 현대적인 Swift 6 모듈�
 - **스크롤 캡처** — 긴 웹페이지, 채팅, 문서를 한 장의 이미지로 이어 붙이기
 - **Quick Access** — 복사, 저장, 주석, OCR, 번역, 클라우드 공유, 핀 고정, 다른 앱으로 바로 드래그 전송 지원
 
-### 화면 녹화 & 비파괴 비디오 편집기
-- **비디오(MP4 / HEVC) 및 GIF 녹화** — 시스템 오디오 + 마이크 녹음, 카운트다운, 일시정지/재시작, 재편집 가능한 `.capso` 프로젝트 번들
-- **Metal GPU 모션 블러 & 벡터 커서** — 4단계 Metal 모션 블러, 9종의 선명한 벡터 커서, 커서 크기 조절(`0.5×–2.5×`), 커서 스무딩
-- **독립 웹캠 트랙** — 별도의 `camera.mov` 트랙으로 녹화해 녹화 후에도 형태·위치·크기 및 **줌 시 자동 축소(Shrink on Zoom)**를 자유롭게 조정
-- **4-레인 비파괴 타임라인** — 컷(Cut), 줌(Zoom), 프라이버시 블러(줌 중에도 정확히 추적), 음높이를 유지하는 **배속 구간(`0.25×–8×`)**
-- **오디오 스튜디오** — 오디오 파형 표시, 원클릭 **무음 구간 자동 제거(Cut Silences)**, 클리핑 방지 리미터가 포함된 **음량 정규화(Normalize Audio)**
-- **비파괴 키 입력 & 자막** — 녹화 후 단축키 표시 편집 가능. 온디바이스 Apple Speech 자동 자막 생성, SRT/VTT 가져오기·내보내기, 키 배지를 자동으로 피하는 내장 자막 스타일(`Pill` / `Outline` / `Light`)
-- **멀티 화면비 & 배경** — `Auto`, `16:9`, `4:3`, `1:1`, `4:5`, `9:16`, 6종 그라데이션, Liquid Glass, 부드러운 그림자, 싱글 패스 내보내기
-
-### 주석 편집기
+### 주석 편집기 & 자동 가리기
 - **12가지 전문 도구** — 선택, 화살표(4종 스타일), 선, 사각형, 타원, 텍스트, 하이라이터, 가리기(픽셀화 / 블러 / 단색), 카운터, 자유 그리기, 스포트라이트, **원형 돋보기(`M`, `1.5×–4×`, 가린 영역 절대 노출 방지)**
 - **온디바이스 개인정보 자동 가리기(Auto-Redact PII)** — 로컬 Apple Vision으로 이메일, 전화번호, 카드 번호, API 키/JWT, IP를 감지해 원클릭으로 가리고 한 번에 실행 취소
 - **정밀 편집 & 꾸미기** — 방향키 미세 조정(`1pt` / `⇧` `10pt`), 스타일 프리셋, 자르기, 6종 그라데이션, Liquid Glass, Auto Balance 지원
@@ -100,11 +91,20 @@ Capso는 macOS 커뮤니티에 대한 환원이자, 현대적인 Swift 6 모듈�
 - **내장 액션** — 필터링, 복사, 저장, Finder에서 보기, 삭제를 Capso 안에서 바로 수행
 - **보관 정책 제어** — 히스토리를 자동 저장하고 보관 기간을 설정 가능
 
-### 기타
+### Pin to Screen & 기타
 - **Pin to Screen** — 스크린샷을 항상 위에 떠 있는 창으로 고정하고 잠금/클릭 통과도 지원
 - **전역 단축키** — 모든 작업을 자유롭게 설정 가능
 - **환경설정** — Apple Liquid Glass 스타일의 종합 설정 화면
 - **현지화** — 영어, 중국어 간체, 중국어 번체, 일본어, 한국어, 독일어, 프랑스어, 스페인어, 이탈리아어, 브라질 포르투갈어, 러시아어, 튀르키예어
+
+### 내장 화면 녹화 & 비파괴 비디오 편집기
+- **비디오(MP4 / HEVC) 및 GIF 녹화** — 시스템 오디오 + 마이크 녹음, 카운트다운, 일시정지/재시작, 재편집 가능한 `.capso` 프로젝트 번들
+- **Metal GPU 모션 블러 & 벡터 커서** — 4단계 Metal 모션 블러, 9종의 선명한 벡터 커서, 커서 크기 조절(`0.5×–2.5×`), 커서 스무딩
+- **독립 웹캠 트랙** — 별도의 `camera.mov` 트랙으로 녹화해 녹화 후에도 형태·위치·크기 및 **줌 시 자동 축소(Shrink on Zoom)**를 자유롭게 조정
+- **4-레인 비파괴 타임라인** — 컷(Cut), 줌(Zoom), 프라이버시 블러(줌 중에도 정확히 추적), 음높이를 유지하는 **배속 구간(`0.25×–8×`)**
+- **오디오 스튜디오** — 오디오 파형 표시, 원클릭 **무음 구간 자동 제거(Cut Silences)**, 클리핑 방지 리미터가 포함된 **음량 정규화(Normalize Audio)**
+- **비파괴 키 입력 & 자막** — 녹화 후 단축키 표시 편집 가능. 온디바이스 Apple Speech 자동 자막 생성, SRT/VTT 가져오기·내보내기, 키 배지를 자동으로 피하는 내장 자막 스타일(`Pill` / `Outline` / `Light`)
+- **멀티 화면비 & 배경** — `Auto`, `16:9`, `4:3`, `1:1`, `4:5`, `9:16`, 6종 그라데이션, Liquid Glass, 부드러운 그림자, 싱글 패스 내보내기
 
 ### 클라우드 공유 (선택)
 - **자체 저장소 사용** — 자신의 Cloudflare R2 버킷에 Capso가 업로드합니다. 호스팅 서비스를 운영하지 않습니다
@@ -115,28 +115,48 @@ Capso는 macOS 커뮤니티에 대한 환원이자, 현대적인 Swift 6 모듈�
 - 향후 지원 예정: Backblaze B2, AWS S3, 일반 S3 호환 스토리지
 
 <p align="center">
-  <img src=".github/assets/recording-editor.jpg" alt="비파괴 녹화 편집기" width="720"><br>
-  <em>비파괴 녹화 편집기 — 4-레인 타임라인(컷·줌·블러·배속), 오디오 파형, 벡터 커서, 독립 웹캠, 키 입력 및 자막</em>
-</p>
-
-<p align="center">
   <img src=".github/assets/all-in-one.jpg" alt="올인원 캡처 HUD" width="720"><br>
-  <em>통합 올인원 캡처 HUD — 단일 패널 12도구 툴바, 인라인 돋보기 및 프라이버시 가리기</em>
+  <em>통합 올인원 캡처 HUD — 저장 전에 선택·주석·돋보기·가리기를 한 패널에서 바로 처리</em>
 </p>
 
 <p align="center">
-  <img src=".github/assets/magnifier.jpg" alt="픽셀 돋보기 및 색상 추출기" width="540"><br>
+  <img src=".github/assets/magnifier.jpg" alt="13×13 픽셀 돋보기 및 색상 추출기" width="720"><br>
   <em>영역 선택 중 13×13 픽셀 돋보기와 실시간 sRGB HEX / RGB 색상 추출기</em>
 </p>
 
 <p align="center">
   <img src=".github/assets/annotation.jpeg" alt="주석 편집기" width="720"><br>
-  <em>주석 편집기 — 온디바이스 PII 자동 가리기, 2× 원형 돋보기, 테이퍼드 화살표, 번호 카운터</em>
+  <em>주석 편집기 — 테이퍼드 화살표, 2× 원형 돋보기, 도형, 번호 카운터</em>
+</p>
+
+<p align="center">
+  <img src=".github/assets/auto-redact.jpg" alt="원클릭 온디바이스 PII 자동 가리기" width="720"><br>
+  <em>원클릭 온디바이스 PII 자동 가리기 — Apple Vision이 이메일과 민감 정보를 로컬에서 감지·보호</em>
 </p>
 
 <p align="center">
   <img src=".github/assets/beautify.jpeg" alt="스크린샷 꾸미기" width="720"><br>
-  <em>스크린샷 꾸미기 — 그라데이션, Liquid Glass, 멀티 화면비, Auto Balance, 부드러운 그림자</em>
+  <em>스크린샷 꾸미기 — 그라데이션, Liquid Glass, 둥근 모서리, 부드러운 그림자</em>
+</p>
+
+<p align="center">
+  <img src=".github/assets/ocr.jpg" alt="OCR 및 QR 코드 인식" width="720"><br>
+  <em>온디바이스 OCR & QR 인식 — 화면의 원하는 영역에서 텍스트를 즉시 복사</em>
+</p>
+
+<p align="center">
+  <img src=".github/assets/quick-access.jpg" alt="Quick Access 플로팅 미리보기" width="720"><br>
+  <em>Quick Access 플로팅 미리보기 — 복사, 저장, 주석, OCR, 핀 고정, 다른 앱으로 바로 드래그</em>
+</p>
+
+<p align="center">
+  <img src=".github/assets/pin.jpg" alt="Pin to Screen" width="720"><br>
+  <em>Pin to Screen — 항상 위에 떠 있는 참고 창 (클릭 통과 잠금 지원)</em>
+</p>
+
+<p align="center">
+  <img src=".github/assets/recording-editor.jpg" alt="내장 비파괴 녹화 편집기" width="720"><br>
+  <em>보너스 기능: 화면 녹화 및 비파괴 4-레인 비디오 편집기 (컷·줌·블러·배속·오디오·자막)</em>
 </p>
 
 ## 비교
@@ -144,13 +164,13 @@ Capso는 macOS 커뮤니티에 대한 환원이자, 현대적인 Swift 6 모듈�
 | | CleanShot X | Shottr | Cap | **Capso** |
 |---|---|---|---|---|
 | 스크린샷 & 스크롤 | Full | Full | Basic | **Full** |
-| 올인원 HUD & 돋보기 | Yes | 돋보기만 | No | **Yes** |
-| 화면 녹화 | Video + GIF | No | Video + GIF | **Video + GIF** |
+| 올인원 HUD & 13×13 돋보기 | Yes | 돋보기만 | No | **Yes** |
+| 주석 & 2× 돋보기 | Advanced | Advanced | Basic | **Advanced (12도구 + 돋보기)** |
+| PII 자동 가리기 & QR OCR | 수동 | OCR + QR | No | **Yes (온디바이스 Vision)** |
+| Pin to Screen & 꾸미기 | Yes | Pin만 | 꾸미기만 | **Yes** |
+| 내장 화면 녹화 | Video + GIF | No | Video + GIF | **Video + GIF** |
 | 비파괴 비디오 편집기 | 기본 트림 | No | Yes | **Full (모션 블러·줌·배속·자막)** |
 | 독립 웹캠 트랙 | 오버레이만 | No | Yes | **Yes (Shrink on Zoom)** |
-| PII 자동 가리기 & QR OCR | 수동 | OCR + QR | No | **Yes (온디바이스 Vision)** |
-| 주석 & 돋보기 | Advanced | Advanced | Basic | **Advanced (12도구 + 돋보기)** |
-| Pin to Screen & 꾸미기 | Yes | Pin만 | 꾸미기만 | **Yes** |
 | 네이티브 Swift | Yes | Yes | No (Tauri) | **Yes (Swift 6 + Metal)** |
 | 오픈소스 | No | No | Partial | **Yes (MIT)** |
 | 가격 | $29 | $8 | $58 | **Free** |
