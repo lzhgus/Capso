@@ -85,26 +85,42 @@ public enum KeystrokeFormatter {
 
     // MARK: - Transform (KeyCastr KCEventTransformer)
 
+    /// Precomputed 16 modifier prefix strings indexed by 4-bit mask:
+    /// bit 0 = control (⌃), bit 1 = option (⌥), bit 2 = shift (⇧), bit 3 = command (⌘).
+    private static let modifierPrefixes: [String] = [
+        "", "⌃", "⌥", "⌃⌥",
+        "⇧", "⌃⇧", "⌥⇧", "⌃⌥⇧",
+        "⌘", "⌃⌘", "⌥⌘", "⌃⌥⌘",
+        "⇧⌘", "⌃⇧⌘", "⌥⇧⌘", "⌃⌥⇧⌘",
+    ]
+
+    /// Precomputed uppercase ASCII strings for single lowercase ASCII letters ('a'...'z').
+    private static let asciiUppercaseLetters: [String] = (UInt8(0x41)...UInt8(0x5A)).map {
+        String(UnicodeScalar($0))
+    }
+
     private static func transform(_ keystroke: Keystroke) -> String {
         let flags = keystroke.modifierFlags
+        let hasControl = flags.contains(.control)
         let hasOption = flags.contains(.option)
         let hasShift = flags.contains(.shift)
-        let isCommand = keystroke.isCommand
-
-        // KeyCastr modifier order: Control, Option, Shift, Command.
-        var response = ""
-        if flags.contains(.control) { response += "⌃" }
-        if hasOption { response += "⌥" }
-        if hasShift { response += "⇧" }
-        if flags.contains(.command) { response += "⌘" }
+        let hasCommand = flags.contains(.command)
+        let isCommand = hasControl || hasCommand
+        let keyCode = Int(keystroke.keyCode)
 
         // Bare shift-tab → left tab (KeyCastr special case).
-        if hasShift, !isCommand, !hasOption, Int(keystroke.keyCode) == kVK_Tab {
+        if hasShift, !isCommand, !hasOption, keyCode == kVK_Tab {
             return "⇧⇤"
         }
 
-        if let special = specialKeys[Int(keystroke.keyCode)] {
-            return response + special
+        let mask = (hasControl ? 1 : 0)
+            | (hasOption ? 2 : 0)
+            | (hasShift ? 4 : 0)
+            | (hasCommand ? 8 : 0)
+        let prefix = modifierPrefixes[mask]
+
+        if keyCode < specialKeysTable.count, let special = specialKeysTable[keyCode] {
+            return prefix.isEmpty ? special : (prefix + special)
         }
 
         var body = translateKeyCode(keystroke.keyCode)
@@ -117,13 +133,20 @@ public enum KeystrokeFormatter {
         if body.isEmpty {
             body = "?"
         }
-        response += body
 
         // Commands / shifted keystrokes uppercased (KeyCastr skips keyCode 27).
-        if (isCommand || hasShift), keystroke.keyCode != 27 {
-            response = response.uppercased()
+        if (isCommand || hasShift), keyCode != 27 {
+            let utf8 = body.utf8
+            if utf8.count == 1, let byte = utf8.first {
+                if byte >= 0x61 && byte <= 0x7A {
+                    body = asciiUppercaseLetters[Int(byte - 0x61)]
+                }
+                // Single non-lowercase ASCII byte needs no uppercasing.
+            } else {
+                body = body.uppercased()
+            }
         }
-        return response
+        return prefix.isEmpty ? body : (prefix + body)
     }
 
     private static func translateKeyCode(_ keyCode: UInt16) -> String {
@@ -143,20 +166,27 @@ public enum KeystrokeFormatter {
         }
     }
 
-    /// KeyCastr `_specialKeys` table.
+    /// KeyCastr `_specialKeys` flat lookup table (indices 0..<128, zero dictionary hashing).
     /// Space uses U+2423 OPEN BOX (␣), matching KeyCastr — never the word "Space",
     /// which glued into typing as `SpaceSpacezxcss`.
-    private static let specialKeys: [Int: String] = [
-        126: "↑", 125: "↓", 124: "→", 123: "←",
-        48: "⇥", 53: "⎋", 71: "⌧", 51: "⌫", 117: "⌦",
-        115: "↖", 119: "↘", 116: "⇞", 121: "⇟",
-        36: "↩", 76: "↩",
-        49: "␣", // open box (KeyCastr space glyph)
-        122: "F1", 120: "F2", 99: "F3", 118: "F4",
-        96: "F5", 97: "F6", 98: "F7", 100: "F8",
-        101: "F9", 109: "F10", 103: "F11", 111: "F12",
-        105: "F13", 107: "F14", 113: "F15", 106: "F16",
-        64: "F17", 79: "F18", 80: "F19", 90: "F20",
-        0x66: "英数", 0x68: "かな",
-    ]
+    private static let specialKeysTable: ContiguousArray<String?> = {
+        var table = ContiguousArray<String?>(repeating: nil, count: 128)
+        let entries: [(Int, String)] = [
+            (126, "↑"), (125, "↓"), (124, "→"), (123, "←"),
+            (48, "⇥"), (53, "⎋"), (71, "⌧"), (51, "⌫"), (117, "⌦"),
+            (115, "↖"), (119, "↘"), (116, "⇞"), (121, "⇟"),
+            (36, "↩"), (76, "↩"),
+            (49, "␣"), // open box (KeyCastr space glyph)
+            (122, "F1"), (120, "F2"), (99, "F3"), (118, "F4"),
+            (96, "F5"), (97, "F6"), (98, "F7"), (100, "F8"),
+            (101, "F9"), (109, "F10"), (103, "F11"), (111, "F12"),
+            (105, "F13"), (107, "F14"), (113, "F15"), (106, "F16"),
+            (64, "F17"), (79, "F18"), (80, "F19"), (90, "F20"),
+            (0x66, "英数"), (0x68, "かな"),
+        ]
+        for (code, glyph) in entries {
+            table[code] = glyph
+        }
+        return table
+    }()
 }

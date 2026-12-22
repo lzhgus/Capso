@@ -45,7 +45,31 @@ public enum ScreenshotTimestampFormat: String, CaseIterable, Sendable {
     private nonisolated(unsafe) static var cachedFormatters: [ScreenshotTimestampFormat: DateFormatter] = [:]
 
     public func string(from date: Date) -> String {
-        Self.formatterLock.withLock {
+        if FastDateFormatting.isCurrentCalendarGregorian,
+           let parts = FastDateFormatting.localParts(for: date) {
+            var bytes: [UInt8] = []
+            bytes.reserveCapacity(25)
+            switch self {
+            case .dateTime:
+                FastDateFormatting.appendDateYYYYMMDD(parts, to: &bytes)
+                bytes.append(0x20) // ' '
+                FastDateFormatting.append2Digits(parts.hour, to: &bytes)
+                bytes.append(0x3A) // ':'
+                FastDateFormatting.append2Digits(parts.minute, to: &bytes)
+            case .date:
+                FastDateFormatting.appendDateYYYYMMDD(parts, to: &bytes)
+            case .time:
+                FastDateFormatting.appendTimeHHColonMMColonSS(parts, to: &bytes)
+            case .iso8601:
+                FastDateFormatting.appendDateYYYYMMDD(parts, to: &bytes)
+                bytes.append(0x54) // 'T'
+                FastDateFormatting.appendTimeHHColonMMColonSS(parts, to: &bytes)
+                FastDateFormatting.appendISOOffset(parts.gmtOffsetSeconds, to: &bytes)
+            }
+            return String(decoding: bytes, as: UTF8.self)
+        }
+
+        return Self.formatterLock.withLock {
             let formatter: DateFormatter
             if let existing = Self.cachedFormatters[self] {
                 formatter = existing
@@ -63,8 +87,14 @@ public enum ScreenshotTimestampFormat: String, CaseIterable, Sendable {
                 }
                 Self.cachedFormatters[self] = formatter
             }
-            formatter.locale = .current
-            formatter.timeZone = .current
+            let currentLocale = Locale.current
+            if formatter.locale != currentLocale {
+                formatter.locale = currentLocale
+            }
+            let currentTZ = TimeZone.current
+            if formatter.timeZone != currentTZ {
+                formatter.timeZone = currentTZ
+            }
             return formatter.string(from: date)
         }
     }
@@ -102,6 +132,8 @@ public struct ScreenshotTimestampOptions: Sendable {
 }
 
 public enum ScreenshotTimestampRenderer {
+    private static let fallbackColorSpace = CGColorSpaceCreateDeviceRGB()
+
     public static func render(
         image: CGImage,
         date: Date,
@@ -119,7 +151,7 @@ public enum ScreenshotTimestampRenderer {
             height: height,
             bitsPerComponent: 8,
             bytesPerRow: width * 4,
-            space: image.colorSpace ?? CGColorSpaceCreateDeviceRGB(),
+            space: image.colorSpace ?? fallbackColorSpace,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return nil }
 
@@ -130,21 +162,22 @@ public enum ScreenshotTimestampRenderer {
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
         defer { NSGraphicsContext.restoreGraphicsState() }
 
-        let font = NSFont.safeMonospacedDigitSystemFont(ofSize: CGFloat(options.fontSize), weight: .medium)
+        let fontSize = CGFloat(options.fontSize)
+        let font = NSFont.safeMonospacedDigitSystemFont(ofSize: fontSize, weight: .medium)
         let shadow = NSShadow()
         shadow.shadowColor = NSColor.black.withAlphaComponent(0.65)
-        shadow.shadowBlurRadius = max(2, CGFloat(options.fontSize) * 0.16)
+        shadow.shadowBlurRadius = max(2, fontSize * 0.16)
         shadow.shadowOffset = CGSize(width: 0, height: -1)
 
         let attributes: [NSAttributedString.Key: Any] = [
             .font: font,
-            .foregroundColor: color(from: options.colorHex),
+            .foregroundColor: nsColor(from: options.colorHex),
             .shadow: shadow,
         ]
         let text = options.format.string(from: date)
         let attributed = NSAttributedString(string: text, attributes: attributes)
         let size = attributed.size()
-        let margin = max(8, CGFloat(options.fontSize))
+        let margin = max(8, fontSize)
         let rect = textRect(
             textSize: size,
             canvasSize: CGSize(width: width, height: height),
@@ -198,9 +231,34 @@ public enum ScreenshotTimestampRenderer {
         )
     }
 
-    private static func color(from hex: String) -> NSColor {
-        let normalized = ScreenshotTimestampOptions.normalizedColorHex(hex) ?? "#FFFFFF"
-        let value = UInt32(normalized.dropFirst(), radix: 16) ?? 0xFFFFFF
+    private static func nsColor(from hex: String) -> NSColor {
+        var value: UInt32 = 0xFFFFFF
+        var parsed: UInt32 = 0
+        var digits = 0
+        var valid = true
+        for b in hex.utf8 {
+            if digits == 0 && (b == 0x23 || b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D) {
+                continue
+            }
+            let nibble: UInt32
+            if b >= 0x30 && b <= 0x39 {
+                nibble = UInt32(b - 0x30)
+            } else if b >= 0x41 && b <= 0x46 {
+                nibble = UInt32(b - 0x41 + 10)
+            } else if b >= 0x61 && b <= 0x66 {
+                nibble = UInt32(b - 0x61 + 10)
+            } else if digits == 6 && (b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D) {
+                continue
+            } else {
+                valid = false
+                break
+            }
+            parsed = (parsed << 4) | nibble
+            digits += 1
+        }
+        if valid && digits == 6 {
+            value = parsed
+        }
         return NSColor(
             srgbRed: CGFloat((value >> 16) & 0xFF) / 255,
             green: CGFloat((value >> 8) & 0xFF) / 255,

@@ -3,6 +3,7 @@
 @preconcurrency import Foundation
 import CoreGraphics
 import AppKit
+import os
 import Synchronization
 
 /// Records cursor movement and click events during a screen recording session.
@@ -53,10 +54,88 @@ public final class CursorTelemetry: @unchecked Sendable {
     )
 
     private let recordingRect: CGRect
+    private let rectMinX: Double
+    private let rectMaxX: Double
+    private let rectMinY: Double
+    private let rectMaxY: Double
+    private let invWidth: Double
+    private let invHeight: Double
     private let moveThrottleInterval: TimeInterval
     private let fallbackHooks: FallbackMonitorHooks?
-    private let stateLock = NSLock()
+    /// Thin non-ObjC unfair lock wrapper supporting non-Sendable CF/pointer captures inside `withLock`.
+    private final class UnfairLock: @unchecked Sendable {
+        private let raw = UnsafeMutablePointer<os_unfair_lock_s>.allocate(capacity: 1)
+
+        init() {
+            raw.initialize(to: os_unfair_lock_s())
+        }
+
+        deinit {
+            raw.deinitialize(count: 1)
+            raw.deallocate()
+        }
+
+        @inline(__always)
+        func withLock<T>(_ body: () throws -> T) rethrows -> T {
+            os_unfair_lock_lock(raw)
+            defer { os_unfair_lock_unlock(raw) }
+            return try body()
+        }
+    }
+
+    private let stateLock = UnfairLock()
     private let tapActiveFlag = Atomic<Bool>(false)
+
+    /// Fixed 5-slot inline cache replacing `[CursorEventType: CursorEvent]` to avoid
+    /// Dictionary hashing and heap allocations on 1000Hz HID tap callbacks.
+    private struct EventSlotTable {
+        var move: CursorEvent?
+        var leftClick: CursorEvent?
+        var rightClick: CursorEvent?
+        var keyDown: CursorEvent?
+        var mouseUp: CursorEvent?
+
+        @inline(__always)
+        subscript(_ type: CursorEventType) -> CursorEvent? {
+            get {
+                switch type {
+                case .move: move
+                case .leftClick: leftClick
+                case .rightClick: rightClick
+                case .keyDown: keyDown
+                case .mouseUp: mouseUp
+                }
+            }
+            set {
+                switch type {
+                case .move: move = newValue
+                case .leftClick: leftClick = newValue
+                case .rightClick: rightClick = newValue
+                case .keyDown: keyDown = newValue
+                case .mouseUp: mouseUp = newValue
+                }
+            }
+        }
+
+        @inline(__always)
+        mutating func removeAll() {
+            move = nil
+            leftClick = nil
+            rightClick = nil
+            keyDown = nil
+            mouseUp = nil
+        }
+
+        @inline(__always)
+        func hasAnyWithin(window: TimeInterval, of timestamp: TimeInterval) -> Bool {
+            if let e = move, abs(timestamp - e.timestamp) <= window { return true }
+            if let e = leftClick, abs(timestamp - e.timestamp) <= window { return true }
+            if let e = rightClick, abs(timestamp - e.timestamp) <= window { return true }
+            if let e = keyDown, abs(timestamp - e.timestamp) <= window { return true }
+            if let e = mouseUp, abs(timestamp - e.timestamp) <= window { return true }
+            return false
+        }
+    }
 
     /// Events stamped with the host time they happened at, in seconds.
     private var events: [CursorEvent] = []
@@ -67,10 +146,11 @@ public final class CursorTelemetry: @unchecked Sendable {
     /// How far apart in time, and in normalized distance, the two reports of one click can be.
     private static let mirrorWindow: TimeInterval = 0.05
     private static let mirrorDistance = 0.005
+    private static let mirrorDistanceSquared = mirrorDistance * mirrorDistance
     /// NSEvent moves are left out while the tap has reported anything this recently.
     private static let tapActiveWindow: TimeInterval = 0.25
-    private var lastTapEvents: [CursorEventType: CursorEvent] = [:]
-    private var lastNSEvents: [CursorEventType: CursorEvent] = [:]
+    private var lastTapEvents = EventSlotTable()
+    private var lastNSEvents = EventSlotTable()
 
     /// The shape last seen on the main thread; the tap's thread can't ask AppKit for it.
     private var currentShape = CursorShape.arrow
@@ -155,6 +235,12 @@ public final class CursorTelemetry: @unchecked Sendable {
         moveThrottleInterval: TimeInterval = CursorTelemetry.defaultMoveThrottleInterval
     ) {
         self.recordingRect = recordingRect
+        self.rectMinX = Double(recordingRect.minX)
+        self.rectMaxX = Double(recordingRect.maxX)
+        self.rectMinY = Double(recordingRect.minY)
+        self.rectMaxY = Double(recordingRect.maxY)
+        self.invWidth = recordingRect.width > 0 ? 1.0 / Double(recordingRect.width) : 0
+        self.invHeight = recordingRect.height > 0 ? 1.0 / Double(recordingRect.height) : 0
         self.moveThrottleInterval = max(0, moveThrottleInterval)
         self.fallbackHooks = nil
     }
@@ -166,6 +252,12 @@ public final class CursorTelemetry: @unchecked Sendable {
         initialStartTime: TimeInterval = 0
     ) {
         self.recordingRect = recordingRect
+        self.rectMinX = Double(recordingRect.minX)
+        self.rectMaxX = Double(recordingRect.maxX)
+        self.rectMinY = Double(recordingRect.minY)
+        self.rectMaxY = Double(recordingRect.maxY)
+        self.invWidth = recordingRect.width > 0 ? 1.0 / Double(recordingRect.width) : 0
+        self.invHeight = recordingRect.height > 0 ? 1.0 / Double(recordingRect.height) : 0
         self.moveThrottleInterval = max(0, moveThrottleInterval)
         self.fallbackHooks = fallbackHooks
         self.origin = initialStartTime
@@ -199,24 +291,22 @@ public final class CursorTelemetry: @unchecked Sendable {
 
     // MARK: - Coordinate normalization
 
+    @inline(__always)
     public func isInsideRecordingRect(_ globalPoint: CGPoint) -> Bool {
         let x = Double(globalPoint.x)
         let y = Double(globalPoint.y)
-        return x >= recordingRect.minX && x <= recordingRect.maxX
-            && y >= recordingRect.minY && y <= recordingRect.maxY
+        return x >= rectMinX && x <= rectMaxX && y >= rectMinY && y <= rectMaxY
     }
 
+    @inline(__always)
     public func normalize(globalPoint: CGPoint) -> (x: Double, y: Double) {
-        let w = recordingRect.width
-        let h = recordingRect.height
+        guard invWidth > 0, invHeight > 0 else { return (0, 0) }
 
-        guard w > 0, h > 0 else { return (0, 0) }
+        let rawX = (Double(globalPoint.x) - rectMinX) * invWidth
+        let rawY = (Double(globalPoint.y) - rectMinY) * invHeight
 
-        let rawX = (globalPoint.x - recordingRect.minX) / w
-        let rawY = (globalPoint.y - recordingRect.minY) / h
-
-        let clampedX = min(max(Double(rawX), 0.0), 1.0)
-        let clampedY = min(max(Double(rawY), 0.0), 1.0)
+        let clampedX = min(max(rawX, 0.0), 1.0)
+        let clampedY = min(max(rawY, 0.0), 1.0)
         return (clampedX, clampedY)
     }
 
@@ -247,16 +337,17 @@ public final class CursorTelemetry: @unchecked Sendable {
     }
 
     /// Whether the other channel already reported `event`. Call with `stateLock` held.
+    @inline(__always)
     private func isMirrored(_ event: CursorEvent, from source: EventSource) -> Bool {
         if event.type == .move {
-            return source == .ns && lastTapEvents.values.contains {
-                abs(event.timestamp - $0.timestamp) <= Self.tapActiveWindow
-            }
+            return source == .ns && lastTapEvents.hasAnyWithin(window: Self.tapActiveWindow, of: event.timestamp)
         }
-        let others = source == .ns ? lastTapEvents : lastNSEvents
-        guard let other = others[event.type] else { return false }
-        return abs(event.timestamp - other.timestamp) <= Self.mirrorWindow
-            && hypot(event.x - other.x, event.y - other.y) <= Self.mirrorDistance
+        let other = source == .ns ? lastTapEvents[event.type] : lastNSEvents[event.type]
+        guard let other else { return false }
+        guard abs(event.timestamp - other.timestamp) <= Self.mirrorWindow else { return false }
+        let dx = event.x - other.x
+        let dy = event.y - other.y
+        return (dx * dx + dy * dy) <= Self.mirrorDistanceSquared
     }
 
     // MARK: - Keystrokes
@@ -978,7 +1069,7 @@ public final class CursorTelemetry: @unchecked Sendable {
         }
         guard changed else { return false }
         do {
-            try JSONEncoder().encode(exportData()).write(to: url, options: .atomic)
+            try CursorTelemetryCodec.encode(exportData()).write(to: url, options: .atomic)
             return true
         } catch {
             stateLock.withLock { lastSavedEventCount = -1 }
@@ -995,7 +1086,74 @@ public final class CursorTelemetry: @unchecked Sendable {
             (self.events, self.keystrokes, self.pauses, self.origin)
         }
 
-        func videoTime(_ hostTime: TimeInterval) -> TimeInterval? {
+        // Fast path when there are no pauses at all (most recordings).
+        if pauses.isEmpty {
+            var exportedEvents: [CursorEvent] = []
+            exportedEvents.reserveCapacity(events.count)
+            var skippedShape: CursorShape?
+            for event in events {
+                let shape = event.shape ?? skippedShape
+                if event.timestamp < origin {
+                    skippedShape = shape
+                    continue
+                }
+                skippedShape = nil
+                exportedEvents.append(CursorEvent(
+                    timestamp: event.timestamp - origin,
+                    x: event.x,
+                    y: event.y,
+                    type: event.type,
+                    shape: shape
+                ))
+            }
+
+            var exportedKeystrokes: [KeystrokeEvent]?
+            if !keystrokes.isEmpty {
+                var ks: [KeystrokeEvent] = []
+                ks.reserveCapacity(keystrokes.count)
+                for key in keystrokes where key.timestamp >= origin {
+                    ks.append(KeystrokeEvent(timestamp: key.timestamp - origin, label: key.label, isCommand: key.isCommand))
+                }
+                if !ks.isEmpty {
+                    exportedKeystrokes = ks
+                }
+            }
+
+            return CursorTelemetryData(
+                recordingAreaWidth: Double(recordingRect.width),
+                recordingAreaHeight: Double(recordingRect.height),
+                events: exportedEvents,
+                keystrokes: exportedKeystrokes
+            )
+        }
+
+        // Precompute prefix sums over pauses in O(P) so mapping each event is O(1) amortized (O(log P) out-of-order).
+        struct PauseSpan {
+            let start: TimeInterval
+            let end: TimeInterval?
+            let cumulativePausedAfter: TimeInterval
+        }
+
+        var spans: [PauseSpan] = []
+        spans.reserveCapacity(pauses.count)
+        var runningPaused: TimeInterval = 0
+        var isMonotonicStarts = true
+        var prevStart = -Double.infinity
+        for pause in pauses {
+            if pause.start < prevStart {
+                isMonotonicStarts = false
+            }
+            prevStart = pause.start
+            if let end = pause.end {
+                runningPaused += max(0, end - max(pause.start, origin))
+            }
+            spans.append(PauseSpan(start: pause.start, end: pause.end, cumulativePausedAfter: runningPaused))
+        }
+
+        let spanCount = spans.count
+
+        @inline(__always)
+        func videoTimeSlow(_ hostTime: TimeInterval) -> TimeInterval? {
             guard hostTime >= origin else { return nil }
             var paused: TimeInterval = 0
             for pause in pauses where pause.start < hostTime {
@@ -1005,25 +1163,82 @@ public final class CursorTelemetry: @unchecked Sendable {
             return hostTime - origin - paused
         }
 
-        let videoKeystrokes = keystrokes.compactMap { key in
-            videoTime(key.timestamp).map { KeystrokeEvent(timestamp: $0, label: key.label, isCommand: key.isCommand) }
+        @inline(__always)
+        func videoTimeFast(_ hostTime: TimeInterval, cursor: inout Int) -> TimeInterval? {
+            guard hostTime >= origin else { return nil }
+            guard isMonotonicStarts else { return videoTimeSlow(hostTime) }
+
+            // If an event arrives earlier than the previous pause boundary, binary-search for its position.
+            if cursor > 0 && hostTime <= spans[cursor - 1].start {
+                var lo = 0
+                var hi = cursor
+                while lo < hi {
+                    let mid = (lo + hi) >> 1
+                    if spans[mid].start < hostTime {
+                        lo = mid + 1
+                    } else {
+                        hi = mid
+                    }
+                }
+                cursor = lo
+                if cursor > 0 {
+                    let prev = spans[cursor - 1]
+                    guard let end = prev.end, end <= hostTime else { return nil }
+                }
+            } else {
+                // Advance monotonic cursor across pauses starting strictly before hostTime.
+                while cursor < spanCount && spans[cursor].start < hostTime {
+                    guard let end = spans[cursor].end, end <= hostTime else {
+                        return nil
+                    }
+                    cursor += 1
+                }
+                if cursor > 0 {
+                    // Check if hostTime fell back inside the immediately preceding pause.
+                    let prev = spans[cursor - 1]
+                    guard let end = prev.end, end <= hostTime else { return nil }
+                }
+            }
+
+            let paused = cursor > 0 ? spans[cursor - 1].cumulativePausedAfter : 0
+            return hostTime - origin - paused
+        }
+
+        var exportedKeystrokes: [KeystrokeEvent]?
+        if !keystrokes.isEmpty {
+            var ks: [KeystrokeEvent] = []
+            ks.reserveCapacity(keystrokes.count)
+            var ksCursor = 0
+            for key in keystrokes {
+                if let time = videoTimeFast(key.timestamp, cursor: &ksCursor) {
+                    ks.append(KeystrokeEvent(timestamp: time, label: key.label, isCommand: key.isCommand))
+                }
+            }
+            if !ks.isEmpty {
+                exportedKeystrokes = ks
+            }
         }
 
         // Shapes are only recorded when they change, so one on an event left out here moves to the next.
+        var exportedEvents: [CursorEvent] = []
+        exportedEvents.reserveCapacity(events.count)
         var skippedShape: CursorShape?
+        var evCursor = 0
+        for event in events {
+            let shape = event.shape ?? skippedShape
+            guard let time = videoTimeFast(event.timestamp, cursor: &evCursor) else {
+                skippedShape = shape
+                continue
+            }
+            skippedShape = nil
+            exportedEvents.append(CursorEvent(timestamp: time, x: event.x, y: event.y, type: event.type, shape: shape))
+        }
+
         return CursorTelemetryData(
             recordingAreaWidth: Double(recordingRect.width),
             recordingAreaHeight: Double(recordingRect.height),
-            events: events.compactMap { event in
-                let shape = event.shape ?? skippedShape
-                guard let time = videoTime(event.timestamp) else {
-                    skippedShape = shape
-                    return nil
-                }
-                skippedShape = nil
-                return CursorEvent(timestamp: time, x: event.x, y: event.y, type: event.type, shape: shape)
-            },
-            keystrokes: videoKeystrokes.isEmpty ? nil : videoKeystrokes
+            events: exportedEvents,
+            keystrokes: exportedKeystrokes
         )
     }
 
@@ -1031,9 +1246,7 @@ public final class CursorTelemetry: @unchecked Sendable {
     public static func save(_ data: CursorTelemetryData, to url: URL) throws {
         let directory = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        let jsonData = try encoder.encode(data)
+        let jsonData = try CursorTelemetryCodec.encode(data)
         try jsonData.write(to: url, options: .atomic)
     }
 
@@ -1055,7 +1268,7 @@ public final class CursorTelemetry: @unchecked Sendable {
     /// Reads and decodes `CursorTelemetryData` from a JSON file.
     public static func load(from url: URL) throws -> CursorTelemetryData {
         let jsonData = try Data(contentsOf: url)
-        return try JSONDecoder().decode(CursorTelemetryData.self, from: jsonData)
+        return try CursorTelemetryCodec.decode(from: jsonData)
     }
 
     // MARK: - Private helpers
@@ -1117,7 +1330,6 @@ public final class CursorTelemetry: @unchecked Sendable {
         }
 
         let isInside = isInsideRecordingRect(globalPoint)
-        let normalized = isInside ? normalize(globalPoint: globalPoint) : (x: 0.0, y: 0.0)
 
         let outcome: (recorded: Bool, shouldDeactivateFallback: Bool) = stateLock.withLock {
             guard !isStopped else { return (false, false) }
@@ -1153,6 +1365,7 @@ public final class CursorTelemetry: @unchecked Sendable {
                 return (false, shouldDeactivateFallback)
             }
 
+            let normalized = normalize(globalPoint: globalPoint)
             let shape = type != .keyDown && currentShape != lastRecordedShape ? currentShape : nil
             let candidate = CursorEvent(timestamp: uptime, x: normalized.x, y: normalized.y, type: type, shape: shape)
             let isDuplicate = isMirrored(candidate, from: mirrorSource)

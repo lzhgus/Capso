@@ -641,7 +641,9 @@ struct CursorTelemetryHotpathTests {
         let (telemetry, _) = makeHookedTelemetry()
         telemetry.start()
         telemetry.stop()
-        #expect(telemetry.exportData().events.isEmpty)
+        // If the live cursor happens to lie inside the 1000×1000 recording rect, start() records
+        // at most a single initial start sample before stop() tears down capture.
+        #expect(telemetry.exportData().events.count <= 1)
     }
 }
 

@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import os
 
 // MARK: - Enums
 
@@ -359,6 +360,17 @@ public enum CameraSize: String, CaseIterable, Sendable {
 public final class AppSettings: @unchecked Sendable {
     private let defaults: UserDefaults
 
+    /// Byte-verified cache for JSON-encoded `Codable` preferences (`capturePreset`,
+    /// `customCapturePresets`, `hiddenBuiltinPresets`, `lastCaptureSelection`, etc.).
+    /// Comparing raw bytes against `defaults.data(forKey:)` guarantees zero stale reads
+    /// even when another `UserDefaults` handle mutates the same suite externally.
+    private struct CachedCodableEntry: Sendable {
+        let rawData: Data
+        let value: any Sendable
+    }
+
+    private let codableCache = OSAllocatedUnfairLock<[String: CachedCodableEntry]>(initialState: [:])
+
     private func bool(_ key: String, default defaultValue: Bool) -> Bool {
         defaults.object(forKey: key) as? Bool ?? defaultValue
     }
@@ -367,16 +379,26 @@ public final class AppSettings: @unchecked Sendable {
         defaults.string(forKey: key).flatMap(T.init(rawValue:)) ?? defaultValue
     }
 
-    private func codable<T: Decodable>(_ type: T.Type, forKey key: String) -> T? {
+    private func codable<T: Decodable & Sendable>(_ type: T.Type, forKey key: String) -> T? {
         guard let data = defaults.data(forKey: key) else { return nil }
-        return try? JSONDecoder().decode(type, from: data)
+        if let hit = codableCache.withLock({ cache -> T? in
+            guard let entry = cache[key], entry.rawData == data else { return nil }
+            return entry.value as? T
+        }) {
+            return hit
+        }
+        guard let decoded = try? JSONDecoder().decode(type, from: data) else { return nil }
+        codableCache.withLock { $0[key] = CachedCodableEntry(rawData: data, value: decoded) }
+        return decoded
     }
 
-    private func setCodable<T: Encodable>(_ value: T?, forKey key: String) {
+    private func setCodable<T: Encodable & Sendable>(_ value: T?, forKey key: String) {
         if let value, let data = try? JSONEncoder().encode(value) {
             defaults.set(data, forKey: key)
+            codableCache.withLock { $0[key] = CachedCodableEntry(rawData: data, value: value) }
         } else {
             defaults.removeObject(forKey: key)
+            codableCache.withLock { _ = $0.removeValue(forKey: key) }
         }
     }
 
@@ -1243,6 +1265,12 @@ public final class AppSettings: @unchecked Sendable {
         }
     }
 
+    private static let traditionalChineseRegions: Set<String> = ["TW", "HK", "MO"]
+    private static let supportedSystemLanguages: Set<String> = [
+        "ar", "de", "en", "es", "fr", "hi", "id", "it", "ja", "ko",
+        "nl", "pl", "ru", "tr", "uk"
+    ]
+
     /// Chosen at first launch; falls back to English for unsupported locales.
     /// Kept here (rather than in TranslationKit) so SharedKit has no extra dependency.
     private static func systemDefaultLanguage() -> String {
@@ -1251,17 +1279,12 @@ public final class AppSettings: @unchecked Sendable {
         if code == "zh" {
             let script = locale.language.script?.identifier
             let region = locale.region?.identifier
-            let traditionalRegions: Set<String> = ["TW", "HK", "MO"]
             let isTraditional = script == "Hant"
-                || (script == nil && region.map(traditionalRegions.contains) == true)
+                || (script == nil && region.map(traditionalChineseRegions.contains) == true)
             return isTraditional ? "zh-Hant" : "zh-Hans"
         }
         if code == "pt" { return "pt-BR" }
-        let supported: Set<String> = [
-            "ar", "de", "en", "es", "fr", "hi", "id", "it", "ja", "ko",
-            "nl", "pl", "ru", "tr", "uk"
-        ]
-        return supported.contains(code) ? code : "en"
+        return supportedSystemLanguages.contains(code) ? code : "en"
     }
 
     // MARK: Export Location

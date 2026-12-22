@@ -78,6 +78,8 @@ public enum ImageUtilities {
         return data as Data
     }
 
+    private static let fallbackDeviceRGB = CGColorSpaceCreateDeviceRGB()
+
     public static func scaled(
         _ cgImage: CGImage,
         maxWidth: Int,
@@ -99,10 +101,11 @@ public enum ImageUtilities {
             height: newHeight,
             bitsPerComponent: cgImage.bitsPerComponent,
             bytesPerRow: 0,
-            space: cgImage.colorSpace ?? CGColorSpaceCreateDeviceRGB(),
+            space: cgImage.colorSpace ?? fallbackDeviceRGB,
             bitmapInfo: cgImage.bitmapInfo.rawValue
         ) else { return nil }
 
+        context.setBlendMode(.copy)
         context.interpolationQuality = interpolationQuality
         context.draw(cgImage, in: CGRect(x: 0, y: 0, width: newWidth, height: newHeight))
         return context.makeImage()
@@ -116,11 +119,12 @@ public enum ImageUtilities {
             width: width,
             height: height,
             bitsPerComponent: 8,
-            bytesPerRow: width * 4,
-            space: cgImage.colorSpace ?? CGColorSpaceCreateDeviceRGB(),
+            bytesPerRow: 0,
+            space: cgImage.colorSpace ?? fallbackDeviceRGB,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return nil }
 
+        context.setBlendMode(.copy)
         context.interpolationQuality = .high
         context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
         return context.makeImage()

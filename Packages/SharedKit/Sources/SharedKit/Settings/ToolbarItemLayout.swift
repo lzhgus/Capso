@@ -21,12 +21,21 @@ public struct ToolbarItemLayout<Item: RawRepresentable & Hashable> where Item.Ra
 
     /// The items in the stored order, then any items missing from it.
     public func order(from raw: String) -> [Item] {
-        var seen = Set<Item>()
+        guard !raw.isEmpty else { return defaultOrder }
+        var seen = Set<Item>(minimumCapacity: defaultOrder.count)
         var result: [Item] = []
-        for item in items(in: raw) where seen.insert(item).inserted {
-            result.append(item)
+        result.reserveCapacity(defaultOrder.count)
+        forEachItem(in: raw) { item in
+            if seen.insert(item).inserted {
+                result.append(item)
+            }
         }
-        return result + defaultOrder.filter { !seen.contains($0) }
+        if result.count < defaultOrder.count {
+            for item in defaultOrder where !seen.contains(item) {
+                result.append(item)
+            }
+        }
+        return result
     }
 
     /// The stored form of `order`; empty when it is the default order.
@@ -52,12 +61,18 @@ public struct ToolbarItemLayout<Item: RawRepresentable & Hashable> where Item.Ra
 
     /// The hidden items stored in `raw`.
     public func hidden(from raw: String) -> Set<Item> {
-        Set(items(in: raw))
+        guard !raw.isEmpty else { return [] }
+        var result = Set<Item>()
+        forEachItem(in: raw) { item in
+            result.insert(item)
+        }
+        return result
     }
 
     /// The stored form of `hidden`, in default order; empty when nothing is hidden.
     public func rawHidden(_ hidden: Set<Item>) -> String {
-        defaultOrder.filter { hidden.contains($0) }.map(\.rawValue).joined(separator: ",")
+        guard !hidden.isEmpty else { return "" }
+        return defaultOrder.filter { hidden.contains($0) }.map(\.rawValue).joined(separator: ",")
     }
 
     /// The stored hidden list with `item` hidden or shown.
@@ -73,9 +88,34 @@ public struct ToolbarItemLayout<Item: RawRepresentable & Hashable> where Item.Ra
 
     // MARK: Private
 
-    private func items(in raw: String) -> [Item] {
-        raw.split(separator: ",").compactMap {
-            Item(rawValue: $0.trimmingCharacters(in: .whitespaces))
+    private func forEachItem(in raw: String, body: (Item) -> Void) {
+        let utf8 = raw.utf8
+        var start = utf8.startIndex
+        let end = utf8.endIndex
+        while start < end {
+            var comma = start
+            while comma < end && utf8[comma] != 0x2C { // ','
+                utf8.formIndex(after: &comma)
+            }
+            var tokenStart = start
+            var tokenEnd = comma
+            while tokenStart < tokenEnd && (utf8[tokenStart] == 0x20 || utf8[tokenStart] == 0x09) {
+                utf8.formIndex(after: &tokenStart)
+            }
+            while tokenEnd > tokenStart {
+                let prev = utf8.index(before: tokenEnd)
+                let b = utf8[prev]
+                if b == 0x20 || b == 0x09 {
+                    tokenEnd = prev
+                } else {
+                    break
+                }
+            }
+            if tokenStart < tokenEnd,
+               let item = Item(rawValue: String(raw[tokenStart..<tokenEnd])) {
+                body(item)
+            }
+            start = comma < end ? utf8.index(after: comma) : end
         }
     }
 
