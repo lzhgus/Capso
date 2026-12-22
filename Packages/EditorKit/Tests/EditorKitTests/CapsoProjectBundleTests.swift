@@ -134,6 +134,7 @@ final class CapsoProjectBundleTests {
         expected.cursorTelemetryFileName = "cursor.json"
         expected.project.sourceVideoURL = loaded.project.sourceVideoURL
         expected.project.cursorTelemetryURL = loaded.project.cursorTelemetryURL
+        expected.project.ownsSourceFile = false
         #expect(loaded == expected)
     }
 

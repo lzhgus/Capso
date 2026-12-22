@@ -1861,8 +1861,10 @@ final class RecordingCoordinator {
         restoring manifest: CapsoProjectManifest,
         persistenceTarget: EditorCoordinator.ProjectPersistenceTarget
     ) {
+        var project = manifest.project
+        project.ownsSourceFile = false
         presentEditor(
-            project: manifest.project,
+            project: project,
             outputFormat: manifest.outputFormat == EditorOutputFormat.gif.fileExtension ? .gif : .mp4,
             quality: manifest.exportQualityRawValue.flatMap(ExportQuality.init) ?? settings.exportQuality,
             codec: manifest.videoCodecRawValue.flatMap(VideoCodec.init) ?? settings.videoExportCodec,

@@ -154,6 +154,7 @@ public enum CapsoProjectBundle {
         guard fileExists(mediaURL) else { throw CapsoProjectError.missingMedia(mediaFileName) }
 
         manifest.project.sourceVideoURL = mediaURL
+        manifest.project.ownsSourceFile = false
         func existingFile(named name: String) -> URL? {
             guard isPlainFileName(name) else { return nil }
             let url = bundleURL.appendingPathComponent(name)

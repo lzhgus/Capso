@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreImage
+import EffectsKit
 import Foundation
 import ImageIO
 import SharedKit
@@ -152,6 +153,121 @@ struct CameraTrackExportTests {
             #expect(isExpected(colors.camera), "\(time) \(colors)")
             #expect(isGreen(colors.screen), "\(time) \(colors)")
         }
+    }
+
+    @Test("Fork export pipeline preserves camera, captions, and keystrokes", arguments: [ExportFormat.mp4, .gif])
+    func forkPipelinePreservesNewOverlays(format: ExportFormat) async throws {
+        let (screen, camera) = try await makeSources { _ in (1, 0, 0) }
+        defer { [screen, camera].forEach { try? FileManager.default.removeItem(at: $0) } }
+
+        var proj = project(source: screen, camera: camera, style: Self.style)
+        // Force the fork export pipeline via a crop rect.
+        proj.cropRect = NormalizedRect(x: 0.05, y: 0.05, width: 0.9, height: 0.9)
+
+        let captions = CaptionTimeline(cues: [CaptionCue(startTime: 0, endTime: 2, text: "VISIBLE CAPTION")])
+        let captionStyle = CaptionStyle(enabled: true, position: .top)
+        let keystrokes = KeystrokeTimeline(events: [
+            KeystrokeEvent(timestamp: 0.1, label: "⌘C", isCommand: true),
+        ])
+        let keystrokeStyle = KeystrokeOverlayStyle(
+            enabled: true,
+            position: .bottomLeft,
+            size: .large,
+            appearance: .light
+        )
+
+        let dest = temporaryURL(format.rawValue)
+        defer { try? FileManager.default.removeItem(at: dest) }
+        let exported: URL
+        switch format {
+        case .mp4:
+            exported = try await CompositorExporter.export(
+                source: screen,
+                project: proj,
+                cursorTimeline: nil,
+                zoomInterpolator: nil,
+                keystrokeTimeline: keystrokes,
+                keystrokeOverlay: keystrokeStyle,
+                captionTimeline: captions,
+                captionStyle: captionStyle,
+                destination: dest,
+                quality: .maximum
+            )
+        case .gif:
+            exported = try await CompositorExporter.exportGIF(
+                source: screen,
+                project: proj,
+                cursorTimeline: nil,
+                zoomInterpolator: nil,
+                keystrokeTimeline: keystrokes,
+                keystrokeOverlay: keystrokeStyle,
+                captionTimeline: captions,
+                captionStyle: captionStyle,
+                destination: dest,
+                quality: .maximum
+            )
+        case .m4a:
+            preconditionFailure("Expected video format")
+        }
+
+        let frame = try await image(in: exported, at: 0.4)
+        let frameSize = CGSize(width: frame.width, height: frame.height)
+        let overlayRect = CameraOverlayLayout.compute(
+            canvasSize: frameSize, cameraAspect: 4.0 / 3.0, style: Self.style, zoomScale: 1
+        ).rect
+        let camColor = try color(of: frame, x: overlayRect.midX, y: overlayRect.midY)
+        #expect(isRed(camColor), "Expected red camera PiP in fork \(format) export, got \(camColor)")
+
+        // Sample a baseline without captions/keystrokes to confirm both text overlays drew non-green pixels.
+        var baselineProj = proj
+        baselineProj.cameraOverlay.enabled = false
+        let baselineDest = temporaryURL(format.rawValue)
+        defer { try? FileManager.default.removeItem(at: baselineDest) }
+        let baselineURL = try await export(baselineProj, as: format)
+        defer { try? FileManager.default.removeItem(at: baselineURL) }
+        let baselineFrame = try await image(in: baselineURL, at: 0.4)
+
+        func changedPixelCount(between a: CGImage, and b: CGImage, xRange: Range<Int>, yRange: Range<Int>) throws -> Int {
+            let w = a.width
+            let h = a.height
+            #expect(b.width == w && b.height == h)
+            func rasterize(_ cg: CGImage) throws -> [UInt8] {
+                var bytes = [UInt8](repeating: 0, count: w * h * 4)
+                let ctx = try #require(CGContext(
+                    data: &bytes, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                    space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                ))
+                ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+                return bytes
+            }
+            let bytesA = try rasterize(a)
+            let bytesB = try rasterize(b)
+            var count = 0
+            for y in yRange where y >= 0 && y < h {
+                for x in xRange where x >= 0 && x < w {
+                    let i = (y * w + x) * 4
+                    let diff = abs(Int(bytesA[i]) - Int(bytesB[i]))
+                        + abs(Int(bytesA[i + 1]) - Int(bytesB[i + 1]))
+                        + abs(Int(bytesA[i + 2]) - Int(bytesB[i + 2]))
+                    if diff > 40 {
+                        count += 1
+                    }
+                }
+            }
+            return count
+        }
+
+        // Top band (caption at .top) and bottom-left band (keystroke pill at .bottomLeft, separate from bottom-right camera).
+        let topChanged = try changedPixelCount(
+            between: frame, and: baselineFrame, xRange: 0..<frame.width, yRange: 0..<(frame.height / 3)
+        )
+        #expect(topChanged > 50, "Expected caption banner in top band of fork \(format) export, got \(topChanged) changed pixels")
+
+        let bottomLeftChanged = try changedPixelCount(
+            between: frame, and: baselineFrame, xRange: 0..<(frame.width / 2), yRange: (frame.height * 2 / 3)..<frame.height
+        )
+        #expect(bottomLeftChanged > 50, "Expected keystroke pill in bottom-left band of fork \(format) export, got \(bottomLeftChanged) changed pixels")
     }
 
     @Test("A camera video that ends early holds its last frame")

@@ -1,4 +1,5 @@
 import EditorKit
+import SharedKit
 import XCTest
 @testable import Capso
 
@@ -191,6 +192,51 @@ final class EditorProjectPersistenceTests: XCTestCase {
 
         XCTAssertEqual(try CapsoProjectBundle.loadBundle(at: first).project.trimRegions.count, 1)
         XCTAssertEqual(try CapsoProjectBundle.loadBundle(at: second).project.trimRegions.count, 2)
+    }
+
+    func testClosingReopenedProjectBundlePreservesBundleMedia() throws {
+        let cursor = dir.appendingPathComponent("cursor.json")
+        let camera = dir.appendingPathComponent("camera.mov")
+        try Data("{\"recordingAreaWidth\":160,\"recordingAreaHeight\":120,\"events\":[]}".utf8).write(to: cursor)
+        try Data("camera".utf8).write(to: camera)
+
+        let sourceCoordinator = EditorCoordinator(
+            project: RecordingProject(
+                sourceVideoURL: video,
+                cursorTelemetryURL: cursor,
+                cameraVideoURL: camera,
+                videoDuration: 10,
+                videoSize: CGSize(width: 160, height: 120),
+                recordingAreaSize: CGSize(width: 160, height: 120)
+            ),
+            outputFormat: .mp4
+        )
+        let bundle = dir.appendingPathComponent("Preserved.capso")
+        try sourceCoordinator.saveProjectBundle(to: bundle)
+
+        let loaded = try CapsoProjectBundle.loadBundle(at: bundle)
+        XCTAssertFalse(loaded.project.ownsSourceFile, "Loaded .capso bundle media must never be marked disposable")
+
+        let suite = "EditorProjectPersistenceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+
+        let recordingCoordinator = RecordingCoordinator(settings: AppSettings(defaults: defaults))
+        recordingCoordinator.openProjectBundle(at: bundle)
+        let openedEditor = try XCTUnwrap(recordingCoordinator.editorCoordinator)
+        let openedWindow = try XCTUnwrap(recordingCoordinator.editorWindow)
+        XCTAssertFalse(openedEditor.project.ownsSourceFile)
+
+        // Closing the reopened editor must leave every file inside the saved .capso bundle intact.
+        openedWindow.close()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        let bundleVideo = loaded.project.sourceVideoURL
+        let bundleCursor = try XCTUnwrap(loaded.project.cursorTelemetryURL)
+        let bundleCamera = try XCTUnwrap(loaded.project.cameraVideoURL)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: bundleVideo.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: bundleCursor.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: bundleCamera.path))
     }
 
     func testDeletedBundleIsNotRecreatedButCanBeSavedAgain() throws {
