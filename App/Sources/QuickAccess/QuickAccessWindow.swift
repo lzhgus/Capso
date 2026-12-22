@@ -29,12 +29,16 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
     var onPreview: (() -> Void)?
     var canShowInFinder: () -> Bool = { true }
     var onShowInFinder: (() -> Void)? {
-        didSet { rebuildContextMenu() }
+        didSet { updateShowInFinderMenuVisibility() }
     }
     var onDismissedUnused: (() -> Void)?
 
     let delivery = CaptureDelivery()
     private let preferredFileState: QuickAccessPreferredFileState
+    private var showInFinderMenuItem: NSMenuItem?
+    private var showInFinderSeparator: NSMenuItem?
+    private var closeMenuItem: NSMenuItem?
+    private var isShowingFinderMenuItem = false
 
     var preferredFileURL: URL? {
         get { preferredFileState.url }
@@ -82,12 +86,86 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
 
         let maxWidth = Int(media.width * clampedScale)
         let maxHeight = Int(media.height * clampedScale)
+        if interpolationQuality == .high || interpolationQuality == .medium,
+           let fast = twoStageCGThumbnail(
+               thumbnail,
+               maxWidth: maxWidth,
+               maxHeight: maxHeight,
+               finalQuality: interpolationQuality
+           ) {
+            return fast
+        }
         return ImageUtilities.scaled(
             thumbnail,
             maxWidth: maxWidth,
             maxHeight: maxHeight,
             interpolationQuality: interpolationQuality
         ) ?? thumbnail
+    }
+
+    /// Fast 2-stage CoreGraphics downsampler for large high-quality thumbnail
+    /// reductions (e.g. 5K 5120×2880 → 536×284): stage 1 uses strided `.low`
+    /// decimation to 2× target size (avoiding the massive 10× Lanczos tap footprint
+    /// over 15M pixels), and stage 2 applies `.high` Lanczos resampling across the
+    /// tiny 2× intermediate to produce a crisp, anti-aliased thumbnail.
+    private nonisolated static func twoStageCGThumbnail(
+        _ cgImage: CGImage,
+        maxWidth: Int,
+        maxHeight: Int,
+        finalQuality: CGInterpolationQuality
+    ) -> CGImage? {
+        guard maxWidth > 0, maxHeight > 0 else { return nil }
+        let srcW = cgImage.width
+        let srcH = cgImage.height
+        guard srcW > 0, srcH > 0 else { return nil }
+
+        let widthRatio = Double(maxWidth) / Double(srcW)
+        let heightRatio = Double(maxHeight) / Double(srcH)
+        let scale = min(widthRatio, heightRatio, 1.0)
+        guard scale < 1 else { return cgImage }
+
+        // Only use 2-stage when downsampling by > 3.5x; smaller reductions are already fast in 1 pass.
+        guard (1.0 / scale) > 3.5 else { return nil }
+
+        let newWidth = max(1, Int(Double(srcW) * scale))
+        let newHeight = max(1, Int(Double(srcH) * scale))
+        let midMaxWidth = min(srcW, maxWidth * 2)
+        let midMaxHeight = min(srcH, maxHeight * 2)
+
+        guard let intermediate = ImageUtilities.scaled(
+            cgImage,
+            maxWidth: midMaxWidth,
+            maxHeight: midMaxHeight,
+            interpolationQuality: .low
+        ) else {
+            return nil
+        }
+
+        // Draw stage 2 directly to exact (newWidth, newHeight) so rounding always
+        // matches single-pass ImageUtilities.scaled pixel-for-pixel.
+        let colorSpace = intermediate.colorSpace ?? CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: newWidth,
+            height: newHeight,
+            bitsPerComponent: intermediate.bitsPerComponent,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: intermediate.bitmapInfo.rawValue
+        ) ?? CGContext(
+            data: nil,
+            width: newWidth,
+            height: newHeight,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ) else {
+            return nil
+        }
+        ctx.interpolationQuality = finalQuality
+        ctx.draw(intermediate, in: CGRect(x: 0, y: 0, width: newWidth, height: newHeight))
+        return ctx.makeImage()
     }
 
     init(
@@ -175,25 +253,54 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
 
     private func rebuildContextMenu() {
         guard let menu = contentView?.menu else { return }
+        if closeMenuItem != nil {
+            updateShowInFinderMenuVisibility()
+            return
+        }
         menu.removeAllItems()
-        func add(_ title: String, _ action: Selector) {
-            menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
+        func add(_ title: String, _ action: Selector) -> NSMenuItem {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            item.target = self
+            return item
         }
 
-        add(String(localized: "Copy"), #selector(menuCopy))
-        add(String(localized: "Save"), #selector(menuSave))
-        add(String(localized: "Save As…"), #selector(menuSaveAs))
+        _ = add(String(localized: "Copy"), #selector(menuCopy))
+        _ = add(String(localized: "Save"), #selector(menuSave))
+        _ = add(String(localized: "Save As…"), #selector(menuSaveAs))
         menu.addItem(.separator())
-        add(String(localized: "Annotate"), #selector(menuAnnotate))
-        add(String(localized: "Extract Text"), #selector(menuOCR))
-        add(String(localized: "Translate"), #selector(menuTranslate))
-        add(String(localized: "Pin to Screen"), #selector(menuPin))
+        _ = add(String(localized: "Annotate"), #selector(menuAnnotate))
+        _ = add(String(localized: "Extract Text"), #selector(menuOCR))
+        _ = add(String(localized: "Translate"), #selector(menuTranslate))
+        _ = add(String(localized: "Pin to Screen"), #selector(menuPin))
         menu.addItem(.separator())
-        if onShowInFinder != nil, canShowInFinder() {
-            add(String(localized: "Show in Finder"), #selector(menuShowInFinder))
-            menu.addItem(.separator())
+
+        let finderItem = NSMenuItem(title: String(localized: "Show in Finder"), action: #selector(menuShowInFinder), keyEquivalent: "")
+        finderItem.target = self
+        self.showInFinderMenuItem = finderItem
+        self.showInFinderSeparator = NSMenuItem.separator()
+        self.isShowingFinderMenuItem = false
+
+        self.closeMenuItem = add(String(localized: "Close"), #selector(menuClose))
+        updateShowInFinderMenuVisibility()
+    }
+
+    private func updateShowInFinderMenuVisibility() {
+        guard let menu = contentView?.menu,
+              let finderItem = showInFinderMenuItem,
+              let finderSep = showInFinderSeparator,
+              let closeItem = closeMenuItem else { return }
+        let shouldShow = onShowInFinder != nil && canShowInFinder()
+        guard shouldShow != isShowingFinderMenuItem else { return }
+        if shouldShow {
+            let closeIndex = menu.index(of: closeItem)
+            guard closeIndex >= 0 else { return }
+            menu.insertItem(finderItem, at: closeIndex)
+            menu.insertItem(finderSep, at: closeIndex + 1)
+        } else {
+            if finderItem.menu === menu { menu.removeItem(finderItem) }
+            if finderSep.menu === menu { menu.removeItem(finderSep) }
         }
-        add(String(localized: "Close"), #selector(menuClose))
+        isShowingFinderMenuItem = shouldShow
     }
 
     @objc private func menuCopy() { onCopy?() }
@@ -207,7 +314,7 @@ final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
     @objc private func menuClose() { onClose?() }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
-        rebuildContextMenu()
+        updateShowInFinderMenuVisibility()
     }
 
     func menuWillOpen(_ menu: NSMenu) {

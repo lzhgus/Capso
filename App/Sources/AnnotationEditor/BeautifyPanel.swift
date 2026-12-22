@@ -4,18 +4,36 @@ import SwiftUI
 struct BeautifyPanel: View {
     @Binding var settings: BeautifySettings
 
-    // Curated palette: 4 neutrals + 4 soft pastels. The full macOS colour
-    // picker is still available next to the swatches for anything else.
-    private let presetColors: [Color] = [
-        .white,
-        Color(nsColor: NSColor(calibratedWhite: 0.96, alpha: 1)),
-        Color(nsColor: NSColor(calibratedWhite: 0.18, alpha: 1)),
-        .black,
-        Color(nsColor: NSColor(srgbRed: 0.729, green: 0.902, blue: 0.992, alpha: 1)), // sky blue
-        Color(nsColor: NSColor(srgbRed: 0.996, green: 0.843, blue: 0.663, alpha: 1)), // peach
-        Color(nsColor: NSColor(srgbRed: 0.733, green: 0.969, blue: 0.816, alpha: 1)), // mint
-        Color(nsColor: NSColor(srgbRed: 0.867, green: 0.839, blue: 0.996, alpha: 1)), // lavender
-    ]
+    private struct PresetColorSwatch {
+        let color: Color
+        let r: CGFloat
+        let g: CGFloat
+        let b: CGFloat
+    }
+
+    // Curated palette: 4 neutrals + 4 soft pastels. Precomputed sRGB tuples
+    // avoid 16 `NSColorSpace` conversions per SwiftUI body evaluation.
+    private static let presetSwatches: [PresetColorSwatch] = {
+        let colors: [Color] = [
+            .white,
+            Color(nsColor: NSColor(calibratedWhite: 0.96, alpha: 1)),
+            Color(nsColor: NSColor(calibratedWhite: 0.18, alpha: 1)),
+            .black,
+            Color(nsColor: NSColor(srgbRed: 0.729, green: 0.902, blue: 0.992, alpha: 1)), // sky blue
+            Color(nsColor: NSColor(srgbRed: 0.996, green: 0.843, blue: 0.663, alpha: 1)), // peach
+            Color(nsColor: NSColor(srgbRed: 0.733, green: 0.969, blue: 0.816, alpha: 1)), // mint
+            Color(nsColor: NSColor(srgbRed: 0.867, green: 0.839, blue: 0.996, alpha: 1)), // lavender
+        ]
+        return colors.map { color in
+            let srgb = NSColor(color).usingColorSpace(.sRGB)
+            return PresetColorSwatch(
+                color: color,
+                r: srgb?.redComponent ?? 0,
+                g: srgb?.greenComponent ?? 0,
+                b: srgb?.blueComponent ?? 0
+            )
+        }
+    }()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -36,10 +54,11 @@ struct BeautifyPanel: View {
                     }
 
                     if settings.backgroundStyle == .solid {
+                        let currentSRGB = NSColor(settings.backgroundColor).usingColorSpace(.sRGB)
                         settingRow("Background") {
                             HStack(spacing: 4) {
-                                ForEach(Array(presetColors.enumerated()), id: \.offset) { _, color in
-                                    colorSwatch(color)
+                                ForEach(Array(Self.presetSwatches.enumerated()), id: \.offset) { _, swatchItem in
+                                    colorSwatch(swatchItem, currentSRGB: currentSRGB)
                                 }
                                 ColorPicker("", selection: $settings.backgroundColor, supportsOpacity: false)
                                     .labelsHidden()
@@ -147,9 +166,17 @@ struct BeautifyPanel: View {
             .frame(width: 28, alignment: .trailing)
     }
 
-    private func colorSwatch(_ color: Color) -> some View {
-        swatch(color, selected: isColorMatch(color, settings.backgroundColor)) {
-            settings.backgroundColor = color
+    private func colorSwatch(_ item: PresetColorSwatch, currentSRGB: NSColor?) -> some View {
+        let matched: Bool
+        if let c = currentSRGB {
+            matched = abs(item.r - c.redComponent) < 0.02
+                && abs(item.g - c.greenComponent) < 0.02
+                && abs(item.b - c.blueComponent) < 0.02
+        } else {
+            matched = false
+        }
+        return swatch(item.color, selected: matched) {
+            settings.backgroundColor = item.color
         }
     }
 
@@ -176,13 +203,5 @@ struct BeautifyPanel: View {
                 )
         }
         .buttonStyle(.plain)
-    }
-
-    private func isColorMatch(_ a: Color, _ b: Color) -> Bool {
-        guard let c1 = NSColor(a).usingColorSpace(.sRGB),
-              let c2 = NSColor(b).usingColorSpace(.sRGB) else { return false }
-        return abs(c1.redComponent - c2.redComponent) < 0.02
-            && abs(c1.greenComponent - c2.greenComponent) < 0.02
-            && abs(c1.blueComponent - c2.blueComponent) < 0.02
     }
 }

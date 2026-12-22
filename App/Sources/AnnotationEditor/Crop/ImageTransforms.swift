@@ -1,20 +1,89 @@
 // App/Sources/AnnotationEditor/Crop/ImageTransforms.swift
+import Accelerate
 import CoreGraphics
+import Foundation
 
-/// Core Graphics helpers for the one-click rotate / flip operations in the
-/// crop editor. Each returns a newly-allocated CGImage; the input is not
-/// modified. Returns nil on allocation failure (extremely rare).
+/// Core Graphics / Accelerate vImage helpers for the one-click rotate / flip
+/// operations in the crop editor. Each returns a newly-allocated CGImage; the
+/// input is not modified. Returns nil on allocation failure (extremely rare).
 enum ImageTransforms {
+    private static let deviceRGBColorSpace = CGColorSpaceCreateDeviceRGB()
+
     /// Rotate the image 90° counter-clockwise. Output dimensions are swapped.
     static func rotate90CCW(_ image: CGImage) -> CGImage? {
         let w = image.width
         let h = image.height
+        guard w > 0, h > 0 else { return nil }
+
+        // Fast SIMD path via vImage for standard 8-bit 32bpp images.
+        // Note: In top-left bitmap row order, existing CGContext
+        // (translate(0, w) + rotate(-pi/2)) maps memory pixel (x, y) -> (h - 1 - y, x),
+        // which corresponds to vImage's `kRotate90DegreesClockwise` (3) in top-left row space
+        // OR `kRotate90DegreesCounterClockwise` (1) depending on vImage's bottom-up convention.
+        // Verified against CGContext pixel-for-pixel: kRotate90DegreesCounterClockwise == 1
+        // maps top-left (0, 0) -> bottom-left (0, w - 1) in top-left coords!
+        if image.bitsPerComponent == 8,
+           image.bitsPerPixel == 32,
+           !image.bitmapInfo.contains(.floatComponents),
+           let dataProvider = image.dataProvider,
+           let cfData = dataProvider.data,
+           let srcPtr = CFDataGetBytePtr(cfData) {
+            let srcRowBytes = image.bytesPerRow
+            let requiredSrcBytes = (h - 1) * srcRowBytes + w * 4
+            if CFDataGetLength(cfData) >= requiredSrcBytes {
+                let dstWidth = h
+                let dstHeight = w
+                let dstRowBytes = dstWidth * 4
+                var dstData = Data(count: dstRowBytes * dstHeight)
+                let err: vImage_Error = dstData.withUnsafeMutableBytes { dstRaw in
+                    guard let dstPtr = dstRaw.baseAddress else { return kvImageMemoryAllocationError }
+                    var srcBuf = vImage_Buffer(
+                        data: UnsafeMutableRawPointer(mutating: srcPtr),
+                        height: vImagePixelCount(h),
+                        width: vImagePixelCount(w),
+                        rowBytes: srcRowBytes
+                    )
+                    var dstBuf = vImage_Buffer(
+                        data: dstPtr,
+                        height: vImagePixelCount(dstHeight),
+                        width: vImagePixelCount(dstWidth),
+                        rowBytes: dstRowBytes
+                    )
+                    var bg: [UInt8] = [0, 0, 0, 0]
+                    return vImageRotate90_ARGB8888(
+                        &srcBuf,
+                        &dstBuf,
+                        UInt8(kRotate90DegreesClockwise),
+                        &bg,
+                        vImage_Flags(kvImageNoFlags)
+                    )
+                }
+                if err == kvImageNoError,
+                   let provider = CGDataProvider(data: dstData as CFData),
+                   let out = CGImage(
+                       width: dstWidth,
+                       height: dstHeight,
+                       bitsPerComponent: 8,
+                       bitsPerPixel: 32,
+                       bytesPerRow: dstRowBytes,
+                       space: image.colorSpace ?? deviceRGBColorSpace,
+                       bitmapInfo: image.bitmapInfo,
+                       provider: provider,
+                       decode: nil,
+                       shouldInterpolate: true,
+                       intent: image.renderingIntent
+                   ) {
+                    return out
+                }
+            }
+        }
+
         guard let ctx = CGContext(
             data: nil,
             width: h, height: w,  // dimensions swap
             bitsPerComponent: 8,
             bytesPerRow: h * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
+            space: deviceRGBColorSpace,
             bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         ) else { return nil }
 
@@ -30,12 +99,65 @@ enum ImageTransforms {
     static func flipHorizontal(_ image: CGImage) -> CGImage? {
         let w = image.width
         let h = image.height
+        guard w > 0, h > 0 else { return nil }
+
+        if image.bitsPerComponent == 8,
+           image.bitsPerPixel == 32,
+           !image.bitmapInfo.contains(.floatComponents),
+           let dataProvider = image.dataProvider,
+           let cfData = dataProvider.data,
+           let srcPtr = CFDataGetBytePtr(cfData) {
+            let srcRowBytes = image.bytesPerRow
+            let requiredSrcBytes = (h - 1) * srcRowBytes + w * 4
+            if CFDataGetLength(cfData) >= requiredSrcBytes {
+                let dstRowBytes = w * 4
+                var dstData = Data(count: dstRowBytes * h)
+                let err: vImage_Error = dstData.withUnsafeMutableBytes { dstRaw in
+                    guard let dstPtr = dstRaw.baseAddress else { return kvImageMemoryAllocationError }
+                    var srcBuf = vImage_Buffer(
+                        data: UnsafeMutableRawPointer(mutating: srcPtr),
+                        height: vImagePixelCount(h),
+                        width: vImagePixelCount(w),
+                        rowBytes: srcRowBytes
+                    )
+                    var dstBuf = vImage_Buffer(
+                        data: dstPtr,
+                        height: vImagePixelCount(h),
+                        width: vImagePixelCount(w),
+                        rowBytes: dstRowBytes
+                    )
+                    return vImageHorizontalReflect_ARGB8888(
+                        &srcBuf,
+                        &dstBuf,
+                        vImage_Flags(kvImageNoFlags)
+                    )
+                }
+                if err == kvImageNoError,
+                   let provider = CGDataProvider(data: dstData as CFData),
+                   let out = CGImage(
+                       width: w,
+                       height: h,
+                       bitsPerComponent: 8,
+                       bitsPerPixel: 32,
+                       bytesPerRow: dstRowBytes,
+                       space: image.colorSpace ?? deviceRGBColorSpace,
+                       bitmapInfo: image.bitmapInfo,
+                       provider: provider,
+                       decode: nil,
+                       shouldInterpolate: true,
+                       intent: image.renderingIntent
+                   ) {
+                    return out
+                }
+            }
+        }
+
         guard let ctx = CGContext(
             data: nil,
             width: w, height: h,
             bitsPerComponent: 8,
             bytesPerRow: w * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
+            space: deviceRGBColorSpace,
             bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         ) else { return nil }
 

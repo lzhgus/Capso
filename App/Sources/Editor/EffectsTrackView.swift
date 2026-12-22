@@ -25,33 +25,8 @@ struct EffectsTrackView: View {
         let endTime: TimeInterval
     }
 
-    private struct PartitionedLaneEffects {
-        var zoomAnd3D: [RecordingEffectSegment] = []
-        var blurAndSpotlight: [RecordingEffectSegment] = []
-        var motionAndStickers: [RecordingEffectSegment] = []
-
-        init(segments: [RecordingEffectSegment]) {
-            for segment in segments {
-                switch segment.kind {
-                case .zoom, .motion3d:
-                    zoomAnd3D.append(segment)
-                case .blur, .spotlight:
-                    blurAndSpotlight.append(segment)
-                case .htmlOverlay, .sticker:
-                    motionAndStickers.append(segment)
-                case .speed:
-                    // Speed segments are displayed on `cutSpeedFreezeLane` alongside cuts & freeze frames.
-                    break
-                }
-            }
-            zoomAnd3D.sort { $0.startTime < $1.startTime }
-            blurAndSpotlight.sort { $0.startTime < $1.startTime }
-            motionAndStickers.sort { $0.startTime < $1.startTime }
-        }
-    }
-
     var body: some View {
-        let lanes = PartitionedLaneEffects(segments: coordinator.project.effectSegments)
+        let lanes = coordinator.partitionedLaneEffects
         GeometryReader { geo in
             let trackWidth = max(1, geo.size.width - 12)
 
@@ -190,34 +165,44 @@ struct EffectsTrackView: View {
         return ZStack(alignment: .leading) {
             laneBackground(title: "Subtitles")
 
-            // Draw all non-selected subtitle blocks in a single Canvas to avoid O(C)
-            // SwiftUI subview/gesture/hover churn on every drag or slider tick.
+            // Draw all non-selected subtitle blocks in a single Canvas with a batched
+            // Path fill/stroke and lightweight context clips (no per-cue offscreen layers).
             Canvas { context, size in
                 guard duration > 0, !cues.isEmpty else { return }
                 let fill = GraphicsContext.Shading.color(Color.green.opacity(0.52))
                 let stroke = GraphicsContext.Shading.color(Color.white.opacity(0.2))
+                let corner = CGSize(width: 4, height: 4)
+                var blocksPath = Path()
+                var labelItems: [(rect: CGRect, text: String)] = []
+
                 for cue in cues where cue.id != selectedID {
                     let startX = (cue.startTime / duration) * trackWidth
                     let endX = (cue.endTime / duration) * trackWidth
                     let width = max(24, endX - startX)
                     let rect = CGRect(x: startX, y: blockY, width: width, height: blockHeight)
-                    let path = Path(roundedRect: rect, cornerRadius: 4)
-                    context.fill(path, with: fill)
-                    context.stroke(path, with: stroke, lineWidth: 0.5)
+                    blocksPath.addRoundedRect(in: rect, cornerSize: corner)
                     if width > 32 && !cue.primaryText.isEmpty {
                         let textRect = rect.insetBy(dx: handleWidth + 2, dy: 0)
-                        context.drawLayer { layer in
-                            layer.clip(to: Path(textRect))
-                            let text = Text(cue.primaryText)
-                                .font(.system(size: 9, weight: .medium))
-                                .foregroundStyle(.white)
-                            layer.draw(
-                                text,
-                                at: CGPoint(x: textRect.midX, y: textRect.midY),
-                                anchor: .center
-                            )
+                        if textRect.width >= 8 {
+                            labelItems.append((textRect, cue.primaryText))
                         }
                     }
+                }
+                if !blocksPath.isEmpty {
+                    context.fill(blocksPath, with: fill)
+                    context.stroke(blocksPath, with: stroke, lineWidth: 0.5)
+                }
+                for item in labelItems {
+                    var clipped = context
+                    clipped.clip(to: Path(item.rect))
+                    let text = Text(item.text)
+                        .font(.system(size: 9, weight: .medium))
+                        .foregroundStyle(.white)
+                    clipped.draw(
+                        text,
+                        at: CGPoint(x: item.rect.midX, y: item.rect.midY),
+                        anchor: .center
+                    )
                 }
             }
             .frame(height: laneHeight)

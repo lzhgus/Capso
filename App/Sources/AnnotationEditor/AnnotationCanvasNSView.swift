@@ -413,6 +413,9 @@ final class AnnotationCanvasNSView: NSView {
     var squareCenterLockShortcut = SquareCenterLockShortcut.default
     private var isDragging = false
     private var dragObjectID: ObjectID?
+    private var dragObjectRef: (any AnnotationObject)?
+    private var lastHoveredObjectRef: (any AnnotationObject)?
+    private var lastHoveredObjectIndex: Int = -1
     private var activeResizeHandle: ResizeHandle?
     private var resizeOriginalBounds: CGRect?
     private var resizeOriginalFreehandPoints: [CGPoint]?
@@ -1030,11 +1033,26 @@ final class AnnotationCanvasNSView: NSView {
             }
         }
 
-        if currentTool == .select, doc.objectAt(point: point) != nil {
-            applyCursorIfNeeded(.openHand)
-        } else if currentTool == .select {
-            applyCursorIfNeeded(.arrow)
+        if currentTool == .select {
+            let objects = doc.objects
+            if let hovered = lastHoveredObjectRef,
+               lastHoveredObjectIndex >= 0,
+               lastHoveredObjectIndex < objects.count,
+               objects[lastHoveredObjectIndex] === hovered,
+               hovered.hitTest(point: point, threshold: 8) {
+                applyCursorIfNeeded(.openHand)
+            } else if let hit = doc.objectAt(point: point) {
+                lastHoveredObjectRef = hit
+                lastHoveredObjectIndex = objects.lastIndex(where: { $0 === hit }) ?? -1
+                applyCursorIfNeeded(.openHand)
+            } else {
+                lastHoveredObjectRef = nil
+                lastHoveredObjectIndex = -1
+                applyCursorIfNeeded(.arrow)
+            }
         } else {
+            lastHoveredObjectRef = nil
+            lastHoveredObjectIndex = -1
             applyCursorIfNeeded(.crosshair)
         }
     }
@@ -1412,12 +1430,18 @@ final class AnnotationCanvasNSView: NSView {
             height: dirtyRect.size.height / scale
         ).insetBy(dx: -2 / scale, dy: -2 / scale)
 
-        var drawnIDs: [ObjectID] = []
+        lastDrawnObjectIDs.removeAll(keepingCapacity: true)
 
         if let doc = document {
-            if let img = sourceImage {
+            let allObjects = doc.objects
+            var hasSpotlight = false
+            for object in allObjects where object is SpotlightObject {
+                hasSpotlight = true
+                break
+            }
+            if hasSpotlight, let img = sourceImage {
                 SpotlightObject.renderDim(
-                    for: doc.objects,
+                    for: allObjects,
                     canvas: CGRect(
                         origin: canvasOrigin,
                         size: CGSize(width: bounds.width / scale, height: bounds.height / scale)
@@ -1425,20 +1449,25 @@ final class AnnotationCanvasNSView: NSView {
                     in: ctx
                 )
             }
-            // While a TextObject is being re-edited inline, hide it from
-            // the canvas render so we don't double-draw the text under
-            // the live editor. Spotlight dimming is painted globally above.
-            let visibleObjects = doc.objects.filter { object in
+
+            // Lazily materialize `visibleObjects` only when a LoupeObject actually intersects
+            // `dirtyImageRect`, avoiding per-draw array allocations on the common path.
+            var cachedVisibleObjects: [any AnnotationObject]?
+            var visibleIndex = 0
+            for object in allObjects {
                 if let text = object as? TextObject, text === editingOriginalObject {
-                    return false
+                    continue
                 }
-                return !(object is SpotlightObject)
-            }
-            for (index, object) in visibleObjects.enumerated() {
+                if object is SpotlightObject {
+                    continue
+                }
+                let currentVisibleIndex = visibleIndex
+                visibleIndex += 1
+
                 guard renderBounds(for: object).intersects(dirtyImageRect) else {
                     continue
                 }
-                drawnIDs.append(object.id)
+                lastDrawnObjectIDs.append(object.id)
                 if let pixelate = object as? PixelateObject, let src = sourceImage {
                     let isInteractive = isDragging && dragObjectID == pixelate.id
                     let isAdjustingIntensity = isAdjustingStyle && doc.selectedObjectID == pixelate.id
@@ -1449,9 +1478,22 @@ final class AnnotationCanvasNSView: NSView {
                         isAdjustingIntensity: isAdjustingIntensity
                     )
                 } else if let loupe = object as? LoupeObject, let src = sourceImage {
+                    let visibleObjects: [any AnnotationObject]
+                    if let cached = cachedVisibleObjects {
+                        visibleObjects = cached
+                    } else {
+                        let built = allObjects.filter { candidate in
+                            if let text = candidate as? TextObject, text === editingOriginalObject {
+                                return false
+                            }
+                            return !(candidate is SpotlightObject)
+                        }
+                        cachedVisibleObjects = built
+                        visibleObjects = built
+                    }
                     AnnotationRenderer.drawLoupe(
                         loupe,
-                        at: index,
+                        at: currentVisibleIndex,
                         in: visibleObjects,
                         sourceImage: src,
                         in: ctx
@@ -1461,8 +1503,6 @@ final class AnnotationCanvasNSView: NSView {
                 }
             }
         }
-
-        lastDrawnObjectIDs = drawnIDs
 
         ctx.restoreGState()
     }
@@ -2047,6 +2087,7 @@ final class AnnotationCanvasNSView: NSView {
                 )
             }
             dragObjectID = selected.id
+            dragObjectRef = selected
             doc.beginDrag()
             applyCursorIfNeeded(cursorForHandle(handle))
             invalidateDynamicImageMutation(
@@ -2102,6 +2143,7 @@ final class AnnotationCanvasNSView: NSView {
             if let obj = doc.objectAt(point: point) {
                 doc.selectObject(id: obj.id)
                 dragObjectID = obj.id
+                dragObjectRef = obj
                 doc.beginDrag()
                 if let pixelate = obj as? PixelateObject, let src = sourceImage {
                     PixelateObject.prewarmInteractiveCache(
@@ -2118,6 +2160,7 @@ final class AnnotationCanvasNSView: NSView {
             } else {
                 doc.clearSelection()
                 dragObjectID = nil
+                dragObjectRef = nil
                 invalidateDynamicImageMutation(previous: previousSelectedRect, current: nil)
             }
         } else if currentTool == .freehand || currentTool == .highlighter {
@@ -2182,11 +2225,17 @@ final class AnnotationCanvasNSView: NSView {
 
         if let handle = activeResizeHandle, let objID = dragObjectID,
            let origBounds = resizeOriginalBounds, let start = dragStart {
-            let targetObj = document?.objects.first(where: { $0.id == objID })
+            let targetObj: (any AnnotationObject)?
+            if let ref = dragObjectRef, ref.id == objID {
+                targetObj = ref
+            } else {
+                targetObj = document?.objects.first(where: { $0.id == objID })
+                dragObjectRef = targetObj
+            }
             let oldStaticRect = targetObj.map { renderBounds(for: $0) }
             let oldInteractiveRect = targetObj.map { interactiveBounds(for: $0, isSelected: true) }
             // Resize handles remain active even while a drawing tool is selected.
-            resizeObject(id: objID, handle: handle, originalBounds: origBounds,
+            resizeObject(id: objID, object: targetObj, handle: handle, originalBounds: origBounds,
                          dragStart: start, dragCurrent: point)
             let newStaticRect = targetObj.map { renderBounds(for: $0) }
             let newInteractiveRect = targetObj.map { interactiveBounds(for: $0, isSelected: true) }
@@ -2197,12 +2246,22 @@ final class AnnotationCanvasNSView: NSView {
 
         if currentTool == .select {
             if let objID = dragObjectID, let start = dragStart {
-                let targetObj = document?.objects.first(where: { $0.id == objID })
+                let targetObj: (any AnnotationObject)?
+                if let ref = dragObjectRef, ref.id == objID {
+                    targetObj = ref
+                } else {
+                    targetObj = document?.objects.first(where: { $0.id == objID })
+                    dragObjectRef = targetObj
+                }
                 let oldStaticRect = targetObj.map { renderBounds(for: $0) }
                 let oldInteractiveRect = targetObj.map { interactiveBounds(for: $0, isSelected: true) }
                 // Move
                 let delta = CGSize(width: point.x - start.x, height: point.y - start.y)
-                document?.moveObject(id: objID, by: delta)
+                if let targetObj {
+                    targetObj.move(by: delta)
+                } else {
+                    document?.moveObject(id: objID, by: delta)
+                }
                 dragStart = point
                 let newStaticRect = targetObj.map { renderBounds(for: $0) }
                 let newInteractiveRect = targetObj.map { interactiveBounds(for: $0, isSelected: true) }
@@ -2237,12 +2296,12 @@ final class AnnotationCanvasNSView: NSView {
         }
     }
 
-    private func resizeObject(id: ObjectID, handle: ResizeHandle,
+    private func resizeObject(id: ObjectID, object: (any AnnotationObject)? = nil, handle: ResizeHandle,
                               originalBounds: CGRect, dragStart: CGPoint, dragCurrent: CGPoint) {
         let dx = dragCurrent.x - dragStart.x
         let dy = dragCurrent.y - dragStart.y
 
-        guard let obj = document?.objects.first(where: { $0.id == id }) else { return }
+        guard let obj = object ?? document?.objects.first(where: { $0.id == id }) else { return }
         if let counter = obj as? CounterObject, handle == .counterTip {
             counter.tip = counterTip(from: counter.center, to: dragCurrent, radius: counter.radius)
             return
@@ -2405,6 +2464,7 @@ final class AnnotationCanvasNSView: NSView {
             let resizedStaticRect = resizedObject.map { renderBounds(for: $0) }
             let resizedRect = resizedObject.map { interactiveBounds(for: $0, isSelected: true) }
             dragObjectID = nil
+            dragObjectRef = nil
             activeResizeHandle = nil
             resizeOriginalBounds = nil
             resizeOriginalTextFontSize = nil
@@ -2424,10 +2484,11 @@ final class AnnotationCanvasNSView: NSView {
         let objectCountBefore = doc.objects.count
         let hadSpotlightBefore = doc.objects.contains(where: { $0 is SpotlightObject })
         let finishedFreehandRect = activeFreehand.map { renderBounds(for: $0) }
-        let draggedObject = dragObjectID.flatMap { id in doc.objects.first(where: { $0.id == id }) }
+        let draggedObject = dragObjectRef ?? dragObjectID.flatMap { id in doc.objects.first(where: { $0.id == id }) }
 
         if currentTool == .select {
             dragObjectID = nil
+            dragObjectRef = nil
             activeResizeHandle = nil
             resizeOriginalBounds = nil
             resizeOriginalTextFontSize = nil
@@ -2617,9 +2678,23 @@ final class AnnotationCanvasNSView: NSView {
         }
         // A drag in progress already has its own undo step.
         guard !isDragging else { return true }
+        let selected = document.selectedObject
+        let oldStaticRect = selected.map { renderBounds(for: $0) }
+        let oldInteractiveRect = selected.map { interactiveBounds(for: $0, isSelected: true) }
         document.beginDrag()
-        document.moveObject(id: id, by: delta)
-        needsDisplay = true
+        if let selected {
+            selected.move(by: delta)
+        } else {
+            document.moveObject(id: id, by: delta)
+        }
+        let newStaticRect = selected.map { renderBounds(for: $0) }
+        let newInteractiveRect = selected.map { interactiveBounds(for: $0, isSelected: true) }
+        if oldStaticRect != nil || newStaticRect != nil {
+            invalidateStaticImageMutation(previous: oldStaticRect, current: newStaticRect)
+            invalidateDynamicImageMutation(previous: oldInteractiveRect, current: newInteractiveRect)
+        } else {
+            invalidateFullCanvas()
+        }
         onDocumentChanged?()
         return true
     }
@@ -2672,6 +2747,9 @@ final class AnnotationCanvasNSView: NSView {
 
         let scale = zoomScale > 0 ? zoomScale : 1
         let offset = CGSize(width: 12 / scale, height: 12 / scale)
+        let previousSelectedRect = document.selectedObject.map { interactiveBounds(for: $0, isSelected: true) }
+        let hadSpotlightBefore = document.objects.contains(where: { $0 is SpotlightObject })
+        let countBefore = document.objects.count
         let changed: Bool
 
         switch event.keyCode {
@@ -2686,7 +2764,18 @@ final class AnnotationCanvasNSView: NSView {
         }
 
         if changed {
-            needsDisplay = true
+            if document.objects.count == countBefore + 1, let added = document.objects.last {
+                let needsFullStatic = (added is SpotlightObject) && !hadSpotlightBefore
+                invalidateStaticImageMutation(
+                    previous: nil,
+                    current: renderBounds(for: added),
+                    requiresFullCanvas: needsFullStatic
+                )
+                let newSelectedRect = document.selectedObject.map { interactiveBounds(for: $0, isSelected: true) }
+                invalidateDynamicImageMutation(previous: previousSelectedRect, current: newSelectedRect)
+            } else {
+                invalidateFullCanvas()
+            }
             onDocumentChanged?()
         }
         return true

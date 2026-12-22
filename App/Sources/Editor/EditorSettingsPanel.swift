@@ -1105,7 +1105,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
     }
 
     private var captionList: some View {
-        let speedMap = coordinator.project.speedMap
+        let speedMap = coordinator.cachedSpeedMap
         return VStack(spacing: 6) {
             HStack {
                 Text("\(coordinator.project.captions.count) cues")

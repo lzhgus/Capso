@@ -275,12 +275,8 @@ struct AnnotationEditorView: View {
             : BeautifyLayout(canvasSize: size, imageRect: CGRect(origin: .zero, size: size))
     }
 
-    private var previewContentWidth: CGFloat {
-        previewLayout(for: visibleRect(for: canvasRect)).canvasSize.width
-    }
-
-    private var previewContentHeight: CGFloat {
-        previewLayout(for: visibleRect(for: canvasRect)).canvasSize.height
+    private var previewContentSize: CGSize {
+        previewLayout(for: visibleRect(for: canvasRect)).canvasSize
     }
 
     private var currentStyle: AnnotationKit.StrokeStyle {
@@ -1005,7 +1001,7 @@ struct AnnotationEditorView: View {
 
     private func fitScale(for size: CGSize) -> CGFloat {
         BeautifyLayout.fitScale(
-            contentSize: CGSize(width: previewContentWidth, height: previewContentHeight),
+            contentSize: previewContentSize,
             viewportSize: size
         )
     }

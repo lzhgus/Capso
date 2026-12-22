@@ -490,7 +490,8 @@ private struct TimelinePlayheadView: View {
     }
 }
 
-/// A view of its own so that it isn't drawn again every time the playhead moves.
+/// A view of its own so that it isn't drawn again every time the playhead moves
+/// or unrelated project properties (zoom, blur, background) change.
 private struct TimelineWaveformView: View {
     let coordinator: EditorCoordinator
 
@@ -502,36 +503,59 @@ private struct TimelineWaveformView: View {
         let amplitudes = coordinator.displayedWaveformAmplitudes
         let waveformDuration = coordinator.waveformData.duration
         let duration = coordinator.duration
-        let trims = coordinator.project.trimRegions
-        let keptColor = coordinator.project.normalizeAudio
+        let trims = coordinator.mergedTrimRangesSnapshot
+        let keptColor = coordinator.isAudioNormalized
             ? Color.accentColor.opacity(0.58) : Color.cyan.opacity(0.55)
 
         Canvas { context, size in
-            guard duration > 0, waveformDuration > 0, !amplitudes.isEmpty else { return }
+            guard duration > 0, waveformDuration > 0, !amplitudes.isEmpty, size.width > 0 else { return }
             let pitch = Self.barWidth + Self.barSpacing
+            let barCount = Int(size.width / pitch)
+            guard barCount > 0 else { return }
             let bucketsPerPoint = duration / size.width / waveformDuration * Double(amplitudes.count)
+            let timePerPoint = duration / size.width
+            let halfBar = Self.barWidth * 0.5
+            let maxBarHeight = size.height - 8
+            let corner = CGSize(width: 0.75, height: 0.75)
+
             var kept = Path()
             var trimmed = Path()
+            // Two-pointer sweep over sorted merged trim ranges: O(Bars + Trims) instead of O(Bars * Trims).
+            var trimIdx = 0
+            let trimCount = trims.count
 
-            for index in 0..<Int(size.width / pitch) {
+            for index in 0..<barCount {
                 let x = Double(index) * pitch
                 let first = Int(x * bucketsPerPoint)
                 let last = min(amplitudes.count - 1, max(first, Int((x + pitch) * bucketsPerPoint) - 1))
-                let amplitude = first <= last ? amplitudes[first...last].max() ?? 0 : 0
+                var amplitude: Float = 0
+                if first <= last {
+                    for b in first...last {
+                        let v = amplitudes[b]
+                        if v > amplitude { amplitude = v }
+                    }
+                }
                 let height = max(
                     Self.minimumBarHeight,
-                    AudioWaveformData.displayHeight(forAmplitude: amplitude) * (size.height - 8)
+                    AudioWaveformData.displayHeight(forAmplitude: amplitude) * maxBarHeight
                 )
-                let bar = CGRect(x: x, y: (size.height - height) / 2, width: Self.barWidth, height: height)
-                let time = (x + Self.barWidth / 2) / size.width * duration
-                if trims.contains(where: { $0.startTime <= time && time < $0.endTime }) {
-                    trimmed.addRoundedRect(in: bar, cornerSize: CGSize(width: 0.75, height: 0.75))
+                let bar = CGRect(x: x, y: (size.height - height) * 0.5, width: Self.barWidth, height: height)
+                let time = (x + halfBar) * timePerPoint
+                while trimIdx < trimCount && trims[trimIdx].end <= time {
+                    trimIdx += 1
+                }
+                if trimIdx < trimCount && trims[trimIdx].start <= time {
+                    trimmed.addRoundedRect(in: bar, cornerSize: corner)
                 } else {
-                    kept.addRoundedRect(in: bar, cornerSize: CGSize(width: 0.75, height: 0.75))
+                    kept.addRoundedRect(in: bar, cornerSize: corner)
                 }
             }
-            context.fill(kept, with: .color(keptColor))
-            context.fill(trimmed, with: .color(.white.opacity(0.14)))
+            if !kept.isEmpty {
+                context.fill(kept, with: .color(keptColor))
+            }
+            if !trimmed.isEmpty {
+                context.fill(trimmed, with: .color(.white.opacity(0.14)))
+            }
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)

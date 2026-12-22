@@ -2,6 +2,7 @@
 import SwiftUI
 import AppKit
 import CaptureKit
+import os
 import SharedKit
 import ShareKit
 
@@ -144,15 +145,67 @@ struct QuickAccessView: View {
         }
     }
 
-    private static let relativeDateFormatter: RelativeDateTimeFormatter = {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.unitsStyle = .abbreviated
-        return formatter
-    }()
+    private struct RelativeTimeCacheKey: Hashable, Sendable {
+        let localeID: String
+        let unitKind: UInt8
+        let value: Int
+    }
+
+    private struct RelativeTimeCacheState {
+        let formatter: RelativeDateTimeFormatter
+        var entries: [RelativeTimeCacheKey: String] = [:]
+    }
+
+    private nonisolated static let relativeTimeCache = OSAllocatedUnfairLock<RelativeTimeCacheState>(
+        uncheckedState: {
+            let formatter = RelativeDateTimeFormatter()
+            formatter.unitsStyle = .abbreviated
+            return RelativeTimeCacheState(formatter: formatter)
+        }()
+    )
 
     static func relativeTime(for date: Date, now: Date) -> String {
-        guard now.timeIntervalSince(date) >= 15 else { return String(localized: "Just now") }
-        return relativeDateFormatter.localizedString(for: date, relativeTo: now)
+        let elapsed = now.timeIntervalSince(date)
+        guard elapsed >= 15 else { return String(localized: "Just now") }
+
+        let totalSeconds = Int(elapsed)
+        let unitKind: UInt8
+        let bucketValue: Int
+        let quantizedDelta: TimeInterval
+        if totalSeconds < 60 {
+            unitKind = 0
+            bucketValue = totalSeconds
+            quantizedDelta = TimeInterval(totalSeconds)
+        } else if totalSeconds < 3600 {
+            unitKind = 1
+            bucketValue = totalSeconds / 60
+            quantizedDelta = TimeInterval(bucketValue * 60)
+        } else if totalSeconds < 86_400 {
+            unitKind = 2
+            bucketValue = totalSeconds / 3600
+            quantizedDelta = TimeInterval(bucketValue * 3600)
+        } else {
+            unitKind = 3
+            bucketValue = totalSeconds / 86_400
+            quantizedDelta = TimeInterval(bucketValue * 86_400)
+        }
+
+        let key = RelativeTimeCacheKey(
+            localeID: Locale.current.identifier,
+            unitKind: unitKind,
+            value: bucketValue
+        )
+        return relativeTimeCache.withLockUnchecked { state in
+            if let cached = state.entries[key] {
+                return cached
+            }
+            if state.entries.count >= 256 {
+                state.entries.removeAll(keepingCapacity: true)
+            }
+            let formatted = state.formatter.localizedString(fromTimeInterval: -quantizedDelta)
+            state.entries[key] = formatted
+            return formatted
+        }
     }
 
     private var compactToolbar: some View {

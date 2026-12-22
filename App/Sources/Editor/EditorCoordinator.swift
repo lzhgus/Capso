@@ -80,6 +80,48 @@ final class EditorCoordinator {
     typealias TelemetryLoader = @Sendable (URL) throws -> CursorTelemetryData
     typealias AutoZoomDetectorHandler = @Sendable (SortedCursorTelemetry, TimeInterval) -> [ZoomSegment]
 
+    struct PartitionedLaneEffects: Equatable, Sendable {
+        var zoomAnd3D: [RecordingEffectSegment] = []
+        var blurAndSpotlight: [RecordingEffectSegment] = []
+        var motionAndStickers: [RecordingEffectSegment] = []
+
+        init(segments: [RecordingEffectSegment]) {
+            for segment in segments {
+                switch segment.kind {
+                case .zoom, .motion3d:
+                    zoomAnd3D.append(segment)
+                case .blur, .spotlight:
+                    blurAndSpotlight.append(segment)
+                case .htmlOverlay, .sticker:
+                    motionAndStickers.append(segment)
+                case .speed:
+                    break
+                }
+            }
+            zoomAnd3D.sort { $0.startTime < $1.startTime }
+            blurAndSpotlight.sort { $0.startTime < $1.startTime }
+            motionAndStickers.sort { $0.startTime < $1.startTime }
+        }
+    }
+
+    private(set) var effectSegmentsRevision: UInt64 = 0
+    private(set) var zoomSegmentsRevision: UInt64 = 0
+    private(set) var keystrokeTimelineRevision: UInt64 = 0
+    private(set) var captionTimelineRevision: UInt64 = 0
+    private(set) var cachedZoomSegments: [ZoomSegment] = []
+    private(set) var cachedSpeedMap: TimelineSpeedMap = TimelineSpeedMap(keptRanges: [], speedSegments: [])
+    private(set) var partitionedLaneEffects = PartitionedLaneEffects(segments: [])
+
+    private static func sameArrayStorage<T>(_ lhs: [T], _ rhs: [T]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        if lhs.isEmpty { return true }
+        return lhs.withUnsafeBufferPointer { lBuf in
+            rhs.withUnsafeBufferPointer { rBuf in
+                lBuf.baseAddress == rBuf.baseAddress
+            }
+        }
+    }
+
     var project: RecordingProject {
         didSet {
             if savedRecording != nil && !isProjectDirtySinceSave {
@@ -94,7 +136,8 @@ final class EditorCoordinator {
                 return
             }
 
-            let subtitlesChanged = oldValue.subtitleCues != project.subtitleCues
+            let subtitlesStorageChanged = !Self.sameArrayStorage(oldValue.subtitleCues, project.subtitleCues)
+            let subtitlesChanged = subtitlesStorageChanged && oldValue.subtitleCues != project.subtitleCues
             var subtitleIDsChanged = false
             if subtitlesChanged {
                 subtitleCuesRevision &+= 1
@@ -108,13 +151,47 @@ final class EditorCoordinator {
                 }
             }
 
-            let trimsChanged = Self.trimRegionsChanged(oldValue.trimRegions, project.trimRegions)
-            if !Self.idsMatch(oldValue.effectSegments, project.effectSegments)
-                || !Self.idsMatch(oldValue.trimRegions, project.trimRegions)
-                || !Self.idsMatch(oldValue.speedSegments, project.speedSegments)
-                || !Self.idsMatch(oldValue.freezeFrameSegments, project.freezeFrameSegments)
+            let trimsStorageChanged = !Self.sameArrayStorage(oldValue.trimRegions, project.trimRegions)
+            let trimsChanged = trimsStorageChanged && Self.trimRegionsChanged(oldValue.trimRegions, project.trimRegions)
+
+            let durationChanged = oldValue.videoDuration != project.videoDuration
+            let effectsStorageChanged = !Self.sameArrayStorage(oldValue.effectSegments, project.effectSegments)
+            let effectsChanged = effectsStorageChanged && oldValue.effectSegments != project.effectSegments
+            var effectSpeedsChanged = false
+            var zoomsChanged = false
+            if effectsChanged {
+                effectSegmentsRevision &+= 1
+                let nextZooms = project.zoomSegments
+                if nextZooms != cachedZoomSegments {
+                    cachedZoomSegments = nextZooms
+                    zoomSegmentsRevision &+= 1
+                    zoomsChanged = true
+                }
+                partitionedLaneEffects = PartitionedLaneEffects(segments: project.effectSegments)
+            }
+            if durationChanged || trimsChanged || effectsChanged {
+                let nextSpeedMap = project.speedMap
+                if nextSpeedMap != cachedSpeedMap {
+                    cachedSpeedMap = nextSpeedMap
+                    effectSpeedsChanged = true
+                }
+            }
+
+            let speedSegmentsStorageChanged = !Self.sameArrayStorage(oldValue.speedSegments, project.speedSegments)
+            let freezeStorageChanged = !Self.sameArrayStorage(oldValue.freezeFrameSegments, project.freezeFrameSegments)
+
+            if (effectsChanged && !Self.idsMatch(oldValue.effectSegments, project.effectSegments))
+                || (trimsChanged && !Self.idsMatch(oldValue.trimRegions, project.trimRegions))
+                || (speedSegmentsStorageChanged && !Self.idsMatch(oldValue.speedSegments, project.speedSegments))
+                || (freezeStorageChanged && !Self.idsMatch(oldValue.freezeFrameSegments, project.freezeFrameSegments))
                 || subtitleIDsChanged {
                 timelineStructureVersion &+= 1
+            }
+
+            if !Self.sameArrayStorage(oldValue.captions, project.captions),
+               oldValue.captions != project.captions {
+                captionTimeline = CaptionTimeline(cues: project.captions)
+                captionTimelineRevision &+= 1
             }
 
             handleProjectTelemetrySettingsChange(from: oldValue, to: project)
@@ -128,10 +205,9 @@ final class EditorCoordinator {
                 scheduleCursorTimelineRebuild(debounced: isInteractiveTrimEdit)
             }
 
-            let durationChanged = oldValue.videoDuration != project.videoDuration
-            let speedChanged = oldValue.speedSegments != project.speedSegments
-                || oldValue.effectSegments.speedSegments != project.effectSegments.speedSegments
-            let freezeChanged = oldValue.freezeFrameSegments != project.freezeFrameSegments
+            let speedChanged = (speedSegmentsStorageChanged && oldValue.speedSegments != project.speedSegments)
+                || effectSpeedsChanged
+            let freezeChanged = freezeStorageChanged && oldValue.freezeFrameSegments != project.freezeFrameSegments
             if durationChanged || trimsChanged || speedChanged || freezeChanged {
                 rebuildTimelineMap()
                 let mapper = timelineMap
@@ -145,12 +221,19 @@ final class EditorCoordinator {
                 }
             }
 
-            if oldValue.zoomSegments != project.zoomSegments || oldValue.cursorSmoothing != project.cursorSmoothing {
+            if zoomsChanged || oldValue.cursorSmoothing != project.cursorSmoothing {
                 cachedZoomInterpolator = nil
             }
-            if oldValue.audioTracks != project.audioTracks || oldValue.normalizeAudio != project.normalizeAudio
-                || (project.normalizeAudio && oldValue.audibleRanges != project.audibleRanges) {
+            let audioTracksChanged = !Self.sameArrayStorage(oldValue.audioTracks, project.audioTracks)
+                && oldValue.audioTracks != project.audioTracks
+            let normalizeAudioChanged = oldValue.normalizeAudio != project.normalizeAudio
+            if normalizeAudioChanged {
+                isAudioNormalized = project.normalizeAudio
+            }
+            if audioTracksChanged || normalizeAudioChanged
+                || (project.normalizeAudio && trimsChanged) {
                 refreshAudioNormalization()
+                refreshDisplayedWaveformAmplitudes()
             }
             if !suppressAutoSave {
                 scheduleAutoSave()
@@ -564,6 +647,8 @@ final class EditorCoordinator {
     @ObservationIgnored private var hasUnsavedChanges = false
     @ObservationIgnored private var suppressAutoSave = false
     @ObservationIgnored private var autoSaveTask: Task<Void, Never>?
+    @ObservationIgnored private var autoSaveGeneration: UInt64 = 0
+    @ObservationIgnored private let projectSaveGenerationLock = OSAllocatedUnfairLock<UInt64>(initialState: 0)
     @ObservationIgnored private var saveStatusTask: Task<Void, Never>?
     /// Original media URLs passed to `init`, preserved as fallback if a saved bundle is
     /// later deleted externally while the editor is still open.
@@ -671,6 +756,11 @@ final class EditorCoordinator {
     func shutdown() {
         guard !isShutDown else { return }
         isShutDown = true
+        autoSaveGeneration &+= 1
+        let shutdownGen = autoSaveGeneration
+        projectSaveGenerationLock.withLock { latest in
+            latest = max(latest, shutdownGen)
+        }
 
         // Stop playback and pending seeks immediately.
         pause()
@@ -823,6 +913,7 @@ final class EditorCoordinator {
     @ObservationIgnored private var isCameraSeeking = false
 
     @ObservationIgnored private var mergedTrimRanges: [(start: TimeInterval, end: TimeInterval)] = []
+    private(set) var mergedTrimRangesSnapshot: [(start: TimeInterval, end: TimeInterval)] = []
     @ObservationIgnored private var isInteractiveTrimEdit = false
     @ObservationIgnored private var hasPendingDeferredCursorRebuild = false
     @ObservationIgnored nonisolated(unsafe) private var cursorTimelineDebounceTask: Task<Void, Never>?
@@ -842,7 +933,7 @@ final class EditorCoordinator {
         initialCodec: VideoCodec? = nil,
         persistenceTarget: ProjectPersistenceTarget? = nil,
         videoPreferredTransform: CGAffineTransform? = nil,
-        telemetryLoader: @escaping TelemetryLoader = { try CursorTelemetry.load(from: $0) },
+        telemetryLoader: TelemetryLoader? = nil,
         autoZoomDetector: @escaping AutoZoomDetectorHandler = {
             AutoZoomDetector.detect(sortedTelemetry: $0, duration: $1)
         },
@@ -860,7 +951,8 @@ final class EditorCoordinator {
         }
         self.videoPreferredTransform = videoPreferredTransform ?? .identity
         self.shouldResolveVideoPreferredTransform = (videoPreferredTransform == nil)
-        self.telemetryLoader = telemetryLoader
+        let usesDefaultTelemetryLoader = (telemetryLoader == nil)
+        self.telemetryLoader = telemetryLoader ?? { try CursorTelemetry.load(from: $0) }
         self.autoZoomDetector = autoZoomDetector
         let resolvedServices = services ?? EditorServiceContainer.live(translationBridge: translationBridge)
         self.services = resolvedServices
@@ -879,8 +971,19 @@ final class EditorCoordinator {
         self.effectiveEndTime = project.videoDuration
         self.timelineMap = TimelineMap(project: project)
         self.timelineMapBuildCount = 1
+        self.cachedZoomSegments = project.zoomSegments
+        self.cachedSpeedMap = project.speedMap
+        self.partitionedLaneEffects = PartitionedLaneEffects(segments: project.effectSegments)
+        self.captionTimeline = CaptionTimeline(cues: project.captions)
+        self.isAudioNormalized = project.normalizeAudio
+
+        var preloadedTelemetry: CursorTelemetryData?
         if let url = project.cursorTelemetryURL, let data = try? CursorTelemetry.load(from: url) {
             self.keystrokeTimeline = KeystrokeTimeline(events: data.keystrokes ?? [])
+            self.keystrokeTimelineRevision = 1
+            if usesDefaultTelemetryLoader {
+                preloadedTelemetry = data
+            }
         }
 
         EditorRenderCacheManager.shared.installIfNeeded()
@@ -940,7 +1043,7 @@ final class EditorCoordinator {
         syncLivePlaybackPitch(at: currentTime, mapper: timelineMap)
         setupTimeObserver()
         setupEndObserver()
-        startInitialTelemetryPipeline()
+        startInitialTelemetryPipeline(preloadedTelemetry: preloadedTelemetry)
         startTimelineMediaLoad()
         if project.audioMix != .default {
             scheduleAudioMixUpdate(immediate: true)
@@ -1285,31 +1388,84 @@ final class EditorCoordinator {
     private func scheduleAutoSave() {
         hasUnsavedChanges = true
         guard persistenceTarget != nil else { return }
+        autoSaveGeneration &+= 1
+        let generation = autoSaveGeneration
         autoSaveTask?.cancel()
         autoSaveTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled else { return }
-            self?.flushPendingProjectSave()
+            guard !Task.isCancelled, let self, !self.isShutDown,
+                  self.autoSaveGeneration == generation,
+                  self.hasUnsavedChanges,
+                  let target = self.persistenceTarget else { return }
+
+            // Freeze an immutable manifest snapshot on @MainActor before writing off-thread.
+            let manifest = self.currentManifest()
+            let saveLock = self.projectSaveGenerationLock
+            let saveError: Error? = await Task.detached(priority: .utility) { () -> Error? in
+                saveLock.withLock { latestGen in
+                    guard generation >= latestGen else { return nil }
+                    latestGen = generation
+                    do {
+                        switch target {
+                        case .historyManifest(let url):
+                            try CapsoProjectBundle.saveManifest(manifest, to: url)
+                        case .projectBundle(let url):
+                            try CapsoProjectBundle.saveBundle(manifest, to: url)
+                        }
+                        return nil
+                    } catch {
+                        return error
+                    }
+                }
+            }.value
+
+            guard !Task.isCancelled, !self.isShutDown, self.autoSaveGeneration == generation else { return }
+            if let saveError {
+                NSLog("[Capso] Failed to save project: %@", String(describing: saveError))
+                self.saveStatusTask?.cancel()
+                self.saveStatusTask = nil
+                self.projectSaveStatusText = String(localized: "Failed to Save Project")
+            } else {
+                self.hasUnsavedChanges = false
+                if self.saveStatusTask == nil { self.projectSaveStatusText = nil }
+            }
         }
     }
 
     /// Writes unsaved edits now. Returns `false` if they couldn't be written.
     @discardableResult
     func flushPendingProjectSave() -> Bool {
+        autoSaveGeneration &+= 1
+        let flushGeneration = autoSaveGeneration
         autoSaveTask?.cancel()
         autoSaveTask = nil
-        guard hasUnsavedChanges, let persistenceTarget else { return true }
-        do {
-            switch persistenceTarget {
-            case .historyManifest(let url):
-                try CapsoProjectBundle.saveManifest(currentManifest(), to: url)
-            case .projectBundle(let url):
-                try CapsoProjectBundle.saveBundle(currentManifest(), to: url)
+        guard hasUnsavedChanges, let persistenceTarget else {
+            projectSaveGenerationLock.withLock { latestGen in
+                latestGen = max(latestGen, flushGeneration)
             }
+            return true
+        }
+        let manifest = currentManifest()
+        let saveResult: Result<Void, Error> = projectSaveGenerationLock.withLock { latestGen in
+            latestGen = max(latestGen, flushGeneration)
+            do {
+                switch persistenceTarget {
+                case .historyManifest(let url):
+                    try CapsoProjectBundle.saveManifest(manifest, to: url)
+                case .projectBundle(let url):
+                    try CapsoProjectBundle.saveBundle(manifest, to: url)
+                }
+                return .success(())
+            } catch {
+                return .failure(error)
+            }
+        }
+        switch saveResult {
+        case .success:
             hasUnsavedChanges = false
             if saveStatusTask == nil { projectSaveStatusText = nil }
             return true
-        } catch {
+        case .failure(let error):
             NSLog("[Capso] Failed to save project: %@", String(describing: error))
             saveStatusTask?.cancel()
             saveStatusTask = nil
@@ -1424,13 +1580,22 @@ final class EditorCoordinator {
     private(set) var waveformData: AudioWaveformData = .empty
     private(set) var normalizationPlan: AudioNormalizationPlan = .identity
     private(set) var isAnalyzingNormalization: Bool = false
+    private(set) var isAudioNormalized: Bool = false
+    /// Cached mixed waveform amplitudes, recomputed only when waveform data,
+    /// audio track mix, or normalization changes.
+    private(set) var displayedWaveformAmplitudes: [Float] = []
     @ObservationIgnored nonisolated(unsafe) private var sourcePropertiesTask: Task<Void, Never>?
     @ObservationIgnored nonisolated(unsafe) private var waveformTask: Task<Void, Never>?
     @ObservationIgnored nonisolated(unsafe) private var normalizationTask: Task<Void, Never>?
 
-    /// The waveform as it sounds with the current mix, 0–1.
-    var displayedWaveformAmplitudes: [Float] {
-        waveformData.mixedAmplitudes(
+    private func refreshDisplayedWaveformAmplitudes() {
+        guard !waveformData.isEmpty else {
+            if !displayedWaveformAmplitudes.isEmpty {
+                displayedWaveformAmplitudes = []
+            }
+            return
+        }
+        displayedWaveformAmplitudes = waveformData.mixedAmplitudes(
             audioTracks: project.audioTracks,
             gain: project.normalizeAudio ? normalizationPlan.linearGain : 1,
             applyLimiter: project.normalizeAudio
@@ -1443,8 +1608,9 @@ final class EditorCoordinator {
         waveformTask = Task { [weak self] in
             do {
                 let data = try await AudioWaveformExtractor.extract(from: url, bucketCount: 240)
-                guard !Task.isCancelled else { return }
-                self?.waveformData = data
+                guard !Task.isCancelled, let self else { return }
+                self.waveformData = data
+                self.refreshDisplayedWaveformAmplitudes()
             } catch {
                 guard !Task.isCancelled else { return }
                 NSLog("[Capso] Failed to read the waveform: %@", String(describing: error))
@@ -1478,6 +1644,7 @@ final class EditorCoordinator {
             guard !Task.isCancelled, let self else { return }
             normalizationPlan = plan
             isAnalyzingNormalization = false
+            refreshDisplayedWaveformAmplitudes()
             applyAudioMixToPlayer()
         }
     }
@@ -1626,7 +1793,7 @@ final class EditorCoordinator {
                 let mapper = self.timelineMap
                 let params = mapper.playbackParameters(at: capturedTime)
                 self.syncLivePlaybackPitch(at: capturedTime, mapper: mapper, precomputedParams: params)
-                let effectSpeed = self.project.speedMap.speed(atSourceTime: capturedTime)
+                let effectSpeed = self.cachedSpeedMap.speed(atSourceTime: capturedTime)
                 let effectiveRate = Float(abs(params.rate - 1.0) > 1e-6 ? params.rate : effectSpeed.rate)
                 self.player.isMuted = effectSpeed.muteAudio
                 self.isPlaying = true
@@ -1658,11 +1825,14 @@ final class EditorCoordinator {
     /// Keeps both players at the speed of the part being played. One that stopped by itself
     /// stays stopped. Muting the player leaves the tracks' own mix alone.
     private func applyPlaybackSpeed(at time: TimeInterval, timelineRate: Double = 1.0) {
-        let speed = project.speedMap.speed(atSourceTime: time)
+        let speed = cachedSpeedMap.speed(atSourceTime: time)
         let rate = Float(abs(timelineRate - 1.0) > 1e-6 ? timelineRate : speed.rate)
         if player.isMuted != speed.muteAudio { player.isMuted = speed.muteAudio }
-        for player in [player, cameraPlayer].compactMap({ $0 }) where player.rate != 0 && abs(player.rate - rate) > 0.01 {
+        if player.rate != 0 && abs(player.rate - rate) > 0.01 {
             player.rate = rate
+        }
+        if let cameraPlayer, cameraPlayer.rate != 0 && abs(cameraPlayer.rate - rate) > 0.01 {
+            cameraPlayer.rate = rate
         }
     }
 
@@ -1729,7 +1899,7 @@ final class EditorCoordinator {
 
     /// `currentTime` on the edited timeline, so it never exceeds `project.effectiveDuration`.
     var effectiveCurrentTime: TimeInterval {
-        project.speedMap.effectiveTime(forSourceTime: currentTime)
+        cachedSpeedMap.effectiveTime(forSourceTime: currentTime)
     }
 
     /// Jumps backward or forward by `delta` seconds (`⇧←` / `⇧→`).
@@ -2049,6 +2219,7 @@ final class EditorCoordinator {
             }
         }
         mergedTrimRanges = merged
+        mergedTrimRangesSnapshot = merged
 
         var start: TimeInterval = 0
         var end: TimeInterval = duration
@@ -3354,7 +3525,7 @@ final class EditorCoordinator {
         }
     }
 
-    private func startInitialTelemetryPipeline() {
+    private func startInitialTelemetryPipeline(preloadedTelemetry: CursorTelemetryData? = nil) {
         if telemetryLoadTask != exportTelemetry?.load { telemetryLoadTask?.cancel() }
         if cursorTimelineTask != exportTelemetry?.timeline { cursorTimelineTask?.cancel() }
         if cursorOverlayProviderTask != exportTelemetry?.overlay { cursorOverlayProviderTask?.cancel() }
@@ -3383,8 +3554,15 @@ final class EditorCoordinator {
         let loadGen = telemetryLoadGeneration
         let detachedLoad = Task.detached(priority: .userInitiated) { () -> SortedCursorTelemetry? in
             guard !Task.isCancelled else { return nil }
-            guard let raw = try? loader(url), !raw.events.isEmpty else { return nil }
-            guard !Task.isCancelled else { return nil }
+            let raw: CursorTelemetryData
+            if let preloadedTelemetry {
+                raw = preloadedTelemetry
+            } else if let loaded = try? loader(url) {
+                raw = loaded
+            } else {
+                return nil
+            }
+            guard !raw.events.isEmpty, !Task.isCancelled else { return nil }
             return SortedCursorTelemetry(telemetry: raw)
         }
 
@@ -3673,7 +3851,7 @@ final class EditorCoordinator {
         try await SpeechCaptionGenerator.generate(from: $0, audioTracks: $1)
     }
 
-    var captionTimeline: CaptionTimeline { CaptionTimeline(cues: project.captions) }
+    private(set) var captionTimeline = CaptionTimeline(cues: [])
 
     var hasVisibleCaptions: Bool { project.captionStyle.enabled && !captionTimeline.isEmpty }
 
@@ -4272,10 +4450,70 @@ final class EditorCoordinator {
         let mins = totalTenths / 600
         let secs = (totalTenths % 600) / 10
         let tenths = totalTenths % 10
-        if project.ownsSourceFile, mins >= 60 {
-            return String(format: "%d:%02d:%02d.%d", mins / 60, mins % 60, secs, tenths)
+        let useHours = project.ownsSourceFile && mins >= 60
+        return Self.formatTimeASCII(mins: mins, secs: secs, tenths: tenths, includeHours: useHours)
+    }
+
+    private nonisolated static func formatTimeASCII(
+        mins: Int,
+        secs: Int,
+        tenths: Int,
+        includeHours: Bool
+    ) -> String {
+        let zero: UInt8 = 48 // '0'
+        let colon: UInt8 = 58 // ':'
+        let dot: UInt8 = 46 // '.'
+        return String(unsafeUninitializedCapacity: 24) { buffer in
+            var idx = 0
+            @inline(__always)
+            func writeInt(_ value: Int) {
+                if value < 10 {
+                    buffer[idx] = zero &+ UInt8(value)
+                    idx += 1
+                    return
+                }
+                if value < 100 {
+                    buffer[idx] = zero &+ UInt8(value / 10)
+                    buffer[idx + 1] = zero &+ UInt8(value % 10)
+                    idx += 2
+                    return
+                }
+                var tmp = value
+                let start = idx
+                repeat {
+                    buffer[idx] = zero &+ UInt8(tmp % 10)
+                    idx += 1
+                    tmp /= 10
+                } while tmp > 0
+                var lo = start
+                var hi = idx - 1
+                while lo < hi {
+                    let c = buffer[lo]
+                    buffer[lo] = buffer[hi]
+                    buffer[hi] = c
+                    lo += 1
+                    hi -= 1
+                }
+            }
+
+            if includeHours {
+                writeInt(mins / 60)
+                buffer[idx] = colon
+                idx += 1
+                let remMins = mins % 60
+                buffer[idx] = zero &+ UInt8(remMins / 10)
+                buffer[idx + 1] = zero &+ UInt8(remMins % 10)
+                idx += 2
+            } else {
+                writeInt(mins)
+            }
+            buffer[idx] = colon
+            buffer[idx + 1] = zero &+ UInt8(secs / 10)
+            buffer[idx + 2] = zero &+ UInt8(secs % 10)
+            buffer[idx + 3] = dot
+            buffer[idx + 4] = zero &+ UInt8(tenths)
+            return idx + 5
         }
-        return String(format: "%d:%02d.%d", mins, secs, tenths)
     }
 
     // MARK: - Private
