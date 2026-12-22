@@ -6,10 +6,10 @@
     <description>Open-source screenshot and screen recording for macOS</description>
     <language>en</language>
     <item>
-      <title>Version 1.4.1</title>
-      <pubDate>Sun, 20 Dec 2026 22:06:48 +0000</pubDate>
-      <sparkle:version>78</sparkle:version>
-      <sparkle:shortVersionString>1.4.1</sparkle:shortVersionString>
+      <title>Version 1.4.2</title>
+      <pubDate>Tue, 22 Dec 2026 19:34:20 +0000</pubDate>
+      <sparkle:version>79</sparkle:version>
+      <sparkle:shortVersionString>1.4.2</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
       <description>&lt;style&gt;
   :root { color-scheme: light dark; }
@@ -30,15 +30,21 @@
 &lt;/style&gt;
 &lt;h2&gt;What&amp;#x27;s Changed&lt;/h2&gt;
 &lt;ul&gt;
-&lt;li&gt;feat(preferences,release): add More Apps section, Sparkle HTML release notes, and unify README links by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/488"&gt;#488&lt;/a&gt;
+&lt;li&gt;docs: refresh README copy, v1.4 visuals, hero GIF, and Star History by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/492"&gt;#492&lt;/a&gt;
 &lt;/li&gt;
-&lt;li&gt;feat: add Daydreamer to More Apps, Sparkle appcast, and READMEs by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/490"&gt;#490&lt;/a&gt;
+&lt;li&gt;docs: remove manual co-author line from README by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/493"&gt;#493&lt;/a&gt;
 &lt;/li&gt;
-&lt;li&gt;chore: release 1.4.1 by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/491"&gt;#491&lt;/a&gt;
+&lt;li&gt;docs: refresh README with screenshot-first positioning and v4 visuals by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/494"&gt;#494&lt;/a&gt;
+&lt;/li&gt;
+&lt;li&gt;feat: upload annotated screenshots from the editor and All-in-One by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/497"&gt;#497&lt;/a&gt;
+&lt;/li&gt;
+&lt;li&gt;docs: add Traditional Chinese README by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/499"&gt;#499&lt;/a&gt;
+&lt;/li&gt;
+&lt;li&gt;chore: release 1.4.2 by @lzhgus in &lt;a href="https://github.com/lzhgus/Capso/pull/498"&gt;#498&lt;/a&gt;
 &lt;/li&gt;&lt;/ul&gt;
-&lt;p&gt;&lt;strong&gt;Full Changelog&lt;/strong&gt;: &lt;a href="https://github.com/lzhgus/Capso/compare/v1.4.0...v1.4.1"&gt;https://github.com/lzhgus/Capso/compare/v1.4.0...v1.4.1&lt;/a&gt;&lt;/p&gt;
+&lt;p&gt;&lt;strong&gt;Full Changelog&lt;/strong&gt;: &lt;a href="https://github.com/lzhgus/Capso/compare/v1.4.1...v1.4.2"&gt;https://github.com/lzhgus/Capso/compare/v1.4.1...v1.4.2&lt;/a&gt;&lt;/p&gt;
 &lt;div class="footer"&gt;More native Mac apps by the author: &lt;a href="https://lzhgus.com/app/macquit"&gt;MacQuit&lt;/a&gt; · &lt;a href="https://shiguang.lzhgus.com/"&gt;Shiguang 拾光&lt;/a&gt; · &lt;a href="https://lzhgus.com/app/daydreamer"&gt;Daydreamer&lt;/a&gt; · &lt;a href="https://lzhgus.com/"&gt;lzhgus.com&lt;/a&gt;&lt;/div&gt;</description>
-      <enclosure url="https://github.com/lzhgus/Capso/releases/download/v1.4.1/Capso-1.4.1.dmg" type="application/octet-stream" sparkle:edSignature="1NVMVg6LZBd6yg62dnzxAJQGb2UFrdlr31hTFw7SkNkHNDqvJrfxaElULv4kL1v+eC5qNbLkv/kjeHw/+05gBQ==" length="12060168" />
+      <enclosure url="https://github.com/lzhgus/Capso/releases/download/v1.4.2/Capso-1.4.2.dmg" type="application/octet-stream" sparkle:edSignature="k6slcZYz5nWKt1mGOOhDoo7wGZelGxy7TCd6K1Mu0eVXIk6SYiuZ5GCaFKYRNqEWgeuLtMdWYOWGddFM5dnVCw==" length="12089319" />
     </item>
   </channel>
 </rss>
