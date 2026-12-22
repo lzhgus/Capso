@@ -309,6 +309,79 @@ final class EditorProjectPersistenceTests: XCTestCase {
         XCTAssertEqual(reopenedCoordinator.videoPreferredTransform.d, rotatedTransform.d, accuracy: 0.001)
     }
 
+    func testExportSucceedsFromSavedBundleAfterOriginalMediaAndPreviousBundleAreDeleted() async throws {
+        let origVideo = dir.appendingPathComponent("orig.mov")
+        let origCamera = dir.appendingPathComponent("orig-camera.mov")
+        let origSticker = dir.appendingPathComponent("orig-sticker.png")
+        let vFixture = try await DualAudioFixture.make(audioTrackCount: 0, durationSeconds: 1, width: 160, height: 120)
+        let cFixture = try await DualAudioFixture.make(audioTrackCount: 0, durationSeconds: 1, width: 160, height: 120)
+        try FileManager.default.moveItem(at: vFixture, to: origVideo)
+        try FileManager.default.moveItem(at: cFixture, to: origCamera)
+        let img = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { rect in
+            NSColor.systemRed.setFill()
+            rect.fill()
+            return true
+        }
+        let pngData = try XCTUnwrap(
+            img.tiffRepresentation
+                .flatMap(NSBitmapImageRep.init(data:))
+                .flatMap { $0.representation(using: .png, properties: [:]) }
+        )
+        try pngData.write(to: origSticker)
+
+        let stickerID = UUID()
+        var proj = RecordingProject(
+            sourceVideoURL: origVideo,
+            cameraVideoURL: origCamera,
+            showsCursor: false,
+            videoDuration: 1,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120),
+            backgroundStyle: BackgroundStyle(enabled: false),
+            cameraOverlay: CameraOverlayStyle(enabled: true),
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000)
+        )
+        proj.effectSegments = [
+            RecordingEffectSegment(
+                id: stickerID,
+                startTime: 0,
+                endTime: 1,
+                payload: .sticker(StickerEffectPayload(assetIdentifier: "", customImagePath: origSticker.path))
+            ),
+        ]
+        let coordinator = EditorCoordinator(project: proj, outputFormat: .mp4)
+        defer { coordinator.closeEditor() }
+
+        let firstBundle = dir.appendingPathComponent("First.capso")
+        let secondBundle = dir.appendingPathComponent("Second.capso")
+        try coordinator.saveProjectBundle(to: firstBundle)
+        try coordinator.saveProjectBundle(to: secondBundle)
+
+        // Delete original media, external sticker, AND first bundle while editor remains open.
+        try FileManager.default.removeItem(at: origVideo)
+        try FileManager.default.removeItem(at: origCamera)
+        try FileManager.default.removeItem(at: origSticker)
+        try FileManager.default.removeItem(at: firstBundle)
+
+        XCTAssertTrue(coordinator.project.sourceVideoURL.path.hasPrefix(secondBundle.path))
+        XCTAssertTrue(try XCTUnwrap(coordinator.project.cameraVideoURL).path.hasPrefix(secondBundle.path))
+        if case .sticker(let payload) = coordinator.project.effectSegments.first?.payload {
+            XCTAssertTrue(try XCTUnwrap(payload.customImagePath).hasPrefix(secondBundle.path))
+        } else {
+            XCTFail("Expected sticker segment")
+        }
+
+        let exportedMP4 = dir.appendingPathComponent("exported.mp4")
+        let resultURL = try await coordinator.exportVideo(
+            format: .mp4,
+            quality: .maximum,
+            destination: exportedMP4
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: resultURL.path))
+        let attrs = try FileManager.default.attributesOfItem(atPath: resultURL.path)
+        XCTAssertGreaterThan((attrs[.size] as? Int) ?? 0, 0)
+    }
+
     func testDeletedBundleIsNotRecreatedButCanBeSavedAgain() throws {
         let coordinator = makeCoordinator()
         let bundle = dir.appendingPathComponent("Demo.capso")

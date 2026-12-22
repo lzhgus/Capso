@@ -564,9 +564,12 @@ final class EditorCoordinator {
     @ObservationIgnored private var suppressAutoSave = false
     @ObservationIgnored private var autoSaveTask: Task<Void, Never>?
     @ObservationIgnored private var saveStatusTask: Task<Void, Never>?
-    /// The current package's own media. The player keeps using `project.sourceVideoURL`,
-    /// which still points at the original after saving as a new package.
+    /// Original media URLs passed to `init`, preserved as fallback if a saved bundle is
+    /// later deleted externally while the editor is still open.
+    @ObservationIgnored private let originalMedia: (videoURL: URL, cursorURL: URL?, cameraURL: URL?)
+    /// The current package's own media, plus any bundled custom sticker image paths keyed by segment ID.
     @ObservationIgnored private var bundleMedia: (videoURL: URL, cursorURL: URL?, cameraURL: URL?)?
+    @ObservationIgnored private var bundledStickerPaths: [UUID: String] = [:]
 
     var projectBundleURL: URL? {
         guard case .projectBundle(let url) = persistenceTarget else { return nil }
@@ -849,8 +852,10 @@ final class EditorCoordinator {
         self.exportCodec = exportCodec ?? initialCodec ?? AppSettings().recordingVideoCodec
         self.exportQuality = initialQuality
         self.persistenceTarget = persistenceTarget
+        self.originalMedia = (project.sourceVideoURL, project.cursorTelemetryURL, project.cameraVideoURL)
         if case .projectBundle = persistenceTarget {
             self.bundleMedia = (project.sourceVideoURL, project.cursorTelemetryURL, project.cameraVideoURL)
+            self.bundledStickerPaths = Self.extractStickerPaths(from: project)
         }
         self.videoPreferredTransform = videoPreferredTransform ?? .identity
         self.shouldResolveVideoPreferredTransform = (videoPreferredTransform == nil)
@@ -1211,6 +1216,53 @@ final class EditorCoordinator {
 
     // MARK: - Project Persistence
 
+    private static func extractStickerPaths(from project: RecordingProject) -> [UUID: String] {
+        var result: [UUID: String] = [:]
+        for segment in project.effectSegments {
+            if case .sticker(let payload) = segment.payload,
+               let path = payload.customImagePath?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !path.isEmpty {
+                result[segment.id] = path
+            }
+        }
+        return result
+    }
+
+    private func rebindProjectToLiveMedia(_ target: RecordingProject) -> RecordingProject {
+        var rebound = target
+        let fm = FileManager.default
+        if let bundleMedia {
+            if fm.fileExists(atPath: bundleMedia.videoURL.path) {
+                rebound.sourceVideoURL = bundleMedia.videoURL
+            } else if !fm.fileExists(atPath: rebound.sourceVideoURL.path),
+                      fm.fileExists(atPath: originalMedia.videoURL.path) {
+                rebound.sourceVideoURL = originalMedia.videoURL
+            }
+            if let cursor = bundleMedia.cursorURL, fm.fileExists(atPath: cursor.path) {
+                rebound.cursorTelemetryURL = cursor
+            }
+            if let camera = bundleMedia.cameraURL, fm.fileExists(atPath: camera.path) {
+                rebound.cameraVideoURL = camera
+            }
+        }
+        if !bundledStickerPaths.isEmpty {
+            for index in rebound.effectSegments.indices {
+                let id = rebound.effectSegments[index].id
+                guard case .sticker(var payload) = rebound.effectSegments[index].payload,
+                      let bundledPath = bundledStickerPaths[id],
+                      fm.fileExists(atPath: bundledPath) else {
+                    continue
+                }
+                let currentPath = payload.customImagePath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if currentPath.isEmpty || !fm.fileExists(atPath: currentPath) || currentPath == bundledPath {
+                    payload.customImagePath = bundledPath
+                    rebound.effectSegments[index].payload = .sticker(payload)
+                }
+            }
+        }
+        return rebound
+    }
+
     func currentManifest() -> CapsoProjectManifest {
         var manifest = CapsoProjectManifest(
             outputFormat: outputFormat.fileExtension,
@@ -1272,13 +1324,55 @@ final class EditorCoordinator {
 
         var manifest = currentManifest()
         if !FileManager.default.fileExists(atPath: manifest.project.sourceVideoURL.path) {
-            // The current package was moved or deleted; the original may still be there.
+            // The current package was moved or deleted; the original media may still be there.
             manifest.project = project
+            if !FileManager.default.fileExists(atPath: manifest.project.sourceVideoURL.path),
+               FileManager.default.fileExists(atPath: originalMedia.videoURL.path) {
+                manifest.project.sourceVideoURL = originalMedia.videoURL
+                manifest.project.cursorTelemetryURL = originalMedia.cursorURL
+                manifest.project.cameraVideoURL = originalMedia.cameraURL
+            }
         }
         try CapsoProjectBundle.saveBundle(manifest, to: url)
         let saved = try CapsoProjectBundle.loadBundle(at: url)
 
-        bundleMedia = (saved.project.sourceVideoURL, saved.project.cursorTelemetryURL, saved.project.cameraVideoURL)
+        let newBundleMedia = (
+            videoURL: saved.project.sourceVideoURL,
+            cursorURL: saved.project.cursorTelemetryURL,
+            cameraURL: saved.project.cameraVideoURL
+        )
+        let newStickerPaths = Self.extractStickerPaths(from: saved.project)
+        bundleMedia = newBundleMedia
+        bundledStickerPaths = newStickerPaths
+
+        // Rebind live project URLs to the newly saved package (without altering ownsSourceFile
+        // or dirtying save/undo state) so subsequent exports and sticker rendering keep working
+        // even if the original media or previous bundle is removed.
+        var rebound = project
+        rebound.sourceVideoURL = newBundleMedia.videoURL
+        if let cursorURL = newBundleMedia.cursorURL {
+            rebound.cursorTelemetryURL = cursorURL
+        }
+        if let cameraURL = newBundleMedia.cameraURL {
+            rebound.cameraVideoURL = cameraURL
+        }
+        for index in rebound.effectSegments.indices {
+            let id = rebound.effectSegments[index].id
+            guard case .sticker(var payload) = rebound.effectSegments[index].payload,
+                  let bundledPath = newStickerPaths[id] else {
+                continue
+            }
+            payload.customImagePath = bundledPath
+            rebound.effectSegments[index].payload = .sticker(payload)
+        }
+        if rebound != project {
+            let previousDirtySinceSave = isProjectDirtySinceSave
+            suppressAutoSave = true
+            project = rebound
+            suppressAutoSave = false
+            isProjectDirtySinceSave = previousDirtySinceSave
+        }
+
         persistenceTarget = .projectBundle(url)
         hasUnsavedChanges = false
         showSavedStatus()
@@ -3802,12 +3896,15 @@ final class EditorCoordinator {
         copyToClipboard: ((URL) -> Bool)? = nil
     ) async throws -> URL {
         flushPendingProjectSave()
-        let exportedProject = project
+        let projectSnapshot = project
+        let exportedProject = rebindProjectToLiveMedia(projectSnapshot)
         if exportedProject.ownsSourceFile {
             lastExportBanner = nil
             // Closing the editor removes its temporary recording. Saving over
             // that file would also delete the user's completed export.
-            guard destination.resolvingSymlinksInPath() != exportedProject.sourceVideoURL.resolvingSymlinksInPath() else {
+            let resolvedDest = destination.resolvingSymlinksInPath()
+            guard resolvedDest != exportedProject.sourceVideoURL.resolvingSymlinksInPath(),
+                  resolvedDest != originalMedia.videoURL.resolvingSymlinksInPath() else {
                 throw CocoaError(.fileWriteFileExists)
             }
         }
@@ -3870,8 +3967,8 @@ final class EditorCoordinator {
                     }
                     throw EditorServiceError.recordingExportChanged
                 }
-                savedRecording = (exportedProject, destination, file)
-                isProjectDirtySinceSave = (exportedProject != project)
+                savedRecording = (projectSnapshot, destination, file)
+                isProjectDirtySinceSave = (projectSnapshot != project)
             }
             lastExportBanner = ExportCompletionBanner(
                 url: exportedURL,
