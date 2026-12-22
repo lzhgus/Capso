@@ -575,7 +575,7 @@ public enum CompositorExporter {
         let captionStyle: CaptionStyle
 
         var hasTimedOverlays: Bool {
-            keystrokeTimeline != nil || captionTimeline != nil
+            keystrokeTimeline != nil || captionTimeline != nil || (camera != nil && cameraOverlay.enabled)
         }
 
         static let none = ForkOverlayInputs(
@@ -699,7 +699,8 @@ public enum CompositorExporter {
         } else {
             outSize = VideoCodecSettings.targetSize(for: compositor.outputSize, quality: .maximum)
         }
-        let fps = max(1, Int32(built.nominalFrameRate.rounded()))
+        let baseFPS = max(1, Int32(built.nominalFrameRate.rounded()))
+        let fps = useIndependentFrameTiming ? max(30, baseFPS) : baseFPS
         let frameDuration = frameDurationOverride ?? CMTime(value: 1, timescale: CMTimeScale(fps))
         let frameDurationSec = frameDuration.seconds > 0 ? frameDuration.seconds : (1.0 / Double(fps))
         let ciContextBox = UncheckedSendableBox(makeExportCIContext())
@@ -2159,9 +2160,11 @@ struct FrameEffects: Sendable {
         self.captionStyle = captionStyle
     }
 
-    /// Keystrokes and captions come and go while the screen is still, when a recording has no
-    /// frames to draw them on.
-    private var hasTimedOverlays: Bool { keystrokeTimeline != nil || captionTimeline != nil }
+    /// Keystrokes, captions, and the camera feed change while the screen is still, when a recording
+    /// has no frames to draw them on.
+    private var hasTimedOverlays: Bool {
+        keystrokeTimeline != nil || captionTimeline != nil || (camera != nil && cameraOverlay.enabled)
+    }
 
     private func rendersAtFixedRate(_ timeline: CompositionTimeline) -> Bool {
         timeline.hasSpeedChanges || hasTimedOverlays

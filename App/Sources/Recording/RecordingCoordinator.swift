@@ -910,7 +910,10 @@ final class RecordingCoordinator {
         let cameraEnabled = !isCameraOnly && request.cameraEnabled
         // Editor flow renders cursor, camera, and keystrokes non-destructively from sidecar data,
         // so keep them out of the raw capture. Quick-preview/save records them directly into the video.
-        let rendersOverlaysInEditor = !isCameraOnly && request.completion == .edit
+        let rendersOverlaysInEditor = Self.shouldRenderOverlaysInEditor(
+            isCameraOnly: isCameraOnly,
+            completion: request.completion
+        )
         var config = RecordingConfig(
             target: selectedTarget ?? .displayArea(displayID: selectedDisplayID, rect: selectedRect),
             profile: request.profile,
@@ -956,14 +959,16 @@ final class RecordingCoordinator {
                 if !self.beginRecordingStartup(
                     config: config,
                     cameraEnabled: cameraEnabled,
-                    keyPressOverlayReady: keyPressOverlayReady
+                    keyPressOverlayReady: keyPressOverlayReady,
+                    rendersOverlaysInEditor: rendersOverlaysInEditor
                 ) { self.restorePreviousRecording() }
             }
         } else {
             handedOffToStartupTask = beginRecordingStartup(
                 config: config,
                 cameraEnabled: cameraEnabled,
-                keyPressOverlayReady: keyPressOverlayReady
+                keyPressOverlayReady: keyPressOverlayReady,
+                rendersOverlaysInEditor: rendersOverlaysInEditor
             )
         }
     }
@@ -972,7 +977,8 @@ final class RecordingCoordinator {
     private func beginRecordingStartup(
         config: RecordingConfig,
         cameraEnabled: Bool,
-        keyPressOverlayReady: Bool
+        keyPressOverlayReady: Bool,
+        rendersOverlaysInEditor: Bool
     ) -> Bool {
         guard recordingStartupTask == nil, recorder.state == .idle else { return false }
 
@@ -1007,7 +1013,7 @@ final class RecordingCoordinator {
                     self.borderWindow?.displayIfNeeded()
                 }
                 let keystrokePolicy = Self.keystrokeCapturePolicy(
-                    openEditorAfterRecording: config.cameraVideoURL != nil || (!isCameraOnly && !config.showCursor)
+                    openEditorAfterRecording: rendersOverlaysInEditor
                 )
                 if !isCameraOnly {
                     // Started first so they are listening when the first frame sets their zero point.
@@ -2237,6 +2243,15 @@ final class RecordingCoordinator {
         }
 
         return showInputMonitoringNeededAlert(permissions: permissions)
+    }
+
+    /// Whether non-destructive overlays (cursor, camera, keystrokes) will be rendered in the editor
+    /// instead of burned directly into the raw recording.
+    nonisolated static func shouldRenderOverlaysInEditor(
+        isCameraOnly: Bool,
+        completion: RecordingCompletion
+    ) -> Bool {
+        !isCameraOnly && completion == .edit
     }
 
     /// Keeps HUD exclusion and telemetry capture in lockstep so keystrokes are never both

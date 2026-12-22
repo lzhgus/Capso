@@ -122,11 +122,39 @@ final class EditorKeystrokeOverlayTests: XCTestCase {
     }
 
     func testQuickPreviewNeverRecordsDuplicateKeystrokes() {
-        let quickPreview = RecordingCoordinator.keystrokeCapturePolicy(openEditorAfterRecording: false)
+        let quickPreview = RecordingCoordinator.keystrokeCapturePolicy(
+            openEditorAfterRecording: RecordingCoordinator.shouldRenderOverlaysInEditor(
+                isCameraOnly: false,
+                completion: .preview
+            )
+        )
         XCTAssertFalse(quickPreview.excludeHUDFromCapture)
         XCTAssertFalse(quickPreview.recordTelemetry)
 
-        let editorFlow = RecordingCoordinator.keystrokeCapturePolicy(openEditorAfterRecording: true)
+        let directSave = RecordingCoordinator.keystrokeCapturePolicy(
+            openEditorAfterRecording: RecordingCoordinator.shouldRenderOverlaysInEditor(
+                isCameraOnly: false,
+                completion: .save
+            )
+        )
+        XCTAssertFalse(directSave.excludeHUDFromCapture)
+        XCTAssertFalse(directSave.recordTelemetry)
+
+        let cameraOnlyEditor = RecordingCoordinator.keystrokeCapturePolicy(
+            openEditorAfterRecording: RecordingCoordinator.shouldRenderOverlaysInEditor(
+                isCameraOnly: true,
+                completion: .edit
+            )
+        )
+        XCTAssertFalse(cameraOnlyEditor.excludeHUDFromCapture)
+        XCTAssertFalse(cameraOnlyEditor.recordTelemetry)
+
+        let editorFlow = RecordingCoordinator.keystrokeCapturePolicy(
+            openEditorAfterRecording: RecordingCoordinator.shouldRenderOverlaysInEditor(
+                isCameraOnly: false,
+                completion: .edit
+            )
+        )
         XCTAssertTrue(editorFlow.excludeHUDFromCapture)
         XCTAssertTrue(editorFlow.recordTelemetry)
 

@@ -88,6 +88,9 @@ final class EditorCoordinator {
             if isSubtitleTextOnlyMutation {
                 subtitleCuesRevision &+= 1
                 subtitleTextRevision &+= 1
+                if !suppressAutoSave {
+                    scheduleAutoSave()
+                }
                 return
             }
 

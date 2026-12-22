@@ -303,6 +303,27 @@ struct CameraTrackExportTests {
         #expect(abs(try await duration(of: result) - 2) < 0.05)
         #expect(isGreen(try await colors(in: result, at: 1).camera))
     }
+
+    @Test("Camera overlay animates between sparse screen frames on normal-speed MP4 export")
+    func cameraAnimatesOnSparseScreenRecording() async throws {
+        // Screen recording only emits frames at t=0 and t=1.9s (idle screen), while the
+        // camera switches from red to blue at t=1.0s.
+        let screen = try await DualAudioFixture.make(
+            audioTrackCount: 0, durationSeconds: 2, width: 320, height: 240, frameTimes: [0, 1.9]
+        ) { _ in (0, 1, 0) }
+        let camera = try await DualAudioFixture.make(
+            audioTrackCount: 0, durationSeconds: 2, width: 160, height: 120
+        ) { $0 < 1 ? (1, 0, 0) : (0, 0, 1) }
+        defer { [screen, camera].forEach { try? FileManager.default.removeItem(at: $0) } }
+
+        let result = try await export(project(source: screen, camera: camera), as: .mp4)
+        defer { try? FileManager.default.removeItem(at: result) }
+
+        let early = try await colors(in: result, at: 0.4).camera
+        let middle = try await colors(in: result, at: 1.3).camera
+        #expect(isRed(early), "Expected red camera at 0.4s, got \(early)")
+        #expect(isBlue(middle), "Expected blue camera at 1.3s between sparse screen frames, got \(middle)")
+    }
 }
 
 @Suite("CameraFrameSampler", .serialized)

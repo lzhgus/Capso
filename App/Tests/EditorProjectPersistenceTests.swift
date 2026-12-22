@@ -239,6 +239,29 @@ final class EditorProjectPersistenceTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: bundleCamera.path))
     }
 
+    func testSubtitleTextOnlyEditFlushesToProjectBundleOnClose() throws {
+        let cue = SubtitleCue(startTime: 0.5, endTime: 2.0, primaryText: "Hello", secondaryText: "你好")
+        let initial = makeCoordinator()
+        initial.project.subtitleCues = [cue]
+        let bundle = dir.appendingPathComponent("Subtitles.capso")
+        try initial.saveProjectBundle(to: bundle)
+
+        let loaded = try CapsoProjectBundle.loadBundle(at: bundle)
+        let reopened = EditorCoordinator(
+            project: loaded.project,
+            outputFormat: .mp4,
+            persistenceTarget: .projectBundle(bundle)
+        )
+        defer { reopened.closeEditor() }
+
+        reopened.updateSubtitleCueText(id: cue.id, primaryText: "Updated", secondaryText: .some("已更新"))
+        reopened.flushPendingProjectSave()
+
+        let reloaded = try CapsoProjectBundle.loadBundle(at: bundle)
+        XCTAssertEqual(reloaded.project.subtitleCues.first?.primaryText, "Updated")
+        XCTAssertEqual(reloaded.project.subtitleCues.first?.secondaryText, "已更新")
+    }
+
     func testDeletedBundleIsNotRecreatedButCanBeSavedAgain() throws {
         let coordinator = makeCoordinator()
         let bundle = dir.appendingPathComponent("Demo.capso")
