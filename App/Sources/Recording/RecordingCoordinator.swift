@@ -1816,7 +1816,7 @@ final class RecordingCoordinator {
         quality: ExportQuality,
         codec: VideoCodec,
         persistenceTarget: EditorCoordinator.ProjectPersistenceTarget?,
-        videoPreferredTransform: CGAffineTransform = .identity,
+        videoPreferredTransform: CGAffineTransform? = nil,
         on screen: NSScreen? = nil
     ) {
         let coordinator = EditorCoordinator(

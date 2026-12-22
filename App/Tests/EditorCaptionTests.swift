@@ -338,6 +338,43 @@ final class EditorCaptionTests: XCTestCase {
         XCTAssertEqual(coordinator.project.captions.count, 4)
     }
 
+    func testExportedTimesFollowLegacySpeedAndFreezeSegments() throws {
+        let coordinator = makeCoordinator(captions: [
+            CaptionCue(startTime: 0.5, endTime: 1.5, text: "Before"),
+            CaptionCue(startTime: 2.5, endTime: 3.5, text: "After freeze"),
+            CaptionCue(startTime: 4.0, endTime: 6.0, text: "Legacy fast"),
+            CaptionCue(startTime: 6.5, endTime: 7.5, text: "Tail"),
+        ])
+        coordinator.project.freezeFrameSegments = [
+            FreezeFrameSegment(sourceTime: 2.0, duration: 2.0),
+        ]
+        coordinator.project.speedSegments = [
+            SpeedSegment(startTime: 4.0, endTime: 6.0, rate: 2.0),
+        ]
+
+        let url = dir.appendingPathComponent("legacy-timing.srt")
+        try coordinator.exportSubtitles(to: url, format: .srt)
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), """
+        1
+        00:00:00,500 --> 00:00:01,500
+        Before
+
+        2
+        00:00:04,500 --> 00:00:05,500
+        After freeze
+
+        3
+        00:00:06,000 --> 00:00:07,000
+        Legacy fast
+
+        4
+        00:00:07,500 --> 00:00:08,500
+        Tail
+
+
+        """)
+    }
+
     func testBundlesKeepCaptionsAndTheirStyle() throws {
         let coordinator = makeCoordinator(captions: cues)
         let style = CaptionStyle(enabled: false, position: .top, size: .small, appearance: .light)

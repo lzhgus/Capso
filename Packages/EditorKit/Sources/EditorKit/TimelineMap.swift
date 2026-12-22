@@ -574,6 +574,34 @@ public struct TimelineMap: Sendable, Equatable {
         return remapped
     }
 
+    /// Remaps caption cues from source video time into exported timeline time, honoring
+    /// trims, speed segments, and freeze-frame holds identically to video export.
+    public func remapCaptionCues(_ cues: [CaptionCue]) -> [CaptionCue] {
+        guard !slices.isEmpty, !cues.isEmpty else { return [] }
+
+        var remapped: [CaptionCue] = []
+        remapped.reserveCapacity(cues.count)
+        var sliceCursor = 0
+
+        for cue in cues {
+            guard cue.isShowable,
+                  let mapped = remapSourceInterval(
+                      start: cue.startTime,
+                      end: cue.endTime,
+                      sliceCursor: &sliceCursor
+                  ),
+                  mapped.end - mapped.start >= 0.001 else {
+                continue
+            }
+            var copy = cue
+            copy.startTime = mapped.start
+            copy.endTime = mapped.end
+            remapped.append(copy)
+        }
+
+        return remapped.sorted { $0.startTime < $1.startTime }
+    }
+
     private func firstCandidateSliceIndex(forSourceStart start: TimeInterval) -> Int {
         // Binary search for the first slice whose sourceEnd >= start - epsilon.
         // `slices` are ordered monotonically by sourceStart and sourceEnd.

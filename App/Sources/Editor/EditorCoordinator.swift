@@ -3153,9 +3153,19 @@ final class EditorCoordinator {
         }
     }
 
+    private func exportTimelineMap(fallbackDuration: TimeInterval = 0) -> TimelineMap {
+        let sourceDuration = project.videoDuration > 0 ? project.videoDuration : fallbackDuration
+        return TimelineMap(
+            sourceDuration: max(0, sourceDuration),
+            trimRegions: project.trimRegions,
+            speedSegments: CompositorExporter.mergedForkSpeedSegments(for: project),
+            freezeFrames: project.freezeFrameSegments
+        )
+    }
+
     func exportSRT(to url: URL) throws {
         let cuesToExport = project.videoDuration > 0
-            ? timelineMap.remapSubtitleCues(project.subtitleCues)
+            ? exportTimelineMap().remapSubtitleCues(project.subtitleCues)
             : project.subtitleCues
         let serialized = SRTCodec.serialize(
             cuesToExport,
@@ -3625,10 +3635,11 @@ final class EditorCoordinator {
         }
     }
 
-    /// The times match the exported video, with its cuts and speed changes.
+    /// The times match the exported video, with its cuts, speed changes, and freeze frames.
     func exportSubtitles(to url: URL, format: SubtitleFormat) throws {
         do {
-            let cues = SubtitleFileCodec.remapForExport(project.captions, speedMap: project.speedMap)
+            let maxCueEnd = project.captions.map(\.endTime).max() ?? 0
+            let cues = exportTimelineMap(fallbackDuration: maxCueEnd).remapCaptionCues(project.captions)
             try Data(SubtitleFileCodec.serialize(cues, format: format).utf8).write(to: url, options: .atomic)
             captionStatusMessage = nil
         } catch {

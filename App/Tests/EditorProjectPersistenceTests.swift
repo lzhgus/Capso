@@ -262,6 +262,53 @@ final class EditorProjectPersistenceTests: XCTestCase {
         XCTAssertEqual(reloaded.project.subtitleCues.first?.secondaryText, "已更新")
     }
 
+    func testReopenedRotatedProjectBundleResolvesPreferredTransform() async throws {
+        let rotatedTransform = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 120, ty: 0)
+        let fixture = try await DualAudioFixture.make(
+            audioTrackCount: 0,
+            durationSeconds: 1,
+            width: 160,
+            height: 120,
+            transform: rotatedTransform
+        )
+        let rotatedVideo = dir.appendingPathComponent("rotated.mov")
+        try FileManager.default.moveItem(at: fixture, to: rotatedVideo)
+
+        let initial = EditorCoordinator(
+            project: RecordingProject(
+                sourceVideoURL: rotatedVideo,
+                showsCursor: false,
+                videoDuration: 1,
+                videoSize: CGSize(width: 120, height: 160),
+                recordingAreaSize: CGSize(width: 120, height: 160),
+                backgroundStyle: BackgroundStyle(enabled: false),
+                createdAt: Date(timeIntervalSince1970: 1_700_000_000)
+            ),
+            outputFormat: .mp4,
+            videoPreferredTransform: rotatedTransform
+        )
+        defer { initial.closeEditor() }
+
+        let bundle = dir.appendingPathComponent("Rotated.capso")
+        try initial.saveProjectBundle(to: bundle)
+
+        let suite = "EditorProjectPersistenceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+
+        let recordingCoordinator = RecordingCoordinator(settings: AppSettings(defaults: defaults))
+        recordingCoordinator.openProjectBundle(at: bundle)
+        let reopenedCoordinator = try XCTUnwrap(recordingCoordinator.editorCoordinator)
+        let reopenedWindow = try XCTUnwrap(recordingCoordinator.editorWindow)
+        defer { reopenedWindow.close() }
+
+        try await waitUntil { reopenedCoordinator.videoPreferredTransform != .identity }
+        XCTAssertEqual(reopenedCoordinator.videoPreferredTransform.a, rotatedTransform.a, accuracy: 0.001)
+        XCTAssertEqual(reopenedCoordinator.videoPreferredTransform.b, rotatedTransform.b, accuracy: 0.001)
+        XCTAssertEqual(reopenedCoordinator.videoPreferredTransform.c, rotatedTransform.c, accuracy: 0.001)
+        XCTAssertEqual(reopenedCoordinator.videoPreferredTransform.d, rotatedTransform.d, accuracy: 0.001)
+    }
+
     func testDeletedBundleIsNotRecreatedButCanBeSavedAgain() throws {
         let coordinator = makeCoordinator()
         let bundle = dir.appendingPathComponent("Demo.capso")
