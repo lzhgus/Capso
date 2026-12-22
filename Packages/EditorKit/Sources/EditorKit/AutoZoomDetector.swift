@@ -99,80 +99,233 @@ public enum AutoZoomDetector {
         sortedEvents: [CursorEvent],
         duration: TimeInterval
     ) -> [ZoomSegment] {
-        guard duration > 0 else { return [] }
+        guard duration > 0, !sortedEvents.isEmpty else { return [] }
 
-        // Step A: build candidates (single partition pass over pre-sorted events)
-        var clickEvents: [CursorEvent] = []
-        var nonKeyEvents: [CursorEvent] = []
-        var keyEvents: [CursorEvent] = []
-        nonKeyEvents.reserveCapacity(sortedEvents.count)
+        // Step A: single-pass fused extraction of click bursts, typing runs, and dense + sparse dwells
+        // directly from `sortedEvents` with zero intermediate event-copy arrays.
+        let clickBurstRadiusSq = clickBurstRadius * clickBurstRadius
+        let dwellMoveThresholdSq = dwellMoveThreshold * dwellMoveThreshold
+
+        var clickCandidates: [Candidate] = []
+        var typingCandidates: [Candidate] = []
+        var dwellCandidates: [Candidate] = []
+
+        // Click burst streaming state
+        var hasClickBurst = false
+        var burstFirstTime: TimeInterval = 0
+        var burstLastTime: TimeInterval = 0
+        var burstLastX: Double = 0
+        var burstLastY: Double = 0
+        var burstSumX: Double = 0
+        var burstSumY: Double = 0
+        var burstCount: Int = 0
+        var burstScore: Double = 0
+
+        @inline(__always)
+        func flushClickBurst() {
+            guard hasClickBurst else { return }
+            if burstCount == 1 {
+                clickCandidates.append(Candidate(
+                    kind: .click,
+                    centerTime: burstFirstTime,
+                    focus: (burstSumX, burstSumY),
+                    strength: 1000.0
+                ))
+            } else {
+                let c = Double(burstCount)
+                clickCandidates.append(Candidate(
+                    kind: .clickBurst(
+                        first: burstFirstTime,
+                        last: burstLastTime,
+                        zoomLevel: burstScore >= denseBurstScore ? denseBurstZoomLevel : defaultZoomLevel
+                    ),
+                    centerTime: (burstFirstTime + burstLastTime) * 0.5,
+                    focus: (burstSumX / c, burstSumY / c),
+                    strength: 1000.0 * (1.0 + burstScore)
+                ))
+            }
+            hasClickBurst = false
+        }
+
+        // Typing run streaming state
+        var hasTypingRun = false
+        var typingFirstTime: TimeInterval = 0
+        var typingLastTime: TimeInterval = 0
+        var typingSumX: Double = 0
+        var typingSumY: Double = 0
+        var typingCount: Int = 0
+
+        @inline(__always)
+        func flushTypingRun() {
+            guard hasTypingRun else { return }
+            if typingCount >= minTypingKeys {
+                let c = Double(typingCount)
+                typingCandidates.append(Candidate(
+                    kind: .typing(first: typingFirstTime, last: typingLastTime, preRoll: typingPreRoll),
+                    centerTime: (typingFirstTime + typingLastTime) * 0.5,
+                    focus: (typingSumX / c, typingSumY / c),
+                    strength: 1000.0 + 100.0 * c
+                ))
+            }
+            hasTypingRun = false
+        }
+
+        // Dense + sparse dwell streaming state (over non-keyDown events)
+        var hasPrevNonKey = false
+        var prevNonKey = sortedEvents[0]
+        var denseStartTime: TimeInterval = 0
+        var denseEndTime: TimeInterval = 0
+        var denseSumX: Double = 0
+        var denseSumY: Double = 0
+        var denseCount: Int = 0
+
+        @inline(__always)
+        func flushDenseDwell() {
+            guard denseCount > 1 else { return }
+            let runDuration = denseEndTime - denseStartTime
+            guard runDuration >= minDwellDuration else { return }
+            let effectiveDuration = min(runDuration, maxDwellInfluenceDuration)
+            let c = Double(denseCount)
+            dwellCandidates.append(Candidate(
+                kind: .dwell(duration: effectiveDuration),
+                centerTime: (denseStartTime + denseEndTime) * 0.5,
+                focus: (denseSumX / c, denseSumY / c),
+                strength: effectiveDuration * 1000.0
+            ))
+        }
+
         for event in sortedEvents {
             switch event.type {
             case .keyDown:
-                keyEvents.append(event)
+                if hasTypingRun && event.timestamp - typingLastTime <= typingGap {
+                    typingLastTime = event.timestamp
+                    typingSumX += event.x
+                    typingSumY += event.y
+                    typingCount += 1
+                } else {
+                    flushTypingRun()
+                    hasTypingRun = true
+                    typingFirstTime = event.timestamp
+                    typingLastTime = event.timestamp
+                    typingSumX = event.x
+                    typingSumY = event.y
+                    typingCount = 1
+                }
+                continue
+
             case .leftClick, .rightClick:
-                clickEvents.append(event)
-                nonKeyEvents.append(event)
+                if hasClickBurst {
+                    let dt = event.timestamp - burstLastTime
+                    if dt >= duplicateClickWindow {
+                        let dx = event.x - burstLastX
+                        let dy = event.y - burstLastY
+                        if dt <= clickBurstGap && (dx * dx + dy * dy) <= clickBurstRadiusSq {
+                            burstScore += 1.0 + (dt <= quickClickGap ? 1.5 : 0.0)
+                            burstLastTime = event.timestamp
+                            burstLastX = event.x
+                            burstLastY = event.y
+                            burstSumX += event.x
+                            burstSumY += event.y
+                            burstCount += 1
+                        } else {
+                            flushClickBurst()
+                            hasClickBurst = true
+                            burstFirstTime = event.timestamp
+                            burstLastTime = event.timestamp
+                            burstLastX = event.x
+                            burstLastY = event.y
+                            burstSumX = event.x
+                            burstSumY = event.y
+                            burstCount = 1
+                            burstScore = 0
+                        }
+                    }
+                } else {
+                    hasClickBurst = true
+                    burstFirstTime = event.timestamp
+                    burstLastTime = event.timestamp
+                    burstLastX = event.x
+                    burstLastY = event.y
+                    burstSumX = event.x
+                    burstSumY = event.y
+                    burstCount = 1
+                    burstScore = 0
+                }
+
             case .move, .mouseUp:
-                nonKeyEvents.append(event)
+                break
             }
+
+            // Dwell tracking (dense + sparse) on non-keyDown events
+            if hasPrevNonKey {
+                let gap = event.timestamp - prevNonKey.timestamp
+                let dx = event.x - prevNonKey.x
+                let dy = event.y - prevNonKey.y
+                let stationary = (dx * dx + dy * dy) < dwellMoveThresholdSq
+
+                if stationary && gap <= maxDenseDwellGap {
+                    denseEndTime = event.timestamp
+                    denseSumX += event.x
+                    denseSumY += event.y
+                    denseCount += 1
+                } else {
+                    flushDenseDwell()
+                    denseStartTime = event.timestamp
+                    denseEndTime = event.timestamp
+                    denseSumX = event.x
+                    denseSumY = event.y
+                    denseCount = 1
+
+                    if stationary && gap >= minDwellDuration && (prevNonKey.type == .move || event.type == .move) {
+                        let effectiveDuration = min(gap, maxDwellInfluenceDuration)
+                        dwellCandidates.append(Candidate(
+                            kind: .dwell(duration: effectiveDuration),
+                            centerTime: (prevNonKey.timestamp + event.timestamp) * 0.5,
+                            focus: ((prevNonKey.x + event.x) * 0.5, (prevNonKey.y + event.y) * 0.5),
+                            strength: effectiveDuration * 1000.0
+                        ))
+                    }
+                }
+            } else {
+                hasPrevNonKey = true
+                denseStartTime = event.timestamp
+                denseEndTime = event.timestamp
+                denseSumX = event.x
+                denseSumY = event.y
+                denseCount = 1
+            }
+            prevNonKey = event
         }
-        let clickCandidates = buildClickCandidates(fromClicks: clickEvents)
-        let dwellCandidates = buildDwellCandidates(from: nonKeyEvents)
-        let typingCandidates = buildTypingCandidates(fromKeys: keyEvents)
+
+        flushClickBurst()
+        flushTypingRun()
+        flushDenseDwell()
+
         let (typing, remainingClicks) = attachFocusingClicks(typing: typingCandidates, clicks: clickCandidates)
-        let all = remainingClicks + dwellCandidates + typing
+        var all: [Candidate] = []
+        all.reserveCapacity(remainingClicks.count + dwellCandidates.count + typing.count)
+        all.append(contentsOf: remainingClicks)
+        all.append(contentsOf: dwellCandidates)
+        all.append(contentsOf: typing)
 
         // Step B: rank and filter by spacing
         let accepted = filterBySpacing(candidates: all, videoDuration: duration)
 
         // Step C: build segments
-        let segments = accepted.map { makeSegment(from: $0, videoDuration: duration) }
-            .compactMap { $0 }
-            .sorted { $0.startTime < $1.startTime }
+        var segments: [ZoomSegment] = []
+        segments.reserveCapacity(accepted.count)
+        for candidate in accepted {
+            if let segment = makeSegment(from: candidate, videoDuration: duration) {
+                segments.append(segment)
+            }
+        }
+        segments.sort { $0.startTime < $1.startTime }
 
         // Step D: merge overlaps
         return mergeOverlapping(segments: segments)
     }
 
-    // MARK: - Step A: candidates
-
-    private static func buildClickCandidates(fromClicks clicks: [CursorEvent]) -> [Candidate] {
-        var bursts: [[CursorEvent]] = []
-        for click in clicks {
-            if let last = bursts.last?.last, click.timestamp - last.timestamp < duplicateClickWindow {
-                continue
-            }
-            if let last = bursts.last?.last,
-               click.timestamp - last.timestamp <= clickBurstGap,
-               hypot(click.x - last.x, click.y - last.y) <= clickBurstRadius {
-                bursts[bursts.count - 1].append(click)
-            } else {
-                bursts.append([click])
-            }
-        }
-
-        return bursts.map { burst in
-            let first = burst[0]
-            guard burst.count > 1, let last = burst.last else {
-                return Candidate(kind: .click, centerTime: first.timestamp, focus: (first.x, first.y), strength: 1000.0)
-            }
-            let score = zip(burst, burst.dropFirst()).reduce(0.0) { score, pair in
-                score + 1 + (pair.1.timestamp - pair.0.timestamp <= quickClickGap ? 1.5 : 0)
-            }
-            let count = Double(burst.count)
-            return Candidate(
-                kind: .clickBurst(
-                    first: first.timestamp,
-                    last: last.timestamp,
-                    zoomLevel: score >= denseBurstScore ? denseBurstZoomLevel : defaultZoomLevel
-                ),
-                centerTime: (first.timestamp + last.timestamp) / 2,
-                focus: (burst.map(\.x).reduce(0, +) / count, burst.map(\.y).reduce(0, +) / count),
-                strength: 1000.0 * (1 + score)
-            )
-        }
-    }
+    // MARK: - Step A: focusing clicks
 
     /// Folds the click that focused a field into the typing run that follows it,
     /// so the zoom starts at the click and looks at the field.
@@ -225,140 +378,72 @@ public enum AutoZoomDetector {
         return (attached, remaining)
     }
 
-    private static func buildTypingCandidates(fromKeys keys: [CursorEvent]) -> [Candidate] {
-        var runs: [[CursorEvent]] = []
-        for key in keys {
-            if let last = runs.last?.last, key.timestamp - last.timestamp <= typingGap {
-                runs[runs.count - 1].append(key)
-            } else {
-                runs.append([key])
-            }
-        }
-        return runs.filter { $0.count >= minTypingKeys }.map { run in
-            let count = Double(run.count)
-            return Candidate(
-                kind: .typing(first: run[0].timestamp, last: run[run.count - 1].timestamp, preRoll: typingPreRoll),
-                centerTime: (run[0].timestamp + run[run.count - 1].timestamp) / 2,
-                focus: (run.map(\.x).reduce(0, +) / count, run.map(\.y).reduce(0, +) / count),
-                strength: 1000.0 + 100.0 * count
-            )
-        }
-    }
-
-    private static func buildDwellCandidates(from events: [CursorEvent]) -> [Candidate] {
-        guard events.count > 1 else { return [] }
-        return buildDenseDwellCandidates(from: events) + buildSparseDwellCandidates(from: events)
-    }
-
-    private static func buildDenseDwellCandidates(from events: [CursorEvent]) -> [Candidate] {
-        var out: [Candidate] = []
-        var runStart = 0
-
-        for i in 1..<events.count {
-            let gap = events[i].timestamp - events[i - 1].timestamp
-            if !isStationary(events[i - 1], events[i]) || gap > maxDenseDwellGap {
-                if let candidate = candidateFromDenseRun(events: events, startIdx: runStart, endIdx: i - 1) {
-                    out.append(candidate)
-                }
-                runStart = i
-            }
-        }
-
-        if let candidate = candidateFromDenseRun(events: events, startIdx: runStart, endIdx: events.count - 1) {
-            out.append(candidate)
-        }
-
-        return out
-    }
-
-    private static func buildSparseDwellCandidates(from events: [CursorEvent]) -> [Candidate] {
-        var out: [Candidate] = []
-
-        for i in 1..<events.count {
-            let previous = events[i - 1]
-            let current = events[i]
-            let gap = current.timestamp - previous.timestamp
-
-            guard isStationary(previous, current), gap >= minDwellDuration else {
-                continue
-            }
-            guard previous.type == .move || current.type == .move else {
-                continue
-            }
-
-            let effectiveDuration = min(gap, maxDwellInfluenceDuration)
-            out.append(
-                Candidate(
-                    kind: .dwell(duration: effectiveDuration),
-                    centerTime: (previous.timestamp + current.timestamp) / 2.0,
-                    focus: ((previous.x + current.x) / 2.0, (previous.y + current.y) / 2.0),
-                    strength: effectiveDuration * 1000.0
-                )
-            )
-        }
-
-        return out
-    }
-
-    private static func candidateFromDenseRun(
-        events: [CursorEvent],
-        startIdx: Int,
-        endIdx: Int
-    ) -> Candidate? {
-        guard startIdx < endIdx else { return nil }
-
-        let runStart = events[startIdx].timestamp
-        let runEnd = events[endIdx].timestamp
-        let runDuration = runEnd - runStart
-        guard runDuration >= minDwellDuration else { return nil }
-
-        let effectiveDuration = min(runDuration, maxDwellInfluenceDuration)
-
-        var sumX = 0.0
-        var sumY = 0.0
-        for idx in startIdx...endIdx {
-            sumX += events[idx].x
-            sumY += events[idx].y
-        }
-
-        let count = Double(endIdx - startIdx + 1)
-        return Candidate(
-            kind: .dwell(duration: effectiveDuration),
-            centerTime: (runStart + runEnd) / 2.0,
-            focus: (sumX / count, sumY / count),
-            strength: effectiveDuration * 1000.0
-        )
-    }
-
-    private static func isStationary(_ lhs: CursorEvent, _ rhs: CursorEvent) -> Bool {
-        let dx = rhs.x - lhs.x
-        let dy = rhs.y - lhs.y
-        return (dx * dx + dy * dy).squareRoot() < dwellMoveThreshold
-    }
-
     // MARK: - Step B: spacing filter
 
     private static func filterBySpacing(candidates: [Candidate], videoDuration: TimeInterval) -> [Candidate] {
+        guard !candidates.isEmpty else { return [] }
+
         // Sort by strength descending; ties broken by earlier centerTime.
         let sorted = candidates.sorted { lhs, rhs in
             if lhs.strength != rhs.strength { return lhs.strength > rhs.strength }
             return lhs.centerTime < rhs.centerTime
         }
 
-        // Precompute each candidate's segment span once (avoids O(M*A) repeated makeSegment/UUID allocs).
-        var accepted: [(candidate: Candidate, start: TimeInterval, end: TimeInterval)] = []
+        // Maintain accepted centers and accepted spans in ascending sorted order so conflict
+        // checks run in O(log A) via binary search rather than O(A) linear scan.
+        var accepted: [Candidate] = []
+        var acceptedCenters: [TimeInterval] = []
+        var acceptedSpans: [(start: TimeInterval, end: TimeInterval)] = []
+
         for candidate in sorted {
-            let candidateSpan = segmentSpan(for: candidate, videoDuration: videoDuration)
-                ?? (start: candidate.centerTime, end: candidate.centerTime)
-            let conflicts = accepted.contains { other in
-                abs(candidate.centerTime - other.candidate.centerTime) < minSpacing
-                    || (candidateSpan.start < other.end + mergeGap && other.start < candidateSpan.end + mergeGap)
+            let center = candidate.centerTime
+
+            // 1. O(log A) centerTime minSpacing check against nearest left/right neighbors.
+            var cLo = 0
+            var cHi = acceptedCenters.count
+            while cLo < cHi {
+                let mid = cLo + (cHi - cLo) / 2
+                if acceptedCenters[mid] < center {
+                    cLo = mid + 1
+                } else {
+                    cHi = mid
+                }
             }
-            if !conflicts {
-                accepted.append((candidate, candidateSpan.start, candidateSpan.end))
+            if cLo > 0 && center - acceptedCenters[cLo - 1] < minSpacing { continue }
+            if cLo < acceptedCenters.count && acceptedCenters[cLo] - center < minSpacing { continue }
+
+            // 2. O(log A) disjoint-span mergeGap conflict check against nearest left/right neighbors.
+            let span = segmentSpan(for: candidate, videoDuration: videoDuration)
+                ?? (start: center, end: center)
+
+            var sLo = 0
+            var sHi = acceptedSpans.count
+            while sLo < sHi {
+                let mid = sLo + (sHi - sLo) / 2
+                if acceptedSpans[mid].start < span.start {
+                    sLo = mid + 1
+                } else {
+                    sHi = mid
+                }
             }
+            if sLo > 0 {
+                let left = acceptedSpans[sLo - 1]
+                if span.start < left.end + mergeGap && left.start < span.end + mergeGap {
+                    continue
+                }
+            }
+            if sLo < acceptedSpans.count {
+                let right = acceptedSpans[sLo]
+                if span.start < right.end + mergeGap && right.start < span.end + mergeGap {
+                    continue
+                }
+            }
+
+            accepted.append(candidate)
+            acceptedCenters.insert(center, at: cLo)
+            acceptedSpans.insert(span, at: sLo)
         }
-        return accepted.map(\.candidate)
+        return accepted
     }
 
     private static func segmentSpan(

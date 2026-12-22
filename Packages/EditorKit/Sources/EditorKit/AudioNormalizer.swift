@@ -1,3 +1,4 @@
+import Accelerate
 import AVFoundation
 import Foundation
 
@@ -30,8 +31,39 @@ public enum AudioGainLimiter {
     }
 
     public static func processBuffer(_ samples: UnsafeMutableBufferPointer<Float>, gain: Float) {
-        for index in samples.indices {
-            samples[index] = processSample(samples[index], gain: gain)
+        guard let base = samples.baseAddress else { return }
+        let count = samples.count
+        guard count > 0 else { return }
+
+        let gainVec = SIMD4<Float>(repeating: gain)
+        let kneeVec = SIMD4<Float>(repeating: kneeStartLinear)
+        var i = 0
+        let simdEnd = count & ~3
+
+        // SIMD4 linear-region fast path: in IEEE 754, NaN .<= kneeVec and Inf .<= kneeVec
+        // are both false, so `all(abs(x) .<= kneeVec)` simultaneously proves all 4 lanes are
+        // finite AND strictly below the soft-knee threshold (0 `tanhf` calls).
+        while i < simdEnd {
+            let v = SIMD4<Float>(base[i], base[i + 1], base[i + 2], base[i + 3])
+            let x = v * gainVec
+            let mag = abs(x)
+            if all(mag .<= kneeVec) {
+                base[i] = x[0]
+                base[i + 1] = x[1]
+                base[i + 2] = x[2]
+                base[i + 3] = x[3]
+            } else {
+                base[i] = processSample(base[i], gain: gain)
+                base[i + 1] = processSample(base[i + 1], gain: gain)
+                base[i + 2] = processSample(base[i + 2], gain: gain)
+                base[i + 3] = processSample(base[i + 3], gain: gain)
+            }
+            i += 4
+        }
+
+        while i < count {
+            base[i] = processSample(base[i], gain: gain)
+            i += 1
         }
     }
 }
@@ -118,16 +150,42 @@ public enum AudioNormalizer {
             timeRange: timeRange,
             initialState: initial
         ) { state, firstFrame, samples in
+            guard let base = samples.baseAddress else { return }
             let available = firstFrame..<(firstFrame + samples.count / channels)
+            guard !available.isEmpty else { return }
+
             for kept in keptFrames where kept.overlaps(available) {
                 let part = kept.clamped(to: available)
-                for index in (part.lowerBound - firstFrame) * channels..<(part.upperBound - firstFrame) * channels {
-                    let sample = samples[index]
-                    let window = (firstFrame + index / channels) / framesPerWindow
-                    guard sample.isFinite, window < windowCount else { continue }
-                    state.energies[window] += Double(sample) * Double(sample)
-                    state.counts[window] += 1
-                    state.peak = max(state.peak, abs(sample))
+                let firstWin = part.lowerBound / framesPerWindow
+                let lastWin = min(windowCount - 1, (part.upperBound - 1) / framesPerWindow)
+                guard firstWin <= lastWin else { continue }
+
+                for window in firstWin...lastWin {
+                    let wStart = max(part.lowerBound, window * framesPerWindow)
+                    let wEnd = min(part.upperBound, (window + 1) * framesPerWindow)
+                    let startOffset = (wStart - firstFrame) * channels
+                    let floatCount = (wEnd - wStart) * channels
+                    guard floatCount > 0 else { continue }
+
+                    let ptr = base.advanced(by: startOffset)
+                    var chunkPeak: Float = 0
+                    var chunkSumSq: Float = 0
+                    vDSP_maxmgv(ptr, 1, &chunkPeak, vDSP_Length(floatCount))
+                    vDSP_svesq(ptr, 1, &chunkSumSq, vDSP_Length(floatCount))
+
+                    if chunkPeak.isFinite && chunkSumSq.isFinite {
+                        state.energies[window] += Double(chunkSumSq)
+                        state.counts[window] += floatCount
+                        if chunkPeak > state.peak { state.peak = chunkPeak }
+                    } else {
+                        for offset in 0..<floatCount {
+                            let sample = ptr[offset]
+                            guard sample.isFinite else { continue }
+                            state.energies[window] += Double(sample) * Double(sample)
+                            state.counts[window] += 1
+                            state.peak = max(state.peak, abs(sample))
+                        }
+                    }
                 }
             }
         }

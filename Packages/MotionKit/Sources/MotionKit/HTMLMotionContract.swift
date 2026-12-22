@@ -71,6 +71,19 @@ public enum HTMLMotionContract: Sendable {
         const root = document.documentElement;
         const keys = Object.keys(map);
         const textNodes = document.querySelectorAll ? document.querySelectorAll('[data-var-text]') : [];
+        let textNodesByKey = null;
+        if (textNodes.length > 0) {
+          textNodesByKey = Object.create(null);
+          for (let j = 0; j < textNodes.length; j++) {
+            const attrKey = textNodes[j].getAttribute('data-var-text');
+            if (!attrKey) continue;
+            if (!textNodesByKey[attrKey]) {
+              textNodesByKey[attrKey] = [textNodes[j]];
+            } else {
+              textNodesByKey[attrKey].push(textNodes[j]);
+            }
+          }
+        }
 
         for (let i = 0; i < keys.length; i++) {
           const key = keys[i];
@@ -83,9 +96,10 @@ public enum HTMLMotionContract: Sendable {
             root.setAttribute('data-capso-' + key, textValue);
           }
 
-          for (let j = 0; j < textNodes.length; j++) {
-            if (textNodes[j].getAttribute('data-var-text') === key) {
-              textNodes[j].textContent = textValue;
+          const targets = textNodesByKey ? textNodesByKey[key] : null;
+          if (targets) {
+            for (let j = 0; j < targets.length; j++) {
+              targets[j].textContent = textValue;
             }
           }
         }
@@ -158,6 +172,7 @@ public enum HTMLMotionContract: Sendable {
         }
         return Promise.resolve(true);
       }
+      settle.__capsoDefault = true;
 
       function bootstrapDefaults() {
         const schemaNode = document.getElementById('capso-params');
@@ -326,31 +341,82 @@ public enum HTMLMotionContract: Sendable {
         return try! NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
     }()
 
-    private static func extractParamsScriptBody(from html: String) -> String? {
-        let nsHTML = html as NSString
-        let fullRange = NSRange(location: 0, length: nsHTML.length)
-        let matches = scriptTagRegex.matches(in: html, options: [], range: fullRange)
+    private static let paramsIDNeedle: [UInt8] = Array("capso-params".utf8)
+    private static let scriptOpenNeedle: [UInt8] = Array("<script".utf8)
+    private static let scriptCloseNeedle: [UInt8] = Array("</script>".utf8)
 
-        for match in matches {
-            guard match.numberOfRanges >= 3 else { continue }
-            let attributes = nsHTML.substring(with: match.range(at: 1))
-            guard let idValue = firstCapturedGroup(in: attributes, regex: idAttrRegex),
-                  idValue.caseInsensitiveCompare(paramsScriptElementID) == .orderedSame
-            else {
-                continue
-            }
+    @inline(__always)
+    private static func asciiLower(_ b: UInt8) -> UInt8 {
+        (b >= 0x41 && b <= 0x5A) ? (b &+ 32) : b
+    }
 
-            if let typeValue = firstCapturedGroup(in: attributes, regex: typeAttrRegex) {
-                let normalizedType = typeValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                guard normalizedType == "application/json" else {
-                    continue
+    private static func findNeedleCaseInsensitive(
+        _ buf: UnsafeBufferPointer<UInt8>,
+        needle: [UInt8],
+        from start: Int = 0
+    ) -> Int? {
+        let nCount = needle.count
+        let bCount = buf.count
+        guard nCount > 0, start >= 0, bCount - start >= nCount else { return nil }
+        let first = needle[0]
+        let limit = bCount - nCount
+        var i = start
+        while i <= limit {
+            if asciiLower(buf[i]) == first {
+                var matched = true
+                var j = 1
+                while j < nCount {
+                    if asciiLower(buf[i + j]) != needle[j] {
+                        matched = false
+                        break
+                    }
+                    j += 1
                 }
+                if matched { return i }
             }
-
-            return nsHTML.substring(with: match.range(at: 2))
+            i += 1
         }
-
         return nil
+    }
+
+    private static func extractParamsScriptBody(from html: String) -> String? {
+        // Zero-copy UTF-8 scan: locate "capso-params" directly without copying HTML or running full-doc regex.
+        var copy = html
+        return copy.withUTF8 { buf in
+            let count = buf.count
+            var searchFrom = 0
+            while let idPos = findNeedleCaseInsensitive(buf, needle: paramsIDNeedle, from: searchFrom) {
+                var tagStart = idPos
+                while tagStart > 0 && buf[tagStart] != 0x3C && buf[tagStart] != 0x3E {
+                    tagStart -= 1
+                }
+                if buf[tagStart] == 0x3C,
+                   let scriptMatch = findNeedleCaseInsensitive(buf, needle: scriptOpenNeedle, from: tagStart),
+                   scriptMatch == tagStart {
+                    var tagEnd = idPos + paramsIDNeedle.count
+                    while tagEnd < count && buf[tagEnd] != 0x3E {
+                        tagEnd += 1
+                    }
+                    if tagEnd < count,
+                       let closePos = findNeedleCaseInsensitive(buf, needle: scriptCloseNeedle, from: tagEnd + 1) {
+                        let attributes = String(decoding: buf[(tagStart + 7)..<tagEnd], as: UTF8.self)
+                        if let idValue = firstCapturedGroup(in: attributes, regex: idAttrRegex),
+                           idValue.caseInsensitiveCompare(paramsScriptElementID) == .orderedSame {
+                            if let typeValue = firstCapturedGroup(in: attributes, regex: typeAttrRegex) {
+                                let normalizedType = typeValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                                if normalizedType != "application/json" {
+                                    searchFrom = closePos + scriptCloseNeedle.count
+                                    continue
+                                }
+                            }
+                            return String(decoding: buf[(tagEnd + 1)..<closePos], as: UTF8.self)
+                        }
+                    }
+                }
+                searchFrom = idPos + paramsIDNeedle.count
+            }
+            return nil
+        }
     }
 
     private static func firstCapturedGroup(in text: String, regex: NSRegularExpression) -> String? {

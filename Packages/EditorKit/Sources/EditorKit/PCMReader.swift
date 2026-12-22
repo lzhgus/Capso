@@ -32,7 +32,7 @@ enum PCMReader {
         channels: Int,
         timeRange: CMTimeRange? = nil,
         initialState: State,
-        onSamples: @escaping @Sendable (_ state: inout State, _ firstFrame: Int, _ samples: [Float]) -> Void
+        onSamples: @escaping @Sendable (_ state: inout State, _ firstFrame: Int, _ samples: UnsafeBufferPointer<Float>) -> Void
     ) async throws -> State? {
         var audible: [AVAssetTrack] = []
         var parameters: [AVMutableAudioMixInputParameters] = []
@@ -62,7 +62,7 @@ enum PCMReader {
         of asset: AVAsset,
         timeRange: CMTimeRange? = nil,
         initialState: State,
-        onSamples: @escaping @Sendable (_ state: inout State, _ firstFrame: Int, _ samples: [Float]) -> Void
+        onSamples: @escaping @Sendable (_ state: inout State, _ firstFrame: Int, _ samples: UnsafeBufferPointer<Float>) -> Void
     ) async throws -> State {
         let job = ReadJob(
             asset: asset,
@@ -81,7 +81,7 @@ enum PCMReader {
         private let output: AVAssetReaderOutput
         private let timeRange: CMTimeRange?
         private var state: State
-        private let onSamples: @Sendable (_ state: inout State, _ firstFrame: Int, _ samples: [Float]) -> Void
+        private let onSamples: @Sendable (_ state: inout State, _ firstFrame: Int, _ samples: UnsafeBufferPointer<Float>) -> Void
         private let cancelled = OSAllocatedUnfairLock(initialState: false)
 
         init(
@@ -89,7 +89,7 @@ enum PCMReader {
             output: AVAssetReaderOutput,
             timeRange: CMTimeRange?,
             initialState: State,
-            onSamples: @escaping @Sendable (_ state: inout State, _ firstFrame: Int, _ samples: [Float]) -> Void
+            onSamples: @escaping @Sendable (_ state: inout State, _ firstFrame: Int, _ samples: UnsafeBufferPointer<Float>) -> Void
         ) {
             self.asset = asset
             self.output = output
@@ -125,21 +125,53 @@ enum PCMReader {
             guard reader.startReading() else { throw reader.error ?? CocoaError(.fileReadUnknown) }
             defer { reader.cancelReading() }
 
+            var scratch: [Float] = []
+
             while let buffer = output.copyNextSampleBuffer() {
                 try checkCancelled()
                 guard let data = CMSampleBufferGetDataBuffer(buffer) else { continue }
                 let byteCount = CMBlockBufferGetDataLength(data)
-                var samples = [Float](repeating: 0, count: byteCount / MemoryLayout<Float>.size)
-                let status = samples.withUnsafeMutableBytes { bytes in
+                let floatCount = byteCount / MemoryLayout<Float>.size
+                guard floatCount > 0 else { continue }
+
+                let firstFrame = (CMSampleBufferGetPresentationTimeStamp(buffer).seconds * sampleRate).rounded()
+                guard let position = Int(exactly: firstFrame) else { continue }
+
+                // Zero-copy fast path when CMBlockBuffer is contiguous and Float-aligned.
+                var lengthAtOffset = 0
+                var totalLength = 0
+                var dataPointer: UnsafeMutablePointer<CChar>?
+                let ptrStatus = CMBlockBufferGetDataPointer(
+                    data,
+                    atOffset: 0,
+                    lengthAtOffsetOut: &lengthAtOffset,
+                    totalLengthOut: &totalLength,
+                    dataPointerOut: &dataPointer
+                )
+                if ptrStatus == kCMBlockBufferNoErr,
+                   let rawPtr = dataPointer,
+                   lengthAtOffset >= floatCount * MemoryLayout<Float>.size,
+                   Int(bitPattern: rawPtr) % MemoryLayout<Float>.alignment == 0 {
+                    let typedPtr = UnsafeRawPointer(rawPtr).assumingMemoryBound(to: Float.self)
+                    onSamples(&state, position, UnsafeBufferPointer(start: typedPtr, count: floatCount))
+                    continue
+                }
+
+                // Fallback: reuse single scratch buffer instead of allocating per sample buffer.
+                if scratch.count < floatCount {
+                    scratch = [Float](repeating: 0, count: floatCount)
+                }
+                let copyByteCount = floatCount * MemoryLayout<Float>.size
+                let status = scratch.withUnsafeMutableBytes { bytes in
                     bytes.baseAddress.map {
-                        CMBlockBufferCopyDataBytes(data, atOffset: 0, dataLength: bytes.count, destination: $0)
+                        CMBlockBufferCopyDataBytes(data, atOffset: 0, dataLength: copyByteCount, destination: $0)
                     } ?? kCMBlockBufferNoErr
                 }
                 guard status == kCMBlockBufferNoErr else { throw CocoaError(.fileReadCorruptFile) }
 
-                let firstFrame = (CMSampleBufferGetPresentationTimeStamp(buffer).seconds * sampleRate).rounded()
-                guard !samples.isEmpty, let position = Int(exactly: firstFrame) else { continue }
-                onSamples(&state, position, samples)
+                scratch.withUnsafeBufferPointer { buf in
+                    onSamples(&state, position, UnsafeBufferPointer(start: buf.baseAddress, count: floatCount))
+                }
             }
             try checkCancelled()
             if reader.status == .failed { throw reader.error ?? CocoaError(.fileReadUnknown) }

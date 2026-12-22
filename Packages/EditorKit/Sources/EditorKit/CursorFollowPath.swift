@@ -62,10 +62,26 @@ public struct CursorFollowPath: Sendable {
         let resolvedCrop = Self.effectiveCropRect(cropRect)
         var builder = WaypointBuilder()
         var t = start
-        while t <= end {
-            let p = Self.mapToCroppedSpace(timeline.position(at: t), cropRect: resolvedCrop)
-            builder.consume(Waypoint(time: t, x: p.x, y: p.y))
-            t += Self.sampleInterval
+        let step = Self.sampleInterval
+
+        if let crop = resolvedCrop {
+            let cropX = crop.x
+            let cropY = crop.y
+            let invW = 1.0 / crop.width
+            let invH = 1.0 / crop.height
+            while t <= end {
+                let raw = timeline.position(at: t)
+                let mx = min(1.0, max(0.0, (raw.x - cropX) * invW))
+                let my = min(1.0, max(0.0, (raw.y - cropY) * invH))
+                builder.consume(Waypoint(time: t, x: mx, y: my))
+                t += step
+            }
+        } else {
+            while t <= end {
+                let p = timeline.position(at: t)
+                builder.consume(Waypoint(time: t, x: p.x, y: p.y))
+                t += step
+            }
         }
         self.waypoints = builder.finish()
     }
@@ -110,6 +126,9 @@ public struct CursorFollowPath: Sendable {
     }
 
     private struct WaypointBuilder {
+        private static let holdRadiusSq = holdRadius * holdRadius
+        private static let settleRadiusSq = settleRadius * settleRadius
+
         private var waypoints: [Waypoint] = []
         private var anchor: Waypoint?
         private var anchorSum = (x: 0.0, y: 0.0, count: 0.0)
@@ -124,7 +143,7 @@ public struct CursorFollowPath: Sendable {
             }
 
             if candidate == nil {
-                if distance(sample, currentAnchor) <= holdRadius {
+                if distanceSquared(sample, currentAnchor) <= Self.holdRadiusSq {
                     anchorSum = (anchorSum.x + sample.x, anchorSum.y + sample.y, anchorSum.count + 1)
                     return
                 }
@@ -134,7 +153,7 @@ public struct CursorFollowPath: Sendable {
             }
 
             guard let start = candidate else { return }
-            if distance(sample, start) > settleRadius {
+            if distanceSquared(sample, start) > Self.settleRadiusSq {
                 candidate = sample
                 candidateSum = (sample.x, sample.y, 1)
                 return
@@ -144,7 +163,7 @@ public struct CursorFollowPath: Sendable {
 
             let settled = Waypoint(time: start.time, x: candidateSum.x / candidateSum.count, y: candidateSum.y / candidateSum.count)
             let current = Waypoint(time: currentAnchor.time, x: anchorSum.x / anchorSum.count, y: anchorSum.y / anchorSum.count)
-            if distance(settled, current) >= settleRadius {
+            if distanceSquared(settled, current) >= Self.settleRadiusSq {
                 waypoints.append(current)
                 anchor = settled
                 anchorSum = candidateSum
@@ -160,7 +179,10 @@ public struct CursorFollowPath: Sendable {
         }
     }
 
-    private static func distance(_ a: Waypoint, _ b: Waypoint) -> Double {
-        hypot(a.x - b.x, a.y - b.y)
+    @inline(__always)
+    private static func distanceSquared(_ a: Waypoint, _ b: Waypoint) -> Double {
+        let dx = a.x - b.x
+        let dy = a.y - b.y
+        return dx * dx + dy * dy
     }
 }

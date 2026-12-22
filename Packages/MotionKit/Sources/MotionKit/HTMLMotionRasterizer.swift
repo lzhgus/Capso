@@ -169,14 +169,13 @@ public final class HTMLMotionRasterizer: HTMLFrameRasterizing, Sendable {
         canvasSize: CGSize,
         outputScale: CGFloat
     ) async throws -> CIImage {
-        let cgImage = try await engine.renderCGImage(
+        try await engine.renderCIImage(
             payload: payload,
             localTime: localTime,
             duration: duration,
             canvasSize: canvasSize,
             outputScale: outputScale
         )
-        return CIImage(cgImage: cgImage)
     }
 
     /// Returns current cache hit/miss, byte usage, and snapshot statistics.
@@ -312,19 +311,22 @@ internal enum HTMLMotionImageNormalizer {
     }
 }
 
-// MARK: - Byte-Bounded LRU Frame Cache
+// MARK: - Byte-Bounded O(1) LRU Frame Cache
 
 @MainActor
 internal final class LRUFrameCache<Key: Hashable> {
-    private struct Entry {
-        let image: CGImage
-        let costBytes: Int
-    }
-
     private let capacity: Int
     private let maxBytes: Int
-    private var storage: [Key: Entry] = [:]
-    private var order: [Key] = []
+    private var keyToIndex: [Key: Int] = [:]
+    private var keys: [Key?] = []
+    private var images: [CGImage?] = []
+    private var ciImages: [CIImage?] = []
+    private var costs: [Int] = []
+    private var prev: [Int] = []
+    private var next: [Int] = []
+    private var freeIndices: [Int] = []
+    private var head: Int = -1 // Least recently used (oldest)
+    private var tail: Int = -1 // Most recently used (newest)
     private(set) var currentBytes: Int = 0
     private(set) var hits: Int = 0
     private(set) var misses: Int = 0
@@ -332,17 +334,39 @@ internal final class LRUFrameCache<Key: Hashable> {
     init(capacity: Int, maxBytes: Int) {
         self.capacity = max(1, capacity)
         self.maxBytes = max(0, maxBytes)
+        let reserve = min(self.capacity, 256)
+        self.keyToIndex.reserveCapacity(reserve)
+        self.keys.reserveCapacity(reserve)
+        self.images.reserveCapacity(reserve)
+        self.ciImages.reserveCapacity(reserve)
+        self.costs.reserveCapacity(reserve)
+        self.prev.reserveCapacity(reserve)
+        self.next.reserveCapacity(reserve)
     }
 
-    var count: Int { storage.count }
+    var count: Int { keyToIndex.count }
 
     func get(_ key: Key) -> CGImage? {
-        guard let entry = storage[key] else {
+        guard let idx = keyToIndex[key], let img = images[idx] else {
             return nil
         }
         hits += 1
-        promote(key)
-        return entry.image
+        moveToTail(idx)
+        return img
+    }
+
+    func getCIImage(_ key: Key) -> CIImage? {
+        guard let idx = keyToIndex[key], let img = images[idx] else {
+            return nil
+        }
+        hits += 1
+        moveToTail(idx)
+        if let existingCI = ciImages[idx] {
+            return existingCI
+        }
+        let created = CIImage(cgImage: img)
+        ciImages[idx] = created
+        return created
     }
 
     func recordMiss() {
@@ -353,12 +377,28 @@ internal final class LRUFrameCache<Key: Hashable> {
     func set(_ image: CGImage, for key: Key, costBytesOverride: Int? = nil) -> Bool {
         let resolvedCost = costBytesOverride ?? HTMLMotionImageNormalizer.imageByteCost(image)
 
-        // Remove any existing entry for this key first so cost accounting stays exact.
-        if let existing = storage.removeValue(forKey: key) {
-            currentBytes = max(0, currentBytes - existing.costBytes)
-            if let index = order.firstIndex(of: key) {
-                order.remove(at: index)
+        // Update in place if key already exists so cost accounting stays exact without redundant dictionary deletes.
+        if let existingIdx = keyToIndex[key] {
+            currentBytes = max(0, currentBytes - costs[existingIdx])
+            guard let cost = resolvedCost, cost >= 0, cost <= maxBytes else {
+                keyToIndex.removeValue(forKey: key)
+                unlink(existingIdx)
+                keys[existingIdx] = nil
+                images[existingIdx] = nil
+                ciImages[existingIdx] = nil
+                costs[existingIdx] = 0
+                freeIndices.append(existingIdx)
+                return false
             }
+            moveToTail(existingIdx)
+            while head != -1 && head != existingIdx && currentBytes > maxBytes - cost {
+                evictOldest()
+            }
+            images[existingIdx] = image
+            ciImages[existingIdx] = nil
+            costs[existingIdx] = cost
+            currentBytes += cost
+            return true
         }
 
         guard let cost = resolvedCost, cost >= 0, cost <= maxBytes else {
@@ -366,22 +406,51 @@ internal final class LRUFrameCache<Key: Hashable> {
             return false
         }
 
-        while !order.isEmpty && (order.count >= capacity || currentBytes > maxBytes - cost) {
-            let evictedKey = order.removeFirst()
-            if let evicted = storage.removeValue(forKey: evictedKey) {
-                currentBytes = max(0, currentBytes - evicted.costBytes)
-            }
+        while head != -1 && (keyToIndex.count >= capacity || currentBytes > maxBytes - cost) {
+            evictOldest()
         }
 
-        storage[key] = Entry(image: image, costBytes: cost)
-        order.append(key)
+        let idx: Int
+        if let reused = freeIndices.popLast() {
+            idx = reused
+            keys[idx] = key
+            images[idx] = image
+            ciImages[idx] = nil
+            costs[idx] = cost
+            prev[idx] = tail
+            next[idx] = -1
+        } else {
+            idx = keys.count
+            keys.append(key)
+            images.append(image)
+            ciImages.append(nil)
+            costs.append(cost)
+            prev.append(tail)
+            next.append(-1)
+        }
+
+        if tail != -1 {
+            next[tail] = idx
+        } else {
+            head = idx
+        }
+        tail = idx
+        keyToIndex[key] = idx
         currentBytes += cost
         return true
     }
 
     func clear(resetStats: Bool = true) {
-        storage.removeAll()
-        order.removeAll()
+        keyToIndex.removeAll()
+        keys.removeAll()
+        images.removeAll()
+        ciImages.removeAll()
+        costs.removeAll()
+        prev.removeAll()
+        next.removeAll()
+        freeIndices.removeAll()
+        head = -1
+        tail = -1
         currentBytes = 0
         if resetStats {
             hits = 0
@@ -389,11 +458,53 @@ internal final class LRUFrameCache<Key: Hashable> {
         }
     }
 
-    private func promote(_ key: Key) {
-        if let index = order.firstIndex(of: key) {
-            order.remove(at: index)
+    private func moveToTail(_ idx: Int) {
+        guard idx != tail else { return }
+        unlink(idx)
+        prev[idx] = tail
+        next[idx] = -1
+        if tail != -1 {
+            next[tail] = idx
+        } else {
+            head = idx
         }
-        order.append(key)
+        tail = idx
+    }
+
+    private func unlink(_ idx: Int) {
+        let prevIdx = prev[idx]
+        let nextIdx = next[idx]
+        if prevIdx != -1 {
+            next[prevIdx] = nextIdx
+        } else {
+            head = nextIdx
+        }
+        if nextIdx != -1 {
+            prev[nextIdx] = prevIdx
+        } else {
+            tail = prevIdx
+        }
+    }
+
+    private func evictOldest() {
+        let oldestIdx = head
+        guard oldestIdx != -1 else { return }
+        let nextIdx = next[oldestIdx]
+        head = nextIdx
+        if nextIdx != -1 {
+            prev[nextIdx] = -1
+        } else {
+            tail = -1
+        }
+        if let evictedKey = keys[oldestIdx] {
+            keyToIndex.removeValue(forKey: evictedKey)
+        }
+        currentBytes = max(0, currentBytes - costs[oldestIdx])
+        keys[oldestIdx] = nil
+        images[oldestIdx] = nil
+        ciImages[oldestIdx] = nil
+        costs[oldestIdx] = 0
+        freeIndices.append(oldestIdx)
     }
 }
 
@@ -403,8 +514,8 @@ internal final class LRUFrameCache<Key: Hashable> {
 private final class MainActorRasterEngine {
 
     private struct FrameCacheKey: Hashable, Sendable {
-        let templateHash: String
-        let paramsHash: String
+        let templateSeq: UInt64
+        let paramsSeq: UInt64
         let quantizedTimeBucket: Int
         let quantizedDurationBucket: Int
         let layoutWidth: Int
@@ -413,14 +524,20 @@ private final class MainActorRasterEngine {
         let targetHeight: Int
     }
 
+    private struct PreparedTemplateEntry: Sendable {
+        let template: PreparedHTMLTemplate
+        let seqID: UInt64
+    }
+
     private struct PreparedParamsCacheKey: Hashable {
-        let templateHash: String
+        let templateSeq: UInt64
         let parameters: [String: HTMLParamValue]
     }
 
     private struct PreparedParams: Sendable {
         let paramsJSON: String
         let paramsHash: String
+        let seqID: UInt64
     }
 
     private final class MemoryPressureToken: @unchecked Sendable {
@@ -596,13 +713,19 @@ private final class MainActorRasterEngine {
 
     private var cache: LRUFrameCache<FrameCacheKey>?
     private var memoryPressureToken: MemoryPressureToken?
-    private var builtInTemplateCache: [String: PreparedHTMLTemplate] = [:]
-    private var customTemplateCache: [String: PreparedHTMLTemplate] = [:]
+    private var builtInTemplateCache: [String: PreparedTemplateEntry] = [:]
+    private var customTemplateCache: [String: PreparedTemplateEntry] = [:]
     private var customTemplateOrder: [String] = []
     private let maxCustomTemplateCacheEntries = 16
+    private var lastCustomHTML: String?
+    private var lastCustomPrepared: PreparedTemplateEntry?
     private var preparedParamsCache: [PreparedParamsCacheKey: PreparedParams] = [:]
     private var preparedParamsOrder: [PreparedParamsCacheKey] = []
     private let maxPreparedParamsCacheEntries = 64
+    private var lastPreparedParamsKey: PreparedParamsCacheKey?
+    private var lastPreparedParams: PreparedParams?
+    private var nextTemplateSeq: UInt64 = 1
+    private var nextParamsSeq: UInt64 = 1
     private(set) var templatePreparationCount: Int = 0
 
     private struct SlotWaiter {
@@ -690,8 +813,12 @@ private final class MainActorRasterEngine {
         builtInTemplateCache.removeAll()
         customTemplateCache.removeAll()
         customTemplateOrder.removeAll()
+        lastCustomHTML = nil
+        lastCustomPrepared = nil
         preparedParamsCache.removeAll()
         preparedParamsOrder.removeAll()
+        lastPreparedParamsKey = nil
+        lastPreparedParams = nil
     }
 
     private func tearDownSlotsAndWaiters(with error: Error) {
@@ -718,16 +845,28 @@ private final class MainActorRasterEngine {
         waiter.continuation.resume(throwing: CancellationError())
     }
 
-    private func prepareTemplate(for payload: HTMLOverlayPayload) throws -> PreparedHTMLTemplate {
+    private func prepareTemplate(for payload: HTMLOverlayPayload) throws -> PreparedTemplateEntry {
         if let customHTML = payload.nonBlankCustomHTML {
+            // O(1) fast path: Swift String equality checks identical storage pointer first,
+            // skipping SHA-256 hashing across consecutive frames of the same custom HTML overlay.
+            if let lastHTML = lastCustomHTML,
+               let lastPrepared = lastCustomPrepared,
+               lastHTML == customHTML,
+               lastPrepared.template.validationRuleVersion == PreparedHTMLTemplate.currentValidationRuleVersion {
+                return lastPrepared
+            }
+
             let contentHash = sha256Hex(customHTML)
             if let cached = customTemplateCache[contentHash],
-               cached.html == customHTML,
-               cached.validationRuleVersion == PreparedHTMLTemplate.currentValidationRuleVersion {
-                if let index = customTemplateOrder.firstIndex(of: contentHash) {
+               cached.template.html == customHTML,
+               cached.template.validationRuleVersion == PreparedHTMLTemplate.currentValidationRuleVersion {
+                if customTemplateOrder.last != contentHash,
+                   let index = customTemplateOrder.firstIndex(of: contentHash) {
                     customTemplateOrder.remove(at: index)
+                    customTemplateOrder.append(contentHash)
                 }
-                customTemplateOrder.append(contentHash)
+                lastCustomHTML = customHTML
+                lastCustomPrepared = cached
                 return cached
             }
 
@@ -740,13 +879,17 @@ private final class MainActorRasterEngine {
                 templateHash: contentHash,
                 validationRuleVersion: PreparedHTMLTemplate.currentValidationRuleVersion
             )
-            customTemplateCache[contentHash] = prepared
+            let entry = PreparedTemplateEntry(template: prepared, seqID: nextTemplateSeq)
+            nextTemplateSeq &+= 1
+            customTemplateCache[contentHash] = entry
             customTemplateOrder.append(contentHash)
             if customTemplateOrder.count > maxCustomTemplateCacheEntries {
                 let evicted = customTemplateOrder.removeFirst()
                 customTemplateCache.removeValue(forKey: evicted)
             }
-            return prepared
+            lastCustomHTML = customHTML
+            lastCustomPrepared = entry
+            return entry
         }
 
         guard let builtIn = BuiltInMotionTemplates.template(id: payload.templateID) else {
@@ -763,45 +906,57 @@ private final class MainActorRasterEngine {
             templateHash: sha256Hex(builtIn.html),
             validationRuleVersion: PreparedHTMLTemplate.currentValidationRuleVersion
         )
-        builtInTemplateCache[builtIn.id] = prepared
-        return prepared
+        let entry = PreparedTemplateEntry(template: prepared, seqID: nextTemplateSeq)
+        nextTemplateSeq &+= 1
+        builtInTemplateCache[builtIn.id] = entry
+        return entry
     }
 
     private func prepareParameters(
         _ parameters: [String: HTMLParamValue],
-        template: PreparedHTMLTemplate
+        templateEntry: PreparedTemplateEntry
     ) throws -> PreparedParams {
-        let key = PreparedParamsCacheKey(templateHash: template.templateHash, parameters: parameters)
+        let key = PreparedParamsCacheKey(templateSeq: templateEntry.seqID, parameters: parameters)
+        if let lastKey = lastPreparedParamsKey, let lastValue = lastPreparedParams, lastKey == key {
+            return lastValue
+        }
         if let cached = preparedParamsCache[key] {
-            if let index = preparedParamsOrder.firstIndex(of: key) {
+            if preparedParamsOrder.last != key,
+               let index = preparedParamsOrder.firstIndex(of: key) {
                 preparedParamsOrder.remove(at: index)
+                preparedParamsOrder.append(key)
             }
-            preparedParamsOrder.append(key)
+            lastPreparedParamsKey = key
+            lastPreparedParams = cached
             return cached
         }
 
-        let mergedParams = HTMLMotionContract.mergedParameters(parameters, with: template.schema)
+        let mergedParams = HTMLMotionContract.mergedParameters(parameters, with: templateEntry.template.schema)
         let paramsJSON = try HTMLMotionContract.serializeParametersJSON(mergedParams)
         let prepared = PreparedParams(
             paramsJSON: paramsJSON,
-            paramsHash: sha256Hex(paramsJSON)
+            paramsHash: sha256Hex(paramsJSON),
+            seqID: nextParamsSeq
         )
+        nextParamsSeq &+= 1
         preparedParamsCache[key] = prepared
         preparedParamsOrder.append(key)
         if preparedParamsOrder.count > maxPreparedParamsCacheEntries {
             let evicted = preparedParamsOrder.removeFirst()
             preparedParamsCache.removeValue(forKey: evicted)
         }
+        lastPreparedParamsKey = key
+        lastPreparedParams = prepared
         return prepared
     }
 
-    func renderCGImage(
+    func renderCIImage(
         payload: HTMLOverlayPayload,
         localTime: TimeInterval,
         duration: TimeInterval,
         canvasSize: CGSize,
         outputScale: CGFloat = 1.0
-    ) async throws -> CGImage {
+    ) async throws -> CIImage {
         guard !isShutDown else {
             throw HTMLMotionRasterizerError.rasterizerShutDown
         }
@@ -824,8 +979,9 @@ private final class MainActorRasterEngine {
         let targetHeight = max(1, Int((CGFloat(layoutHeight) * clampedScale).rounded()))
 
         // Prepare & cache validated template and serialized parameters before touching WebKit.
-        let preparedTemplate = try prepareTemplate(for: payload)
-        let preparedParams = try prepareParameters(payload.parameters, template: preparedTemplate)
+        let templateEntry = try prepareTemplate(for: payload)
+        let preparedTemplate = templateEntry.template
+        let preparedParams = try prepareParameters(payload.parameters, templateEntry: templateEntry)
 
         let sanitizedTime = localTime.isFinite ? max(0, localTime) : 0
         let sanitizedDuration = duration.isFinite ? max(0, duration) : 0
@@ -837,8 +993,8 @@ private final class MainActorRasterEngine {
         let paramsHash = preparedParams.paramsHash
 
         let cacheKey = FrameCacheKey(
-            templateHash: templateHash,
-            paramsHash: paramsHash,
+            templateSeq: templateEntry.seqID,
+            paramsSeq: preparedParams.seqID,
             quantizedTimeBucket: quantizedTimeBucket,
             quantizedDurationBucket: quantizedDurationBucket,
             layoutWidth: layoutWidth,
@@ -848,7 +1004,7 @@ private final class MainActorRasterEngine {
         )
 
         let frameCache = ensureCache()
-        if let cached = frameCache.get(cacheKey) {
+        if let cached = frameCache.getCIImage(cacheKey) {
             return cached
         }
 
@@ -876,7 +1032,7 @@ private final class MainActorRasterEngine {
             try Task.checkCancellation()
 
             // Check cache once more after waiting on a pooled slot in case an identical frame just landed.
-            if let cached = frameCache.get(cacheKey) {
+            if let cached = frameCache.getCIImage(cacheKey) {
                 return cached
             }
             frameCache.recordMiss()
@@ -893,19 +1049,19 @@ private final class MainActorRasterEngine {
                 slot.appliedParamsHash = nil
             }
 
-            if slot.appliedParamsHash != paramsHash {
-                try await performOnLiveSlot(slot) {
-                    try await applyParameters(paramsJSON: preparedParams.paramsJSON, in: slot.webView)
-                }
-                slot.appliedParamsHash = paramsHash
-            }
-
+            // Coalesce parameter application and seek into a single WebKit IPC round-trip
+            // when parameters changed, avoiding an extra cross-process eval + layout flush.
+            let needsParams = slot.appliedParamsHash != paramsHash
             try await performOnLiveSlot(slot) {
-                try await seekAndSettle(
+                try await applyParametersIfNeededAndSeek(
+                    paramsJSON: needsParams ? preparedParams.paramsJSON : nil,
                     localTime: quantizedTime,
                     duration: sanitizedDuration,
                     in: slot.webView
                 )
+            }
+            if needsParams {
+                slot.appliedParamsHash = paramsHash
             }
 
             rawSnapshotImage = try await performOnLiveSlot(slot) {
@@ -934,7 +1090,7 @@ private final class MainActorRasterEngine {
         if cacheEpoch == startCacheEpoch {
             frameCache.set(snapshotImage, for: cacheKey)
         }
-        return snapshotImage
+        return CIImage(cgImage: snapshotImage)
     }
 
     private func performOnLiveSlot<T>(
@@ -1086,53 +1242,54 @@ private final class MainActorRasterEngine {
 
     // MARK: - JavaScript Bridge & Snapshot
 
-    private func applyParameters(paramsJSON: String, in webView: WKWebView) async throws {
-        do {
-            _ = try await webView.callAsyncJavaScript(
-                """
-                if (!window.capso || typeof window.capso.applyParams !== 'function') {
-                  throw new Error('Capso runtime is not available.');
-                }
-                const parsed = JSON.parse(paramsJSON);
-                window.capso.applyParams(parsed);
-                return true;
-                """,
-                arguments: ["paramsJSON": paramsJSON],
-                in: nil,
-                contentWorld: .page
-            )
-        } catch {
-            throw HTMLMotionRasterizerError.scriptEvaluationFailed(error.localizedDescription)
-        }
-    }
-
-    private func seekAndSettle(
+    private func applyParametersIfNeededAndSeek(
+        paramsJSON: String?,
         localTime: TimeInterval,
         duration: TimeInterval,
         in webView: WKWebView
     ) async throws {
         do {
-            _ = try await webView.callAsyncJavaScript(
-                """
-                if (!window.capso || typeof window.capso.seek !== 'function') {
-                  throw new Error('Capso runtime is not available.');
-                }
-                window.capso.seek(localTime, duration);
-                if (typeof window.capso.settle === 'function') {
-                  return await window.capso.settle();
-                }
-                if (document.documentElement) {
-                  void document.documentElement.offsetHeight;
-                }
-                return true;
-                """,
-                arguments: [
-                    "localTime": localTime,
-                    "duration": duration,
-                ],
-                in: nil,
-                contentWorld: .page
-            )
+            if let paramsJSON {
+                _ = try await webView.callAsyncJavaScript(
+                    """
+                    if (!window.capso || typeof window.capso.applyParams !== 'function' || typeof window.capso.seek !== 'function') {
+                      throw new Error('Capso runtime is not available.');
+                    }
+                    window.capso.applyParams(JSON.parse(paramsJSON));
+                    window.capso.seek(localTime, duration);
+                    if (typeof window.capso.settle === 'function' && !window.capso.settle.__capsoDefault) {
+                      return await window.capso.settle();
+                    }
+                    return true;
+                    """,
+                    arguments: [
+                        "paramsJSON": paramsJSON,
+                        "localTime": localTime,
+                        "duration": duration,
+                    ],
+                    in: nil,
+                    contentWorld: .page
+                )
+            } else {
+                _ = try await webView.callAsyncJavaScript(
+                    """
+                    if (!window.capso || typeof window.capso.seek !== 'function') {
+                      throw new Error('Capso runtime is not available.');
+                    }
+                    window.capso.seek(localTime, duration);
+                    if (typeof window.capso.settle === 'function' && !window.capso.settle.__capsoDefault) {
+                      return await window.capso.settle();
+                    }
+                    return true;
+                    """,
+                    arguments: [
+                        "localTime": localTime,
+                        "duration": duration,
+                    ],
+                    in: nil,
+                    contentWorld: .page
+                )
+            }
         } catch {
             throw HTMLMotionRasterizerError.scriptEvaluationFailed(error.localizedDescription)
         }
@@ -1166,9 +1323,22 @@ private final class MainActorRasterEngine {
         return rawCGImage
     }
 
+    private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
+
     private func sha256Hex(_ string: String) -> String {
-        let digest = SHA256.hash(data: Data(string.utf8))
-        return digest.map { String(format: "%02x", $0) }.joined()
+        var copy = string
+        let digest: SHA256Digest = copy.withUTF8 { utf8Buf in
+            SHA256.hash(data: UnsafeRawBufferPointer(utf8Buf))
+        }
+        return String(unsafeUninitializedCapacity: 64) { out in
+            var idx = 0
+            for byte in digest {
+                out[idx] = Self.hexDigits[Int(byte >> 4)]
+                out[idx + 1] = Self.hexDigits[Int(byte & 0x0F)]
+                idx += 2
+            }
+            return 64
+        }
     }
 }
 
@@ -1186,14 +1356,22 @@ public extension HTMLMotionContract {
     }
 }
 
+@MainActor
+private enum CompiledOfflineRuleListCache {
+    static var defaultRuleList: WKContentRuleList?
+}
+
 public extension HTMLMotionValidator {
     /// Compiles (or loads from store) the runtime `WKContentRuleList` blocking all remote network traffic.
     @MainActor
     static func compileOfflineContentRuleList(
         store: WKContentRuleListStore? = nil
     ) async throws -> WKContentRuleList {
+        if store == nil, let cached = CompiledOfflineRuleListCache.defaultRuleList {
+            return cached
+        }
         let resolvedStore = store ?? makeDefaultRuleListStore()
-        return try await withCheckedThrowingContinuation { continuation in
+        let compiled: WKContentRuleList = try await withCheckedThrowingContinuation { continuation in
             resolvedStore.compileContentRuleList(
                 forIdentifier: offlineContentRuleListIdentifier,
                 encodedContentRuleList: offlineContentRuleListJSON
@@ -1215,6 +1393,10 @@ public extension HTMLMotionValidator {
                 }
             }
         }
+        if store == nil {
+            CompiledOfflineRuleListCache.defaultRuleList = compiled
+        }
+        return compiled
     }
 
     @MainActor

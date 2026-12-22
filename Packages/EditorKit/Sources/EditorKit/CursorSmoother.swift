@@ -259,43 +259,93 @@ public final class CursorSmoother: Sendable {
         }
 
         if config.enabled {
-            var spring = Spring2D(
+            let m = SpringSimulator.TransitionMatrix(
                 stiffness: config.stiffness,
-                damping:   config.damping,
-                mass:      config.mass
+                damping: config.damping,
+                mass: config.mass,
+                deltaTime: dt
             )
+            let c00 = m.c00, c01 = m.c01, c10 = m.c10, c11 = m.c11
+            let strideSize = Self.cancellationCheckStride
 
             // Seed the spring at the first raw position so we don't start from (0,0).
             let seed = monotonicRawPosition(at: 0)
-            spring.reset(x: seed.x, y: seed.y)
+            var pos = SIMD2<Double>(seed.x, seed.y)
+            var vel = SIMD2<Double>.zero
 
-            for i in 0..<count {
-                if (i & (Self.cancellationCheckStride - 1)) == 0, isCancelled() { return nil }
-                let t = Double(i) * dt
-                let raw = monotonicRawPosition(at: t)
-                let pos = spring.step(towardX: raw.x, y: raw.y, deltaTime: dt)
-                xs[i] = pos.x
-                ys[i] = pos.y
+            let completedForward: Bool = xs.withUnsafeMutableBufferPointer { xBuf in
+                ys.withUnsafeMutableBufferPointer { yBuf in
+                    var chunkStart = 0
+                    while chunkStart < count {
+                        if isCancelled() { return false }
+                        let chunkEnd = min(chunkStart + strideSize, count)
+                        for i in chunkStart..<chunkEnd {
+                            let t = Double(i) * dt
+                            let raw = monotonicRawPosition(at: t)
+                            let target = SIMD2<Double>(raw.x, raw.y)
+                            let disp = pos - target
+                            let nextPos = target + c00 * disp + c01 * vel
+                            vel = c10 * disp + c11 * vel
+                            pos = nextPos
+                            xBuf[i] = pos.x
+                            yBuf[i] = pos.y
+                        }
+                        chunkStart = chunkEnd
+                    }
+                    return true
+                }
             }
+            guard completedForward else { return nil }
 
             // Run the same spring backwards over the result. The two passes'
             // delays cancel, so the smoothed cursor no longer trails the real one.
-            spring.reset(x: xs[count - 1], y: ys[count - 1])
-            for i in stride(from: count - 1, through: 0, by: -1) {
-                if (i & (Self.cancellationCheckStride - 1)) == 0, isCancelled() { return nil }
-                let pos = spring.step(towardX: xs[i], y: ys[i], deltaTime: dt)
-                xs[i] = pos.x
-                ys[i] = pos.y
+            pos = SIMD2<Double>(xs[count - 1], ys[count - 1])
+            vel = .zero
+
+            let completedBackward: Bool = xs.withUnsafeMutableBufferPointer { xBuf in
+                ys.withUnsafeMutableBufferPointer { yBuf in
+                    var chunkEnd = count
+                    while chunkEnd > 0 {
+                        if isCancelled() { return false }
+                        let chunkStart = max(0, chunkEnd - strideSize)
+                        var i = chunkEnd - 1
+                        while i >= chunkStart {
+                            let target = SIMD2<Double>(xBuf[i], yBuf[i])
+                            let disp = pos - target
+                            let nextPos = target + c00 * disp + c01 * vel
+                            vel = c10 * disp + c11 * vel
+                            pos = nextPos
+                            xBuf[i] = pos.x
+                            yBuf[i] = pos.y
+                            i -= 1
+                        }
+                        chunkEnd = chunkStart
+                    }
+                    return true
+                }
             }
+            guard completedBackward else { return nil }
         } else {
             // Smoothing disabled: copy raw positions verbatim.
-            for i in 0..<count {
-                if (i & (Self.cancellationCheckStride - 1)) == 0, isCancelled() { return nil }
-                let t = Double(i) * dt
-                let raw = monotonicRawPosition(at: t)
-                xs[i] = raw.x
-                ys[i] = raw.y
+            let strideSize = Self.cancellationCheckStride
+            let completed: Bool = xs.withUnsafeMutableBufferPointer { xBuf in
+                ys.withUnsafeMutableBufferPointer { yBuf in
+                    var chunkStart = 0
+                    while chunkStart < count {
+                        if isCancelled() { return false }
+                        let chunkEnd = min(chunkStart + strideSize, count)
+                        for i in chunkStart..<chunkEnd {
+                            let t = Double(i) * dt
+                            let raw = monotonicRawPosition(at: t)
+                            xBuf[i] = raw.x
+                            yBuf[i] = raw.y
+                        }
+                        chunkStart = chunkEnd
+                    }
+                    return true
+                }
             }
+            guard completed else { return nil }
         }
 
         if isCancelled() { return nil }
@@ -579,27 +629,60 @@ public final class CursorSmoother: Sendable {
         let count = xs.count
         guard count > 1 else { return !isCancelled() }
 
-        var spring = Spring2D(
+        let m = SpringSimulator.TransitionMatrix(
             stiffness: config.stiffness,
             damping: config.damping,
-            mass: config.mass
+            mass: config.mass,
+            deltaTime: dt
         )
-        spring.reset(x: xs[0], y: ys[0])
-        for i in 0..<count {
-            if (i & (Self.cancellationCheckStride - 1)) == 0, isCancelled() { return false }
-            let pos = spring.step(towardX: xs[i], y: ys[i], deltaTime: dt)
-            xs[i] = pos.x
-            ys[i] = pos.y
-        }
+        let c00 = m.c00, c01 = m.c01, c10 = m.c10, c11 = m.c11
+        let strideSize = Self.cancellationCheckStride
 
-        spring.reset(x: xs[count - 1], y: ys[count - 1])
-        for i in stride(from: count - 1, through: 0, by: -1) {
-            if (i & (Self.cancellationCheckStride - 1)) == 0, isCancelled() { return false }
-            let pos = spring.step(towardX: xs[i], y: ys[i], deltaTime: dt)
-            xs[i] = pos.x
-            ys[i] = pos.y
+        let completed: Bool = xs.withUnsafeMutableBufferPointer { xBuf in
+            ys.withUnsafeMutableBufferPointer { yBuf in
+                var pos = SIMD2<Double>(xBuf[0], yBuf[0])
+                var vel = SIMD2<Double>.zero
+
+                var chunkStart = 0
+                while chunkStart < count {
+                    if isCancelled() { return false }
+                    let chunkEnd = min(chunkStart + strideSize, count)
+                    for i in chunkStart..<chunkEnd {
+                        let target = SIMD2<Double>(xBuf[i], yBuf[i])
+                        let disp = pos - target
+                        let nextPos = target + c00 * disp + c01 * vel
+                        vel = c10 * disp + c11 * vel
+                        pos = nextPos
+                        xBuf[i] = pos.x
+                        yBuf[i] = pos.y
+                    }
+                    chunkStart = chunkEnd
+                }
+
+                pos = SIMD2<Double>(xBuf[count - 1], yBuf[count - 1])
+                vel = .zero
+
+                var chunkEnd = count
+                while chunkEnd > 0 {
+                    if isCancelled() { return false }
+                    let chunkStart = max(0, chunkEnd - strideSize)
+                    var i = chunkEnd - 1
+                    while i >= chunkStart {
+                        let target = SIMD2<Double>(xBuf[i], yBuf[i])
+                        let disp = pos - target
+                        let nextPos = target + c00 * disp + c01 * vel
+                        vel = c10 * disp + c11 * vel
+                        pos = nextPos
+                        xBuf[i] = pos.x
+                        yBuf[i] = pos.y
+                        i -= 1
+                    }
+                    chunkEnd = chunkStart
+                }
+                return true
+            }
         }
-        return !isCancelled()
+        return completed && !isCancelled()
     }
 
     private static func backwardVelocity(

@@ -269,6 +269,7 @@ public final class FrameCompositor: Sendable {
         let width: Int
         let height: Int
         let radiusTenths: Int
+        let isCircle: Bool
     }
 
     private struct SpotlightMaskCacheKey: Hashable, Sendable {
@@ -314,7 +315,17 @@ public final class FrameCompositor: Sendable {
     static let stickerCacheMaxCostBytes: Int = 32 * 1024 * 1024
     static let shadowCacheMaxCostBytes: Int = 64 * 1024 * 1024
 
-    private static let maskCache = BoundedCache<MaskCacheKey, CGImage>(
+    private struct CachedMask: @unchecked Sendable {
+        let cgImage: CGImage
+        let ciImage: CIImage
+
+        init(cgImage: CGImage) {
+            self.cgImage = cgImage
+            self.ciImage = CIImage(cgImage: cgImage)
+        }
+    }
+
+    private static let maskCache = BoundedCache<MaskCacheKey, CachedMask>(
         maxEntries: 8,
         maxCost: maskCacheMaxCostBytes
     )
@@ -1274,28 +1285,33 @@ public final class FrameCompositor: Sendable {
         let kernelSize = UInt32(kernel)
 
         let totalBytes = height * bytesPerRow
-        var scratch = [UInt8](repeating: 0, count: totalBytes)
-        scratch.withUnsafeMutableBytes { scratchPtr in
-            guard let scratchBase = scratchPtr.baseAddress else { return }
-            var bufA = vImage_Buffer(
-                data: data,
-                height: vImagePixelCount(height),
-                width: vImagePixelCount(width),
-                rowBytes: bytesPerRow
-            )
-            var bufB = vImage_Buffer(
-                data: scratchBase,
-                height: vImagePixelCount(height),
-                width: vImagePixelCount(width),
-                rowBytes: bytesPerRow
-            )
-            let flags = vImage_Flags(kvImageEdgeExtend)
-            // Pass 1: A -> B, Pass 2: B -> A, Pass 3: A -> B, then copy B -> A.
-            vImageBoxConvolve_Planar8(&bufA, &bufB, nil, 0, 0, kernelSize, kernelSize, 255, flags)
-            vImageBoxConvolve_Planar8(&bufB, &bufA, nil, 0, 0, kernelSize, kernelSize, 255, flags)
-            vImageBoxConvolve_Planar8(&bufA, &bufB, nil, 0, 0, kernelSize, kernelSize, 255, flags)
-            memcpy(data, scratchBase, totalBytes)
-        }
+        var bufA = vImage_Buffer(
+            data: data,
+            height: vImagePixelCount(height),
+            width: vImagePixelCount(width),
+            rowBytes: bytesPerRow
+        )
+        let flags = vImage_Flags(kvImageEdgeExtend)
+        let tempSize = vImageBoxConvolve_Planar8(
+            &bufA, &bufA, nil, 0, 0, kernelSize, kernelSize, 255,
+            flags | vImage_Flags(kvImageGetTempBufferSize)
+        )
+        let safeTempBytes = tempSize > 0 ? tempSize : 0
+        let scratchPtr = UnsafeMutableRawPointer.allocate(byteCount: totalBytes + safeTempBytes, alignment: 16)
+        defer { scratchPtr.deallocate() }
+
+        let tempPtr: UnsafeMutableRawPointer? = safeTempBytes > 0 ? scratchPtr.advanced(by: totalBytes) : nil
+        var bufB = vImage_Buffer(
+            data: scratchPtr,
+            height: vImagePixelCount(height),
+            width: vImagePixelCount(width),
+            rowBytes: bytesPerRow
+        )
+        // Pass 1: A -> B, Pass 2: B -> A, Pass 3: A -> B, then copy B -> A.
+        vImageBoxConvolve_Planar8(&bufA, &bufB, tempPtr, 0, 0, kernelSize, kernelSize, 255, flags)
+        vImageBoxConvolve_Planar8(&bufB, &bufA, tempPtr, 0, 0, kernelSize, kernelSize, 255, flags)
+        vImageBoxConvolve_Planar8(&bufA, &bufB, tempPtr, 0, 0, kernelSize, kernelSize, 255, flags)
+        memcpy(data, scratchPtr, totalBytes)
     }
 
     // MARK: - Private: Cursor
@@ -1377,11 +1393,16 @@ public final class FrameCompositor: Sendable {
             .transformed(by: CGAffineTransform(translationX: rect.midX, y: rect.midY))
             .cropped(to: rect)
 
-        let localRect = CGRect(origin: .zero, size: rect.size)
-        let outline = style.shape == .circle
-            ? CGPath(ellipseIn: localRect, transform: nil)
-            : Self.continuousRoundedRectPath(rect: localRect, cornerRadius: cornerRadius)
-        let mask = cornerRadius > 0 ? Self.makeMask(rect: rect, path: outline) : nil
+        let mask: CIImage?
+        if cornerRadius > 0 {
+            if style.shape == .circle {
+                mask = Self.makeCircleMask(rect: rect)
+            } else {
+                mask = Self.makeRoundedRectMask(rect: rect, radius: cornerRadius)
+            }
+        } else {
+            mask = nil
+        }
         if let mask { overlay = overlay.masked(by: mask) }
 
         var result = background
@@ -1770,11 +1791,12 @@ public final class FrameCompositor: Sendable {
         let key = MaskCacheKey(
             width: w,
             height: h,
-            radiusTenths: Int((radius * 10).rounded())
+            radiusTenths: Int((radius * 10).rounded()),
+            isCircle: false
         )
-        guard let cgImage = maskCache.value(
+        guard let cached = maskCache.value(
             for: key,
-            cost: { BoundedCache<MaskCacheKey, CGImage>.imageByteCost($0) },
+            cost: { BoundedCache<MaskCacheKey, CachedMask>.imageByteCost($0.cgImage) },
             create: {
                 guard let ctx = CGContext(
                     data: nil,
@@ -1791,14 +1813,49 @@ public final class FrameCompositor: Sendable {
                 let path = Self.continuousRoundedRectPath(rect: localRect, cornerRadius: radius)
                 ctx.addPath(path)
                 ctx.fillPath()
-                return ctx.makeImage()
+                guard let cg = ctx.makeImage() else { return nil }
+                return CachedMask(cgImage: cg)
             }
         ) else {
             return CIImage.empty()
         }
 
-        let ci = CIImage(cgImage: cgImage)
-        return ci.transformed(by: CGAffineTransform(translationX: rect.origin.x, y: rect.origin.y))
+        return cached.ciImage.transformed(by: CGAffineTransform(translationX: rect.origin.x, y: rect.origin.y))
+    }
+
+    /// Creates a cached white elliptical `CIImage` alpha mask for circular camera overlays.
+    private static func makeCircleMask(rect: CGRect) -> CIImage {
+        let w = Int(rect.width.rounded())
+        let h = Int(rect.height.rounded())
+        guard w > 0, h > 0 else { return CIImage.empty() }
+
+        let key = MaskCacheKey(width: w, height: h, radiusTenths: 0, isCircle: true)
+        guard let cached = maskCache.value(
+            for: key,
+            cost: { BoundedCache<MaskCacheKey, CachedMask>.imageByteCost($0.cgImage) },
+            create: {
+                guard let ctx = CGContext(
+                    data: nil,
+                    width: w,
+                    height: h,
+                    bitsPerComponent: 8,
+                    bytesPerRow: 0,
+                    space: deviceGrayColorSpace,
+                    bitmapInfo: CGImageAlphaInfo.none.rawValue
+                ) else { return nil }
+
+                ctx.setFillColor(gray: 1.0, alpha: 1.0)
+                let localRect = CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h))
+                ctx.fillEllipse(in: localRect)
+                guard let cg = ctx.makeImage() else { return nil }
+                return CachedMask(cgImage: cg)
+            }
+        ) else {
+            return CIImage.empty()
+        }
+
+        return cached.ciImage
+            .transformed(by: CGAffineTransform(translationX: rect.origin.x, y: rect.origin.y))
     }
 
     /// Fills `path`, given relative to `rect`'s origin, in white on black.
