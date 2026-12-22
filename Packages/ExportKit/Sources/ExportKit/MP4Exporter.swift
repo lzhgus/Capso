@@ -194,7 +194,7 @@ public enum MP4Exporter {
                     let compOutput = AVAssetReaderVideoCompositionOutput(
                         videoTracks: [compVideo],
                         videoSettings: [
-                            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
                         ]
                     )
                     compOutput.videoComposition = scaledComp
@@ -204,7 +204,7 @@ public enum MP4Exporter {
                     applyTransformToWriter = false
                 } else {
                     var readSettings: [String: Any] = [
-                        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
                     ]
                     if !hasNonIdentityTransform {
                         readSettings[kCVPixelBufferWidthKey as String] = Int(targetSize.width)

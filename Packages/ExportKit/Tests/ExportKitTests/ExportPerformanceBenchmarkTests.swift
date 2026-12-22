@@ -258,8 +258,17 @@ struct ExportPerformanceBenchmarkTests {
         return sb
     }
 
-    @Test("Benchmark suite: realistic ExportKit workloads", .timeLimit(.minutes(2)))
-    func runBenchmarks() async throws {
+    private static var shouldRunHeavyVideoBenchmarks: Bool {
+        if ProcessInfo.processInfo.environment["EXPORTKIT_RUN_VIDEO_BENCHMARKS"] == "1" {
+            return true
+        }
+        return ProcessInfo.processInfo.arguments.contains {
+            $0.contains("ExportPerformanceBenchmarkTests")
+        }
+    }
+
+    @Test("Microbenchmarks: timeline, ramps, audio limiter, size estimator, direct GIF encoder", .timeLimit(.minutes(1)))
+    func runMicrobenchmarks() async throws {
         let clock = ContinuousClock()
         var report: [String] = []
         func emit(_ line: String) {
@@ -530,6 +539,26 @@ struct ExportPerformanceBenchmarkTests {
             ))
         }
 
+        print("=== EXPORTKIT MICROBENCHMARK RESULTS ===")
+        for line in report {
+            print(line)
+        }
+        print("========================================")
+    }
+
+    @Test(
+        "End-to-end multi-frame video/GIF export benchmarks",
+        .enabled(if: ExportPerformanceBenchmarkTests.shouldRunHeavyVideoBenchmarks),
+        .timeLimit(.minutes(2))
+    )
+    func runEndToEndVideoBenchmarks() async throws {
+        let clock = ContinuousClock()
+        var report: [String] = []
+        func emit(_ line: String) {
+            report.append(line)
+            print(line)
+        }
+
         // 5. GIF Export (realistic 1920x1080 -> .web 720x405, 60 frames @ 15fps = 4.0s, 60% static screen)
         do {
             let source = try await Self.makeSyntheticVideo(
@@ -772,7 +801,7 @@ struct ExportPerformanceBenchmarkTests {
             emit(String(format: "BENCH_GIF_HTML_MS=%.2f (frames=%d, ms/f=%.2f, fps=%.1f)", elapsed, frames, elapsed / Double(frames), fps))
         }
 
-        // 11. Fork Cut MP4 Export (1920x1080 trim + speed -> .maximum, 60 frames)
+        // 11. Single-Pass Cut + Speed + Audio Normalization MP4 Export (1920x1080 dual-audio -> .social)
         do {
             let source = try await DualAudioFixture.make(
                 audioTrackCount: 2,
@@ -791,17 +820,20 @@ struct ExportPerformanceBenchmarkTests {
             _ = try await CutExporter.exportMP4(
                 source: source,
                 trimRegions: [TrimRegion(startTime: 0.5, endTime: 0.7)],
-                quality: .maximum,
-                destination: dest,
+                speedSegments: [
+                    RecordingEffectSegment(startTime: 1.0, endTime: 1.6, payload: .speed(SpeedEffectPayload(rate: 2.0))),
+                ],
+                quality: .social,
                 codec: .h264,
-                speedSegments: [SpeedSegment(startTime: 1.0, endTime: 1.6, rate: 1.5)]
+                normalizeAudio: true,
+                destination: dest
             )
             let elapsed = Self.ms(clock.now - start)
             let outAsset = AVURLAsset(url: dest)
             let dur = try await outAsset.load(.duration).seconds
             #expect(dur > 1.2)
-            let fps = 48.0 / (elapsed / 1000.0)
-            emit(String(format: "BENCH_CUT_1080P_MP4_MS=%.2f (frames~48, ms/f=%.2f, fps=%.1f)", elapsed, elapsed / 48.0, fps))
+            let fps = 45.0 / (elapsed / 1000.0)
+            emit(String(format: "BENCH_CUT_1080P_MP4_MS=%.2f (frames~45, ms/f=%.2f, fps=%.1f)", elapsed, elapsed / 45.0, fps))
         }
 
         print("=== EXPORTKIT BENCHMARK RESULTS ===")
@@ -935,6 +967,79 @@ struct ExportPerformanceBenchmarkTests {
             let expected = "~" + ref.string(fromByteCount: bytes)
             let actual = ExportSizeEstimator.formatByteCount(bytes)
             #expect(actual == expected, "Mismatch for \(bytes) bytes: \(actual) vs \(expected)")
+        }
+    }
+
+    @Test("StreamingGIFWriter closes file safely on cancelled finalize and empty finalize")
+    func streamingGIFWriterSafeShutdownOnCancelledAndEmptyFinalize() throws {
+        let plan = GIFExportPlan.make(
+            sourceSize: CGSize(width: 64, height: 64),
+            quality: .web,
+            totalSeconds: 0.4,
+            maxFrames: 4
+        )
+        let url1 = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-fastgif-cancel-\(UUID().uuidString).gif")
+        let url2 = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-fastgif-empty-\(UUID().uuidString).gif")
+        defer {
+            try? FileManager.default.removeItem(at: url1)
+            try? FileManager.default.removeItem(at: url2)
+        }
+
+        // 1. Cancelled finalize while workers + ioQueue flushes are in flight.
+        let writer1 = try StreamingGIFWriter(url: url1, plan: plan, totalSeconds: 0.4)
+        defer { writer1.discard() }
+        for i in 0..<3 {
+            let f = try #require(writer1.dequeueFrameBuffer())
+            memset(f.bytes, Int32(40 + i * 50), f.byteCount)
+            #expect(writer1.append(f, at: Double(i) * 0.1))
+        }
+        let flag = ExportCancellationFlag()
+        flag.cancel()
+        #expect(throws: ExportError.self) {
+            try writer1.finalize(cancellationFlag: flag)
+        }
+
+        // 2. Empty finalize throws frameExtractionFailed and closes file safely.
+        let writer2 = try StreamingGIFWriter(url: url2, plan: plan, totalSeconds: 0.4)
+        defer { writer2.discard() }
+        #expect(throws: ExportError.self) {
+            try writer2.finalize()
+        }
+    }
+
+    @Test("SinglePassMP4Pipeline exits promptly on immediate cancellation without continuation hang", .timeLimit(.minutes(1)))
+    func singlePassMP4ImmediateCancellationDoesNotHang() async throws {
+        let source = try await DualAudioFixture.make(audioTrackCount: 1, durationSeconds: 1.0)
+        let dest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-cancel-race-\(UUID().uuidString).mp4")
+        defer {
+            try? FileManager.default.removeItem(at: source)
+            try? FileManager.default.removeItem(at: dest)
+        }
+
+        // Repeatedly cancel immediately after launch to stress TranscodeJob.run cancellation interleaving.
+        for _ in 0..<5 {
+            let task = Task {
+                try await SinglePassMP4Pipeline.export(
+                    source: source,
+                    trimRegions: [TrimRegion(startTime: 0.4, endTime: 0.6)],
+                    quality: .web,
+                    codec: .h264,
+                    destination: dest,
+                    progress: nil,
+                    status: nil
+                )
+            }
+            task.cancel()
+            do {
+                _ = try await task.value
+            } catch ExportError.cancelled {
+                // Expected
+            } catch is CancellationError {
+                // Acceptable
+            }
         }
     }
 }

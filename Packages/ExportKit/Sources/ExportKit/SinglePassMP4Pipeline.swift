@@ -515,6 +515,11 @@ private final class TranscodeJob: @unchecked Sendable {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
                 queue.async { [self] in
+                    if self.completed || self.cancelled.withLock({ $0 }) {
+                        self.cancelOnQueue()
+                        cont.resume(throwing: ExportError.cancelled)
+                        return
+                    }
                     self.continuation = cont
                     self.startOnQueue(onProgress: onProgress)
                 }

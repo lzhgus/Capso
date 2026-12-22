@@ -157,6 +157,8 @@ public enum ExportSizeEstimator: Sendable {
             && gbSample.hasPrefix("1")
             && mbSample.count >= 4
             && gbSample.count >= 5
+            && mbSample.dropFirst(2).hasPrefix("2")
+            && gbSample.dropFirst(2).hasPrefix("25")
 
         let decimalSep: String
         let kbSuffix: String

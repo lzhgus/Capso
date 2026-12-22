@@ -1038,7 +1038,8 @@ public enum AudioMixHelper {
         if status == kCMBlockBufferNoErr,
            let rawPtr = dataPtr,
            totalLength >= MemoryLayout<Float>.size,
-           lengthAtOffset >= totalLength {
+           lengthAtOffset >= totalLength,
+           Int(bitPattern: rawPtr) % MemoryLayout<Float>.alignment == 0 {
             let floatCount = totalLength / MemoryLayout<Float>.size
             rawPtr.withMemoryRebound(to: Float.self, capacity: floatCount) { floatPtr in
                 if applySoftLimiter {

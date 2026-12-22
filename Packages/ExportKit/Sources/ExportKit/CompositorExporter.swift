@@ -1918,7 +1918,7 @@ public enum CompositorExporter {
         useIndependentFrameTiming: Bool = false
     ) async throws -> AVAssetReaderOutput {
         let pixelSettings: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
         ]
         let videoComp = try await AVMutableVideoComposition.videoComposition(withPropertiesOf: built.composition)
         if let frameDurationOverride, frameDurationOverride.isValid, frameDurationOverride > .zero {

@@ -67,10 +67,10 @@ private final class GIFWorkerScratch: @unchecked Sendable {
         }
 
         // 1. Build RGB555 histogram with single 32-bit pixel loads and single cache-line BinAccum updates.
-        // Note: UInt32 sum saturates safely above 16M identical pixels; clamp step handles extreme 5K frames.
+        // Always scan every pixel (stride 1) so 100% of occupied bins enter `usedBins` and receive a
+        // valid LUT entry; cap per-bin accumulation at 16M so UInt32 sums (<= 4.08e9) never overflow.
         usedBins.removeAll(keepingCapacity: true)
         let bgra32 = UnsafeRawPointer(bgra).assumingMemoryBound(to: UInt32.self)
-        let histStride = pixelCount > 16_000_000 ? 2 : 1
         var idx = 0
         while idx < pixelCount {
             let px = bgra32[idx]
@@ -83,11 +83,13 @@ private final class GIFWorkerScratch: @unchecked Sendable {
             if prev == 0 {
                 usedBins.append(UInt16(bin))
             }
-            bins[bin].count = prev &+ 1
-            bins[bin].sumR &+= r
-            bins[bin].sumG &+= g
-            bins[bin].sumB &+= b
-            idx &+= histStride
+            if prev < 16_000_000 {
+                bins[bin].count = prev &+ 1
+                bins[bin].sumR &+= r
+                bins[bin].sumG &+= g
+                bins[bin].sumB &+= b
+            }
+            idx &+= 1
         }
 
         // 2. Quantize into <= 256 palette entries and populate `lut[bin]` for all occupied bins.
@@ -835,7 +837,7 @@ final class StreamingGIFWriter: @unchecked Sendable {
         cancellationFlag: ExportCancellationFlag? = nil,
         beforeFinalize: (() -> Void)? = nil
     ) throws {
-        defer { closeFile() }
+        defer { shutdownAndCloseFile() }
 
         if hasPendingFrame {
             flushPendingDelay(until: totalSeconds)
@@ -845,8 +847,6 @@ final class StreamingGIFWriter: @unchecked Sendable {
             throw ExportError.frameExtractionFailed
         }
         if cancellationFlag?.isCancelled == true || Task.isCancelled {
-            state.withLock { $0.cancelled = true }
-            workerGroup.wait()
             throw ExportError.cancelled
         }
 
@@ -854,21 +854,22 @@ final class StreamingGIFWriter: @unchecked Sendable {
         workerGroup.wait()
 
         if cancellationFlag?.isCancelled == true || Task.isCancelled {
-            state.withLock { $0.cancelled = true }
             throw ExportError.cancelled
         }
 
-        // Drain all remaining frames synchronously on `ioQueue` and write GIF trailer.
+        // Drain all remaining frames synchronously on `ioQueue`, write GIF trailer, and close `fp`
+        // strictly on `ioQueue` so no concurrent `fwrite` can race with `fclose`.
         var ioError: Error?
         ioQueue.sync { [self] in
             drainReadyFramesOnIOQueue()
             ioError = state.withLock { $0.writeError }
-            if ioError == nil, let fp = file {
+            if ioError == nil, !closed, let fp = file {
                 var trailer: UInt8 = 0x3B
                 if fwrite(&trailer, 1, 1, fp) != 1 || fflush(fp) != 0 {
                     ioError = ExportError.gifCreationFailed
                 }
             }
+            closeFileOnIOQueue()
         }
         if let ioError {
             throw ioError
@@ -876,15 +877,25 @@ final class StreamingGIFWriter: @unchecked Sendable {
     }
 
     func discard() {
-        state.withLock { $0.cancelled = true }
-        workerGroup.wait()
-        ioQueue.sync { }
+        shutdownAndCloseFile()
+        if let prev = previousFrame, prev.releaseOwner() {
+            recycleFrameBuffer(prev)
+        }
         previousFrame = nil
         hasPendingFrame = false
-        closeFile()
     }
 
-    private func closeFile() {
+    /// Cancels workers, waits until all worker tasks have exited (so no further `scheduleFlush()`
+    /// can be enqueued), then closes `FILE*` strictly on `ioQueue`.
+    private func shutdownAndCloseFile() {
+        state.withLock { $0.cancelled = true }
+        workerGroup.wait()
+        ioQueue.sync { [self] in
+            closeFileOnIOQueue()
+        }
+    }
+
+    private func closeFileOnIOQueue() {
         guard !closed else { return }
         closed = true
         if let fp = file {
@@ -911,7 +922,7 @@ final class StreamingGIFWriter: @unchecked Sendable {
     }
 
     private func drainReadyFramesOnIOQueue() {
-        guard let fp = file else { return }
+        guard !closed, let fp = file else { return }
         while true {
             let next: (delay: UInt16, bytes: [UInt8])? = state.withLock { s in
                 guard !s.cancelled, s.writeError == nil else { return nil }
