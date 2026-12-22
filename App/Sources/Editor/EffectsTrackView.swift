@@ -39,6 +39,9 @@ struct EffectsTrackView: View {
                     blurAndSpotlight.append(segment)
                 case .htmlOverlay, .sticker:
                     motionAndStickers.append(segment)
+                case .speed:
+                    // Speed segments are displayed on `cutSpeedFreezeLane` alongside cuts & freeze frames.
+                    break
                 }
             }
             zoomAnd3D.sort { $0.startTime < $1.startTime }
@@ -156,6 +159,8 @@ struct EffectsTrackView: View {
                 if let first = BuiltInMotionTemplates.all.first {
                     coordinator.addHTMLOverlay(template: first, at: time)
                 }
+            case .speed:
+                coordinator.addSpeedSegment(at: time)
             }
         }
     }
@@ -306,6 +311,10 @@ struct EffectsTrackView: View {
                 Text(label(for: segment))
                     .font(.system(size: 9.5, weight: .semibold, design: .rounded))
                     .lineLimit(1)
+                if case .speed(let payload) = segment.payload, payload.muteAudio {
+                    Image(systemName: "speaker.slash.fill")
+                        .font(.system(size: 8, weight: .semibold))
+                }
             }
             .foregroundStyle(.white)
             .padding(.horizontal, handleWidth + 2)
@@ -330,6 +339,7 @@ struct EffectsTrackView: View {
                 Menu("Zoom Level") {
                     ForEach([1.25, 1.5, 1.8, 2.0, 2.5, 3.0], id: \.self) { level in
                         Button(coordinator.effectMultiplier(level, importedFormat: "%.1fx")) {
+                            coordinator.endEditTransaction()
                             coordinator.setZoomLevel(id: segment.id, level: level)
                         }
                     }
@@ -803,12 +813,19 @@ struct EffectsTrackView: View {
             .padding(.vertical, 1)
     }
 
+    private func endDrag() {
+        activeDrag = nil
+        coordinator.endEditTransaction()
+    }
+
+    /// Also opens the drag's undo transaction.
     private func dragState(
         id: UUID,
         action: TimelineDragAction,
         startTime: TimeInterval,
         endTime: TimeInterval
     ) -> TimelineDragState {
+        coordinator.beginEditTransaction()
         if let activeDrag, activeDrag.id == id, activeDrag.action == action {
             return activeDrag
         }
@@ -837,6 +854,8 @@ struct EffectsTrackView: View {
             "face.smiling"
         case .htmlOverlay:
             "sparkles.rectangle.stack"
+        case .speed:
+            "speedometer"
         }
     }
 
@@ -854,7 +873,18 @@ struct EffectsTrackView: View {
             coordinator.stickerName(for: payload)
         case .htmlOverlay(let payload):
             coordinator.motionTemplateName(for: payload)
+        case .speed(let payload):
+            payload.formattedRate
         }
+    }
+
+    /// Short segments are drawn wider than they last, without leaving the track.
+    private func capsuleSpan(
+        from start: TimeInterval, to end: TimeInterval, in trackWidth: Double
+    ) -> (x: Double, width: Double) {
+        let startX = timeToX(start, in: trackWidth)
+        let width = max(28, timeToX(end, in: trackWidth) - startX)
+        return (max(0, min(startX, trackWidth - width)), width)
     }
 
     private func timeToX(_ time: TimeInterval, in width: Double) -> Double {

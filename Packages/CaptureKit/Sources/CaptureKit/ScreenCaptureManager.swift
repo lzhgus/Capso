@@ -39,7 +39,8 @@ public enum ScreenCaptureManager {
             image: image,
             mode: .fullscreen,
             captureRect: display.frame,
-            displayID: display.displayID
+            displayID: display.displayID,
+            pixelScale: scaleFactor
         )
     }
 
@@ -137,7 +138,8 @@ public enum ScreenCaptureManager {
             windowName: scWindow.title,
             appName: scWindow.owningApplication?.applicationName,
             appBundleIdentifier: scWindow.owningApplication?.bundleIdentifier,
-            displayID: display.displayID
+            displayID: display.displayID,
+            pixelScale: CGFloat(windowFilter.pointPixelScale)
         )
         return WindowCaptureBundle(result: result, desktopBackground: desktopBackground)
     }
@@ -317,7 +319,8 @@ public enum ScreenCaptureManager {
             windowName: "\(windowIDs.count) windows",
             appName: nil,
             appBundleIdentifier: nil,
-            displayID: displayID
+            displayID: displayID,
+            pixelScale: union.width > 0 ? CGFloat(image.width) / union.width : nil
         )
     }
 
@@ -379,7 +382,8 @@ public enum ScreenCaptureManager {
             image: image,
             mode: .area,
             captureRect: rect,
-            displayID: displayID
+            displayID: displayID,
+            pixelScale: scaleFactor
         )
     }
 }

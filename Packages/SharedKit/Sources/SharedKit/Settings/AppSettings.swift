@@ -122,6 +122,11 @@ public enum ScreenshotOutputPreset: String, CaseIterable, Sendable {
     }
 }
 
+public enum QuickAccessCardSize: String, CaseIterable, Sendable {
+    case small
+    case `default`
+}
+
 public enum QuickAccessPosition: String, CaseIterable, Sendable {
     case bottomLeft
     case centerScreen
@@ -408,6 +413,19 @@ public final class AppSettings: @unchecked Sendable {
         set { defaults.set(newValue, forKey: "showMenuBarIcon") }
     }
 
+    /// What a left click on the menu bar icon does. Shows the menu by default.
+    public var menuBarLeftClickAction: MenuBarClickAction {
+        get { MenuBarClickAction(storedValue: defaults.string(forKey: "menuBarLeftClickAction")) }
+        set { defaults.set(newValue.rawValue, forKey: "menuBarLeftClickAction") }
+    }
+
+    /// What a right click (or Control-click) on the menu bar icon does.
+    /// Shows the menu by default.
+    public var menuBarRightClickAction: MenuBarClickAction {
+        get { MenuBarClickAction(storedValue: defaults.string(forKey: "menuBarRightClickAction")) }
+        set { defaults.set(newValue.rawValue, forKey: "menuBarRightClickAction") }
+    }
+
     public var diagnosticLoggingEnabled: Bool {
         get { bool("diagnosticLoggingEnabled", default: false) }
         set { defaults.set(newValue, forKey: "diagnosticLoggingEnabled") }
@@ -423,6 +441,18 @@ public final class AppSettings: @unchecked Sendable {
     public var automationURLsAsked: Bool {
         get { defaults.bool(forKey: "automationURLsAsked") }
         set { defaults.set(newValue, forKey: "automationURLsAsked") }
+    }
+
+    public var offlineMode: Bool {
+        get { defaults.bool(forKey: NetworkPolicy.defaultsKey) }
+        set {
+            guard !isOfflineModeManaged else { return }
+            defaults.set(newValue, forKey: NetworkPolicy.defaultsKey)
+        }
+    }
+
+    public var isOfflineModeManaged: Bool {
+        defaults.objectIsForced(forKey: NetworkPolicy.defaultsKey)
     }
 
     // MARK: Export
@@ -571,10 +601,19 @@ public final class AppSettings: @unchecked Sendable {
         case (.gif, .web): .gif720
         }
         let stored = defaults.string(forKey: "recordingResolution.\(format.rawValue)")
+        let fpsKey = "recordingFPS.\(format.rawValue)"
+        let storedFPS: Int
+        if defaults.object(forKey: fpsKey) != nil {
+            storedFPS = defaults.integer(forKey: fpsKey)
+        } else if format == .mp4, defaults.object(forKey: "recordingFPS") != nil {
+            storedFPS = defaults.integer(forKey: "recordingFPS")
+        } else {
+            storedFPS = 0
+        }
         return RecordingProfile(
             format: format,
             resolution: stored.flatMap(RecordingResolution.init(rawValue:)) ?? initial,
-            fps: defaults.integer(forKey: "recordingFPS.\(format.rawValue)")
+            fps: storedFPS
         )
     }
 
@@ -582,6 +621,9 @@ public final class AppSettings: @unchecked Sendable {
         recordingFormat = profile.format
         defaults.set(profile.resolution.rawValue, forKey: "recordingResolution.\(profile.format.rawValue)")
         defaults.set(profile.fps, forKey: "recordingFPS.\(profile.format.rawValue)")
+        if profile.format == .mp4 {
+            defaults.set(Self.validRecordingFPS(profile.fps), forKey: "recordingFPS")
+        }
     }
 
     public var recordingSystemAudioEnabled: Bool {
@@ -594,7 +636,25 @@ public final class AppSettings: @unchecked Sendable {
         set { defaults.set(newValue.rawValue, forKey: "exportQuality") }
     }
 
+    public var videoExportCodec: VideoCodec {
+        get {
+            guard let raw = defaults.string(forKey: "videoExportCodec"),
+                  let value = VideoCodec(rawValue: raw) else { return .h264 }
+            return value
+        }
+        set { defaults.set(newValue.rawValue, forKey: "videoExportCodec") }
+    }
+
     // MARK: Quick Access
+    public var quickAccessCardSize: QuickAccessCardSize {
+        get {
+            guard let raw = defaults.string(forKey: "quickAccessCardSize"),
+                  let value = QuickAccessCardSize(rawValue: raw) else { return .default }
+            return value
+        }
+        set { defaults.set(newValue.rawValue, forKey: "quickAccessCardSize") }
+    }
+
     public var quickAccessPosition: QuickAccessPosition {
         get { enumValue("quickAccessPosition", default: .bottomLeft) }
         set { defaults.set(newValue.rawValue, forKey: "quickAccessPosition") }
@@ -626,6 +686,29 @@ public final class AppSettings: @unchecked Sendable {
     }
 
     // MARK: Recording
+    public static let supportedRecordingFPS = [30, 60]
+
+    /// Frames per second for video recordings. Default `30`.
+    /// Synchronized with the MP4 recording profile (`recordingFPS.mp4`) so Settings and the
+    /// recording toolbar always agree.
+    public var recordingFPS: Int {
+        get {
+            if defaults.object(forKey: "recordingFPS.mp4") != nil {
+                return Self.validRecordingFPS(defaults.integer(forKey: "recordingFPS.mp4"))
+            }
+            return Self.validRecordingFPS(defaults.integer(forKey: "recordingFPS"))
+        }
+        set {
+            let valid = Self.validRecordingFPS(newValue)
+            defaults.set(valid, forKey: "recordingFPS")
+            defaults.set(valid, forKey: "recordingFPS.mp4")
+        }
+    }
+
+    private static func validRecordingFPS(_ fps: Int) -> Int {
+        supportedRecordingFPS.contains(fps) ? fps : 30
+    }
+
     public var showCursor: Bool {
         get { bool("showCursor", default: true) }
         set { defaults.set(newValue, forKey: "showCursor") }
@@ -769,15 +852,49 @@ public final class AppSettings: @unchecked Sendable {
         }
     }
 
+    // MARK: Annotation toolbar
+
+    /// UserDefaults key for the tools hidden from the Annotate window toolbar,
+    /// stored as comma-separated `AnnotationTool` raw values (empty: none).
+    /// Read and written via `@AppStorage` and `ToolbarItemLayout`, so every
+    /// toolbar updates live.
+    public static let annotationHiddenToolsKey = "annotationHiddenTools"
+
+    /// UserDefaults key for the order of the Annotate window toolbar tools,
+    /// stored as comma-separated `AnnotationTool` raw values (empty: default
+    /// order). Tools missing from the list are appended in default order; see
+    /// `ToolbarItemLayout`.
+    public static let annotationToolOrderKey = "annotationToolOrder"
+
     // MARK: Screenshots
     public var quickScreenshot: Bool {
         get { defaults.bool(forKey: "quickScreenshot") }
         set { defaults.set(newValue, forKey: "quickScreenshot") }
     }
 
+    public var dimScreenWhileSelecting: Bool {
+        get { bool("dimScreenWhileSelecting", default: true) }
+        set { defaults.set(newValue, forKey: "dimScreenWhileSelecting") }
+    }
+
     public var screenshotShowPreview: Bool {
         get { bool("screenshotShowPreview", default: true) }
         set { defaults.set(newValue, forKey: "screenshotShowPreview") }
+    }
+
+    /// When `true`, every regular screenshot opens in the annotation editor
+    /// instead of the usual flow, like Capture Area & Annotate: Quick Access,
+    /// auto-copy, auto-save and cloud auto-upload are skipped, and the user
+    /// copies or saves from the editor. Captures started through a `capso://`
+    /// URL are not affected. Default is `false` to preserve existing behaviour.
+    public var openEditorAfterCapture: Bool {
+        get { bool("openEditorAfterCapture", default: false) }
+        set { defaults.set(newValue, forKey: "openEditorAfterCapture") }
+    }
+
+    public var screenshotAutoCopy: Bool {
+        get { bool("screenshotAutoCopy", default: false) }
+        set { defaults.set(newValue, forKey: "screenshotAutoCopy") }
     }
 
     public var screenshotClipboardFormat: ScreenshotClipboardFormat {
@@ -870,6 +987,17 @@ public final class AppSettings: @unchecked Sendable {
     public var captureWindowShadow: Bool {
         get { bool("captureWindowShadow", default: true) }
         set { defaults.set(newValue, forKey: "captureWindowShadow") }
+    }
+
+    public var showMagnifier: Bool {
+        get { bool("showMagnifier", default: true) }
+        set { defaults.set(newValue, forKey: "showMagnifier") }
+    }
+
+    /// Raw value of CaptureKit's `MagnifierColorFormat`.
+    public var magnifierColorFormat: String {
+        get { defaults.string(forKey: "magnifierColorFormat") ?? "hex" }
+        set { defaults.set(newValue, forKey: "magnifierColorFormat") }
     }
 
     public var lastCaptureSelection: StoredCaptureSelection? {

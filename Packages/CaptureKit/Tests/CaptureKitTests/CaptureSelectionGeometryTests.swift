@@ -20,6 +20,24 @@ struct CaptureSelectionGeometryTests {
         #expect(moved == CGRect(x: 430, y: 310, width: 70, height: 50))
     }
 
+    @Test("Nudging moves by the step and stops at every edge without resizing")
+    func nudgeStopsAtEdges() {
+        let rect = CGRect(x: 100, y: 90, width: 120, height: 80)
+        func nudge(_ rect: CGRect, _ dx: CGFloat, _ dy: CGFloat) -> CGRect {
+            CaptureSelectionGeometry.nudge(rect, delta: CGPoint(x: dx, y: dy), in: bounds)
+        }
+
+        #expect(nudge(rect, 1, 0) == rect.offsetBy(dx: 1, dy: 0))
+        #expect(nudge(rect, 0, -10) == rect.offsetBy(dx: 0, dy: -10))
+
+        let bottomLeft = CGRect(x: 4, y: 4, width: 120, height: 80)
+        #expect(nudge(bottomLeft, -10, 0) == CGRect(x: 0, y: 4, width: 120, height: 80))
+        #expect(nudge(bottomLeft, 0, -10) == CGRect(x: 4, y: 0, width: 120, height: 80))
+        let topRight = CGRect(x: 376, y: 276, width: 120, height: 80)
+        #expect(nudge(topRight, 10, 0) == CGRect(x: 380, y: 276, width: 120, height: 80))
+        #expect(nudge(topRight, 0, 10) == CGRect(x: 376, y: 280, width: 120, height: 80))
+    }
+
     @Test("Resizing from a corner expands toward the pointer")
     func resizeCornerTowardPointer() {
         let rect = CGRect(x: 100, y: 90, width: 120, height: 80)

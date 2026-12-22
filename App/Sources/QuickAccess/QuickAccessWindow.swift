@@ -20,13 +20,17 @@ final class QuickAccessPreferredFileState {
 }
 
 @MainActor
-final class QuickAccessWindow: CaptureResultPanel {
+final class QuickAccessWindow: CaptureResultPanel, NSMenuDelegate {
     var onSaveAs: (() -> Void)?
     var onAnnotate: (() -> Void)?
     var onOCR: (() -> Void)?
     var onTranslate: (() -> Void)?
     var onPin: (() -> Void)?
     var onPreview: (() -> Void)?
+    var canShowInFinder: () -> Bool = { true }
+    var onShowInFinder: (() -> Void)? {
+        didSet { rebuildContextMenu() }
+    }
     var onDismissedUnused: (() -> Void)?
 
     let delivery = CaptureDelivery()
@@ -55,6 +59,7 @@ final class QuickAccessWindow: CaptureResultPanel {
     nonisolated static func makeThumbnail(
         from image: CGImage,
         displayScale: CGFloat,
+        cardSize: QuickAccessCardSize = .default,
         interpolationQuality: CGInterpolationQuality = .high
     ) -> CGImage {
         let clampedScale = max(2, displayScale)
@@ -62,7 +67,7 @@ final class QuickAccessWindow: CaptureResultPanel {
         let imageHeight = CGFloat(image.height)
         guard imageWidth > 0, imageHeight > 0 else { return image }
 
-        let media = CaptureResultMetrics.mediaSize
+        let media = cardSize.thumbnailSize
         let fit = min(media.width / imageWidth, media.height / imageHeight)
         let thumbnail: CGImage
         if min(imageWidth, imageHeight) * fit < 32 {
@@ -75,8 +80,8 @@ final class QuickAccessWindow: CaptureResultPanel {
             thumbnail = image
         }
 
-        let maxWidth = Int(CaptureResultMetrics.mediaSize.width * clampedScale)
-        let maxHeight = Int(CaptureResultMetrics.mediaSize.height * clampedScale)
+        let maxWidth = Int(media.width * clampedScale)
+        let maxHeight = Int(media.height * clampedScale)
         return ImageUtilities.scaled(
             thumbnail,
             maxWidth: maxWidth,
@@ -88,6 +93,7 @@ final class QuickAccessWindow: CaptureResultPanel {
     init(
         result: CaptureResult,
         settings: AppSettings,
+        stackCardSize: QuickAccessCardSize? = nil,
         screen: NSScreen?,
         shareCoordinator: ShareCoordinator?,
         autoUpload: Bool,
@@ -96,11 +102,12 @@ final class QuickAccessWindow: CaptureResultPanel {
         isAutoSavePending: Bool = false,
         dragFileStore: QuickAccessDragFileStore = .shared
     ) {
+        let resolvedCardSize = stackCardSize ?? settings.quickAccessCardSize
         self.preferredFileState = QuickAccessPreferredFileState(
             url: preferredFileURL,
             isAutoSavePending: isAutoSavePending
         )
-        super.init(settings: settings, screen: screen, allowsAutoDismiss: true)
+        super.init(settings: settings, screen: screen, allowsAutoDismiss: true, cardSize: resolvedCardSize)
         // Prefer a background-generated thumbnail so init never blocks the main
         // thread with full-resolution `.high` downsampling. When callers omit a
         // precomputed thumbnail (e.g. direct construction in tests), fall back
@@ -109,6 +116,7 @@ final class QuickAccessWindow: CaptureResultPanel {
         let thumbnail = precomputedThumbnail ?? Self.makeThumbnail(
             from: result.image,
             displayScale: displayScale,
+            cardSize: resolvedCardSize,
             interpolationQuality: .low
         )
         let nsImage = NSImage(cgImage: thumbnail, size: NSSize(
@@ -120,8 +128,10 @@ final class QuickAccessWindow: CaptureResultPanel {
         let targetDisplay = Self.targetLanguageDisplay(settings: settings)
 
         let view = QuickAccessView(
+            cardSize: resolvedCardSize,
             thumbnail: nsImage,
             captureImage: result.image,
+            pixelScale: result.pixelScale,
             dimensions: dimensions,
             capturedAt: result.timestamp,
             sourceAppName: result.appName,
@@ -157,6 +167,57 @@ final class QuickAccessWindow: CaptureResultPanel {
             suspendAutoDismiss()
         }
         host(view)
+        let menu = NSMenu()
+        menu.delegate = self
+        contentView?.menu = menu
+        rebuildContextMenu()
+    }
+
+    private func rebuildContextMenu() {
+        guard let menu = contentView?.menu else { return }
+        menu.removeAllItems()
+        func add(_ title: String, _ action: Selector) {
+            menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
+        }
+
+        add(String(localized: "Copy"), #selector(menuCopy))
+        add(String(localized: "Save"), #selector(menuSave))
+        add(String(localized: "Save As…"), #selector(menuSaveAs))
+        menu.addItem(.separator())
+        add(String(localized: "Annotate"), #selector(menuAnnotate))
+        add(String(localized: "Extract Text"), #selector(menuOCR))
+        add(String(localized: "Translate"), #selector(menuTranslate))
+        add(String(localized: "Pin to Screen"), #selector(menuPin))
+        menu.addItem(.separator())
+        if onShowInFinder != nil, canShowInFinder() {
+            add(String(localized: "Show in Finder"), #selector(menuShowInFinder))
+            menu.addItem(.separator())
+        }
+        add(String(localized: "Close"), #selector(menuClose))
+    }
+
+    @objc private func menuCopy() { onCopy?() }
+    @objc private func menuSave() { onSave?() }
+    @objc private func menuSaveAs() { onSaveAs?() }
+    @objc private func menuAnnotate() { onAnnotate?() }
+    @objc private func menuOCR() { onOCR?() }
+    @objc private func menuTranslate() { onTranslate?() }
+    @objc private func menuPin() { onPin?() }
+    @objc private func menuShowInFinder() { onShowInFinder?() }
+    @objc private func menuClose() { onClose?() }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        rebuildContextMenu()
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        isContextMenuOpen = true
+        stopAutoDismissTimer()
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        isContextMenuOpen = false
+        refreshAutoDismissAfterInteraction()
     }
 
     private static func targetLanguageDisplay(settings: AppSettings) -> String? {

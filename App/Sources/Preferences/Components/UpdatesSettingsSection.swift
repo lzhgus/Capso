@@ -14,13 +14,28 @@ struct UpdatesSettingsSection: View {
     var body: some View {
         SettingGroup(title: "Updates") {
             SettingCard {
+                if updateManager.isOffline {
+                    HStack(spacing: 8) {
+                        Image(systemName: "wifi.slash")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                        Text("Updates are disabled in Offline Mode.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                }
                 SettingRow(
                     label: "Automatically Check for Updates",
-                    sublabel: "Look for new versions in the background"
+                    sublabel: "Look for new versions in the background",
+                    showDivider: updateManager.isOffline
                 ) {
                     Toggle("", isOn: $updateManager.automaticallyChecksForUpdates)
                         .toggleStyle(.switch)
                         .controlSize(.small)
+                        .disabled(updateManager.isOffline)
                 }
                 SettingRow(label: "Check Frequency", showDivider: true) {
                     Picker("", selection: $updateManager.updateCheckFrequency) {
@@ -29,7 +44,7 @@ struct UpdatesSettingsSection: View {
                         Text("Monthly").tag(UpdateCheckFrequency.monthly)
                     }
                     .frame(width: 130)
-                    .disabled(!updateManager.automaticallyChecksForUpdates)
+                    .disabled(updateManager.isOffline || !updateManager.automaticallyChecksForUpdates)
                 }
                 SettingRow(
                     label: "Automatically Install Updates",
@@ -39,7 +54,7 @@ struct UpdatesSettingsSection: View {
                     Toggle("", isOn: $updateManager.automaticallyDownloadsUpdates)
                         .toggleStyle(.switch)
                         .controlSize(.small)
-                        .disabled(!updateManager.automaticallyChecksForUpdates)
+                        .disabled(updateManager.isOffline || !updateManager.automaticallyChecksForUpdates)
                 }
                 SettingRow(label: "Check for Updates", sublabel: "Look for a new version now", showDivider: true) {
                     CheckForUpdatesView(updateManager: updateManager)

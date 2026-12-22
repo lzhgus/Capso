@@ -14,6 +14,10 @@ struct AnnotationToolbar: View {
     @Binding var textOutlineEnabled: Bool
     @Binding var textStrokeEnabled: Bool
     @Binding var redactionMode: RedactionMode
+    @Binding var loupeMagnification: CGFloat
+    let showsLoupeMagnification: Bool
+    let isAutoRedacting: Bool
+    let onAutoRedact: () -> Void
     @Binding var showBeautifyPanel: Bool
     /// True when an inline text edit is active (either via the text tool or
     /// by double-clicking an existing TextObject in select mode). When set,
@@ -48,12 +52,12 @@ struct AnnotationToolbar: View {
     }
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 6) {
             // Only the editing tools scroll. The actions stay pinned so
             // Save/Copy/Close never slide out of reach on a display too
             // narrow for the toolbar's full width (issue #236).
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
+                HStack(spacing: 6) {
                     toolGroup
                     AnnotationToolbarDivider()
                     AnnotationColorControls(
@@ -72,10 +76,10 @@ struct AnnotationToolbar: View {
             Spacer(minLength: 0)
             actionGroup
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 10)
         .padding(.vertical, 10)
         .annotationToolbarSurface()
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 8)
         .padding(.vertical, 8)
         .onHover { hovering in
             if hovering {
@@ -88,19 +92,14 @@ struct AnnotationToolbar: View {
     }
 
     private var toolGroup: some View {
-        HStack(spacing: 4) {
-            ForEach(AnnotationTool.allCases, id: \.self) { tool in
-                AnnotationToolbarToolButton(
-                    tool: tool,
-                    isActive: currentTool == tool,
-                    action: { currentTool = tool }
-                )
-            }
-        }
+        AnnotationToolbarToolGroup(
+            currentTool: currentTool,
+            onSelect: { currentTool = $0 }
+        )
     }
 
     private var strokeGroup: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 6) {
             if isFontSizeMode || !(currentTool == .pixelate && redactionMode == .solid) {
                 Slider(
                     value: $lineWidth,
@@ -109,7 +108,7 @@ struct AnnotationToolbar: View {
                     onEditingChanged: onSizeSliderEditingChanged
                 )
                 .frame(width: AnnotationToolbarChrome.sliderWidth)
-                .help(AnnotationToolbarChrome.sizeHelp(
+                .floatingHelp(verbatim: AnnotationToolbarChrome.sizeHelp(
                     for: currentTool,
                     isFontSizeMode: isFontSizeMode,
                     value: lineWidth
@@ -122,6 +121,7 @@ struct AnnotationToolbar: View {
 
             if currentTool == .pixelate && !isFontSizeMode {
                 AnnotationToolbarRedactionModeControl(selection: $redactionMode)
+                AnnotationToolbarAutoRedactButton(isRunning: isAutoRedacting, showsLabel: false, action: onAutoRedact)
             }
 
             if currentTool == .arrow || currentTool == .line {
@@ -132,9 +132,9 @@ struct AnnotationToolbar: View {
                 AnnotationToolbarSegmentedControl(
                     options: ArrowHeadStyle.allCases,
                     selection: $arrowHead,
-                    itemWidth: 34,
+                    itemWidth: 30,
                     help: "Arrow Style",
-                    itemHelp: { _ in Text("Arrow Style") }
+                    itemHelp: { $0.localizedName }
                 ) { style in
                     ArrowHeadGlyph(style: style)
                 }
@@ -148,7 +148,9 @@ struct AnnotationToolbar: View {
                 )
             }
 
-            if AnnotationToolbarChrome.showsFillToggle(for: currentTool, isFontSizeMode: isFontSizeMode) {
+            if showsLoupeMagnification {
+                AnnotationToolbarLoupeMagnificationControl(selection: $loupeMagnification)
+            } else if AnnotationToolbarChrome.showsFillToggle(for: currentTool, isFontSizeMode: isFontSizeMode) {
                 AnnotationToolbarIconButton(
                     systemName: filled ? "square.fill" : "square",
                     help: "Fill Shape",
@@ -204,7 +206,7 @@ struct AnnotationToolbar: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("Style Presets")
+        .floatingHelp("Style Presets")
         .disabled(isEditingText)
     }
 
@@ -266,7 +268,7 @@ struct AnnotationToolbar: View {
             .disabled(isDragDisabled)
             .accessibilityHidden(true)
         }
-        .help(isDragDisabled ? "Finish text editing before dragging" : "Drag Edited Image")
+        .floatingHelp(isDragDisabled ? "Finish text editing before dragging" : "Drag Edited Image")
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Drag Edited Image")
     }
@@ -325,6 +327,18 @@ extension AnnotationTool {
         case .counter: return String(localized: "Counter")
         case .highlighter: return String(localized: "Highlighter")
         case .spotlight: return String(localized: "Spotlight")
+        case .loupe: return String(localized: "Magnifier")
+        }
+    }
+}
+
+extension ArrowHeadStyle {
+    var localizedName: String {
+        switch self {
+        case .standard: return String(localized: "Standard Arrow")
+        case .filled: return String(localized: "Filled Arrow")
+        case .double: return String(localized: "Double Arrow")
+        case .tapered: return String(localized: "Tapered Arrow")
         }
     }
 }

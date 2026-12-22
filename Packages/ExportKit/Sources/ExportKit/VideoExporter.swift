@@ -19,9 +19,11 @@ public enum VideoExporter {
             return try await MP4Exporter.export(
                 source: source,
                 quality: options.quality,
+                codec: options.codec,
                 destination: options.destination,
                 timeRange: options.timeRange,
-                codec: options.codec,
+                audioMix: options.audioMix,
+                normalizeAudio: options.normalizeAudio,
                 progress: progress,
                 status: status
             )

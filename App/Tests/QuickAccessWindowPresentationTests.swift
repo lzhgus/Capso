@@ -17,6 +17,8 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         let view = try XCTUnwrap(window.contentView as? NSHostingView<QuickAccessView>).rootView
         let thumbnail = try XCTUnwrap(view.thumbnail.cgImage(forProposedRect: nil, context: nil, hints: nil))
         let scale = max(2, window.targetScreen.backingScaleFactor)
+        XCTAssertEqual(window.frame.size, CGSize(width: 288, height: 200))
+        XCTAssertEqual(view.cardSize.thumbnailSize, CGSize(width: 268, height: 142))
         XCTAssertLessThanOrEqual(thumbnail.width, Int(268 * scale))
         XCTAssertLessThanOrEqual(thumbnail.height, Int(142 * scale))
         XCTAssertEqual(view.captureImage.width, 4096)
@@ -28,6 +30,164 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         let preview = QuickAccessWindow.makeThumbnail(from: image, displayScale: 2)
         XCTAssertEqual(CGFloat(preview.width) / CGFloat(preview.height), 16.0 / 9.0, accuracy: 0.01)
         XCTAssertEqual(preview.height, 284)
+    }
+
+    func testSmallStackKeepsItsSizeUntilEmptyAtEveryPosition() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let result = CaptureResult(
+            image: try makeImage(width: 2048, height: 1024),
+            mode: .area,
+            captureRect: CGRect(x: 0, y: 0, width: 1024, height: 512),
+            displayID: screen.displayID
+        )
+        for position in QuickAccessPosition.allCases {
+            let suite = "QuickAccessWindowPresentationTests.\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            let settings = AppSettings(defaults: defaults)
+            settings.quickAccessAutoClose = false
+            settings.quickAccessPosition = position
+            settings.quickAccessCardSize = .small
+            let coordinator = CaptureCoordinator(settings: settings)
+            defer {
+                coordinator.closeAllQuickAccess()
+                defaults.removePersistentDomain(forName: suite)
+            }
+
+            let first = coordinator.showQuickAccess(for: result, captureID: UUID(), autoUpload: false)
+            settings.quickAccessCardSize = .default
+            let second = coordinator.showQuickAccess(for: result, captureID: UUID(), autoUpload: false)
+            settleRunLoop(for: 0.6)
+
+            let size = CGSize(width: 180, height: 101)
+            for (index, window) in [first, second].enumerated() {
+                let expected = QuickAccessStackGeometry.frame(
+                    position: position,
+                    screenFrame: screen.frame,
+                    visibleFrame: screen.visibleFrame,
+                    windowSize: size,
+                    stackIndex: index,
+                    stackCount: 2
+                )
+                XCTAssertEqual(window.frame.size, size)
+                XCTAssertEqual(window.frame.minX, expected.minX, accuracy: 1)
+                XCTAssertEqual(window.frame.minY, expected.minY, accuracy: 1)
+            }
+            XCTAssertEqual(second.frame.minY - first.frame.maxY, 12, accuracy: 1)
+            let view = try XCTUnwrap(second.contentView as? NSHostingView<QuickAccessView>).rootView
+            XCTAssertEqual(view.cardSize.thumbnailSize, CGSize(width: 160, height: 85))
+            let scale = max(2, screen.backingScaleFactor)
+            XCTAssertEqual(view.thumbnail.size.width, 160 * scale, accuracy: 1)
+            XCTAssertEqual(view.thumbnail.size.height, 80 * scale, accuracy: 1)
+            XCTAssertEqual(view.captureImage.width, result.image.width)
+
+            coordinator.closeAllQuickAccess()
+            let fresh = coordinator.showQuickAccess(for: result, captureID: UUID(), autoUpload: false)
+            settleRunLoop(for: 0.6)
+            XCTAssertEqual(fresh.frame.size, CGSize(width: 288, height: 200))
+        }
+    }
+
+    func testRapidBackToBackCapturesDoNotSquishFirstCard() throws {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let result = CaptureResult(
+            image: try makeImage(width: 640, height: 360),
+            mode: .area,
+            captureRect: CGRect(x: 0, y: 0, width: 640, height: 360),
+            displayID: screen.displayID
+        )
+
+        for cardSize in QuickAccessCardSize.allCases {
+            for position in QuickAccessPosition.allCases {
+                let suite = "QuickAccessWindowPresentationTests.\(UUID().uuidString)"
+                let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+                let settings = AppSettings(defaults: defaults)
+                settings.quickAccessAutoClose = false
+                settings.quickAccessPosition = position
+                settings.quickAccessCardSize = cardSize
+                let coordinator = CaptureCoordinator(settings: settings)
+                defer {
+                    coordinator.closeAllQuickAccess()
+                    defaults.removePersistentDomain(forName: suite)
+                }
+
+                // Trigger two captures back-to-back with no delay so the first card
+                // is restacked while its entrance scaling animation is still in flight.
+                let first = coordinator.showQuickAccess(for: result, captureID: UUID(), autoUpload: false)
+                let second = coordinator.showQuickAccess(for: result, captureID: UUID(), autoUpload: false)
+                settleRunLoop(for: 0.6)
+
+                for (index, window) in [first, second].enumerated() {
+                    let expected = QuickAccessWindow.integralOriginFrame(QuickAccessStackGeometry.frame(
+                        position: position,
+                        screenFrame: screen.frame,
+                        visibleFrame: screen.visibleFrame,
+                        windowSize: cardSize.panelSize,
+                        stackIndex: index,
+                        stackCount: 2
+                    ))
+                    XCTAssertTrue(window.isVisible, "Card \(index) should be visible for \(cardSize)/\(position)")
+                    XCTAssertEqual(window.alphaValue, 1, accuracy: 0.01)
+                    XCTAssertTrue(
+                        window.canFollowPointer,
+                        "Entrance animation state should settle for \(cardSize)/\(position)"
+                    )
+                    XCTAssertEqual(
+                        window.frame.size,
+                        cardSize.panelSize,
+                        "Card \(index) size squished for \(cardSize)/\(position)"
+                    )
+                    XCTAssertEqual(window.frame.minX, floor(window.frame.minX))
+                    XCTAssertEqual(window.frame.minY, floor(window.frame.minY))
+                    XCTAssertEqual(window.frame.minX, expected.minX, accuracy: 1)
+                    XCTAssertEqual(window.frame.minY, expected.minY, accuracy: 1)
+                }
+                XCTAssertEqual(second.frame.minY - first.frame.maxY, 12, accuracy: 1)
+            }
+        }
+    }
+
+    func testIntegralOriginFrameRoundsFractionalOriginsWithoutExpandingHeight() {
+        let screenFrame = CGRect(x: 0, y: 0, width: 1280, height: 720)
+        let smallSize = QuickAccessCardSize.small.panelSize // (180, 101) — odd height
+
+        let rawSingle = QuickAccessStackGeometry.frame(
+            position: .centerScreen,
+            screenFrame: screenFrame,
+            visibleFrame: screenFrame,
+            windowSize: smallSize,
+            stackIndex: 0,
+            stackCount: 1
+        )
+        // Centering an odd height (101) inside an even visible height (720) produces a .5 origin.y.
+        XCTAssertEqual(rawSingle.origin.y.truncatingRemainder(dividingBy: 1), 0.5, accuracy: 0.001)
+
+        let alignedSingle = QuickAccessWindow.integralOriginFrame(rawSingle)
+        XCTAssertEqual(alignedSingle.origin.x, rawSingle.origin.x.rounded())
+        XCTAssertEqual(alignedSingle.origin.y, rawSingle.origin.y.rounded())
+        XCTAssertEqual(alignedSingle.size, smallSize)
+
+        let oddHeightVisibleFrame = CGRect(x: 0, y: 0, width: 1280, height: 721)
+        let alignedFirst = QuickAccessWindow.integralOriginFrame(QuickAccessStackGeometry.frame(
+            position: .centerScreen,
+            screenFrame: oddHeightVisibleFrame,
+            visibleFrame: oddHeightVisibleFrame,
+            windowSize: smallSize,
+            stackIndex: 0,
+            stackCount: 2
+        ))
+        let alignedSecond = QuickAccessWindow.integralOriginFrame(QuickAccessStackGeometry.frame(
+            position: .centerScreen,
+            screenFrame: oddHeightVisibleFrame,
+            visibleFrame: oddHeightVisibleFrame,
+            windowSize: smallSize,
+            stackIndex: 1,
+            stackCount: 2
+        ))
+        XCTAssertEqual(alignedFirst.size, smallSize)
+        XCTAssertEqual(alignedSecond.size, smallSize)
+        XCTAssertEqual(alignedFirst.minY, floor(alignedFirst.minY))
+        XCTAssertEqual(alignedSecond.minY, floor(alignedSecond.minY))
+        XCTAssertEqual(alignedSecond.minY - alignedFirst.maxY, 12)
     }
 
     func testPanoramicAndPortraitThumbnailsCropBeforeDownsampling() throws {
@@ -56,6 +216,8 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         XCTAssertFalse(window.hidesOnDeactivate)
         XCTAssertTrue(window.collectionBehavior.contains(.canJoinAllSpaces))
         XCTAssertTrue(window.collectionBehavior.contains(.fullScreenAuxiliary))
+        XCTAssertTrue(window.collectionBehavior.contains(.stationary))
+        XCTAssertFalse(window.collectionBehavior.contains(.transient))
     }
 
     func testShowPresentsVisibleWindowWithoutStealingFocus() throws {
@@ -240,6 +402,156 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         settleRunLoop(for: 0.7)
         XCTAssertEqual(first.targetScreen.displayID, source.displayID)
         XCTAssertEqual(second.targetScreen.displayID, source.displayID)
+    }
+
+    func testContextMenuGroupsAndActions() throws {
+        let (window, suite) = try makeWindow(autoClose: false)
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let menu = try XCTUnwrap(window.contentView?.menu)
+        XCTAssertTrue(menu.delegate === window)
+        var calls: [String] = []
+        window.onCopy = { calls.append("copy") }
+        window.onSave = { calls.append("save") }
+        window.onSaveAs = { calls.append("saveAs") }
+        window.onAnnotate = { calls.append("annotate") }
+        window.onOCR = { calls.append("ocr") }
+        window.onTranslate = { calls.append("translate") }
+        window.onPin = { calls.append("pin") }
+        window.onClose = { calls.append("close") }
+
+        let groups: [String?] = [
+            String(localized: "Copy"), String(localized: "Save"), String(localized: "Save As…"), nil,
+            String(localized: "Annotate"), String(localized: "Extract Text"), String(localized: "Translate"),
+            String(localized: "Pin to Screen"), nil
+        ]
+        let close = String(localized: "Close")
+        func titles() -> [String?] { menu.items.map { $0.isSeparatorItem ? nil : $0.title } }
+        XCTAssertEqual(titles(), groups + [close])
+        window.onShowInFinder = { calls.append("finder") }
+        XCTAssertEqual(titles(), groups + [String(localized: "Show in Finder"), nil, close])
+        for (index, item) in menu.items.enumerated() {
+            XCTAssertEqual(item.keyEquivalent, "")
+            if !item.isSeparatorItem { menu.performActionForItem(at: index) }
+        }
+        XCTAssertEqual(calls, ["copy", "save", "saveAs", "annotate", "ocr", "translate", "pin", "finder", "close"])
+        window.onShowInFinder = nil
+        XCTAssertEqual(titles(), groups + [close])
+    }
+
+    func testContextMenuHoldsAutoCloseAndRefreshesPointerOnClose() throws {
+        let (window, suite) = try makeWindow(autoClose: true, interval: 1)
+        defer {
+            window.orderOut(nil)
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        let hosting = try XCTUnwrap(window.contentView as? NSHostingView<QuickAccessView>)
+        let menu = try XCTUnwrap(hosting.menu)
+        var closeCount = 0
+        window.onClose = { closeCount += 1 }
+        window.orderFrontRegardless()
+        XCTAssertTrue(window.canFollowPointer)
+        hosting.rootView.onHoverChanged(false)
+        window.menuWillOpen(menu)
+        hosting.rootView.onHoverChanged(true)
+        hosting.rootView.onHoverChanged(false)
+        XCTAssertFalse(window.canFollowPointer)
+        settleRunLoop(for: 1.2)
+        XCTAssertEqual(closeCount, 0)
+
+        let inside = NSPoint(x: window.frame.midX, y: window.frame.midY)
+        window.pointerLocation = { inside }
+        window.menuDidClose(menu)
+        XCTAssertTrue(window.canFollowPointer)
+        settleRunLoop(for: 1.2)
+        XCTAssertEqual(closeCount, 0)
+
+        window.menuWillOpen(menu)
+        window.pointerLocation = { NSPoint(x: -10_000, y: -10_000) }
+        window.menuDidClose(menu)
+        settleRunLoop(for: 0.4)
+        XCTAssertEqual(closeCount, 0)
+        settleRunLoop(for: 0.8)
+        XCTAssertEqual(closeCount, 1)
+    }
+
+    func testClosingContextMenuDoesNotResumeAutoCloseDuringSaveAs() throws {
+        let (window, suite) = try makeWindow(autoClose: true, interval: 1)
+        defer {
+            window.orderOut(nil)
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+        }
+        let menu = try XCTUnwrap(window.contentView?.menu)
+        window.pointerLocation = { NSPoint(x: -10_000, y: -10_000) }
+        window.onSaveAs = { [weak window] in window?.suspendAutoDismiss() }
+        window.onClose = { XCTFail("Auto-close fired during Save As") }
+        window.orderFrontRegardless()
+        window.menuWillOpen(menu)
+        let index = try XCTUnwrap(menu.items.firstIndex { $0.title == String(localized: "Save As…") })
+        menu.performActionForItem(at: index)
+        window.menuDidClose(menu)
+        settleRunLoop(for: 1.2)
+        XCTAssertFalse(window.canFollowPointer)
+    }
+
+    func testContextClicksDoNotStartFileDrag() throws {
+        let size = NSSize(width: 20, height: 20)
+        let source = DragSourceNSView(
+            thumbnail: NSImage(size: size), dragImageSize: size,
+            fileURLProvider: { XCTFail("Context click requested a drag file"); return nil },
+            dragImageProvider: { nil },
+            onDragStarted: { XCTFail("Context click started a drag") },
+            onDragEnded: { _ in }
+        )
+        func event(_ type: NSEvent.EventType, flags: NSEvent.ModifierFlags = [], x: CGFloat = 0) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: NSPoint(x: x, y: 0), modifierFlags: flags,
+                timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ))
+        }
+        source.rightMouseDown(with: try event(.rightMouseDown))
+        source.mouseDragged(with: try event(.leftMouseDragged, x: 12))
+        source.mouseDown(with: try event(.leftMouseDown, flags: .control))
+        source.mouseDragged(with: try event(.leftMouseDragged, flags: .control, x: 12))
+    }
+
+    func testShowInFinderRevealsOnlyReadableSavedCapturesAndDismissesCard() throws {
+        let suite = "QuickAccessFinderTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let settings = AppSettings(defaults: defaults)
+        settings.quickAccessAutoClose = false
+        let coordinator = CaptureCoordinator(settings: settings)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            coordinator.closeAllQuickAccess()
+            try? FileManager.default.removeItem(at: url)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        var revealed: [URL] = []
+        coordinator.revealInFinder = { revealed.append($0) }
+        let result = CaptureResult(image: try makeImage(), mode: .area, captureRect: .zero)
+        let title = String(localized: "Show in Finder")
+        try Data([1]).write(to: url)
+        let saved = coordinator.showQuickAccess(for: result, captureID: UUID(), autoUpload: false, preferredFileURL: url)
+        let menu = try XCTUnwrap(saved.contentView?.menu)
+        let index = try XCTUnwrap(menu.items.firstIndex { $0.title == title })
+        menu.performActionForItem(at: index)
+        XCTAssertEqual(revealed, [url])
+        XCTAssertFalse(coordinator.hasQuickAccess)
+
+        let deleted = coordinator.showQuickAccess(for: result, captureID: UUID(), autoUpload: false, preferredFileURL: url)
+        try FileManager.default.removeItem(at: url)
+        let deletedMenu = try XCTUnwrap(deleted.contentView?.menu)
+        deleted.menuNeedsUpdate(deletedMenu)
+        XCTAssertNil(deletedMenu.item(withTitle: title))
+        deleted.onShowInFinder?()
+        XCTAssertEqual(revealed, [url])
+        for preferredURL in [url, nil] {
+            let card = coordinator.showQuickAccess(
+                for: result, captureID: UUID(), autoUpload: false, preferredFileURL: preferredURL
+            )
+            let cardMenu = try XCTUnwrap(card.contentView?.menu)
+            XCTAssertNil(cardMenu.item(withTitle: title))
+        }
     }
 
     func testAutoCloseCallbackFiresOnlyAfterConfiguredInterval() throws {

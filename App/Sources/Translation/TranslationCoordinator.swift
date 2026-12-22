@@ -21,15 +21,16 @@ struct TranslationRequestOptions {
     var target: String
 
     @MainActor
-    init(settings: AppSettings) {
-        let provider = settings.translationProvider
-        connection = TranslationConnection(provider, endpoint: settings.translationProviderEndpoint)
+    init(settings: AppSettings, networkPolicy: NetworkPolicy = .process) {
+        let provider = networkPolicy.isOffline ? .apple : settings.translationProvider
+        let endpoint = networkPolicy.isOffline ? "" : settings.translationProviderEndpoint
+        connection = TranslationConnection(provider, endpoint: endpoint)
         autoCopy = settings.translationAutoCopy
         target = settings.translationTargetLanguage
         config = TranslationProviderConfiguration(
-            apiKey: provider.requiresAPIKey ? settings.translationAPIKey() ?? "" : "",
+            apiKey: (!networkPolicy.isOffline && provider.requiresAPIKey) ? settings.translationAPIKey() ?? "" : "",
             endpoint: connection.endpoint,
-            model: settings.translationProviderModel
+            model: networkPolicy.isOffline ? "" : settings.translationProviderModel
         )
     }
 }
@@ -56,6 +57,7 @@ struct TranslationRequestGeneration {
 @Observable
 final class TranslationCoordinator {
     private let settings: AppSettings
+    private let networkPolicy: NetworkPolicy
     private var overlayWindows: [CaptureOverlayWindow] = []
     private(set) var onboardingWindow: CaptureGuideWindow?
     private var typedInputWindow: TypedTranslationInputWindow?
@@ -67,8 +69,13 @@ final class TranslationCoordinator {
     private var translationTask: Task<Void, Never>?
     private var translationGeneration = TranslationRequestGeneration()
 
-    init(settings: AppSettings) {
+    init(settings: AppSettings, networkPolicy: NetworkPolicy = .process) {
         self.settings = settings
+        self.networkPolicy = networkPolicy
+    }
+
+    var effectiveTranslationProvider: TranslationProviderKind {
+        networkPolicy.isOffline ? .apple : settings.translationProvider
     }
 
     // MARK: - Entry points
@@ -346,7 +353,7 @@ final class TranslationCoordinator {
             _ = beginTranslationRequest()
             showTranslation(
                 regions: [region],
-                options: TranslationRequestOptions(settings: settings),
+                options: TranslationRequestOptions(settings: settings, networkPolicy: networkPolicy),
                 anchor: nil,
                 anchorScreen: NSScreen.main
             )
@@ -386,7 +393,10 @@ final class TranslationCoordinator {
         case .selection: .translateSelectedText
         case .image: nil
         }
-        let connection = TranslationConnection(settings.translationProvider, endpoint: settings.translationProviderEndpoint)
+        let connection = TranslationConnection(
+            effectiveTranslationProvider,
+            endpoint: networkPolicy.isOffline ? "" : settings.translationProviderEndpoint
+        )
         return (connection, .translation(
             input, connection: connection, autoCopy: settings.translationAutoCopy,
             shortcut: shortcut.flatMap { KeyboardShortcuts.getShortcut(for: $0)?.description }
@@ -398,7 +408,7 @@ final class TranslationCoordinator {
     ) {
         onboardingWindow?.close()
         if settings.translationOnboardingShown {
-            action(TranslationRequestOptions(settings: settings))
+            action(TranslationRequestOptions(settings: settings, networkPolicy: networkPolicy))
             return
         }
         let current = guide(for: input)
@@ -408,7 +418,7 @@ final class TranslationCoordinator {
                 prepareTranslation(input, then: action)
                 return
             }
-            let options = TranslationRequestOptions(settings: settings)
+            let options = TranslationRequestOptions(settings: settings, networkPolicy: networkPolicy)
             settings.translationOnboardingShown = true
             DispatchQueue.main.async { action(options) }
         }

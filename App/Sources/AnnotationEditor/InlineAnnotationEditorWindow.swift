@@ -360,6 +360,7 @@ private struct InlineAnnotationEditorView: View {
     @AppStorage("annotationCounterSize") private var savedCounterSize: Double = 20
     @AppStorage("annotationHighlighterWidth") private var savedHighlighterWidth: Double = 20
     @AppStorage("annotationRedactionMode") private var redactionMode: RedactionMode = .pixelate
+    @AppStorage(AnnotationToolbarLoupeMagnificationControl.storageKey) private var savedLoupeMagnification = Double(LoupeObject.defaultMagnification)
     @AppStorage("annotationTextFontSize") private var savedTextFontSize: Double = 48
     @AppStorage("annotationStrokePattern") private var savedStrokePattern: StrokePattern = .solid
     @AppStorage("annotationArrowHead") private var arrowHead: ArrowHeadStyle = .standard
@@ -535,6 +536,7 @@ private struct InlineAnnotationEditorView: View {
             currentTool: currentTool,
             currentStyle: currentStyle,
             redactionMode: redactionMode,
+            loupeMagnification: CGFloat(savedLoupeMagnification),
             textFontSize: effectiveTextFontSize,
             textFillColor: textFillColor,
             textOutlineColor: textOutlineColor,
@@ -596,6 +598,10 @@ private struct InlineAnnotationEditorView: View {
             textOutlineEnabled: $textOutlineEnabled,
             textStrokeEnabled: $textStrokeEnabled,
             redactionMode: $redactionMode,
+            loupeMagnification: loupeMagnification,
+            showsLoupeMagnification: AnnotationToolbarChrome.showsLoupeMagnification(
+                for: currentTool, selectedObject: document.selectedObject
+            ),
             isEditingText: isEditingText,
             textEffectsExpandUpward: placement.edge == .above,
             canUndo: document.canUndo,
@@ -872,6 +878,37 @@ private struct InlineAnnotationEditorView: View {
         }
     }
 
+    /// Shows the selected loupe's own magnification; choosing one also sets it for new loupes.
+    private var loupeMagnification: Binding<CGFloat> {
+        Binding(
+            get: { (document.selectedObject as? LoupeObject)?.magnification ?? CGFloat(savedLoupeMagnification) },
+            set: { newValue in
+                savedLoupeMagnification = Double(newValue)
+                guard let loupe = document.selectedObject as? LoupeObject else { return }
+                let oldStaticBounds = AnnotationCanvasNSView.renderBounds(for: loupe)
+                let oldDynamicBounds = AnnotationCanvasNSView.interactiveBounds(
+                    for: loupe,
+                    isSelected: true,
+                    zoomScale: effectiveScale
+                )
+                loupe.magnification = newValue
+                let newStaticBounds = AnnotationCanvasNSView.renderBounds(for: loupe)
+                let newDynamicBounds = AnnotationCanvasNSView.interactiveBounds(
+                    for: loupe,
+                    isSelected: true,
+                    zoomScale: effectiveScale
+                )
+                editRevision += 1
+                emitLocalInvalidation(
+                    staticPrevious: oldStaticBounds,
+                    staticCurrent: newStaticBounds,
+                    dynamicPrevious: oldDynamicBounds,
+                    dynamicCurrent: newDynamicBounds
+                )
+            }
+        )
+    }
+
     private func updateSelectedStyle() {
         if let obj = document.selectedObject {
             let oldStaticBounds = AnnotationCanvasNSView.renderBounds(for: obj)
@@ -987,6 +1024,8 @@ private struct InlineAnnotationToolbar: View {
     @Binding var textOutlineEnabled: Bool
     @Binding var textStrokeEnabled: Bool
     @Binding var redactionMode: RedactionMode
+    @Binding var loupeMagnification: CGFloat
+    let showsLoupeMagnification: Bool
 
     let isEditingText: Bool
     let textEffectsExpandUpward: Bool
@@ -1132,7 +1171,9 @@ private struct InlineAnnotationToolbar: View {
                 .help("Stroke Pattern")
             }
 
-            if currentTool != .counter
+            if showsLoupeMagnification {
+                AnnotationToolbarLoupeMagnificationControl(selection: $loupeMagnification)
+            } else if currentTool != .counter
                 && currentTool != .arrow
                 && currentTool != .line
                 && currentTool != .highlighter
@@ -1337,6 +1378,7 @@ private struct InlineAnnotationToolbar: View {
         case .counter: return "number.circle.fill"
         case .highlighter: return "highlighter"
         case .spotlight: return "flashlight.on.fill"
+        case .loupe: return "plus.magnifyingglass"
         }
     }
 

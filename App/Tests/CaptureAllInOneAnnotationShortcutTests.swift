@@ -651,6 +651,415 @@ final class CaptureAllInOneAnnotationShortcutTests: XCTestCase {
         XCTAssertNotNil(pasteboard.data(forType: .png))
     }
 
+    // MARK: - Escape
+
+    func testEscapeLadderOrder() {
+        func resolve(editing: Bool = false, colorPanel: Bool = false, external: Bool = false, selected: Bool = false)
+            -> AllInOneEscapeAction {
+            .resolve(
+                isEditingText: editing,
+                isColorPanelVisible: colorPanel,
+                isExternalWindowKey: external,
+                hasSelectedObject: selected
+            )
+        }
+        XCTAssertEqual(resolve(editing: true, colorPanel: true, external: true, selected: true), .commitText)
+        XCTAssertEqual(resolve(editing: true), .commitText)
+        XCTAssertEqual(resolve(colorPanel: true, external: true, selected: true), .closeColorPanel)
+        // The color panel is open but never became key.
+        XCTAssertEqual(resolve(colorPanel: true, selected: true), .closeColorPanel)
+        XCTAssertEqual(resolve(colorPanel: true), .closeColorPanel)
+        XCTAssertEqual(resolve(external: true, selected: true), .passThrough)
+        XCTAssertEqual(resolve(external: true), .passThrough)
+        XCTAssertEqual(resolve(selected: true), .clearSelection)
+        XCTAssertEqual(resolve(), .cancelCapture)
+    }
+
+    func testEscapeClosesAVisibleColorPanelWhileTheCanvasIsKey() throws {
+        for hasSelection in [false, true] {
+            let toolbar = try makeFrozenToolbar()
+            defer { toolbar.close() }
+            var cancelCount = 0
+            toolbar.onCancel = { cancelCount += 1 }
+            toolbar.show()
+            let document = try XCTUnwrap(toolbar.annotationOverlay?.annotationDocument)
+            document.addObject(RectangleObject(rect: CGRect(x: 20, y: 30, width: 80, height: 50)))
+            if !hasSelection { document.clearSelection() }
+
+            let colorPanel = NSColorPanel.shared
+            colorPanel.level = CaptureAllInOneToolbarWindow.colorPanelLevel
+            colorPanel.orderFront(nil)
+            let canvasWindow = try XCTUnwrap(toolbar.annotationOverlay?.canvasWindow)
+            canvasWindow.makeKey()
+            XCTAssertTrue(colorPanel.isVisible)
+            XCTAssertTrue(canvasWindow.isKeyWindow)
+
+            try sendEscape()
+            XCTAssertFalse(colorPanel.isVisible)
+            XCTAssertEqual(cancelCount, 0)
+            XCTAssertEqual(document.objects.count, 1)
+            XCTAssertEqual(document.selectedObject != nil, hasSelection)
+            XCTAssertTrue(canvasWindow.isKeyWindow)
+        }
+    }
+
+    func testEscapeDeselectsBeforeCancellingCapture() throws {
+        let toolbar = try makeFrozenToolbar()
+        defer { toolbar.close() }
+        var cancelCount = 0
+        toolbar.onCancel = { cancelCount += 1 }
+        toolbar.show()
+
+        let document = try XCTUnwrap(toolbar.annotationOverlay?.annotationDocument)
+        document.addObject(RectangleObject(rect: CGRect(x: 20, y: 30, width: 80, height: 50)))
+
+        try sendEscape()
+        XCTAssertNil(document.selectedObject)
+        XCTAssertEqual(document.objects.count, 1)
+        XCTAssertEqual(cancelCount, 0)
+
+        try sendEscape(isRepeat: true)
+        XCTAssertEqual(cancelCount, 0, "Holding Esc must not go on to cancel the capture")
+
+        try sendEscape()
+        XCTAssertEqual(cancelCount, 1)
+    }
+
+    func testEscapeInTheColorPanelDoesNotCancelCapture() throws {
+        let toolbar = try makeFrozenToolbar()
+        defer { toolbar.close() }
+        var cancelled = false
+        toolbar.onCancel = { cancelled = true }
+        toolbar.show()
+
+        let colorPanel = NSColorPanel.shared
+        colorPanel.level = CaptureAllInOneToolbarWindow.colorPanelLevel
+        NSApp.activate(ignoringOtherApps: true)
+        colorPanel.makeKeyAndOrderFront(nil)
+        let deadline = Date(timeIntervalSinceNow: 2)
+        while !colorPanel.isKeyWindow, Date() < deadline {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        }
+        try XCTSkipUnless(colorPanel.isKeyWindow, "The test host could not be activated")
+
+        try sendEscape()
+        XCTAssertFalse(cancelled)
+        XCTAssertFalse(colorPanel.isVisible, "Esc closes the color panel")
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        XCTAssertEqual(toolbar.annotationOverlay?.canvasWindow?.isKeyWindow, true)
+
+        toolbar.close()
+        XCTAssertEqual(colorPanel.level, .floating)
+    }
+
+    // MARK: - Arrow keys
+
+    func testArrowNudgeRules() {
+        func delta(
+            _ keyCode: UInt16, _ modifiers: NSEvent.ModifierFlags = [], editing: Bool = false,
+            selected: Bool = false, colorPanel: Bool = false, external: Bool = false
+        ) -> CGPoint? {
+            AllInOneArrowNudge.delta(
+                keyCode: keyCode, modifiers: modifiers, isEditingText: editing, hasSelectedObject: selected,
+                isColorPanelVisible: colorPanel, isExternalWindowKey: external
+            )
+        }
+        XCTAssertEqual(delta(123), CGPoint(x: -1, y: 0))
+        XCTAssertEqual(delta(124), CGPoint(x: 1, y: 0))
+        XCTAssertEqual(delta(125), CGPoint(x: 0, y: -1))
+        XCTAssertEqual(delta(126), CGPoint(x: 0, y: 1))
+        XCTAssertEqual(delta(126, .shift), CGPoint(x: 0, y: 10))
+        // Real arrow events carry these flags too.
+        XCTAssertEqual(delta(123, [.shift, .numericPad, .function]), CGPoint(x: -10, y: 0))
+        for modifier in [NSEvent.ModifierFlags.command, .option, .control, [.command, .shift]] {
+            XCTAssertNil(delta(123, modifier))
+        }
+        XCTAssertNil(delta(0))
+        XCTAssertNil(delta(123, editing: true))
+        XCTAssertNil(delta(123, selected: true))
+        XCTAssertNil(delta(123, colorPanel: true))
+        XCTAssertNil(delta(123, external: true))
+    }
+
+    func testArrowKeysMoveTheSelectionCanvasAndToolbar() throws {
+        let (toolbar, canvasWindow) = try showNudgeToolbar(x: 200)
+        defer { toolbar.close() }
+        let start = canvasWindow.frame
+        let panel = try XCTUnwrap(toolbar.annotationOverlay?.toolbarWindow)
+        let panelStart = panel.frame
+
+        try sendArrow(124)
+        XCTAssertEqual(canvasWindow.frame, start.offsetBy(dx: 1, dy: 0))
+        // Back to back, as when the key is held.
+        for _ in 0..<5 { try sendArrow(126, isRepeat: true) }
+        XCTAssertEqual(canvasWindow.frame, start.offsetBy(dx: 1, dy: 5))
+        // Only vertically: on a narrow display the wide panel is held at the side margin.
+        XCTAssertEqual(panel.frame.minY, panelStart.minY + 5)
+        try sendArrow(125, modifiers: .shift)
+        try sendArrow(123, modifiers: .shift)
+        XCTAssertEqual(canvasWindow.frame, start.offsetBy(dx: -9, dy: -5))
+        XCTAssertEqual(panel.frame.minY, panelStart.minY - 5)
+    }
+
+    func testArrowKeysStopAtTheScreenEdgeWithoutResizing() throws {
+        let (toolbar, canvasWindow) = try showNudgeToolbar(x: 14)
+        defer { toolbar.close() }
+        let start = canvasWindow.frame
+        for _ in 0..<3 { try sendArrow(123, modifiers: .shift) }
+        XCTAssertEqual(canvasWindow.frame, start.offsetBy(dx: -14, dy: 0))
+    }
+
+    func testArrowKeysMoveTheSelectedObjectUntilEscapeDeselectsIt() throws {
+        let (toolbar, canvasWindow) = try showNudgeToolbar(x: 200)
+        defer { toolbar.close() }
+        let start = canvasWindow.frame
+        let session = try XCTUnwrap(toolbar.annotationOverlay?.session)
+        let point = max(1, 1 / session.displayScale)
+        let origin = CGRect(x: 60, y: 60, width: 80, height: 50)
+        session.document.addObject(RectangleObject(rect: origin))
+        func rect() -> CGRect? { (session.document.objects.first as? RectangleObject)?.rect }
+
+        try sendArrow(124)
+        XCTAssertEqual(rect(), origin.offsetBy(dx: point, dy: 0))
+        try sendArrow(126, modifiers: .shift)
+        let moved = origin.offsetBy(dx: point, dy: -max(1, 10 / session.displayScale))
+        XCTAssertEqual(rect(), moved)
+        XCTAssertEqual(canvasWindow.frame, start)
+
+        NSApp.sendEvent(try commandEvent(
+            character: "z", keyCode: 6, modifiers: .command, windowNumber: canvasWindow.windowNumber
+        ))
+        XCTAssertEqual(rect(), origin.offsetBy(dx: point, dy: 0))
+        session.document.selectObject(id: session.document.objects.first?.id)
+        try sendEscape()
+        try sendArrow(124)
+        XCTAssertEqual(canvasWindow.frame, start.offsetBy(dx: 1, dy: 0))
+    }
+
+    func testArrowKeysLeaveTheSelectionAloneWhileAnObjectIsSelected() throws {
+        let (toolbar, canvasWindow) = try showNudgeToolbar(x: 200)
+        defer { toolbar.close() }
+        let start = canvasWindow.frame
+        let document = try XCTUnwrap(toolbar.annotationOverlay?.annotationDocument)
+        document.addObject(RectangleObject(rect: CGRect(x: 20, y: 30, width: 80, height: 50)))
+        XCTAssertNotNil(document.selectedObject)
+        try sendArrow(124)
+        XCTAssertEqual(canvasWindow.frame, start)
+
+        document.clearSelection()
+        try sendArrow(124)
+        XCTAssertEqual(canvasWindow.frame, start.offsetBy(dx: 1, dy: 0))
+    }
+
+    func testArrowKeysMoveTheTextCaretWhileEditing() throws {
+        let previousTool = UserDefaults.standard.object(forKey: "annotationLastTool")
+        UserDefaults.standard.set(AnnotationTool.text.rawValue, forKey: "annotationLastTool")
+        defer { UserDefaults.standard.set(previousTool, forKey: "annotationLastTool") }
+
+        let (toolbar, canvasWindow) = try showNudgeToolbar(x: 200)
+        defer { toolbar.close() }
+        toolbar.annotationOverlay?.session?.selectSubtool(.text)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        let start = canvasWindow.frame
+        let canvas = try XCTUnwrap(canvasWindow.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: NSPoint(x: 60, y: 80), modifierFlags: [], timestamp: 0,
+                windowNumber: canvasWindow.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ))
+            if type == .leftMouseDown { canvas.mouseDown(with: event) } else { canvas.mouseUp(with: event) }
+        }
+        let textView = try XCTUnwrap(canvas.firstSubview(of: NSTextView.self))
+        textView.insertText("Label", replacementRange: NSRange(location: 0, length: 0))
+        XCTAssertEqual(textView.selectedRange().location, 5)
+
+        try sendArrow(123)
+        XCTAssertEqual(textView.selectedRange().location, 4)
+        XCTAssertEqual(canvasWindow.frame, start)
+    }
+
+    // MARK: - Redaction stays on its content (2x display)
+
+    func testSolidRedactionCoversItsContentAfterArrowNudges() throws {
+        let fixture = try makeRedactedToolbar()
+        defer { fixture.toolbar.close() }
+        try assertRedacted(fixture)
+
+        for _ in 0..<4 { try sendArrow(124, modifiers: .shift) }
+        try assertRedacted(fixture)
+        for _ in 0..<3 { try sendArrow(126, modifiers: .shift) }
+        try assertRedacted(fixture)
+        try sendArrow(123)
+        try sendArrow(125)
+        try assertRedacted(fixture)
+    }
+
+    func testSolidRedactionCoversItsContentAfterTheSelectionChanges() throws {
+        let fixture = try makeRedactedToolbar()
+        defer { fixture.toolbar.close() }
+        let start = fixture.selection
+
+        fixture.selectionView.onSelectionChanged?(start.offsetBy(dx: 40, dy: 0))
+        try assertRedacted(fixture)
+        fixture.selectionView.onSelectionChanged?(start.offsetBy(dx: 40, dy: 30))
+        try assertRedacted(fixture)
+        // Resizing from the left and top edges moves the image origin too.
+        fixture.selectionView.onSelectionChanged?(
+            CGRect(x: start.minX + 20, y: start.minY, width: start.width - 20, height: start.height + 15)
+        )
+        try assertRedacted(fixture)
+    }
+
+    func testSolidRedactionDoesNotDriftWithFractionalSelections() throws {
+        let fixture = try makeRedactedToolbar()
+        defer { fixture.toolbar.close() }
+        var selection = fixture.selection
+        selection.size = CGSize(width: 380.3, height: 260.3)
+        for step in 0..<60 {
+            let direction: CGFloat = step < 30 ? 1 : -1
+            selection = selection.offsetBy(dx: 1.3 * direction, dy: 0.7 * direction)
+            fixture.selectionView.onSelectionChanged?(selection)
+            try assertRedacted(fixture)
+        }
+    }
+
+    func testUndoAfterMovingTheSelectionKeepsTheRedactionInPlace() throws {
+        let fixture = try makeRedactedToolbar()
+        defer { fixture.toolbar.close() }
+        let document = try XCTUnwrap(fixture.toolbar.annotationOverlay?.annotationDocument)
+        // Off to the side, so removing it leaves only the redaction.
+        document.addObject(RectangleObject(rect: CGRect(x: 10, y: 10, width: 20, height: 20)))
+        document.clearSelection()
+        for _ in 0..<4 { try sendArrow(124, modifiers: .shift) }
+
+        document.undo()
+        XCTAssertEqual(document.objects.count, 1)
+        try assertRedacted(fixture)
+    }
+
+    private struct RedactionFixture {
+        let toolbar: CaptureAllInOneToolbarWindow
+        let selectionView: AllInOneSelectionOverlayView
+        let selection: CGRect
+    }
+
+    private static let redactedPixelSize = CGSize(width: 120, height: 88)
+
+    /// A white 2x desktop with a red secret, covered exactly by a black solid redaction.
+    private func makeRedactedToolbar() throws -> RedactionFixture {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let pixels = CGSize(width: screen.frame.width * 2, height: screen.frame.height * 2)
+        let selection = CGRect(
+            x: 200, y: screen.visibleFrame.minY - screen.frame.minY + 130, width: 380, height: 260
+        )
+        // Top-left pixel coordinates inside the selection.
+        let block = CGRect(origin: CGPoint(x: 300, y: 200), size: Self.redactedPixelSize)
+
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: Int(pixels.width), height: Int(pixels.height), bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+        context.fill(CGRect(origin: .zero, size: pixels))
+        context.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+        context.fill(CGRect(
+            x: selection.minX * 2 + block.minX, y: selection.maxY * 2 - block.maxY,
+            width: block.width, height: block.height
+        ))
+
+        let toolbar = CaptureAllInOneToolbarWindow(
+            selectionRect: selection, screen: screen, presets: [.freeform], activePreset: .freeform,
+            frozenImage: try XCTUnwrap(context.makeImage())
+        )
+        toolbar.show()
+        let redaction = PixelateObject(rect: block, mode: .solid)
+        redaction.style = AnnotationKit.StrokeStyle(color: .black)
+        let document = try XCTUnwrap(toolbar.annotationOverlay?.annotationDocument)
+        document.addObject(redaction)
+        document.clearSelection()
+        let selectionView = try XCTUnwrap(NSApp.windows.lazy
+            .filter(\.isVisible)
+            .compactMap { $0.contentView as? AllInOneSelectionOverlayView }.first)
+        return RedactionFixture(toolbar: toolbar, selectionView: selectionView, selection: selection)
+    }
+
+    /// The export shows none of the secret, and the block covers nothing else.
+    private func assertRedacted(
+        _ fixture: RedactionFixture, file: StaticString = #filePath, line: UInt = #line
+    ) throws {
+        let session = try XCTUnwrap(fixture.toolbar.annotationOverlay?.session)
+        let image = try XCTUnwrap(session.renderedOutputImage(for: .pin))
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width * 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        let bytes = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+        var leaked = 0
+        var covered = 0
+        for index in stride(from: 0, to: image.width * image.height * 4, by: 4) where bytes[index + 1] < 250 {
+            if bytes[index] > 5 { leaked += 1 } else { covered += 1 }
+        }
+        XCTAssertEqual(leaked, 0, "Pixels of the secret are visible", file: file, line: line)
+        XCTAssertEqual(
+            covered, Int(Self.redactedPixelSize.width * Self.redactedPixelSize.height), file: file, line: line
+        )
+    }
+
+    private func showNudgeToolbar(x: CGFloat) throws -> (CaptureAllInOneToolbarWindow, NSWindow) {
+        let screen = try XCTUnwrap(NSScreen.main)
+        let visible = screen.visibleFrame.offsetBy(dx: -screen.frame.minX, dy: -screen.frame.minY)
+        let toolbar = CaptureAllInOneToolbarWindow(
+            // Leaves room for the tool panel below, even on a small CI display.
+            selectionRect: CGRect(x: x, y: visible.minY + 130, width: 400, height: 160),
+            screen: screen,
+            presets: [.freeform],
+            activePreset: .freeform,
+            frozenImage: try makeImage(size: screen.frame.size)
+        )
+        toolbar.show()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        return (toolbar, try XCTUnwrap(toolbar.annotationOverlay?.canvasWindow))
+    }
+
+    private func sendArrow(
+        _ keyCode: UInt16, modifiers: NSEvent.ModifierFlags = [], isRepeat: Bool = false
+    ) throws {
+        let key = [123: NSEvent.SpecialKey.leftArrow, 124: .rightArrow, 125: .downArrow, 126: .upArrow][Int(keyCode)]
+        let characters = String(try XCTUnwrap(key).unicodeScalar)
+        NSApp.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: modifiers.union([.numericPad, .function]), timestamp: 0,
+            windowNumber: try XCTUnwrap(NSApp.keyWindow).windowNumber, context: nil, characters: characters,
+            charactersIgnoringModifiers: characters, isARepeat: isRepeat, keyCode: keyCode
+        )))
+    }
+
+    private func sendEscape(isRepeat: Bool = false) throws {
+        NSApp.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: try XCTUnwrap(NSApp.keyWindow).windowNumber,
+            context: nil,
+            characters: "\u{1B}",
+            charactersIgnoringModifiers: "\u{1B}",
+            isARepeat: isRepeat,
+            keyCode: 53
+        )))
+    }
+
+    private func makeFrozenToolbar() throws -> CaptureAllInOneToolbarWindow {
+        let screen = try XCTUnwrap(NSScreen.main)
+        return CaptureAllInOneToolbarWindow(
+            selectionRect: CGRect(x: 100, y: 300, width: 320, height: 220),
+            screen: screen,
+            presets: [.freeform],
+            activePreset: .freeform,
+            frozenImage: try makeImage(size: screen.frame.size)
+        )
+    }
+
     private func makeImage(size: CGSize) throws -> CGImage {
         let width = max(1, Int(size.width))
         let height = max(1, Int(size.height))

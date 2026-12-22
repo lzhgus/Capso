@@ -43,7 +43,6 @@ struct RecordingVideoGeometryTests {
 
         #expect(dims == RecordingVideoDimensions(w: 320, h: 242))
     }
-
     @Test("Resolution fits the selected pixels without stretching or upscaling")
     func limitsRecordingResolution() {
         let landscape = CGRect(x: 100, y: 80, width: 1440, height: 900)
@@ -59,5 +58,22 @@ struct RecordingVideoGeometryTests {
         let wide = CGRect(x: 0, y: 0, width: 3840, height: 1080)
         #expect(RecordingVideoGeometry.dimensions(for: wide, pointPixelScale: 2, resolution: .uhd4K)
                 == RecordingVideoDimensions(w: 3840, h: 1080))
+    }
+
+    @Test("Frame interval leaves room for VSync jitter without letting an extra refresh in",
+          arguments: [(30, 0.030), (60, 0.015)])
+    func minimumFrameInterval(fps: Int, expected: Double) {
+        let interval = RecordingVideoGeometry.minimumFrameInterval(forFPS: fps).seconds
+        let frame = 1 / Double(fps)
+        #expect(abs(interval - expected) < 1e-9)
+        #expect(interval > frame / 2)
+        #expect(interval < frame - 0.001)
+        // The refresh before the wanted one on a 120 Hz display is still skipped.
+        #expect(interval > frame - 1.0 / 120)
+    }
+
+    @Test("Frame interval stays valid for a zero frame rate")
+    func minimumFrameIntervalClampsFPS() {
+        #expect(RecordingVideoGeometry.minimumFrameInterval(forFPS: 0).seconds == 0.9)
     }
 }

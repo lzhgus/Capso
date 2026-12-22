@@ -4,19 +4,46 @@ import EditorKit
 import Foundation
 import SharedKit
 
-/// Exports trimmed/retimed MP4 files in a single pass through `ExportCompositionBuilder`
-/// and `AudioMixHelper`, mixing multi-track audio cleanly into one stereo AAC track and
-/// supporting both H.264 and HEVC codecs.
+/// Exports trimmed/retimed MP4 and GIF files in a single pass.
 public enum CutExporter {
+    public static func exportMP4(
+        source: URL,
+        trimRegions: [TrimRegion],
+        speedSegments: [RecordingEffectSegment] = [],
+        quality: ExportQuality,
+        codec: VideoCodec = .h264,
+        audioMix: [AudioTrackMix] = [],
+        normalizeAudio: Bool = false,
+        destination: URL,
+        progress: (@Sendable (Double) -> Void)? = nil,
+        status: (@Sendable (ExportStatus) -> Void)? = nil
+    ) async throws -> URL {
+        try await SinglePassMP4Pipeline.export(
+            source: source,
+            trimRegions: trimRegions,
+            speedSegments: speedSegments,
+            quality: quality,
+            codec: codec,
+            audioMix: audioMix,
+            normalizeAudio: normalizeAudio,
+            destination: destination,
+            progress: progress,
+            status: status
+        )
+    }
+
     public static func exportMP4(
         source: URL,
         trimRegions: [TrimRegion],
         quality: ExportQuality,
         destination: URL,
-        codec: VideoCodec = .h264,
+        codec: VideoCodec,
         speedSegments: [SpeedSegment] = [],
         freezeFrameSegments: [FreezeFrameSegment] = [],
         audioMix: AudioMixSettings = .default,
+        trackMix: [AudioTrackMix] = [],
+        normalizeAudio: Bool = false,
+        mutedSourceRanges: [ClosedRange<TimeInterval>] = [],
         duckingRamps: [AudioVolumeRamp] = [],
         loudnessGainDB: Double? = nil,
         progress: (@Sendable (Double) -> Void)? = nil,
@@ -42,8 +69,13 @@ public enum CutExporter {
             throw ExportError.exportSessionFailed("No media remains after applying trim regions.")
         }
 
-        // Delegate directly to MP4Exporter if the timeline is unmodified (identity).
-        if timelineMap.isIdentity {
+        let hasPerTrackAudioOverrides = trackMix.contains { $0.isMuted || abs($0.volume - 1.0) > 1e-4 }
+            || normalizeAudio
+            || !mutedSourceRanges.isEmpty
+
+        // Delegate directly to MP4Exporter if the timeline is unmodified (identity) and
+        // no per-track audio overrides require ExportCompositionBuilder.
+        if timelineMap.isIdentity && !hasPerTrackAudioOverrides {
             return try await MP4Exporter.export(
                 source: source,
                 quality: quality,
@@ -64,6 +96,9 @@ public enum CutExporter {
             asset: asset,
             precomputedTimelineMap: timelineMap,
             audioMixSettings: audioMix,
+            trackMix: trackMix,
+            normalizeAudio: normalizeAudio,
+            mutedSourceRanges: mutedSourceRanges,
             duckingRamps: duckingRamps,
             loudnessGainDB: loudnessGainDB
         )
@@ -76,6 +111,26 @@ public enum CutExporter {
             destination: destination,
             stage: .encoding,
             tracker: tracker
+        )
+    }
+
+    public static func exportGIF(
+        source: URL,
+        trimRegions: [TrimRegion],
+        speedSegments: [RecordingEffectSegment] = [],
+        quality: ExportQuality,
+        destination: URL,
+        progress: (@Sendable (Double) -> Void)? = nil,
+        status: (@Sendable (ExportStatus) -> Void)? = nil
+    ) async throws -> URL {
+        try await GIFExporter.export(
+            source: source,
+            trimRegions: trimRegions,
+            speedSegments: speedSegments,
+            quality: quality,
+            destination: destination,
+            progress: progress,
+            status: status
         )
     }
 }

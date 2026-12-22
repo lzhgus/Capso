@@ -323,6 +323,8 @@ final class AnnotationCanvasNSView: NSView {
     var redactionMode: RedactionMode = .pixelate
     /// True while the user is actively scrubbing a toolbar style/size slider.
     var isAdjustingStyle: Bool = false
+    /// Magnification of newly drawn loupes.
+    var loupeMagnification = LoupeObject.defaultMagnification
     /// Font size used for newly created TextObjects and propagated live to
     /// the inline editor. Pushed from SwiftUI by AnnotationCanvasView.
     var currentTextFontSize: CGFloat = 48 {
@@ -951,7 +953,7 @@ final class AnnotationCanvasNSView: NSView {
         }
 
         let r = max(10 / max(zoomScale, 0.1), handleRadius + 4)
-        for (handle, corner) in selectionHandleCenters(for: object.bounds) {
+        for (handle, corner) in selectionHandleCenters(for: object) {
             if hypot(point.x - corner.x, point.y - corner.y) <= r {
                 return handle
             }
@@ -1353,6 +1355,9 @@ final class AnnotationCanvasNSView: NSView {
     }
 
     private func previewDirtyImageBounds(from start: CGPoint, to end: CGPoint) -> CGRect {
+        if currentTool == .loupe {
+            return renderBounds(for: makeLoupe(from: start, to: end))
+        }
         if currentTool == .counter {
             let radius = currentStyle.lineWidth
             let tip = counterTip(from: start, to: end, radius: radius)
@@ -1420,17 +1425,16 @@ final class AnnotationCanvasNSView: NSView {
                     in: ctx
                 )
             }
-            for object in doc.objects {
-                // While a TextObject is being re-edited inline, hide it from
-                // the canvas render so we don't double-draw the text under
-                // the live editor.
+            // While a TextObject is being re-edited inline, hide it from
+            // the canvas render so we don't double-draw the text under
+            // the live editor. Spotlight dimming is painted globally above.
+            let visibleObjects = doc.objects.filter { object in
                 if let text = object as? TextObject, text === editingOriginalObject {
-                    continue
+                    return false
                 }
-                // Spotlight dimming is painted globally via `SpotlightObject.renderDim`.
-                if object is SpotlightObject {
-                    continue
-                }
+                return !(object is SpotlightObject)
+            }
+            for (index, object) in visibleObjects.enumerated() {
                 guard renderBounds(for: object).intersects(dirtyImageRect) else {
                     continue
                 }
@@ -1443,6 +1447,14 @@ final class AnnotationCanvasNSView: NSView {
                         sourceImage: src,
                         isInteractive: isInteractive,
                         isAdjustingIntensity: isAdjustingIntensity
+                    )
+                } else if let loupe = object as? LoupeObject, let src = sourceImage {
+                    AnnotationRenderer.drawLoupe(
+                        loupe,
+                        at: index,
+                        in: visibleObjects,
+                        sourceImage: src,
+                        in: ctx
                     )
                 } else {
                     object.render(in: ctx)
@@ -1490,7 +1502,7 @@ final class AnnotationCanvasNSView: NSView {
                     } else if let pathObject = selected as? any PathEditableAnnotation {
                         drawPathSelectionHandles(ctx: ctx, object: pathObject)
                     } else {
-                        drawSelectionHandles(ctx: ctx, bounds: selected.bounds)
+                        drawSelectionHandles(ctx: ctx, object: selected)
                     }
                 }
             }
@@ -1611,7 +1623,7 @@ final class AnnotationCanvasNSView: NSView {
     }
 
     private func drawCounterSelectionChrome(ctx: CGContext, counter: CounterObject) {
-        drawSelectionHandles(ctx: ctx, bounds: counter.bounds)
+        drawSelectionHandles(ctx: ctx, object: counter)
 
         ctx.saveGState()
         let scale = max(zoomScale, 0.1)
@@ -1686,24 +1698,28 @@ final class AnnotationCanvasNSView: NSView {
         Self.counterTipHandleCenter(for: counter, zoomScale: zoomScale)
     }
 
-    private func drawSelectionHandles(ctx: CGContext, bounds: CGRect) {
+    private func drawSelectionHandles(ctx: CGContext, object: any AnnotationObject) {
         ctx.saveGState()
 
         let scale = max(zoomScale, 0.1)
         let hs: CGFloat = 4 / scale
         let lw: CGFloat = 1 / scale
         let selColor = NSColor.controlAccentColor.withAlphaComponent(0.78).cgColor
-        let frame = selectionFrame(for: bounds)
+        let frame = selectionFrame(for: object.bounds)
 
         // Selection border
         ctx.setStrokeColor(selColor)
         ctx.setLineWidth(lw)
         ctx.setLineDash(phase: 0, lengths: [4 / scale, 3 / scale])
-        ctx.stroke(frame)
+        if object is LoupeObject {
+            ctx.strokeEllipse(in: frame)
+        } else {
+            ctx.stroke(frame)
+        }
         ctx.setLineDash(phase: 0, lengths: [])
 
         // Corner handles
-        for (_, corner) in selectionHandleCenters(for: bounds) {
+        for (_, corner) in selectionHandleCenters(for: object) {
             let r = CGRect(x: corner.x - hs, y: corner.y - hs, width: hs * 2, height: hs * 2)
             ctx.setFillColor(NSColor.controlAccentColor.withAlphaComponent(0.18).cgColor)
             ctx.fillEllipse(in: r)
@@ -1724,8 +1740,13 @@ final class AnnotationCanvasNSView: NSView {
         Self.selectionFrame(for: bounds, zoomScale: zoomScale)
     }
 
-    private func selectionHandleCenters(for bounds: CGRect) -> [(ResizeHandle, CGPoint)] {
-        let frame = selectionFrame(for: bounds)
+    private func selectionHandleCenters(for object: any AnnotationObject) -> [(ResizeHandle, CGPoint)] {
+        var frame = selectionFrame(for: object.bounds)
+        if object is LoupeObject {
+            // On the round selection border, at its diagonals.
+            let inset = frame.width / 2 * (1 - 0.5.squareRoot())
+            frame = frame.insetBy(dx: inset, dy: inset)
+        }
         return [
             (.topLeft, CGPoint(x: frame.minX, y: frame.minY)),
             (.topRight, CGPoint(x: frame.maxX, y: frame.minY)),
@@ -1876,6 +1897,25 @@ final class AnnotationCanvasNSView: NSView {
 
     var previewDragEnd: CGPoint? { previewDrag?.end }
 
+    /// The loupe being drawn, shown live with its enlarged content.
+    private var previewLoupe: LoupeObject? {
+        guard currentTool == .loupe, isDragging, activeResizeHandle == nil, let drag = previewDrag else { return nil }
+        return makeLoupe(from: drag.start, to: drag.end)
+    }
+
+    /// A loupe centered where the drag began and reaching to the pointer. A click, or a drag
+    /// too short to give a usable circle, makes one of a comfortable size instead.
+    private func makeLoupe(from start: CGPoint, to end: CGPoint) -> LoupeObject {
+        let dragged = hypot(end.x - start.x, end.y - start.y)
+        let isTooSmall = dragged < max(LoupeObject.minimumRadius, 12 / max(zoomScale, 0.1))
+        return LoupeObject(
+            center: start,
+            radius: isTooSmall ? 60 / max(zoomScale, 0.1) : dragged,
+            magnification: loupeMagnification,
+            style: currentStyle
+        )
+    }
+
     private func drawPreview(ctx: CGContext, from start: CGPoint, to end: CGPoint) {
         ctx.saveGState()
         ctx.setStrokeColor(currentStyle.color.cgColor)
@@ -1895,6 +1935,23 @@ final class AnnotationCanvasNSView: NSView {
             let number = activeCounterPreviewNumber ?? nextCounterNumber()
             CounterObject(center: start, tip: tip, number: number, radius: currentStyle.lineWidth, style: currentStyle)
                 .render(in: ctx)
+        case .loupe:
+            if let loupe = previewLoupe, let src = sourceImage, let doc = document {
+                let visibleObjects = doc.objects.filter { object in
+                    if let text = object as? TextObject, text === editingOriginalObject {
+                        return false
+                    }
+                    return !(object is SpotlightObject)
+                }
+                ctx.setAlpha(1.0)
+                AnnotationRenderer.drawLoupe(
+                    loupe,
+                    at: visibleObjects.count,
+                    in: visibleObjects + [loupe],
+                    sourceImage: src,
+                    in: ctx
+                )
+            }
         default: break
         }
         ctx.restoreGState()
@@ -2210,6 +2267,20 @@ final class AnnotationCanvasNSView: NSView {
             return
         }
 
+        if let loupe = obj as? LoupeObject {
+            // Resized around its center, so it keeps showing the same spot.
+            let outward: CGFloat
+            switch handle {
+            case .topLeft: outward = -dx - dy
+            case .topRight: outward = dx - dy
+            case .bottomLeft: outward = dy - dx
+            case .bottomRight: outward = dx + dy
+            case .pathStart, .pathEnd, .pathControl, .counterTip: return
+            }
+            loupe.radius = (originalBounds.width - loupe.style.lineWidth) / 2 + outward / 2.0.squareRoot()
+            return
+        }
+
         var newRect = originalBounds
         switch handle {
         case .topLeft:
@@ -2432,6 +2503,8 @@ final class AnnotationCanvasNSView: NSView {
                 let tip = counterTip(from: start, to: end, radius: currentStyle.lineWidth)
                 let counter = CounterObject(center: start, tip: tip, number: number, radius: currentStyle.lineWidth, style: currentStyle)
                 doc.addObject(counter)
+            case .loupe:
+                doc.addObject(makeLoupe(from: start, to: end))
             case .select:
                 break
             }
@@ -2501,6 +2574,9 @@ final class AnnotationCanvasNSView: NSView {
         if performAnnotationClipboardShortcut(with: event) {
             return
         }
+        if nudgeSelectedObject(with: event) {
+            return
+        }
         if event.keyCode == 51 || event.keyCode == 117 {
             let removed = document?.selectedObject
             let oldStaticRect = removed.map { renderBounds(for: $0) }
@@ -2521,6 +2597,31 @@ final class AnnotationCanvasNSView: NSView {
         } else {
             super.keyDown(with: event)
         }
+    }
+
+    /// Arrow keys move the selected object by 1 pt on screen, or 10 pt with Shift, and by at
+    /// least one image pixel. Each press is one undo step.
+    private func nudgeSelectedObject(with event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        guard modifiers.isEmpty || modifiers == .shift,
+              textEditor == nil, let document, let id = document.selectedObjectID else { return false }
+
+        let step = max(1, (modifiers == .shift ? 10 : 1) / max(zoomScale, 0.01))
+        let delta: CGSize
+        switch event.keyCode {
+        case 123: delta = CGSize(width: -step, height: 0)
+        case 124: delta = CGSize(width: step, height: 0)
+        case 125: delta = CGSize(width: 0, height: step)
+        case 126: delta = CGSize(width: 0, height: -step)
+        default: return false
+        }
+        // A drag in progress already has its own undo step.
+        guard !isDragging else { return true }
+        document.beginDrag()
+        document.moveObject(id: id, by: delta)
+        needsDisplay = true
+        onDocumentChanged?()
+        return true
     }
 
     override func keyUp(with event: NSEvent) {

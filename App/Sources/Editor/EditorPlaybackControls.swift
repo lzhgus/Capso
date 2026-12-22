@@ -186,7 +186,6 @@ struct EditorPlaybackControls: View {
                 } label: {
                     Label("Blur", systemImage: "drop.fill")
                 }
-
                 Button {
                     coordinator.addSpotlightEffect(at: coordinator.currentTime)
                 } label: {
@@ -249,6 +248,13 @@ struct EditorPlaybackControls: View {
 
     @ViewBuilder
     private var exportPickers: some View {
+        Text(verbatim: coordinator.estimatedExportSizeText)
+            .font(.system(size: 11, design: .monospaced))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .fixedSize()
+            .help("Estimated Size")
+
         Picker("Format", selection: $coordinator.outputFormat) {
             ForEach(EditorOutputFormat.allCases) { fmt in
                 Text(fmt.displayName).tag(fmt)
@@ -387,6 +393,7 @@ extension EditorCoordinator {
         panel.canCreateDirectories = true
 
         presentation.present(panel) { [self] url in
+            onRestoreFocus?()
             guard let url else { return }
             Task {
                 guard !isExporting else { return }
@@ -407,6 +414,8 @@ extension EditorCoordinator {
 
     @MainActor
     fileprivate func showExportError(_ error: Error) {
+        if error is CancellationError { return }
+        if case ExportError.cancelled = error { return }
         let alert = NSAlert()
         alert.messageText = String(localized: "Export Failed")
         alert.informativeText = project.ownsSourceFile ? editorErrorMessage(error) : String(describing: error)

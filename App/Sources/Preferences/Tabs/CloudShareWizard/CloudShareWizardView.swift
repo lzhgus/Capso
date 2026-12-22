@@ -1561,8 +1561,12 @@ enum CloudShareTester {
         bucket: String,
         fields: [String: String],
         accessKey: String,
-        secretKey: String
+        secretKey: String,
+        networkPolicy: NetworkPolicy = .process
     ) async -> Result<TimeInterval, ShareError> {
+        guard !networkPolicy.isOffline else {
+            return .failure(.offline)
+        }
         // Validate the prefix on this side first so the user gets a sharper
         // error message instead of an opaque network failure.
         do {
@@ -1581,7 +1585,12 @@ enum CloudShareTester {
         )
         let dest: any ShareDestination
         do {
-            dest = try ShareDestinationFactory.make(config: config, accessKey: accessKey, secretKey: secretKey)
+            dest = try ShareDestinationFactory.make(
+                config: config,
+                accessKey: accessKey,
+                secretKey: secretKey,
+                networkPolicy: networkPolicy
+            )
         } catch let err as ShareError {
             return .failure(err)
         } catch {

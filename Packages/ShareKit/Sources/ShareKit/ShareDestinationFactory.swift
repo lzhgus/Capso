@@ -1,7 +1,13 @@
 import Foundation
+import SharedKit
 
 public enum ShareDestinationFactory {
-    public static func make(config: ShareConfig, accessKey: String, secretKey: String) throws -> any ShareDestination {
+    public static func make(
+        config: ShareConfig,
+        accessKey: String,
+        secretKey: String,
+        networkPolicy: NetworkPolicy = .process
+    ) throws -> any ShareDestination {
         try config.validateForUpload()
         guard !accessKey.isEmpty, !secretKey.isEmpty else {
             throw ShareError.notConfigured
@@ -9,19 +15,26 @@ public enum ShareDestinationFactory {
 
         switch config.provider {
         case .r2:
-            return R2Destination(config: config, accessKey: accessKey, secretKey: secretKey)
+            return R2Destination(config: config, accessKey: accessKey, secretKey: secretKey, networkPolicy: networkPolicy)
         case .s3:
-            return S3Destination(config: config, accessKey: accessKey, secretKey: secretKey)
+            return S3Destination(config: config, accessKey: accessKey, secretKey: secretKey, networkPolicy: networkPolicy)
         case .tencentCOS:
-            return TencentCOSDestination(config: config, secretID: accessKey, secretKey: secretKey)
+            return TencentCOSDestination(config: config, secretID: accessKey, secretKey: secretKey, networkPolicy: networkPolicy)
         case .aliyunOSS:
-            return AliyunOSSDestination(config: config, accessKeyID: accessKey, accessKeySecret: secretKey)
+            return AliyunOSSDestination(config: config, accessKeyID: accessKey, accessKeySecret: secretKey, networkPolicy: networkPolicy)
         }
     }
 }
 
 public extension ShareDestination {
     func validateConfig() async throws {
+        try await validateConfig(networkPolicy: .process)
+    }
+
+    func validateConfig(networkPolicy: NetworkPolicy) async throws {
+        guard !networkPolicy.isOffline else {
+            throw ShareError.offline
+        }
         let testID = IDGenerator.shortID()
         let testKey = "_capso_test_\(testID).txt"
         let tmpFile = FileManager.default.temporaryDirectory.appendingPathComponent(testKey)

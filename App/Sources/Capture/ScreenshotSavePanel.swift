@@ -11,6 +11,7 @@ enum ScreenshotSavePanel {
     static func save(
         _ image: CGImage,
         output: ScreenshotOutputOptions,
+        pixelScale: CGFloat = 1,
         date: Date,
         sourceAppName: String?,
         sourceWindowTitle: String?,
@@ -42,7 +43,7 @@ enum ScreenshotSavePanel {
             Task { @MainActor in
                 do {
                     let written = try await Task.detached(priority: .userInitiated) {
-                        try encodeAndWrite(image, output: output, to: url)
+                        try encodeAndWrite(image, output: output, pixelScale: pixelScale, to: url)
                     }.value
                     completion(written)
                 } catch {
@@ -60,10 +61,11 @@ enum ScreenshotSavePanel {
     nonisolated private static func encodeAndWrite(
         _ image: CGImage,
         output: ScreenshotOutputOptions,
+        pixelScale: CGFloat,
         to url: URL
     ) throws -> URL {
         guard let data = ImageEncoders.default.encode(
-            image, format: output.format, quality: output.quality
+            image, format: output.format, quality: output.quality, pixelScale: pixelScale
         ) else {
             throw CocoaError(.fileWriteUnknown)
         }

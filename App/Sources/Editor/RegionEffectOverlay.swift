@@ -48,6 +48,11 @@ struct RegionEffectOverlay: View {
             return false
         }
 
+        var isBlur: Bool {
+            if case .effect(_, .blur, _) = self { return true }
+            return false
+        }
+
         /// Blur, Spotlight, and Crop operate in video-content space (inside `frameRect` and
         /// `deviceLayout.contentRect`); Sticker and HTML Overlay operate across the full canvas.
         var usesVideoContentCoordinateSpace: Bool {
@@ -58,7 +63,7 @@ struct RegionEffectOverlay: View {
                 switch kind {
                 case .blur, .spotlight:
                     return true
-                case .sticker, .htmlOverlay, .zoom, .motion3d:
+                case .sticker, .htmlOverlay, .zoom, .motion3d, .speed:
                     return false
                 }
             }
@@ -109,12 +114,14 @@ struct RegionEffectOverlay: View {
         GeometryReader { proxy in
             if let target = activeTarget {
                 let rect = target.rect.clamped(minSize: target.minSize)
+                let zoom = target.isBlur ? coordinator.currentZoomTransform : .identity
+                let displayRect = target.isBlur ? rect.transformed(by: zoom) : rect
                 let coordBounds = Self.coordinateBounds(
                     usesVideoContentSpace: target.usesVideoContentCoordinateSpace,
                     videoContentRect: videoContentRect,
                     in: proxy.size
                 )
-                let frame = Self.rectFrame(rect, in: coordBounds)
+                let frame = Self.rectFrame(displayRect, in: coordBounds)
 
                 ZStack {
                     if target.isCrop {
@@ -126,7 +133,7 @@ struct RegionEffectOverlay: View {
                         Rectangle()
                             .fill(Color.clear)
                             .contentShape(Rectangle())
-                            .gesture(moveGesture(target: target, rect: rect, size: coordBounds.size))
+                            .gesture(moveGesture(target: target, rect: rect, zoom: zoom, size: coordBounds.size))
 
                         if target.isCrop {
                             ruleOfThirdsGrid
@@ -169,16 +176,16 @@ struct RegionEffectOverlay: View {
                         )
                         .position(x: frame.width / 2, y: max(12, 12))
 
-                        resizeHandle(.topLeading, target: target, rect: rect, size: coordBounds.size)
-                        resizeHandle(.topTrailing, target: target, rect: rect, size: coordBounds.size)
-                        resizeHandle(.bottomLeading, target: target, rect: rect, size: coordBounds.size)
-                        resizeHandle(.bottomTrailing, target: target, rect: rect, size: coordBounds.size)
+                        resizeHandle(.topLeading, target: target, rect: rect, zoom: zoom, frame: frame, size: coordBounds.size)
+                        resizeHandle(.topTrailing, target: target, rect: rect, zoom: zoom, frame: frame, size: coordBounds.size)
+                        resizeHandle(.bottomLeading, target: target, rect: rect, zoom: zoom, frame: frame, size: coordBounds.size)
+                        resizeHandle(.bottomTrailing, target: target, rect: rect, zoom: zoom, frame: frame, size: coordBounds.size)
 
                         if target.isCrop {
-                            resizeHandle(.top, target: target, rect: rect, size: coordBounds.size)
-                            resizeHandle(.bottom, target: target, rect: rect, size: coordBounds.size)
-                            resizeHandle(.leading, target: target, rect: rect, size: coordBounds.size)
-                            resizeHandle(.trailing, target: target, rect: rect, size: coordBounds.size)
+                            resizeHandle(.top, target: target, rect: rect, zoom: zoom, frame: frame, size: coordBounds.size)
+                            resizeHandle(.bottom, target: target, rect: rect, zoom: zoom, frame: frame, size: coordBounds.size)
+                            resizeHandle(.leading, target: target, rect: rect, zoom: zoom, frame: frame, size: coordBounds.size)
+                            resizeHandle(.trailing, target: target, rect: rect, zoom: zoom, frame: frame, size: coordBounds.size)
                         }
                     }
                     .frame(width: frame.width, height: frame.height)
@@ -186,6 +193,9 @@ struct RegionEffectOverlay: View {
                 }
             }
         }
+        // A zoomed blur region may extend beyond the canvas bounds; clip both drawing and hits.
+        .clipped()
+        .contentShape(Rectangle())
         .allowsHitTesting(activeTarget != nil)
     }
 
@@ -225,9 +235,10 @@ struct RegionEffectOverlay: View {
     private func moveGesture(
         target: ActiveTarget,
         rect: NormalizedRect,
+        zoom: FrameTransform,
         size: CGSize
     ) -> some Gesture {
-        DragGesture(minimumDistance: 1)
+        DragGesture(minimumDistance: 1, coordinateSpace: .global)
             .onChanged { value in
                 guard size.width > 0, size.height > 0 else { return }
                 if activeGestureRect == nil {
@@ -235,13 +246,20 @@ struct RegionEffectOverlay: View {
                 }
                 let startRect = activeGestureRect ?? rect
                 activeGestureRect = startRect
-                let next = NormalizedRect(
-                    x: startRect.x + value.translation.width / size.width,
-                    y: startRect.y + value.translation.height / size.height,
-                    width: startRect.width,
-                    height: startRect.height
-                )
-                applyRect(next, to: target)
+                if target.isBlur {
+                    var next = startRect.transformed(by: zoom)
+                    next.x += value.translation.width / size.width
+                    next.y += value.translation.height / size.height
+                    applyRect(next.untransformed(by: zoom), to: target)
+                } else {
+                    let next = NormalizedRect(
+                        x: startRect.x + value.translation.width / size.width,
+                        y: startRect.y + value.translation.height / size.height,
+                        width: startRect.width,
+                        height: startRect.height
+                    )
+                    applyRect(next, to: target)
+                }
             }
             .onEnded { _ in
                 activeGestureRect = nil
@@ -264,6 +282,8 @@ struct RegionEffectOverlay: View {
         _ anchor: ResizeAnchor,
         target: ActiveTarget,
         rect: NormalizedRect,
+        zoom: FrameTransform,
+        frame: CGRect,
         size: CGSize
     ) -> some View {
         Circle()
@@ -271,9 +291,9 @@ struct RegionEffectOverlay: View {
             .frame(width: handleSize, height: handleSize)
             .overlay(Circle().strokeBorder(target.accentColor == .white ? Color.accentColor : target.accentColor, lineWidth: 2))
             .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
-            .position(position(for: anchor, rect: rect, size: size))
+            .position(position(for: anchor, in: frame.size))
             .gesture(
-                DragGesture(minimumDistance: 1)
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
                     .onChanged { value in
                         guard size.width > 0, size.height > 0 else { return }
                         if activeGestureRect == nil {
@@ -281,15 +301,25 @@ struct RegionEffectOverlay: View {
                         }
                         let startRect = activeGestureRect ?? rect
                         activeGestureRect = startRect
-                        let next = resizedRect(
-                            startRect,
-                            anchor: anchor,
-                            translation: CGSize(
-                                width: value.translation.width / size.width,
-                                height: value.translation.height / size.height
-                            )
+                        let translation = CGSize(
+                            width: value.translation.width / size.width,
+                            height: value.translation.height / size.height
                         )
-                        applyRect(next, to: target)
+                        if target.isBlur {
+                            let next = resizedRect(
+                                startRect.transformed(by: zoom),
+                                anchor: anchor,
+                                translation: translation
+                            )
+                            applyRect(next.untransformed(by: zoom), to: target)
+                        } else {
+                            let next = resizedRect(
+                                startRect,
+                                anchor: anchor,
+                                translation: translation
+                            )
+                            applyRect(next, to: target)
+                        }
                     }
                     .onEnded { _ in
                         activeGestureRect = nil
@@ -298,9 +328,9 @@ struct RegionEffectOverlay: View {
             )
     }
 
-    private func position(for anchor: ResizeAnchor, rect: NormalizedRect, size: CGSize) -> CGPoint {
-        let w = rect.width * size.width
-        let h = rect.height * size.height
+    private func position(for anchor: ResizeAnchor, in size: CGSize) -> CGPoint {
+        let w = size.width
+        let h = size.height
 
         switch anchor {
         case .topLeading: return CGPoint(x: 0, y: 0)

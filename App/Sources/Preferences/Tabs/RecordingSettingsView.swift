@@ -36,7 +36,16 @@ struct RecordingSettingsView: View {
 
             SettingGroup(title: "Behavior") {
                 SettingCard {
-                    SettingRow(label: "Show Countdown", sublabel: "3-second countdown before recording") {
+                    SettingRow(label: "Frame Rate", sublabel: "60 fps looks smoother but makes larger files. Doesn't apply to GIFs.") {
+                        Picker("Frame Rate", selection: $viewModel.recordingFPS) {
+                            Text("30 fps").tag(30)
+                            Text("60 fps").tag(60)
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .frame(width: 140)
+                    }
+                    SettingRow(label: "Show Countdown", sublabel: "3-second countdown before recording", showDivider: true) {
                         Toggle("", isOn: $viewModel.showCountdown)
                             .toggleStyle(.switch)
                             .controlSize(.small)

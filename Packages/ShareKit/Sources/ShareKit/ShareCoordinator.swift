@@ -1,6 +1,7 @@
 // Packages/ShareKit/Sources/ShareKit/ShareCoordinator.swift
 
 import Foundation
+import SharedKit
 #if canImport(AppKit)
 import AppKit
 #endif
@@ -8,6 +9,7 @@ import AppKit
 @MainActor
 public final class ShareCoordinator {
     public let destination: ShareDestination
+    private let networkPolicy: NetworkPolicy
     /// Read when each upload starts; when `true` the link is copied right away
     /// instead of after the upload finishes.
     private let copiesLinkWhenUploadStarts: @MainActor () -> Bool
@@ -76,8 +78,13 @@ public final class ShareCoordinator {
         }
     }
 
-    public init(destination: ShareDestination, copiesLinkWhenUploadStarts: @escaping @MainActor () -> Bool = { false }) {
+    public init(
+        destination: ShareDestination,
+        networkPolicy: NetworkPolicy = .process,
+        copiesLinkWhenUploadStarts: @escaping @MainActor () -> Bool = { false }
+    ) {
         self.destination = destination
+        self.networkPolicy = networkPolicy
         self.copiesLinkWhenUploadStarts = copiesLinkWhenUploadStarts
     }
 
@@ -94,6 +101,9 @@ public final class ShareCoordinator {
     @discardableResult
     public func upload(file: URL, contentType: String) async throws -> URL {
         try Task.checkCancellation()
+        guard !networkPolicy.isOffline else {
+            throw ShareError.offline
+        }
         let requestID = UUID()
         let cancellationFlag = CancellationFlag()
 

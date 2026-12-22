@@ -1,20 +1,25 @@
 import Foundation
+import SharedKit
 
 public actor R2Destination: ShareDestination {
     private let config: ShareConfig
     private let accessKey: String
     private let secretKey: String
     private let session: URLSession
+    private let networkPolicy: NetworkPolicy
 
-    public init(config: ShareConfig, accessKey: String, secretKey: String) {
-        self.init(config: config, accessKey: accessKey, secretKey: secretKey, session: ShareHTTP.defaultSession)
-    }
-
-    public init(config: ShareConfig, accessKey: String, secretKey: String, session: URLSession) {
+    public init(
+        config: ShareConfig,
+        accessKey: String,
+        secretKey: String,
+        session: URLSession? = nil,
+        networkPolicy: NetworkPolicy = .process
+    ) {
         self.config = config
         self.accessKey = accessKey
         self.secretKey = secretKey
-        self.session = session
+        self.session = session ?? ShareHTTP.defaultSession
+        self.networkPolicy = networkPolicy
     }
 
     public nonisolated func publicURL(for key: String) -> URL {
@@ -36,7 +41,8 @@ public actor R2Destination: ShareDestination {
             accessKeyId: accessKey,
             secretAccessKey: secretKey,
             contentType: contentType,
-            session: session
+            session: session,
+            networkPolicy: networkPolicy
         )
         return config.publicURL(forObjectKey: objectKey)
     }
@@ -53,7 +59,40 @@ public actor R2Destination: ShareDestination {
             region: "auto",
             accessKeyId: accessKey,
             secretAccessKey: secretKey,
-            session: session
+            session: session,
+            networkPolicy: networkPolicy
         )
+    }
+
+    public func validateConfig() async throws {
+        try await validateConfig(networkPolicy: networkPolicy)
+    }
+
+    public func validateConfig(networkPolicy: NetworkPolicy) async throws {
+        guard !networkPolicy.isOffline else {
+            throw ShareError.offline
+        }
+        let testID = IDGenerator.shortID()
+        let testKey = "_capso_test_\(testID).txt"
+        let tmpFile = FileManager.default.temporaryDirectory.appendingPathComponent(testKey)
+        try "ok".write(to: tmpFile, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: tmpFile) }
+
+        let publicURL = try await upload(file: tmpFile, key: testKey, contentType: "text/plain")
+
+        // Round-trip: fetch via public URL to confirm public access is enabled
+        var request = URLRequest(url: publicURL)
+        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+            try? await delete(key: testKey)
+            throw ShareError.publicAccessUnreachable
+        }
+        guard String(data: data, encoding: .utf8) == "ok" else {
+            try? await delete(key: testKey)
+            throw ShareError.publicAccessUnreachable
+        }
+
+        try await delete(key: testKey)
     }
 }

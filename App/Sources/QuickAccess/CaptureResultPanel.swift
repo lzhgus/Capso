@@ -15,6 +15,8 @@ class CaptureResultPanel: NSPanel {
 
     private var autoDismissTimer: Timer?
     private var isAutoDismissSuspended = false
+    var isContextMenuOpen = false
+    private var isAutoDismissHeld: Bool { isAutoDismissSuspended || isContextMenuOpen }
     private var isPointerInside = false
     /// Screen location of the pointer; a test seam for `resumeAutoDismiss`.
     var pointerLocation: () -> NSPoint = { NSEvent.mouseLocation }
@@ -31,12 +33,13 @@ class CaptureResultPanel: NSPanel {
     private(set) var isClosing = false
     private var anchoredPosition: QuickAccessPosition
     private let settings: AppSettings
+    let cardSize: QuickAccessCardSize
     private let allowsAutoDismiss: Bool
     private(set) var targetScreen: NSScreen
 
     var canFollowPointer: Bool {
         isVisible && !isClosing && !isAnimatingEntrance && !isTemporarilyHidden
-            && transitionWindow == nil && alphaValueBeforeDrag == nil && !isAutoDismissSuspended
+            && transitionWindow == nil && alphaValueBeforeDrag == nil && !isAutoDismissHeld
     }
 
     /// Exposed so capture exclusion and hiding logic can account for an
@@ -90,19 +93,36 @@ class CaptureResultPanel: NSPanel {
         }
     }
 
-    init(settings: AppSettings, screen: NSScreen?, allowsAutoDismiss: Bool) {
+    /// Rounds frame origin to whole points while keeping the exact panel size,
+    /// avoiding 1pt expansion on 1x displays when AppKit aligns fractional rects.
+    static func integralOriginFrame(_ rect: CGRect) -> CGRect {
+        CGRect(
+            x: rect.origin.x.rounded(),
+            y: rect.origin.y.rounded(),
+            width: rect.width,
+            height: rect.height
+        )
+    }
+
+    init(
+        settings: AppSettings,
+        screen: NSScreen?,
+        allowsAutoDismiss: Bool,
+        cardSize: QuickAccessCardSize = .default
+    ) {
         self.settings = settings
+        self.cardSize = cardSize
         self.anchoredPosition = settings.quickAccessPosition
         self.targetScreen = screen ?? NSScreen.main ?? NSScreen.screens.first!
         self.allowsAutoDismiss = allowsAutoDismiss
-        let contentRect = QuickAccessStackGeometry.frame(
+        let contentRect = Self.integralOriginFrame(QuickAccessStackGeometry.frame(
             position: settings.quickAccessPosition,
             screenFrame: targetScreen.frame,
             visibleFrame: targetScreen.visibleFrame,
-            windowSize: CaptureResultMetrics.panelSize,
+            windowSize: cardSize.panelSize,
             stackIndex: 0,
             stackCount: 1
-        )
+        ))
 
         super.init(
             contentRect: contentRect,
@@ -115,7 +135,7 @@ class CaptureResultPanel: NSPanel {
         self.isOpaque = false
         self.backgroundColor = .clear
         self.hasShadow = false
-        self.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        self.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         self.isMovableByWindowBackground = true
         self.animationBehavior = .none
         self.hidesOnDeactivate = false
@@ -173,9 +193,12 @@ class CaptureResultPanel: NSPanel {
 
     func resumeAutoDismiss() {
         isAutoDismissSuspended = false
-        // No hover exit arrives while the modal panel owns the events, so the
-        // flag still says "inside" from the click that opened it. Ask where the
-        // pointer actually is.
+        refreshAutoDismissAfterInteraction()
+    }
+
+    func refreshAutoDismissAfterInteraction() {
+        // No hover exit arrives while a modal panel or context menu owns events,
+        // so ask where the pointer actually is.
         hoverChanged(frame.contains(pointerLocation()))
     }
 
@@ -446,14 +469,14 @@ class CaptureResultPanel: NSPanel {
         guard !isClosing else { return }
         let animated = animated && !shouldReduceMotion()
         anchoredPosition = settings.quickAccessPosition
-        let newFrame = QuickAccessStackGeometry.frame(
+        let newFrame = Self.integralOriginFrame(QuickAccessStackGeometry.frame(
             position: anchoredPosition,
             screenFrame: targetScreen.frame,
             visibleFrame: targetScreen.visibleFrame,
-            windowSize: CaptureResultMetrics.panelSize,
+            windowSize: cardSize.panelSize,
             stackIndex: index,
             stackCount: count
-        )
+        ))
 
         if let activeTransition = transitionWindow {
             setFrame(newFrame, display: false)
@@ -500,9 +523,9 @@ class CaptureResultPanel: NSPanel {
         }
     }
 
-    private func scheduleAutoDismissTimerIfNeeded() {
+    func scheduleAutoDismissTimerIfNeeded() {
         stopAutoDismissTimer()
-        guard allowsAutoDismiss, !isTemporarilyHidden, !isAutoDismissSuspended, !isClosing, alphaValueBeforeDrag == nil,
+        guard allowsAutoDismiss, !isTemporarilyHidden, !isAutoDismissHeld, !isClosing, alphaValueBeforeDrag == nil,
               settings.quickAccessAutoClose else { return }
 
         autoDismissTimer = Timer.scheduledTimer(
@@ -512,14 +535,14 @@ class CaptureResultPanel: NSPanel {
             Task { @MainActor in
                 // The timer can fire on the same turn as Save As; a close queued
                 // before suspendAutoDismiss() must not take the card away.
-                guard let self, !self.isClosing, !self.isTemporarilyHidden, !self.isAutoDismissSuspended,
+                guard let self, !self.isClosing, !self.isTemporarilyHidden, !self.isAutoDismissHeld,
                       self.alphaValueBeforeDrag == nil else { return }
                 self.onClose?()
             }
         }
     }
 
-    private func stopAutoDismissTimer() {
+    func stopAutoDismissTimer() {
         autoDismissTimer?.invalidate()
         autoDismissTimer = nil
     }
@@ -555,7 +578,7 @@ private final class QuickAccessTransitionWindow: NSPanel {
         backgroundColor = .clear
         hasShadow = false
         animationBehavior = .none
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
         hidesOnDeactivate = false
         contentView = imageView
     }

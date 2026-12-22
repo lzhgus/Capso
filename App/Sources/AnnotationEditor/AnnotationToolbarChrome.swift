@@ -2,13 +2,13 @@ import SwiftUI
 import AnnotationKit
 
 enum AnnotationToolbarChrome {
-    /// Fixed width accommodating the widest tool control row (`.arrow`: 92pt
-    /// slider + 7pt + 98pt stroke pattern + 7pt + 146pt arrow head = 350pt),
+    /// Fixed width accommodating the widest tool control row (`.arrow`: 76pt
+    /// slider + 6pt + 98pt stroke pattern + 6pt + 128pt arrow head = 314pt),
     /// preventing horizontal shifts of `editGroup`/`undoGroup` on tool switch
-    /// and ensuring `AnnotationEditorWindow`'s initial `fittingSize` is
-    /// independent of the last-persisted tool.
-    static let strokeGroupWidth: CGFloat = 350
-    static let sliderWidth: CGFloat = 92
+    /// and ensuring `AnnotationEditorWindow`'s initial `fittingSize` fits a
+    /// 1440pt display independent of the last-persisted tool.
+    static let strokeGroupWidth: CGFloat = 314
+    static let sliderWidth: CGFloat = 76
 
     static func buttonBackground(
         isActive: Bool = false,
@@ -56,11 +56,16 @@ enum AnnotationToolbarChrome {
 
     static func showsFillToggle(for tool: AnnotationTool, isFontSizeMode: Bool) -> Bool {
         switch tool {
-        case .counter, .arrow, .line, .highlighter, .pixelate:
+        case .counter, .arrow, .line, .highlighter, .pixelate, .loupe:
             return false
         default:
             return !isFontSizeMode
         }
+    }
+
+    /// Also offered for a loupe picked with the Select tool.
+    static func showsLoupeMagnification(for tool: AnnotationTool, selectedObject: (any AnnotationObject)?) -> Bool {
+        tool == .loupe || (tool == .select && selectedObject is LoupeObject)
     }
 }
 
@@ -78,22 +83,7 @@ extension AnnotationTool {
         case .counter: return "number.circle.fill"
         case .highlighter: return "highlighter"
         case .spotlight: return "flashlight.on.fill"
-        }
-    }
-
-    var toolbarHoverLabel: String {
-        switch self {
-        case .select: return String(localized: "Select")
-        case .arrow: return String(localized: "Arrow")
-        case .line: return String(localized: "Line")
-        case .rectangle: return String(localized: "Rect")
-        case .ellipse: return String(localized: "Oval")
-        case .text: return String(localized: "Text")
-        case .freehand: return String(localized: "Draw")
-        case .pixelate: return String(localized: "Pixel")
-        case .counter: return String(localized: "Count")
-        case .highlighter: return String(localized: "Mark")
-        case .spotlight: return String(localized: "Spotlight")
+        case .loupe: return "plus.magnifyingglass"
         }
     }
 }
@@ -137,50 +127,21 @@ struct AnnotationToolGlyph: View {
     }
 }
 
-private struct AnnotationToolbarHoverLabel<Icon: View>: View {
-    let label: String
-    let isHovered: Bool
-    @ViewBuilder let icon: () -> Icon
-
-    var body: some View {
-        ZStack(alignment: .bottom) {
-            icon()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.bottom, 5)
-
-            Text(label)
-                .font(.system(size: 8.5, weight: .semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.68)
-                .frame(height: 11)
-                .padding(.bottom, 2)
-                .opacity(isHovered ? 1 : 0)
-                .allowsHitTesting(false)
-        }
-        .foregroundStyle(.white)
-        .animation(.easeOut(duration: 0.12), value: isHovered)
-    }
-}
-
 struct AnnotationToolbarToolButton: View {
     let tool: AnnotationTool
     let isActive: Bool
     let action: () -> Void
 
-    @State private var isHovered = false
-
     var body: some View {
         Button(action: action) {
-            AnnotationToolbarHoverLabel(label: tool.toolbarHoverLabel, isHovered: isHovered) {
-                AnnotationToolGlyph(tool: tool)
-            }
-            .frame(width: 29, height: 38)
-            .background(isActive ? Color.accentColor.opacity(0.45) : Color.white.opacity(0.001))
-            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            AnnotationToolGlyph(tool: tool)
+                .foregroundStyle(.white)
+                .frame(width: 29, height: 38)
+                .background(isActive ? Color.accentColor.opacity(0.45) : Color.white.opacity(0.001))
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
         .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
-        .help(tool.localizedShortcutHelpTitle)
+        .floatingHelp(verbatim: tool.localizedShortcutHelpTitle)
     }
 }
 
@@ -189,11 +150,12 @@ struct AnnotationToolbarIconFace: View {
     var isActive = false
     var isPrimary = false
     var isEnabled = true
+    var isGlyphHidden = false
 
     var body: some View {
         Image(systemName: systemName)
             .font(.system(size: 14, weight: .semibold))
-            .foregroundStyle(.white)
+            .foregroundStyle(isGlyphHidden ? .clear : .white)
             .frame(width: 30, height: 28)
             .background(AnnotationToolbarChrome.buttonBackground(
                 isActive: isActive,
@@ -207,7 +169,7 @@ struct AnnotationToolbarIconFace: View {
 
 struct AnnotationToolbarIconButton: View {
     let systemName: String
-    let help: LocalizedStringKey
+    let help: LocalizedStringResource
     var isActive = false
     var isPrimary = false
     var isEnabled = true
@@ -224,7 +186,7 @@ struct AnnotationToolbarIconButton: View {
         }
         .buttonStyle(.plain)
         .disabled(!isEnabled)
-        .help(help)
+        .floatingHelp(help)
     }
 }
 
@@ -232,8 +194,8 @@ struct AnnotationToolbarSegmentedControl<Option: Hashable, Label: View>: View {
     let options: [Option]
     @Binding var selection: Option
     let itemWidth: CGFloat
-    let help: LocalizedStringKey
-    let itemHelp: (Option) -> Text
+    let help: LocalizedStringResource
+    let itemHelp: (Option) -> String
     @ViewBuilder let label: (Option) -> Label
 
     var body: some View {
@@ -249,13 +211,15 @@ struct AnnotationToolbarSegmentedControl<Option: Hashable, Label: View>: View {
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .help(itemHelp(option))
+                .accessibilityLabel(Text(verbatim: itemHelp(option)))
+                .floatingHelp(verbatim: itemHelp(option))
             }
         }
         .padding(2)
         .background(Color.white.opacity(0.09))
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .help(help)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text(help))
     }
 }
 
@@ -268,12 +232,88 @@ struct AnnotationToolbarRedactionModeControl: View {
             selection: $selection,
             itemWidth: 48,
             help: "Redaction Mode",
-            itemHelp: { Text($0.label) }
+            itemHelp: { $0.label }
         ) { mode in
             Text(mode.label)
                 .font(.system(size: 11, weight: .semibold))
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
+        }
+    }
+}
+
+struct AnnotationToolbarLoupeMagnificationControl: View {
+    static let storageKey = "annotationLoupeMagnification"
+
+    @Binding var selection: CGFloat
+
+    var body: some View {
+        AnnotationToolbarSegmentedControl(
+            options: LoupeObject.magnifications,
+            selection: $selection,
+            itemWidth: 38,
+            help: "Magnification",
+            itemHelp: Self.title
+        ) { magnification in
+            Text(verbatim: Self.title(magnification))
+                .font(.system(size: 11, weight: .semibold))
+                .monospacedDigit()
+        }
+    }
+
+    private static func title(_ magnification: CGFloat) -> String {
+        "\(Double(magnification).formatted())×"
+    }
+}
+
+struct AnnotationToolbarAutoRedactButton: View {
+    let isRunning: Bool
+    /// Without the label it is as compact as the other toolbar icon buttons, in every language.
+    var showsLabel = true
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            if showsLabel {
+                labeledFace
+            } else {
+                AnnotationToolbarIconFace(systemName: "wand.and.stars", isEnabled: !isRunning, isGlyphHidden: isRunning)
+                    .overlay { progress }
+            }
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .disabled(isRunning)
+        .accessibilityLabel(Text(showsLabel ? "Auto-Redact" : "Auto-Redact Sensitive Data"))
+        .accessibilityIdentifier("auto-redact-button")
+        .floatingHelp(showsLabel
+            ? "Find and redact emails, phone numbers, card numbers, and keys"
+            : "Auto-Redact Sensitive Data")
+    }
+
+    private var labeledFace: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "wand.and.stars")
+                .font(.system(size: 12, weight: .semibold))
+                .opacity(isRunning ? 0 : 1)
+                .frame(width: 16)
+                .overlay { progress }
+            Text("Auto-Redact")
+                .font(.system(size: 11, weight: .semibold))
+                .lineLimit(1)
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 8)
+        .frame(height: 28)
+        .background(AnnotationToolbarChrome.buttonBackground(isEnabled: !isRunning))
+        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+    }
+
+    @ViewBuilder
+    private var progress: some View {
+        if isRunning {
+            ProgressView()
+                .controlSize(.mini)
         }
     }
 }
@@ -287,7 +327,7 @@ struct AnnotationToolbarStrokePatternControl: View {
             selection: $selection,
             itemWidth: 30,
             help: "Stroke Pattern",
-            itemHelp: { Text($0.rawValue.capitalized) }
+            itemHelp: { $0.rawValue.capitalized }
         ) { pattern in
             StrokePatternGlyph(pattern: pattern)
         }
@@ -301,15 +341,15 @@ struct AnnotationToolbarTextEffects: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            TextEffectButton(label: String(localized: "Fill"), help: "Text Fill", isOn: $fill) {
+            TextEffectButton(help: "Text Fill", isOn: $fill) {
                 Image(systemName: "square.fill")
                     .font(.system(size: 13, weight: .semibold))
             }
-            TextEffectButton(label: String(localized: "Box"), help: "Text Box Outline", isOn: $outline) {
+            TextEffectButton(help: "Text Box Outline", isOn: $outline) {
                 Image(systemName: "square")
                     .font(.system(size: 13, weight: .semibold))
             }
-            TextEffectButton(label: String(localized: "Trace"), help: "Text Trace", isOn: $trace) {
+            TextEffectButton(help: "Text Trace", isOn: $trace) {
                 Text(verbatim: "Aa")
                     .font(.system(size: 12, weight: .semibold))
             }
@@ -317,25 +357,22 @@ struct AnnotationToolbarTextEffects: View {
     }
 
     private struct TextEffectButton<Icon: View>: View {
-        let label: String
-        let help: LocalizedStringKey
+        let help: LocalizedStringResource
         @Binding var isOn: Bool
         @ViewBuilder let icon: () -> Icon
-
-        @State private var isHovered = false
 
         var body: some View {
             Button {
                 isOn.toggle()
             } label: {
-                AnnotationToolbarHoverLabel(label: label, isHovered: isHovered, icon: icon)
+                icon()
+                    .foregroundStyle(.white)
                     .frame(width: 32, height: 38)
                     .background(AnnotationToolbarChrome.buttonBackground(isActive: isOn))
                     .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
             .buttonStyle(.plain)
-            .onHover { isHovered = $0 }
-            .help(help)
+            .floatingHelp(help)
         }
     }
 }

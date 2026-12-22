@@ -69,6 +69,7 @@ public enum RecordingEffectKind: String, Codable, Sendable, CaseIterable {
     case motion3d
     case sticker
     case htmlOverlay
+    case speed
 
     public var displayName: String {
         switch self {
@@ -78,6 +79,7 @@ public enum RecordingEffectKind: String, Codable, Sendable, CaseIterable {
         case .motion3d: "3D Motion"
         case .sticker: "Sticker"
         case .htmlOverlay: "HTML Motion"
+        case .speed: "Speed"
         }
     }
 }
@@ -89,6 +91,7 @@ public enum RecordingEffectPayload: Codable, Sendable, Equatable {
     case motion3d(Motion3DEffectPayload)
     case sticker(StickerEffectPayload)
     case htmlOverlay(HTMLOverlayPayload)
+    case speed(SpeedEffectPayload)
 
     public var kind: RecordingEffectKind {
         switch self {
@@ -98,11 +101,12 @@ public enum RecordingEffectPayload: Codable, Sendable, Equatable {
         case .motion3d: .motion3d
         case .sticker: .sticker
         case .htmlOverlay: .htmlOverlay
+        case .speed: .speed
         }
     }
 
     /// Normalized region rectangle for region-based effects (`blur`, `spotlight`, `sticker`,
-    /// `htmlOverlay`), or `nil` for non-region effects (`zoom`, `motion3d`).
+    /// `htmlOverlay`), or `nil` for non-region effects (`zoom`, `motion3d`, `speed`).
     public var regionRect: NormalizedRect? {
         get {
             switch self {
@@ -110,7 +114,7 @@ public enum RecordingEffectPayload: Codable, Sendable, Equatable {
             case .spotlight(let payload): payload.rect
             case .sticker(let payload): payload.rect
             case .htmlOverlay(let payload): payload.rect
-            case .zoom, .motion3d: nil
+            case .zoom, .motion3d, .speed: nil
             }
         }
         set {
@@ -128,7 +132,7 @@ public enum RecordingEffectPayload: Codable, Sendable, Equatable {
             case .htmlOverlay(var payload):
                 payload.rect = rect
                 self = .htmlOverlay(payload)
-            case .zoom, .motion3d:
+            case .zoom, .motion3d, .speed:
                 break
             }
         }
@@ -156,6 +160,8 @@ public enum RecordingEffectPayload: Codable, Sendable, Equatable {
             self = .sticker(try container.decode(StickerEffectPayload.self, forKey: .payload))
         case .htmlOverlay:
             self = .htmlOverlay(try container.decode(HTMLOverlayPayload.self, forKey: .payload))
+        case .speed:
+            self = .speed(try container.decode(SpeedEffectPayload.self, forKey: .payload))
         }
     }
 
@@ -175,6 +181,8 @@ public enum RecordingEffectPayload: Codable, Sendable, Equatable {
         case .sticker(let payload):
             try container.encode(payload, forKey: .payload)
         case .htmlOverlay(let payload):
+            try container.encode(payload, forKey: .payload)
+        case .speed(let payload):
             try container.encode(payload, forKey: .payload)
         }
     }
@@ -303,7 +311,39 @@ public struct StickerEffectPayload: Codable, Sendable, Equatable {
     }
 }
 
+public struct SpeedEffectPayload: Codable, Sendable, Equatable {
+    public static let ratePresets: [Double] = [0.5, 1.25, 1.5, 2.0, 4.0]
+    public static let rateRange: ClosedRange<Double> = 0.25...8.0
+
+    /// 2 plays twice as fast.
+    public var rate: Double
+    public var muteAudio: Bool
+
+    public init(rate: Double = 2.0, muteAudio: Bool = false) {
+        self.rate = rate
+        self.muteAudio = muteAudio
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        rate = try c.decode(Double.self, forKey: .rate)
+        muteAudio = try c.decodeIfPresent(Bool.self, forKey: .muteAudio) ?? false
+    }
+
+    public var clampedRate: Double {
+        min(max(Self.rateRange.lowerBound, rate), Self.rateRange.upperBound)
+    }
+
+    public var formattedRate: String {
+        String(format: "%g×", clampedRate)
+    }
+}
 public extension Array where Element == RecordingEffectSegment {
+    var speedSegments: [RecordingEffectSegment] {
+        filter { $0.kind == .speed }
+            .sorted { ($0.startTime, $0.endTime) < ($1.startTime, $1.endTime) }
+    }
+
     var zoomSegments: [ZoomSegment] {
         compactMap(\.zoomSegment)
             .sorted { lhs, rhs in

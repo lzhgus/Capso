@@ -1,3 +1,4 @@
+import AnnotationKit
 import AppKit
 import CaptureKit
 import Observation
@@ -5,8 +6,63 @@ import QuartzCore
 import SharedKit
 import SwiftUI
 
+/// What one press of Esc does while All-in-One is open.
+enum AllInOneEscapeAction: Equatable {
+    case commitText
+    case closeColorPanel
+    /// Another window has the keyboard: let it handle the key.
+    case passThrough
+    case clearSelection
+    case cancelCapture
+
+    static func resolve(
+        isEditingText: Bool,
+        isColorPanelVisible: Bool,
+        isExternalWindowKey: Bool,
+        hasSelectedObject: Bool
+    ) -> Self {
+        if isEditingText { return .commitText }
+        if isColorPanelVisible { return .closeColorPanel }
+        if isExternalWindowKey { return .passThrough }
+        if hasSelectedObject { return .clearSelection }
+        return .cancelCapture
+    }
+}
+
+/// Arrow keys move the selection by 1 pt, or 10 pt with Shift.
+enum AllInOneArrowNudge {
+    /// `nil` when the key belongs to something else: an annotation, text, or another window.
+    static func delta(
+        keyCode: UInt16,
+        modifiers: NSEvent.ModifierFlags,
+        isEditingText: Bool,
+        hasSelectedObject: Bool,
+        isColorPanelVisible: Bool,
+        isExternalWindowKey: Bool
+    ) -> CGPoint? {
+        let modifiers = modifiers.intersection([.command, .shift, .option, .control])
+        guard modifiers.isEmpty || modifiers == .shift,
+              !isEditingText, !hasSelectedObject, !isColorPanelVisible, !isExternalWindowKey else {
+            return nil
+        }
+        let step: CGFloat = modifiers == .shift ? 10 : 1
+        switch keyCode {
+        case 123: return CGPoint(x: -step, y: 0)
+        case 124: return CGPoint(x: step, y: 0)
+        case 125: return CGPoint(x: 0, y: -step)
+        case 126: return CGPoint(x: 0, y: step)
+        default: return nil
+        }
+    }
+}
+
+/// Coordinates the All-in-One windows: the selection layer, the annotation
+/// canvas (frozen captures only) and the single tool panel.
 @MainActor
 final class CaptureAllInOneToolbarWindow {
+    /// Keeps the system color panel above the All-in-One windows.
+    static let colorPanelLevel: NSWindow.Level = .screenSaver + 4
+
     private static let minimumSelectionSize = CGSize(width: 24, height: 24)
     private static let toolbarCornerRadius: CGFloat = 13
 
@@ -61,14 +117,14 @@ final class CaptureAllInOneToolbarWindow {
         activePreset: CapturePreset.Choice,
         frozenImage: CGImage? = nil
     ) {
-        let visiblePresets = presets.isEmpty ? [.freeform] : presets
         self.screenLocalSelectionRect = selectionRect.standardized
-        self.presets = visiblePresets
+        let resolvedPresets = presets.isEmpty ? [CapturePreset.Choice.freeform] : presets
+        self.presets = resolvedPresets
         self.activePreset = activePreset
         self.frozenImage = frozenImage
         self.toolbarState = CaptureAllInOneToolbarState(
             selectionRect: selectionRect.standardized,
-            presets: visiblePresets,
+            presets: resolvedPresets,
             activePreset: activePreset
         )
         self.screen = screen
@@ -129,6 +185,7 @@ final class CaptureAllInOneToolbarWindow {
         isMonitorSessionActive = false
         monitorSessionToken &+= 1
         removeKeyboardMonitor()
+        dismissColorPanel()
         annotationOverlay?.close()
         annotationOverlay = nil
         removeSelectionMouseMonitor()
@@ -163,7 +220,7 @@ final class CaptureAllInOneToolbarWindow {
             backing: .buffered,
             defer: false
         )
-        panel.onEscape = { [weak self] in self?.onCancel?() }
+        panel.allowsKey = frozenImage == nil
         panel.level = frozenImage == nil ? .screenSaver : .screenSaver + 2
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -193,9 +250,6 @@ final class CaptureAllInOneToolbarWindow {
         overlayView.onSelectionChanged = { [weak self] selectionRect in
             self?.updateSelection(selectionRect, phase: .final)
         }
-        overlayView.onCancel = { [weak self] in
-            self?.onCancel?()
-        }
         panel.contentView = overlayView
         overlayView.layoutSubtreeIfNeeded()
         panel.displayIfNeeded()
@@ -224,7 +278,7 @@ final class CaptureAllInOneToolbarWindow {
                 guard let self else { return }
                 self.onTimer?(self.screenLocalSelectionRect)
             },
-            onOCR: { [weak self] in self?.performOCRAction() },
+            onOCR: { [weak self] in self?.performOutput(.ocr) },
             onRecording: { [weak self] in
                 guard let self else { return }
                 self.onRecording?(self.screenLocalSelectionRect)
@@ -233,9 +287,9 @@ final class CaptureAllInOneToolbarWindow {
                 guard let self else { return }
                 self.onAnnotate?(self.screenLocalSelectionRect)
             },
-            onCopy: { [weak self] in self?.performCopyAction() },
-            onSave: { [weak self] in self?.performSaveAction() },
-            onPin: { [weak self] in self?.performPinAction() },
+            onCopy: { [weak self] in self?.performOutput(.copy) },
+            onSave: { [weak self] in self?.performOutput(.save) },
+            onPin: { [weak self] in self?.performOutput(.pin) },
             onPresetSelected: { [weak self] preset in
                 self?.applyPreset(preset)
             },
@@ -250,6 +304,7 @@ final class CaptureAllInOneToolbarWindow {
             backing: .buffered,
             defer: false
         )
+        panel.allowsKey = annotationOverlay == nil
         panel.onEscape = { [weak self] in self?.onCancel?() }
         panel.level = .screenSaver + 1
         panel.isOpaque = false
@@ -348,6 +403,13 @@ final class CaptureAllInOneToolbarWindow {
         }
     }
 
+    private func nudgeSelection(by delta: CGPoint) {
+        let nudged = CaptureSelectionGeometry.nudge(screenLocalSelectionRect, delta: delta, in: screenLocalBounds)
+        guard nudged != screenLocalSelectionRect else { return }
+        selectionOverlayView?.setSelectionRect(nudged)
+        updateSelection(nudged, phase: .final)
+    }
+
     func selectFullScreen() {
         activePreset = .freeform
         toolbarState.activePreset = .freeform
@@ -432,7 +494,7 @@ final class CaptureAllInOneToolbarWindow {
             canShareToCloud: canShareToCloud,
             canRecordSelection: onRecording != nil,
             onLongCapture: { [weak self] mode in self?.startLongCapture(mode) },
-            onOCR: { [weak self] in self?.performOCRAction() },
+            onOCR: { [weak self] in self?.performOutput(.ocr) },
             onImageAction: { [weak self] action in self?.performImageAction(action) },
             onTimer: { [weak self] in
                 guard let self else { return }
@@ -451,9 +513,9 @@ final class CaptureAllInOneToolbarWindow {
             onPresetSelected: { [weak self] preset in
                 self?.applyPreset(preset)
             },
-            onPin: { [weak self] in self?.performPinAction() },
-            onSave: { [weak self] in self?.performSaveAction() },
-            onCopy: { [weak self] in self?.performCopyAction() },
+            onPin: { [weak self] in self?.performOutput(.pin) },
+            onSave: { [weak self] in self?.performOutput(.save) },
+            onCopy: { [weak self] in self?.performOutput(.copy) },
             onCancel: { [weak self] in self?.onCancel?() }
         )
     }
@@ -598,38 +660,52 @@ final class CaptureAllInOneToolbarWindow {
         )
     }
 
-    private func performRenderedAction(
-        rendered: ((CGImage, CGRect) -> Void)?,
-        fallback: ((CGRect) -> Void)?
-    ) {
-        if let annotationOverlay {
-            annotationOverlay.renderImage(afterCommit: { [weak self] image in
-                guard let self else { return }
-                if let image {
-                    rendered?(image, self.screenLocalSelectionRect)
-                } else {
-                    fallback?(self.screenLocalSelectionRect)
-                }
-            })
-        } else {
-            fallback?(screenLocalSelectionRect)
+    private func performOutput(_ purpose: AllInOneAnnotationSession.RenderPurpose) {
+        let onLive: ((CGRect) -> Void)?
+        let onRendered: ((CGImage, CGRect) -> Void)?
+        switch purpose {
+        case .copy: (onLive, onRendered) = (onCopy, onCopyRendered)
+        case .save: (onLive, onRendered) = (onSave, onSaveRendered)
+        case .pin: (onLive, onRendered) = (onPin, onPinRendered)
+        case .ocr: (onLive, onRendered) = (onOCR, onOCRRendered)
         }
+
+        guard let annotationOverlay else {
+            onLive?(screenLocalSelectionRect)
+            return
+        }
+        annotationOverlay.renderImage(for: purpose, afterCommit: { [weak self] image in
+            guard let self else { return }
+            if let image {
+                onRendered?(image, self.screenLocalSelectionRect)
+            } else {
+                onLive?(self.screenLocalSelectionRect)
+            }
+        })
     }
 
-    private func performOCRAction() {
-        performRenderedAction(rendered: onOCRRendered, fallback: onOCR)
+    /// The key window when it isn't one of the All-in-One windows.
+    private var externalKeyWindow: NSWindow? {
+        guard let keyWindow = NSApp.keyWindow else { return nil }
+        return owns(window: keyWindow) ? nil : keyWindow
     }
 
-    private func performCopyAction() {
-        performRenderedAction(rendered: onCopyRendered, fallback: onCopy)
+    /// Whether the system color panel was opened from the tool panel. One left
+    /// open by an editor window sits below All-in-One and is not ours to close.
+    private var isColorPanelVisible: Bool {
+        NSColorPanel.sharedColorPanelExists
+            && NSColorPanel.shared.isVisible
+            && NSColorPanel.shared.level == Self.colorPanelLevel
     }
 
-    private func performSaveAction() {
-        performRenderedAction(rendered: onSaveRendered, fallback: onSave)
-    }
-
-    private func performPinAction() {
-        performRenderedAction(rendered: onPinRendered, fallback: onPin)
+    private func dismissColorPanel() {
+        guard NSColorPanel.sharedColorPanelExists else { return }
+        let panel = NSColorPanel.shared
+        guard panel.level == Self.colorPanelLevel else { return }
+        panel.setTarget(nil)
+        panel.setAction(nil)
+        panel.close()
+        panel.level = .floating
     }
 
     private func installKeyboardMonitor() {
@@ -643,7 +719,7 @@ final class CaptureAllInOneToolbarWindow {
                 guard let self,
                       self.isMonitorSessionActive,
                       self.monitorSessionToken == sessionToken else { return }
-                self.onCancel?()
+                _ = self.handleEscape(swallowing: event)
             }
         }
         globalEscMonitor = OwnedEventMonitor(token: globalEscToken, remove: registrar.remove)
@@ -680,7 +756,51 @@ final class CaptureAllInOneToolbarWindow {
         localFlagsMonitor = nil
     }
 
+    /// Returns `false` when the key belongs to another window.
+    private func handleEscape(swallowing event: NSEvent? = nil) -> Bool {
+        let isExternalTarget = externalKeyWindow != nil
+            || (event?.window != nil && !owns(window: event?.window))
+        let action = AllInOneEscapeAction.resolve(
+            isEditingText: annotationOverlay?.isEditingText == true,
+            // Checked apart from the key window: the color panel may not become
+            // key when it opens while another app is active.
+            isColorPanelVisible: isColorPanelVisible,
+            isExternalWindowKey: isExternalTarget,
+            hasSelectedObject: annotationOverlay?.hasSelectedObject == true
+        )
+        switch action {
+        case .commitText:
+            annotationOverlay?.commitTextEditing()
+        case .closeColorPanel:
+            dismissColorPanel()
+            annotationOverlay?.focusCanvas()
+        case .passThrough:
+            return false
+        case .clearSelection:
+            annotationOverlay?.clearSelection()
+        case .cancelCapture:
+            if let event {
+                EscapeKeyPressSwallower.shared.swallowRemainder(of: event)
+            }
+            onCancel?()
+        }
+        return true
+    }
+
     func handleKeyboardEvent(_ event: NSEvent) -> NSEvent? {
+        if event.keyCode == 53 {
+            if event.type == .keyUp {
+                return consumedPhaseKeys.remove(53) != nil ? nil : event
+            }
+            // The text view commits on Esc itself, after any input-method composition.
+            guard event.type == .keyDown, annotationOverlay?.isTextViewFocused != true else { return event }
+            // Holding Esc must not run through every step and cancel the capture.
+            if event.isARepeat, externalKeyWindow == nil { return nil }
+            consumedPhaseKeys.insert(53)
+            return handleEscape(swallowing: event) ? nil : event
+        }
+        // Typing in another window, e.g. a HEX value in the color panel.
+        if externalKeyWindow?.firstResponder is NSText { return event }
         guard owns(window: event.window) else { return event }
         if selectionOverlayView?.handleCenterLockKeyEvent(event) == true {
             return nil
@@ -703,39 +823,32 @@ final class CaptureAllInOneToolbarWindow {
             return nil
         }
 
-        if event.keyCode == 53 {
-            guard !event.isARepeat else { return nil }
-            consumedPhaseKeys.remove(53)
-            if annotationOverlay?.isEditingText == true {
-                // Track Escape until keyUp so holding Escape to exit text
-                // editing cannot bleed an autorepeat into onCancel().
-                consumedPhaseKeys.insert(53)
-                if NSApp.keyWindow?.firstResponder is NSTextView {
-                    return event
-                }
-                annotationOverlay?.commitTextEditing()
-                return nil
-            }
-            consumedPhaseKeys.insert(53)
-            EscapeKeyPressSwallower.shared.swallowRemainder(of: event)
-            onCancel?()
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+
+        if let delta = AllInOneArrowNudge.delta(
+            keyCode: event.keyCode,
+            modifiers: modifiers,
+            isEditingText: annotationOverlay?.isEditingText == true || annotationOverlay?.isTextViewFocused == true,
+            hasSelectedObject: annotationOverlay?.hasSelectedObject == true,
+            isColorPanelVisible: isColorPanelVisible,
+            isExternalWindowKey: externalKeyWindow != nil
+        ) {
+            nudgeSelection(by: delta)
             return nil
         }
-
-        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
 
         if modifiers.isEmpty, event.keyCode == 36 || event.keyCode == 76 {
             guard let annotationOverlay, !annotationOverlay.isEditingText else { return event }
             guard !event.isARepeat else { return nil }
             consumedPhaseKeys.insert(event.keyCode)
             EscapeKeyPressSwallower.shared.swallowPhaseTransitionRemainder(of: event)
-            performCopyAction()
+            performOutput(.copy)
             return nil
         }
 
         if modifiers == [.command, .shift], event.keyCode == 8 {
             if event.isInjectedCopyShortcut { return nil }
-            performCopyAction()
+            performOutput(.copy)
             return nil
         }
 
@@ -757,13 +870,13 @@ final class CaptureAllInOneToolbarWindow {
             if annotationOverlay?.isEditingText == true {
                 return event
             }
-            performCopyAction()
+            performOutput(.copy)
             return nil
         case "s":
-            performSaveAction()
+            performOutput(.save)
             return nil
         case "p":
-            performPinAction()
+            performOutput(.pin)
             return nil
         default:
             return event
@@ -841,9 +954,11 @@ final class CaptureAllInOneToolbarWindow {
 }
 
 private final class AllInOnePanel: NSPanel {
+    /// Off while an annotation canvas is open, which then keeps the keyboard.
+    var allowsKey = true
     var onEscape: (() -> Void)?
 
-    override var canBecomeKey: Bool { true }
+    override var canBecomeKey: Bool { allowsKey }
     override var canBecomeMain: Bool { false }
 
     override func keyDown(with event: NSEvent) {
@@ -860,12 +975,14 @@ private final class AllInOnePanel: NSPanel {
 private final class AllInOneToolbarHostingView<Content: View>: NSHostingView<Content> {
     private var lastAppliedCursor: NSCursor?
 
+    // The panel isn't key, so every click is a first click.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     private func applyCursor(_ cursor: NSCursor) {
         guard cursor !== lastAppliedCursor else { return }
         lastAppliedCursor = cursor
         cursor.set()
     }
-
     override func resetCursorRects() {
         super.resetCursorRects()
         addCursorRect(bounds, cursor: .arrow)

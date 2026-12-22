@@ -19,7 +19,7 @@ final class MetalPreviewRenderer: NSObject {
 
     // MARK: - Metal / CI infrastructure
 
-    private static let deviceRGBColorSpace = CGColorSpaceCreateDeviceRGB()
+    private static let deviceRGBColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
     let device: MTLDevice
     private let commandQueue: MTLCommandQueue
@@ -39,6 +39,7 @@ final class MetalPreviewRenderer: NSObject {
 
     private let player: AVPlayer
     private let videoOutput: AVPlayerItemVideoOutput
+    private let camera: (player: AVPlayer, output: AVPlayerItemVideoOutput)?
 
     // MARK: - Preview scale quantization
 
@@ -219,7 +220,19 @@ final class MetalPreviewRenderer: NSObject {
     private var cursorTimeline: SmoothedCursorTimeline?
     private var cursorTimelineRevision: Int = -1
     private var cursorCIImage: CIImage?
+    private var cursorSpriteBank: CursorSpriteBank?
     private var cursorOverlayProvider: CursorOverlayProvider?
+    private var motionBlur: MotionBlurLevel = .off
+    private var sourceFPS: Double = 30
+    private var cameraOverlay = CameraOverlayStyle.default
+    private var keystrokeTimeline = KeystrokeTimeline(events: [])
+    private var keystrokeOverlay = KeystrokeOverlayStyle.default
+    private var lastKeystrokeDisplay: ActiveKeystrokeDisplay?
+    private var captionTimeline = CaptionTimeline(cues: [])
+    private var captionStyle = CaptionStyle.default
+    private var lastCaptionText: String?
+    /// The newest camera frame, kept for when the camera is paused or has ended.
+    private var lastCameraFrame: CIImage?
 
     // MARK: - 30fps Throttled Async HTML Overlay Refresh State (W7/W9 ready)
 
@@ -289,7 +302,10 @@ final class MetalPreviewRenderer: NSObject {
             zoomInterpolator != nil ||
             !allEffects.isEmpty ||
             !htmlOverlayEffects.isEmpty ||
-            (subtitleStyle.enabled && !subtitleCues.isEmpty)
+            (subtitleStyle.enabled && !subtitleCues.isEmpty) ||
+            (camera != nil && cameraOverlay.enabled) ||
+            (keystrokeOverlay.enabled && !keystrokeTimeline.events.isEmpty) ||
+            (captionStyle.enabled && !captionTimeline.cues.isEmpty)
     }
 
     private static func resolvedTimeSeconds(_ primary: CMTime, fallback: CMTime?) -> TimeInterval? {
@@ -308,6 +324,7 @@ final class MetalPreviewRenderer: NSObject {
     init?(
         player: AVPlayer,
         videoOutput: AVPlayerItemVideoOutput,
+        camera: (player: AVPlayer, output: AVPlayerItemVideoOutput)? = nil,
         videoPreferredTransform: CGAffineTransform = .identity
     ) {
         guard
@@ -319,13 +336,14 @@ final class MetalPreviewRenderer: NSObject {
         self.commandQueue = commandQueue
         self.player = player
         self.videoOutput = videoOutput
+        self.camera = camera
         self.videoPreferredTransform = videoPreferredTransform
 
         // GPU-backed CIContext — shares the same Metal device as the MTKView so we can
         // render directly into the drawable texture without any extra copy.
         self.ciContext = CIContext(
             mtlDevice: device,
-            options: [.workingColorSpace: Self.deviceRGBColorSpace]
+            options: [.cacheIntermediates: false]
         )
         super.init()
         videoOutput.setDelegate(self, queue: .main)
@@ -509,7 +527,7 @@ final class MetalPreviewRenderer: NSObject {
                 nextSticker.append(effect)
             case .htmlOverlay:
                 nextHTMLEffects.append(effect)
-            case .zoom:
+            case .zoom, .speed:
                 break
             }
         }
@@ -648,13 +666,21 @@ final class MetalPreviewRenderer: NSObject {
         return true
     }
 
-    /// Updates the cursor image and click-shrink provider used for cursor rendering.
+    /// Updates the sprites and the provider of shapes, click squeeze and idle fade used for
+    /// cursor rendering. `image` is used when there are no sprites.
     @discardableResult
-    func updateCursor(image: CIImage?, provider: CursorOverlayProvider?) -> Bool {
-        if cursorCIImage === image, cursorOverlayProvider === provider {
+    func updateCursor(
+        image: CIImage?,
+        sprites: CursorSpriteBank? = nil,
+        provider: CursorOverlayProvider?
+    ) -> Bool {
+        if cursorCIImage === image,
+           cursorSpriteBank?.targetHeight == sprites?.targetHeight,
+           cursorOverlayProvider === provider {
             return false
         }
         self.cursorCIImage = image
+        self.cursorSpriteBank = sprites
         self.cursorOverlayProvider = provider
         markCompositingDirty()
         return true
@@ -1012,7 +1038,64 @@ final class MetalPreviewRenderer: NSObject {
         }
     }
 
+    /// `sourceFPS` sets how far back the previous frame lies when measuring movement.
+    @discardableResult
+    func updateMotionBlur(_ level: MotionBlurLevel, sourceFPS: Double) -> Bool {
+        guard level != motionBlur || sourceFPS != self.sourceFPS else { return false }
+        motionBlur = level
+        self.sourceFPS = sourceFPS
+        markCompositingDirty()
+        return true
+    }
+
+    @discardableResult
+    func updateCameraOverlay(_ style: CameraOverlayStyle) -> Bool {
+        guard style != cameraOverlay else { return false }
+        cameraOverlay = style
+        markCompositingDirty()
+        return true
+    }
+
+    @discardableResult
+    func updateKeystrokes(timeline: KeystrokeTimeline, style: KeystrokeOverlayStyle) -> Bool {
+        guard timeline != keystrokeTimeline || style != keystrokeOverlay else { return false }
+        keystrokeTimeline = timeline
+        keystrokeOverlay = style
+        markCompositingDirty()
+        return true
+    }
+
+    @discardableResult
+    func updateCaptions(timeline: CaptionTimeline, style: CaptionStyle) -> Bool {
+        guard timeline != captionTimeline || style != captionStyle else { return false }
+        captionTimeline = timeline
+        captionStyle = style
+        markCompositingDirty()
+        return true
+    }
+
     // MARK: - Frame rendering
+
+    /// Click squeeze and idle fade are baked into the image; `nil` when the cursor is hidden.
+    private func cursor(at time: TimeInterval) -> (image: CIImage, hotspot: CGPoint?)? {
+        if let cursorSpriteBank, let cursorOverlayProvider {
+            return cursorOverlayProvider.styledCursor(at: time, sprites: cursorSpriteBank)
+                .map { ($0.image, $0.hotspot) }
+        }
+        guard let cursorCIImage else { return nil }
+        guard let cursorOverlayProvider else { return (cursorCIImage, nil) }
+        return cursorOverlayProvider.styledCursor(cursorCIImage, at: time).map { ($0, nil) }
+    }
+
+    private func pullCameraFrame() {
+        guard let camera else { return }
+        let time = camera.player.currentTime()
+        guard camera.output.hasNewPixelBuffer(forItemTime: time),
+              let pixelBuffer = camera.output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil)
+        else { return }
+        lastCameraFrame = CIImage(cvPixelBuffer: pixelBuffer)
+        if cameraOverlay.enabled { markCompositingDirty() }
+    }
 
     /// Core rendering work — pulls a pixel buffer, composites it, and blits it to the drawable.
     /// Must be called on the main thread.
@@ -1026,8 +1109,23 @@ final class MetalPreviewRenderer: NSObject {
 
         syncCompositorScaleIfNeeded(for: drawableSize)
 
+        pullCameraFrame()
         let currentTime = player.currentTime()
         let currentTimeSeconds = Self.resolvedTimeSeconds(currentTime, fallback: nil)
+        let overlayTime = currentTimeSeconds ?? lastFrameTime
+        let keystrokeDisplay = keystrokeOverlay.enabled
+            ? keystrokeTimeline.activeDisplay(at: overlayTime, shortcutsOnly: keystrokeOverlay.shortcutsOnly)
+            : nil
+        if keystrokeDisplay != lastKeystrokeDisplay {
+            lastKeystrokeDisplay = keystrokeDisplay
+            markCompositingDirty()
+        }
+        let captionText = captionStyle.enabled ? captionTimeline.activeCue(at: overlayTime)?.text : nil
+        if captionText != lastCaptionText {
+            lastCaptionText = captionText
+            markCompositingDirty()
+        }
+
         var gotNewPixelBuffer = false
         if videoOutput.hasNewPixelBuffer(forItemTime: currentTime) {
             var displayTime = CMTime.invalid
@@ -1138,23 +1236,32 @@ final class MetalPreviewRenderer: NSObject {
         }
 
         let zoomTransform: FrameTransform
+        var blurParams = MotionBlurParameters.none
         if let interp = zoomInterpolator {
             let cursorTuple = cursorPos.map { (x: Double($0.x), y: Double($0.y)) }
             zoomTransform = interp.transform(at: time, cursorPosition: cursorTuple)
+            if motionBlur != .off {
+                let prevTime = max(0, time - 1.0 / max(1, sourceFPS))
+                let prevCursor = cursorTimeline?.position(at: prevTime)
+                blurParams = .compute(
+                    from: interp.transform(at: prevTime, cursorPosition: prevCursor.map { (x: $0.x, y: $0.y) }),
+                    to: zoomTransform,
+                    frameSize: zoomFrameSize,
+                    level: motionBlur
+                )
+            }
         } else {
             zoomTransform = .identity
         }
 
-        let scaledCursor: CIImage? = cursorCIImage.flatMap { cursorImg in
-            cursorOverlayProvider.map { $0.styledCursor(cursorImg, at: time) } ?? cursorImg
-        }
+        let resolvedCursor = cursor(at: time)
 
-        let clickRipple: CIImage? = cursorCIImage.flatMap { cursorImg in
+        let clickRipple: CIImage? = (cursorSpriteBank?.targetHeight ?? cursorCIImage?.extent.height).flatMap { height in
             guard let provider = cursorOverlayProvider else { return nil }
             if provider.styleConfig.clickRippleRadius > 0 {
                 return provider.rippleImage(at: time)
             }
-            return provider.rippleImage(at: time, fullRadius: cursorImg.extent.height * 1.3)
+            return provider.rippleImage(at: time, fullRadius: height * 1.3)
         }
 
         let activeCue: SubtitleCue? = subtitleStyle.enabled
@@ -1162,15 +1269,27 @@ final class MetalPreviewRenderer: NSObject {
             : nil
 
         let overlays = cachedHTMLOverlays.map { (image: $0.image, rect: $0.rect) }
+        let keystrokeDisplay = keystrokeOverlay.enabled
+            ? keystrokeTimeline.activeDisplay(at: time, shortcutsOnly: keystrokeOverlay.shortcutsOnly)
+            : nil
+        let captionText = captionStyle.enabled ? captionTimeline.activeCue(at: time)?.text : nil
 
         return comp.compose(
             frame: orientedRaw,
             zoomTransform: zoomTransform,
             cursorPosition: cursorPos,
-            cursorImage: scaledCursor,
+            cursorImage: resolvedCursor?.image,
+            cursorHotspot: resolvedCursor?.hotspot,
             clickRipple: clickRipple,
             time: time,
             partitionedEffects: partitionedEffects,
+            motionBlur: blurParams,
+            cameraFrame: lastCameraFrame,
+            cameraOverlay: cameraOverlay,
+            keystrokeDisplay: keystrokeDisplay,
+            keystrokeStyle: keystrokeOverlay,
+            captionText: captionText,
+            captionStyle: captionStyle,
             subtitleCue: activeCue,
             subtitleStyle: subtitleStyle,
             htmlOverlays: overlays

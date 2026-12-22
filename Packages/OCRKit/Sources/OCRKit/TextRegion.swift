@@ -10,12 +10,21 @@ public struct TextRegion: Identifiable, Sendable {
     public let boundingBox: CGRect
     public let confidence: Float
     public let isURL: Bool
+    /// The text is the payload of a QR code rather than printed text.
+    public let isQRCode: Bool
 
-    public init(text: String, boundingBox: CGRect, confidence: Float, isURL: Bool = false) {
+    public init(
+        text: String,
+        boundingBox: CGRect,
+        confidence: Float,
+        isURL: Bool = false,
+        isQRCode: Bool = false
+    ) {
         self.id = UUID()
         self.text = text
         self.boundingBox = boundingBox
         self.confidence = confidence
         self.isURL = isURL
+        self.isQRCode = isQRCode
     }
 }

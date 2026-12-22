@@ -4,9 +4,9 @@
 
 # Capso
 
-**macOS向けのオープンソースなスクリーンショット＆画面録画ツール**
+**macOS 向けの無料・オープンソースなスクリーンショット＆注釈ツール——OCR・美化・非破壊画面録画も内蔵**
 
-Swift 6.0 と SwiftUI で構築された、無料・ネイティブな CleanShot X 代替アプリです。macOS 15.0 以降に対応しています。
+Swift 6.0、SwiftUI、Metal で構築されたネイティブな CleanShot X 代替アプリです。macOS 15.0 以降に対応しています。
 
 [![macOS 15+](https://img.shields.io/badge/macOS-15.0%2B-blue)](https://www.apple.com/macos/)
 [![Swift 6.0](https://img.shields.io/badge/Swift-6.0-orange)](https://swift.org)
@@ -44,7 +44,7 @@ brew install --cask capso
 
 > 初回利用時に、画面収録・カメラ・マイクの権限が必要です。アプリが案内を表示します。
 
-> **作者のもう一つのアプリ：** [Shiguang 拾光](https://shiguang.lzhgus.com/)。見た目を変えずに写真を小さくできる Mac 用フォトビューアです。無料で試せます。
+> **作者のその他のアプリ：** [MacQuit](https://lzhgus.com/app/macquit) は、実行中の Mac アプリの終了・強制終了・管理をメニューバーから行えるアプリです。[Shiguang 拾光](https://shiguang.lzhgus.com/) は、見た目を変えずに写真の容量を減らせるフォトビューアです。[Daydreamer](https://lzhgus.com/app/daydreamer) は、目の休憩と集中をサポートするオープンソースの macOS アプリです。すべてのアプリは [lzhgus.com](https://lzhgus.com/) でご覧いただけます。
 
 ---
 
@@ -63,17 +63,21 @@ Capso は macOS コミュニティへの還元であり、Swift 6 ベースの�
 ### スマートスクリーンショットと画面収録
 - 新規インストール時のグローバルショートカットは、スクリーンショットの **⌥⇧1** と画面収録の **⌥⇧2** です。アップデート時は既存の設定を引き継ぎます。
 - ウィンドウをクリックするか、ドラッグで範囲を指定します。**F** でポインタのある画面全体を選べます。スクリーンショットでは「縦長キャプチャ」から同じ範囲でスクロールや字幕の連結を開始できます。
-- **調整可能な選択範囲** — 確定前にキャプチャ範囲を移動・リサイズでき、周囲を暗くして選択部分を明るく表示
-- **アスペクト比と固定サイズのプリセット** — Freeform、1:1、4:3、16:9、画面上のポイント（pt）で指定したカスタムサイズを素早く切り替え
-- **インライン注釈** — 保存やコピーの前に、キャプチャ範囲へ矢印、図形、テキスト、ハイライト、ピクセル化を直接追加
+- **13×13 ピクセル拡大鏡＆ライブカラーピッカー** — 選択中にリアルタイムで sRGB HEX / RGB を表示（`Tab` で形式切替、`⌘C` でコピー）
+- **ピクセル単位の選択微調整** — ドラッグや矢印キー（`1pt` / `⇧` `10pt`）で微調整、アスペクト比・固定サイズプリセットやセッション単位の美化切替に対応
+- **インライン注釈** — 確定前に矢印（4 スタイル）、図形、テキスト、ハイライト、拡大鏡、ピクセル化を直接追加
 
 ### スクリーンショット
-- **範囲キャプチャ** — ドラッグ中に選択範囲のサイズをリアルタイムで表示。**R** キーで 1:1、16:9、1920 × 1080 pt、カスタムの各プリセットを切り替え
-- **フルスクリーンキャプチャ** — ワンクリックで画面全体を取得
-- **ウィンドウキャプチャ** — 任意のウィンドウをクリックして取得
+- **範囲キャプチャ** — ドラッグ中にサイズとピクセル拡大鏡をリアルタイム表示。**R** キーで 1:1、16:9、1920 × 1080 pt、カスタムの各プリセットを切り替え
+- **フルスクリーン＆ウィンドウキャプチャ** — ワンクリックで画面全体またはウィンドウを取得
 - **スクロールキャプチャ** — 長い Web ページ、チャット、ドキュメントを 1 枚の画像に結合
 - **字幕の連結キャプチャ** — 画面の範囲または動画ファイルを選び、先頭フレームの下に字幕の画像を追加。手動追加とデバイス上の OCR による自動認識を切り替え、並べ替えや削除をして PNG に保存
-- **Quick Access** — コピー・保存・注釈・OCR・ピン留めに加え、保存せずに新しいスクリーンショットを他のアプリへ送れる専用ドラッグハンドル付きのフローティングプレビュー
+- **Quick Access** — コピー・保存・注釈・OCR・翻訳・クラウド共有・ピン留め・ドラッグ送信に対応
+
+### 注釈エディタ＆自動伏せ字
+- **12 種のツール** — 選択、矢印（4 スタイル）、直線、矩形、楕円、テキスト、ハイライター、伏せ字（ピクセル化 / ぼかし / 単色）、カウンター、フリーハンド、スポットライト、**円形拡大鏡（`M`、`1.5×–4×`、伏せ字は決して露出しない設計）**
+- **オンデバイス PII 自動伏せ字（Auto-Redact）** — Apple Vision がメール・電話番号・カード番号・API キー/JWT・IP を自動検出し、ワンクリックで一括マスキング（1 ステップで取り消し可能）
+- **精密編集＆美化** — 矢印キーでの微調整（`1pt` / `⇧` `10pt`）、スタイルプリセット、クロップ、6 種のグラデーション、Liquid Glass、Auto Balance に対応
 
 ### 画面録画
 
@@ -92,26 +96,29 @@ Capso は macOS コミュニティへの還元であり、Swift 6 ベースの�
 - **録画エディタ** — トリム、ズーム提案、カーソルスムージング、背景スタイル、MP4/GIF 書き出しを 1 つのフローで完結
 - **ライブ合成プレビュー** — 書き出し前にズーム、カーソル、背景の変更結果を確認可能
 
-### 注釈エディタ
-- 矢印、矩形、楕円、テキスト、フリーハンド、ピクセル化/ぼかし、クロップ
-- ハイライターとカウンター（番号付きマーカー）
-- カラーピッカー、線幅調整、Undo/Redo
-- **インライン編集モード** — 元のスクリーンショットを先に保存せず、範囲キャプチャをその場で注釈
-- **スクリーンショット美化** — 背景色、余白、角丸、影
-
-### OCR（文字認識）
-- **Instant OCR** — 範囲選択後、テキストを即クリップボードへコピー
-- **Visual OCR** — 認識領域をハイライト表示し、個別のテキストブロックを選択可能
+### OCR＆QR コード認識
+- **Instant OCR** — 選択範囲のテキストを即クリップボードへコピー
+- **Visual OCR** — 認識領域をハイライト表示し、個別ブロックを選択コピー
+- **QR コード認識** — Instant / Visual OCR の両方で QR コードをネイティブ検出し、URL を開く・内容をコピー可能
 
 ### 翻訳
 - **Capture & Translate** — 任意の画面範囲を選択し、OCR で文字を抽出して、翻訳結果をフローティングカードに表示
 - **柔軟な言語設定** — 結果カードから翻訳先言語を変更し、カードを他のウィンドウの上に固定できます。Quick Access から直接翻訳することもできます
 
-### その他
+### Pin to Screen＆その他
 - **Pin to Screen** — スクリーンショットを常に前面のウィンドウとして固定表示し、ロック/クリック透過にも対応
 - **グローバルショートカット** — すべての操作を自由に設定可能
 - **環境設定** — Apple Liquid Glass スタイルの包括的な設定画面
 - **ローカライズ** — 英語、簡体字中国語、繁体字中国語、日本語、韓国語、ドイツ語、フランス語、スペイン語、イタリア語、ブラジルポルトガル語、ロシア語、トルコ語
+
+### 内蔵の画面録画＆非破壊ビデオエディタ
+- **動画（MP4 / HEVC）・GIF 録画** — システム音声＋マイク録音、カウントダウン、一時停止/再開、再利用可能な `.capso` プロジェクトバンドル
+- **Metal GPU モーションブラー＆ベクターカーソル** — 4 段階の Metal モーションブラー、9 種の鮮明なベクターカーソル、サイズ調整（`0.5×–2.5×`）、カーソルスムージング
+- **独立カメラトラック** — 独立した `camera.mov` として収録し、録画後に形状・位置・サイズ・**ズーム時自動縮小（Shrink on Zoom）**を変更可能
+- **4 レーン非破壊タイムライン** — カット、ズーム、プライバシーぼかし（ズーム中も正確に追従）、音程を保つ**速度変更セグメント（`0.25×–8×`）**
+- **オーディオスタジオ** — 音声波形表示、ワンクリック**無音カット（Cut Silences）**、クリッピング防止リミッター付き**ラウドネス正規化（Normalize Audio）**
+- **非破壊キーストローク＆字幕** — 録画後にショートカット表示を編集可能。オンデバイス Apple Speech による自動字幕生成、SRT/VTT インポート/エクスポート、キー表示を避けて描画する焼き込み字幕（Pill / Outline / Light）
+- **マルチアスペクト比＆背景** — `Auto` / `16:9` / `4:3` / `1:1` / `4:5` / `9:16`、6 種のグラデーション、Liquid Glass、ソフトシャドウ、シングルパス書き出し
 
 ### クラウド共有（オプション）
 - **自前のストレージ** — あなた自身の Cloudflare R2 バケットに Capso をアップロードします。私たちはホスティングサービスを運営しません
@@ -121,34 +128,64 @@ Capso は macOS コミュニティへの還元であり、Swift 6 ベースの�
 - 今後対応予定: Backblaze B2、AWS S3、汎用 S3 互換ストレージ
 
 <p align="center">
-  <img src=".github/assets/annotation.jpeg" alt="注釈エディタ" width="600"><br>
-  <em>描画ツール、カウンター、マーカーを備えた注釈エディタ</em>
+  <img src=".github/assets/all-in-one.jpg" alt="オールインワンキャプチャ HUD" width="720"><br>
+  <em>統合オールインワン HUD — 選択・注釈・拡大鏡・伏せ字を保存前に 1 パネルで完結</em>
 </p>
 
 <p align="center">
-  <img src=".github/assets/beautify.jpeg" alt="スクリーンショット美化" width="600"><br>
-  <em>背景、余白、角丸、影を使ったスクリーンショット美化</em>
+  <img src=".github/assets/magnifier.jpg" alt="13×13 ピクセル拡大鏡＆カラーピッカー" width="720"><br>
+  <em>選択中の 13×13 ピクセル拡大鏡とライブ sRGB HEX / RGB カラーピッカー</em>
 </p>
 
 <p align="center">
-  <img src=".github/assets/recording-pip.jpeg" alt="Webcam PiP 付き画面録画" width="600"><br>
-  <em>Webcam PiP と GIF/動画オプション付きの画面録画</em>
+  <img src=".github/assets/annotation.jpeg" alt="注釈エディタ" width="720"><br>
+  <em>注釈エディタ — テーパード矢印、2× 円形拡大鏡、図形、番号カウンター</em>
+</p>
+
+<p align="center">
+  <img src=".github/assets/auto-redact.jpg" alt="オンデバイス PII 自動伏せ字" width="720"><br>
+  <em>ワンクリック PII 自動伏せ字 — Apple Vision がメールや機密情報をローカルで検出・保護</em>
+</p>
+
+<p align="center">
+  <img src=".github/assets/beautify.jpeg" alt="スクリーンショット美化" width="720"><br>
+  <em>スクリーンショット美化 — グラデーション、Liquid Glass、角丸、ソフトシャドウ</em>
+</p>
+
+<p align="center">
+  <img src=".github/assets/ocr.jpg" alt="OCR＆QR コード認識" width="720"><br>
+  <em>オンデバイス OCR＆QR 認識 — 画面の任意の領域からテキストを即座にコピー</em>
+</p>
+
+<p align="center">
+  <img src=".github/assets/quick-access.jpg" alt="Quick Access プレビュー" width="720"><br>
+  <em>Quick Access フローティングプレビュー — コピー・保存・注釈・OCR・ピン留め・ドラッグ共有</em>
+</p>
+
+<p align="center">
+  <img src=".github/assets/pin.jpg" alt="Pin to Screen" width="720"><br>
+  <em>Pin to Screen — 常に前面表示の参考ウィンドウ（クリック透過ロック対応）</em>
+</p>
+
+<p align="center">
+  <img src=".github/assets/recording-editor.jpg" alt="内蔵の非破壊録画エディタ" width="720"><br>
+  <em>ボーナス機能：画面録画＆非破壊 4 レーン動画エディタ（カット・ズーム・ぼかし・速度・音声・字幕）</em>
 </p>
 
 ## 比較
 
 | | CleanShot X | Shottr | Cap | **Capso** |
 |---|---|---|---|---|
-| スクリーンショット | Full | Full | Basic | **Full** |
-| オールインワン HUD | Yes | No | No | **Yes** |
-| 録画 | Video + GIF | No | Video + GIF | **Video + GIF** |
-| Webcam PiP | Yes | No | Yes | **Yes (4 shapes)** |
-| OCR | Yes | Yes | No | **Yes** |
-| 注釈 | Advanced | Advanced | Basic | **Advanced** |
-| Pin to Screen | Yes | Yes | No | **Yes** |
-| 美化 | Yes | No | Yes | **Yes** |
-| ネイティブ Swift | Yes | Yes | No (Tauri) | **Yes (Swift 6)** |
-| オープンソース | No | No | Partial | **Yes** |
+| スクリーンショット＆スクロール | Full | Full | Basic | **Full** |
+| オールインワン HUD＆13×13 拡大鏡 | Yes | 拡大鏡のみ | No | **Yes** |
+| 注釈＆2× 拡大鏡 | Advanced | Advanced | Basic | **Advanced（12 ツール＋拡大鏡）** |
+| PII 自動伏せ字＆QR OCR | 手動 | OCR + QR | No | **Yes（オンデバイス Vision）** |
+| Pin to Screen＆美化 | Yes | Pin のみ | 美化のみ | **Yes** |
+| 内蔵画面録画 | Video + GIF | No | Video + GIF | **Video + GIF** |
+| 非破壊ビデオエディタ | 基本トリム | No | Yes | **Full（モーションブラー・ズーム・速度・字幕）** |
+| 独立カメラトラック | オーバーレイのみ | No | Yes | **Yes（Shrink on Zoom）** |
+| ネイティブ Swift | Yes | Yes | No (Tauri) | **Yes (Swift 6 + Metal)** |
+| オープンソース | No | No | Partial | **Yes (MIT)** |
 | 価格 | $29 | $8 | $58 | **Free** |
 
 ---
@@ -227,10 +264,10 @@ swift test --package-path Packages/AnnotationKit
 
 ## ロードマップ
 
-- スポットライト、拡大鏡、定規、画像オーバーレイなどの注釈ツール
+- 定規、画像オーバーレイなどの注釈ツール
 - テキスト注釈での絵文字・カスタムフォント対応
-- 自動化向け URL Scheme API
 - Raycast / Shortcuts 連携
+- 追加の S3 互換クラウド共有プロバイダー（Backblaze B2、AWS S3）
 
 [オープン中の Issue](https://github.com/lzhgus/Capso/issues) で現在の優先事項を、[GitHub Releases](https://github.com/lzhgus/Capso/releases) でリリース履歴を確認できます。コントリビューション歓迎です。
 
@@ -239,6 +276,18 @@ swift test --package-path Packages/AnnotationKit
 ## コントリビュート
 
 開発環境やガイドラインについては [CONTRIBUTING.md](CONTRIBUTING.md) を参照してください。
+
+---
+
+## Star History
+
+<a href="https://www.star-history.com/#lzhgus/Capso&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=lzhgus/Capso&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=lzhgus/Capso&type=Date" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=lzhgus/Capso&type=Date" />
+  </picture>
+</a>
 
 ---
 
@@ -275,5 +324,5 @@ Capso が作業時間を節約できたなら、ちょっとしたご支援が�
 </p>
 
 <p align="center">
-  <sub>作者のその他の Mac アプリ： <a href="https://shiguang.lzhgus.com/">Shiguang</a> · <a href="https://github.com/lzhgus/menubloom">Menubloom</a> · <a href="https://github.com/lzhgus/agent-kanban">Agent Kanban</a></sub>
+  <sub>作者のその他の Mac アプリ： <a href="https://lzhgus.com/app/macquit">MacQuit</a> · <a href="https://shiguang.lzhgus.com/">Shiguang 拾光</a> · <a href="https://lzhgus.com/app/daydreamer">Daydreamer</a> · <a href="https://lzhgus.com/">lzhgus.com</a></sub>
 </p>

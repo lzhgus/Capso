@@ -4,6 +4,7 @@ import AVFoundation
 import CoreGraphics
 import CoreMedia
 import CoreVideo
+import EditorKit
 import Foundation
 import ImageIO
 import SharedKit
@@ -231,6 +232,25 @@ public struct GIFExportPlan: Sendable, Equatable {
             frameDuration: rationalFrameDuration
         )
     }
+
+    /// Returns a copy with even pixel dimensions (rounded down when >= 2 so it never exceeds
+    /// the memory budget), matching AVVideoComposition / aspect-ratio alignment expectations.
+    var evenAligned: GIFExportPlan {
+        let evenW = targetWidth >= 2 ? (targetWidth & ~1) : targetWidth
+        let evenH = targetHeight >= 2 ? (targetHeight & ~1) : targetHeight
+        guard evenW != targetWidth || evenH != targetHeight else { return self }
+        return GIFExportPlan(
+            targetSize: CGSize(width: evenW, height: evenH),
+            targetFps: targetFps,
+            maxFrameCount: maxFrameCount,
+            totalSeconds: totalSeconds,
+            estimatedUncompressedBytes: Self.estimatedRGBA8Bytes(
+                width: evenW, height: evenH, frameCount: maxFrameCount
+            ),
+            wasConstrainedByBudget: wasConstrainedByBudget,
+            frameDuration: frameDuration
+        )
+    }
 }
 
 /// Shared GIF frame timing, cumulative centisecond delay accounting, and `CGImageDestination`
@@ -309,9 +329,9 @@ struct GIFFrameWriter {
     }
 }
 
-/// Single-pass animated GIF exporter supporting raw URLs as well as pre-built
-/// `AVComposition` + optional `AVVideoComposition` (via `AVAssetReaderVideoCompositionOutput`)
-/// with zero intermediate MP4 files.
+/// Single-pass animated GIF exporter supporting raw URLs, trimmed/speed-adjusted/composited
+/// pipelines, as well as pre-built `AVComposition` + optional `AVVideoComposition` with zero
+/// intermediate MP4 files.
 public enum GIFExporter {
     /// Export a source video URL to an animated GIF.
     public static func export(
@@ -334,14 +354,111 @@ public enum GIFExporter {
         )
     }
 
+    /// Export a source video URL to an animated GIF, optionally cut, retimed, and composited on the fly.
+    static func export(
+        source: URL,
+        trimRegions: [TrimRegion],
+        speedSegments: [RecordingEffectSegment] = [],
+        effects: FrameEffects? = nil,
+        quality: ExportQuality,
+        destination: URL,
+        timeRange: CMTimeRange? = nil,
+        progress: (@Sendable (Double) -> Void)? = nil,
+        status: (@Sendable (ExportStatus) -> Void)? = nil
+    ) async throws -> URL {
+        if trimRegions.isEmpty && speedSegments.isEmpty && effects == nil {
+            return try await export(
+                source: source,
+                quality: quality,
+                destination: destination,
+                timeRange: timeRange,
+                progress: progress,
+                status: status
+            )
+        }
+        let asset = AVURLAsset(url: source)
+        status?(ExportStatus(stage: .preparing, fractionCompleted: 0))
+
+        let video: SourceVideo
+        var workingAsset: AVAsset = asset
+        let rawDuration: Double
+        do {
+            video = try await SourceVideo.load(from: asset)
+            rawDuration = try await asset.load(.duration).seconds
+        } catch {
+            throw ExportError.frameExtractionFailed
+        }
+        guard rawDuration.isFinite, rawDuration > 0 else {
+            throw ExportError.frameExtractionFailed
+        }
+
+        let keptRanges = TrimRegion.keptRanges(duration: rawDuration, removing: trimRegions)
+        var timeline = CompositionTimeline(keptRanges: keptRanges, speedSegments: speedSegments)
+        let effectiveTimeRange: CMTimeRange?
+        let totalSeconds: Double
+        if !timeline.isFullUnmodified(sourceDuration: rawDuration) {
+            status?(ExportStatus(stage: .trimming, fractionCompleted: 0.02))
+            let built = try await CompositionTimeline.buildComposition(
+                from: asset, keptRanges: keptRanges, speedSegments: speedSegments
+            )
+            workingAsset = built.composition
+            timeline = built.timeline
+            totalSeconds = built.duration.seconds
+            effectiveTimeRange = nil
+        } else {
+            effectiveTimeRange = timeRange
+            totalSeconds = timeRange.map { CMTimeGetSeconds($0.duration) } ?? rawDuration
+        }
+        guard totalSeconds.isFinite, totalSeconds > 0 else {
+            throw ExportError.frameExtractionFailed
+        }
+
+        let sourceDisplaySize: CGSize
+        if let effects {
+            sourceDisplaySize = effects.compositor.outputSize
+        } else {
+            sourceDisplaySize = VideoCodecSettings.orientedSize(
+                naturalSize: video.naturalSize,
+                preferredTransform: video.preferredTransform
+            )
+        }
+
+        let plan = GIFExportPlan.make(
+            sourceSize: sourceDisplaySize,
+            quality: quality,
+            totalSeconds: totalSeconds
+        ).evenAligned
+
+        let videoComposition: AVVideoComposition?
+        if let effects {
+            let comp = try await effects.makeVideoComposition(
+                for: workingAsset,
+                timeline: timeline,
+                targetSize: plan.targetSize,
+                fps: effects.frameRate(for: video, timeline: timeline)
+            )
+            if comp.sourceTrackIDForFrameTiming == kCMPersistentTrackID_Invalid {
+                comp.frameDuration = plan.frameDuration
+            }
+            videoComposition = comp
+        } else {
+            videoComposition = nil
+        }
+
+        return try await export(
+            asset: workingAsset,
+            videoComposition: videoComposition,
+            quality: quality,
+            planOverride: plan,
+            destination: destination,
+            timeRange: effectiveTimeRange,
+            progress: progress,
+            status: status
+        )
+    }
+
     /// Encode an `AVAsset` (including `AVComposition`) with an optional `AVVideoComposition`
     /// to an animated GIF in a single decode pass.
-    ///
-    /// Decodes video sequentially via `AVAssetReader` (using `AVAssetReaderVideoCompositionOutput`
-    /// when `videoComposition` is supplied, or `AVAssetReaderTrackOutput` otherwise), samples
-    /// down to the target frame rate, and writes each kept frame as a standalone CPU-backed
-    /// `CGImage` into `CGImageDestination` so ImageIO's final color quantization pass never
-    /// dereferences evicted GPU/pixel-buffer memory.
     public static func export(
         asset: AVAsset,
         videoComposition: AVVideoComposition? = nil,
@@ -712,6 +829,23 @@ public enum GIFExporter {
 
         let dstWidth = max(1, Int((CGFloat(srcWidth) * scaleFactor).rounded()))
         let dstHeight = max(1, Int((CGFloat(srcHeight) * scaleFactor).rounded()))
+        return makeStandaloneCGImage(
+            from: pixelBuffer,
+            dstWidth: dstWidth,
+            dstHeight: dstHeight,
+            colorSpace: colorSpace
+        )
+    }
+
+    private static func makeStandaloneCGImage(
+        from pixelBuffer: CVPixelBuffer,
+        dstWidth: Int,
+        dstHeight: Int,
+        colorSpace: CGColorSpace
+    ) -> CGImage? {
+        let srcWidth = CVPixelBufferGetWidth(pixelBuffer)
+        let srcHeight = CVPixelBufferGetHeight(pixelBuffer)
+        guard srcWidth > 0, srcHeight > 0 else { return nil }
 
         CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }

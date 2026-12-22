@@ -461,6 +461,13 @@ struct CameraManagerTests {
         #expect(queryCount.withLock { $0 } == 2)
     }
 
+    @Test("720p is preferred, falling back to what the camera supports")
+    func preset() {
+        #expect(CameraManager.preferredPreset { _ in true } == .hd1280x720)
+        #expect(CameraManager.preferredPreset { $0 != .hd1280x720 } == .high)
+        #expect(CameraManager.preferredPreset { _ in false } == .medium)
+    }
+
     // MARK: - Helpers
 
     private func drainMainActor() async {

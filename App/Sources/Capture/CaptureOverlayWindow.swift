@@ -106,6 +106,7 @@ final class CaptureOverlayWindow: NSPanel {
     var onSpaceToggle: (() -> Void)?
     var onShortcutAction: ((CaptureOverlayShortcutAction) -> Void)?
     var eventMonitorRegistrar = EventMonitorRegistrar.live
+    var onColorPicked: ((String, NSColor) -> Void)?
 
     let displayID: CGDirectDisplayID
     private let settings: AppSettings
@@ -123,6 +124,7 @@ final class CaptureOverlayWindow: NSPanel {
         screen: NSScreen,
         settings: AppSettings,
         handlesGlobalKeyEvents: Bool,
+        dimAreaSelection: Bool = true,
         presetsDisabled: Bool = false,
         allowsMultiWindowSelection: Bool = true,
         smartSelection: SmartSelection? = nil,
@@ -164,6 +166,7 @@ final class CaptureOverlayWindow: NSPanel {
             allowsMultiWindowSelection: allowsMultiWindowSelection,
             smartSelection: smartSelection
         )
+        overlayView.dimAreaSelection = dimAreaSelection
         overlayView.onSelectionComplete = { [weak self] rect in
             guard let self, let screen = self.screen else { return }
             self.onAreaSelected?(rect, screen)
@@ -183,6 +186,9 @@ final class CaptureOverlayWindow: NSPanel {
         }
         overlayView.onSpaceToggle = { [weak self] in
             self?.onSpaceToggle?()
+        }
+        overlayView.onColorPicked = { [weak self] value, color in
+            self?.onColorPicked?(value, color)
         }
 
         self.contentView = overlayView
@@ -221,6 +227,15 @@ final class CaptureOverlayWindow: NSPanel {
         // Also install global ESC monitor as fallback
         // (in case the window doesn't receive key events)
         installKeyMonitor(sessionToken: monitorSessionToken)
+    }
+
+    var selectionMode: CaptureOverlayMode { overlayView.mode }
+    var isDraggingSelection: Bool { overlayView.isDragging }
+
+    func switchSelectionMode(to mode: CaptureOverlayMode) {
+        overlayView.resetSelection()
+        overlayView.setMode(mode)
+        overlayView.prepareForPresentation()
     }
 
     func focusForKeyEvents() {
@@ -286,6 +301,13 @@ final class CaptureOverlayWindow: NSPanel {
         for overlay in overlays where overlay.isVisible {
             overlay.setWindowSnapCandidates(candidates, animated: false)
         }
+    }
+
+    func setFrozenBackground(_ image: CGImage) {
+        overlayView.frozenBackground = image
+        // Pre-render the frozen image into the view's backing store
+        overlayView.needsDisplay = true
+        overlayView.displayIfNeeded()
     }
 
     /// Feed the area overlay the windows it can hover and click to snap to.
@@ -404,7 +426,7 @@ final class CaptureOverlayWindow: NSPanel {
             if overlayView.handleEscapeKey() { return }
             onCancelled?()
         case 49:
-            overlayView.requestSpaceToggle()
+            if !event.isARepeat { overlayView.requestSpaceToggle() }
         default:
             _ = handleSelectionShortcut(event)
         }
@@ -425,6 +447,12 @@ final class CaptureOverlayWindow: NSPanel {
     /// Local monitors are app-wide. Leave events for other display overlays
     /// untouched so one key press is handled exactly once.
     func handleLocalKeyEvent(_ event: NSEvent) -> NSEvent? {
+        // The key overlay may be on another display than the pointer, so color
+        // keys go to the overlay that shows the magnifier.
+        if event.windowNumber == windowNumber || event.window is CaptureOverlayWindow,
+           overlayView.handleMagnifierKeyEvent(event) {
+            return nil
+        }
         guard event.windowNumber == windowNumber else { return event }
         if overlayView.handleCenterLockKeyEvent(event) {
             return nil
@@ -439,7 +467,7 @@ final class CaptureOverlayWindow: NSPanel {
             onCancelled?()
             return nil
         case 49:
-            overlayView.requestSpaceToggle()
+            if !event.isARepeat { overlayView.requestSpaceToggle() }
             return nil
         default:
             return handleSelectionShortcut(event) ? nil : event

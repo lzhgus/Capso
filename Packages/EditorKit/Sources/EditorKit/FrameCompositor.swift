@@ -142,16 +142,12 @@ public final class FrameCompositor: Sendable {
             let computedFrameRect: CGRect
 
             if aspectRatio.aspectValue == nil && deviceFrame.kind == .none {
-                if backgroundStyle.enabled {
-                    computedFrameRect = CGRect(origin: CGPoint(x: padding, y: padding), size: resolvedRenderSize)
-                } else {
-                    computedFrameRect = CGRect(
-                        x: ((computedOutputSize.width - resolvedRenderSize.width) / 2.0).rounded(),
-                        y: ((computedOutputSize.height - resolvedRenderSize.height) / 2.0).rounded(),
-                        width: resolvedRenderSize.width,
-                        height: resolvedRenderSize.height
-                    )
-                }
+                computedFrameRect = CGRect(
+                    x: ((computedOutputSize.width - resolvedRenderSize.width) / 2.0).rounded(),
+                    y: ((computedOutputSize.height - resolvedRenderSize.height) / 2.0).rounded(),
+                    width: resolvedRenderSize.width,
+                    height: resolvedRenderSize.height
+                )
             } else {
                 let innerW = max(2, computedOutputSize.width - 2 * padding)
                 let innerH = max(2, computedOutputSize.height - 2 * padding)
@@ -237,8 +233,7 @@ public final class FrameCompositor: Sendable {
 
     // MARK: - Stored Properties
 
-    private static let cursorHotspotXRatio: CGFloat = 0.12
-    private static let cursorHotspotYRatio: CGFloat = 0.88
+    private static let defaultCursorHotspot = CGPoint(x: 0.12, y: 0.88)
 
     public let layout: Layout
     private let backgroundStyle: BackgroundStyle
@@ -531,7 +526,7 @@ public final class FrameCompositor: Sendable {
                 case .blur: blur.append(effect)
                 case .spotlight: spotlight.append(effect)
                 case .sticker: sticker.append(effect)
-                case .zoom, .htmlOverlay: break
+                case .zoom, .htmlOverlay, .speed: break
                 }
             }
             self.motion3D = motion3D
@@ -547,26 +542,38 @@ public final class FrameCompositor: Sendable {
     ///
     /// Pipeline order:
     /// 1. Crop (`cropRect`)
-    /// 2. Zoom (`zoomTransform`)
-    /// 3. Motion 3D (`CIPerspectiveTransform`)
-    /// 4. Blur & Spotlight
-    /// 5. Cursor Overlay (click ripple + pointer)
-    /// 6. Device Frame + Rounded Corner + Shadow + Background (fitting `CanvasAspectRatio`)
-    /// 7. Stickers
-    /// 8. Subtitles (`SubtitleRenderer`)
-    /// 9. HTML Overlays
-    ///
-    /// All parameters added in W5 carry defaults so existing callers remain 100% source-compatible.
+    /// 2. Blur effects (in source coordinates, before zoom so redactions track content)
+    /// 3. Zoom (`zoomTransform`)
+    /// 4. Motion 3D (`CIPerspectiveTransform`)
+    /// 5. Spotlight
+    /// 6. Cursor Overlay (click ripple + pointer with optional hotspot)
+    /// 7. Motion Blur (inside viewport, before background)
+    /// 8. Device Frame + Rounded Corner + Shadow + Background (fitting aspect ratio)
+    /// 9. Camera Overlay (unaffected by zoom, motion blur, or rounded corners)
+    /// 10. Stickers
+    /// 11. Subtitles (`SubtitleRenderer`)
+    /// 12. Captions & Keystroke Overlay
+    /// 13. HTML Overlays
     public func compose(
         frame: CIImage,
         zoomTransform: FrameTransform,
         cursorPosition: CGPoint?,
         cursorImage: CIImage?,
+        cursorHotspot: CGPoint? = nil,
         clickRipple: CIImage? = nil,
         blurEffects: [RecordingEffectSegment] = [],
         time: TimeInterval = 0,
         effects: [RecordingEffectSegment] = [],
         partitionedEffects: PartitionedEffects? = nil,
+        motionBlur: MotionBlurParameters = .none,
+        cameraFrame: CIImage? = nil,
+        cameraOverlay: CameraOverlayStyle = .default,
+        keystrokeDisplay: ActiveKeystrokeDisplay? = nil,
+        keystrokeStyle: KeystrokeOverlayStyle = .default,
+        keystrokeRenderer: KeystrokeOverlayRenderer = .shared,
+        captionText: String? = nil,
+        captionStyle: CaptionStyle = .default,
+        captionRenderer: CaptionOverlayRenderer = .shared,
         subtitleCue: SubtitleCue? = nil,
         subtitleStyle: SubtitleStyle = .default,
         htmlOverlays: [(image: CIImage, rect: NormalizedRect)] = []
@@ -599,47 +606,85 @@ public final class FrameCompositor: Sendable {
         // 1. Crop
         var result = applyCrop(to: frame)
 
-        // 2. Zoom
+        // 2. Blur effects — before zoom, so redactions stay locked on the content they hide.
+        if !resolvedBlurEffects.isEmpty {
+            result = applyBlurEffects(resolvedBlurEffects, at: time, to: result)
+        }
+
+        // 3. Zoom
         result = applyZoom(to: result, transform: zoomTransform)
 
-        // 3. Motion 3D (CIPerspectiveTransform)
+        // 4. Motion 3D (CIPerspectiveTransform)
         if !motion3DEffects.isEmpty {
             result = applyMotion3DEffects(motion3DEffects, at: time, to: result)
         }
 
-        // 4. Blur & Spotlight (coexisting cleanly)
-        if !resolvedBlurEffects.isEmpty {
-            result = applyBlurEffects(resolvedBlurEffects, at: time, to: result)
-        }
+        // 5. Spotlight
         if !spotlightEffects.isEmpty {
             result = applySpotlightEffects(spotlightEffects, at: time, to: result)
         }
 
-        // 5. Cursor overlay — mapped into cropped frame space and zoom transform.
+        // 6. Cursor overlay — mapped into cropped frame space and zoom transform.
         if let rawPos = cursorPosition {
             let mappedPos = mapCursorToCroppedSpace(rawPos)
             if let ripple = clickRipple {
                 result = applyRipple(ripple, at: mappedPos, zoomTransform: zoomTransform, over: result)
             }
             if let cursor = cursorImage {
-                result = applyCursor(cursor, at: mappedPos, zoomTransform: zoomTransform, over: result)
+                result = applyCursor(
+                    cursor,
+                    hotspot: cursorHotspot ?? Self.defaultCursorHotspot,
+                    at: mappedPos,
+                    zoomTransform: zoomTransform,
+                    over: result
+                )
             }
         }
 
-        // 6. Device Frame + Rounded Corner + Shadow + Background (fitting CanvasAspectRatio)
+        // 7. Motion blur — before the background, so its edges and shadow stay sharp.
+        result = applyMotionBlur(motionBlur, to: result)
+
+        // 8. Device Frame + Rounded Corner + Shadow + Background (fitting aspect ratio)
         result = applyDeviceFrameAndBackground(to: result)
 
-        // 7. Stickers
+        // 9. Camera overlay — unaffected by zoom, motion blur, and rounded corners.
+        if cameraOverlay.enabled, let cameraFrame {
+            result = applyCameraOverlay(
+                cameraFrame,
+                style: cameraOverlay,
+                zoomScale: CGFloat(zoomTransform.scale),
+                over: result
+            )
+        }
+
+        // 10. Stickers
         if !stickerEffects.isEmpty {
             result = applyStickerEffects(stickerEffects, at: time, to: result)
         }
 
-        // 8. Subtitles
+        // 11. Subtitles
         if let cue = subtitleCue, subtitleStyle.enabled {
             result = applySubtitle(cue: cue, style: subtitleStyle, over: result)
         }
 
-        // 9. HTML Overlays
+        // 12. Caption & Keystrokes (keystrokes avoid the caption when both are shown)
+        var captionPlacement: CaptionPlacement?
+        if captionStyle.enabled, let captionText,
+           let caption = captionRenderer.draw(captionText, style: captionStyle, over: result, canvasSize: outputSize) {
+            result = caption.image
+            captionPlacement = caption.placement
+        }
+        if keystrokeStyle.enabled, let keystrokeDisplay {
+            result = keystrokeRenderer.draw(
+                keystrokeDisplay,
+                style: keystrokeStyle,
+                over: result,
+                canvasSize: outputSize,
+                avoiding: captionPlacement
+            )
+        }
+
+        // 13. HTML Overlays
         if !htmlOverlays.isEmpty {
             result = applyHTMLOverlays(htmlOverlays, over: result)
         }
@@ -902,15 +947,20 @@ public final class FrameCompositor: Sendable {
         at time: TimeInterval,
         to image: CIImage
     ) -> CIImage {
+        let contentSize = croppedSourceRect.size
+        let viewport = CGRect(origin: .zero, size: contentSize)
         var result = image
+        var appliedAny = false
+        let radiusScale = scale > 1.0 ? scale : 1.0
 
         for effect in effects where effect.contains(time) {
             guard case .blur(let payload) = effect.payload else { continue }
-            let rawRect = payload.rect.cgRect(in: renderSize)
-            let blurRect = rawRect.intersection(image.extent)
+            // Whole pixels, as a partly covered edge would let the content show through.
+            let rawRect = payload.rect.cgRect(in: contentSize).integral
+            let blurRect = rawRect.intersection(viewport)
             guard blurRect.width > 0, blurRect.height > 0 else { continue }
 
-            let radius = max(0, payload.radius * Double(effectiveScale))
+            let radius = max(0, payload.radius * Double(radiusScale))
             guard radius > 0 else { continue }
 
             let downsampleScale = Self.blurDownsampleScale(forRadius: radius, rectSize: blurRect.size)
@@ -931,9 +981,46 @@ public final class FrameCompositor: Sendable {
 
             result = blurred
                 .composited(over: result)
-                .cropped(to: image.extent)
+                .cropped(to: viewport)
+            appliedAny = true
         }
 
+        // Materialize at 1:1 source pixels before downstream zoom or preview scaling;
+        // otherwise resampling across the crop edge produces fractional alpha and lets
+        // sharp pixels underneath bleed through along a ~2 px fringe.
+        return appliedAny ? result.insertingIntermediate(cache: false) : result
+    }
+
+    // MARK: - Private: Motion Blur
+
+    private func applyMotionBlur(_ motionBlur: MotionBlurParameters, to image: CIImage) -> CIImage {
+        guard !motionBlur.isZero else { return image }
+        let viewport = CGRect(origin: .zero, size: renderSize)
+        let centerScaleX = croppedSourceRect.width > 0 ? renderSize.width / croppedSourceRect.width : 1
+        let centerScaleY = croppedSourceRect.height > 0 ? renderSize.height / croppedSourceRect.height : 1
+        let scaledCenter = CGPoint(
+            x: motionBlur.zoomCenter.x * centerScaleX,
+            y: motionBlur.zoomCenter.y * centerScaleY
+        )
+        var result = image
+        if motionBlur.zoomAmount > 0 {
+            result = result
+                .clampedToExtent()
+                .applyingFilter("CIZoomBlur", parameters: [
+                    kCIInputCenterKey: CIVector(cgPoint: scaledCenter),
+                    kCIInputAmountKey: motionBlur.zoomAmount * Double(effectiveScale),
+                ])
+                .cropped(to: viewport)
+        }
+        if motionBlur.panRadius > 0 {
+            result = result
+                .clampedToExtent()
+                .applyingFilter("CIMotionBlur", parameters: [
+                    kCIInputRadiusKey: motionBlur.panRadius * Double(effectiveScale),
+                    kCIInputAngleKey: motionBlur.panAngle,
+                ])
+                .cropped(to: viewport)
+        }
         return result
     }
 
@@ -1237,6 +1324,7 @@ public final class FrameCompositor: Sendable {
 
     private func applyCursor(
         _ cursor: CIImage,
+        hotspot: CGPoint,
         at position: CGPoint,
         zoomTransform: FrameTransform,
         over background: CIImage
@@ -1246,13 +1334,69 @@ public final class FrameCompositor: Sendable {
         let y = point.y
 
         let scaledCursor = cursor.transformed(by: CGAffineTransform(scaleX: s, y: s))
-        let hotspotX = scaledCursor.extent.width * Self.cursorHotspotXRatio
-        let hotspotY = scaledCursor.extent.height * Self.cursorHotspotYRatio
+        let hotspotX = scaledCursor.extent.width * hotspot.x
+        let hotspotY = scaledCursor.extent.height * hotspot.y
         let placed = scaledCursor.transformed(
             by: CGAffineTransform(translationX: x - hotspotX, y: y - hotspotY)
         )
 
         return placed.composited(over: background).cropped(to: background.extent)
+    }
+
+    // MARK: - Private: Camera
+
+    private func applyCameraOverlay(
+        _ camera: CIImage,
+        style: CameraOverlayStyle,
+        zoomScale: CGFloat,
+        over background: CIImage
+    ) -> CIImage {
+        let source = camera.extent
+        guard source.width > 0, source.height > 0, !source.isInfinite else { return background }
+        let (rect, cornerRadius) = CameraOverlayLayout.compute(
+            canvasSize: outputSize,
+            cameraAspect: source.width / source.height,
+            style: style,
+            zoomScale: zoomScale
+        )
+        guard rect.width > 0, rect.height > 0 else { return background }
+
+        // Crop around the centre to the overlay's proportions.
+        let scale = max(rect.width / source.width, rect.height / source.height)
+        let crop = CGSize(width: rect.width / scale, height: rect.height / scale)
+        var overlay = camera
+            .cropped(to: CGRect(
+                x: source.midX - crop.width / 2, y: source.midY - crop.height / 2,
+                width: crop.width, height: crop.height
+            ))
+            .transformed(by: CGAffineTransform(translationX: -source.midX, y: -source.midY))
+            .transformed(
+                by: CGAffineTransform(scaleX: style.mirrored ? -scale : scale, y: scale),
+                highQualityDownsample: true
+            )
+            .transformed(by: CGAffineTransform(translationX: rect.midX, y: rect.midY))
+            .cropped(to: rect)
+
+        let localRect = CGRect(origin: .zero, size: rect.size)
+        let outline = style.shape == .circle
+            ? CGPath(ellipseIn: localRect, transform: nil)
+            : Self.continuousRoundedRectPath(rect: localRect, cornerRadius: cornerRadius)
+        let mask = cornerRadius > 0 ? Self.makeMask(rect: rect, path: outline) : nil
+        if let mask { overlay = overlay.masked(by: mask) }
+
+        var result = background
+        if style.shadowEnabled {
+            let blur = min(rect.width, rect.height) * 0.06
+            var silhouette = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 0.35)).cropped(to: rect)
+            if let mask { silhouette = silhouette.masked(by: mask) }
+            let shadow = silhouette
+                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: blur])
+                .transformed(by: CGAffineTransform(translationX: 0, y: -blur * 0.4))
+            result = shadow.composited(over: result)
+        }
+        return overlay
+            .composited(over: result)
+            .cropped(to: CGRect(origin: .zero, size: outputSize))
     }
 
     // MARK: - Private: Device Frame + Background
@@ -1301,8 +1445,12 @@ public final class FrameCompositor: Sendable {
             let canvas = cachedStaticCanvas ?? buildLiquidGlassCanvas(in: canvasRect, sourceFrame: frame)
             let composite: CIImage
             if let shadow = cachedShadow {
+                let yOffset = -CGFloat(backgroundStyle.shadowRadius) * effectiveScale * 0.3
+                let shiftedShadow = yOffset != 0
+                    ? shadow.transformed(by: CGAffineTransform(translationX: 0, y: yOffset))
+                    : shadow
                 composite = positioned
-                    .composited(over: shadow)
+                    .composited(over: shiftedShadow)
                     .composited(over: canvas)
             } else {
                 composite = positioned.composited(over: canvas)
@@ -1653,6 +1801,32 @@ public final class FrameCompositor: Sendable {
         return ci.transformed(by: CGAffineTransform(translationX: rect.origin.x, y: rect.origin.y))
     }
 
+    /// Fills `path`, given relative to `rect`'s origin, in white on black.
+    private static func makeMask(rect: CGRect, path: CGPath) -> CIImage {
+        let w = Int(rect.width.rounded())
+        let h = Int(rect.height.rounded())
+        guard w > 0, h > 0 else { return CIImage.empty() }
+
+        guard let ctx = CGContext(
+            data: nil,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: deviceGrayColorSpace,
+            bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ) else {
+            return CIImage.empty()
+        }
+
+        ctx.setFillColor(gray: 1.0, alpha: 1.0)
+        ctx.addPath(path)
+        ctx.fillPath()
+        guard let cgImage = ctx.makeImage() else { return CIImage.empty() }
+        return CIImage(cgImage: cgImage)
+            .transformed(by: CGAffineTransform(translationX: rect.origin.x, y: rect.origin.y))
+    }
+
     /// Approximates iOS's `.continuous` corner style (a squircle) using cubic Beziers.
     static func continuousRoundedRectPath(rect: CGRect, cornerRadius: CGFloat) -> CGPath {
         let path = CGMutablePath()
@@ -1979,7 +2153,38 @@ public final class FrameCompositor: Sendable {
         return gradient.cropped(to: rect)
     }
 
-    // MARK: - Private: Output Size Computation
+    // MARK: - Canvas Layout & Output Size Computation
+
+    /// The canvas size and where the video frame sits on it, with a bottom-left origin.
+    ///
+    /// An enabled background adds `padding` on every side, then extends the shorter
+    /// axis to reach `aspectRatio`, so the frame is never cropped. Canvas dimensions
+    /// are even, as video encoders require.
+    public static func canvasLayout(
+        sourceSize: CGSize,
+        backgroundStyle: BackgroundStyle,
+        outputScale: CGFloat
+    ) -> (canvasSize: CGSize, frameRect: CGRect) {
+        guard backgroundStyle.enabled else { return (sourceSize, CGRect(origin: .zero, size: sourceSize)) }
+
+        let padding = CGFloat(backgroundStyle.padding) * outputScale
+        var canvas = CGSize(
+            width: roundUpToEven(sourceSize.width + 2 * padding),
+            height: roundUpToEven(sourceSize.height + 2 * padding)
+        )
+        if let ratio = backgroundStyle.aspectRatio.ratio, canvas.height > 0 {
+            if canvas.width / canvas.height < ratio {
+                canvas.width = roundUpToEven(canvas.height * ratio)
+            } else {
+                canvas.height = roundUpToEven(canvas.width / ratio)
+            }
+        }
+        let origin = CGPoint(
+            x: ((canvas.width - sourceSize.width) / 2).rounded(),
+            y: ((canvas.height - sourceSize.height) / 2).rounded()
+        )
+        return (canvas, CGRect(origin: origin, size: sourceSize))
+    }
 
     private static func computeOutputSize(
         framedSize: CGSize,
@@ -2003,6 +2208,21 @@ public final class FrameCompositor: Sendable {
             return CGSize(width: w, height: h)
         }
 
+        if backgroundStyle.enabled, let bgRatio = backgroundStyle.aspectRatio.ratio {
+            var canvas = CGSize(
+                width: max(2, roundUpToEven(minCanvasW)),
+                height: max(2, roundUpToEven(minCanvasH))
+            )
+            if canvas.height > 0 {
+                if canvas.width / canvas.height < bgRatio {
+                    canvas.width = roundUpToEven(canvas.height * bgRatio)
+                } else {
+                    canvas.height = roundUpToEven(canvas.width / bgRatio)
+                }
+            }
+            return canvas
+        }
+
         guard backgroundStyle.enabled || forceEven else {
             return framedSize
         }
@@ -2012,15 +2232,28 @@ public final class FrameCompositor: Sendable {
         return CGSize(width: w, height: h)
     }
 
-    /// Rounds a floating-point value up to the nearest even integer.
-    private static func roundUpToEven(_ value: CGFloat) -> Int {
-        let i = Int(ceil(value))
-        return i % 2 == 0 ? i : i + 1
+    private static func roundUpToEven(_ value: CGFloat) -> CGFloat {
+        ceilIgnoringRoundoff(value / 2) * 2
     }
 
     /// Rounds a floating-point value to the nearest even integer.
     private static func roundToNearestEven(_ value: CGFloat) -> Int {
         let even = Int((value / 2.0).rounded()) * 2
         return max(2, even)
+    }
+
+    /// Keeps e.g. 1600.0000000000002 from becoming 1601.
+    private static func ceilIgnoringRoundoff(_ value: CGFloat) -> CGFloat {
+        ceil(value - 1e-6)
+    }
+}
+
+private extension CIImage {
+    /// Keeps the image where `mask` is white and makes it transparent elsewhere.
+    func masked(by mask: CIImage) -> CIImage {
+        applyingFilter("CIBlendWithMask", parameters: [
+            kCIInputBackgroundImageKey: CIImage.empty(),
+            kCIInputMaskImageKey: mask,
+        ])
     }
 }

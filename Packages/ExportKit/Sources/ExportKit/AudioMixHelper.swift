@@ -5,6 +5,7 @@ import CoreMedia
 import EditorKit
 import Foundation
 import MediaToolbox
+import os
 import SharedKit
 
 /// Semantic role of an audio track in a recording or composition.
@@ -18,15 +19,18 @@ public struct AudioMixTrackDescriptor: @unchecked Sendable {
     public let track: AVAssetTrack
     public let role: AudioTrackRole
     public let preservesPitch: Bool
+    public let trackVolumeMultiplier: Double
 
     public init(
         track: AVAssetTrack,
         role: AudioTrackRole,
-        preservesPitch: Bool = true
+        preservesPitch: Bool = true,
+        trackVolumeMultiplier: Double = 1.0
     ) {
         self.track = track
         self.role = role
         self.preservesPitch = preservesPitch
+        self.trackVolumeMultiplier = trackVolumeMultiplier
     }
 }
 
@@ -518,7 +522,7 @@ public enum AudioMixHelper {
             case .microphone:
                 baseGain = settings.microphoneMuted ? 0.0 : max(0.0, settings.microphoneVolume)
             }
-            desiredGains.append(baseGain * loudnessLinear)
+            desiredGains.append(baseGain * max(0.0, descriptor.trackVolumeMultiplier) * loudnessLinear)
         }
 
         // AVAudioMix clamps track volumes to [0, 1]. Normalize by maxGain (> 1)
@@ -900,10 +904,15 @@ public enum AudioMixHelper {
         )
     }
 
-    /// Scales a Float32 PCM `CMSampleBuffer` in-place copy by `gain`, clamping to `[-1, 1]`.
-    /// Returns the original buffer untouched when `gain` is effectively `1.0`.
-    public static func applyPostMixGain(_ gain: Float, to sampleBuffer: CMSampleBuffer) -> CMSampleBuffer {
-        guard abs(gain - 1.0) > 1e-4 else { return sampleBuffer }
+    /// Scales a Float32 PCM `CMSampleBuffer` in-place copy by `gain`, clamping to `[-1, 1]`
+    /// (or applying `AudioGainLimiter`'s soft-knee -1 dBFS limiter when `applySoftLimiter` is true).
+    /// Returns the original buffer untouched when `gain` is effectively `1.0` and `applySoftLimiter` is false.
+    public static func applyPostMixGain(
+        _ gain: Float,
+        to sampleBuffer: CMSampleBuffer,
+        applySoftLimiter: Bool = false
+    ) -> CMSampleBuffer {
+        guard applySoftLimiter || abs(gain - 1.0) > 1e-4 else { return sampleBuffer }
         guard let sourceBlock = CMSampleBufferGetDataBuffer(sampleBuffer),
               let formatDesc = CMSampleBufferGetFormatDescription(sampleBuffer) else {
             return sampleBuffer
@@ -950,12 +959,19 @@ public enum AudioMixHelper {
         }
 
         let floatCount = totalBytes / MemoryLayout<Float>.size
-        var multiplier = gain
-        var low: Float = -1.0
-        var high: Float = 1.0
         dstRaw.withMemoryRebound(to: Float.self, capacity: floatCount) { floatPtr in
-            vDSP_vsmul(floatPtr, 1, &multiplier, floatPtr, 1, vDSP_Length(floatCount))
-            vDSP_vclip(floatPtr, 1, &low, &high, floatPtr, 1, vDSP_Length(floatCount))
+            if applySoftLimiter {
+                AudioGainLimiter.processBuffer(
+                    UnsafeMutableBufferPointer(start: floatPtr, count: floatCount),
+                    gain: gain
+                )
+            } else {
+                var multiplier = gain
+                var low: Float = -1.0
+                var high: Float = 1.0
+                vDSP_vsmul(floatPtr, 1, &multiplier, floatPtr, 1, vDSP_Length(floatCount))
+                vDSP_vclip(floatPtr, 1, &low, &high, floatPtr, 1, vDSP_Length(floatCount))
+            }
         }
 
         let sampleCount = CMSampleBufferGetNumSamples(sampleBuffer)
@@ -1063,6 +1079,14 @@ public enum AudioMixHelper {
         }
     }
 
+    private static let postMixTapGains = OSAllocatedUnfairLock(initialState: [UInt: Float]())
+
+    /// Returns the linear gain factor if `tap` was created by `AudioMixHelper`, or `nil` otherwise.
+    public static func postMixGain(of tap: MTAudioProcessingTap) -> Float? {
+        let key = UInt(bitPattern: Unmanaged.passUnretained(tap).toOpaque())
+        return postMixTapGains.withLock { $0[key] }
+    }
+
     private static func makePostMixGainTap(gain: Float) -> MTAudioProcessingTap? {
         guard gain.isFinite, gain > 1.0001 else { return nil }
 
@@ -1073,6 +1097,8 @@ public enum AudioMixHelper {
             tapStorageOut.pointee = clientInfo
         }
         let tapFinalize: MTAudioProcessingTapFinalizeCallback = { tap in
+            let key = UInt(bitPattern: Unmanaged.passUnretained(tap).toOpaque())
+            AudioMixHelper.postMixTapGains.withLock { _ = $0.removeValue(forKey: key) }
             let storage = MTAudioProcessingTapGetStorage(tap)
             Unmanaged<PostMixGainTapContext>.fromOpaque(storage).release()
         }
@@ -1127,8 +1153,10 @@ public enum AudioMixHelper {
                 kMTAudioProcessingTapCreationFlag_PostEffects,
                 &tapOut
             )
-            guard status == noErr else { return nil }
-            return tapOut
+            guard status == noErr, let createdTap = tapOut else { return nil }
+            let key = UInt(bitPattern: Unmanaged.passUnretained(createdTap).toOpaque())
+            postMixTapGains.withLock { $0[key] = gain }
+            return createdTap
         }
     }
 

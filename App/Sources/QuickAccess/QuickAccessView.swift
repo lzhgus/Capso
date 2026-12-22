@@ -5,10 +5,26 @@ import CaptureKit
 import SharedKit
 import ShareKit
 
+extension QuickAccessCardSize {
+    var thumbnailSize: CGSize {
+        switch self {
+        case .small: CGSize(width: 160, height: 85)
+        case .default: CGSize(width: 268, height: 142)
+        }
+    }
+
+    var panelSize: CGSize {
+        let captionHeight: CGFloat = self == .small ? 0 : 34 + 8
+        return CGSize(width: thumbnailSize.width + 20, height: thumbnailSize.height + 16 + captionHeight)
+    }
+}
+
 struct QuickAccessView: View {
+    let cardSize: QuickAccessCardSize
     let thumbnail: NSImage
     let captureImage: CGImage           // used for cloud upload (temp-file write)
-    let dimensions: String
+    let pixelScale: CGFloat             // pixels per point, written to files as DPI
+    let dimensions: String           // e.g. "1920×1080"
     let capturedAt: Date
     let sourceAppName: String?
     let sourceWindowTitle: String?
@@ -64,6 +80,7 @@ struct QuickAccessView: View {
 
     var body: some View {
         CaptureResultCard(
+            cardSize: cardSize,
             delivery: delivery,
             page: page,
             onSaveAs: onSaveAs,
@@ -79,7 +96,7 @@ struct QuickAccessView: View {
             Image(nsImage: thumbnail)
                 .resizable()
                 .scaledToFit()
-                .frame(width: CaptureResultMetrics.mediaSize.width, height: CaptureResultMetrics.mediaSize.height)
+                .frame(width: cardSize.thumbnailSize.width, height: cardSize.thumbnailSize.height)
                 .background(Color.black)
                 .contentShape(Rectangle())
                 .onTapGesture(count: 2, perform: onPreview)
@@ -97,7 +114,11 @@ struct QuickAccessView: View {
                 CaptureResultCaption(saved: true, metadata: "\(dimensions) · \(time)")
             }
         } actions: {
-            toolbar
+            if cardSize == .small {
+                compactToolbar
+            } else {
+                toolbar
+            }
         }
         .onAppear {
             startAutoUploadIfNeeded()
@@ -113,12 +134,12 @@ struct QuickAccessView: View {
         .onDisappear { cleanupPreparedDragFile() }
         .overlay(alignment: .bottom) {
             if case .failed(let err) = visualState, !delivery.isBusy, delivery.failed == nil {
-                FailureToast(error: err) {
+                FailureToast(error: err, compact: cardSize == .small) {
                     Task { await performUpload() }  // retry
                 } onDismiss: {
                     visualState = .idle
                 }
-                .padding(.bottom, 8)
+                .padding(.bottom, cardSize == .small ? 3 : 8)
             }
         }
     }
@@ -132,6 +153,23 @@ struct QuickAccessView: View {
     static func relativeTime(for date: Date, now: Date) -> String {
         guard now.timeIntervalSince(date) >= 15 else { return String(localized: "Just now") }
         return relativeDateFormatter.localizedString(for: date, relativeTo: now)
+    }
+
+    private var compactToolbar: some View {
+        let actions = visibleActions
+        return VStack(spacing: 2) {
+            HStack(spacing: 2) {
+                ForEach(actions.prefix(4), id: \.self) { visibleTool($0) }
+            }
+            HStack(spacing: 2) {
+                ForEach(actions.dropFirst(4), id: \.self) { visibleTool($0) }
+                overflowMenu
+            }
+        }
+        .padding(3)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text("Quick Access actions"))
     }
 
     private var toolbar: some View {
@@ -259,7 +297,7 @@ struct QuickAccessView: View {
         ) {
             QuickAccessDragSourceView(
                 thumbnail: thumbnail,
-                dragImageSize: CaptureResultMetrics.mediaSize,
+                dragImageSize: cardSize.thumbnailSize,
                 fileURLProvider: dragFileURL,
                 readyFileURLProvider: readyDragFileURL,
                 asyncFileURLProvider: asyncDragFileURL,
@@ -362,7 +400,8 @@ struct QuickAccessView: View {
                 sourceAppName: sourceAppName,
                 sourceWindowTitle: sourceWindowTitle,
                 template: screenshotFilenameTemplate,
-                preferredFileURL: preferredURL
+                preferredFileURL: preferredURL,
+                pixelScale: pixelScale
             )
             let isReusedPreferred = preferredURL.map { $0.standardizedFileURL == url.standardizedFileURL } ?? false
             preparedDragFileURL = url
@@ -396,6 +435,7 @@ struct QuickAccessView: View {
 
         let store = dragFileStore
         let image = captureImage
+        let pixelScale = pixelScale
         let id = dragFileID
         let output = screenshotOutput
         let date = capturedAt
@@ -415,7 +455,8 @@ struct QuickAccessView: View {
                     sourceAppName: sourceAppName,
                     sourceWindowTitle: sourceWindowTitle,
                     template: template,
-                    preferredFileURL: preferredURL
+                    preferredFileURL: preferredURL,
+                    pixelScale: pixelScale
                 )
                 result = .success(url)
             } catch is CancellationError {
@@ -506,6 +547,7 @@ struct QuickAccessView: View {
         defer { uploadAttemptGate.finish() }
 
         let image = captureImage  // capture into local for the detached closure
+        let pixelScale = pixelScale
         let output = screenshotOutput
 
         // Encode + write off main actor — large images block UI for hundreds of ms otherwise
@@ -514,7 +556,7 @@ struct QuickAccessView: View {
                 .appendingPathComponent(UUID().uuidString)
                 .appendingPathExtension(output.format.fileFormat.rawValue)
             guard let data = ImageEncoders.default.encode(
-                image, format: output.format, quality: output.quality
+                image, format: output.format, quality: output.quality, pixelScale: pixelScale
             ) else { return nil }
             do {
                 try data.write(to: url)
@@ -708,15 +750,21 @@ private struct QuickAccessDragToolContainer<Overlay: View>: View {
 
 private struct FailureToast: View {
     let error: ShareError
+    let compact: Bool
     let onRetry: () -> Void
     let onDismiss: () -> Void
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
+            let warning = Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(.red)
-            Text(message)
-                .font(.system(size: 12))
+            if compact {
+                warning.accessibilityLabel(Text(message)).help(Text(message))
+            } else {
+                warning
+                Text(message)
+                    .font(.system(size: 12))
+            }
             Button(String(localized: "Retry"), action: onRetry)
                 .controlSize(.small)
             Button {
@@ -727,7 +775,7 @@ private struct FailureToast: View {
             .buttonStyle(.plain)
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.vertical, compact ? 2 : 6)
         .background(.regularMaterial, in: Capsule())
     }
 

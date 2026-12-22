@@ -21,13 +21,28 @@ struct MetalPreviewView: NSViewRepresentable {
     var videoPreferredTransform: CGAffineTransform = .identity
     let cursorTimeline: SmoothedCursorTimeline?
     let cursorTimelineRevision: Int
+    /// Drawn for every shape when there is no `cursorSpriteBank`.
     let cursorCIImage: CIImage?
+    var cursorSpriteBank: CursorSpriteBank?
     let cursorOverlayProvider: CursorOverlayProvider?
     let isPlaying: Bool
     var nominalFrameRate: Double = 60.0
     /// Monotonic token incremented when an explicit seek settles, avoiding
     /// 30Hz SwiftUI/updateNSView churn from `currentTime` during playback.
     let seekRevision: Int
+    var motionBlur: MotionBlurLevel = .off
+    var sourceFPS: Double = 30
+    var cameraPlayer: AVPlayer?
+    var cameraOverlay: CameraOverlayStyle = .default
+    var keystrokeTimeline = KeystrokeTimeline(events: [])
+    var keystrokeOverlay: KeystrokeOverlayStyle = .default
+    var captionTimeline = CaptionTimeline(cues: [])
+    var captionStyle: CaptionStyle = .default
+    /// Corner radius applied directly to the MTKView's CALayer so the
+    /// Metal texture itself is clipped evenly on all four sides. SwiftUI's
+    /// `.clipShape` on an `NSViewRepresentable` backed by `CAMetalLayer`
+    /// can leave one or two edges un-clipped — the layer-level fix uses
+    /// `cornerCurve = .continuous` to keep the squircle shape.
     var cornerRadius: CGFloat = 0
     var cropRect: NormalizedRect? = nil
     var aspectRatio: CanvasAspectRatio = .auto
@@ -45,6 +60,8 @@ struct MetalPreviewView: NSViewRepresentable {
         var renderer: MetalPreviewRenderer?
         var videoOutput: AVPlayerItemVideoOutput?
         weak var playerItem: AVPlayerItem?
+        var cameraVideoOutput: AVPlayerItemVideoOutput?
+        weak var cameraPlayerItem: AVPlayerItem?
         weak var mtkView: MTKView?
         var lastSeekRevision: Int = 0
     }
@@ -72,18 +89,29 @@ struct MetalPreviewView: NSViewRepresentable {
             hasTimeVaryingOverlays: cursorTimeline != nil || !zoomSegments.isEmpty || !effectSegments.isEmpty || (subtitleStyle.enabled && !subtitleCues.isEmpty)
         )
 
-        let videoOutput = AVPlayerItemVideoOutput(pixelBufferAttributes: [
+        let pixelBufferAttributes: [String: Any] = [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
             kCVPixelBufferMetalCompatibilityKey as String: true,
-        ])
+        ]
+        let videoOutput = AVPlayerItemVideoOutput(pixelBufferAttributes: pixelBufferAttributes)
         playerItem.add(videoOutput)
         context.coordinator.videoOutput = videoOutput
         context.coordinator.playerItem = playerItem
         context.coordinator.lastSeekRevision = seekRevision
 
+        var camera: (player: AVPlayer, output: AVPlayerItemVideoOutput)?
+        if let cameraPlayer, let cameraItem = cameraPlayer.currentItem {
+            let output = AVPlayerItemVideoOutput(pixelBufferAttributes: pixelBufferAttributes)
+            cameraItem.add(output)
+            context.coordinator.cameraVideoOutput = output
+            context.coordinator.cameraPlayerItem = cameraItem
+            camera = (cameraPlayer, output)
+        }
+
         if let renderer = MetalPreviewRenderer(
             player: player,
             videoOutput: videoOutput,
+            camera: camera,
             videoPreferredTransform: videoPreferredTransform
         ) {
             renderer.updateCompositor(
@@ -103,7 +131,11 @@ struct MetalPreviewView: NSViewRepresentable {
             )
             renderer.updateHTMLRasterizer(htmlFrameRasterizer)
             renderer.updateCursorTimeline(cursorTimeline, revision: cursorTimelineRevision)
-            renderer.updateCursor(image: cursorCIImage, provider: cursorOverlayProvider)
+            renderer.updateCursor(image: cursorCIImage, sprites: cursorSpriteBank, provider: cursorOverlayProvider)
+            renderer.updateMotionBlur(motionBlur, sourceFPS: sourceFPS)
+            renderer.updateCameraOverlay(cameraOverlay)
+            renderer.updateKeystrokes(timeline: keystrokeTimeline, style: keystrokeOverlay)
+            renderer.updateCaptions(timeline: captionTimeline, style: captionStyle)
             renderer.updatePreferredFrameRate(nominalFrameRate: nominalFrameRate, in: view)
             renderer.syncPlaybackState(isPlaying: isPlaying, didSeek: false, settingsChanged: false, in: view)
             view.device = renderer.device
@@ -159,7 +191,19 @@ struct MetalPreviewView: NSViewRepresentable {
         if renderer.updateCursorTimeline(cursorTimeline, revision: cursorTimelineRevision) {
             settingsChanged = true
         }
-        if renderer.updateCursor(image: cursorCIImage, provider: cursorOverlayProvider) {
+        if renderer.updateCursor(image: cursorCIImage, sprites: cursorSpriteBank, provider: cursorOverlayProvider) {
+            settingsChanged = true
+        }
+        if renderer.updateMotionBlur(motionBlur, sourceFPS: sourceFPS) {
+            settingsChanged = true
+        }
+        if renderer.updateCameraOverlay(cameraOverlay) {
+            settingsChanged = true
+        }
+        if renderer.updateKeystrokes(timeline: keystrokeTimeline, style: keystrokeOverlay) {
+            settingsChanged = true
+        }
+        if renderer.updateCaptions(timeline: captionTimeline, style: captionStyle) {
             settingsChanged = true
         }
 
@@ -189,8 +233,13 @@ struct MetalPreviewView: NSViewRepresentable {
             videoOutput.setDelegate(nil, queue: nil)
             coordinator.playerItem?.remove(videoOutput)
         }
+        if let cameraVideoOutput = coordinator.cameraVideoOutput {
+            coordinator.cameraPlayerItem?.remove(cameraVideoOutput)
+        }
         coordinator.videoOutput = nil
         coordinator.playerItem = nil
+        coordinator.cameraVideoOutput = nil
+        coordinator.cameraPlayerItem = nil
         coordinator.renderer = nil
     }
 }

@@ -1,5 +1,6 @@
 import AppKit
 import Observation
+import SharedKit
 import SwiftUI
 
 enum CaptureResultMetrics {
@@ -95,6 +96,7 @@ final class CaptureDelivery {
 }
 
 struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
+    var cardSize: QuickAccessCardSize = .default
     let delivery: CaptureDelivery
     var page: CapturePreviewPage?
     var confirmingDiscard = false
@@ -120,12 +122,21 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
     private let mediaShape = RoundedRectangle(cornerRadius: 7, style: .continuous)
 
     var body: some View {
+        let mediaSize = cardSize.thumbnailSize
+        let panelSize = cardSize.panelSize
         VStack(spacing: 8) {
             media()
-                .frame(width: CaptureResultMetrics.mediaSize.width, height: CaptureResultMetrics.mediaSize.height)
+                .frame(width: mediaSize.width, height: mediaSize.height)
                 .clipShape(mediaShape)
                 .overlay(mediaShape.stroke(Color.primary.opacity(0.12), lineWidth: 0.5))
                 .disabled(delivery.isBusy || confirmingDiscard)
+                .overlay(alignment: .topLeading) {
+                    if cardSize == .small && !confirmingDiscard && !delivery.isBusy {
+                        actions()
+                            .opacity(revealed ? 1 : 0)
+                            .allowsHitTesting(revealed)
+                    }
+                }
                 .overlay(alignment: .topLeading) {
                     if let reason = delivery.failureReason, !confirmingDiscard {
                         Text(reason)
@@ -153,10 +164,12 @@ struct CaptureResultCard<Media: View, Caption: View, Actions: View>: View {
                         closeButton
                     }
                 }
-            footer.frame(height: 34)
+            if cardSize == .default {
+                footer.frame(height: 34)
+            }
         }
         .padding(8)
-        .frame(width: CaptureResultMetrics.panelSize.width, height: CaptureResultMetrics.panelSize.height)
+        .frame(width: panelSize.width, height: panelSize.height)
         .background(.ultraThinMaterial, in: shape)
         .overlay(shape.stroke(Color.primary.opacity(revealed ? 0.14 : 0.08), lineWidth: 0.5))
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: revealed)

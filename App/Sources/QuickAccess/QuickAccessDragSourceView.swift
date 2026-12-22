@@ -126,6 +126,10 @@ final class DragSourceNSView: NSView, NSDraggingSource {
 
     override func mouseDown(with event: NSEvent) {
         cancelPendingDrag()
+        if event.modifierFlags.contains(.control) {
+            super.mouseDown(with: event)
+            return
+        }
         mouseDownEvent = event
         isMouseDown = true
         onPrepareDrag?()

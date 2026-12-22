@@ -19,6 +19,12 @@ struct EditorSettingsPanel: EditorInspectorStyling {
         case url
     }
 
+    /// How many silences the last run cut, shown for a few seconds.
+    @State private var lastSilenceCutCount: Int?
+    @State private var silenceCutRevertTask: Task<Void, Never>?
+    @State private var captionListHeight: CGFloat = 180
+    @FocusState private var focusedCaptionID: UUID?
+
     private enum AutoZoomRunResult: Equatable {
         case idle
         case ranEmpty
@@ -37,13 +43,24 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                         backgroundSection
                         deviceFrameSection
                         cropAndAspectSection
+                        if coordinator.project.cameraVideoURL != nil {
+                            cameraSection
+                        }
+                        exportSection
                     case .effects:
                         timelineEffectsSection
                         cursorSection
+                        if coordinator.hasKeystrokes {
+                            keystrokeSection
+                        }
                     case .audio:
                         AudioSettingsSectionView(coordinator: coordinator)
+                        if coordinator.outputFormat == .mp4 && !coordinator.project.audioTracks.isEmpty {
+                            audioSection
+                        }
                     case .subtitles:
                         SubtitlePanelView(coordinator: coordinator)
+                        captionsSection
                     case .motion:
                         MotionTemplatePickerView(coordinator: coordinator)
                     }
@@ -182,16 +199,19 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                 if coordinator.project.backgroundStyle.enabled {
                     cardDivider
 
-                    settingPickerRow("Style", selection: coordinator.undoableBinding(\.backgroundStyle.colorType)) {
+                    settingPickerRow("Style", selection: coordinator.undoableBinding(\.backgroundStyle.colorType), width: 130) {
                         Text("Solid").tag(BackgroundColorType.solid)
                         Text("Gradient").tag(BackgroundColorType.gradient)
                         Text("Liquid Glass").tag(BackgroundColorType.liquidGlass)
                     }
 
-                    if coordinator.project.backgroundStyle.colorType == .solid {
+                    switch coordinator.project.backgroundStyle.colorType {
+                    case .solid:
                         cardDivider
                         colorPresetRow
-                    } else if coordinator.project.backgroundStyle.colorType == .gradient {
+                    case .gradient:
+                        cardDivider
+                        gradientPresetGrid
                         cardDivider
                         verticalSliderRow(
                             "Angle",
@@ -200,6 +220,16 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                             unit: "°",
                             step: 5
                         )
+                    case .liquidGlass:
+                        EmptyView()
+                    }
+
+                    cardDivider
+
+                    settingPickerRow("Ratio", selection: discreteBinding(\.backgroundStyle.aspectRatio)) {
+                        ForEach(VideoAspectRatio.allCases) { ratio in
+                            Text(LocalizedStringKey(ratio.displayName)).tag(ratio)
+                        }
                     }
 
                     cardDivider
@@ -407,24 +437,65 @@ struct EditorSettingsPanel: EditorInspectorStyling {
     private func colorPresetButton(_ color: CodableColor, label: LocalizedStringKey) -> some View {
         let isSelected = coordinator.project.backgroundStyle.solidColor == color
         return Button {
-            coordinator.recordUndoSnapshot()
-            coordinator.project.backgroundStyle.solidColor = color
+            coordinator.mutateProject { $0.backgroundStyle.solidColor = color }
         } label: {
-            VStack(spacing: 4) {
-                RoundedRectangle(cornerRadius: 4)
-                    .fill(Color(red: color.red, green: color.green, blue: color.blue))
-                    .frame(width: 32, height: 22)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 4)
-                            .strokeBorder(
-                                isSelected ? Color.accentColor : Color.white.opacity(0.15),
-                                lineWidth: isSelected ? 2 : 0.5
-                            )
-                    )
-                Text(label)
-                    .font(.system(size: 9))
-                    .foregroundStyle(isSelected ? .primary : .tertiary)
+            swatchLabel(
+                fill: Color(red: color.red, green: color.green, blue: color.blue),
+                label: label,
+                isSelected: isSelected
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func swatchLabel(
+        fill: some ShapeStyle, label: LocalizedStringKey, isSelected: Bool
+    ) -> some View {
+        VStack(spacing: 4) {
+            RoundedRectangle(cornerRadius: 4)
+                .fill(fill)
+                .frame(width: 32, height: 22)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4)
+                        .strokeBorder(
+                            isSelected ? Color.accentColor : Color.white.opacity(0.15),
+                            lineWidth: isSelected ? 2 : 0.5
+                        )
+                )
+            Text(label)
+                .font(.system(size: 9))
+                .foregroundStyle(isSelected ? .primary : .tertiary)
+        }
+    }
+
+    private var gradientPresetGrid: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
+            ForEach(BackgroundGradientPreset.allCases) { preset in
+                gradientPresetButton(preset)
             }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    private func gradientPresetButton(_ preset: BackgroundGradientPreset) -> some View {
+        let points = BackgroundStyle(gradientAngle: preset.angle).gradientUnitPoints
+        return Button {
+            coordinator.mutateProject {
+                $0.backgroundStyle.gradientFrom = preset.from
+                $0.backgroundStyle.gradientTo = preset.to
+                $0.backgroundStyle.gradientAngle = preset.angle
+            }
+        } label: {
+            swatchLabel(
+                fill: LinearGradient(
+                    colors: [preset.from, preset.to].map { Color(red: $0.red, green: $0.green, blue: $0.blue) },
+                    startPoint: UnitPoint(x: points.start.x, y: points.start.y),
+                    endPoint: UnitPoint(x: points.end.x, y: points.end.y)
+                ),
+                label: LocalizedStringKey(preset.displayName),
+                isSelected: preset.matches(coordinator.project.backgroundStyle)
+            )
         }
         .buttonStyle(.plain)
     }
@@ -473,6 +544,8 @@ struct EditorSettingsPanel: EditorInspectorStyling {
         let panel = NSColorPanel.shared
         panel.showsAlpha = false
         let current = coordinator.project.backgroundStyle.solidColor
+        // Assigning `color` fires the action, which would count as an edit.
+        panel.setTarget(nil)
         panel.color = NSColor(
             srgbRed: CGFloat(current.red),
             green: CGFloat(current.green),
@@ -530,6 +603,17 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                     step: 0.1
                 )
 
+                if coordinator.project.showsCursor {
+                    verticalSliderRow(
+                        "Cursor Size",
+                        value: continuousBinding(\.cursorScale),
+                        range: RecordingProject.cursorScaleRange,
+                        unit: "×",
+                        precision: 1,
+                        step: 0.1
+                    )
+                }
+
                 cardDivider
 
                 settingToggleRow(
@@ -552,12 +636,646 @@ struct EditorSettingsPanel: EditorInspectorStyling {
         }
     }
 
+    // MARK: - Keystroke Section
+
+    private var keystrokeSection: some View {
+        let overlay = coordinator.project.keystrokeOverlay
+        return VStack(alignment: .leading, spacing: 8) {
+            sectionLabel("Keystrokes")
+
+            settingCard {
+                keystrokeToggleRow("Show Keystrokes", isOn: Binding(
+                    get: { coordinator.project.keystrokeOverlay.enabled },
+                    set: { coordinator.setKeystrokeOverlayEnabled($0) }
+                ))
+
+                if overlay.enabled {
+                    cardDivider
+
+                    keystrokeToggleRow(
+                        "Shortcuts Only",
+                        subtext: "Hide regular typing, show modifier shortcuts only.",
+                        isOn: Binding(
+                            get: { coordinator.project.keystrokeOverlay.shortcutsOnly },
+                            set: { coordinator.setKeystrokeShortcutsOnly($0) }
+                        )
+                    )
+
+                    cardDivider
+
+                    settingPickerRow("Position", selection: Binding(
+                        get: { coordinator.project.keystrokeOverlay.position },
+                        set: { coordinator.setKeystrokePosition($0) }
+                    ), width: 146) {
+                        Text("Bottom Center").tag(KeystrokeOverlayPosition.bottomCenter)
+                        Text("Bottom Left").tag(KeystrokeOverlayPosition.bottomLeft)
+                        Text("Bottom Right").tag(KeystrokeOverlayPosition.bottomRight)
+                        Text("Top Center").tag(KeystrokeOverlayPosition.topCenter)
+                    }
+
+                    cardDivider
+
+                    settingPickerRow("Size", selection: Binding(
+                        get: { coordinator.project.keystrokeOverlay.size },
+                        set: { coordinator.setKeystrokeSize($0) }
+                    ), width: 146) {
+                        Text("Small").tag(KeystrokeOverlaySize.small)
+                        Text("Medium").tag(KeystrokeOverlaySize.medium)
+                        Text("Large").tag(KeystrokeOverlaySize.large)
+                    }
+
+                    cardDivider
+
+                    settingPickerRow("Style", selection: Binding(
+                        get: { coordinator.project.keystrokeOverlay.appearance },
+                        set: { coordinator.setKeystrokeAppearance($0) }
+                    ), width: 146) {
+                        Text("Dark").tag(KeystrokeOverlayAppearance.dark)
+                        Text("Light").tag(KeystrokeOverlayAppearance.light)
+                        Text("Accent").tag(KeystrokeOverlayAppearance.accent)
+                    }
+                }
+            }
+            .animation(.easeInOut(duration: 0.2), value: overlay.enabled)
+            .disabled(coordinator.isExporting)
+        }
+    }
+
+    private func keystrokeToggleRow(
+        _ label: LocalizedStringKey, subtext: LocalizedStringKey? = nil, isOn: Binding<Bool>
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .center) {
+                Text(label)
+                    .font(.system(size: 13))
+                Spacer()
+                Toggle(isOn: isOn) { Text(label) }
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+            }
+
+            if let subtext {
+                Text(subtext)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    // MARK: - Camera Section
+
+    private var cameraSection: some View {
+        let overlay = coordinator.project.cameraOverlay
+        return VStack(alignment: .leading, spacing: 8) {
+            sectionLabel("Camera")
+
+            settingCard {
+                settingToggleRow("Show Camera", isOn: discreteBinding(\.cameraOverlay.enabled))
+
+                if overlay.enabled {
+                    cardDivider
+
+                    settingPickerRow("Position", selection: discreteBinding(\.cameraOverlay.position), width: 130) {
+                        Text("Top Left").tag(CameraOverlayPosition.topLeft)
+                        Text("Top Right").tag(CameraOverlayPosition.topRight)
+                        Text("Bottom Left").tag(CameraOverlayPosition.bottomLeft)
+                        Text("Bottom Right").tag(CameraOverlayPosition.bottomRight)
+                    }
+
+                    cardDivider
+
+                    settingPickerRow("Shape", selection: discreteBinding(\.cameraOverlay.shape), width: 130) {
+                        Text("Rounded").tag(CameraOverlayShape.roundedRect)
+                        Text("Circle").tag(CameraOverlayShape.circle)
+                        Text("Square").tag(CameraOverlayShape.square)
+                    }
+
+                    cardDivider
+
+                    verticalSliderRow(
+                        "Size",
+                        value: continuousBinding(\.cameraOverlay.sizePercent),
+                        range: 10...40,
+                        unit: "%"
+                    )
+
+                    if overlay.shape == .roundedRect {
+                        verticalSliderRow(
+                            "Corner Radius",
+                            value: continuousBinding(\.cameraOverlay.cornerRadius),
+                            range: CameraOverlayStyle.cornerRadiusRange,
+                            unit: "px"
+                        )
+                    }
+
+                    cardDivider
+
+                    settingToggleRow("Mirror", isOn: discreteBinding(\.cameraOverlay.mirrored))
+
+                    cardDivider
+
+                    settingToggleRow("Shadow", isOn: discreteBinding(\.cameraOverlay.shadowEnabled))
+
+                    cardDivider
+
+                    settingToggleRow("Shrink on Zoom", isOn: discreteBinding(\.cameraOverlay.shrinkOnZoom))
+                }
+            }
+            .animation(.easeInOut(duration: 0.2), value: overlay.enabled)
+            .animation(.easeInOut(duration: 0.15), value: overlay.shape)
+        }
+    }
+
+    // MARK: - Audio Section
+
+    private var audioSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionLabel("Audio")
+
+            settingCard {
+                ForEach(coordinator.project.audioTracks) { track in
+                    if track.id != coordinator.project.audioTracks.first?.id {
+                        cardDivider
+                    }
+                    audioTrackRow(track)
+                }
+                if coordinator.hasAudio {
+                    cardDivider
+                    normalizeAudioRow
+                    cardDivider
+                    cutSilencesRow
+                }
+            }
+            .disabled(coordinator.isExporting)
+        }
+    }
+
+    private var normalizeAudioRow: some View {
+        let isEnabled = !coordinator.project.isAllAudioMuted && !coordinator.isExporting
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .center) {
+                Text("Normalize Audio")
+                    .font(.system(size: 13))
+                Spacer()
+                Toggle(isOn: Binding(
+                    get: { coordinator.project.normalizeAudio },
+                    set: { coordinator.setNormalizeAudio($0) }
+                )) {
+                    Text("Normalize Audio")
+                }
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .accessibilityLabel(Text("Normalize Audio"))
+            }
+
+            Text(normalizeAudioSubtext)
+                .font(.system(size: 11))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .disabled(!isEnabled)
+        .opacity(isEnabled ? 1.0 : 0.4)
+    }
+
+    private var normalizeAudioSubtext: String {
+        guard coordinator.project.normalizeAudio, !coordinator.project.isAllAudioMuted else {
+            return String(localized: "Balances volume to -16 dBFS without clipping.")
+        }
+        if coordinator.isAnalyzingNormalization { return String(localized: "Analyzing audio loudness…") }
+        let plan = coordinator.normalizationPlan
+        guard !plan.isIdentity else { return String(localized: "Already balanced") }
+        let gain = plan.gainDecibels.formatted(.number.precision(.fractionLength(1)).sign(strategy: .always()))
+        return String(localized: "Balanced (\(gain) dB, peak-limited)")
+    }
+
+    private var cutSilencesRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .center) {
+                Text("Cut Silences")
+                    .font(.system(size: 13))
+                Spacer()
+                cutSilencesButton
+            }
+
+            Text(cutSilencesSubtext)
+                .font(.system(size: 11))
+                .foregroundStyle(.tertiary)
+                .animation(.easeInOut(duration: 0.2), value: lastSilenceCutCount)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    private var cutSilencesSubtext: String {
+        switch lastSilenceCutCount {
+        case nil: String(localized: "Removes silences longer than 1 second.")
+        case 0?: String(localized: "No long silences found")
+        case let count?: String(localized: "Silences cut: \(count)")
+        }
+    }
+
+    private var cutSilencesButton: some View {
+        let isEnabled = !coordinator.isDetectingSilences && !coordinator.project.isAllAudioMuted
+        return Button {
+            silenceCutRevertTask?.cancel()
+            silenceCutRevertTask = Task {
+                lastSilenceCutCount = nil
+                let count = await coordinator.cutSilences()
+                guard !Task.isCancelled else { return }
+                lastSilenceCutCount = count
+                try? await Task.sleep(for: .seconds(3))
+                guard !Task.isCancelled else { return }
+                lastSilenceCutCount = nil
+            }
+        } label: {
+            HStack(spacing: 4) {
+                if coordinator.isDetectingSilences {
+                    ProgressView()
+                        .controlSize(.mini)
+                } else {
+                    Image(systemName: "waveform.badge.minus")
+                        .font(.system(size: 10))
+                }
+                Text("Cut")
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .foregroundStyle(Color.orange.opacity(0.9))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Color.orange.opacity(0.12))
+            .clipShape(RoundedRectangle(cornerRadius: 5))
+            .overlay(
+                RoundedRectangle(cornerRadius: 5)
+                    .strokeBorder(Color.orange.opacity(0.25), lineWidth: 0.5)
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("Cut Silences"))
+        .disabled(!isEnabled)
+        .opacity(isEnabled ? 1.0 : 0.4)
+    }
+
+    private func audioTrackRow(_ track: AudioTrackMix) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: audioTrackIcon(track))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 18)
+                    .accessibilityHidden(true)
+                audioTrackName(track)
+                    .font(.system(size: 13))
+                    .lineLimit(1)
+                Spacer()
+                Group {
+                    if track.isMuted {
+                        Text("Muted")
+                    } else {
+                        Text(verbatim: "\(Int((track.volume * 100).rounded()))%")
+                    }
+                }
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .foregroundStyle(.tertiary)
+
+                Button {
+                    coordinator.setAudioTrackMuted(id: track.id, isMuted: !track.isMuted)
+                } label: {
+                    Image(systemName: track.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        .font(.system(size: 11))
+                        .frame(width: 22, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(track.isMuted ? Color.red : Color.secondary)
+                .help(track.isMuted ? "Unmute" : "Mute")
+                .accessibilityLabel(track.isMuted ? Text("Unmute") : Text("Mute"))
+            }
+
+            Slider(
+                value: Binding(
+                    get: { coordinator.project.audioTracks.first { $0.id == track.id }?.volume ?? 1 },
+                    set: { coordinator.setAudioTrackVolume(id: track.id, volume: $0) }
+                ),
+                in: 0...1,
+                step: 0.05,
+                onEditingChanged: sliderEditingChanged
+            )
+            .controlSize(.small)
+            .disabled(track.isMuted)
+            .opacity(track.isMuted ? 0.45 : 1)
+            .accessibilityLabel(audioTrackName(track))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    private func audioTrackName(_ track: AudioTrackMix) -> Text {
+        switch track.label {
+        case "System Audio": Text("System Audio")
+        case "Microphone": Text("Microphone")
+        case "Audio": Text("Audio")
+        default: Text(verbatim: track.label)
+        }
+    }
+
+    private func audioTrackIcon(_ track: AudioTrackMix) -> String {
+        switch track.label {
+        case "System Audio": track.isMuted ? "speaker.slash" : "speaker.wave.2"
+        case "Microphone": track.isMuted ? "mic.slash" : "mic"
+        default: track.isMuted ? "waveform.slash" : "waveform"
+        }
+    }
+
+    // MARK: - Captions Section
+
+    private var captionsSection: some View {
+        let style = coordinator.project.captionStyle
+        let hasCaptions = !coordinator.project.captions.isEmpty
+        return VStack(alignment: .leading, spacing: 8) {
+            sectionLabel("Captions")
+
+            settingCard {
+                VStack(alignment: .leading, spacing: 8) {
+                    // Some languages need more room than a single row has.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) { captionSourceButtons }
+                        VStack(alignment: .leading, spacing: 8) { captionSourceButtons }
+                    }
+                    if hasCaptions {
+                        Button("Export SRT…") { coordinator.presentExportSubtitlesPanel() }
+                    }
+                    if let message = coordinator.captionStatusMessage {
+                        Text(verbatim: message)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .controlSize(.small)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+
+                if hasCaptions {
+                    cardDivider
+
+                    keystrokeToggleRow("Show Captions", isOn: Binding(
+                        get: { coordinator.project.captionStyle.enabled },
+                        set: { coordinator.setCaptionsEnabled($0) }
+                    ))
+
+                    if style.enabled {
+                        cardDivider
+                        captionStyleRows
+                    }
+
+                    cardDivider
+                    captionList
+                }
+            }
+            .animation(.easeInOut(duration: 0.2), value: style.enabled)
+            .disabled(coordinator.isExporting)
+        }
+        .onChange(of: focusedCaptionID) { _, id in
+            // Typing in one caption is a single undo step.
+            if id == nil { coordinator.endEditTransaction() }
+        }
+    }
+
+    @ViewBuilder
+    private var captionSourceButtons: some View {
+        Button {
+            Task { await coordinator.generateCaptions() }
+        } label: {
+            HStack(spacing: 4) {
+                if coordinator.isGeneratingCaptions {
+                    ProgressView()
+                        .controlSize(.mini)
+                } else {
+                    Image(systemName: "captions.bubble")
+                }
+                Text("Auto-Generate")
+            }
+            .fixedSize()
+        }
+        .disabled(!coordinator.canGenerateCaptions)
+
+        Button { coordinator.presentImportSubtitlesPanel() } label: {
+            Text("Import…").fixedSize()
+        }
+        .disabled(coordinator.isGeneratingCaptions)
+    }
+
+    @ViewBuilder
+    private var captionStyleRows: some View {
+        settingPickerRow("Position", selection: Binding(
+            get: { coordinator.project.captionStyle.position },
+            set: { coordinator.setCaptionPosition($0) }
+        ), width: 146) {
+            Text("Bottom").tag(CaptionPosition.bottom)
+            Text("Top").tag(CaptionPosition.top)
+        }
+
+        cardDivider
+
+        settingPickerRow("Size", selection: Binding(
+            get: { coordinator.project.captionStyle.size },
+            set: { coordinator.setCaptionSize($0) }
+        ), width: 146) {
+            Text("Small").tag(CaptionSize.small)
+            Text("Medium").tag(CaptionSize.medium)
+            Text("Large").tag(CaptionSize.large)
+        }
+
+        cardDivider
+
+        settingPickerRow("Style", selection: Binding(
+            get: { coordinator.project.captionStyle.appearance },
+            set: { coordinator.setCaptionAppearance($0) }
+        ), width: 146) {
+            Text("Pill").tag(CaptionAppearance.pill)
+            Text("Outline").tag(CaptionAppearance.outline)
+            Text("Light").tag(CaptionAppearance.light)
+        }
+    }
+
+    private var captionList: some View {
+        let speedMap = coordinator.project.speedMap
+        return VStack(spacing: 6) {
+            HStack {
+                Text("\(coordinator.project.captions.count) cues")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+                Spacer()
+                Button("Clear") { coordinator.clearCaptions() }
+                    .controlSize(.small)
+            }
+
+            ScrollView {
+                LazyVStack(spacing: 6) {
+                    ForEach(coordinator.project.captions) { cue in
+                        captionRow(cue, time: speedMap.effectiveTime(forSourceTime: cue.startTime))
+                    }
+                }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { captionListHeight = $0 }
+            }
+            .frame(height: min(180, captionListHeight))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    /// - Parameter time: When the caption starts in the edited recording, as the playhead shows it.
+    private func captionRow(_ cue: CaptionCue, time: TimeInterval) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Button {
+                focusedCaptionID = nil
+                // Just past the start, as seeking rounds down to 1/600 s.
+                coordinator.seek(to: cue.startTime + 0.002)
+            } label: {
+                Text(verbatim: coordinator.formatTime(time))
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 3)
+                    .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 4))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .help("Go to Caption")
+            .accessibilityHint(Text("Go to Caption"))
+
+            TextField("Caption", text: Binding(
+                get: { cue.text },
+                set: { text in
+                    guard text != cue.text else { return }
+                    coordinator.beginEditTransaction(for: .captionText(cue.id))
+                    coordinator.updateCaptionText(id: cue.id, text: text)
+                }
+            ), axis: .vertical)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12))
+                .lineLimit(1...5)
+                .focused($focusedCaptionID, equals: cue.id)
+                .onSubmit { focusedCaptionID = nil }
+                .onExitCommand { focusedCaptionID = nil }
+
+            Button {
+                focusedCaptionID = nil
+                coordinator.deleteCaption(id: cue.id)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Delete Caption")
+            .accessibilityLabel(Text("Delete Caption"))
+        }
+    }
+
+    // MARK: - Export Section
+
+    private var exportSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            sectionLabel("Export")
+
+            settingCard {
+                settingPickerRow("Quality", selection: $coordinator.exportQuality, width: 130) {
+                    Text("Maximum").tag(ExportQuality.maximum)
+                    Text("Social").tag(ExportQuality.social)
+                    Text("Web").tag(ExportQuality.web)
+                }
+
+                if coordinator.outputFormat == .mp4 {
+                    cardDivider
+
+                    settingPickerRow("Codec", selection: $coordinator.videoCodec, width: 130) {
+                        ForEach(VideoCodec.allCases, id: \.self) { codec in
+                            Text(verbatim: codec.displayName).tag(codec)
+                        }
+                    }
+                }
+
+                cardDivider
+
+                HStack {
+                    Text("Estimated Size")
+                        .font(.system(size: 13))
+                    Spacer()
+                    Text(verbatim: coordinator.estimatedExportSizeText)
+                        .font(.system(size: 12, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+
+                cardDivider
+
+                HStack {
+                    if let status = coordinator.projectSaveStatusText {
+                        Text(verbatim: status)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button(action: { coordinator.presentSaveProjectPanel() }) {
+                        Label("Save Project…", systemImage: "folder.badge.plus")
+                    }
+                    .controlSize(.small)
+                    .fixedSize()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+            }
+            .disabled(coordinator.isExporting)
+        }
+    }
+
+    // MARK: - Undoable Bindings
+
+    /// Every change is its own undo step.
+    private func discreteBinding<Value>(
+        _ keyPath: WritableKeyPath<RecordingProject, Value> & Sendable
+    ) -> Binding<Value> {
+        Binding(
+            get: { coordinator.project[keyPath: keyPath] },
+            set: { value in coordinator.mutateProject { $0[keyPath: keyPath] = value } }
+        )
+    }
+
+    /// Changes made during one slider drag share an undo step.
+    private func continuousBinding<Value>(
+        _ keyPath: WritableKeyPath<RecordingProject, Value> & Sendable
+    ) -> Binding<Value> {
+        Binding(
+            get: { coordinator.project[keyPath: keyPath] },
+            set: { value in coordinator.updateProject { $0[keyPath: keyPath] = value } }
+        )
+    }
+
+    private func sliderEditingChanged(_ isEditing: Bool) {
+        if isEditing {
+            coordinator.beginEditTransaction()
+        } else {
+            coordinator.endEditTransaction()
+        }
+    }
+
+    // MARK: - Smoothing Preset
+
     private var smoothingPresetBinding: Binding<CursorSmoothingPreset> {
         Binding(
             get: { coordinator.project.cursorSmoothing.preset },
             set: { preset in
-                coordinator.recordUndoSnapshot()
-                coordinator.project.cursorSmoothing = preset.config
+                coordinator.mutateProject { $0.cursorSmoothing = preset.config }
             }
         )
     }
@@ -568,6 +1286,15 @@ struct EditorSettingsPanel: EditorInspectorStyling {
 
             settingCard {
                 autoZoomRow
+
+                cardDivider
+
+                settingPickerRow("Motion Blur", selection: discreteBinding(\.motionBlur)) {
+                    Text("Off").tag(MotionBlurLevel.off)
+                    Text("Low").tag(MotionBlurLevel.low)
+                    Text("Medium").tag(MotionBlurLevel.medium)
+                    Text("High").tag(MotionBlurLevel.high)
+                }
 
                 cardDivider
 
@@ -647,7 +1374,7 @@ struct EditorSettingsPanel: EditorInspectorStyling {
             Button { coordinator.addCut(at: coordinator.currentTime) } label: {
                 Label("Cut", systemImage: "scissors")
             }
-            Button { coordinator.addSpeedSegment(at: coordinator.currentTime) } label: {
+            Button { coordinator.addSpeedSegment(at: coordinator.currentTime, rate: 2.0) } label: {
                 Label(coordinator.recordingText("Speed (2x)"), systemImage: "gauge.with.needle")
             }
             Button { coordinator.addFreezeFrame(at: coordinator.currentTime) } label: {
@@ -791,7 +1518,6 @@ struct EditorSettingsPanel: EditorInspectorStyling {
                 precision: 0,
                 step: 1
             )
-
         case .spotlight(let payload):
             verticalSliderRow(
                 "Dim Opacity",
@@ -913,6 +1639,30 @@ struct EditorSettingsPanel: EditorInspectorStyling {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
+
+        case .speed(let payload):
+            settingPickerRow("Speed", selection: speedRateBinding(for: segment.id)) {
+                ForEach(speedRates(including: payload.rate), id: \.self) { rate in
+                    Text(verbatim: SpeedEffectPayload(rate: rate).formattedRate).tag(rate)
+                }
+            }
+
+            if coordinator.outputFormat == .mp4 && coordinator.hasAudio {
+                settingToggleRow("Mute Audio", isOn: speedMuteBinding(for: segment.id))
+            }
+
+            HStack {
+                Text("Duration")
+                    .font(.system(size: 13))
+                Spacer()
+                Text(verbatim: String(
+                    format: "%.1fs → %.1fs", segment.duration, segment.duration / payload.clampedRate
+                ))
+                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
         }
     }
 
@@ -1052,6 +1802,31 @@ struct EditorSettingsPanel: EditorInspectorStyling {
         )
     }
 
+    /// A project may hold a rate that isn't one of the presets.
+    private func speedRates(including rate: Double) -> [Double] {
+        Set(SpeedEffectPayload.ratePresets + [rate]).sorted()
+    }
+
+    private func speedPayload(for id: UUID) -> SpeedEffectPayload {
+        guard let segment = coordinator.project.effectSegments.first(where: { $0.id == id }),
+              case .speed(let payload) = segment.payload else { return SpeedEffectPayload() }
+        return payload
+    }
+
+    private func speedRateBinding(for id: UUID) -> Binding<Double> {
+        Binding(
+            get: { speedPayload(for: id).rate },
+            set: { coordinator.updateSpeedRate(id: id, rate: $0) }
+        )
+    }
+
+    private func speedMuteBinding(for id: UUID) -> Binding<Bool> {
+        Binding(
+            get: { speedPayload(for: id).muteAudio },
+            set: { coordinator.updateSpeedMuteAudio(id: id, muteAudio: $0) }
+        )
+    }
+
     // MARK: - Reusable Components
 
     private func settingToggleRow(_ label: String, isOn: Binding<Bool>) -> some View {
@@ -1111,15 +1886,24 @@ struct EditorSettingsPanel: EditorInspectorStyling {
     private func settingPickerRow<SelectionValue: Hashable, Content: View>(
         _ label: String,
         selection: Binding<SelectionValue>,
+        width: CGFloat = 110,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        inspectorPicker(inspectorLabel(label), width: 124) {
+        inspectorPicker(inspectorLabel(label), width: max(124, width)) {
             Picker("", selection: selection) {
                 content()
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
+    }
+}
+
+private extension CameraOverlayStyle {
+    /// Rounded, so that a whole percentage is never displayed as the one below it.
+    var sizePercent: Double {
+        get { (sizeFraction * 100).rounded() }
+        set { sizeFraction = newValue / 100 }
     }
 }
 
@@ -1141,6 +1925,7 @@ final class ColorPanelBridge: NSObject {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.coordinator?.commitUndoGroup(owner: .backgroundSolidColorPanel)
+                self?.coordinator?.endEditTransaction()
             }
         }
     }

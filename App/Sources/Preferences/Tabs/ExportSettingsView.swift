@@ -43,6 +43,19 @@ struct ExportSettingsView: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     SettingRow(
+                        label: "Video Codec",
+                        sublabel: "HEVC creates smaller files; H.264 is most compatible",
+                        showDivider: true
+                    ) {
+                        Picker("", selection: $viewModel.videoExportCodec) {
+                            ForEach(VideoCodec.allCases, id: \.self) { codec in
+                                Text(verbatim: codec.displayName).tag(codec)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .frame(width: 140)
+                    }
+                    SettingRow(
                         label: "Screenshot Format",
                         sublabel: "HEIC produces the smallest files; PNG is lossless",
                         showDivider: true

@@ -289,6 +289,7 @@ struct AnnotationCanvasView: NSViewRepresentable {
     let currentTool: AnnotationTool
     let currentStyle: AnnotationKit.StrokeStyle
     let redactionMode: RedactionMode
+    let loupeMagnification: CGFloat
     /// Font size for the text tool / active inline edit. Bound to the
     /// font-size slider in SwiftUI.
     let textFontSize: CGFloat
@@ -340,7 +341,7 @@ struct AnnotationCanvasView: NSViewRepresentable {
     /// another tool or presses Esc.
     static let stickyTools: Set<AnnotationTool> = [
         .arrow, .line, .rectangle, .ellipse, .text, .pixelate,
-        .counter, .freehand, .highlighter, .spotlight
+        .counter, .freehand, .highlighter, .spotlight, .loupe
     ]
 
     func makeNSView(context: Context) -> AnnotationCanvasNSView {
@@ -350,6 +351,7 @@ struct AnnotationCanvasView: NSViewRepresentable {
         view.currentTool = currentTool
         view.currentStyle = currentStyle
         view.redactionMode = redactionMode
+        view.loupeMagnification = loupeMagnification
         view.currentTextFontSize = textFontSize
         view.currentTextFillColor = textFillColor
         view.currentTextOutlineColor = textOutlineColor
@@ -409,6 +411,9 @@ struct AnnotationCanvasView: NSViewRepresentable {
         if nsView.redactionMode != redactionMode {
             nsView.redactionMode = redactionMode
         }
+        if nsView.loupeMagnification != loupeMagnification {
+            nsView.loupeMagnification = loupeMagnification
+        }
         if nsView.currentTextFontSize != textFontSize {
             nsView.currentTextFontSize = textFontSize
         }
@@ -435,7 +440,6 @@ struct AnnotationCanvasView: NSViewRepresentable {
         if nsView.isAdjustingStyle != isAdjustingStyle {
             nsView.isAdjustingStyle = isAdjustingStyle
         }
-
         nsView.onDocumentChanged = { onDocumentChanged?() }
         nsView.onObjectCreated = {
             if !Self.stickyTools.contains(currentTool) {

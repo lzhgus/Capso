@@ -11,12 +11,22 @@ public enum ImageUtilities {
         nsImage.cgImage(forProposedRect: nil, context: nil, hints: nil)
     }
 
-    public static func pngData(from cgImage: CGImage) -> Data? {
-        encodeImageIO(cgImage, type: .png)
+    public static func pngData(from cgImage: CGImage, pixelScale: CGFloat = 1) -> Data? {
+        let properties = ImagePixelScale.dpiProperties(for: pixelScale)
+        return encodeImageIO(
+            cgImage,
+            type: .png,
+            properties: properties.isEmpty ? nil : properties as CFDictionary
+        )
     }
 
-    public static func tiffData(from cgImage: CGImage) -> Data? {
-        encodeImageIO(cgImage, type: .tiff)
+    public static func tiffData(from cgImage: CGImage, pixelScale: CGFloat = 1) -> Data? {
+        let properties = ImagePixelScale.dpiProperties(for: pixelScale)
+        return encodeImageIO(
+            cgImage,
+            type: .tiff,
+            properties: properties.isEmpty ? nil : properties as CFDictionary
+        )
     }
 
     /// Copies an explicitly encoded image to the pasteboard.
@@ -28,23 +38,27 @@ public enum ImageUtilities {
         _ cgImage: CGImage,
         format: ScreenshotClipboardFormat,
         jpegQuality: Double = 0.85,
+        pixelScale: CGFloat = 1,
         pasteboard: NSPasteboard = .general
     ) -> Bool {
         guard let payload = ScreenshotClipboard.prepareImagePayload(
             from: cgImage,
             format: format,
-            jpegQuality: jpegQuality
+            jpegQuality: jpegQuality,
+            pixelScale: pixelScale
         ) else {
             return false
         }
         return ScreenshotClipboard.writePreparedPayloadUnisolated(payload, to: pasteboard)
     }
 
-    public static func jpegData(from cgImage: CGImage, quality: Double = 0.85) -> Data? {
-        encodeImageIO(
+    public static func jpegData(from cgImage: CGImage, quality: Double = 0.85, pixelScale: CGFloat = 1) -> Data? {
+        var properties = ImagePixelScale.dpiProperties(for: pixelScale)
+        properties[kCGImageDestinationLossyCompressionQuality] = quality
+        return encodeImageIO(
             cgImage,
             type: .jpeg,
-            properties: [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary
+            properties: properties as CFDictionary
         )
     }
 

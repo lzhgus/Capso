@@ -4,7 +4,7 @@ import EffectsKit
 import ImageIO
 import Observation
 import os
-import RecordingKit
+@testable import RecordingKit
 import CaptureKit
 import KeyboardShortcuts
 import SharedKit
@@ -947,6 +947,101 @@ final class SmartCaptureTests: XCTestCase {
         XCTAssertNotNil(editor.cursorOverlayProvider)
         XCTAssertTrue(editor.shouldRenderCursorOverlay)
         XCTAssertTrue(editor.needsRecordingSave)
+    }
+
+    func testDiscardAndRestartPreservesTelemetrySnapshotOnFailedRestart() async throws {
+        let suite = "RecordingDiscardRestartSidecars.\(UUID().uuidString)"
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        settings.showCountdown = false
+        settings.showCursor = true
+        settings.showKeyPressesWhileRecording = false
+        settings.hideDesktopIconsWhileRecording = false
+        let source = try EditorVideoFixture.make()
+        let recording = RecordingCoordinator(settings: settings)
+        defer {
+            recording.editorWindow?.close()
+            recording.hideRecordingUIForTesting()
+            UserDefaults.standard.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: source)
+        }
+
+        let request = RecordingRequest(
+            profile: settings.recordingProfile(for: .mp4), completion: .edit,
+            cameraEnabled: false, cameraDeviceID: nil, micEnabled: false,
+            microphoneDeviceID: nil, systemAudioEnabled: false
+        )
+        let telemetry = CursorTelemetry(recordingRect: CGRect(x: 0, y: 0, width: 160, height: 120))
+        telemetry.start()
+        defer { telemetry.stop() }
+        telemetry.recordKeystroke(label: "⌘K", isCommand: true)
+        recording.cursorTelemetryForTesting = telemetry
+
+        let result = RecordingResult(fileURL: source, duration: 0.4, format: .video, size: CGSize(width: 160, height: 120))
+        recording.stopRecorderForTesting = { result }
+        recording.startRecorderForTesting = { _, _ in throw RecordingError.writerFailedToStart }
+
+        recording.executeConfirmedDiscard(.restart, request: request)
+
+        for _ in 0..<150 where recording.editorCoordinator == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let editor = try XCTUnwrap(recording.editorCoordinator)
+        let restoredTelemetryURL = try XCTUnwrap(
+            editor.project.cursorTelemetryURL,
+            "Failed restart must restore captured cursor/keystroke telemetry instead of discarding it"
+        )
+        defer { try? FileManager.default.removeItem(at: restoredTelemetryURL) }
+        let loaded = try CursorTelemetry.load(from: restoredTelemetryURL)
+        XCTAssertEqual(loaded.keystrokes?.map(\.label), ["⌘K"])
+    }
+
+    func testRecoverInterruptedRecordingWithSidecarsReopensEditorWithoutDeletingSidecars() async throws {
+        let suite = "InterruptedRecoverySidecars.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+
+        let settings = AppSettings(defaults: defaults)
+        let source = try EditorVideoFixture.make()
+        let camera = try EditorVideoFixture.make()
+        let telemetryURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-recovered-telemetry-\(UUID().uuidString).cursor.json")
+        let track = CursorTelemetryData(
+            recordingAreaWidth: 160,
+            recordingAreaHeight: 120,
+            events: [CursorEvent(timestamp: 0.1, x: 0.5, y: 0.5, type: .move)],
+            keystrokes: [KeystrokeEvent(timestamp: 0.2, label: "⌘S", isCommand: true)]
+        )
+        try CursorTelemetry.save(track, to: telemetryURL)
+
+        InterruptedRecording.mark(
+            source,
+            cursorTelemetryURL: telemetryURL,
+            cameraVideoURL: camera,
+            showsCursor: true,
+            recordingAreaSize: CGSize(width: 160, height: 120),
+            defaults: defaults
+        )
+
+        let recording = RecordingCoordinator(settings: settings)
+        defer {
+            recording.editorWindow?.close()
+            try? FileManager.default.removeItem(at: source)
+            try? FileManager.default.removeItem(at: camera)
+            try? FileManager.default.removeItem(at: telemetryURL)
+        }
+
+        recording.recoverInterruptedRecording(defaults: defaults)
+
+        for _ in 0..<150 where recording.editorCoordinator == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let editor = try XCTUnwrap(recording.editorCoordinator)
+        XCTAssertEqual(editor.project.sourceVideoURL, source)
+        XCTAssertEqual(editor.project.cursorTelemetryURL, telemetryURL)
+        XCTAssertEqual(editor.project.cameraVideoURL, camera)
+        XCTAssertTrue(editor.project.cameraOverlay.enabled)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: telemetryURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: camera.path))
     }
 
     func testRestoredPreviewKeepsItsDisplayWhenANewSelectionStarts() async throws {

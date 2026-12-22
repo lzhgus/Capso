@@ -37,6 +37,7 @@ struct RecordingEditorView: View {
 
                 VStack(spacing: 8) {
                     EditorPlaybackControls(coordinator: coordinator)
+                        .frame(height: 32)
                     EditorTimelineView(coordinator: coordinator)
                 }
                 .padding(.horizontal, 16)
@@ -134,6 +135,12 @@ struct RecordingEditorView: View {
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 }
+
+                Button("Cancel") {
+                    coordinator.cancelExport()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 16)
