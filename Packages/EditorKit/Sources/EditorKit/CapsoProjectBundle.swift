@@ -162,6 +162,16 @@ public enum CapsoProjectBundle {
         }
         manifest.project.cursorTelemetryURL = manifest.cursorTelemetryFileName.flatMap(existingFile)
         manifest.project.cameraVideoURL = manifest.cameraFileName.flatMap(existingFile)
+        for index in manifest.project.effectSegments.indices {
+            guard case .sticker(var payload) = manifest.project.effectSegments[index].payload,
+                  let storedPath = payload.customImagePath?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !storedPath.isEmpty,
+                  isPlainFileName(storedPath) else {
+                continue
+            }
+            payload.customImagePath = existingFile(named: storedPath)?.path
+            manifest.project.effectSegments[index].payload = .sticker(payload)
+        }
         return manifest
     }
 
@@ -191,6 +201,27 @@ public enum CapsoProjectBundle {
                 ? camera.lastPathComponent
                 : try copyCamera(camera, into: directory)
         }
+        // Copy custom sticker images into the package and rewrite their paths to plain file names
+        // so moving the bundle to another folder or Mac preserves custom stickers.
+        for index in stored.project.effectSegments.indices {
+            guard case .sticker(var payload) = stored.project.effectSegments[index].payload,
+                  let rawPath = payload.customImagePath?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !rawPath.isEmpty else {
+                continue
+            }
+            let sourceURL = URL(fileURLWithPath: rawPath)
+            let ext = sourceURL.pathExtension.isEmpty ? "png" : sourceURL.pathExtension.lowercased()
+            let bundledName = "sticker-\(stored.project.effectSegments[index].id.uuidString).\(ext)"
+            if FileManager.default.isReadableFile(atPath: sourceURL.path) {
+                let fileName = isFile(sourceURL, directlyInside: directory)
+                    ? sourceURL.lastPathComponent
+                    : try copyAsset(sourceURL, named: bundledName, into: directory)
+                payload.customImagePath = fileName
+            } else if fileExists(directory.appendingPathComponent(bundledName)) {
+                payload.customImagePath = bundledName
+            }
+            stored.project.effectSegments[index].payload = .sticker(payload)
+        }
         // The package may be shared, so it must not carry this Mac's paths.
         stored.project.sourceVideoURL = relativeURL(mediaFileName)
         stored.project.cursorTelemetryURL = stored.cursorTelemetryFileName.map(relativeURL)
@@ -198,14 +229,18 @@ public enum CapsoProjectBundle {
         try saveManifest(stored, to: directory.appendingPathComponent(manifestFileName))
     }
 
-    /// Copies under a temporary name first, so a failed copy leaves an existing camera video intact.
+    /// Copies under a temporary name first, so a failed copy leaves an existing asset intact.
     private static func copyCamera(_ camera: URL, into directory: URL) throws -> String {
-        let fm = FileManager.default
         let fileName = "camera.\(camera.pathExtension.isEmpty ? "mov" : camera.pathExtension)"
+        return try copyAsset(camera, named: fileName, into: directory)
+    }
+
+    private static func copyAsset(_ source: URL, named fileName: String, into directory: URL) throws -> String {
+        let fm = FileManager.default
         let destination = directory.appendingPathComponent(fileName)
-        let staged = directory.appendingPathComponent(".camera-\(UUID().uuidString)")
+        let staged = directory.appendingPathComponent(".\(fileName)-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: staged) }
-        try fm.copyItem(at: camera.resolvingSymlinksInPath(), to: staged)
+        try fm.copyItem(at: source.resolvingSymlinksInPath(), to: staged)
         if fileExists(destination) {
             _ = try fm.replaceItemAt(destination, withItemAt: staged)
         } else {

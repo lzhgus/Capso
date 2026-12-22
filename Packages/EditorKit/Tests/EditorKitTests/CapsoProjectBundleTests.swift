@@ -330,4 +330,52 @@ final class CapsoProjectBundleTests {
             try CapsoProjectBundle.loadBundle(at: bundle)
         }
     }
+
+    @Test("Custom sticker images are copied into project bundles and rebound when moved")
+    func customStickerImagesMoveWithBundle() throws {
+        let externalSticker = root.appendingPathComponent("logo.png")
+        let stickerBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        try stickerBytes.write(to: externalSticker)
+
+        var manifest = makeManifest()
+        let segmentID = UUID()
+        manifest.project.effectSegments = [
+            RecordingEffectSegment(
+                id: segmentID,
+                startTime: 0,
+                endTime: 3,
+                payload: .sticker(StickerEffectPayload(assetIdentifier: "", customImagePath: externalSticker.path))
+            ),
+        ]
+
+        try CapsoProjectBundle.saveBundle(manifest, to: bundle)
+
+        // Manifest on disk must not store this Mac's external path.
+        let rawJSON = try String(contentsOf: bundle.appendingPathComponent(CapsoProjectBundle.manifestFileName), encoding: .utf8)
+        #expect(!rawJSON.contains(externalSticker.path))
+        #expect(rawJSON.contains("sticker-\(segmentID.uuidString).png"))
+
+        // Delete external source AND move bundle to a new folder.
+        try FileManager.default.removeItem(at: externalSticker)
+        let moved = root.appendingPathComponent("Moved.capso")
+        try FileManager.default.moveItem(at: bundle, to: moved)
+
+        let loaded = try CapsoProjectBundle.loadBundle(at: moved)
+        guard case .sticker(let payload) = loaded.project.effectSegments.first?.payload else {
+            Issue.record("Expected sticker effect segment")
+            return
+        }
+        let reboundPath = try #require(payload.customImagePath)
+        #expect(reboundPath == moved.appendingPathComponent("sticker-\(segmentID.uuidString).png").path)
+        #expect(try Data(contentsOf: URL(fileURLWithPath: reboundPath)) == stickerBytes)
+
+        // In-place re-save keeps the bundled sticker intact.
+        try CapsoProjectBundle.saveBundle(loaded, to: moved)
+        let reloaded = try CapsoProjectBundle.loadBundle(at: moved)
+        guard case .sticker(let reloadedPayload) = reloaded.project.effectSegments.first?.payload else {
+            Issue.record("Expected sticker effect segment after re-save")
+            return
+        }
+        #expect(reloadedPayload.customImagePath == reboundPath)
+    }
 }

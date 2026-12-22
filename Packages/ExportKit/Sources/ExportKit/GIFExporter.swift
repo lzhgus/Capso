@@ -232,6 +232,25 @@ public struct GIFExportPlan: Sendable, Equatable {
             frameDuration: rationalFrameDuration
         )
     }
+
+    /// Returns a copy with even pixel dimensions (rounded down when >= 2 so it never exceeds
+    /// the memory budget), matching AVVideoComposition / aspect-ratio alignment expectations.
+    var evenAligned: GIFExportPlan {
+        let evenW = targetWidth >= 2 ? (targetWidth & ~1) : targetWidth
+        let evenH = targetHeight >= 2 ? (targetHeight & ~1) : targetHeight
+        guard evenW != targetWidth || evenH != targetHeight else { return self }
+        return GIFExportPlan(
+            targetSize: CGSize(width: evenW, height: evenH),
+            targetFps: targetFps,
+            maxFrameCount: maxFrameCount,
+            totalSeconds: totalSeconds,
+            estimatedUncompressedBytes: Self.estimatedRGBA8Bytes(
+                width: evenW, height: evenH, frameCount: maxFrameCount
+            ),
+            wasConstrainedByBudget: wasConstrainedByBudget,
+            frameDuration: frameDuration
+        )
+    }
 }
 
 /// Shared GIF frame timing, cumulative centisecond delay accounting, and `CGImageDestination`
@@ -357,204 +376,85 @@ public enum GIFExporter {
                 status: status
             )
         }
-        try await ExportStaging.write(to: destination) { stagingURL in
-            try await encode(
-                source: source,
-                trimRegions: trimRegions,
-                speedSegments: speedSegments,
-                effects: effects,
-                quality: quality,
-                destination: stagingURL,
-                progress: progress,
-                status: status
-            )
-        }
-        status?(ExportStatus(stage: .finalizing, fractionCompleted: 1.0))
-        progress?(1.0)
-        return destination
-    }
-
-    private static func encode(
-        source: URL,
-        trimRegions: [TrimRegion],
-        speedSegments: [RecordingEffectSegment],
-        effects: FrameEffects?,
-        quality: ExportQuality,
-        destination: URL,
-        progress: (@Sendable (Double) -> Void)?,
-        status: (@Sendable (ExportStatus) -> Void)?
-    ) async throws {
         let asset = AVURLAsset(url: source)
         status?(ExportStatus(stage: .preparing, fractionCompleted: 0))
 
         let video: SourceVideo
         var workingAsset: AVAsset = asset
-        var videoTrack: AVAssetTrack
-        var totalSeconds: Double
+        let rawDuration: Double
         do {
             video = try await SourceVideo.load(from: asset)
-            videoTrack = video.track
-            totalSeconds = try await asset.load(.duration).seconds
+            rawDuration = try await asset.load(.duration).seconds
         } catch {
             throw ExportError.frameExtractionFailed
         }
-        guard totalSeconds > 0 else { throw ExportError.frameExtractionFailed }
+        guard rawDuration.isFinite, rawDuration > 0 else {
+            throw ExportError.frameExtractionFailed
+        }
 
-        let keptRanges = TrimRegion.keptRanges(duration: totalSeconds, removing: trimRegions)
+        let keptRanges = TrimRegion.keptRanges(duration: rawDuration, removing: trimRegions)
         var timeline = CompositionTimeline(keptRanges: keptRanges, speedSegments: speedSegments)
-        if !timeline.isFullUnmodified(sourceDuration: totalSeconds) {
+        let effectiveTimeRange: CMTimeRange?
+        let totalSeconds: Double
+        if !timeline.isFullUnmodified(sourceDuration: rawDuration) {
             status?(ExportStatus(stage: .trimming, fractionCompleted: 0.02))
             let built = try await CompositionTimeline.buildComposition(
                 from: asset, keptRanges: keptRanges, speedSegments: speedSegments
             )
-            guard let track = try await built.composition.loadTracks(withMediaType: .video).first else {
-                throw ExportError.frameExtractionFailed
-            }
             workingAsset = built.composition
-            videoTrack = track
             timeline = built.timeline
             totalSeconds = built.duration.seconds
-        }
-
-        let (baseFps, maxWidth) = ExportEncodingProfile.gifLimits(quality: quality)
-        let maxTotalFrames = ExportEncodingProfile.maxGIFFrames
-        let estimatedRawFrameCount = max(1, Int(ceil(totalSeconds * baseFps)))
-        let targetFps: Double
-        if estimatedRawFrameCount > maxTotalFrames {
-            targetFps = Double(maxTotalFrames) / totalSeconds
+            effectiveTimeRange = nil
         } else {
-            targetFps = baseFps
+            effectiveTimeRange = timeRange
+            totalSeconds = timeRange.map { CMTimeGetSeconds($0.duration) } ?? rawDuration
         }
-        let estimatedFrameCount = max(1, Int(ceil(totalSeconds * targetFps)))
-        status?(ExportStatus(stage: .encoding, fractionCompleted: 0.08))
-
-        let reader: AVAssetReader
-        do {
-            reader = try AVAssetReader(asset: workingAsset)
-        } catch {
+        guard totalSeconds.isFinite, totalSeconds > 0 else {
             throw ExportError.frameExtractionFailed
         }
 
-        let outputSettings: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-        ]
-        let frameOutput: AVAssetReaderOutput
+        let sourceDisplaySize: CGSize
         if let effects {
-            let output = AVAssetReaderVideoCompositionOutput(videoTracks: [videoTrack], videoSettings: outputSettings)
-            output.videoComposition = try await effects.makeVideoComposition(
+            sourceDisplaySize = effects.compositor.outputSize
+        } else {
+            sourceDisplaySize = VideoCodecSettings.orientedSize(
+                naturalSize: video.naturalSize,
+                preferredTransform: video.preferredTransform
+            )
+        }
+
+        let plan = GIFExportPlan.make(
+            sourceSize: sourceDisplaySize,
+            quality: quality,
+            totalSeconds: totalSeconds
+        ).evenAligned
+
+        let videoComposition: AVVideoComposition?
+        if let effects {
+            let comp = try await effects.makeVideoComposition(
                 for: workingAsset,
                 timeline: timeline,
-                targetSize: ExportEncodingProfile.targetDimensions(
-                    sourceSize: effects.compositor.outputSize,
-                    quality: .maximum
-                ),
+                targetSize: plan.targetSize,
                 fps: effects.frameRate(for: video, timeline: timeline)
             )
-            frameOutput = output
+            if comp.sourceTrackIDForFrameTiming == kCMPersistentTrackID_Invalid {
+                comp.frameDuration = plan.frameDuration
+            }
+            videoComposition = comp
         } else {
-            frameOutput = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: outputSettings)
-        }
-        frameOutput.alwaysCopiesSampleData = true
-        guard reader.canAdd(frameOutput) else {
-            throw ExportError.frameExtractionFailed
-        }
-        reader.add(frameOutput)
-
-        let stage: ExportStage = effects == nil ? .encoding : .compositing
-        try await BlockingWork.run { checkCancelled in
-            try writeFrames(
-                from: reader,
-                output: frameOutput,
-                totalSeconds: totalSeconds,
-                targetFps: targetFps,
-                estimatedFrameCount: estimatedFrameCount,
-                maxWidth: maxWidth,
-                destination: destination,
-                checkCancelled: checkCancelled
-            ) { fraction in
-                progress?(fraction)
-                status?(ExportStatus(stage: stage, fractionCompleted: fraction))
-            }
-        }
-    }
-
-    private static func writeFrames(
-        from reader: AVAssetReader,
-        output: AVAssetReaderOutput,
-        totalSeconds: Double,
-        targetFps: Double,
-        estimatedFrameCount: Int,
-        maxWidth: CGFloat,
-        destination: URL,
-        checkCancelled: () throws -> Void,
-        onProgress: (Double) -> Void
-    ) throws {
-        guard reader.startReading() else {
-            throw ExportError.frameExtractionFailed
-        }
-        defer { if reader.status == .reading { reader.cancelReading() } }
-
-        let dest = try createGIFDestination(url: destination, estimatedFrameCount: estimatedFrameCount)
-
-        let targetInterval = 1.0 / targetFps
-        var nextSampleTime: Double = 0
-        var pendingImage: CGImage?
-        var emittedCount = 0
-        var emittedCentiseconds = 0
-        let sRGB = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-
-        func emit(_ image: CGImage, until endTime: Double) {
-            let delay = max(2, Int((endTime * 100).rounded()) - emittedCentiseconds)
-            emittedCentiseconds += delay
-            addGifFrame(dest: dest, image: image, delay: Double(delay) / 100)
-            emittedCount += 1
+            videoComposition = nil
         }
 
-        var reachedEnd = false
-        while !reachedEnd {
-            try checkCancelled()
-            autoreleasepool {
-                guard let sampleBuffer = output.copyNextSampleBuffer() else {
-                    reachedEnd = true
-                    return
-                }
-
-                let pts = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
-                guard pts.isFinite else { return }
-
-                if pts < nextSampleTime { return }
-
-                guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-                guard let cgImage = makeStandaloneCGImage(
-                    from: pixelBuffer,
-                    maxWidth: maxWidth,
-                    colorSpace: sRGB
-                ) else { return }
-
-                if let prev = pendingImage {
-                    emit(prev, until: pts)
-                }
-
-                pendingImage = cgImage
-                nextSampleTime += targetInterval
-                onProgress(min(0.99, pts / totalSeconds))
-            }
-        }
-
-        if reader.status == .failed {
-            throw ExportError.frameExtractionFailed
-        }
-
-        if let last = pendingImage {
-            emit(last, until: totalSeconds)
-        }
-
-        guard emittedCount > 0 else { throw ExportError.frameExtractionFailed }
-        try checkCancelled()
-
-        guard CGImageDestinationFinalize(dest) else {
-            throw ExportError.gifCreationFailed
-        }
+        return try await export(
+            asset: workingAsset,
+            videoComposition: videoComposition,
+            quality: quality,
+            planOverride: plan,
+            destination: destination,
+            timeRange: effectiveTimeRange,
+            progress: progress,
+            status: status
+        )
     }
 
     /// Encode an `AVAsset` (including `AVComposition`) with an optional `AVVideoComposition`
@@ -908,26 +808,6 @@ public enum GIFExporter {
             ]
         ]
         CGImageDestinationAddImage(dest, image, frameProperties as CFDictionary)
-    }
-
-    static func makeStandaloneCGImage(
-        from pixelBuffer: CVPixelBuffer,
-        maxWidth: CGFloat,
-        colorSpace: CGColorSpace
-    ) -> CGImage? {
-        let srcWidth = CVPixelBufferGetWidth(pixelBuffer)
-        let srcHeight = CVPixelBufferGetHeight(pixelBuffer)
-        guard srcWidth > 0, srcHeight > 0 else { return nil }
-        let dstSize = ExportEncodingProfile.gifDimensions(
-            sourceSize: CGSize(width: srcWidth, height: srcHeight),
-            maxWidth: maxWidth
-        )
-        return makeStandaloneCGImage(
-            from: pixelBuffer,
-            dstWidth: max(1, Int(dstSize.width)),
-            dstHeight: max(1, Int(dstSize.height)),
-            colorSpace: colorSpace
-        )
     }
 
     /// Convert a `CVPixelBuffer` (BGRA) into a fully self-contained `CGImage` bounded by `targetSize`
