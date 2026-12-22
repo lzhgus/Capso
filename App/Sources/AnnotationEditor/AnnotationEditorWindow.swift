@@ -36,6 +36,7 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
         onSave: @escaping (CGImage) -> Bool,
         onCopy: @escaping (CGImage) -> Void,
         onPin: @escaping (CGImage, CGRect?) -> Void,
+        onUpload: @escaping (CGImage) async -> Bool = { _ in false },
         onClose: @escaping () -> Void
     ) {
         let imgW = CGFloat(image.width)
@@ -139,6 +140,12 @@ final class AnnotationEditorWindow: NSPanel, NSWindowDelegate {
                     onPin(rendered, self?.frame)
                     self?.close()
                 }
+            },
+            onUpload: onUpload,
+            onUploadFinished: { [weak self] in
+                // The user may have closed the editor while the upload was running.
+                guard let self, self.isVisible || self.isMiniaturized else { return }
+                self.close()
             },
             onDragStarted: { [weak self] in
                 MainActor.assumeIsolated {

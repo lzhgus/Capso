@@ -7,7 +7,7 @@ import SwiftUI
 
 enum CaptureAllInOneAction {
     case area, fullscreen, window, scrolling, timer, recording
-    case ocr, pin, save, copy, cancel
+    case ocr, pin, upload, save, copy, cancel
 }
 
 @MainActor
@@ -212,6 +212,11 @@ private struct AllInOneAnnotationChrome: View {
             .accessibilityLabel(Text("Beautify"))
             .accessibilityValue(Text(session.beautifyEnabled ? "On" : "Off"))
             AllInOneActionButton(action: .pin, onAction: onAction)
+            if session.isUploading {
+                AnnotationToolbarUploadProgress()
+            } else {
+                AllInOneActionButton(action: .upload, onAction: onAction)
+            }
             AllInOneActionButton(action: .save, onAction: onAction)
             AllInOneActionButton(action: .copy, onAction: onAction)
         }
@@ -354,6 +359,8 @@ private struct AllInOneActionButton: View {
             button("text.viewfinder", help: "OCR")
         case .pin:
             button("pin", help: "Pin selected area (\("⌘P"))")
+        case .upload:
+            button("icloud.and.arrow.up", help: "\(String(localized: "Upload to Cloud")) (\("⌘U"))")
         case .save:
             button("square.and.arrow.down", help: "Save selected area (\("⌘S"))")
         case .copy:

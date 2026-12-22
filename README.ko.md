@@ -107,12 +107,11 @@ Capso는 macOS 커뮤니티에 대한 환원이자, 현대적인 Swift 6 모듈�
 - **멀티 화면비 & 배경** — `Auto`, `16:9`, `4:3`, `1:1`, `4:5`, `9:16`, 6종 그라데이션, Liquid Glass, 부드러운 그림자, 싱글 패스 내보내기
 
 ### 클라우드 공유 (선택)
-- **자체 저장소 사용** — 자신의 Cloudflare R2 버킷에 Capso가 업로드합니다. 호스팅 서비스를 운영하지 않습니다
-- **원클릭 업로드** — Quick Access의 클라우드 아이콘 클릭, 또는 **⌥⇧0** 단축키로 캡처와 공유를 한 번에
+- **자체 저장소 사용** — 자신의 Cloudflare R2, AWS S3, Tencent Cloud COS 또는 Alibaba Cloud OSS 버킷에 Capso가 업로드합니다. 호스팅 서비스를 운영하지 않습니다
+- **원클릭 업로드** — Quick Access의 클라우드 아이콘 클릭, 주석 편집기나 All-in-One에서 **⌘U**로 주석이 달린 이미지 업로드, 또는 **⌥⇧0** 단축키로 캡처와 공유를 한 번에
 - **히스토리 통합** — 히스토리 창에서 과거 캡처를 업로드하거나 이미 공유된 링크를 원클릭으로 복사
-- **설정 마법사** — 환경설정 → 클라우드 공유에서 약 5분 만에 R2 구성, "연결 테스트"와 "재설정" 포함
+- **설정 마법사** — 환경설정 → 클라우드 공유에서 약 5분 만에 구성, "연결 테스트"와 "재설정" 포함
 - **프로젝트 비용 제로** — 파일도 저장소도 청구서도 모두 사용자 소유 (R2는 10 GB 무료 + 송신 수수료 0원)
-- 향후 지원 예정: Backblaze B2, AWS S3, 일반 S3 호환 스토리지
 
 <p align="center">
   <img src=".github/assets/all-in-one.jpg" alt="올인원 캡처 HUD" width="720"><br>
@@ -254,7 +253,7 @@ swift test --package-path Packages/AnnotationKit
 - 자, 이미지 오버레이 등 추가 주석 도구
 - 텍스트 주석에서 이모지와 사용자 지정 폰트 지원
 - Raycast / Shortcuts 연동
-- 추가 S3 호환 클라우드 공유 제공자 (Backblaze B2, AWS S3)
+- 추가 S3 호환 클라우드 공유 제공자 (예: Backblaze B2)
 
 [오픈 이슈](https://github.com/lzhgus/Capso/issues) 에서 현재 우선순위를, [GitHub Releases](https://github.com/lzhgus/Capso/releases) 에서 버전 히스토리를 확인할 수 있습니다. 기여를 환영합니다.
 

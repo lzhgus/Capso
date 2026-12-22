@@ -31,6 +31,8 @@ struct AnnotationToolbar: View {
     let onSave: () -> Void
     let onCopy: () -> Void
     let onPin: () -> Void
+    let isUploading: Bool
+    let onUpload: () -> Void
     let dragThumbnail: NSImage
     let onPrepareDrag: () -> Void
     let onDragFileURL: () -> URL?
@@ -106,7 +108,8 @@ struct AnnotationToolbar: View {
                     in: AnnotationToolbarChrome.sizeRange(for: currentTool, isFontSizeMode: isFontSizeMode),
                     step: AnnotationToolbarChrome.sizeStep(for: currentTool, isFontSizeMode: isFontSizeMode)
                 )
-                .frame(width: 92)
+                // Shorter next to the Pixelate options, so the toolbar fits a 1440 pt display.
+                .frame(width: currentTool == .pixelate && !isFontSizeMode ? 68 : 92)
                 .floatingHelp(verbatim: AnnotationToolbarChrome.sizeHelp(
                     for: currentTool,
                     isFontSizeMode: isFontSizeMode,
@@ -234,6 +237,17 @@ struct AnnotationToolbar: View {
 
             AnnotationToolbarIconButton(systemName: "pin", help: "Pin", action: onPin)
                 .keyboardShortcut("p", modifiers: .command)
+
+            if isUploading {
+                AnnotationToolbarUploadProgress()
+            } else {
+                AnnotationToolbarIconButton(
+                    systemName: "icloud.and.arrow.up",
+                    help: "Upload to Cloud",
+                    action: onUpload
+                )
+                .keyboardShortcut("u", modifiers: .command)
+            }
 
             AnnotationToolbarIconButton(
                 systemName: "square.and.arrow.down",

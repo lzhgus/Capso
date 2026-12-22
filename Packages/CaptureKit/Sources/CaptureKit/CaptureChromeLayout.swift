@@ -28,7 +28,7 @@ public enum CaptureChromeLayout {
     public static let optionsRowHeight: CGFloat = 44
 
     /// Width of the main bar with every annotation tool visible.
-    public static let fullMainBarWidth: CGFloat = 813
+    public static let fullMainBarWidth: CGFloat = 847
     /// Width of the main bar without annotation tools, for a live (not frozen) selection.
     public static let actionsOnlyBarWidth: CGFloat = 300
     /// One tool button plus its spacing. The "More tools" menu takes one slot as well.

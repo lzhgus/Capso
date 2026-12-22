@@ -99,6 +99,9 @@ final class CaptureAllInOneToolbarWindow {
     var onPin: ((CGRect) -> Void)?
     var onPinRendered: ((CGImage, CGRect) -> Void)?
     var onOCRRendered: ((CGImage, CGRect) -> Void)?
+    /// Returns whether the image was uploaded. The windows stay open until `onUploadFinished`.
+    var onUploadRendered: ((CGImage, CGRect) async -> Bool)?
+    var onUploadFinished: (() -> Void)?
     var onCancel: (() -> Void)?
 
     init(
@@ -276,6 +279,7 @@ final class CaptureAllInOneToolbarWindow {
         case .recording: onRecording?(screenLocalSelectionRect)
         case .ocr: performOutput(.ocr)
         case .pin: performOutput(.pin)
+        case .upload: performOutput(.upload)
         case .save: performOutput(.save)
         case .copy: performOutput(.copy)
         case .cancel: onCancel?()
@@ -423,6 +427,7 @@ final class CaptureAllInOneToolbarWindow {
         case .save: (onLive, onRendered) = (onSave, onSaveRendered)
         case .pin: (onLive, onRendered) = (onPin, onPinRendered)
         case .ocr: (onLive, onRendered) = (onOCR, onOCRRendered)
+        case .upload: return upload()
         }
 
         guard let annotationOverlay else {
@@ -437,6 +442,29 @@ final class CaptureAllInOneToolbarWindow {
                 onLive?(self.screenLocalSelectionRect)
             }
         })
+    }
+
+    /// Keeps the annotations on screen until the upload succeeds.
+    private func upload() {
+        guard let session = annotationOverlay?.session, !session.isUploading else { return }
+        session.isUploading = true
+        let rect = screenLocalSelectionRect
+        session.renderImage(for: .upload) { [weak self] rendered in
+            guard let rendered, let onUploadRendered = self?.onUploadRendered else {
+                session.isUploading = false
+                return
+            }
+            Task {
+                let uploaded = await onUploadRendered(rendered, rect)
+                session.isUploading = false
+                guard uploaded, let self, self.annotationOverlay?.session === session,
+                      self.screenLocalSelectionRect == rect, !session.isEditingText,
+                      // A shape being drawn joins the document only on mouse up.
+                      NSEvent.pressedMouseButtons == 0,
+                      session.renderedOutputImage(for: .upload)?.hasSamePixels(as: rendered) == true else { return }
+                self.onUploadFinished?()
+            }
+        }
     }
 
     /// The key window when it isn't one of the All-in-One windows.
@@ -592,6 +620,9 @@ final class CaptureAllInOneToolbarWindow {
             return nil
         case "p":
             performOutput(.pin)
+            return nil
+        case "u" where annotationOverlay != nil:
+            performOutput(.upload)
             return nil
         default:
             return event

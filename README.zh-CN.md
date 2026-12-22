@@ -125,12 +125,11 @@ Capso 是我们送给 macOS 社区的礼物。也希望它能成为一个现代 
 - **多画幅画布与背景**：支持 `Auto`、`16:9`、`4:3`、`1:1`、`4:5`、`9:16`，内置 6 套精选渐变、Liquid Glass、柔和投影与单遍快速导出
 
 ### 云端分享（可选）
-- **自带存储** — 让 Capso 上传到你自己的 Cloudflare R2 桶，我们从不运营托管服务
-- **一键上传** — 截图后点击 Quick Access 中的云图标，或用 **⌥⇧0** 快捷键一步完成"截图并分享"
+- **自带存储** — 让 Capso 上传到你自己的 Cloudflare R2、AWS S3、腾讯云 COS 或阿里云 OSS 存储桶，我们从不运营托管服务
+- **一键上传** — 截图后点击 Quick Access 中的云图标，在标注编辑器或 All-in-One 里按 **⌘U** 上传标注后的图片，或用 **⌥⇧0** 快捷键一步完成"截图并分享"
 - **历史记录集成** — 在历史窗口中可以上传旧截图，或一键复制任意已分享过的链接
-- **设置向导** —— 偏好设置 → 云端分享，约 5 分钟完成 R2 配置，自带"测试连接"和"重置配置"
+- **设置向导** —— 偏好设置 → 云端分享，约 5 分钟完成配置，自带"测试连接"和"重置配置"
 - **零项目成本** — 文件归你，存储归你，账单归你（R2 提供 10 GB 免费额度 + 零出口流量费）
-- 即将支持：Backblaze B2、AWS S3、通用 S3 兼容存储
 
 <p align="center">
   <img src=".github/assets/all-in-one.jpg" alt="All-in-One 全能截图 HUD" width="720"><br>
@@ -272,7 +271,7 @@ swift test --package-path Packages/AnnotationKit
 - 标尺、图片叠加等更多标注工具
 - 文字标注支持 Emoji 和自定义字体
 - Raycast / Apple 快捷指令集成
-- 更多 S3 兼容云存储支持（Backblaze B2、AWS S3）
+- 更多 S3 兼容云存储支持（如 Backblaze B2）
 
 查看 [Issues](https://github.com/lzhgus/Capso/issues) 了解当前进展，查看 [GitHub Releases](https://github.com/lzhgus/Capso/releases) 了解版本历史。非常欢迎 PR 和建议！
 
