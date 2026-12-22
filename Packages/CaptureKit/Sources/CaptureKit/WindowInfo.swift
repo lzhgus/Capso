@@ -162,6 +162,7 @@ public enum ContentEnumerator {
     /// `com.apple.dock` owns a transparent display-sized window at layer 20.
     private static let excludedSystemOverlayBundleIDs: Set<String> = [
         "com.apple.dock",
+        "com.apple.notificationcenterui",
         "com.apple.WindowManager",
         "com.apple.wallpaper",
     ]

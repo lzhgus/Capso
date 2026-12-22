@@ -4,6 +4,25 @@ import Testing
 
 @Suite("AppSettings")
 struct AppSettingsTests {
+    @Test("Recording frame rate defaults to 30, persists 60 and rejects anything else")
+    func recordingFPS() {
+        let suite = "test.recordingFPS"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+
+        let settings = AppSettings(defaults: defaults)
+        #expect(settings.recordingFPS == 30)
+
+        settings.recordingFPS = 60
+        #expect(AppSettings(defaults: defaults).recordingFPS == 60)
+
+        settings.recordingFPS = 45
+        #expect(settings.recordingFPS == 30)
+
+        defaults.set(120, forKey: "recordingFPS")
+        #expect(settings.recordingFPS == 30)
+    }
+
     @Test("Recording auto-copy defaults off and persists")
     func recordingAutoCopyPersists() {
         let suite = "test.recordingAutoCopy"
@@ -90,6 +109,22 @@ struct AppSettingsTests {
         let settings = AppSettings()
         let desktopURL = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first!
         #expect(settings.exportLocation == desktopURL)
+    }
+
+    @Test("Video export codec defaults to H.264, persists HEVC and rejects unknown values")
+    func videoExportCodec() {
+        let suite = "test.videoExportCodec"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+
+        let settings = AppSettings(defaults: defaults)
+        #expect(settings.videoExportCodec == .h264)
+
+        settings.videoExportCodec = .hevc
+        #expect(AppSettings(defaults: defaults).videoExportCodec == .hevc)
+
+        defaults.set("unknown", forKey: "videoExportCodec")
+        #expect(settings.videoExportCodec == .h264)
     }
 
     @Test("Default screenshot format is PNG")
@@ -410,6 +445,24 @@ struct AppSettingsTests {
         #expect(second.screenshotTimestampFormat == .iso8601)
         #expect(second.screenshotTimestampColorHex == "#112233")
         #expect(second.screenshotTimestampFontSize == 22)
+    }
+
+    @Test("Quick Access card size persists and falls back to Default")
+    func quickAccessCardSizePersists() {
+        let suite = "test.quickAccessCardSize.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        #expect(settings.quickAccessCardSize == .default)
+
+        settings.quickAccessCardSize = .small
+        let restored = AppSettings(defaults: defaults)
+        #expect(restored.quickAccessCardSize == .small)
+        restored.quickAccessCardSize = .default
+        #expect(settings.quickAccessCardSize == .default)
+
+        defaults.set("unknown", forKey: "quickAccessCardSize")
+        #expect(settings.quickAccessCardSize == .default)
     }
 
     @Test("Default Quick Access position is bottomLeft")

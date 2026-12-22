@@ -2,9 +2,10 @@ import SwiftUI
 import AVKit
 @preconcurrency import EditorKit
 
-/// Video preview driven end-to-end by W5's unified `FrameCompositor` pipeline in Metal
-/// (Crop, AspectRatio, Zoom, Motion3D, Blur, Spotlight, CursorStyle, DeviceFrame, Background,
-/// Stickers, Subtitles, and HTML Overlays) so live preview and export render identically.
+/// Video preview driven end-to-end by the unified `FrameCompositor` pipeline in Metal
+/// (Crop, AspectRatio, Zoom, MotionBlur, Motion3D, Blur, Spotlight, CursorStyle, DeviceFrame,
+/// Background, Camera Overlay, Keystrokes, Stickers, Subtitles, Captions, and HTML Overlays)
+/// so live preview and export render identically.
 struct EditorPreviewView: View {
     let coordinator: EditorCoordinator
 
@@ -46,10 +47,19 @@ struct EditorPreviewView: View {
                 cursorTimeline: coordinator.cursorTimeline,
                 cursorTimelineRevision: coordinator.cursorTimelineRevision,
                 cursorCIImage: coordinator.cursorTimeline != nil ? coordinator.cursorCIImage : nil,
+                cursorSpriteBank: coordinator.cursorTimeline != nil ? coordinator.cursorSpriteBank : nil,
                 cursorOverlayProvider: coordinator.cursorOverlayProvider,
                 isPlaying: coordinator.isPlaying,
                 nominalFrameRate: coordinator.nominalFrameRate,
                 seekRevision: coordinator.seekRevision,
+                motionBlur: coordinator.project.motionBlur,
+                sourceFPS: coordinator.sourceFPS,
+                cameraPlayer: coordinator.cameraPlayer,
+                cameraOverlay: coordinator.project.cameraOverlay,
+                keystrokeTimeline: coordinator.keystrokeTimeline,
+                keystrokeOverlay: coordinator.project.keystrokeOverlay,
+                captionTimeline: coordinator.captionTimeline,
+                captionStyle: coordinator.project.captionStyle,
                 cornerRadius: coordinator.project.backgroundStyle.enabled ? 0 : 4,
                 cropRect: effectiveCropRect,
                 aspectRatio: coordinator.project.aspectRatio,

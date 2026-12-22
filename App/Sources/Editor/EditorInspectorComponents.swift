@@ -11,6 +11,7 @@ extension RecordingEffectKind {
         case .motion3d: .purple
         case .sticker: .pink
         case .htmlOverlay: .teal
+        case .speed: .mint
         }
     }
 }

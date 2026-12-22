@@ -126,6 +126,12 @@ public enum CaptureSelectionGeometry {
         SelectionRectGeometry.move(selectionRect, by: delta, in: bounds)
     }
 
+    /// Moves a selection by a keyboard step, stopping at the edges of `bounds`
+    /// without changing its size.
+    public static func nudge(_ rect: CGRect, delta: CGPoint, in bounds: CGRect) -> CGRect {
+        move(rect, by: CGVector(dx: delta.x, dy: delta.y), in: bounds)
+    }
+
     public static func fixedSize(
         _ size: CGSize,
         centeredAt center: CGPoint,

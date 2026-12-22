@@ -102,14 +102,10 @@ final class OCRCoordinator {
                 )
                 guard self.instantOCRVersion == requestVersion, !Task.isCancelled else { return }
 
-                let regions = try await OCRProcessFallback.recognize(
-                    image: result.image,
-                    detectURLs: false
-                )
+                let regions = try await OCRContent.recognize(image: result.image, detectURLs: false)
                 guard self.instantOCRVersion == requestVersion, !Task.isCancelled else { return }
-
                 let separator = settings.ocrKeepLineBreaks ? "\n" : " "
-                let text = regions.map(\.text).joined(separator: separator)
+                let text = OCRContent.joinedText(regions, separator: separator)
 
                 if text.isEmpty {
                     showToast(String(localized: "No text detected"), icon: "info.circle.fill", iconColor: .systemYellow, screen: screen)
@@ -117,7 +113,10 @@ final class OCRCoordinator {
                     let pasteboard = NSPasteboard.general
                     pasteboard.clearContents()
                     pasteboard.setString(text, forType: .string)
-                    showToast(String(localized: "Copied \(text.count) characters"), screen: screen)
+                    let message = regions.allSatisfy(\.isQRCode)
+                        ? String(localized: "Copied QR code")
+                        : String(localized: "Copied \(text.count) characters")
+                    showToast(message, screen: screen)
                 }
             } catch is CancellationError {
                 return
@@ -158,7 +157,7 @@ final class OCRCoordinator {
                 }
             }
             do {
-                let regions = try await OCRProcessFallback.recognize(
+                let regions = try await OCRContent.recognize(
                     image: image,
                     detectURLs: settings.ocrDetectLinks
                 )

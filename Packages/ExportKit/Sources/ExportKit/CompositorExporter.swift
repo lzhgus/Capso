@@ -34,13 +34,16 @@ public struct SendableCIImage: @unchecked Sendable {
 /// Exports a recording with visual effects, trims, speed/freeze edits, and mixed audio
 /// baked in during a **single encode pass**.
 ///
-/// - Without active `.htmlOverlay` segments (or when `htmlRasterizer == nil`):
-///   builds one `AVMutableComposition` + `AVMutableVideoComposition` + `AVAudioMix`
-///   and encodes via `AVAssetReader`/`AVAssetWriter` (H.264 / HEVC + single stereo AAC).
-/// - With active `.htmlOverlay` segments and `htmlRasterizer != nil`:
-///   runs an async single-pass `AVAssetReader` -> `await htmlRasterizer.renderFrame(...)`
-///   (only on timestamps covered by an HTML overlay) -> `FrameCompositor` -> `AVAssetWriter`
-///   pipeline so MainActor is never blocked inside synchronous CoreImage callbacks.
+/// The cursor is drawn from `cursorSprites`, which follow its recorded shape. Without them a
+/// `cursorImage` is used for every shape, and without either the sprites are made from the project.
+///
+/// - Standard projects (including upstream speed segments, motion blur, camera overlay,
+///   keystrokes, captions, per-track audio mix & normalization) use `SinglePassMP4Pipeline`
+///   and `GIFExporter`.
+/// - Projects using fork-specific timeline/visual features (crop, `CanvasAspectRatio`,
+///   device frame, spotlight, 3D motion, stickers, bilingual subtitles, HTML motion overlays,
+///   freeze frames, `SpeedSegment`, or `AudioMixSettings` ducking/loudness) use
+///   `ExportCompositionBuilder` + `MP4Exporter` / async HTML single-pass pipelines.
 public enum CompositorExporter {
 
     public static func export(
@@ -50,11 +53,18 @@ public enum CompositorExporter {
         zoomInterpolator: ZoomInterpolator?,
         blurEffects: [RecordingEffectSegment] = [],
         cursorImage: SendableCIImage = SendableCIImage(nil),
+        cursorSprites: CursorSpriteBank? = nil,
         cursorOverlayProvider: CursorOverlayProvider? = nil,
+        keystrokeTimeline: KeystrokeTimeline? = nil,
+        keystrokeOverlay: KeystrokeOverlayStyle = .default,
+        captionTimeline: CaptionTimeline? = nil,
+        captionStyle: CaptionStyle = .default,
         applyTrimRegions: Bool = true,
         destination: URL,
         quality: ExportQuality,
         codec: VideoCodec = .h264,
+        audioMix: [AudioTrackMix] = [],
+        normalizeAudio: Bool = false,
         duckingRamps: [AudioVolumeRamp] = [],
         loudnessGainDB: Double? = nil,
         htmlRasterizer: (any HTMLFrameRasterizing)? = nil,
@@ -63,6 +73,56 @@ public enum CompositorExporter {
     ) async throws -> URL {
         guard FileManager.default.fileExists(atPath: source.path(percentEncoded: false)) else {
             throw ExportError.sourceFileNotFound
+        }
+
+        let hasForkTimeline = applyTrimRegions && (!project.speedSegments.isEmpty || !project.freezeFrameSegments.isEmpty)
+        let hasForkAudio = !duckingRamps.isEmpty || loudnessGainDB != nil || project.audioMix != .default
+        let hasHTML = htmlRasterizer != nil && project.effectSegments.contains { $0.kind == .htmlOverlay }
+        let hasForkVisual = project.cropRect != nil
+            || project.aspectRatio != .auto
+            || project.deviceFrame.kind != .none
+            || (project.subtitleStyle.enabled && !project.subtitleCues.isEmpty)
+            || project.effectSegments.contains {
+                $0.kind == .spotlight || $0.kind == .motion3d || $0.kind == .sticker
+            }
+
+        let needsForkPipeline = hasForkTimeline || hasForkAudio || hasHTML || hasForkVisual
+        if !needsForkPipeline {
+            let video = try await SourceVideo.load(from: AVURLAsset(url: source))
+            let resolvedBlur = blurEffects.isEmpty
+                ? project.effectSegments.filter { $0.kind == .blur }
+                : blurEffects
+            return try await SinglePassMP4Pipeline.export(
+                source: source,
+                trimRegions: applyTrimRegions ? project.trimRegions : [],
+                speedSegments: project.effectSegments.speedSegments,
+                effects: FrameEffects(
+                    sourceSize: video.displaySize,
+                    backgroundStyle: project.backgroundStyle,
+                    cursorTimeline: cursorTimeline,
+                    zoomInterpolator: zoomInterpolator,
+                    blurEffects: resolvedBlur,
+                    cursorImage: cursorImage,
+                    cursorSprites: cursorSprites ?? defaultSprites(
+                        for: project, cursorImage: cursorImage, provider: cursorOverlayProvider
+                    ),
+                    cursorOverlayProvider: cursorOverlayProvider,
+                    motionBlur: project.motionBlur,
+                    camera: await cameraSampler(for: project),
+                    cameraOverlay: project.cameraOverlay,
+                    keystrokeTimeline: keystrokeTimeline,
+                    keystrokeOverlay: keystrokeOverlay,
+                    captionTimeline: captionTimeline,
+                    captionStyle: captionStyle
+                ),
+                quality: quality,
+                codec: codec,
+                audioMix: audioMix,
+                normalizeAudio: normalizeAudio,
+                destination: destination,
+                progress: progress,
+                status: status
+            )
         }
 
         let tracker = ExportProgressTracker(progress: progress, status: status)
@@ -159,7 +219,12 @@ public enum CompositorExporter {
         zoomInterpolator: ZoomInterpolator? = nil,
         blurEffects: [RecordingEffectSegment] = [],
         cursorImage: SendableCIImage = SendableCIImage(nil),
+        cursorSprites: CursorSpriteBank? = nil,
         cursorOverlayProvider: CursorOverlayProvider? = nil,
+        keystrokeTimeline: KeystrokeTimeline? = nil,
+        keystrokeOverlay: KeystrokeOverlayStyle = .default,
+        captionTimeline: CaptionTimeline? = nil,
+        captionStyle: CaptionStyle = .default,
         applyTrimRegions: Bool = true,
         destination: URL,
         quality: ExportQuality,
@@ -167,7 +232,55 @@ public enum CompositorExporter {
         progress: (@Sendable (Double) -> Void)? = nil,
         status: (@Sendable (ExportStatus) -> Void)? = nil
     ) async throws -> URL {
-        try await exportGIF(
+        let hasForkTimeline = applyTrimRegions && (!project.speedSegments.isEmpty || !project.freezeFrameSegments.isEmpty)
+        let hasHTML = htmlRasterizer != nil && project.effectSegments.contains { $0.kind == .htmlOverlay }
+        let hasForkVisual = project.cropRect != nil
+            || project.aspectRatio != .auto
+            || project.deviceFrame.kind != .none
+            || (project.subtitleStyle.enabled && !project.subtitleCues.isEmpty)
+            || project.effectSegments.contains {
+                $0.kind == .spotlight || $0.kind == .motion3d || $0.kind == .sticker
+            }
+
+        if !hasForkTimeline && !hasHTML && !hasForkVisual {
+            guard FileManager.default.fileExists(atPath: source.path(percentEncoded: false)) else {
+                throw ExportError.sourceFileNotFound
+            }
+            let video = try await SourceVideo.load(from: AVURLAsset(url: source))
+            let resolvedBlur = blurEffects.isEmpty
+                ? project.effectSegments.filter { $0.kind == .blur }
+                : blurEffects
+            return try await GIFExporter.export(
+                source: source,
+                trimRegions: applyTrimRegions ? project.trimRegions : [],
+                speedSegments: project.effectSegments.speedSegments,
+                effects: FrameEffects(
+                    sourceSize: video.displaySize,
+                    backgroundStyle: project.backgroundStyle,
+                    cursorTimeline: cursorTimeline,
+                    zoomInterpolator: zoomInterpolator,
+                    blurEffects: resolvedBlur,
+                    cursorImage: cursorImage,
+                    cursorSprites: cursorSprites ?? defaultSprites(
+                        for: project, cursorImage: cursorImage, provider: cursorOverlayProvider
+                    ),
+                    cursorOverlayProvider: cursorOverlayProvider,
+                    motionBlur: project.motionBlur,
+                    camera: await cameraSampler(for: project),
+                    cameraOverlay: project.cameraOverlay,
+                    keystrokeTimeline: keystrokeTimeline,
+                    keystrokeOverlay: keystrokeOverlay,
+                    captionTimeline: captionTimeline,
+                    captionStyle: captionStyle
+                ),
+                quality: quality,
+                destination: destination,
+                progress: progress,
+                status: status
+            )
+        }
+
+        return try await exportGIF(
             source: source,
             project: project,
             cursorTimeline: cursorTimeline,
@@ -1735,5 +1848,229 @@ public enum CompositorExporter {
             throw ExportError.frameExtractionFailed
         }
         return pb
+    }
+}
+
+private func defaultSprites(
+    for project: RecordingProject, cursorImage: SendableCIImage, provider: CursorOverlayProvider?
+) -> CursorSpriteBank? {
+    guard project.showsCursor, cursorImage.image == nil, provider != nil else { return nil }
+    return VectorCursorRenderer.makeBank(targetHeight: project.cursorTargetHeight * project.clampedCursorScale)
+}
+
+/// A camera video that can't be read is left out rather than failing the export.
+private func cameraSampler(for project: RecordingProject) async -> CameraFrameSampler? {
+    guard project.hasVisibleCameraOverlay, let url = project.cameraVideoURL,
+          FileManager.default.isReadableFile(atPath: url.path) else { return nil }
+    do {
+        return try await CameraFrameSampler(url: url)
+    } catch {
+        NSLog("[Capso] Exporting without the camera: %@", String(describing: error))
+        return nil
+    }
+}
+
+extension AVMutableVideoComposition {
+    /// Renders evenly spaced frames instead of following the timing of the source's frames.
+    func useFixedFrameRate(_ fps: Double) {
+        sourceTrackIDForFrameTiming = kCMPersistentTrackID_Invalid
+        frameDuration = CMTime(fps: fps)
+    }
+}
+
+private extension CMTime {
+    init(fps: Double) {
+        self.init(value: 1, timescale: max(1, CMTimeScale(fps.rounded())))
+    }
+}
+
+/// Everything needed to render one edited frame.
+struct FrameEffects: Sendable {
+    let sourceSize: CGSize
+    let compositor: FrameCompositor
+    let cursorTimeline: SmoothedCursorTimeline?
+    let zoomInterpolator: ZoomInterpolator?
+    let blurEffects: [RecordingEffectSegment]
+    let cursorImage: SendableCIImage
+    let cursorSprites: CursorSpriteBank?
+    let cursorOverlayProvider: CursorOverlayProvider?
+    let motionBlur: MotionBlurLevel
+    let camera: CameraFrameSampler?
+    let cameraOverlay: CameraOverlayStyle
+    /// `nil` when no keystrokes would be visible.
+    let keystrokeTimeline: KeystrokeTimeline?
+    let keystrokeOverlay: KeystrokeOverlayStyle
+    /// `nil` when no captions would be visible.
+    let captionTimeline: CaptionTimeline?
+    let captionStyle: CaptionStyle
+
+    init(
+        sourceSize: CGSize,
+        backgroundStyle: BackgroundStyle,
+        cursorTimeline: SmoothedCursorTimeline?,
+        zoomInterpolator: ZoomInterpolator?,
+        blurEffects: [RecordingEffectSegment],
+        cursorImage: SendableCIImage,
+        cursorSprites: CursorSpriteBank?,
+        cursorOverlayProvider: CursorOverlayProvider?,
+        motionBlur: MotionBlurLevel,
+        camera: CameraFrameSampler?,
+        cameraOverlay: CameraOverlayStyle,
+        keystrokeTimeline: KeystrokeTimeline?,
+        keystrokeOverlay: KeystrokeOverlayStyle,
+        captionTimeline: CaptionTimeline?,
+        captionStyle: CaptionStyle
+    ) {
+        self.sourceSize = sourceSize
+        self.compositor = FrameCompositor(
+            sourceSize: sourceSize,
+            backgroundStyle: backgroundStyle,
+            outputScale: 1.0
+        )
+        self.cursorTimeline = cursorTimeline
+        self.zoomInterpolator = zoomInterpolator
+        self.blurEffects = blurEffects
+        self.cursorImage = cursorImage
+        self.cursorSprites = cursorSprites
+        self.cursorOverlayProvider = cursorOverlayProvider
+        self.motionBlur = motionBlur
+        self.camera = camera
+        self.cameraOverlay = cameraOverlay
+        let showsKeystrokes = keystrokeOverlay.enabled
+            && keystrokeTimeline?.hasVisibleEvents(shortcutsOnly: keystrokeOverlay.shortcutsOnly) == true
+        self.keystrokeTimeline = showsKeystrokes ? keystrokeTimeline : nil
+        self.keystrokeOverlay = keystrokeOverlay
+        self.captionTimeline = captionStyle.enabled && captionTimeline?.isEmpty == false ? captionTimeline : nil
+        self.captionStyle = captionStyle
+    }
+
+    /// Keystrokes and captions come and go while the screen is still, when a recording has no
+    /// frames to draw them on.
+    private var hasTimedOverlays: Bool { keystrokeTimeline != nil || captionTimeline != nil }
+
+    private func rendersAtFixedRate(_ timeline: CompositionTimeline) -> Bool {
+        timeline.hasSpeedChanges || hasTimedOverlays
+    }
+
+    func frameRate(for video: SourceVideo, timeline: CompositionTimeline) -> Double {
+        guard rendersAtFixedRate(timeline) else { return video.fps }
+        return hasTimedOverlays ? max(30, video.steadyFPS) : video.steadyFPS
+    }
+
+    /// Rendered frames are Rec. 709; the writer has to tag them the same way.
+    static var outputColorProperties: [String: Any] {
+        [
+            AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+            AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+            AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
+        ]
+    }
+
+    /// Effects are keyed to source time, so composition time goes through `timeline` first.
+    func makeVideoComposition(
+        for asset: AVAsset,
+        timeline: CompositionTimeline,
+        targetSize: CGSize,
+        fps: Double
+    ) async throws -> AVMutableVideoComposition {
+        let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+        let frameDuration = 1.0 / max(1, fps)
+        let composition = try await AVMutableVideoComposition.videoComposition(
+            with: asset,
+            applyingCIFiltersWithHandler: { request in
+                let time = request.compositionTime.seconds
+                let image = render(
+                    request.sourceImage,
+                    at: timeline.sourceTime(forCompositionTime: time),
+                    previousTime: timeline.previousSourceTime(forCompositionTime: time, frameDuration: frameDuration),
+                    targetSize: targetSize
+                )
+                request.finish(with: image, context: ciContext)
+            }
+        )
+        composition.renderSize = targetSize
+        if rendersAtFixedRate(timeline) {
+            composition.useFixedFrameRate(fps)
+        } else {
+            composition.frameDuration = CMTime(fps: fps)
+        }
+        composition.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
+        composition.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
+        composition.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
+        return composition
+    }
+
+    private func zoomTransform(at time: TimeInterval) -> FrameTransform {
+        let cursorPosition = cursorTimeline?.position(at: time)
+        return zoomInterpolator?.transform(
+            at: time,
+            cursorPosition: cursorPosition.map { (x: $0.x, y: $0.y) }
+        ) ?? .identity
+    }
+
+    /// Click squeeze and idle fade are baked into the image; `nil` when the cursor is hidden.
+    private func cursor(at time: TimeInterval) -> (image: CIImage, hotspot: CGPoint?)? {
+        if let cursorSprites {
+            guard let cursorOverlayProvider else {
+                let sprite = cursorSprites.sprite(for: .arrow)
+                return (sprite.image, sprite.hotspot)
+            }
+            return cursorOverlayProvider.styledCursor(at: time, sprites: cursorSprites).map { ($0.image, $0.hotspot) }
+        }
+        guard let image = cursorImage.image else { return nil }
+        guard let cursorOverlayProvider else { return (image, nil) }
+        return cursorOverlayProvider.styledCursor(image, at: time).map { ($0, nil) }
+    }
+
+    private func render(
+        _ frame: CIImage,
+        at time: TimeInterval,
+        previousTime: TimeInterval,
+        targetSize: CGSize
+    ) -> CIImage {
+        let cursorPosition = cursorTimeline?.position(at: time)
+        let zoomTransform = zoomTransform(at: time)
+        let blurParams: MotionBlurParameters = motionBlur == .off || zoomInterpolator == nil
+            ? .none
+            : .compute(
+                from: self.zoomTransform(at: previousTime),
+                to: zoomTransform,
+                frameSize: sourceSize,
+                level: motionBlur
+            )
+
+        let cursor = cursor(at: time)
+        let ripple = (cursorSprites?.targetHeight ?? cursorImage.image?.extent.height).flatMap { height in
+            cursorOverlayProvider?.rippleImage(at: time, fullRadius: height * 1.3)
+        }
+
+        var result = compositor.compose(
+            frame: frame.cropped(to: CGRect(origin: .zero, size: sourceSize)),
+            zoomTransform: zoomTransform,
+            cursorPosition: cursorPosition.map { CGPoint(x: $0.x, y: $0.y) },
+            cursorImage: cursor?.image,
+            cursorHotspot: cursor?.hotspot,
+            clickRipple: ripple,
+            blurEffects: blurEffects,
+            time: time,
+            motionBlur: blurParams,
+            cameraFrame: camera?.frame(at: time),
+            cameraOverlay: cameraOverlay,
+            keystrokeDisplay: keystrokeTimeline?.activeDisplay(at: time, shortcutsOnly: keystrokeOverlay.shortcutsOnly),
+            keystrokeStyle: keystrokeOverlay,
+            captionText: captionTimeline?.activeCue(at: time)?.text,
+            captionStyle: captionStyle
+        )
+
+        let outputSize = compositor.outputSize
+        if targetSize != outputSize {
+            // Fill rather than fit: rounding to even sizes would otherwise leave a hairline edge.
+            let scale = max(targetSize.width / outputSize.width, targetSize.height / outputSize.height)
+            result = result.transformed(
+                by: CGAffineTransform(scaleX: scale, y: scale),
+                highQualityDownsample: true
+            )
+        }
+        return result.cropped(to: CGRect(origin: .zero, size: targetSize))
     }
 }

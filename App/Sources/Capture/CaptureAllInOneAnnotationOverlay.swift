@@ -36,6 +36,7 @@ enum AllInOneToolSlot: String, CaseIterable, Identifiable, Hashable {
     case vector
     case brush
     case redact
+    case loupe
     case counter
     case text
 
@@ -48,6 +49,7 @@ enum AllInOneToolSlot: String, CaseIterable, Identifiable, Hashable {
         case .vector: [.arrow, .line]
         case .brush: [.freehand, .highlighter]
         case .redact: [.pixelate, .spotlight]
+        case .loupe: [.loupe]
         case .counter: [.counter]
         case .text: [.text]
         }
@@ -68,6 +70,7 @@ enum AllInOneToolSlot: String, CaseIterable, Identifiable, Hashable {
         case .arrow, .line: .vector
         case .freehand, .highlighter: .brush
         case .pixelate, .spotlight: .redact
+        case .loupe: .loupe
         case .counter: .counter
         case .text: .text
         }
@@ -80,6 +83,7 @@ enum AllInOneToolSlot: String, CaseIterable, Identifiable, Hashable {
 
 // MARK: - Overlay Controller
 
+/// Owns the annotation canvas and unified toolbar over the frozen selection.
 @MainActor
 final class CaptureAllInOneAnnotationOverlay {
     internal static let shadowPadding = CGSize(width: 16, height: 18)
@@ -141,6 +145,7 @@ final class CaptureAllInOneAnnotationOverlay {
         let session = AllInOneAnnotationSession(
             sourceImage: sourceImage,
             displayScale: displayScale(for: sourceImage, selectionRect: selectionRect),
+            screen: screen,
             actions: actions,
             recognizeTextRegions: recognizeTextRegions ?? AllInOneAnnotationSession.defaultTextRecognizer
         )
@@ -291,6 +296,7 @@ final class CaptureAllInOneAnnotationOverlay {
 
     func close() {
         layoutScheduled = false
+        session?.autoRedactor.cancel()
         session?.detachColorPanel(orderOutIfElevated: true)
         session?.invalidate()
         toolbarWindow?.close()
@@ -312,20 +318,38 @@ final class CaptureAllInOneAnnotationOverlay {
         cachedToolbarShowsSubbar = nil
     }
 
-    func renderImage(afterCommit completion: @escaping (CGImage?) -> Void) {
+    func renderImage(
+        for purpose: AllInOneAnnotationSession.RenderPurpose = .pin,
+        afterCommit completion: @escaping (CGImage?) -> Void
+    ) {
         guard let session else {
             completion(nil)
             return
         }
-        session.renderImage(afterCommit: completion)
+        session.renderImage(for: purpose, afterCommit: completion)
     }
 
     var isEditingText: Bool {
         session?.isEditingText ?? false
     }
 
+    /// Whether key events currently go to the text being edited on the canvas.
+    var isTextViewFocused: Bool {
+        guard let canvasWindow, canvasWindow.isKeyWindow else { return false }
+        return canvasWindow.firstResponder is NSTextView
+    }
+
     func commitTextEditing() {
         session?.commitEditingTrigger += 1
+    }
+
+    var hasSelectedObject: Bool {
+        session?.document.selectedObject != nil
+    }
+
+    func clearSelection() {
+        session?.document.clearSelection()
+        session?.markChanged()
     }
 
     var annotationDocument: AnnotationDocument? {
@@ -423,6 +447,13 @@ final class CaptureAllInOneAnnotationOverlay {
         hostingView.layoutSubtreeIfNeeded()
         panel.displayIfNeeded()
         panel.orderFrontRegardless()
+        if measuredMainBarWidth == nil {
+            let resolvedWidth = measureInnerWidth(hostingView: hostingView)
+                ?? max(40, panel.frame.size.width - Self.shadowPadding.width * 2)
+            measuredMainBarWidth = resolvedWidth
+            session.measuredMainBarWidth = resolvedWidth
+            cachedToolbarContentSize = CGSize(width: resolvedWidth, height: showsSubbar ? Self.expandedContentHeight : Self.mainBarHeight)
+        }
     }
 
     private func handleInteractiveToolbarLayoutRequest() {
@@ -523,6 +554,7 @@ final class CaptureAllInOneAnnotationOverlay {
         CATransaction.commit()
     }
 
+    /// Gives the keyboard back to the canvas, or to the text being edited on it.
     func focusCanvas() {
         guard let canvasWindow else { return }
         canvasWindow.makeKey()
@@ -530,8 +562,10 @@ final class CaptureAllInOneAnnotationOverlay {
             textEditor.focusTextView()
             return
         }
-        if let canvas = canvasWindow.contentView?.firstSubview(of: AnnotationCanvasNSView.self) {
-            canvasWindow.makeFirstResponder(canvas)
+        guard let canvas = canvasWindow.contentView?.firstSubview(of: AnnotationCanvasNSView.self) else { return }
+        let target = canvas.firstSubview(of: NSTextView.self) ?? canvas
+        if canvasWindow.firstResponder !== target {
+            canvasWindow.makeFirstResponder(target)
         }
     }
 
@@ -607,7 +641,7 @@ final class CaptureAllInOneAnnotationOverlay {
 
     private func intrinsicContentSize(hostingView: NSView?, showsSubbar: Bool) -> CGSize {
         let deterministicHeight = showsSubbar ? Self.expandedContentHeight : Self.mainBarHeight
-        let fallbackWidth: CGFloat = currentActions != nil ? 600 : 320
+        let fallbackWidth: CGFloat = currentActions != nil ? 634 : 343
 
         if !showsSubbar {
             let width = measuredMainBarWidth ?? measureInnerWidth(hostingView: hostingView) ?? fallbackWidth
@@ -727,6 +761,13 @@ final class AllInOneCanvasGeometryState: ObservableObject {
 
 @MainActor
 final class AllInOneAnnotationSession: ObservableObject {
+    /// What a rendered image is for. Only images that leave Capso are beautified.
+    enum RenderPurpose: CaseIterable {
+        case copy, save, pin, ocr
+
+        var allowsBeautify: Bool { self == .copy || self == .save }
+    }
+
     typealias HighlighterTextRecognizer = @Sendable (CGImage) async throws -> [CGRect]
 
     static let defaultTextRecognizer: HighlighterTextRecognizer = { image in
@@ -797,6 +838,8 @@ final class AllInOneAnnotationSession: ObservableObject {
     @Published var strokePattern: StrokePattern
     @Published var arrowHead: ArrowHeadStyle
     @Published var redactionMode: RedactionMode
+    /// Magnification of new loupes.
+    @Published private(set) var savedLoupeMagnification: CGFloat
     @Published var isEditingText = false
     @Published var refreshTrigger = 0
     @Published var commitEditingTrigger = 0
@@ -807,7 +850,10 @@ final class AllInOneAnnotationSession: ObservableObject {
     @Published var showsSizePopover = false
     @Published var actions: CaptureAllInOneToolbarActions?
     @Published private(set) var selectedObjectID: ObjectID?
+    /// Starts from the global setting; changing it affects this capture only.
+    @Published var beautifyEnabled: Bool
 
+    private let settings: AppSettings
     private let recognizeTextRegions: HighlighterTextRecognizer
     private var sourceImageVersion: UInt64 = 0
     private var recognizedTextVersion: UInt64?
@@ -833,6 +879,7 @@ final class AllInOneAnnotationSession: ObservableObject {
     }
 
     let document: AnnotationDocument
+    let autoRedactor: AutoRedactor
     var onRequestCanvasFocus: (() -> Void)?
     var onRequestFocusRestore: (() -> Void)?
     var shouldHandleShortcutWindow: ((NSWindow) -> Bool)?
@@ -887,6 +934,24 @@ final class AllInOneAnnotationSession: ObservableObject {
         subbarTool == .text || isEditingText
     }
 
+    /// Solid redaction has no size to adjust.
+    var showsSizeSlider: Bool {
+        isFontSizeMode || !(currentTool == .pixelate && redactionMode == .solid)
+    }
+
+    /// Also offered for a shape picked with the Select tool, so its fill stays editable.
+    var showsFillToggle: Bool {
+        switch currentTool {
+        case .rectangle, .ellipse:
+            return true
+        case .select:
+            return document.selectedObject is RectangleObject || document.selectedObject is EllipseObject
+        default:
+            return false
+        }
+    }
+
+    /// The toolbar slider edits the font size while text is in play, and the tool's width otherwise.
     var sliderValue: CGFloat {
         isFontSizeMode ? textFontSize : lineWidth
     }
@@ -894,10 +959,15 @@ final class AllInOneAnnotationSession: ObservableObject {
     init(
         sourceImage: CGImage,
         displayScale: CGFloat,
+        settings: AppSettings = AppSettings(),
+        screen: NSScreen? = nil,
         actions: CaptureAllInOneToolbarActions? = nil,
         initialTool: AnnotationTool? = nil,
         recognizeTextRegions: @escaping HighlighterTextRecognizer = AllInOneAnnotationSession.defaultTextRecognizer
     ) {
+        self.settings = settings
+        self.autoRedactor = AutoRedactor(toastLevel: CaptureAllInOneToolbarWindow.colorPanelLevel, screen: { screen })
+        self.beautifyEnabled = settings.autoBeautifyScreenshots
         self.canvasGeometry = AllInOneCanvasGeometryState(
             sourceImage: sourceImage,
             displayScale: displayScale
@@ -917,6 +987,7 @@ final class AllInOneAnnotationSession: ObservableObject {
         self.strokePattern = Self.storedStrokePattern()
         self.arrowHead = Self.storedArrowHead()
         self.redactionMode = Self.storedRedactionMode()
+        self.savedLoupeMagnification = Self.storedLoupeMagnification()
 
         if initialTool == .highlighter {
             requestHighlighterTextRegionsIfNeeded()
@@ -941,6 +1012,9 @@ final class AllInOneAnnotationSession: ObservableObject {
             let clamped = min(120, max(12, value))
             textFontSize = clamped
             persistWidth(clamped, for: .text)
+            if !isEditingText, let text = document.selectedObject as? TextObject {
+                resize(text, toFontSize: clamped)
+            }
             updateSelectedStyle()
         } else {
             let range = AnnotationToolbarChrome.sizeRange(for: targetTool, isFontSizeMode: false)
@@ -1020,6 +1094,36 @@ final class AllInOneAnnotationSession: ObservableObject {
         onRequestToolbarLayout?()
     }
 
+    /// The selected loupe's own magnification, else the one for new loupes.
+    var loupeMagnification: CGFloat {
+        (document.selectedObject as? LoupeObject)?.magnification ?? savedLoupeMagnification
+    }
+
+    func setLoupeMagnification(_ magnification: CGFloat) {
+        savedLoupeMagnification = magnification
+        UserDefaults.standard.set(
+            Double(magnification), forKey: AnnotationToolbarLoupeMagnificationControl.storageKey
+        )
+        guard let loupe = document.selectedObject as? LoupeObject else { return }
+        loupe.magnification = magnification
+        markChanged()
+    }
+
+    /// Scales the text box with the font so lines keep wrapping at the same words.
+    private func resize(_ text: TextObject, toFontSize fontSize: CGFloat) {
+        guard text.fontSize > 0 else { return }
+        let ratio = fontSize / text.fontSize
+        let padding: CGFloat = 10
+        if let box = text.boxSize {
+            text.boxSize = CGSize(
+                width: ceil(max(0, box.width - padding) * ratio + padding),
+                height: ceil(max(0, box.height - padding) * ratio + padding)
+            )
+        }
+        text.fontSize = fontSize
+        refreshTrigger += 1
+    }
+
     func toggleTextFill() {
         textFillEnabled.toggle()
         UserDefaults.standard.set(textFillEnabled, forKey: DefaultsKey.textFill)
@@ -1041,7 +1145,7 @@ final class AllInOneAnnotationSession: ObservableObject {
     func showElevatedColorPanel() {
         colorPanelController.show(
             initialColor: currentColor.nsColor,
-            windowLevel: .screenSaver + 4
+            level: CaptureAllInOneToolbarWindow.colorPanelLevel
         ) { [weak self] nsColor in
             self?.setColor(AnnotationColor(nsColor: nsColor))
         }
@@ -1050,7 +1154,6 @@ final class AllInOneAnnotationSession: ObservableObject {
     func detachColorPanel(orderOutIfElevated: Bool = false) {
         colorPanelController.detach(orderOutIfElevated: orderOutIfElevated)
     }
-
     var textFillColor: AnnotationColor? {
         textFillEnabled ? .black : nil
     }
@@ -1234,7 +1337,6 @@ final class AllInOneAnnotationSession: ObservableObject {
             }
         }
     }
-
     func updateSelectedStyle() {
         if let obj = document.selectedObject {
             if let pixelate = obj as? PixelateObject {
@@ -1275,6 +1377,18 @@ final class AllInOneAnnotationSession: ObservableObject {
         refreshTrigger += 1
     }
 
+    /// Covers sensitive data in the capture, using the current redaction style.
+    func autoRedact() {
+        autoRedactor.run(
+            // The scan is canceled when the session ends, so the fallback is never scanned.
+            image: { [weak self, sourceImage] in self?.sourceImage ?? sourceImage },
+            document: document,
+            mode: redactionMode,
+            style: currentStyle,
+            onAdded: { [weak self] in self?.markChanged() }
+        )
+    }
+
     private func syncControls(from object: any AnnotationObject) {
         currentColor = object.style.color
         filled = object.style.filled
@@ -1306,6 +1420,7 @@ final class AllInOneAnnotationSession: ObservableObject {
         case is PixelateObject: .pixelate
         case is CounterObject: .counter
         case is SpotlightObject: .spotlight
+        case is LoupeObject: .loupe
         case let freehand as FreehandObject:
             freehand.style.opacity < 0.9 ? .highlighter : .freehand
         default:
@@ -1315,6 +1430,7 @@ final class AllInOneAnnotationSession: ObservableObject {
 
     func invalidate() {
         isInvalidated = true
+        autoRedactor.cancel()
         cancelTextRecognitionTask()
         exportController.invalidate()
     }
@@ -1325,6 +1441,13 @@ final class AllInOneAnnotationSession: ObservableObject {
         let canUndo: Bool
         let canRedo: Bool
         let refreshTrigger: Int
+        let beautifyEnabled: Bool
+    }
+
+    private struct AllInOneRenderSnapshot: Sendable {
+        let sourceImage: CGImage
+        let objects: [any AnnotationObject]
+        let beautifySettings: BeautifySettings?
     }
 
     private func currentExportEditRevision() -> AllInOneExportEditRevision {
@@ -1333,17 +1456,41 @@ final class AllInOneAnnotationSession: ObservableObject {
             objectIDs: document.objects.map(\.id),
             canUndo: document.canUndo,
             canRedo: document.canRedo,
-            refreshTrigger: refreshTrigger
+            refreshTrigger: refreshTrigger,
+            beautifyEnabled: beautifyEnabled
         )
     }
 
-    func renderImage(afterCommit completion: @escaping (CGImage?) -> Void) {
+    func renderedOutputImage(for purpose: RenderPurpose) -> CGImage? {
+        guard let annotated = AnnotationRenderer.render(sourceImage: sourceImage, objects: document.objects) else {
+            return nil
+        }
+        guard purpose.allowsBeautify, beautifyEnabled else { return annotated }
+        var style = BeautifySettings.saved(settings: settings)
+        style.isEnabled = true
+        return BeautifyRenderer.render(image: annotated, settings: style) ?? annotated
+    }
+
+    func renderImage(
+        for purpose: RenderPurpose = .pin,
+        afterCommit completion: @escaping (CGImage?) -> Void
+    ) {
         exportController.export(
             beforeCommit: { self.commitEditingTrigger += 1 },
             makeSnapshot: {
-                AnnotationRenderSnapshot(
+                let beautify: BeautifySettings? = if purpose.allowsBeautify, self.beautifyEnabled {
+                    {
+                        var style = BeautifySettings.saved(settings: self.settings)
+                        style.isEnabled = true
+                        return style.resolvedForBackgroundRendering()
+                    }()
+                } else {
+                    nil
+                }
+                return AllInOneRenderSnapshot(
                     sourceImage: self.sourceImage,
-                    objects: self.document.objects.map { $0.copy() }
+                    objects: self.document.objects.map { $0.copyForRendering() },
+                    beautifySettings: beautify
                 )
             },
             captureEditGuard: { [weak self] in
@@ -1351,7 +1498,14 @@ final class AllInOneAnnotationSession: ObservableObject {
                 return { self?.currentExportEditRevision() == snapshotRevision }
             },
             render: { snapshot in
-                AnnotationRenderer.render(sourceImage: snapshot.sourceImage, objects: snapshot.objects)
+                guard let annotated = AnnotationRenderer.render(
+                    sourceImage: snapshot.sourceImage,
+                    objects: snapshot.objects
+                ) else {
+                    return nil
+                }
+                guard let beautify = snapshot.beautifySettings else { return annotated }
+                return BeautifyRenderer.render(image: annotated, settings: beautify) ?? annotated
             },
             completion: completion
         )
@@ -1412,10 +1566,14 @@ final class AllInOneAnnotationSession: ObservableObject {
         }
         return .standard
     }
-
     private static func storedRedactionMode() -> RedactionMode {
         let value = UserDefaults.standard.integer(forKey: DefaultsKey.redactionMode)
         return RedactionMode(rawValue: value) ?? .pixelate
+    }
+
+    private static func storedLoupeMagnification() -> CGFloat {
+        (UserDefaults.standard.object(forKey: AnnotationToolbarLoupeMagnificationControl.storageKey) as? Double)
+            .map { CGFloat($0) } ?? LoupeObject.defaultMagnification
     }
 
     private static func storedTextStrokeEnabled() -> Bool {
@@ -1455,6 +1613,7 @@ private struct AllInOneAnnotationCanvasView: View {
             currentTool: session.currentTool,
             currentStyle: session.currentStyle,
             redactionMode: session.redactionMode,
+            loupeMagnification: session.savedLoupeMagnification,
             textFontSize: session.textFontSize,
             textFillColor: session.textFillColor,
             textOutlineColor: session.textOutlineColor,
@@ -1875,6 +2034,28 @@ private struct AllInOneUnifiedToolbarView: View {
                     action: actions.onOCR
                 )
 
+                Button {
+                    session.beautifyEnabled.toggle()
+                } label: {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                                .fill(session.beautifyEnabled ? Color.accentColor.opacity(0.45) : Color.white.opacity(0.001))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7.5, style: .continuous)
+                                .stroke(session.beautifyEnabled ? Color.accentColor.opacity(0.75) : Color.clear, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+                .help("Beautify copied and saved images")
+                .accessibilityLabel(Text("Beautify"))
+                .accessibilityValue(Text(session.beautifyEnabled ? "On" : "Off"))
+
                 moreActionsMenu(actions)
 
                 barDivider
@@ -2099,7 +2280,7 @@ private struct AllInOneUnifiedToolbarView: View {
                     HStack(spacing: 3) {
                         AnnotationToolGlyph(tool: tool)
                             .scaleEffect(0.84)
-                        Text(tool.toolbarHoverLabel)
+                        Text(tool.localizedToolName)
                             .font(.system(size: 11, weight: .semibold))
                             .lineLimit(1)
                     }
@@ -2148,6 +2329,11 @@ private struct AllInOneUnifiedToolbarView: View {
                     threeDotSizeControl(for: .pixelate)
                     sizeValueChip(label: "\(Int(session.lineWidth))px")
                 }
+
+                AnnotationToolbarAutoRedactButton(
+                    isRunning: session.autoRedactor.isRunning,
+                    action: { session.autoRedact() }
+                )
             }
         } else {
             HStack(spacing: 5) {
@@ -2380,6 +2566,12 @@ private struct AllInOneUnifiedToolbarView: View {
 
     private var hasContextualExtras: Bool {
         if session.isFontSizeMode { return true }
+        if AnnotationToolbarChrome.showsLoupeMagnification(
+            for: session.subbarTool ?? session.currentTool,
+            selectedObject: session.document.selectedObject
+        ) {
+            return true
+        }
         switch session.subbarTool {
         case .rectangle, .ellipse, .arrow, .line:
             return true
@@ -2446,6 +2638,14 @@ private struct AllInOneUnifiedToolbarView: View {
             .buttonStyle(.plain)
             .focusEffectDisabled()
             .help("Fill Shape")
+        } else if AnnotationToolbarChrome.showsLoupeMagnification(
+            for: tool ?? session.currentTool,
+            selectedObject: session.document.selectedObject
+        ) {
+            AnnotationToolbarLoupeMagnificationControl(selection: Binding(
+                get: { session.loupeMagnification },
+                set: { session.setLoupeMagnification($0) }
+            ))
         } else if tool == .arrow || tool == .line {
             HStack(spacing: 4) {
                 AnnotationToolbarSegmentedControl(
@@ -2456,7 +2656,7 @@ private struct AllInOneUnifiedToolbarView: View {
                     ),
                     itemWidth: 26,
                     help: "Stroke Pattern",
-                    itemHelp: { Text($0.rawValue.capitalized) }
+                    itemHelp: { $0.rawValue.capitalized }
                 ) { pattern in
                     StrokePatternGlyph(pattern: pattern)
                 }

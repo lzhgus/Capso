@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import EditorKit
 import UniformTypeIdentifiers
 import XCTest
 import SharedKit
@@ -52,11 +53,12 @@ final class OpenImageFileTests: XCTestCase {
                 let sampleURL = URL(fileURLWithPath: "/tmp/sample.\(ext)")
                 let accepted = ImageFileReader.isSupported(sampleURL)
                     || ImageFileOpenRequest.isSupportedVideo(sampleURL)
+                    || ext == CapsoProjectBundle.fileExtension
                 XCTAssertTrue(accepted, "Info.plist UTI \(utiIdentifier) (.\(ext)) is not accepted by SharedKit")
                 checkedUTIs.append(utiIdentifier)
             }
         }
-        XCTAssertEqual(checkedUTIs.count, 8)
+        XCTAssertEqual(checkedUTIs.count, 9)
     }
 
     func testAutomationURLsSheetCoversEveryAutomationURLAction() throws {

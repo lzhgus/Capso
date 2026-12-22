@@ -17,6 +17,8 @@ extension ShareError {
             return String(localized: "Cloud quota exceeded.")
         case .publicAccessUnreachable:
             return String(localized: "Upload OK but public URL unreachable. Check bucket settings.")
+        case .offline:
+            return String(localized: "Cloud Share is disabled in Offline Mode.")
         case .unknown(let detail):
             return String(localized: "Upload failed: \(detail)")
         }
@@ -54,6 +56,11 @@ extension ShareError {
             return (
                 String(localized: "The upload worked, but the file isn't publicly reachable."),
                 String(localized: "The bucket URL is not publicly readable. Enable public access or use a public custom domain, then re-test.")
+            )
+        case .offline:
+            return (
+                String(localized: "Cloud Share is disabled in Offline Mode."),
+                String(localized: "Disable Offline Mode in General settings and restart Capso to test or upload.")
             )
         case .unknown(let detail):
             return (

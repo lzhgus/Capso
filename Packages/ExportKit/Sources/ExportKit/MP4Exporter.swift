@@ -9,9 +9,33 @@ public enum MP4Exporter {
     public static func export(
         source: URL,
         quality: ExportQuality,
+        codec: VideoCodec = .h264,
         destination: URL,
         timeRange: CMTimeRange? = nil,
-        codec: VideoCodec = .h264,
+        audioMix: [AudioTrackMix] = [],
+        normalizeAudio: Bool = false,
+        progress: (@Sendable (Double) -> Void)? = nil,
+        status: (@Sendable (ExportStatus) -> Void)? = nil
+    ) async throws -> URL {
+        try await SinglePassMP4Pipeline.export(
+            source: source,
+            timeRange: timeRange,
+            quality: quality,
+            codec: codec,
+            audioMix: audioMix,
+            normalizeAudio: normalizeAudio,
+            destination: destination,
+            progress: progress,
+            status: status
+        )
+    }
+
+    public static func export(
+        source: URL,
+        quality: ExportQuality,
+        destination: URL,
+        timeRange: CMTimeRange? = nil,
+        codec: VideoCodec,
         audioMix: AudioMixSettings = .default,
         duckingRamps: [AudioVolumeRamp] = [],
         loudnessGainDB: Double? = nil,
@@ -516,5 +540,30 @@ public enum MP4Exporter {
         try staging.commit()
         tracker.finish()
         return destination
+    }
+
+    public static func export(
+        source: URL,
+        quality: ExportQuality,
+        destination: URL,
+        timeRange: CMTimeRange? = nil,
+        audioMix: AudioMixSettings,
+        duckingRamps: [AudioVolumeRamp] = [],
+        loudnessGainDB: Double? = nil,
+        progress: (@Sendable (Double) -> Void)? = nil,
+        status: (@Sendable (ExportStatus) -> Void)? = nil
+    ) async throws -> URL {
+        try await export(
+            source: source,
+            quality: quality,
+            destination: destination,
+            timeRange: timeRange,
+            codec: .h264,
+            audioMix: audioMix,
+            duckingRamps: duckingRamps,
+            loudnessGainDB: loudnessGainDB,
+            progress: progress,
+            status: status
+        )
     }
 }

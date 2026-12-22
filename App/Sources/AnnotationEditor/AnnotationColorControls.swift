@@ -24,6 +24,8 @@ struct AnnotationColorControls: View {
     var swatchSize: CGFloat = 19
     var spacing: CGFloat = 3
     var selectedRingColor: Color = .accentColor
+    /// Raise this when the controls sit in a window above the system color panel's own level.
+    var colorPanelLevel: NSWindow.Level = .floating
 
     @State private var sampler: NSColorSampler?
     @StateObject private var colorPanel = AnnotationColorPanelController()
@@ -45,7 +47,7 @@ struct AnnotationColorControls: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(color.localizedDisplayName)
-                .help(color.localizedDisplayName)
+                .floatingHelp(verbatim: color.localizedDisplayName)
             }
 
             Button(action: showCustomColorPanel) {
@@ -63,7 +65,7 @@ struct AnnotationColorControls: View {
                 .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .help("Custom Color")
+            .floatingHelp("Custom Color")
 
             Button(action: pickScreenColor) {
                 Image(systemName: "eyedropper")
@@ -73,7 +75,7 @@ struct AnnotationColorControls: View {
                     .background(Circle().fill(Color.primary.opacity(0.08)))
             }
             .buttonStyle(.plain)
-            .help("Pick Color From Screen")
+            .floatingHelp("Pick Color From Screen")
 
             Button(action: copyCurrentHex) {
                 Text(currentColor.hexRGB)
@@ -84,12 +86,12 @@ struct AnnotationColorControls: View {
                     .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.primary.opacity(0.12), lineWidth: 0.5))
             }
             .buttonStyle(.plain)
-            .help("Copy HEX Color")
+            .floatingHelp("Copy HEX Color")
         }
     }
 
     private func showCustomColorPanel() {
-        colorPanel.show(initialColor: currentColor.nsColor) { color in
+        colorPanel.show(initialColor: currentColor.nsColor, level: colorPanelLevel) { color in
             currentColor = AnnotationColor(nsColor: color)
         }
     }
@@ -126,25 +128,26 @@ final class AnnotationColorPanelController: NSObject, ObservableObject {
 
     func show(
         initialColor: NSColor,
-        windowLevel: NSWindow.Level? = nil,
+        level: NSWindow.Level? = nil,
         onChange: @escaping (NSColor) -> Void
     ) {
         self.onChange = onChange
 
         let panel = NSColorPanel.shared
-        if let windowLevel {
+        if let level {
             if savedWindowLevel == nil {
                 savedWindowLevel = panel.level
             }
-            panel.level = windowLevel
+            panel.level = level
         }
         panel.showsAlpha = false
         panel.color = initialColor
         Self.activeOwner = self
         panel.setTarget(self)
         panel.setAction(#selector(colorChanged(_:)))
-        panel.makeKeyAndOrderFront(nil)
+        // Only an active app can give this panel the keyboard, so activate first.
         NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
     }
 
     func detach(orderOutIfElevated: Bool = false) {

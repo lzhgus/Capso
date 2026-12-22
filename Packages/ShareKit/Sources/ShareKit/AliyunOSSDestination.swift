@@ -1,20 +1,25 @@
 import Foundation
+import SharedKit
 
 public actor AliyunOSSDestination: ShareDestination {
     private let config: ShareConfig
     private let accessKeyID: String
     private let accessKeySecret: String
     private let session: URLSession
+    private let networkPolicy: NetworkPolicy
 
-    public init(config: ShareConfig, accessKeyID: String, accessKeySecret: String) {
-        self.init(config: config, accessKeyID: accessKeyID, accessKeySecret: accessKeySecret, session: ShareHTTP.defaultSession)
-    }
-
-    public init(config: ShareConfig, accessKeyID: String, accessKeySecret: String, session: URLSession) {
+    public init(
+        config: ShareConfig,
+        accessKeyID: String,
+        accessKeySecret: String,
+        session: URLSession? = nil,
+        networkPolicy: NetworkPolicy = .process
+    ) {
         self.config = config
         self.accessKeyID = accessKeyID
         self.accessKeySecret = accessKeySecret
-        self.session = session
+        self.session = session ?? ShareHTTP.defaultSession
+        self.networkPolicy = networkPolicy
     }
 
     public nonisolated func publicURL(for key: String) -> URL {
@@ -24,14 +29,18 @@ public actor AliyunOSSDestination: ShareDestination {
     public func upload(file: URL, key: String, contentType: String) async throws -> URL {
         let objectKey = config.objectKey(for: key)
         let request = try signedRequest(method: "PUT", objectKey: objectKey, contentType: contentType)
-        try await ShareHTTP.upload(request: request, file: file, session: session)
+        try await ShareHTTP.upload(request: request, file: file, session: session, networkPolicy: networkPolicy)
         return config.publicURL(forObjectKey: objectKey)
     }
 
     public func delete(key: String) async throws {
         let objectKey = config.objectKey(for: key)
         let request = try signedRequest(method: "DELETE", objectKey: objectKey, contentType: nil)
-        try await ShareHTTP.data(request: request, session: session)
+        try await ShareHTTP.data(request: request, session: session, networkPolicy: networkPolicy)
+    }
+
+    public func validateConfig() async throws {
+        try await validateConfig(networkPolicy: networkPolicy)
     }
 
     private func signedRequest(method: String, objectKey: String, contentType: String?) throws -> URLRequest {

@@ -256,4 +256,49 @@ struct TranslationProviderRequestTests {
             try accumulator.append(UInt8(ascii: "!"))
         }
     }
+
+    @Test("Offline policy blocks translate before validating credentials or building requests")
+    func offlinePolicyBlocksTranslate() async {
+        let offline = NetworkPolicy(isOffline: true)
+        let emptyConfig = TranslationProviderConfiguration(apiKey: "", endpoint: "", model: "")
+
+        for provider in TranslationProviderKind.allCases {
+            await #expect(throws: ProviderTranslationError.offline) {
+                try await ProviderTranslationService.translate(
+                    text: "Hello",
+                    target: "zh-Hans",
+                    provider: provider,
+                    config: emptyConfig,
+                    networkPolicy: offline
+                )
+            }
+        }
+    }
+
+    @Test("Offline policy blocks translationUpdates for both streaming and non-streaming providers")
+    func offlinePolicyBlocksTranslationUpdates() async {
+        let offline = NetworkPolicy(isOffline: true)
+        let emptyConfig = TranslationProviderConfiguration(apiKey: "", endpoint: "", model: "")
+
+        for provider in [TranslationProviderKind.openAICompatible, .deepSeek, .deepL, .googleCloud, .custom] {
+            let stream = ProviderTranslationService.translationUpdates(
+                text: "Hello",
+                target: "zh-Hans",
+                provider: provider,
+                config: emptyConfig,
+                networkPolicy: offline
+            )
+            await #expect(throws: ProviderTranslationError.offline) {
+                for try await _ in stream {}
+            }
+        }
+    }
+
+    @Test("Offline error has a clear localized description")
+    func offlineErrorDescription() {
+        #expect(
+            ProviderTranslationError.offline.errorDescription
+                == "Online translation is disabled in Offline Mode."
+        )
+    }
 }

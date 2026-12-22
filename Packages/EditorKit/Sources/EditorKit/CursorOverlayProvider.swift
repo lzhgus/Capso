@@ -16,6 +16,9 @@ public final class CursorOverlayProvider: Sendable {
     /// …and fades out (and back in before it moves again) over this long.
     static let idleFadeDuration: TimeInterval = 0.3
 
+    /// Normalized distance below which two positions count as the same.
+    private static let stillDistance = 0.0005
+
     /// Click ripple: grows in while the button goes down, holds while it's
     /// held, then widens and fades after release.
     static let ripplePressDuration: TimeInterval = 0.2
@@ -37,6 +40,7 @@ public final class CursorOverlayProvider: Sendable {
     /// Pre-rendered high-resolution CGImage and cached CIImage when `styleConfig.pointerStyle != .classic`.
     private let themedCursorCGImage: CGImage?
     private let themedCursorCIImage: CIImage?
+    private let shapeChanges: [(timestamp: TimeInterval, shape: CursorShape)]
 
     /// - Parameters:
     ///   - events: Raw cursor telemetry events (sorted if needed).
@@ -76,9 +80,11 @@ public final class CursorOverlayProvider: Sendable {
         var clicks: [CursorEvent] = []
         var ups: [TimeInterval] = []
         var gaps: [(start: TimeInterval, end: TimeInterval)] = []
+        var shapeChanges: [(timestamp: TimeInterval, shape: CursorShape)] = []
         var lastActivityTime: TimeInterval = 0
 
-        for event in sortedEvents {
+        for index in sortedEvents.indices {
+            let event = sortedEvents[index]
             switch event.type {
             case .leftClick, .rightClick:
                 clicks.append(event)
@@ -88,7 +94,11 @@ public final class CursorOverlayProvider: Sendable {
                 break
             }
 
-            if hidesIdleCursor, event.type != .keyDown, event.timestamp > 0 {
+            if let shape = event.shape {
+                shapeChanges.append((event.timestamp, shape))
+            }
+
+            if hidesIdleCursor, Self.isPointerActivity(at: index, in: sortedEvents) {
                 if event.timestamp - lastActivityTime >= Self.idleThreshold {
                     gaps.append((start: lastActivityTime, end: event.timestamp))
                 }
@@ -99,6 +109,7 @@ public final class CursorOverlayProvider: Sendable {
         self.styleConfig = styleConfig
         self.clicks = clicks
         self.releases = Self.matchReleases(for: clicks, ups: ups)
+        self.shapeChanges = shapeChanges
 
         if hidesIdleCursor {
             // The start of the recording counts as activity, so a cursor that never
@@ -124,6 +135,7 @@ public final class CursorOverlayProvider: Sendable {
         clicks: [CursorEvent],
         releases: [TimeInterval],
         idleGaps: [(start: TimeInterval, end: TimeInterval)],
+        shapeChanges: [(timestamp: TimeInterval, shape: CursorShape)],
         styleConfig: CursorStyleConfig,
         themedCursorCGImage: CGImage?,
         themedCursorCIImage: CIImage?
@@ -131,6 +143,7 @@ public final class CursorOverlayProvider: Sendable {
         self.clicks = clicks
         self.releases = releases
         self.idleGaps = idleGaps
+        self.shapeChanges = shapeChanges
         self.styleConfig = styleConfig
         self.themedCursorCGImage = themedCursorCGImage
         self.themedCursorCIImage = themedCursorCIImage
@@ -147,6 +160,7 @@ public final class CursorOverlayProvider: Sendable {
                 clicks: clicks,
                 releases: releases,
                 idleGaps: [],
+                shapeChanges: shapeChanges,
                 styleConfig: styleConfig,
                 themedCursorCGImage: themedCursorCGImage,
                 themedCursorCIImage: themedCursorCIImage
@@ -156,6 +170,7 @@ public final class CursorOverlayProvider: Sendable {
             clicks: clicks,
             releases: releases,
             idleGaps: Self.computeIdleGaps(fromSortedEvents: sortedEvents),
+            shapeChanges: shapeChanges,
             styleConfig: styleConfig,
             themedCursorCGImage: themedCursorCGImage,
             themedCursorCIImage: themedCursorCIImage
@@ -186,6 +201,7 @@ public final class CursorOverlayProvider: Sendable {
             clicks: clicks,
             releases: releases,
             idleGaps: idleGaps,
+            shapeChanges: shapeChanges,
             styleConfig: newStyleConfig,
             themedCursorCGImage: nextCGImage,
             themedCursorCIImage: nextCIImage
@@ -225,16 +241,26 @@ public final class CursorOverlayProvider: Sendable {
         return releases
     }
 
+    private static func isPointerActivity(at index: Int, in sortedEvents: [CursorEvent]) -> Bool {
+        let event = sortedEvents[index]
+        guard event.type != .keyDown, event.timestamp > 0 else { return false }
+        // The cursor changing shape under a still mouse isn't activity.
+        guard event.type == .move, event.shape != nil, index > 0 else { return true }
+        let previous = sortedEvents[index - 1]
+        return hypot(event.x - previous.x, event.y - previous.y) > Self.stillDistance
+    }
+
     private static func computeIdleGaps(
         fromSortedEvents sortedEvents: [CursorEvent]
     ) -> [(start: TimeInterval, end: TimeInterval)] {
         var gaps: [(start: TimeInterval, end: TimeInterval)] = []
         var lastActivityTime: TimeInterval = 0
-        for event in sortedEvents where event.type != .keyDown && event.timestamp > 0 {
-            if event.timestamp - lastActivityTime >= Self.idleThreshold {
-                gaps.append((start: lastActivityTime, end: event.timestamp))
+        for index in sortedEvents.indices where isPointerActivity(at: index, in: sortedEvents) {
+            let timestamp = sortedEvents[index].timestamp
+            if timestamp - lastActivityTime >= Self.idleThreshold {
+                gaps.append((start: lastActivityTime, end: timestamp))
             }
-            lastActivityTime = event.timestamp
+            lastActivityTime = timestamp
         }
         gaps.append((start: lastActivityTime, end: .infinity))
         return gaps
@@ -357,6 +383,25 @@ public final class CursorOverlayProvider: Sendable {
             }
         }
         return lo
+    }
+
+    /// `.arrow` before the first recorded shape, and for recordings without shapes.
+    public func shape(at time: TimeInterval) -> CursorShape {
+        var low = 0
+        var high = shapeChanges.count
+        while low < high {
+            let middle = (low + high) / 2
+            if shapeChanges[middle].timestamp <= time { low = middle + 1 } else { high = middle }
+        }
+        return low > 0 ? shapeChanges[low - 1].shape : .arrow
+    }
+
+    /// The sprite for the cursor's shape at `time`, styled like `styledCursor(_:at:)`.
+    public func styledCursor(
+        at time: TimeInterval, sprites: CursorSpriteBank
+    ) -> (image: CIImage, hotspot: CGPoint)? {
+        let sprite = sprites.sprite(for: shape(at: time))
+        return styledCursor(sprite.image, at: time).map { ($0, sprite.hotspot) }
     }
 
     /// The cursor image as it should be drawn at `time` (configured pointer theme,

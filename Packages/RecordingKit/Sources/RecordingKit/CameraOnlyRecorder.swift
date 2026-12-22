@@ -176,7 +176,9 @@ final class CameraCapturePipeline: @unchecked Sendable {
     func setupWriter(
         outputURL: URL,
         config: RecordingConfig,
-        dimensions: RecordingVideoDimensions
+        dimensions: RecordingVideoDimensions,
+        pauseTimeline: PauseTimeline? = nil,
+        onFirstVideoFrame: (@Sendable (TimeInterval) -> Void)? = nil
     ) async throws {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             recordingQueue.async { [self] in
@@ -185,7 +187,9 @@ final class CameraCapturePipeline: @unchecked Sendable {
                         outputURL: outputURL,
                         config: config,
                         videoWidth: dimensions.w,
-                        videoHeight: dimensions.h
+                        videoHeight: dimensions.h,
+                        pauseTimeline: pauseTimeline,
+                        onFirstVideoFrame: onFirstVideoFrame
                     )
                     cont.resume()
                 } catch {

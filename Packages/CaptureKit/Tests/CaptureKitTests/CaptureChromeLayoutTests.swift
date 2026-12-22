@@ -4,6 +4,26 @@ import Testing
 
 @Suite("Capture chrome layout")
 struct CaptureChromeLayoutTests {
+    private let visibleFrame = CGRect(x: 0, y: 80, width: 1440, height: 800)
+    private let chromeSize = CGSize(width: 813, height: 92)
+
+    private func place(
+        _ selection: CGRect,
+        in frame: CGRect? = nil,
+        previousEdge: ChromeEdge? = nil
+    ) -> ChromePlacement {
+        CaptureChromeLayout.chromePlacement(
+            selection: selection,
+            visibleFrame: frame ?? visibleFrame,
+            chromeSize: chromeSize,
+            previousEdge: previousEdge,
+            gap: 10,
+            margin: 12
+        )
+    }
+
+    // MARK: - Unified toolbar placement (fork)
+
     @Test("Unified toolbar places below selection with upward caret when room exists")
     func unifiedPlacementBelow() {
         let visible = CGRect(x: 0, y: 0, width: 1440, height: 900)
@@ -70,7 +90,6 @@ struct CaptureChromeLayoutTests {
     @Test("Expanded height budget prevents 66-116pt bottom-band edge teleport when toggling subbar")
     func expandedHeightBudgetPreventsEdgeTeleport() {
         let visible = CGRect(x: 0, y: 0, width: 1440, height: 900)
-        // 84pt above bottom edge: fits 44pt idle bar (needs 66pt) but NOT 96pt expanded bar (needs 118pt).
         let selection = CGRect(x: 300, y: 84, width: 500, height: 320)
         let shadow = CGSize(width: 16, height: 18)
 
@@ -93,7 +112,6 @@ struct CaptureChromeLayoutTests {
 
         #expect(idlePlacement.edge == .above)
         #expect(openPlacement.edge == .above)
-        // Main bar stays anchored at the exact same bottom Y when subbar opens above it.
         #expect(idlePlacement.panelFrame.minY == openPlacement.panelFrame.minY)
     }
 
@@ -102,9 +120,7 @@ struct CaptureChromeLayoutTests {
         let visible = CGRect(x: 0, y: 0, width: 1440, height: 900)
         let shadow = CGSize(width: 16, height: 18)
         let content = CGSize(width: 600, height: 44)
-        // requiredSpace = margin(12) + gap(10) + expanded(96) = 118.
 
-        // Start below threshold -> flips to .above.
         let flipped = CaptureChromeLayout.unifiedToolbarPlacement(
             selectionRect: CGRect(x: 300, y: 110, width: 500, height: 300),
             visibleFrame: visible,
@@ -116,7 +132,6 @@ struct CaptureChromeLayoutTests {
         )
         #expect(flipped.edge == .above)
 
-        // Jitter back slightly above 118pt (to 126pt < 118 + 20 = 138pt) -> stays .above.
         let jittered = CaptureChromeLayout.unifiedToolbarPlacement(
             selectionRect: CGRect(x: 300, y: 126, width: 500, height: 300),
             visibleFrame: visible,
@@ -128,7 +143,6 @@ struct CaptureChromeLayoutTests {
         )
         #expect(jittered.edge == .above)
 
-        // Drag clearly past hysteresis band (140pt >= 138pt) -> flips back to .below.
         let recovered = CaptureChromeLayout.unifiedToolbarPlacement(
             selectionRect: CGRect(x: 300, y: 140, width: 500, height: 300),
             visibleFrame: visible,
@@ -147,7 +161,6 @@ struct CaptureChromeLayoutTests {
         let shadow = CGSize(width: 16, height: 18)
         let margin: CGFloat = 12
 
-        // Left-clamped full-height selection.
         let placement = CaptureChromeLayout.unifiedToolbarPlacement(
             selectionRect: CGRect(x: 0, y: 0, width: 200, height: 900),
             visibleFrame: visible,
@@ -157,7 +170,6 @@ struct CaptureChromeLayoutTests {
             expandedContentHeight: 96
         )
         #expect(placement.edge == .insideBottom)
-        // Visual chrome left and bottom sit at exact `margin` inside visibleFrame.
         #expect(placement.panelFrame.minX + shadow.width == visible.minX + margin)
         #expect(placement.panelFrame.minY + shadow.height == visible.minY + margin)
     }
@@ -189,7 +201,6 @@ struct CaptureChromeLayoutTests {
         let wideMainBarScreenX = wideSubbar.panelFrame.minX + shadow.width + wideSubbar.mainBarLeadInContent
         #expect(idleMainBarScreenX == wideMainBarScreenX)
 
-        // Caret layout uses mainBarLeftInContainer so caret still points at slot X.
         let subbarLayout = CaptureChromeLayout.subbarHorizontalLayout(
             containerWidth: 680,
             mainBarWidth: 580,
@@ -198,5 +209,110 @@ struct CaptureChromeLayoutTests {
             mainBarLeftInContainer: wideSubbar.mainBarLeadInContent
         )
         #expect(subbarLayout.caretXInSubbar == 87)
+    }
+
+    // MARK: - Tool count & single-panel placement (upstream)
+
+    @Test("Every tool is visible once the full bar fits")
+    func allToolsVisible() {
+        #expect(CaptureChromeLayout.visibleToolCount(availableWidth: 813, totalTools: 12) == 12)
+        #expect(CaptureChromeLayout.visibleToolCount(availableWidth: 2_536, totalTools: 12) == 12)
+    }
+
+    @Test("Narrow screens move tools into the menu one slot at a time")
+    func toolsOverflow() {
+        #expect(CaptureChromeLayout.visibleToolCount(availableWidth: 812, totalTools: 12) == 10)
+        #expect(CaptureChromeLayout.visibleToolCount(availableWidth: 780, totalTools: 12) == 10)
+        #expect(CaptureChromeLayout.visibleToolCount(availableWidth: 779, totalTools: 12) == 9)
+        #expect(CaptureChromeLayout.visibleToolCount(availableWidth: 747, totalTools: 12) == 9)
+        #expect(CaptureChromeLayout.visibleToolCount(availableWidth: 746, totalTools: 12) == 8)
+    }
+
+    @Test("Tool count never drops below the minimum or exceeds the total")
+    func toolCountBounds() {
+        #expect(CaptureChromeLayout.visibleToolCount(availableWidth: 100, totalTools: 12) == 3)
+        #expect(CaptureChromeLayout.visibleToolCount(availableWidth: -24, totalTools: 12) == 3)
+        #expect(CaptureChromeLayout.visibleToolCount(availableWidth: 100, totalTools: 2) == 2)
+    }
+
+    @Test("The resulting bar fits the available width until the minimum is reached")
+    func barFitsAvailableWidth() {
+        for width in stride(from: CGFloat(560), through: 900, by: 1) {
+            let count = CaptureChromeLayout.visibleToolCount(availableWidth: width, totalTools: 12)
+            #expect(CaptureChromeLayout.mainBarWidth(visibleTools: count, totalTools: 12) <= width)
+        }
+    }
+
+    @Test("Available width depends on the screen only")
+    func availableWidth() {
+        #expect(CaptureChromeLayout.availableWidth(visibleFrame: visibleFrame) == 1_416)
+    }
+
+    @Test("Goes below the selection and centers on it")
+    func below() {
+        let placement = place(CGRect(x: 500, y: 400, width: 400, height: 200))
+        #expect(placement.edge == .below)
+        #expect(placement.frame == CGRect(x: 293.5, y: 298, width: 813, height: 92))
+        #expect(!placement.optionsRowAboveMainBar)
+    }
+
+    @Test("Flips above when there is no room below")
+    func above() {
+        let placement = place(CGRect(x: 500, y: 150, width: 400, height: 200))
+        #expect(placement.edge == .above)
+        #expect(placement.frame.minY == 360)
+        #expect(placement.optionsRowAboveMainBar)
+    }
+
+    @Test("Above can keep extra distance for the size label")
+    func aboveGap() {
+        let placement = CaptureChromeLayout.chromePlacement(
+            selection: CGRect(x: 500, y: 150, width: 400, height: 200),
+            visibleFrame: visibleFrame,
+            chromeSize: chromeSize,
+            aboveGap: 40
+        )
+        #expect(placement.frame.minY == 390)
+    }
+
+    @Test("Near-fullscreen selections keep the panel inside their bottom edge")
+    func insideBottom() {
+        let inset = place(CGRect(x: 20, y: 100, width: 1400, height: 760))
+        #expect(inset.edge == .insideBottom)
+        #expect(inset.frame.minY == 112)
+        #expect(!inset.optionsRowAboveMainBar)
+
+        let fullscreen = place(CGRect(x: 0, y: 0, width: 1440, height: 900))
+        #expect(fullscreen.edge == .insideBottom)
+        #expect(fullscreen.frame.minY == 92)
+        #expect(visibleFrame.contains(fullscreen.frame))
+    }
+
+    @Test("Stays inside the left and right margins")
+    func horizontalClamping() {
+        #expect(place(CGRect(x: 0, y: 400, width: 100, height: 100)).frame.minX == 12)
+        #expect(place(CGRect(x: 1_340, y: 400, width: 100, height: 100)).frame.maxX == 1_428)
+    }
+
+    @Test("Works on a secondary screen with a negative origin")
+    func secondaryScreen() {
+        let frame = CGRect(x: -1_920, y: -200, width: 1_920, height: 1_055)
+        let placement = place(CGRect(x: -1_900, y: 300, width: 100, height: 100), in: frame)
+        #expect(placement.edge == .below)
+        #expect(placement.frame.minX == -1_908)
+    }
+
+    @Test("Keeps the previous side while it still fits")
+    func hysteresis() {
+        let bothFit = CGRect(x: 500, y: 400, width: 400, height: 200)
+        #expect(place(bothFit, previousEdge: .above).edge == .above)
+        #expect(place(bothFit, previousEdge: .below).edge == .below)
+        #expect(place(bothFit, previousEdge: .insideBottom).edge == .below)
+    }
+
+    @Test("Leaves the previous side as soon as it no longer fits")
+    func hysteresisEnds() {
+        #expect(place(CGRect(x: 500, y: 600, width: 400, height: 200), previousEdge: .above).edge == .below)
+        #expect(place(CGRect(x: 500, y: 150, width: 400, height: 200), previousEdge: .below).edge == .above)
     }
 }

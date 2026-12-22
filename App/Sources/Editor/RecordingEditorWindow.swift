@@ -1,6 +1,8 @@
 import AppKit
 import Carbon.HIToolbox
+import EditorKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 final class RecordingEditorWindow: NSPanel, NSWindowDelegate {
 
@@ -43,50 +45,88 @@ final class RecordingEditorWindow: NSPanel, NSWindowDelegate {
             hostingView.leadingAnchor.constraint(equalTo: visualEffect.leadingAnchor),
             hostingView.trailingAnchor.constraint(equalTo: visualEffect.trailingAnchor),
         ])
+
+        updateTitle()
+        coordinator.onProjectBundleChange = { [weak self] in self?.updateTitle() }
+        coordinator.onRestoreFocus = { [weak self] in
+            NSApp.activate(ignoringOtherApps: true)
+            self?.makeKeyAndOrderFront(nil)
+        }
+        // Quitting doesn't close windows first.
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(applicationWillTerminate),
+            name: NSApplication.willTerminateNotification, object: nil
+        )
     }
 
-    func showCentered() {
-        guard let screen = NSScreen.main else { return }
-        let screenFrame = screen.visibleFrame
-        let x = screenFrame.midX - frame.width / 2
-        let y = screenFrame.midY - frame.height / 2
-        setFrameOrigin(NSPoint(x: x, y: y))
-        NSApp.activate(ignoringOtherApps: true)
-        makeKeyAndOrderFront(nil)
+    private func updateTitle() {
+        title = coordinator.projectBundleURL?.lastPathComponent ?? String(localized: "Recording Editor")
     }
 
-    // MARK: - Keyboard Shortcuts (Frame Step, 1s Jump, Undo/Redo)
+    override func close() {
+        coordinator.flushPendingProjectSave()
+        super.close()
+    }
+
+    @objc private func applicationWillTerminate() {
+        coordinator.flushPendingProjectSave()
+    }
+
+    // MARK: - Keyboard Shortcuts (Save, Undo/Redo, Delete, Frame Step, 1s Jump)
 
     private var isEditingTextInput: Bool {
-        firstResponder is NSTextView
+        (firstResponder as? NSTextView)?.isEditable == true
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        guard !isEditingTextInput else {
-            return super.performKeyEquivalent(with: event)
-        }
-
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
         let chars = event.charactersIgnoringModifiers?.lowercased()
 
-        if coordinator.project.ownsSourceFile, chars == "s", flags == .command {
-            if !event.isARepeat, attachedSheet == nil { coordinator.saveExport() }
-            return true
+        if !coordinator.isExporting, chars == "s" {
+            switch flags {
+            case .command:
+                if coordinator.saveCurrentProjectInPlace() {
+                    return true
+                }
+                if coordinator.project.ownsSourceFile {
+                    if !event.isARepeat, attachedSheet == nil { coordinator.saveExport() }
+                } else {
+                    coordinator.presentSaveProjectPanel()
+                }
+                return true
+            case [.command, .shift]:
+                coordinator.presentSaveProjectPanel()
+                return true
+            default:
+                break
+            }
         }
 
-        // ⌘Z -> Undo, ⇧⌘Z -> Redo
-        if chars == "z", flags == .command {
-            if coordinator.canUndo {
+        let isEditingText = isEditingTextInput
+        if !coordinator.isExporting, !isEditingText, chars == "z" {
+            switch flags {
+            case .command:
                 coordinator.undo()
                 return true
-            }
-        } else if chars == "z", flags == [.command, .shift] {
-            if coordinator.canRedo {
+            case [.command, .shift]:
                 coordinator.redo()
                 return true
+            default:
+                break
             }
         }
-
+        // The playback shortcut would otherwise take the spaces typed in a caption.
+        if isEditingText, event.charactersIgnoringModifiers == " ",
+           event.modifierFlags.intersection([.command, .option, .control]).isEmpty {
+            return false
+        }
+        let deleteKeys: Set<String> = ["\u{7F}", "\u{F728}"]
+        if !coordinator.isExporting, !isEditingText,
+           flags.isEmpty,
+           let key = event.charactersIgnoringModifiers, deleteKeys.contains(key),
+           coordinator.removeSelectedSegment() {
+            return true
+        }
         return super.performKeyEquivalent(with: event)
     }
 
@@ -158,5 +198,95 @@ final class RecordingEditorWindow: NSPanel, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         coordinator.closeEditor()
+    }
+
+    /// - Parameter preferredScreen: The screen to open on; `nil` means the one with keyboard focus.
+    func showCentered(on preferredScreen: NSScreen? = nil) {
+        guard let screen = preferredScreen ?? NSScreen.main else { return }
+        setFrameOrigin(Self.centeredOrigin(for: frame.size, in: screen.visibleFrame))
+        NSApp.activate(ignoringOtherApps: true)
+        makeKeyAndOrderFront(nil)
+        // The first caption's text field gets the focus by default, and with it the playback shortcut.
+        makeFirstResponder(nil)
+    }
+}
+
+extension RecordingEditorWindow {
+    nonisolated static func centeredOrigin(for size: NSSize, in visibleFrame: NSRect) -> NSPoint {
+        NSPoint(x: visibleFrame.midX - size.width / 2, y: visibleFrame.midY - size.height / 2)
+    }
+}
+
+extension UTType {
+    static let capsoProject = UTType(exportedAs: CapsoProjectBundle.utiIdentifier)
+}
+
+extension EditorCoordinator {
+    func presentSaveProjectPanel(using presentation: SavePanelPresentation = .live) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.capsoProject]
+        panel.nameFieldStringValue = projectBundleURL?.lastPathComponent
+            ?? "Recording.\(CapsoProjectBundle.fileExtension)"
+        panel.canCreateDirectories = true
+
+        presentation.present(panel) { [weak self] url in
+            guard let self else { return }
+            // Last, so it also covers the failure alert.
+            defer { onRestoreFocus?() }
+            guard let url else { return }
+            do {
+                try saveProjectBundle(to: url)
+            } catch {
+                Self.showProjectAlert(String(localized: "Failed to Save Project"), error: error)
+            }
+        }
+    }
+
+    func presentImportSubtitlesPanel() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = ["srt", "vtt"].compactMap { UTType(filenameExtension: $0) }
+        panel.allowsMultipleSelection = false
+
+        SavePanelPresentation.presentOpenPanel(panel) { [weak self] urls in
+            guard let self else { return }
+            defer { onRestoreFocus?() }
+            guard let url = urls.first else { return }
+            // A failure is shown next to the button.
+            _ = try? importSubtitles(from: url)
+        }
+    }
+
+    func presentExportSubtitlesPanel(using presentation: SavePanelPresentation = .live) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "srt")].compactMap { $0 }
+        let name = projectBundleURL?.deletingPathExtension().lastPathComponent ?? "Recording"
+        panel.nameFieldStringValue = "\(name).srt"
+        panel.canCreateDirectories = true
+
+        presentation.present(panel) { [weak self] url in
+            guard let self else { return }
+            defer { onRestoreFocus?() }
+            guard let url else { return }
+            try? exportSubtitles(to: url, format: .srt)
+        }
+    }
+
+    static func showProjectAlert(_ title: String, error: Error) {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = switch error as? CapsoProjectError {
+        case .unsupportedSchemaVersion:
+            String(localized: "This project was made with a newer version of Capso. Update Capso to open it.")
+        case .missingMedia:
+            String(localized: "The project's video file is missing.")
+        case .missingManifest, .invalidBundle:
+            String(localized: "The file is damaged or isn't a Capso project.")
+        case nil:
+            error.localizedDescription
+        }
+        alert.addButton(withTitle: String(localized: "OK"))
+        alert.runModal()
     }
 }

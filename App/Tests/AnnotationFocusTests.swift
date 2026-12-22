@@ -485,8 +485,9 @@ final class AnnotationFocusTests: XCTestCase {
         canvasWindow.contentView?.layoutSubtreeIfNeeded()
         let canvas = try XCTUnwrap(canvasWindow.contentView?.firstSubview(of: AnnotationCanvasNSView.self))
 
-        XCTAssertTrue(selectionWindow.canBecomeKey)
+        XCTAssertFalse(selectionWindow.canBecomeKey)
         XCTAssertFalse(selectionWindow.canBecomeMain)
+        XCTAssertTrue(canvasWindow.canBecomeKey)
         XCTAssertFalse(annotationToolbarWindow.canBecomeKey)
         XCTAssertFalse(annotationToolbarWindow.canBecomeMain)
 

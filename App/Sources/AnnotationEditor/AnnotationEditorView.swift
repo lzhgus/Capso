@@ -8,9 +8,11 @@ import SharedKit
 
 struct AnnotationEditorView: View {
     let document: AnnotationDocument
+    let autoRedactor: AutoRedactor
     let sourceAppName: String?
     let sourceWindowTitle: String?
     let captureDate: Date
+    let pixelScale: CGFloat
     let screenshotOutput: ScreenshotOutputOptions
     let screenshotFilenameTemplate: String
     let onSave: (CGImage) -> Void
@@ -22,6 +24,9 @@ struct AnnotationEditorView: View {
     let onCancel: () -> Void
     /// Internal test seam allowing tests to invoke `applyPreset(_:)` directly.
     var onRegisterPresetApplier: ((@escaping (AnnotationStylePreset) -> Void) -> Void)? = nil
+    /// Shows only the toolbar, with the Pixelate options, so the window can measure
+    /// the width they need whatever tool it opens with.
+    var measuresRedactionToolbar = false
 
     /// The working image shown in the canvas. Starts equal to the incoming
     /// `sourceImage` and is swapped if a crop commit includes a rotate or flip.
@@ -33,9 +38,11 @@ struct AnnotationEditorView: View {
     init(
         sourceImage: CGImage,
         document: AnnotationDocument,
+        autoRedactor: AutoRedactor,
         sourceAppName: String?,
         sourceWindowTitle: String?,
         captureDate: Date,
+        pixelScale: CGFloat = 1,
         screenshotOutput: ScreenshotOutputOptions,
         screenshotFilenameTemplate: String,
         exportController: AnnotationExportController? = nil,
@@ -50,9 +57,11 @@ struct AnnotationEditorView: View {
         onRegisterPresetApplier: ((@escaping (AnnotationStylePreset) -> Void) -> Void)? = nil
     ) {
         self.document = document
+        self.autoRedactor = autoRedactor
         self.sourceAppName = sourceAppName
         self.sourceWindowTitle = sourceWindowTitle
         self.captureDate = captureDate
+        self.pixelScale = pixelScale
         self.screenshotOutput = screenshotOutput
         self.screenshotFilenameTemplate = screenshotFilenameTemplate
         self.onSave = onSave
@@ -130,6 +139,7 @@ struct AnnotationEditorView: View {
     @AppStorage("annotationCounterSize") private var savedCounterSize: Double = 20
     @AppStorage("annotationHighlighterWidth") private var savedHighlighterWidth: Double = 20
     @AppStorage("annotationRedactionMode") private var redactionMode: RedactionMode = .pixelate
+    @AppStorage(AnnotationToolbarLoupeMagnificationControl.storageKey) private var savedLoupeMagnification = Double(LoupeObject.defaultMagnification)
     @AppStorage("annotationStrokePattern") private var savedStrokePattern: StrokePattern = .solid
     @AppStorage("annotationArrowHead") private var arrowHead: ArrowHeadStyle = .standard
     @AppStorage("annotationTextFillEnabled") private var textFillEnabled: Bool = false
@@ -172,6 +182,27 @@ struct AnnotationEditorView: View {
     /// On-demand, cancellable OCR text-line loader for smart highlighter snapping.
     @State private var ocrLoader = HighlighterTextRegionLoader()
 
+    @State private var autoBalanceCache = AutoBalanceCache()
+
+    /// Remembers the last border scan so the pixels are read once per image and crop, not per frame.
+    @MainActor
+    private final class AutoBalanceCache {
+        private var image: CGImage?
+        private var crop: CGRect?
+        private var result: CGRect?
+
+        /// The balanced crop of `image` (within `crop`, if any), in image coordinates.
+        func rect(for image: CGImage, crop: CGRect?) -> CGRect? {
+            if image === self.image, crop == self.crop { return result }
+            self.image = image
+            self.crop = crop
+            let visible = crop.flatMap { image.cropping(to: $0) } ?? image
+            result = ImageAutoBalancer.balancedCropRect(in: visible)?
+                .offsetBy(dx: crop?.minX ?? 0, dy: crop?.minY ?? 0)
+            return result
+        }
+    }
+
     private struct LiquidGlassBackdropCache {
         let sourceImage: CGImage
         let cropRect: CGRect?
@@ -189,6 +220,7 @@ struct AnnotationEditorView: View {
         let objects: [any AnnotationObject]
         let cropRect: CGRect?
         let beautifySettings: BeautifySettings
+        let precomputedBalanceRect: CGRect?
         let outputSize: CGSize?
     }
 
@@ -211,31 +243,44 @@ struct AnnotationEditorView: View {
         return AnnotationRenderer.canvasRect(imageSize: imageSize, objects: document.objects)
     }
 
-    private func effectiveImageSize(for resolvedCanvasRect: CGRect) -> CGSize {
-        document.cropRect?.size ?? resolvedCanvasRect.size
+    /// The committed crop in whole pixels, as the export applies it.
+    private var pixelCropRect: CGRect? {
+        document.cropRect.flatMap {
+            AnnotationRenderer.pixelCropRect($0, imageSize: CGSize(width: sourceImage.width, height: sourceImage.height))
+        }
     }
 
-    private func previewContentSize(for resolvedCanvasRect: CGRect) -> CGSize {
-        let effectiveSize = effectiveImageSize(for: resolvedCanvasRect)
-        if beautifySettings.isEnabled {
-            return CGSize(
-                width: effectiveSize.width + beautifySettings.outerInset * 2,
-                height: effectiveSize.height + beautifySettings.outerInset * 2
-            )
-        }
-        return effectiveSize
+    /// What a plain export covers, before Auto Balance.
+    private func exportRect(for resolvedCanvasRect: CGRect) -> CGRect {
+        pixelCropRect ?? resolvedCanvasRect
+    }
+
+    /// The Auto Balance crop, grown to keep annotations. Nil when off or nothing needs trimming.
+    private func autoBalanceRect(for resolvedExportRect: CGRect) -> CGRect? {
+        guard beautifySettings.isEnabled, beautifySettings.autoBalance,
+              let balanced = autoBalanceCache.rect(for: sourceImage, crop: pixelCropRect) else { return nil }
+        return ImageAutoBalancer.expand(balanced, toInclude: document.objects, within: resolvedExportRect)
+    }
+
+    /// Region shown after the committed crop and Auto Balance, in image coordinates.
+    private func visibleRect(for resolvedCanvasRect: CGRect) -> CGRect {
+        let resolvedExportRect = exportRect(for: resolvedCanvasRect)
+        return autoBalanceRect(for: resolvedExportRect) ?? resolvedExportRect
+    }
+
+    private func previewLayout(for resolvedVisibleRect: CGRect) -> BeautifyLayout {
+        let size = resolvedVisibleRect.size
+        return beautifySettings.isEnabled
+            ? BeautifyLayout.compute(contentSize: size, settings: beautifySettings)
+            : BeautifyLayout(canvasSize: size, imageRect: CGRect(origin: .zero, size: size))
     }
 
     private var previewContentWidth: CGFloat {
-        previewContentSize(for: canvasRect).width
+        previewLayout(for: visibleRect(for: canvasRect)).canvasSize.width
     }
 
     private var previewContentHeight: CGFloat {
-        previewContentSize(for: canvasRect).height
-    }
-
-    private var previewOuterInset: CGFloat {
-        beautifySettings.isEnabled ? beautifySettings.outerInset * zoomScale : 0
+        previewLayout(for: visibleRect(for: canvasRect)).canvasSize.height
     }
 
     private var currentStyle: AnnotationKit.StrokeStyle {
@@ -294,24 +339,31 @@ struct AnnotationEditorView: View {
         }
     }
 
+    private var liquidGlassCropRect: CGRect? {
+        let resolvedCanvasRect = canvasRect
+        let resolvedVisible = visibleRect(for: resolvedCanvasRect)
+        let fullImageRect = CGRect(x: 0, y: 0, width: sourceImage.width, height: sourceImage.height)
+        return resolvedVisible == fullImageRect ? activeCropRect : resolvedVisible
+    }
+
     private var liquidGlassPreviewTaskID: LiquidGlassPreviewTaskID {
         LiquidGlassPreviewTaskID(
             isNeeded: beautifySettings.isEnabled && beautifySettings.backgroundStyle == .liquidGlass,
             sourceVersion: liquidGlassSourceVersion,
-            cropRect: activeCropRect
+            cropRect: liquidGlassCropRect
         )
     }
 
     private var activeLiquidGlassBackdrop: CGImage? {
         guard let cached = liquidGlassBackdropCache,
               cached.sourceImage === sourceImage,
-              cached.cropRect == activeCropRect else {
+              cached.cropRect == liquidGlassCropRect else {
             return nil
         }
         return cached.backdrop
     }
 
-    /// Live preview of the Beautify background. For solid, just a filled Rect.
+    /// Live preview of the Beautify background. Solid and gradient just fill a Rect.
     /// For liquid glass, renders a static frosted texture pre-generated off the
     /// main thread via SharedKit's downsampled `FrostedBackdropRenderer` and
     /// cached per source image / crop, avoiding live full-res SwiftUI blur.
@@ -321,6 +373,9 @@ struct AnnotationEditorView: View {
         case .solid:
             Rectangle()
                 .fill(beautifySettings.backgroundColor)
+        case .gradient:
+            Rectangle()
+                .fill(beautifySettings.gradientPreset.linearGradient)
         case .liquidGlass:
             ZStack {
                 Color(white: 0.1)
@@ -339,7 +394,9 @@ struct AnnotationEditorView: View {
 
     var body: some View {
         Group {
-            if isCropMode {
+            if measuresRedactionToolbar {
+                toolbar(currentTool: .constant(.pixelate), redactionMode: .constant(.pixelate))
+            } else if isCropMode {
                 cropEditor
             } else {
                 editorContent
@@ -477,7 +534,7 @@ struct AnnotationEditorView: View {
 
     private var editorContent: some View {
         VStack(spacing: 0) {
-            toolbar
+            toolbar(currentTool: $currentTool, redactionMode: $redactionMode)
                 .background(Self.canvasBackground)
                 .disabled(exportController.isInteractionLocked)
 
@@ -499,9 +556,12 @@ struct AnnotationEditorView: View {
         )
     }
 
-    private var toolbar: some View {
+    private func toolbar(
+        currentTool: Binding<AnnotationTool>,
+        redactionMode: Binding<RedactionMode>
+    ) -> some View {
         AnnotationToolbar(
-            currentTool: $currentTool,
+            currentTool: currentTool,
             currentColor: $currentColor,
             lineWidth: $lineWidth,
             strokePattern: $strokePattern,
@@ -510,7 +570,13 @@ struct AnnotationEditorView: View {
             textFillEnabled: $textFillEnabled,
             textOutlineEnabled: $textOutlineEnabled,
             textStrokeEnabled: $textStrokeEnabled,
-            redactionMode: $redactionMode,
+            redactionMode: redactionMode,
+            loupeMagnification: loupeMagnification,
+            showsLoupeMagnification: AnnotationToolbarChrome.showsLoupeMagnification(
+                for: currentTool.wrappedValue, selectedObject: document.selectedObject
+            ),
+            isAutoRedacting: autoRedactor.isRunning,
+            onAutoRedact: autoRedact,
             showBeautifyPanel: $showBeautifyPanel,
             isEditingText: isEditingText,
             canUndo: document.canUndo,
@@ -537,7 +603,11 @@ struct AnnotationEditorView: View {
                 flushPendingBeautifyChanges()
                 onCancel()
             },
-            onCrop: { isCropMode = true },
+            onCrop: {
+                // A crop can rotate or flip the image, which must not happen under new objects.
+                autoRedactor.cancel()
+                isCropMode = true
+            },
             presets: presets,
             onApplyPreset: applyPreset,
             onSavePreset: saveCurrentStyleAsPreset,
@@ -547,11 +617,11 @@ struct AnnotationEditorView: View {
 
     private var canvasArea: some View {
         let resolvedCanvasRect = canvasRect
-        let effectiveSize = effectiveImageSize(for: resolvedCanvasRect)
-        let contentSize = previewContentSize(for: resolvedCanvasRect)
+        let resolvedVisibleRect = visibleRect(for: resolvedCanvasRect)
+        let resolvedLayout = previewLayout(for: resolvedVisibleRect)
         let scaledPreviewSize = CGSize(
-            width: contentSize.width * zoomScale,
-            height: contentSize.height * zoomScale
+            width: resolvedLayout.canvasSize.width * zoomScale,
+            height: resolvedLayout.canvasSize.height * zoomScale
         )
         return GeometryReader { geo in
             ZoomableScrollContainer(
@@ -561,7 +631,8 @@ struct AnnotationEditorView: View {
             ) {
                 previewCanvas(
                     resolvedCanvasRect: resolvedCanvasRect,
-                    effectiveSize: effectiveSize,
+                    resolvedVisibleRect: resolvedVisibleRect,
+                    resolvedLayout: resolvedLayout,
                     scaledPreviewSize: scaledPreviewSize
                 )
             }
@@ -591,38 +662,40 @@ struct AnnotationEditorView: View {
 
     private func previewCanvas(
         resolvedCanvasRect: CGRect,
-        effectiveSize: CGSize,
+        resolvedVisibleRect: CGRect,
+        resolvedLayout: BeautifyLayout,
         scaledPreviewSize: CGSize
     ) -> some View {
-        ZStack {
+        let imageOrigin = resolvedLayout.imageRect.origin
+        return ZStack(alignment: .topLeading) {
             if beautifySettings.isEnabled {
                 beautifyBackground
                     .frame(width: scaledPreviewSize.width, height: scaledPreviewSize.height)
+                    .clipped()
             }
 
             annotationCanvas(
                 resolvedCanvasRect: resolvedCanvasRect,
-                effectiveSize: effectiveSize
+                resolvedVisibleRect: resolvedVisibleRect
             )
+            .offset(x: imageOrigin.x * zoomScale, y: imageOrigin.y * zoomScale)
         }
-        .frame(
-            width: beautifySettings.isEnabled ? scaledPreviewSize.width : effectiveSize.width * zoomScale,
-            height: beautifySettings.isEnabled ? scaledPreviewSize.height : effectiveSize.height * zoomScale
-        )
+        .frame(width: scaledPreviewSize.width, height: scaledPreviewSize.height, alignment: .topLeading)
     }
 
     private func annotationCanvas(
         resolvedCanvasRect: CGRect,
-        effectiveSize: CGSize
+        resolvedVisibleRect: CGRect
     ) -> some View {
-        let cropOffsetX = -(document.cropRect?.minX ?? 0) * zoomScale
-        let cropOffsetY = -(document.cropRect?.minY ?? 0) * zoomScale
+        let cropOffsetX = (resolvedCanvasRect.minX - resolvedVisibleRect.minX) * zoomScale
+        let cropOffsetY = (resolvedCanvasRect.minY - resolvedVisibleRect.minY) * zoomScale
         return AnnotationCanvasView(
             document: document,
             sourceImage: sourceImage,
             currentTool: currentTool,
             currentStyle: currentStyle,
             redactionMode: redactionMode,
+            loupeMagnification: CGFloat(savedLoupeMagnification),
             textFontSize: effectiveTextFontSize,
             textFillColor: textFillColor,
             textOutlineColor: textOutlineColor,
@@ -644,19 +717,16 @@ struct AnnotationEditorView: View {
         .frame(width: resolvedCanvasRect.width * zoomScale, height: resolvedCanvasRect.height * zoomScale)
         .offset(x: cropOffsetX, y: cropOffsetY)
         .frame(
-            width: effectiveSize.width * zoomScale,
-            height: effectiveSize.height * zoomScale,
+            width: resolvedVisibleRect.width * zoomScale,
+            height: resolvedVisibleRect.height * zoomScale,
             alignment: .topLeading
         )
         .clipped()
         .modifier(BeautifyCanvasDecorationModifier(
             isEnabled: beautifySettings.isEnabled,
             cornerRadius: canvasCornerRadius,
-            shadowEnabled: beautifySettings.shadowEnabled,
-            shadowColor: canvasShadowColor,
-            shadowRadius: canvasShadowRadius,
-            shadowOffsetY: canvasShadowOffsetY,
-            outerInset: previewOuterInset
+            shadowRadius: beautifySettings.isEnabled ? beautifySettings.clampedShadowRadius : 0,
+            zoomScale: zoomScale
         ))
     }
 
@@ -694,28 +764,20 @@ struct AnnotationEditorView: View {
         beautifySettings.isEnabled ? beautifySettings.clampedCornerRadius * zoomScale : 0
     }
 
-    private var canvasShadowColor: Color {
-        .black.opacity(beautifySettings.isEnabled && beautifySettings.shadowEnabled ? 0.25 : 0)
-    }
-
-    private var canvasShadowRadius: CGFloat {
-        beautifySettings.clampedShadowRadius * zoomScale
-    }
-
-    private var canvasShadowOffsetY: CGFloat {
-        beautifySettings.isEnabled && beautifySettings.shadowEnabled ? 6 * zoomScale : 0
-    }
-
     private var beautifySettingsBinding: Binding<BeautifySettings> {
         Binding(
             get: { beautifySettings },
             set: { newValue in
                 guard newValue != beautifySettings else { return }
+                let aspectRatioChanged = newValue.aspectRatio != beautifySettings.aspectRatio
                 beautifySettings = newValue
                 // Bump drag revision immediately so persistence debouncing
                 // never delays invalidating a stale drag cache.
                 invalidateDragCache()
                 beautifyPersistence.schedule(newValue)
+                if aspectRatioChanged, canvasViewportSize.width > 0, canvasViewportSize.height > 0 {
+                    fitToWindow(availableSize: canvasViewportSize)
+                }
             }
         )
     }
@@ -728,12 +790,12 @@ struct AnnotationEditorView: View {
         guard liquidGlassPreviewTaskID.isNeeded else { return }
         if activeLiquidGlassBackdrop != nil { return }
         let image = sourceImage
-        let crop = activeCropRect
+        let crop = liquidGlassCropRect
         let rendered = await Task.detached(priority: .userInitiated) {
             LiquidGlassPreviewRenderer.render(from: image, cropRect: crop)
         }.value
         guard !Task.isCancelled, let rendered else { return }
-        guard sourceImage === image, activeCropRect == crop else { return }
+        guard sourceImage === image, liquidGlassCropRect == crop else { return }
         liquidGlassBackdropCache = LiquidGlassBackdropCache(
             sourceImage: image,
             cropRect: crop,
@@ -782,6 +844,7 @@ struct AnnotationEditorView: View {
     }
 
     private func handleCanvasAppear(size: CGSize) {
+        canvasViewportSize = size
         fitToWindow(availableSize: size)
         let targetWidth = savedWidth(for: currentTool)
         if lineWidth != targetWidth {
@@ -853,6 +916,7 @@ struct AnnotationEditorView: View {
         updateSelectedStyle()
     }
 
+
     private func handleDocumentChanged() {
         if activeCropRect != document.cropRect {
             activeCropRect = document.cropRect
@@ -889,6 +953,15 @@ struct AnnotationEditorView: View {
         }
     }
 
+    private func autoRedact() {
+        autoRedactor.run(
+            image: { sourceImage },
+            document: document,
+            mode: redactionMode,
+            style: currentStyle,
+            onAdded: handleExternalDocumentMutation
+        )
+    }
     private func switchToSelectTool() {
         clearSelectionLocally()
         currentTool = .select
@@ -918,7 +991,9 @@ struct AnnotationEditorView: View {
     private func refitToCurrentWindow() {
         if canvasViewportSize.width > 0, canvasViewportSize.height > 0 {
             fitToWindow(availableSize: canvasViewportSize)
-        } else if let window = NSApp.keyWindow {
+            return
+        }
+        if let window = NSApp.keyWindow {
             let toolbarH: CGFloat = 90
             let available = CGSize(
                 width: window.contentView?.bounds.width ?? 800,
@@ -929,9 +1004,9 @@ struct AnnotationEditorView: View {
     }
 
     private func fitScale(for size: CGSize) -> CGFloat {
-        AnnotationEditorWindowGeometry.fitZoomScale(
-            contentPixelSize: CGSize(width: previewContentWidth, height: previewContentHeight),
-            availableViewportSize: size
+        BeautifyLayout.fitScale(
+            contentSize: CGSize(width: previewContentWidth, height: previewContentHeight),
+            viewportSize: size
         )
     }
 
@@ -945,6 +1020,23 @@ struct AnnotationEditorView: View {
 
     private func zoomOut() {
         zoomScale = CanvasZoom.clampScale(zoomScale / 1.25, min: 0.1, max: 4.0)
+    }
+
+    /// Shows the selected loupe's own magnification; choosing one also sets it for new loupes.
+    private var loupeMagnification: Binding<CGFloat> {
+        Binding(
+            get: { (document.selectedObject as? LoupeObject)?.magnification ?? CGFloat(savedLoupeMagnification) },
+            set: { newValue in
+                savedLoupeMagnification = Double(newValue)
+                guard let loupe = document.selectedObject as? LoupeObject else { return }
+                let oldBounds = AnnotationCanvasNSView.renderBounds(for: loupe)
+                loupe.magnification = newValue
+                let newBounds = AnnotationCanvasNSView.renderBounds(for: loupe)
+                editRevision += 1
+                emitLocalInvalidation(staticPrevious: oldBounds, staticCurrent: newBounds)
+                invalidateDragCache()
+            }
+        )
     }
 
     /// Update the selected object's style when color/lineWidth/filled changes
@@ -989,11 +1081,17 @@ struct AnnotationEditorView: View {
     }
 
     private func makeRenderSnapshot() -> RenderSnapshot {
-        RenderSnapshot(
+        let resolvedExportRect = exportRect(for: canvasRect)
+        let balanceRect = autoBalanceRect(for: resolvedExportRect)?
+            .offsetBy(dx: -resolvedExportRect.minX, dy: -resolvedExportRect.minY)
+        var resolvedBeautify = beautifySettings.resolvedForBackgroundRendering()
+        resolvedBeautify.autoBalance = balanceRect != nil
+        return RenderSnapshot(
             sourceImage: sourceImage,
             objects: document.objects.map { $0.copyForRendering() },
             cropRect: document.cropRect,
-            beautifySettings: beautifySettings.resolvedForBackgroundRendering(),
+            beautifySettings: resolvedBeautify,
+            precomputedBalanceRect: balanceRect,
             outputSize: outputSize
         )
     }
@@ -1007,7 +1105,11 @@ struct AnnotationEditorView: View {
         ) else {
             return nil
         }
-        guard let rendered = BeautifyRenderer.render(image: annotated, settings: snapshot.beautifySettings) else {
+        guard let rendered = BeautifyRenderer.render(
+            image: annotated,
+            settings: snapshot.beautifySettings,
+            precomputedBalanceRect: snapshot.precomputedBalanceRect
+        ) else {
             return nil
         }
         guard let outputSize = snapshot.outputSize else { return rendered }
@@ -1030,7 +1132,8 @@ struct AnnotationEditorView: View {
             date: captureDate,
             sourceAppName: sourceAppName,
             sourceWindowTitle: sourceWindowTitle,
-            template: screenshotFilenameTemplate
+            template: screenshotFilenameTemplate,
+            pixelScale: pixelScale
         )
     }
 
@@ -1247,22 +1350,18 @@ private struct AnnotationWindowAccessor: NSViewRepresentable {
     }
 }
 
-/// Applies Beautify rounded-corner clipping, shadow, and outer inset only when
-/// Beautify is enabled, removing unnecessary clip/shadow modifier overhead when
-/// Beautify is off while preserving transparent-image alpha shadows when enabled.
+/// Applies Beautify rounded-corner clipping and shadow only when Beautify is
+/// enabled, avoiding unnecessary clip/shadow modifier overhead when Beautify is off.
 private struct BeautifyCanvasDecorationModifier: ViewModifier {
     let isEnabled: Bool
     let cornerRadius: CGFloat
-    let shadowEnabled: Bool
-    let shadowColor: Color
     let shadowRadius: CGFloat
-    let shadowOffsetY: CGFloat
-    let outerInset: CGFloat
+    let zoomScale: CGFloat
 
     func body(content: Content) -> some View {
         if isEnabled {
             let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            if shadowEnabled {
+            if shadowRadius > 0 {
                 content
                     .clipShape(shape)
                     .background {
@@ -1272,13 +1371,11 @@ private struct BeautifyCanvasDecorationModifier: ViewModifier {
                         // BeautifyRenderer's alpha-aware transparency-layer shadow.
                         shape
                             .fill(Color(white: 0.12))
-                            .shadow(color: shadowColor, radius: shadowRadius, y: shadowOffsetY)
+                            .modifier(BeautifyShadow(radius: shadowRadius, scale: zoomScale))
                     }
-                    .padding(outerInset)
             } else {
                 content
                     .clipShape(shape)
-                    .padding(outerInset)
             }
         } else {
             content
@@ -1353,7 +1450,8 @@ final class AnnotationDragController {
         date: Date,
         sourceAppName: String?,
         sourceWindowTitle: String?,
-        template: String?
+        template: String?,
+        pixelScale: CGFloat = 1
     ) {
         guard !isClosed else { return }
         if let existing = readyDragForCurrentRevision() {
@@ -1391,6 +1489,7 @@ final class AnnotationDragController {
                     sourceAppName: sourceAppName,
                     sourceWindowTitle: sourceWindowTitle,
                     template: template,
+                    pixelScale: pixelScale,
                     priority: .userInitiated
                 )
                 guard let fileURL else { return nil }
@@ -1524,5 +1623,23 @@ final class AnnotationDragController {
         ctx.interpolationQuality = .medium
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: dstW, height: dstH))
         return ctx.makeImage()
+    }
+}
+
+/// SwiftUI version of the shadows `BeautifyRenderer` draws.
+private struct BeautifyShadow: ViewModifier {
+    let radius: CGFloat
+    let scale: CGFloat
+
+    func body(content: Content) -> some View {
+        let contact = BeautifyShadowLayer.contact(radius: radius)
+        let ambient = BeautifyShadowLayer.ambient(radius: radius)
+        content
+            .shadow(color: color(contact), radius: contact.blur / 2 * scale, y: contact.offsetY * scale)
+            .shadow(color: color(ambient), radius: ambient.blur / 2 * scale, y: ambient.offsetY * scale)
+    }
+
+    private func color(_ layer: BeautifyShadowLayer) -> Color {
+        .black.opacity(radius > 0 ? layer.opacity : 0)
     }
 }

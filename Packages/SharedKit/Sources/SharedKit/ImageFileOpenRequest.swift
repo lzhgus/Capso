@@ -36,6 +36,19 @@ public enum ImageFileOpenRequest {
         }
         return (imageFiles, videoFiles, remainder)
     }
+
+    public static func partitionProjects(urls: [URL]) -> (projectFiles: [URL], remainder: [URL]) {
+        var projectFiles: [URL] = []
+        var remainder: [URL] = []
+        for url in urls {
+            if url.isFileURL && url.pathExtension.lowercased() == "capso" {
+                projectFiles.append(url)
+            } else {
+                remainder.append(url)
+            }
+        }
+        return (projectFiles, remainder)
+    }
 }
 
 public struct ImageFileOpenBuffer: Sendable {

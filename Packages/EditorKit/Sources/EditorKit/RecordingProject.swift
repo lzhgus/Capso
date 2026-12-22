@@ -84,8 +84,12 @@ public struct RecordingProject: Codable, Sendable, Equatable {
     public var sourceVideoURL: URL
     /// Optional URL of the cursor telemetry JSON file written by the recorder.
     public var cursorTelemetryURL: URL?
+    /// Optional URL of the camera video recorded in sync with the source video.
+    public var cameraVideoURL: URL?
     /// Whether the final preview/export should display a cursor overlay.
     public var showsCursor: Bool
+    /// Size of the rendered cursor, relative to its normal size.
+    public var cursorScale: Double = 1.0
     /// Total duration of the source video in seconds.
     public var videoDuration: TimeInterval
     /// Pixel dimensions of the source video.
@@ -127,6 +131,20 @@ public struct RecordingProject: Codable, Sendable, Equatable {
     public var subtitleCues: [SubtitleCue]
     /// Visual styling for rendered subtitles.
     public var subtitleStyle: SubtitleStyle
+    /// Blur applied while the view zooms or pans.
+    public var motionBlur: MotionBlurLevel
+    /// How the camera video, if there is one, is drawn over the recording.
+    public var cameraOverlay: CameraOverlayStyle
+    /// Per-track volume and mute. Empty until the source's audio tracks have been read.
+    public var audioTracks: [AudioTrackMix] = []
+    /// Evens out the loudness of the mixed audio and keeps its peaks from clipping.
+    public var normalizeAudio: Bool = false
+    /// How recorded keystrokes, if there are any, are drawn over the recording.
+    public var keystrokeOverlay: KeystrokeOverlayStyle = .default
+    /// Timed against the source video, like everything else.
+    public var captions: [CaptionCue] = []
+    /// How captions, if there are any, are drawn over the recording.
+    public var captionStyle: CaptionStyle = .default
     public var createdAt: Date
     /// Runtime-only flag (not serialized to JSON): `false` when editing an externally
     /// opened local video so closing the editor never deletes the user's file.
@@ -136,7 +154,9 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         id: UUID = UUID(),
         sourceVideoURL: URL,
         cursorTelemetryURL: URL? = nil,
+        cameraVideoURL: URL? = nil,
         showsCursor: Bool = true,
+        cursorScale: Double = 1.0,
         videoDuration: TimeInterval,
         videoSize: CGSize,
         recordingAreaSize: CGSize,
@@ -155,13 +175,22 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         audioMix: AudioMixSettings = .default,
         subtitleCues: [SubtitleCue] = [],
         subtitleStyle: SubtitleStyle = .default,
+        motionBlur: MotionBlurLevel = .off,
+        cameraOverlay: CameraOverlayStyle = .default,
+        audioTracks: [AudioTrackMix] = [],
+        normalizeAudio: Bool = false,
+        keystrokeOverlay: KeystrokeOverlayStyle = .default,
+        captions: [CaptionCue] = [],
+        captionStyle: CaptionStyle = .default,
         createdAt: Date = Date(),
         ownsSourceFile: Bool = true
     ) {
         self.id = id
         self.sourceVideoURL = sourceVideoURL
         self.cursorTelemetryURL = cursorTelemetryURL
+        self.cameraVideoURL = cameraVideoURL
         self.showsCursor = showsCursor
+        self.cursorScale = cursorScale
         self.videoDuration = videoDuration
         self.videoSize = videoSize
         self.recordingAreaSize = recordingAreaSize
@@ -180,19 +209,76 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         self.audioMix = audioMix
         self.subtitleCues = subtitleCues
         self.subtitleStyle = subtitleStyle
+        self.motionBlur = motionBlur
+        self.cameraOverlay = cameraOverlay
+        self.audioTracks = audioTracks
+        self.normalizeAudio = normalizeAudio
+        self.keystrokeOverlay = keystrokeOverlay
+        self.captions = captions
+        self.captionStyle = captionStyle
         self.createdAt = createdAt
         self.ownsSourceFile = ownsSourceFile
+    }
+
+    /// The parts left after trimming, with their playback speeds.
+    public var speedMap: TimelineSpeedMap {
+        TimelineSpeedMap(
+            keptRanges: TrimRegion.keptRanges(duration: videoDuration, removing: trimRegions),
+            speedSegments: effectSegments
+        )
+    }
+
+    /// Whether any kept part plays at another speed or has its audio muted.
+    public var hasSpeedChanges: Bool {
+        speedMap.pieces.contains { !$0.isUnmodified }
+    }
+
+    /// The playback/export duration after trims and speed changes.
+    ///
+    /// Guaranteed to be non-negative. Overlapping regions are only counted once.
+    public var effectiveDuration: TimeInterval {
+        speedMap.effectiveDuration
+    }
+
+    public static let cursorScaleRange = 0.5...2.5
+
+    public var clampedCursorScale: Double {
+        min(max(Self.cursorScaleRange.lowerBound, cursorScale), Self.cursorScaleRange.upperBound)
+    }
+
+    /// Height to draw the cursor at, in source pixels, at a cursor scale of 1.
+    public var cursorTargetHeight: CGFloat {
+        let displayScale = recordingAreaSize.height > 0 ? max(1, videoSize.height / recordingAreaSize.height) : 1
+        return min(max(18 * displayScale, videoSize.height * 0.038), 48)
+    }
+
+    public var hasVisibleCameraOverlay: Bool {
+        cameraVideoURL != nil && cameraOverlay.enabled
+    }
+
+    public var hasCustomAudioMix: Bool {
+        audioTracks.contains { !$0.isDefault }
+    }
+
+    /// The parts of the source whose audio ends up in the export.
+    public var audibleRanges: [TrimRegion.TimeRange] {
+        speedMap.pieces.filter { !$0.muteAudio }.map { TrimRegion.TimeRange(start: $0.sourceStart, end: $0.sourceEnd) }
+    }
+
+    public var isAllAudioMuted: Bool {
+        !audioTracks.isEmpty && audioTracks.allSatisfy { $0.effectiveVolume == 0 }
     }
 
     // MARK: - Codable (manual — CGSize is not Codable)
 
     private enum CodingKeys: String, CodingKey {
-        case id, sourceVideoURL, cursorTelemetryURL, showsCursor, videoDuration
+        case id, sourceVideoURL, cursorTelemetryURL, cameraVideoURL, showsCursor, cursorScale, videoDuration
         case videoSizeWidth, videoSizeHeight
         case recordingAreaWidth, recordingAreaHeight
         case trimRegions, zoomSegments, effectSegments, backgroundStyle, cursorSmoothing, hidesIdleCursor
         case markers, speedSegments, freezeFrameSegments, cropRect, aspectRatio
         case deviceFrame, cursorStyle, audioMix, subtitleCues, subtitleStyle
+        case motionBlur, cameraOverlay, audioTracks, normalizeAudio, keystrokeOverlay, captions, captionStyle
         case createdAt
     }
 
@@ -201,7 +287,9 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         id = try c.decode(UUID.self, forKey: .id)
         sourceVideoURL = try c.decode(URL.self, forKey: .sourceVideoURL)
         cursorTelemetryURL = try c.decodeIfPresent(URL.self, forKey: .cursorTelemetryURL)
+        cameraVideoURL = try c.decodeIfPresent(URL.self, forKey: .cameraVideoURL)
         showsCursor = try c.decodeIfPresent(Bool.self, forKey: .showsCursor) ?? true
+        cursorScale = try c.decodeIfPresent(Double.self, forKey: .cursorScale) ?? 1.0
         videoDuration = try c.decode(TimeInterval.self, forKey: .videoDuration)
         let vsW = try c.decode(Double.self, forKey: .videoSizeWidth)
         let vsH = try c.decode(Double.self, forKey: .videoSizeHeight)
@@ -229,6 +317,13 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         audioMix = try c.decodeIfPresent(AudioMixSettings.self, forKey: .audioMix) ?? .default
         subtitleCues = try c.decodeIfPresent([SubtitleCue].self, forKey: .subtitleCues) ?? []
         subtitleStyle = try c.decodeIfPresent(SubtitleStyle.self, forKey: .subtitleStyle) ?? .default
+        motionBlur = try c.decodeIfPresent(MotionBlurLevel.self, forKey: .motionBlur) ?? .off
+        cameraOverlay = try c.decodeIfPresent(CameraOverlayStyle.self, forKey: .cameraOverlay) ?? .default
+        audioTracks = try c.decodeIfPresent([AudioTrackMix].self, forKey: .audioTracks) ?? []
+        normalizeAudio = try c.decodeIfPresent(Bool.self, forKey: .normalizeAudio) ?? false
+        keystrokeOverlay = try c.decodeIfPresent(KeystrokeOverlayStyle.self, forKey: .keystrokeOverlay) ?? .default
+        captions = try c.decodeIfPresent([CaptionCue].self, forKey: .captions) ?? []
+        captionStyle = try c.decodeIfPresent(CaptionStyle.self, forKey: .captionStyle) ?? .default
         createdAt = try c.decode(Date.self, forKey: .createdAt)
         ownsSourceFile = true
     }
@@ -238,7 +333,9 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         try c.encode(id, forKey: .id)
         try c.encode(sourceVideoURL, forKey: .sourceVideoURL)
         try c.encodeIfPresent(cursorTelemetryURL, forKey: .cursorTelemetryURL)
+        try c.encodeIfPresent(cameraVideoURL, forKey: .cameraVideoURL)
         try c.encode(showsCursor, forKey: .showsCursor)
+        try c.encode(cursorScale, forKey: .cursorScale)
         try c.encode(videoDuration, forKey: .videoDuration)
         try c.encode(videoSize.width, forKey: .videoSizeWidth)
         try c.encode(videoSize.height, forKey: .videoSizeHeight)
@@ -260,6 +357,40 @@ public struct RecordingProject: Codable, Sendable, Equatable {
         try c.encode(audioMix, forKey: .audioMix)
         try c.encode(subtitleCues, forKey: .subtitleCues)
         try c.encode(subtitleStyle, forKey: .subtitleStyle)
+        try c.encode(motionBlur, forKey: .motionBlur)
+        try c.encode(cameraOverlay, forKey: .cameraOverlay)
+        try c.encode(audioTracks, forKey: .audioTracks)
+        try c.encode(normalizeAudio, forKey: .normalizeAudio)
+        try c.encode(keystrokeOverlay, forKey: .keystrokeOverlay)
+        try c.encode(captions, forKey: .captions)
+        try c.encode(captionStyle, forKey: .captionStyle)
         try c.encode(createdAt, forKey: .createdAt)
+    }
+
+    // MARK: - Persistence
+
+    private static var encoder: JSONEncoder {
+        let e = JSONEncoder()
+        e.outputFormatting = [.prettyPrinted, .sortedKeys]
+        e.dateEncodingStrategy = .iso8601
+        return e
+    }
+
+    private static var decoder: JSONDecoder {
+        let d = JSONDecoder()
+        d.dateDecodingStrategy = .iso8601
+        return d
+    }
+
+    /// Serializes the project to a JSON file at the given URL.
+    public func save(to url: URL) throws {
+        let data = try Self.encoder.encode(self)
+        try data.write(to: url, options: .atomic)
+    }
+
+    /// Deserializes a project from a JSON file at the given URL.
+    public static func load(from url: URL) throws -> RecordingProject {
+        let data = try Data(contentsOf: url)
+        return try decoder.decode(RecordingProject.self, from: data)
     }
 }

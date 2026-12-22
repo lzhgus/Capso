@@ -48,6 +48,70 @@ struct RecordingProjectTests {
         #expect(loaded.zoomSegments.count == original.zoomSegments.count)
     }
 
+    @Test("Audio mix survives a JSON round trip")
+    func audioMixRoundTrip() throws {
+        var project = makeProject()
+        project.audioTracks = [
+            AudioTrackMix(id: 0, label: "System Audio", volume: 0.35),
+            AudioTrackMix(id: 1, label: "Microphone", isMuted: true),
+        ]
+        let decoded = try JSONDecoder().decode(RecordingProject.self, from: JSONEncoder().encode(project))
+        #expect(decoded.audioTracks == project.audioTracks)
+        #expect(decoded == project)
+    }
+
+    @Test("A project saved without audio tracks still decodes")
+    func missingAudioTracks() throws {
+        let data = try JSONEncoder().encode(makeProject())
+        var json = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(json.removeValue(forKey: "audioTracks") != nil)
+        let decoded = try JSONDecoder().decode(
+            RecordingProject.self, from: JSONSerialization.data(withJSONObject: json)
+        )
+        #expect(decoded.audioTracks.isEmpty)
+    }
+
+    @Test("Cursor scale round-trips, defaults to 1 for older projects, and is clamped for drawing")
+    func cursorScale() throws {
+        var project = makeProject()
+        #expect(project.cursorScale == 1)
+        project.cursorScale = 1.7
+        let data = try JSONEncoder().encode(project)
+        #expect(try JSONDecoder().decode(RecordingProject.self, from: data).cursorScale == 1.7)
+
+        var json = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(json.removeValue(forKey: "cursorScale") != nil)
+        let old = try JSONDecoder().decode(
+            RecordingProject.self, from: JSONSerialization.data(withJSONObject: json)
+        )
+        #expect(old.cursorScale == 1)
+
+        for (scale, clamped) in [(0.1, 0.5), (1.7, 1.7), (9, 2.5)] {
+            project.cursorScale = scale
+            #expect(project.clampedCursorScale == clamped)
+        }
+    }
+
+    @Test("Custom and fully muted mixes are detected")
+    func audioMixFlags() {
+        var project = makeProject()
+        #expect(!project.hasCustomAudioMix && !project.isAllAudioMuted)
+
+        project.audioTracks = [AudioTrackMix(id: 0, label: "A"), AudioTrackMix(id: 1, label: "B")]
+        #expect(!project.hasCustomAudioMix && !project.isAllAudioMuted)
+        project.audioTracks[0].isMuted = true
+        #expect(project.hasCustomAudioMix && !project.isAllAudioMuted)
+        project.audioTracks[1].volume = 0
+        #expect(project.hasCustomAudioMix && project.isAllAudioMuted)
+    }
+
+    @Test("Effective volume is clamped and zero when muted")
+    func effectiveVolume() {
+        #expect(AudioTrackMix(id: 0, label: "", volume: 1.5).effectiveVolume == 1)
+        #expect(AudioTrackMix(id: 0, label: "", volume: -1).effectiveVolume == 0)
+        #expect(AudioTrackMix(id: 0, label: "", volume: 0.5, isMuted: true).effectiveVolume == 0)
+    }
+
     @Test("legacy zoom segments decode into timeline effects")
     func legacyZoomSegmentsDecodeIntoEffects() throws {
         let legacyJSON = """
@@ -173,6 +237,82 @@ struct RecordingProjectTests {
         decoder.dateDecodingStrategy = .iso8601
         let decoded = try decoder.decode(RecordingProject.self, from: legacyJSON)
         #expect(decoded.showsCursor == true)
+    }
+
+    @Test("Speed segments survive a JSON round trip")
+    func speedRoundTrip() throws {
+        var project = makeProject(zoomSegments: [ZoomSegment(startTime: 1, endTime: 3)])
+        project.effectSegments.append(RecordingEffectSegment(
+            startTime: 10, endTime: 20, payload: .speed(SpeedEffectPayload(rate: 1.25, muteAudio: true))
+        ))
+        let decoded = try JSONDecoder().decode(RecordingProject.self, from: JSONEncoder().encode(project))
+        #expect(decoded == project)
+        #expect(decoded.effectSegments.speedSegments.count == 1)
+        #expect(decoded.zoomSegments.count == 1)
+        #expect(decoded.effectiveDuration == 58)
+
+        // Replacing the zooms, as auto-zoom does, keeps the speeds.
+        project.zoomSegments = []
+        #expect(project.effectSegments.map(\.kind) == [.speed])
+    }
+
+    @Test("A speed segment without a mute setting keeps its audio")
+    func speedWithoutMute() throws {
+        let json = #"{"type": "speed", "payload": {"rate": 4}}"#
+        let payload = try JSONDecoder().decode(RecordingEffectPayload.self, from: Data(json.utf8))
+        #expect(payload == .speed(SpeedEffectPayload(rate: 4, muteAudio: false)))
+    }
+
+    @Test("Rates are clamped and formatted")
+    func speedPayload() {
+        #expect(SpeedEffectPayload().rate == 2)
+        #expect(SpeedEffectPayload.ratePresets.map { SpeedEffectPayload(rate: $0).formattedRate }
+            == ["0.5×", "1.25×", "1.5×", "2×", "4×"])
+        #expect(SpeedEffectPayload(rate: 0).clampedRate == 0.25)
+        #expect(SpeedEffectPayload(rate: 100).clampedRate == 8)
+        #expect(SpeedEffectPayload(rate: .nan).clampedRate == 0.25)
+    }
+
+    @Test("hasSpeedChanges only counts what plays differently")
+    func hasSpeedChanges() {
+        func project(_ payload: SpeedEffectPayload, trims: [TrimRegion] = []) -> RecordingProject {
+            var project = makeProject(trimRegions: trims)
+            project.effectSegments = [RecordingEffectSegment(startTime: 10, endTime: 20, payload: .speed(payload))]
+            return project
+        }
+        #expect(!makeProject().hasSpeedChanges)
+        #expect(project(SpeedEffectPayload(rate: 2)).hasSpeedChanges)
+        #expect(project(SpeedEffectPayload(rate: 1, muteAudio: true)).hasSpeedChanges)
+        #expect(!project(SpeedEffectPayload(rate: 1.0005)).hasSpeedChanges)
+        #expect(!project(SpeedEffectPayload(rate: 2), trims: [TrimRegion(startTime: 5, endTime: 25)]).hasSpeedChanges)
+    }
+
+    @Test("effectiveDuration subtracts trim regions")
+    func effectiveDurationSubtractsTrim() {
+        let trims = [
+            TrimRegion(startTime: 0, endTime: 5),   // 5s
+            TrimRegion(startTime: 20, endTime: 25),  // 5s
+        ]
+        let project = makeProject(duration: 60.0, trimRegions: trims)
+        #expect(project.effectiveDuration == 50.0)
+    }
+
+    @Test("effectiveDuration counts overlapping trim regions once")
+    func effectiveDurationOverlappingTrims() {
+        let trims = [
+            TrimRegion(startTime: 10, endTime: 20),
+            TrimRegion(startTime: 15, endTime: 25),
+            TrimRegion(startTime: 12, endTime: 14),
+        ]
+        let project = makeProject(duration: 60.0, trimRegions: trims)
+        #expect(project.effectiveDuration == 45.0)
+    }
+
+    @Test("effectiveDuration never goes negative")
+    func effectiveDurationClampedToZero() {
+        let trims = [TrimRegion(startTime: 0, endTime: 100)]
+        let project = makeProject(duration: 30.0, trimRegions: trims)
+        #expect(project.effectiveDuration == 0.0)
     }
 
     @Test("W0 new fields and effect payloads round-trip and ownsSourceFile is not serialized")
@@ -485,6 +625,43 @@ struct BackgroundStyleTests {
         let clamped = style.clampedCornerRadius(for: CGSize(width: 60, height: 40))
         #expect(clamped == 20)
     }
+
+    @Test("Styles saved without an aspect ratio still decode")
+    func decodesWithoutAspectRatio() throws {
+        let style = BackgroundStyle(
+            enabled: true, colorType: .gradient, gradientAngle: 90, padding: 33, cornerRadius: 7,
+            shadowEnabled: false, shadowRadius: 4, shadowOpacity: 0.2, aspectRatio: .square1x1
+        )
+        var json = try #require(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(style)) as? [String: Any]
+        )
+        #expect(json.removeValue(forKey: "aspectRatio") as? String == "square1x1")
+        let decoded = try JSONDecoder().decode(BackgroundStyle.self, from: JSONSerialization.data(withJSONObject: json))
+        var expected = style
+        expected.aspectRatio = .auto
+        #expect(decoded == expected)
+    }
+
+    @Test("Every aspect ratio round-trips through JSON", arguments: VideoAspectRatio.allCases)
+    func aspectRatioRoundTrip(ratio: VideoAspectRatio) throws {
+        let style = BackgroundStyle(aspectRatio: ratio)
+        #expect(try JSONDecoder().decode(BackgroundStyle.self, from: JSONEncoder().encode(style)) == style)
+    }
+
+    @Test("A gradient preset matches only its own colors and angle, also after saving")
+    func gradientPresets() throws {
+        for preset in BackgroundGradientPreset.allCases {
+            var style = BackgroundStyle(
+                gradientFrom: preset.from, gradientTo: preset.to, gradientAngle: preset.angle
+            )
+            style = try JSONDecoder().decode(BackgroundStyle.self, from: JSONEncoder().encode(style))
+            #expect(BackgroundGradientPreset.allCases.filter { $0.matches(style) } == [preset])
+            style.gradientAngle = 90
+            #expect(!preset.matches(style))
+            #expect(!preset.matches(.default))
+        }
+        #expect(BackgroundGradientPreset.linen.from == CodableColor(red: 246 / 255, green: 240 / 255, blue: 230 / 255))
+    }
 }
 
 // MARK: - CursorSmoothingConfig Suite
@@ -527,6 +704,53 @@ struct CursorSmoothingConfigTests {
         var config = CursorSmoothingConfig.floaty
         config.enabled = false
         #expect(config.preset == .floaty)
+    }
+}
+
+// MARK: - Camera Suite
+
+@Suite("RecordingProject camera")
+struct RecordingProjectCameraTests {
+    private let project = RecordingProject(
+        sourceVideoURL: URL(fileURLWithPath: "/tmp/video.mov"),
+        cameraVideoURL: URL(fileURLWithPath: "/tmp/camera.mov"),
+        videoDuration: 10,
+        videoSize: CGSize(width: 1920, height: 1080),
+        recordingAreaSize: CGSize(width: 960, height: 540),
+        cameraOverlay: CameraOverlayStyle(
+            position: .topRight, shape: .square, sizeFraction: 0.35, cornerRadius: 8,
+            mirrored: false, shadowEnabled: false, shrinkOnZoom: false
+        ),
+        createdAt: Date(timeIntervalSinceReferenceDate: 0)
+    )
+
+    @Test("The camera survives encoding")
+    func roundTrip() throws {
+        let data = try JSONEncoder().encode(project)
+        #expect(try JSONDecoder().decode(RecordingProject.self, from: data) == project)
+    }
+
+    @Test("Projects from before the camera track still open, without a camera")
+    func legacyProject() throws {
+        var json = try #require(
+            try JSONSerialization.jsonObject(with: JSONEncoder().encode(project)) as? [String: Any]
+        )
+        json["cameraVideoURL"] = nil
+        json["cameraOverlay"] = nil
+        let decoded = try JSONDecoder().decode(
+            RecordingProject.self, from: JSONSerialization.data(withJSONObject: json)
+        )
+        #expect(decoded.cameraVideoURL == nil)
+        #expect(decoded.cameraOverlay == .default)
+        #expect(!decoded.hasVisibleCameraOverlay)
+    }
+
+    @Test("The camera is visible when there is a video and it's switched on")
+    func visibility() {
+        var project = project
+        #expect(project.hasVisibleCameraOverlay)
+        project.cameraOverlay.enabled = false
+        #expect(!project.hasVisibleCameraOverlay)
     }
 }
 

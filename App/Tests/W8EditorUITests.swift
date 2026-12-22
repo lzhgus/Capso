@@ -1167,11 +1167,11 @@ final class W8EditorUITests: XCTestCase {
         let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
         await coordinator.waitForAudioMixReady()
 
-        // Initially at t = 0.0 (outside speed segment) -> .timeDomain on both playerItem and audioMix.
-        XCTAssertEqual(coordinator.playerItem.audioTimePitchAlgorithm, .timeDomain)
+        // Initially at t = 0.0 (outside speed segment) -> .spectral on both playerItem and audioMix.
+        XCTAssertEqual(coordinator.playerItem.audioTimePitchAlgorithm, .spectral)
         let initialMix = try XCTUnwrap(coordinator.playerItem.audioMix)
         XCTAssertEqual(initialMix.inputParameters.count, 1)
-        XCTAssertEqual(initialMix.inputParameters[0].audioTimePitchAlgorithm, .timeDomain)
+        XCTAssertEqual(initialMix.inputParameters[0].audioTimePitchAlgorithm, .spectral)
         XCTAssertNotNil(initialMix.inputParameters[0].audioTapProcessor)
 
         // 1. Seek into preservesPitch == false speed segment [2, 4) -> both switch to .varispeed.
@@ -1181,10 +1181,10 @@ final class W8EditorUITests: XCTestCase {
         XCTAssertEqual(inSegmentMix.inputParameters[0].audioTimePitchAlgorithm, .varispeed)
         XCTAssertNotNil(inSegmentMix.inputParameters[0].audioTapProcessor, "MTAudioProcessingTap must survive seek pitch switch")
 
-        // 2. Seek back outside segment -> both switch back to .timeDomain.
+        // 2. Seek back outside segment -> both switch back to .spectral.
         coordinator.seek(to: 0.5, exact: true)
-        XCTAssertEqual(coordinator.playerItem.audioTimePitchAlgorithm, .timeDomain)
-        XCTAssertEqual(coordinator.playerItem.audioMix?.inputParameters.first?.audioTimePitchAlgorithm, .timeDomain)
+        XCTAssertEqual(coordinator.playerItem.audioTimePitchAlgorithm, .spectral)
+        XCTAssertEqual(coordinator.playerItem.audioMix?.inputParameters.first?.audioTimePitchAlgorithm, .spectral)
 
         // 3. Seek into segment and toggle setSpeedPreservesPitch + undo/redo.
         coordinator.seek(to: 3.0, exact: true)
@@ -1192,16 +1192,16 @@ final class W8EditorUITests: XCTestCase {
         let speedID = try XCTUnwrap(coordinator.project.speedSegments.first?.id)
 
         coordinator.setSpeedPreservesPitch(id: speedID, preservesPitch: true)
-        XCTAssertEqual(coordinator.playerItem.audioTimePitchAlgorithm, .timeDomain)
-        XCTAssertEqual(coordinator.playerItem.audioMix?.inputParameters.first?.audioTimePitchAlgorithm, .timeDomain)
+        XCTAssertEqual(coordinator.playerItem.audioTimePitchAlgorithm, .spectral)
+        XCTAssertEqual(coordinator.playerItem.audioMix?.inputParameters.first?.audioTimePitchAlgorithm, .spectral)
 
         coordinator.undo()
         XCTAssertEqual(coordinator.playerItem.audioTimePitchAlgorithm, .varispeed)
         XCTAssertEqual(coordinator.playerItem.audioMix?.inputParameters.first?.audioTimePitchAlgorithm, .varispeed)
 
         coordinator.redo()
-        XCTAssertEqual(coordinator.playerItem.audioTimePitchAlgorithm, .timeDomain)
-        XCTAssertEqual(coordinator.playerItem.audioMix?.inputParameters.first?.audioTimePitchAlgorithm, .timeDomain)
+        XCTAssertEqual(coordinator.playerItem.audioTimePitchAlgorithm, .spectral)
+        XCTAssertEqual(coordinator.playerItem.audioMix?.inputParameters.first?.audioTimePitchAlgorithm, .spectral)
 
         // Restore preservesPitch == false before testing async audioMix rebuild.
         coordinator.undo()
@@ -1827,7 +1827,7 @@ final class W8EditorUITests: XCTestCase {
         XCTAssertTrue(coordinator.isPlaying)
         XCTAssertGreaterThan(coordinator.player.rate, 0.0)
 
-        try await Task.sleep(for: .milliseconds(120))
+        try await waitUntil(timeout: 2.0) { coordinator.player.currentTime().seconds > 1.5 }
         XCTAssertFalse(coordinator.isHoldingFreezeFrame, "Cut-end freeze must not re-trigger after resuming")
         XCTAssertTrue(coordinator.isPlaying)
         XCTAssertGreaterThan(coordinator.player.currentTime().seconds, 1.5)
@@ -1889,7 +1889,7 @@ final class W8EditorUITests: XCTestCase {
             "Resuming from cut-start freeze must jump past [0.5, 1.5] cut, got \(resumedPlayerTime)s"
         )
 
-        try await Task.sleep(for: .milliseconds(120))
+        try await waitUntil(timeout: 2.0) { coordinator.player.currentTime().seconds > 1.5 }
         XCTAssertFalse(coordinator.isHoldingFreezeFrame)
         XCTAssertTrue(coordinator.isPlaying)
         XCTAssertGreaterThan(coordinator.player.currentTime().seconds, 1.5)
@@ -1956,7 +1956,7 @@ final class W8EditorUITests: XCTestCase {
         XCTAssertGreaterThan(coordinator.player.rate, 0.0)
         XCTAssertGreaterThanOrEqual(coordinator.player.currentTime().seconds, 1.45)
 
-        try await Task.sleep(for: .milliseconds(120))
+        try await waitUntil(timeout: 2.0) { coordinator.player.currentTime().seconds > 1.5 }
         XCTAssertFalse(coordinator.isHoldingFreezeFrame)
         XCTAssertTrue(coordinator.isPlaying)
         XCTAssertGreaterThan(coordinator.player.currentTime().seconds, 1.5)
@@ -2029,7 +2029,7 @@ final class W8EditorUITests: XCTestCase {
         XCTAssertTrue(coordinator.isPlaying)
         XCTAssertGreaterThan(coordinator.player.rate, 0.0)
 
-        try await Task.sleep(for: .milliseconds(120))
+        try await waitUntil(timeout: 2.0) { coordinator.player.currentTime().seconds > 0.5 }
         XCTAssertFalse(coordinator.isHoldingFreezeFrame, "Stacked freezes must not re-trigger after resuming")
         XCTAssertTrue(coordinator.isPlaying)
         XCTAssertGreaterThan(coordinator.player.currentTime().seconds, 0.5)
@@ -2102,7 +2102,7 @@ final class W8EditorUITests: XCTestCase {
         XCTAssertTrue(coordinator.isPlaying)
         XCTAssertGreaterThan(coordinator.player.rate, 0.0)
 
-        try await Task.sleep(for: .milliseconds(120))
+        try await waitUntil(timeout: 2.0) { coordinator.player.currentTime().seconds > 0.0 }
         XCTAssertFalse(coordinator.isHoldingFreezeFrame, "Stacked start freezes must not re-trigger after resuming")
         XCTAssertTrue(coordinator.isPlaying)
         XCTAssertGreaterThan(coordinator.player.currentTime().seconds, 0.0)
@@ -2979,13 +2979,14 @@ final class W8EditorUITests: XCTestCase {
             },
             htmlFrameRasterizer: nil
         )
-        let project = RecordingProject(
+        var project = RecordingProject(
             sourceVideoURL: mediaURL,
             showsCursor: false,
             videoDuration: 2.0,
             videoSize: CGSize(width: 160, height: 120),
             recordingAreaSize: CGSize(width: 160, height: 120)
         )
+        project.audioMix.systemVolume = 0.8
         let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
         defer { coordinator.shutdown() }
         coordinator.audioMixDebounceNanoseconds = 90_000_000 // 90 ms
@@ -3035,13 +3036,14 @@ final class W8EditorUITests: XCTestCase {
             htmlFrameRasterizer: nil
         )
 
-        let project = RecordingProject(
+        var project = RecordingProject(
             sourceVideoURL: mediaURL,
             showsCursor: false,
             videoDuration: 2.0,
             videoSize: CGSize(width: 160, height: 120),
             recordingAreaSize: CGSize(width: 160, height: 120)
         )
+        project.audioMix.systemVolume = 0.8
 
         let coord1 = EditorCoordinator(project: project, outputFormat: .mp4, services: services1)
         let coord2 = EditorCoordinator(project: project, outputFormat: .mp4, services: services2)
@@ -3677,13 +3679,14 @@ final class W8EditorUITests: XCTestCase {
             },
             htmlFrameRasterizer: nil
         )
-        let project = RecordingProject(
+        var project = RecordingProject(
             sourceVideoURL: mediaURL,
             showsCursor: false,
             videoDuration: 2.0,
             videoSize: CGSize(width: 160, height: 120),
             recordingAreaSize: CGSize(width: 160, height: 120)
         )
+        project.audioMix.systemVolume = 0.8
         let coordinator = EditorCoordinator(project: project, outputFormat: .mp4, services: services)
         defer { coordinator.shutdown() }
         await coordinator.waitForAudioMixReady()

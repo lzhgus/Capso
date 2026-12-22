@@ -47,10 +47,39 @@ struct BeautifyPanel: View {
                         }
                     }
 
+                    if settings.backgroundStyle == .gradient {
+                        settingRow("Background") {
+                            HStack(spacing: 4) {
+                                ForEach(BeautifyGradientPreset.allCases) { preset in
+                                    gradientSwatch(preset)
+                                }
+                            }
+                        }
+                    }
+
                     Divider()
                         .padding(.vertical, 1)
 
                     // -- Dimensions --
+                    settingRow("Ratio") {
+                        Picker("Ratio", selection: $settings.aspectRatio) {
+                            ForEach(BeautifyAspectRatio.allCases) { ratio in
+                                Text(ratio.label).tag(ratio)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .fixedSize()
+                    }
+                    Toggle(isOn: $settings.autoBalance) {
+                        HStack(spacing: 8) {
+                            Text("Auto Balance")
+                                .foregroundStyle(.secondary)
+                            Text("Trim uneven borders")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
                     sliderRow("Padding", value: $settings.padding, range: 0...80)
                     sliderRow("Corners", value: $settings.cornerRadius, range: 0...24)
 
@@ -119,12 +148,25 @@ struct BeautifyPanel: View {
     }
 
     private func colorSwatch(_ color: Color) -> some View {
-        let selected = isColorMatch(color, settings.backgroundColor)
-        return Button {
+        swatch(color, selected: isColorMatch(color, settings.backgroundColor)) {
             settings.backgroundColor = color
-        } label: {
+        }
+    }
+
+    private func gradientSwatch(_ preset: BeautifyGradientPreset) -> some View {
+        let selected = settings.gradientPreset == preset
+        return swatch(preset.linearGradient, selected: selected) {
+            settings.gradientPreset = preset
+        }
+        .help(preset.label)
+        .accessibilityLabel(preset.label)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func swatch(_ fill: some ShapeStyle, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
             Circle()
-                .fill(color)
+                .fill(fill)
                 .frame(width: 18, height: 18)
                 .overlay(Circle().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
                 .padding(2)

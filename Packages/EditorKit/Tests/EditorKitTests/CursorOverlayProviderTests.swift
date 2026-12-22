@@ -125,6 +125,58 @@ struct CursorOverlayProviderTests {
         #expect(typingOnly.opacity(at: 3) == 0)
     }
 
+    // MARK: - Shape
+
+    @Test("The shape at a time is the last one recorded by then")
+    func shapeTimeline() {
+        let changes: [(Double, CursorShape?)] = [
+            (4, .arrow), (1, .iBeam), (1.5, nil), (2, .pointingHand), (3, nil), (6, .crosshair),
+        ]
+        let provider = CursorOverlayProvider(events: changes.map {
+            CursorEvent(timestamp: $0.0, x: 0.5, y: 0.5, type: .move, shape: $0.1)
+        })
+        let expected: [(Double, CursorShape)] = [
+            (0, .arrow), (0.99, .arrow), (1, .iBeam), (1.9, .iBeam), (2, .pointingHand), (3.5, .pointingHand),
+            (4, .arrow), (5.9, .arrow), (6, .crosshair), (100, .crosshair),
+        ]
+        for (time, shape) in expected { #expect(provider.shape(at: time) == shape, "\(time)") }
+    }
+
+    @Test("Recordings without shapes always show the arrow")
+    func noShapes() {
+        let provider = CursorOverlayProvider(events: moves(during: [0...2]))
+        for time in [0.0, 1, 5] { #expect(provider.shape(at: time) == .arrow) }
+        #expect(CursorOverlayProvider(events: []).shape(at: 1) == .arrow)
+    }
+
+    @Test("The styled sprite follows the shape, with the click squeeze and idle fade")
+    func styledSprite() throws {
+        let events = [
+            CursorEvent(timestamp: 0.5, x: 0.2, y: 0.5, type: .move, shape: .arrow),
+            CursorEvent(timestamp: 1, x: 0.5, y: 0.5, type: .leftClick, shape: .pointingHand),
+        ]
+        let sprites = VectorCursorRenderer.makeBank(targetHeight: 40)
+        let provider = CursorOverlayProvider(events: events, hidesIdleCursor: true)
+        let arrow = try #require(provider.styledCursor(at: 0.6, sprites: sprites))
+        #expect(arrow.hotspot == sprites.sprite(for: .arrow).hotspot)
+        #expect(arrow.image.extent == sprites.sprite(for: .arrow).image.extent)
+        let pressed = try #require(provider.styledCursor(at: 1, sprites: sprites))
+        #expect(pressed.hotspot == sprites.sprite(for: .pointingHand).hotspot)
+        #expect(abs(pressed.image.extent.height - 32) < 0.01)
+        #expect(provider.styledCursor(at: 3, sprites: sprites) == nil)
+    }
+
+    @Test("A still cursor that changes shape stays hidden; one that moves doesn't")
+    func shapeChangeWhileIdle() {
+        for (x, opacity) in [(0.5, 0.0), (0.6, 1.0)] {
+            let events = moves(during: [0...2, 8...9])
+                + [CursorEvent(timestamp: 5, x: x, y: 0.5, type: .move, shape: .iBeam)]
+            let provider = CursorOverlayProvider(events: events, hidesIdleCursor: true)
+            #expect(provider.opacity(at: 5) == opacity)
+            #expect(provider.shape(at: 5) == .iBeam)
+        }
+    }
+
     // MARK: - Click ripple
 
     private func clickHold(down: Double, up: Double?) -> [CursorEvent] {

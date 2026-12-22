@@ -32,6 +32,16 @@ struct QuickAccessSettingsView: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
 
+                    SettingRow(label: "Card size", showDivider: true) {
+                        Picker("Card size", selection: $viewModel.quickAccessCardSize) {
+                            Text("Small").tag(QuickAccessCardSize.small)
+                            Text("Default").tag(QuickAccessCardSize.default)
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .fixedSize()
+                    }
+
                     SettingRow(label: "Follow Pointer Across Displays", showDivider: true) {
                         Toggle("", isOn: $viewModel.quickAccessFollowsPointer)
                             .toggleStyle(.switch)

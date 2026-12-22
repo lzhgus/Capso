@@ -65,15 +65,16 @@ public enum ScreenshotClipboard {
     public static func prepareImagePayload(
         from image: CGImage,
         format: ScreenshotClipboardFormat,
-        jpegQuality: Double = 0.85
+        jpegQuality: Double = 0.85,
+        pixelScale: CGFloat = 1
     ) -> PreparedClipboardPayload? {
         let data: Data? = switch format {
         case .png:
-            ImageUtilities.pngData(from: image)
+            ImageUtilities.pngData(from: image, pixelScale: pixelScale)
         case .jpeg:
-            ImageUtilities.jpegData(from: image, quality: jpegQuality)
+            ImageUtilities.jpegData(from: image, quality: jpegQuality, pixelScale: pixelScale)
         case .tiff:
-            ImageUtilities.tiffData(from: image)
+            ImageUtilities.tiffData(from: image, pixelScale: pixelScale)
         }
         guard let data else { return nil }
         return PreparedClipboardPayload(data: data, pasteboardType: pasteboardType(for: format))
@@ -147,6 +148,7 @@ public enum ScreenshotClipboard {
         _ image: CGImage,
         content: ScreenshotClipboardContent,
         imageFormat: ScreenshotClipboardFormat,
+        pixelScale: CGFloat = 1,
         pasteboard: NSPasteboard = .general,
         fileURLProvider: () throws -> URL
     ) -> Bool {
@@ -155,6 +157,7 @@ public enum ScreenshotClipboard {
             return ImageUtilities.copyToPasteboard(
                 image,
                 format: imageFormat,
+                pixelScale: pixelScale,
                 pasteboard: pasteboard
             )
         case .filePath:

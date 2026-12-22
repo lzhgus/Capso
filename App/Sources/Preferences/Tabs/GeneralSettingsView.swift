@@ -44,6 +44,22 @@ struct GeneralSettingsView: View {
                 }
             }
 
+            SettingGroup(title: "Menu Bar Icon Click") {
+                SettingCard {
+                    SettingRow(label: "Left Click", sublabel: "What a click on the menu bar icon does") {
+                        MenuBarClickActionPicker(selection: $viewModel.menuBarLeftClickAction)
+                    }
+                    SettingRow(
+                        label: "Right Click",
+                        sublabel: "Also applies to Control-click. Option-click always shows the menu.",
+                        showDivider: true
+                    ) {
+                        MenuBarClickActionPicker(selection: $viewModel.menuBarRightClickAction)
+                    }
+                }
+                .disabled(!viewModel.showMenuBarIcon)
+            }
+
             SettingGroup(title: "Automation") {
                 SettingCard {
                     SettingRow(
@@ -73,6 +89,41 @@ struct GeneralSettingsView: View {
                         Toggle("", isOn: $viewModel.playShutterSound)
                             .toggleStyle(.switch)
                             .controlSize(.small)
+                    }
+                }
+            }
+
+            SettingGroup(title: "Privacy") {
+                SettingCard {
+                    SettingRow(
+                        label: "Offline Mode",
+                        sublabel: viewModel.isOfflineModeManaged
+                            ? "Managed by your organization"
+                            : "Disable update checks, Cloud Share, and online translation"
+                    ) {
+                        Toggle("", isOn: $viewModel.offlineMode)
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
+                            .disabled(viewModel.isOfflineModeManaged)
+                    }
+                    if viewModel.offlineModeRequiresRelaunch {
+                        Divider()
+                            .background(Color.white.opacity(0.06))
+                        HStack(spacing: 10) {
+                            Image(systemName: "arrow.clockwise.circle")
+                                .font(.system(size: 13))
+                                .foregroundStyle(.secondary)
+                            Text("Restart Capso for this change to take effect")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Relaunch") {
+                                AppDelegate.shared?.relaunchApplication()
+                            }
+                            .controlSize(.small)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
                     }
                 }
             }
@@ -131,6 +182,8 @@ struct GeneralSettingsView: View {
                     }
                 }
             }
+
+            MoreAppsSection()
         }
         .sheet(isPresented: $showingAutomationURLs) {
             AutomationURLsSheetView(isPresented: $showingAutomationURLs)
@@ -175,7 +228,22 @@ struct GeneralSettingsView: View {
     }
 }
 
-private struct ExternalLinkButton: View {
+private struct MenuBarClickActionPicker: View {
+    @Binding var selection: MenuBarClickAction
+
+    var body: some View {
+        Picker("", selection: $selection) {
+            Text(MenuBarClickAction.showMenu.localizedTitle).tag(MenuBarClickAction.showMenu)
+            Divider()
+            ForEach(MenuBarClickAction.allCases.filter { $0 != .showMenu }, id: \.self) { action in
+                Text(action.localizedTitle).tag(action)
+            }
+        }
+        .frame(width: 220)
+    }
+}
+
+struct ExternalLinkButton: View {
     let title: LocalizedStringKey
     let icon: String
     let action: () -> Void

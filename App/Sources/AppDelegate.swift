@@ -45,9 +45,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var automationURLRequestBuffer = AutomationURLRequestBuffer()
     private var imageFileOpenBuffer = ImageFileOpenBuffer()
     private var videoFileOpenBuffer = VideoFileOpenBuffer()
+    private var projectFileOpenBuffer = ImageFileOpenBuffer()
+    let networkPolicy: NetworkPolicy = .process
     /// Sparkle update coordinator used by preferences and manual update checks.
     /// Deferred until after menu bar and global shortcuts are ready.
-    let updateManager = UpdateManager(startImmediately: false)
+    let updateManager = UpdateManager(startImmediately: false, isOffline: NetworkPolicy.process.isOffline)
 
     override init() {
         self.settings = AppSettings()
@@ -68,6 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         performPendingAutomationURLAction()
         performPendingImageFileOpen()
         performPendingVideoFileOpen()
+        performPendingProjectFileOpen()
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -91,10 +94,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         CaptureShortcuts.installIfNeeded(defaults: .standard, storedNames: KeyboardShortcuts.storedNames) {
             KeyboardShortcuts.setShortcut($1, for: $0)
         }
-        captureCoordinator = CaptureCoordinator(settings: settings)
+        captureCoordinator = CaptureCoordinator(settings: settings, networkPolicy: networkPolicy)
         recordingCoordinator = RecordingCoordinator(settings: settings, previewStack: captureCoordinator?.previewStack)
         ocrCoordinator = OCRCoordinator(settings: settings)
-        translationCoordinator = TranslationCoordinator(settings: settings)
+        translationCoordinator = TranslationCoordinator(settings: settings, networkPolicy: networkPolicy)
         captureCoordinator!.ocrCoordinator = ocrCoordinator
         captureCoordinator!.translationCoordinator = translationCoordinator
         captureCoordinator!.recordingCoordinator = recordingCoordinator
@@ -121,6 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         performPendingAutomationURLAction()
         performPendingImageFileOpen()
         performPendingVideoFileOpen()
+        performPendingProjectFileOpen()
 
         // Start Sparkle after menu bar & shortcuts are live so update subsystem
         // setup stays off the launch critical path while retaining auto-updates.
@@ -237,9 +241,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        let (imageFiles, videoFiles, remainder) = ImageFileOpenRequest.partition(urls: urls)
+        let (imageFiles, videoFiles, nonMediaURLs) = ImageFileOpenRequest.partition(urls: urls)
+        let (projectFiles, remainder) = ImageFileOpenRequest.partitionProjects(urls: nonMediaURLs)
 
-        // Opening image or video files is never gated by the Automation URLs toggle —
+        // Opening image, video, and project files is never gated by the Automation URLs toggle —
         // that setting only governs the `capso://` automation scheme.
         if !imageFiles.isEmpty {
             imageFileOpenBuffer.enqueue(imageFiles)
@@ -248,6 +253,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !videoFiles.isEmpty {
             videoFileOpenBuffer.enqueue(videoFiles)
             performPendingVideoFileOpen()
+        }
+
+        if !projectFiles.isEmpty {
+            projectFileOpenBuffer.enqueue(projectFiles)
+            performPendingProjectFileOpen()
         }
 
         guard !remainder.isEmpty else { return }
@@ -299,6 +309,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for batch in batches {
             recordingCoordinator?.openVideoFiles(batch)
         }
+    }
+
+    private func performPendingProjectFileOpen() {
+        let urls = projectFileOpenBuffer.takeIfReady(coordinatorIsReady: recordingCoordinator != nil)
+        guard let url = urls?.first else { return }
+        recordingCoordinator?.openProjectBundle(at: url)
     }
 
     private func performPendingAutomationURLAction() {
@@ -393,7 +409,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let window = PreferencesWindow(
             settings: settings,
             permissionManager: permissionManager,
-            updateManager: updateManager
+            updateManager: updateManager,
+            networkPolicy: networkPolicy
         )
         preferencesWindow = window
         return window
@@ -402,6 +419,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func showPreferences() {
         updateManager.startUpdaterIfNeeded()
         ensurePreferencesWindow().show()
+    }
+
+    func relaunchApplication() {
+        if recordingCoordinator?.isRecording == true {
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.alertStyle = .informational
+            alert.messageText = String(localized: "Stop recording before restarting")
+            alert.informativeText = String(localized: "A screen recording is currently in progress. Stop the recording before restarting Capso.")
+            alert.addButton(withTitle: String(localized: "OK"))
+            alert.runModal()
+            return
+        }
+
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = true
+        let bundleURL = Bundle.main.bundleURL
+        NSWorkspace.shared.openApplication(at: bundleURL, configuration: config) { _, error in
+            Task { @MainActor in
+                if let error {
+                    NSApp.activate(ignoringOtherApps: true)
+                    let alert = NSAlert()
+                    alert.alertStyle = .warning
+                    alert.messageText = String(localized: "Couldn't restart Capso")
+                    alert.informativeText = error.localizedDescription
+                    alert.addButton(withTitle: String(localized: "OK"))
+                    alert.runModal()
+                    return
+                }
+                NSApp.terminate(nil)
+            }
+        }
     }
 
     func performCaptureAreaAndShare() {
@@ -529,6 +578,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func makeShareConfigSnapshot(settings: AppSettings) -> ShareConfigSnapshot? {
+        guard !networkPolicy.isOffline else { return nil }
         guard
             settings.isCloudShareConfigured,
             let providerRaw = settings.cloudShareProvider,

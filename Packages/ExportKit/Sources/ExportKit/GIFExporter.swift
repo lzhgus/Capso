@@ -4,6 +4,7 @@ import AVFoundation
 import CoreGraphics
 import CoreMedia
 import CoreVideo
+import EditorKit
 import Foundation
 import ImageIO
 import SharedKit
@@ -309,9 +310,9 @@ struct GIFFrameWriter {
     }
 }
 
-/// Single-pass animated GIF exporter supporting raw URLs as well as pre-built
-/// `AVComposition` + optional `AVVideoComposition` (via `AVAssetReaderVideoCompositionOutput`)
-/// with zero intermediate MP4 files.
+/// Single-pass animated GIF exporter supporting raw URLs, trimmed/speed-adjusted/composited
+/// pipelines, as well as pre-built `AVComposition` + optional `AVVideoComposition` with zero
+/// intermediate MP4 files.
 public enum GIFExporter {
     /// Export a source video URL to an animated GIF.
     public static func export(
@@ -334,14 +335,230 @@ public enum GIFExporter {
         )
     }
 
+    /// Export a source video URL to an animated GIF, optionally cut, retimed, and composited on the fly.
+    static func export(
+        source: URL,
+        trimRegions: [TrimRegion],
+        speedSegments: [RecordingEffectSegment] = [],
+        effects: FrameEffects? = nil,
+        quality: ExportQuality,
+        destination: URL,
+        timeRange: CMTimeRange? = nil,
+        progress: (@Sendable (Double) -> Void)? = nil,
+        status: (@Sendable (ExportStatus) -> Void)? = nil
+    ) async throws -> URL {
+        if trimRegions.isEmpty && speedSegments.isEmpty && effects == nil {
+            return try await export(
+                source: source,
+                quality: quality,
+                destination: destination,
+                timeRange: timeRange,
+                progress: progress,
+                status: status
+            )
+        }
+        try await ExportStaging.write(to: destination) { stagingURL in
+            try await encode(
+                source: source,
+                trimRegions: trimRegions,
+                speedSegments: speedSegments,
+                effects: effects,
+                quality: quality,
+                destination: stagingURL,
+                progress: progress,
+                status: status
+            )
+        }
+        status?(ExportStatus(stage: .finalizing, fractionCompleted: 1.0))
+        progress?(1.0)
+        return destination
+    }
+
+    private static func encode(
+        source: URL,
+        trimRegions: [TrimRegion],
+        speedSegments: [RecordingEffectSegment],
+        effects: FrameEffects?,
+        quality: ExportQuality,
+        destination: URL,
+        progress: (@Sendable (Double) -> Void)?,
+        status: (@Sendable (ExportStatus) -> Void)?
+    ) async throws {
+        let asset = AVURLAsset(url: source)
+        status?(ExportStatus(stage: .preparing, fractionCompleted: 0))
+
+        let video: SourceVideo
+        var workingAsset: AVAsset = asset
+        var videoTrack: AVAssetTrack
+        var totalSeconds: Double
+        do {
+            video = try await SourceVideo.load(from: asset)
+            videoTrack = video.track
+            totalSeconds = try await asset.load(.duration).seconds
+        } catch {
+            throw ExportError.frameExtractionFailed
+        }
+        guard totalSeconds > 0 else { throw ExportError.frameExtractionFailed }
+
+        let keptRanges = TrimRegion.keptRanges(duration: totalSeconds, removing: trimRegions)
+        var timeline = CompositionTimeline(keptRanges: keptRanges, speedSegments: speedSegments)
+        if !timeline.isFullUnmodified(sourceDuration: totalSeconds) {
+            status?(ExportStatus(stage: .trimming, fractionCompleted: 0.02))
+            let built = try await CompositionTimeline.buildComposition(
+                from: asset, keptRanges: keptRanges, speedSegments: speedSegments
+            )
+            guard let track = try await built.composition.loadTracks(withMediaType: .video).first else {
+                throw ExportError.frameExtractionFailed
+            }
+            workingAsset = built.composition
+            videoTrack = track
+            timeline = built.timeline
+            totalSeconds = built.duration.seconds
+        }
+
+        let (baseFps, maxWidth) = ExportEncodingProfile.gifLimits(quality: quality)
+        let maxTotalFrames = ExportEncodingProfile.maxGIFFrames
+        let estimatedRawFrameCount = max(1, Int(ceil(totalSeconds * baseFps)))
+        let targetFps: Double
+        if estimatedRawFrameCount > maxTotalFrames {
+            targetFps = Double(maxTotalFrames) / totalSeconds
+        } else {
+            targetFps = baseFps
+        }
+        let estimatedFrameCount = max(1, Int(ceil(totalSeconds * targetFps)))
+        status?(ExportStatus(stage: .encoding, fractionCompleted: 0.08))
+
+        let reader: AVAssetReader
+        do {
+            reader = try AVAssetReader(asset: workingAsset)
+        } catch {
+            throw ExportError.frameExtractionFailed
+        }
+
+        let outputSettings: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+        ]
+        let frameOutput: AVAssetReaderOutput
+        if let effects {
+            let output = AVAssetReaderVideoCompositionOutput(videoTracks: [videoTrack], videoSettings: outputSettings)
+            output.videoComposition = try await effects.makeVideoComposition(
+                for: workingAsset,
+                timeline: timeline,
+                targetSize: ExportEncodingProfile.targetDimensions(
+                    sourceSize: effects.compositor.outputSize,
+                    quality: .maximum
+                ),
+                fps: effects.frameRate(for: video, timeline: timeline)
+            )
+            frameOutput = output
+        } else {
+            frameOutput = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: outputSettings)
+        }
+        frameOutput.alwaysCopiesSampleData = true
+        guard reader.canAdd(frameOutput) else {
+            throw ExportError.frameExtractionFailed
+        }
+        reader.add(frameOutput)
+
+        let stage: ExportStage = effects == nil ? .encoding : .compositing
+        try await BlockingWork.run { checkCancelled in
+            try writeFrames(
+                from: reader,
+                output: frameOutput,
+                totalSeconds: totalSeconds,
+                targetFps: targetFps,
+                estimatedFrameCount: estimatedFrameCount,
+                maxWidth: maxWidth,
+                destination: destination,
+                checkCancelled: checkCancelled
+            ) { fraction in
+                progress?(fraction)
+                status?(ExportStatus(stage: stage, fractionCompleted: fraction))
+            }
+        }
+    }
+
+    private static func writeFrames(
+        from reader: AVAssetReader,
+        output: AVAssetReaderOutput,
+        totalSeconds: Double,
+        targetFps: Double,
+        estimatedFrameCount: Int,
+        maxWidth: CGFloat,
+        destination: URL,
+        checkCancelled: () throws -> Void,
+        onProgress: (Double) -> Void
+    ) throws {
+        guard reader.startReading() else {
+            throw ExportError.frameExtractionFailed
+        }
+        defer { if reader.status == .reading { reader.cancelReading() } }
+
+        let dest = try createGIFDestination(url: destination, estimatedFrameCount: estimatedFrameCount)
+
+        let targetInterval = 1.0 / targetFps
+        var nextSampleTime: Double = 0
+        var pendingImage: CGImage?
+        var emittedCount = 0
+        var emittedCentiseconds = 0
+        let sRGB = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+
+        func emit(_ image: CGImage, until endTime: Double) {
+            let delay = max(2, Int((endTime * 100).rounded()) - emittedCentiseconds)
+            emittedCentiseconds += delay
+            addGifFrame(dest: dest, image: image, delay: Double(delay) / 100)
+            emittedCount += 1
+        }
+
+        var reachedEnd = false
+        while !reachedEnd {
+            try checkCancelled()
+            autoreleasepool {
+                guard let sampleBuffer = output.copyNextSampleBuffer() else {
+                    reachedEnd = true
+                    return
+                }
+
+                let pts = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
+                guard pts.isFinite else { return }
+
+                if pts < nextSampleTime { return }
+
+                guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+                guard let cgImage = makeStandaloneCGImage(
+                    from: pixelBuffer,
+                    maxWidth: maxWidth,
+                    colorSpace: sRGB
+                ) else { return }
+
+                if let prev = pendingImage {
+                    emit(prev, until: pts)
+                }
+
+                pendingImage = cgImage
+                nextSampleTime += targetInterval
+                onProgress(min(0.99, pts / totalSeconds))
+            }
+        }
+
+        if reader.status == .failed {
+            throw ExportError.frameExtractionFailed
+        }
+
+        if let last = pendingImage {
+            emit(last, until: totalSeconds)
+        }
+
+        guard emittedCount > 0 else { throw ExportError.frameExtractionFailed }
+        try checkCancelled()
+
+        guard CGImageDestinationFinalize(dest) else {
+            throw ExportError.gifCreationFailed
+        }
+    }
+
     /// Encode an `AVAsset` (including `AVComposition`) with an optional `AVVideoComposition`
     /// to an animated GIF in a single decode pass.
-    ///
-    /// Decodes video sequentially via `AVAssetReader` (using `AVAssetReaderVideoCompositionOutput`
-    /// when `videoComposition` is supplied, or `AVAssetReaderTrackOutput` otherwise), samples
-    /// down to the target frame rate, and writes each kept frame as a standalone CPU-backed
-    /// `CGImage` into `CGImageDestination` so ImageIO's final color quantization pass never
-    /// dereferences evicted GPU/pixel-buffer memory.
     public static func export(
         asset: AVAsset,
         videoComposition: AVVideoComposition? = nil,
@@ -693,6 +910,26 @@ public enum GIFExporter {
         CGImageDestinationAddImage(dest, image, frameProperties as CFDictionary)
     }
 
+    static func makeStandaloneCGImage(
+        from pixelBuffer: CVPixelBuffer,
+        maxWidth: CGFloat,
+        colorSpace: CGColorSpace
+    ) -> CGImage? {
+        let srcWidth = CVPixelBufferGetWidth(pixelBuffer)
+        let srcHeight = CVPixelBufferGetHeight(pixelBuffer)
+        guard srcWidth > 0, srcHeight > 0 else { return nil }
+        let dstSize = ExportEncodingProfile.gifDimensions(
+            sourceSize: CGSize(width: srcWidth, height: srcHeight),
+            maxWidth: maxWidth
+        )
+        return makeStandaloneCGImage(
+            from: pixelBuffer,
+            dstWidth: max(1, Int(dstSize.width)),
+            dstHeight: max(1, Int(dstSize.height)),
+            colorSpace: colorSpace
+        )
+    }
+
     /// Convert a `CVPixelBuffer` (BGRA) into a fully self-contained `CGImage` bounded by `targetSize`
     /// with its own malloc'd RGBA8 sRGB pixel buffer (never retaining the source `CVPixelBuffer`).
     static func makeStandaloneCGImage(
@@ -712,6 +949,23 @@ public enum GIFExporter {
 
         let dstWidth = max(1, Int((CGFloat(srcWidth) * scaleFactor).rounded()))
         let dstHeight = max(1, Int((CGFloat(srcHeight) * scaleFactor).rounded()))
+        return makeStandaloneCGImage(
+            from: pixelBuffer,
+            dstWidth: dstWidth,
+            dstHeight: dstHeight,
+            colorSpace: colorSpace
+        )
+    }
+
+    private static func makeStandaloneCGImage(
+        from pixelBuffer: CVPixelBuffer,
+        dstWidth: Int,
+        dstHeight: Int,
+        colorSpace: CGColorSpace
+    ) -> CGImage? {
+        let srcWidth = CVPixelBufferGetWidth(pixelBuffer)
+        let srcHeight = CVPixelBufferGetHeight(pixelBuffer)
+        guard srcWidth > 0, srcHeight > 0 else { return nil }
 
         CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }

@@ -12,6 +12,7 @@ final class PreferencesViewModel {
     @ObservationIgnored private var defaultsObserver: DefaultsObservationToken?
     @ObservationIgnored private var lastObservedRecordingFormat: RecordingFormat
     @ObservationIgnored private var lastObservedRecordingCompletion: RecordingCompletion
+    private let networkPolicy: NetworkPolicy
 
     private(set) var screenRecordingGranted: Bool = false
     private(set) var accessibilityGranted: Bool = false
@@ -33,9 +34,14 @@ final class PreferencesViewModel {
         return components.date ?? Date(timeIntervalSince1970: 0)
     }()
 
-    init(settings: AppSettings, permissionManager: PermissionManager) {
+    init(
+        settings: AppSettings,
+        permissionManager: PermissionManager,
+        networkPolicy: NetworkPolicy = .process
+    ) {
         self.settings = settings
         self.permissionManager = permissionManager
+        self.networkPolicy = networkPolicy
         self.lastObservedRecordingFormat = settings.recordingFormat
         self.lastObservedRecordingCompletion = settings.recordingCompletion
         self.defaultsObserver = settings.observeDefaultsChanges { [weak self] in
@@ -100,6 +106,30 @@ final class PreferencesViewModel {
             NotificationCenter.default.post(name: .menuBarVisibilityChanged, object: nil)
         }
     }
+    var menuBarLeftClickAction: MenuBarClickAction {
+        get {
+            access(keyPath: \.menuBarLeftClickAction)
+            return settings.menuBarLeftClickAction
+        }
+        set {
+            withMutation(keyPath: \.menuBarLeftClickAction) {
+                settings.menuBarLeftClickAction = newValue
+            }
+            NotificationCenter.default.post(name: .menuBarClickActionsChanged, object: nil)
+        }
+    }
+    var menuBarRightClickAction: MenuBarClickAction {
+        get {
+            access(keyPath: \.menuBarRightClickAction)
+            return settings.menuBarRightClickAction
+        }
+        set {
+            withMutation(keyPath: \.menuBarRightClickAction) {
+                settings.menuBarRightClickAction = newValue
+            }
+            NotificationCenter.default.post(name: .menuBarClickActionsChanged, object: nil)
+        }
+    }
     var diagnosticLoggingEnabled: Bool {
         get { read(\.diagnosticLoggingEnabled, from: \.diagnosticLoggingEnabled) }
         set { write(\.diagnosticLoggingEnabled, to: \.diagnosticLoggingEnabled, value: newValue) }
@@ -108,6 +138,27 @@ final class PreferencesViewModel {
         get { read(\.automationURLsEnabled, from: \.automationURLsEnabled) }
         set { write(\.automationURLsEnabled, to: \.automationURLsEnabled, value: newValue) }
     }
+    var offlineMode: Bool {
+        get {
+            access(keyPath: \.offlineMode)
+            return settings.offlineMode
+        }
+        set {
+            guard !isOfflineModeManaged else { return }
+            withMutation(keyPath: \.offlineMode) {
+                settings.offlineMode = newValue
+            }
+        }
+    }
+    var isOfflineModeManaged: Bool {
+        networkPolicy.isManaged || settings.isOfflineModeManaged
+    }
+    var isOfflineModeActive: Bool {
+        networkPolicy.isOffline
+    }
+    var offlineModeRequiresRelaunch: Bool {
+        offlineMode != isOfflineModeActive
+    }
 
     // MARK: Screenshots
 
@@ -115,9 +166,25 @@ final class PreferencesViewModel {
         get { read(\.quickScreenshot, from: \.quickScreenshot) }
         set { write(\.quickScreenshot, to: \.quickScreenshot, value: newValue) }
     }
+    var dimScreenWhileSelecting: Bool {
+        get { read(\.dimScreenWhileSelecting, from: \.dimScreenWhileSelecting) }
+        set { write(\.dimScreenWhileSelecting, to: \.dimScreenWhileSelecting, value: newValue) }
+    }
+    var showMagnifier: Bool {
+        get { read(\.showMagnifier, from: \.showMagnifier) }
+        set { write(\.showMagnifier, to: \.showMagnifier, value: newValue) }
+    }
     var screenshotShowPreview: Bool {
         get { read(\.screenshotShowPreview, from: \.screenshotShowPreview) }
         set { write(\.screenshotShowPreview, to: \.screenshotShowPreview, value: newValue) }
+    }
+    var openEditorAfterCapture: Bool {
+        get { read(\.openEditorAfterCapture, from: \.openEditorAfterCapture) }
+        set { write(\.openEditorAfterCapture, to: \.openEditorAfterCapture, value: newValue) }
+    }
+    var screenshotAutoCopy: Bool {
+        get { read(\.screenshotAutoCopy, from: \.screenshotAutoCopy) }
+        set { write(\.screenshotAutoCopy, to: \.screenshotAutoCopy, value: newValue) }
     }
     var screenshotClipboardFormat: ScreenshotClipboardFormat {
         get { read(\.screenshotClipboardFormat, from: \.screenshotClipboardFormat) }
@@ -226,6 +293,17 @@ final class PreferencesViewModel {
             }
         }
     }
+    var recordingFPS: Int {
+        get {
+            access(keyPath: \.recordingFPS)
+            return settings.recordingFPS
+        }
+        set {
+            withMutation(keyPath: \.recordingFPS) {
+                settings.recordingFPS = newValue
+            }
+        }
+    }
     var showCursor: Bool {
         get { read(\.showCursor, from: \.showCursor) }
         set { write(\.showCursor, to: \.showCursor, value: newValue) }
@@ -277,6 +355,10 @@ final class PreferencesViewModel {
 
     // MARK: Quick Access
 
+    var quickAccessCardSize: QuickAccessCardSize {
+        get { read(\.quickAccessCardSize, from: \.quickAccessCardSize) }
+        set { write(\.quickAccessCardSize, to: \.quickAccessCardSize, value: newValue) }
+    }
     var quickAccessPosition: QuickAccessPosition {
         get { read(\.quickAccessPosition, from: \.quickAccessPosition) }
         set { write(\.quickAccessPosition, to: \.quickAccessPosition, value: newValue) }
@@ -303,6 +385,17 @@ final class PreferencesViewModel {
     var exportQuality: ExportQuality {
         get { read(\.exportQuality, from: \.exportQuality) }
         set { write(\.exportQuality, to: \.exportQuality, value: newValue) }
+    }
+    var videoExportCodec: VideoCodec {
+        get {
+            access(keyPath: \.videoExportCodec)
+            return settings.videoExportCodec
+        }
+        set {
+            withMutation(keyPath: \.videoExportCodec) {
+                settings.videoExportCodec = newValue
+            }
+        }
     }
     var exportLocation: URL {
         read(\.exportLocation, from: \.exportLocation)
@@ -366,6 +459,9 @@ final class PreferencesViewModel {
         try settings.setTranslationAPIKey(value)
     }
     func testTranslationProviderConnection() async throws {
+        guard !networkPolicy.isOffline else {
+            throw ProviderTranslationError.offline
+        }
         let provider = settings.translationProvider
         guard provider != .apple else { return }
         let result = try await ProviderTranslationService.translate(
@@ -376,7 +472,8 @@ final class PreferencesViewModel {
                 apiKey: settings.translationAPIKey() ?? "",
                 endpoint: settings.translationProviderEndpoint,
                 model: settings.translationProviderModel
-            )
+            ),
+            networkPolicy: networkPolicy
         )
         if result.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw ProviderTranslationError.badResponse

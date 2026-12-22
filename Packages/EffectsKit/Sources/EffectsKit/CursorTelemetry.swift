@@ -27,6 +27,12 @@ public final class CursorTelemetry: @unchecked Sendable {
         case nsEventFallback
     }
 
+    /// The channel an event came in on. Both normally report the same physical input.
+    enum EventSource {
+        case tap
+        case ns
+    }
+
     final class MonitorHandle: @unchecked Sendable {
         let raw: Any
         init(_ raw: Any) {
@@ -51,9 +57,46 @@ public final class CursorTelemetry: @unchecked Sendable {
     private let fallbackHooks: FallbackMonitorHooks?
     private let stateLock = NSLock()
     private let tapActiveFlag = Atomic<Bool>(false)
+
+    /// Events stamped with the host time they happened at, in seconds.
     private var events: [CursorEvent] = []
+    /// Stamped like `events`. Empty unless the user shows keystrokes.
+    private var keystrokes: [KeystrokeEvent] = []
     private var lastMoveTimestamp: TimeInterval?
 
+    /// How far apart in time, and in normalized distance, the two reports of one click can be.
+    private static let mirrorWindow: TimeInterval = 0.05
+    private static let mirrorDistance = 0.005
+    /// NSEvent moves are left out while the tap has reported anything this recently.
+    private static let tapActiveWindow: TimeInterval = 0.25
+    private var lastTapEvents: [CursorEventType: CursorEvent] = [:]
+    private var lastNSEvents: [CursorEventType: CursorEvent] = [:]
+
+    /// The shape last seen on the main thread; the tap's thread can't ask AppKit for it.
+    private var currentShape = CursorShape.arrow
+    private var lastRecordedShape: CursorShape?
+    private var pauses: [(start: TimeInterval, end: TimeInterval?)] = []
+    /// Host time the recording starts at; `exportData()` makes timestamps relative to it.
+    private var origin: TimeInterval = 0
+
+    static let incrementalSaveInterval: TimeInterval = 5
+    private let saveQueue = DispatchQueue(label: "com.capso.cursortelemetry.save", qos: .utility)
+    private var saveTimer: DispatchSourceTimer?
+    /// Counts keystrokes too. -1 forces the next save, even with no events.
+    private var lastSavedEventCount = -1
+
+    private static let shapeSampleInterval: TimeInterval = 0.05
+    /// Mouse events can arrive far more often than the cursor is worth checking.
+    private static let minimumShapeSampleGap: TimeInterval = 0.015
+    private var shapeTimer: DispatchSourceTimer?
+    /// Main thread only.
+    private var lastShapeSampleTime: TimeInterval = 0
+
+    private var isStarted = false
+    private var isStopping = false
+    private var hasStartSample = false
+    /// Replaceable so tests can simulate a tap that can't be created.
+    var makeEventTap: (CGEventMask, UnsafeMutableRawPointer) -> CFMachPort? = CursorTelemetry.createEventTap
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var runLoop: CFRunLoop?
@@ -78,14 +121,12 @@ public final class CursorTelemetry: @unchecked Sendable {
 
     // MARK: - Debug log file
 
-    #if DEBUG
-    private static let debugLogURL: URL = URL(fileURLWithPath: "/tmp/capso-telemetry.log")
-    #endif
+    static let debugLogURL: URL = URL(fileURLWithPath: "/tmp/capso-telemetry.log")
 
-    private static func debugLog(_ message: String) {
+    static func debugLog(_ message: @autoclosure () -> String) {
         #if DEBUG
         let ts = Date().ISO8601Format()
-        let line = "[\(ts)] \(message)\n"
+        let line = "[\(ts)] \(message())\n"
         guard let data = line.data(using: .utf8) else { return }
         persistenceQueue.async {
             if FileManager.default.fileExists(atPath: debugLogURL.path) {
@@ -106,19 +147,9 @@ public final class CursorTelemetry: @unchecked Sendable {
     /// exits (with fallback release in `teardownResources()` only if `tapThread` never started).
     private var selfRetainPointer: UnsafeMutableRawPointer?
 
-    /// System uptime at the moment `start()` was called; used to produce
-    /// recording-relative timestamps.
-    private var startTime: TimeInterval = 0
-
     // MARK: - Init
 
     /// Creates a new telemetry recorder for the given recording area.
-    /// - Parameters:
-    ///   - recordingRect: The region being recorded, in global display coordinates
-    ///     (flipped or un-flipped — must match the coordinate system of the CGEvent location
-    ///     values that will be reported by the event tap on the target display).
-    ///   - moveThrottleInterval: Minimum time interval between consecutive recorded move/drag
-    ///     samples. Click, scroll, mouse-up, and key-down events are never throttled.
     public init(
         recordingRect: CGRect,
         moveThrottleInterval: TimeInterval = CursorTelemetry.defaultMoveThrottleInterval
@@ -137,7 +168,7 @@ public final class CursorTelemetry: @unchecked Sendable {
         self.recordingRect = recordingRect
         self.moveThrottleInterval = max(0, moveThrottleInterval)
         self.fallbackHooks = fallbackHooks
-        self.startTime = initialStartTime
+        self.origin = initialStartTime
     }
 
     // MARK: - Internal Diagnostics (for unit tests)
@@ -148,6 +179,10 @@ public final class CursorTelemetry: @unchecked Sendable {
 
     var debugIsNSEventFallbackInstalled: Bool {
         stateLock.withLock { globalNSMonitor != nil || localNSMonitor != nil }
+    }
+
+    var isMonitoringNSEvents: Bool {
+        debugIsNSEventFallbackInstalled
     }
 
     var debugNSEventCount: Int {
@@ -164,11 +199,6 @@ public final class CursorTelemetry: @unchecked Sendable {
 
     // MARK: - Coordinate normalization
 
-    /// Returns true when `globalPoint` falls within `recordingRect` (inclusive
-    /// of the edges). Used to skip recording events when the cursor leaves
-    /// the captured region — otherwise we'd clamp to an edge and the overlay
-    /// at playback would appear pinned to the boundary even when the real
-    /// cursor had clearly moved away to a different app/screen.
     public func isInsideRecordingRect(_ globalPoint: CGPoint) -> Bool {
         let x = Double(globalPoint.x)
         let y = Double(globalPoint.y)
@@ -176,11 +206,6 @@ public final class CursorTelemetry: @unchecked Sendable {
             && y >= recordingRect.minY && y <= recordingRect.maxY
     }
 
-    /// Converts a global display point to normalized coordinates [0, 1] clamped to the
-    /// recording area.
-    ///
-    /// - Parameter globalPoint: A point in global display coordinates.
-    /// - Returns: `(x, y)` in [0, 1] × [0, 1], clamped if the point is outside the rect.
     public func normalize(globalPoint: CGPoint) -> (x: Double, y: Double) {
         let w = recordingRect.width
         let h = recordingRect.height
@@ -195,22 +220,198 @@ public final class CursorTelemetry: @unchecked Sendable {
         return (clampedX, clampedY)
     }
 
+    // MARK: - Manual event injection (primarily for testing)
+
+    /// Appends an event directly. Use this for testing or synthetic event injection.
+    /// `timestamp` is a host time in seconds. Events during a pause are dropped.
+    /// The coordinates are normalized and clamped relative to the recording area.
+    public func addEvent(timestamp: TimeInterval, globalPoint: CGPoint, type: CursorEventType) {
+        addEvent(timestamp: timestamp, globalPoint: globalPoint, type: type, source: nil)
+    }
+
+    /// As above, but keeps one event when both channels report the same input.
+    /// Events without a source are always kept.
+    func addEvent(timestamp: TimeInterval, globalPoint: CGPoint, type: CursorEventType, source: EventSource?) {
+        let (nx, ny) = normalize(globalPoint: globalPoint)
+        stateLock.withLock {
+            let shape = type != .keyDown && currentShape != lastRecordedShape ? currentShape : nil
+            let event = CursorEvent(timestamp: timestamp, x: nx, y: ny, type: type, shape: shape)
+            let isDuplicate = source.map { isMirrored(event, from: $0) } ?? false
+            if source == .tap { lastTapEvents[type] = event }
+            if isDuplicate { return }
+            if let pause = pauses.last, pause.end == nil, timestamp >= pause.start { return }
+            if source == .ns { lastNSEvents[type] = event }
+            events.append(event)
+            if let shape { lastRecordedShape = shape }
+        }
+    }
+
+    /// Whether the other channel already reported `event`. Call with `stateLock` held.
+    private func isMirrored(_ event: CursorEvent, from source: EventSource) -> Bool {
+        if event.type == .move {
+            return source == .ns && lastTapEvents.values.contains {
+                abs(event.timestamp - $0.timestamp) <= Self.tapActiveWindow
+            }
+        }
+        let others = source == .ns ? lastTapEvents : lastNSEvents
+        guard let other = others[event.type] else { return false }
+        return abs(event.timestamp - other.timestamp) <= Self.mirrorWindow
+            && hypot(event.x - other.x, event.y - other.y) <= Self.mirrorDistance
+    }
+
+    // MARK: - Keystrokes
+
+    /// Records a key press happening now. Ignored unless telemetry is running and not paused.
+    public func recordKeystroke(label: String, isCommand: Bool) {
+        guard stateLock.withLock({ isStarted && !isStopping && !isStopped }) else { return }
+        addKeystroke(timestamp: ProcessInfo.processInfo.systemUptime, label: label, isCommand: isCommand)
+    }
+
+    /// `timestamp` is a host time in seconds. Keys pressed during a pause are dropped.
+    func addKeystroke(timestamp: TimeInterval, label: String, isCommand: Bool) {
+        guard !label.isEmpty else { return }
+        stateLock.withLock {
+            if let pause = pauses.last, pause.end == nil, timestamp >= pause.start { return }
+            keystrokes.append(KeystrokeEvent(timestamp: timestamp, label: label, isCommand: isCommand))
+        }
+    }
+
+    // MARK: - Cursor shape
+
+    private func startShapeSampling() {
+        let startWork: @Sendable () -> Void = { [weak self] in
+            guard let self else { return }
+            guard !self.stateLock.withLock({ self.isStopping || self.isStopped }) else { return }
+            self.sampleShape()
+            let timer = DispatchSource.makeTimerSource(queue: .main)
+            timer.schedule(
+                deadline: .now(), repeating: Self.shapeSampleInterval, leeway: .milliseconds(10)
+            )
+            timer.setEventHandler { [weak self] in self?.sampleShape() }
+            let installed = self.stateLock.withLock { () -> Bool in
+                guard !self.isStopping, !self.isStopped, self.shapeTimer == nil else { return false }
+                self.shapeTimer = timer
+                return true
+            }
+            if installed {
+                timer.resume()
+            } else {
+                timer.cancel()
+                timer.resume()
+            }
+        }
+        if Thread.isMainThread {
+            startWork()
+        } else {
+            DispatchQueue.main.async(execute: startWork)
+        }
+    }
+
+    private func sampleShape() {
+        guard Thread.isMainThread, !stateLock.withLock({ isStopping || isStopped }) else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastShapeSampleTime >= Self.minimumShapeSampleGap else { return }
+        lastShapeSampleTime = now
+        guard let shape = MainActor.assumeIsolated({ CursorShapeDetector.currentShape() }) else { return }
+        updateShape(
+            shape, at: ProcessInfo.processInfo.systemUptime, globalPoint: CGEvent(source: nil)?.location
+        )
+    }
+
+    /// A shape that isn't in the data yet gets its own event, so a change under a still cursor isn't lost.
+    func updateShape(_ shape: CursorShape, at hostTime: TimeInterval, globalPoint: CGPoint?) {
+        let isRecorded = stateLock.withLock {
+            currentShape = shape
+            return shape == lastRecordedShape
+        }
+        guard !isRecorded, let globalPoint, isInsideRecordingRect(globalPoint) else { return }
+        addEvent(timestamp: hostTime, globalPoint: globalPoint, type: .move)
+    }
+
+    var isSamplingShape: Bool {
+        stateLock.withLock { shapeTimer != nil }
+    }
+
+    // MARK: - Recording clock
+
+    /// Moves the zero point to the first video frame. Earlier events are left out of the export,
+    /// except that a recording with a start sample opens at the last position known by then.
+    public func alignOrigin(toHostTime hostTime: TimeInterval) {
+        stateLock.withLock {
+            origin = hostTime
+            lastSavedEventCount = -1
+            guard hasStartSample,
+                  let index = events.lastIndex(where: { $0.timestamp < hostTime }) else { return }
+            let last = events[index]
+            events[index] = CursorEvent(timestamp: hostTime, x: last.x, y: last.y, type: .move, shape: last.shape)
+        }
+    }
+
+    /// Records where the cursor is as capture starts, so a still cursor is in the data too.
+    func recordStartSample(at hostTime: TimeInterval, globalPoint: CGPoint) {
+        guard isInsideRecordingRect(globalPoint) else { return }
+        addEvent(timestamp: hostTime, globalPoint: globalPoint, type: .move)
+        stateLock.withLock { hasStartSample = true }
+    }
+
+    /// Stops collecting events until `resume(at:)`. Does nothing while already paused.
+    public func pause(at hostTime: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        let didPause: Bool = stateLock.withLock {
+            guard !isStopped, !_isPaused else { return false }
+            if let last = pauses.last, last.end == nil { return false }
+            _isPaused = true
+            pauseStartUptime = hostTime
+            pauses.append((hostTime, nil))
+            return true
+        }
+        if didPause {
+            Self.debugLog("pause() called at uptime=\(hostTime)")
+        }
+    }
+
+    /// Resumes telemetry collection after a pause, shifting subsequent timestamps backward
+    /// by the elapsed paused duration so they stay aligned with the retimed media clock.
+    public func resume(at hostTime: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        let pauseSummary: (resumed: Bool, delta: TimeInterval, total: TimeInterval) = stateLock.withLock {
+            guard !isStopped, _isPaused else { return (false, 0, accumulatedPauseDuration) }
+            let delta: TimeInterval
+            if let last = pauses.last, last.end == nil {
+                let end = max(last.start, hostTime)
+                pauses[pauses.count - 1].end = end
+                delta = max(0, end - last.start)
+                accumulatedPauseDuration += delta
+            } else if let pausedAt = pauseStartUptime {
+                delta = max(0, hostTime - pausedAt)
+                accumulatedPauseDuration += delta
+            } else {
+                delta = 0
+            }
+            pauseStartUptime = nil
+            _isPaused = false
+            return (true, delta, accumulatedPauseDuration)
+        }
+        if pauseSummary.resumed {
+            Self.debugLog(
+                "resume() called; pauseDelta=\(pauseSummary.delta)s totalPauseOffset=\(pauseSummary.total)s"
+            )
+        }
+    }
+
     // MARK: - CGEvent tap lifecycle
 
     /// Starts capturing cursor events via a CGEvent tap on a background thread without
-    /// blocking the caller. Race safety between `start()` and `stop()` is guaranteed
-    /// by lock-synchronized `isStopped` / `runLoop` handoff on the tap thread.
+    /// blocking the caller, falling back to NSEvent monitors on demand if the tap is unavailable.
     ///
-    /// Captures: `.mouseMoved`, `.leftMouseDragged`, `.rightMouseDragged`,
-    /// `.scrollWheel`, `.leftMouseDown`, `.rightMouseDown`.
-    /// The tap runs in listen-only mode (`.listenOnly`) at `.cghidEventTap`.
-    public func start() {
-        beginStart()
+    /// - Parameter incrementalSaveURL: Where to save the events every few seconds,
+    ///   so that a crash loses no more than the last of them.
+    public func start(incrementalSaveURL: URL? = nil) {
+        beginStart(incrementalSaveURL: incrementalSaveURL)
     }
 
-    private func beginStart() {
+    private func beginStart(incrementalSaveURL: URL?) {
         let canStart: Bool = stateLock.withLock {
-            guard !isStarting,
+            guard !isStarted,
+                  !isStarting,
                   eventTap == nil,
                   selfRetainPointer == nil,
                   globalNSMonitor == nil,
@@ -218,10 +419,14 @@ public final class CursorTelemetry: @unchecked Sendable {
                   !nsMonitorsInstallPending else {
                 return false
             }
+            isStarted = true
             isStarting = true
             isStopped = false
+            isStopping = false
+            hasStartSample = false
             _isPaused = false
             pauseStartUptime = nil
+            pauses.removeAll()
             accumulatedPauseDuration = 0
             isTapActive = false
             tapActiveFlag.store(false, ordering: .releasing)
@@ -229,8 +434,8 @@ public final class CursorTelemetry: @unchecked Sendable {
             receivedEventCount = 0
             nsEventCount = 0
             lastMoveTimestamp = nil
-            // Record the reference time for relative timestamps (immutable for this session).
-            startTime = ProcessInfo.processInfo.systemUptime
+            lastTapEvents.removeAll()
+            lastNSEvents.removeAll()
             return true
         }
         guard canStart else { return }
@@ -241,6 +446,16 @@ public final class CursorTelemetry: @unchecked Sendable {
         try? FileManager.default.removeItem(at: Self.debugLogURL)
         #endif
         Self.debugLog("start() called; recordingRect=\(recordingRect)")
+
+        let now = ProcessInfo.processInfo.systemUptime
+        alignOrigin(toHostTime: now)
+        if let location = CGEvent(source: nil)?.location {
+            recordStartSample(at: now, globalPoint: location)
+        }
+        startShapeSampling()
+        if let incrementalSaveURL {
+            startIncrementalSave(to: incrementalSaveURL)
+        }
 
         var mask: CGEventMask =
             (1 << CGEventType.mouseMoved.rawValue)
@@ -256,36 +471,9 @@ public final class CursorTelemetry: @unchecked Sendable {
             mask |= 1 << CGEventType.keyDown.rawValue
         }
 
-        // Retain self so the C callback can reach it while tapThread's run loop is active.
-        // Ownership transfers to `tapThread` once started and is released on `tapThread`
-        // after `CFRunLoopRun()` returns (or released immediately on failure / early stop).
         let userInfo = Unmanaged.passRetained(self).toOpaque()
 
-        guard let tap = CGEvent.tapCreate(
-            tap: .cghidEventTap,
-            place: .headInsertEventTap,
-            options: .listenOnly,
-            eventsOfInterest: mask,
-            callback: { _, type, event, userInfo -> Unmanaged<CGEvent>? in
-                guard let userInfo else { return Unmanaged.passUnretained(event) }
-                let telemetry = Unmanaged<CursorTelemetry>.fromOpaque(userInfo).takeUnretainedValue()
-
-                // If the system disabled the tap (callback took too long, or
-                // a user-input issue), re-enable it so subsequent events flow.
-                // If re-enabling fails (e.g. Secure Input), install on-demand
-                // NSEvent fallback monitors until the tap recovers.
-                if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-                    telemetry.handleTapDisabled(type: type)
-                    return Unmanaged.passUnretained(event)
-                }
-
-                telemetry.handleCGEvent(type: type, event: event)
-                return Unmanaged.passUnretained(event)
-            },
-            userInfo: userInfo
-        ) else {
-            // tapCreate failed; release the retained self and activate on-demand
-            // NSEvent fallback so cursor telemetry is still captured.
+        guard let tap = makeEventTap(mask, userInfo) else {
             let shouldActivateFallback: Bool = stateLock.withLock {
                 isStarting = false
                 isTapActive = false
@@ -360,9 +548,6 @@ public final class CursorTelemetry: @unchecked Sendable {
             CGEvent.tapEnable(tap: tap, enable: true)
 
             if !self.stateLock.withLock({ self.isStopped }) {
-                // Check initial tap health once after enabling. When healthy (the normal
-                // path), NSEvent monitors stay completely uninstalled — zero main-thread
-                // wakeups or lock contention during recording.
                 let initialTapEnabled = CGEvent.tapIsEnabled(tap: tap)
                 self.applyTapHealthUpdate(isHealthy: initialTapEnabled)
                 Self.debugLog("tap created; bg thread running (initialEnabled=\(initialTapEnabled))")
@@ -407,10 +592,41 @@ public final class CursorTelemetry: @unchecked Sendable {
         bgThread.start()
     }
 
+    private static func createEventTap(mask: CGEventMask, userInfo: UnsafeMutableRawPointer) -> CFMachPort? {
+        CGEvent.tapCreate(
+            tap: .cghidEventTap,
+            place: .headInsertEventTap,
+            options: .listenOnly,
+            eventsOfInterest: mask,
+            callback: { _, type, event, userInfo -> Unmanaged<CGEvent>? in
+                guard let userInfo else { return Unmanaged.passUnretained(event) }
+                let telemetry = Unmanaged<CursorTelemetry>.fromOpaque(userInfo).takeUnretainedValue()
+
+                if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                    telemetry.handleTapDisabled(type: type)
+                    return Unmanaged.passUnretained(event)
+                }
+
+                telemetry.handleCGEvent(type: type, event: event)
+                return Unmanaged.passUnretained(event)
+            },
+            userInfo: userInfo
+        )
+    }
+
+    /// Returns false, leaving the tap off, once `stop()` has begun: disabling the tap there
+    /// is itself reported as `.tapDisabledByUserInput`. Enables under the lock so it can't
+    /// land after the disable in `stop()`.
+    @discardableResult
+    func reenableTap() -> Bool {
+        stateLock.withLock {
+            guard !isStopping, !isStopped else { return false }
+            if let eventTap { CGEvent.tapEnable(tap: eventTap, enable: true) }
+            return true
+        }
+    }
+
     private func installWatchdogTimer() {
-        // Watchdog: periodically check tap health at 1Hz (outside stateLock),
-        // re-enable if macOS silently disabled it, and toggle on-demand NSEvent
-        // fallback monitors only when the tap cannot be re-enabled.
         let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
         timer.schedule(deadline: .now() + 1.0, repeating: 1.0, leeway: .milliseconds(100))
         var lastTapCount = 0
@@ -431,8 +647,8 @@ public final class CursorTelemetry: @unchecked Sendable {
                 let enabled = CGEvent.tapIsEnabled(tap: t)
                 if !enabled {
                     CursorTelemetry.debugLog("WATCHDOG: tap disabled; re-enabling")
-                    CGEvent.tapEnable(tap: t, enable: true)
-                    let recovered = CGEvent.tapIsEnabled(tap: t)
+                    let allowed = self.reenableTap()
+                    let recovered = allowed && CGEvent.tapIsEnabled(tap: t)
                     self.applyTapHealthUpdate(isHealthy: recovered)
                     tapAlive = recovered ? "recovered" : "DISABLED"
                 } else {
@@ -461,13 +677,14 @@ public final class CursorTelemetry: @unchecked Sendable {
     }
 
     private func handleTapDisabled(type: CGEventType) {
-        Self.debugLog("CALLBACK: tap disabled (type=\(type.rawValue)); re-enabling")
+        let allowed = reenableTap()
+        Self.debugLog("CALLBACK: tap disabled (type=\(type.rawValue)); re-enabled=\(allowed)")
+        guard allowed else { return }
         let tap: CFMachPort? = stateLock.withLock {
             guard !isStopped else { return nil }
             return eventTap
         }
         guard let tap else { return }
-        CGEvent.tapEnable(tap: tap, enable: true)
         let reenabled = CGEvent.tapIsEnabled(tap: tap)
         applyTapHealthUpdate(isHealthy: reenabled)
     }
@@ -555,7 +772,6 @@ public final class CursorTelemetry: @unchecked Sendable {
             }
 
             let g = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: handler).map(MonitorHandle.init)
-            // Local monitor so we also see events when Capso is frontmost.
             let l = NSEvent.addLocalMonitorForEvents(matching: mask) { ns in
                 handler(ns)
                 return ns
@@ -601,12 +817,9 @@ public final class CursorTelemetry: @unchecked Sendable {
         // synchronous WindowServer Mach IPC (`CGEvent.tapIsEnabled`).
         guard !tapActiveFlag.load(ordering: .acquiring) else { return }
 
+        sampleShape()
         let now = ProcessInfo.processInfo.systemUptime
 
-        // Prefer the event's own cgEvent.location — that's already in global
-        // CG top-left coords (matching recordingRect) and reflects the cursor
-        // position AT THE TIME of the event, not the current cursor position.
-        // Fall back to a manual AppKit→CG conversion if somehow unavailable.
         let cgPoint: CGPoint
         if let cge = ns.cgEvent {
             cgPoint = cge.location
@@ -648,56 +861,13 @@ public final class CursorTelemetry: @unchecked Sendable {
         )
     }
 
-    /// Pauses telemetry collection while the recording is paused.
-    /// Incoming mouse, click, scroll, and key events are dropped until `resume()` is called.
-    public func pause() {
-        pause(at: ProcessInfo.processInfo.systemUptime)
-    }
-
-    /// Resumes telemetry collection after a pause, shifting all subsequent event timestamps
-    /// backward by the elapsed paused duration so they stay aligned with the retimed media clock.
-    public func resume() {
-        resume(at: ProcessInfo.processInfo.systemUptime)
-    }
-
-    func pause(at uptime: TimeInterval) {
-        let didPause: Bool = stateLock.withLock {
-            guard !isStopped, !_isPaused else { return false }
-            _isPaused = true
-            pauseStartUptime = uptime
-            return true
-        }
-        if didPause {
-            Self.debugLog("pause() called at uptime=\(uptime)")
-        }
-    }
-
-    func resume(at uptime: TimeInterval) {
-        let pauseSummary: (resumed: Bool, delta: TimeInterval, total: TimeInterval) = stateLock.withLock {
-            guard !isStopped, _isPaused else { return (false, 0, accumulatedPauseDuration) }
-            let delta: TimeInterval
-            if let pausedAt = pauseStartUptime {
-                delta = max(0, uptime - pausedAt)
-                accumulatedPauseDuration += delta
-            } else {
-                delta = 0
-            }
-            pauseStartUptime = nil
-            _isPaused = false
-            return (true, delta, accumulatedPauseDuration)
-        }
-        if pauseSummary.resumed {
-            Self.debugLog(
-                "resume() called; pauseDelta=\(pauseSummary.delta)s totalPauseOffset=\(pauseSummary.total)s"
-            )
-        }
-    }
-
     /// Stops the event tap and tears down capture resources.
     public func stop() {
         let (tapTotal, nsTotal) = stateLock.withLock { (receivedEventCount, nsEventCount) }
         Self.debugLog("stop() called; tap_total=\(tapTotal) ns_total=\(nsTotal)")
         teardownResources()
+        // Waits for a save in progress, so the file can be removed once this returns.
+        saveQueue.sync {}
     }
 
     /// Synchronously stops capture and returns an immutable `Sendable` snapshot
@@ -711,6 +881,8 @@ public final class CursorTelemetry: @unchecked Sendable {
         let resources = stateLock.withLock {
             () -> (
                 watchdog: DispatchSourceTimer?,
+                shape: DispatchSourceTimer?,
+                save: DispatchSourceTimer?,
                 globalMonitor: MonitorHandle?,
                 localMonitor: MonitorHandle?,
                 tap: CFMachPort?,
@@ -718,6 +890,8 @@ public final class CursorTelemetry: @unchecked Sendable {
                 runLoop: CFRunLoop?,
                 fallbackRetain: UnsafeMutableRawPointer?
             ) in
+            isStopping = true
+            isStarted = false
             isStopped = true
             _isPaused = false
             pauseStartUptime = nil
@@ -725,6 +899,8 @@ public final class CursorTelemetry: @unchecked Sendable {
             tapActiveFlag.store(false, ordering: .releasing)
             nsMonitorsInstallPending = false
             let watchdog = watchdogTimer
+            let shape = shapeTimer
+            let save = saveTimer
             let g = globalNSMonitor
             let l = localNSMonitor
             let tap = eventTap
@@ -732,6 +908,8 @@ public final class CursorTelemetry: @unchecked Sendable {
             let rl = runLoop
 
             watchdogTimer = nil
+            shapeTimer = nil
+            saveTimer = nil
             globalNSMonitor = nil
             localNSMonitor = nil
             eventTap = nil
@@ -739,8 +917,6 @@ public final class CursorTelemetry: @unchecked Sendable {
             runLoop = nil
             tapThread = nil
 
-            // Release the retained pointer here only if tapThread was never started;
-            // otherwise tapThread's defer releases it after CFRunLoopRun() returns.
             let fallbackRetain: UnsafeMutableRawPointer?
             if !tapThreadStarted, let ptr = selfRetainPointer {
                 selfRetainPointer = nil
@@ -749,10 +925,12 @@ public final class CursorTelemetry: @unchecked Sendable {
                 fallbackRetain = nil
             }
 
-            return (watchdog, g, l, tap, source, rl, fallbackRetain)
+            return (watchdog, shape, save, g, l, tap, source, rl, fallbackRetain)
         }
 
         resources.watchdog?.cancel()
+        resources.shape?.cancel()
+        resources.save?.cancel()
         removeNSEventMonitors(global: resources.globalMonitor, local: resources.localMonitor)
 
         if let tap = resources.tap {
@@ -770,15 +948,82 @@ public final class CursorTelemetry: @unchecked Sendable {
         }
     }
 
+    // MARK: - Incremental save
+
+    func startIncrementalSave(to url: URL, interval: TimeInterval = incrementalSaveInterval) {
+        let timer = DispatchSource.makeTimerSource(queue: saveQueue)
+        timer.schedule(deadline: .now(), repeating: interval)
+        timer.setEventHandler { [weak self] in self?.saveIfChanged(to: url) }
+        let installed = stateLock.withLock { () -> Bool in
+            guard !isStopping, !isStopped else { return false }
+            saveTimer?.cancel()
+            saveTimer = timer
+            return true
+        }
+        if installed {
+            timer.resume()
+        } else {
+            timer.cancel()
+            timer.resume()
+        }
+    }
+
+    /// Returns whether there was anything new to save.
+    @discardableResult
+    func saveIfChanged(to url: URL) -> Bool {
+        let changed = stateLock.withLock {
+            let count = events.count + keystrokes.count
+            defer { lastSavedEventCount = count }
+            return count != lastSavedEventCount
+        }
+        guard changed else { return false }
+        do {
+            try JSONEncoder().encode(exportData()).write(to: url, options: .atomic)
+            return true
+        } catch {
+            stateLock.withLock { lastSavedEventCount = -1 }
+            return false
+        }
+    }
+
     // MARK: - Export & persistence
 
-    /// Returns a snapshot of all events collected so far, thread-safely.
+    /// Returns a snapshot of all events collected so far, thread-safely, with
+    /// timestamps relative to the start of the video and paused time removed.
     public func exportData() -> CursorTelemetryData {
-        let snapshot = stateLock.withLock { events }
+        let (events, keystrokes, pauses, origin) = stateLock.withLock {
+            (self.events, self.keystrokes, self.pauses, self.origin)
+        }
+
+        func videoTime(_ hostTime: TimeInterval) -> TimeInterval? {
+            guard hostTime >= origin else { return nil }
+            var paused: TimeInterval = 0
+            for pause in pauses where pause.start < hostTime {
+                guard let end = pause.end, end <= hostTime else { return nil }
+                paused += max(0, end - max(pause.start, origin))
+            }
+            return hostTime - origin - paused
+        }
+
+        let videoKeystrokes = keystrokes.compactMap { key in
+            videoTime(key.timestamp).map { KeystrokeEvent(timestamp: $0, label: key.label, isCommand: key.isCommand) }
+        }
+
+        // Shapes are only recorded when they change, so one on an event left out here moves to the next.
+        var skippedShape: CursorShape?
         return CursorTelemetryData(
             recordingAreaWidth: Double(recordingRect.width),
             recordingAreaHeight: Double(recordingRect.height),
-            events: snapshot
+            events: events.compactMap { event in
+                let shape = event.shape ?? skippedShape
+                guard let time = videoTime(event.timestamp) else {
+                    skippedShape = shape
+                    return nil
+                }
+                skippedShape = nil
+                return CursorEvent(timestamp: time, x: event.x, y: event.y, type: event.type, shape: shape)
+            },
+            keystrokes: videoKeystrokes.isEmpty ? nil : videoKeystrokes
         )
     }
 
@@ -874,14 +1119,14 @@ public final class CursorTelemetry: @unchecked Sendable {
         let isInside = isInsideRecordingRect(globalPoint)
         let normalized = isInside ? normalize(globalPoint: globalPoint) : (x: 0.0, y: 0.0)
 
-        // Single lock acquisition per event: updates counters, tap-recovery state,
-        // move throttling, and appends the normalized event.
         let outcome: (recorded: Bool, shouldDeactivateFallback: Bool) = stateLock.withLock {
             guard !isStopped else { return (false, false) }
 
             var shouldDeactivateFallback = false
+            let mirrorSource: EventSource
             switch source {
             case .eventTap:
+                mirrorSource = .tap
                 receivedEventCount &+= 1
                 if !isTapActive {
                     isTapActive = true
@@ -889,26 +1134,38 @@ public final class CursorTelemetry: @unchecked Sendable {
                     shouldDeactivateFallback = globalNSMonitor != nil || localNSMonitor != nil || nsMonitorsInstallPending
                 }
             case .nsEventFallback:
+                mirrorSource = .ns
                 guard !isTapActive else { return (false, false) }
             }
 
+            if let pause = pauses.last, pause.end == nil, uptime >= pause.start {
+                return (false, shouldDeactivateFallback)
+            }
             guard !_isPaused else { return (false, shouldDeactivateFallback) }
             guard isInside else { return (false, shouldDeactivateFallback) }
 
-            let timestamp = max(0, uptime - startTime - accumulatedPauseDuration)
+            let relativeTimestamp = max(0, uptime - origin - accumulatedPauseDuration)
             if throttleMove,
                moveThrottleInterval > 0,
                let lastMove = lastMoveTimestamp,
-               timestamp >= lastMove,
-               (timestamp - lastMove) < moveThrottleInterval {
+               relativeTimestamp >= lastMove,
+               (relativeTimestamp - lastMove) < moveThrottleInterval {
                 return (false, shouldDeactivateFallback)
             }
 
+            let shape = type != .keyDown && currentShape != lastRecordedShape ? currentShape : nil
+            let candidate = CursorEvent(timestamp: uptime, x: normalized.x, y: normalized.y, type: type, shape: shape)
+            let isDuplicate = isMirrored(candidate, from: mirrorSource)
+            if mirrorSource == .tap { lastTapEvents[type] = candidate }
+            if isDuplicate { return (false, shouldDeactivateFallback) }
+            if mirrorSource == .ns { lastNSEvents[type] = candidate }
+
             if throttleMove {
-                lastMoveTimestamp = timestamp
+                lastMoveTimestamp = relativeTimestamp
             }
 
-            events.append(CursorEvent(timestamp: timestamp, x: normalized.x, y: normalized.y, type: type))
+            events.append(candidate)
+            if let shape { lastRecordedShape = shape }
             if source == .nsEventFallback {
                 nsEventCount &+= 1
             }

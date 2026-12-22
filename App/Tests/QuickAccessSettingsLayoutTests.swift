@@ -6,7 +6,7 @@ import XCTest
 
 @MainActor
 final class QuickAccessSettingsLayoutTests: XCTestCase {
-    func testPositionPickerStaysInsideSettingsContent() throws {
+    func testPickersFitNarrowSettingsContentAndCardSizeUpdates() throws {
         let suiteName = "QuickAccessSettingsLayoutTests.\(UUID().uuidString)"
         defer { UserDefaults.standard.removePersistentDomain(forName: suiteName) }
         let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suiteName)))
@@ -30,6 +30,18 @@ final class QuickAccessSettingsLayoutTests: XCTestCase {
             hostingView.bounds.maxX,
             "Position picker exceeds the settings card bounds: \(pickerFrame) in \(hostingView.bounds)"
         )
+
+        let sizePicker = try XCTUnwrap(
+            firstSubview(of: NSSegmentedControl.self, in: hostingView) { $0.segmentCount == 2 }
+        )
+        let sizeFrame = hostingView.convert(sizePicker.bounds, from: sizePicker)
+        XCTAssertGreaterThanOrEqual(sizeFrame.minX, hostingView.bounds.minX)
+        XCTAssertLessThanOrEqual(sizeFrame.maxX, hostingView.bounds.maxX)
+        XCTAssertEqual(sizePicker.selectedSegment, 1)
+        sizePicker.selectedSegment = 0
+        sizePicker.sendAction(sizePicker.action, to: sizePicker.target)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertEqual(settings.quickAccessCardSize, .small)
     }
 
     private func firstSubview<T: NSView>(

@@ -235,6 +235,7 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         template: String? = nil,
         preferredFileURL: URL? = nil,
         preEncodedData: Data? = nil,
+        pixelScale: CGFloat = 1,
         priority: TaskPriority = .userInitiated
     ) async throws -> URL {
         try Task.checkCancellation()
@@ -262,6 +263,7 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
                     sourceWindowTitle: sourceWindowTitle,
                     template: template,
                     preEncodedData: preEncodedData,
+                    pixelScale: pixelScale,
                     shouldAutoPrune: shouldAutoPrune
                 )
             }
@@ -278,7 +280,8 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         sourceWindowTitle: String? = nil,
         template: String? = nil,
         preferredFileURL: URL? = nil,
-        preEncodedData: Data? = nil
+        preEncodedData: Data? = nil,
+        pixelScale: CGFloat = 1
     ) throws -> URL {
         if let preferredFileURL,
            Self.fileURLMatchesOutput(preferredFileURL, output: output, fileManager: fileManager) {
@@ -303,6 +306,7 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
                 sourceWindowTitle: sourceWindowTitle,
                 template: template,
                 preEncodedData: preEncodedData,
+                pixelScale: pixelScale,
                 shouldAutoPrune: shouldAutoPrune
             )
         }
@@ -426,6 +430,7 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         sourceWindowTitle: String?,
         template: String?,
         preEncodedData: Data?,
+        pixelScale: CGFloat,
         shouldAutoPrune: Bool
     ) async {
         var producedResult: Result<URL, QuickAccessDragFileStoreError> = .failure(.storageUnavailable)
@@ -448,7 +453,7 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
                 return
             }
 
-            guard let data = preEncodedData ?? encodedData(from: image, output: output) else {
+            guard let data = preEncodedData ?? encodedData(from: image, output: output, pixelScale: pixelScale) else {
                 producedResult = .failure(.encodingFailed)
                 return
             }
@@ -499,6 +504,7 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         sourceWindowTitle: String?,
         template: String?,
         preEncodedData: Data?,
+        pixelScale: CGFloat,
         shouldAutoPrune: Bool
     ) throws -> URL {
         var producedResult: Result<URL, QuickAccessDragFileStoreError> = .failure(.storageUnavailable)
@@ -521,7 +527,7 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
                 throw QuickAccessDragFileStoreError.storageUnavailable
             }
 
-            guard let data = preEncodedData ?? encodedData(from: image, output: output) else {
+            guard let data = preEncodedData ?? encodedData(from: image, output: output, pixelScale: pixelScale) else {
                 producedResult = .failure(.encodingFailed)
                 throw QuickAccessDragFileStoreError.encodingFailed
             }
@@ -652,11 +658,13 @@ public final class QuickAccessDragFileStore: @unchecked Sendable {
         return fileURL
     }
 
-    private func encodedData(from image: CGImage, output: ScreenshotOutputOptions) -> Data? {
+    private func encodedData(from image: CGImage, output: ScreenshotOutputOptions, pixelScale: CGFloat) -> Data? {
         if let encoder {
             return encoder(image)
         }
-        return ImageEncoders.default.encode(image, format: output.format, quality: output.quality)
+        return ImageEncoders.default.encode(
+            image, format: output.format, quality: output.quality, pixelScale: pixelScale
+        )
     }
 
     private func availableFileURLOnIOQueue(

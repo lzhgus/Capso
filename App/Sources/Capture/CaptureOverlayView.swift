@@ -33,6 +33,9 @@ final class CaptureOverlayView: NSView {
     var onWindowsSelected: (([CGWindowID]) -> Void)?
     var onCancel: (() -> Void)?
     var onSpaceToggle: (() -> Void)?
+    /// Fired after ⌘C copies the color under the cursor.
+    var onColorPicked: ((String, NSColor) -> Void)?
+    var pasteboard: NSPasteboard = .general
 
     private let settings: AppSettings
     private let safeAreaTopInset: CGFloat
@@ -44,8 +47,8 @@ final class CaptureOverlayView: NSView {
     private let allowsMultiWindowSelection: Bool
     let smartSelection: SmartSelection?
 
-    private var mode: CaptureOverlayMode = .area
-    private var isDragging = false
+    private(set) var mode: CaptureOverlayMode = .area
+    private(set) var isDragging = false
     private var dragStart: NSPoint = .zero
     private var dragEnd: NSPoint = .zero
     /// Whether Shift is currently held, locking the area drag to a 1:1 square.
@@ -89,8 +92,27 @@ final class CaptureOverlayView: NSView {
 
     private var cursorHidden = false
 
+    /// Pre-captured screenshot of this display. The freeze window below draws
+    /// it; here it is the pixel source for the magnifier.
+    var frozenBackground: CGImage? {
+        didSet {
+            if layersConfigured {
+                syncLayers()
+            }
+        }
+    }
+
     // Overlay appearance
+    var dimAreaSelection = true {
+        didSet {
+            guard dimAreaSelection != oldValue, layersConfigured else { return }
+            syncLayers()
+        }
+    }
     private let areaBackdropAlpha: CGFloat = 0.38
+    private var effectiveAreaBackdropAlpha: CGFloat {
+        dimAreaSelection ? areaBackdropAlpha : 0
+    }
     private let windowSelectionBackdropAlpha: CGFloat = 0.30
     private let selectionInnerStrokeColor = NSColor.white.withAlphaComponent(0.30)
     private let selectionOuterStrokeColor = NSColor.white.withAlphaComponent(0.90)
@@ -188,6 +210,7 @@ final class CaptureOverlayView: NSView {
     private let dimensionTextLayer = CATextLayer()
     private let dimensionBadgePillLayer = CALayer()
     private let dimensionBadgeTextLayer = CATextLayer()
+    private let magnifierLayer = CALayer()
 
     private var windowHighlightLayers: [CALayer] = []
     private var reticleArmLayers: [CALayer] = []
@@ -327,7 +350,7 @@ final class CaptureOverlayView: NSView {
         setupLayerTree()
         addTrackingArea(NSTrackingArea(
             rect: bounds,
-            options: [.mouseMoved, .activeAlways, .inVisibleRect],
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
             owner: self,
             userInfo: nil
         ))
@@ -478,6 +501,7 @@ final class CaptureOverlayView: NSView {
             }
         } else {
             restoreCursorIfNeeded()
+            refreshWindowHover()
         }
 
         window?.invalidateCursorRects(for: self)
@@ -584,6 +608,13 @@ final class CaptureOverlayView: NSView {
         rootLayer.actions = Self.disabledLayerActions
         rootLayer.masksToBounds = true
         return rootLayer
+    }
+
+    override func viewWillDraw() {
+        super.viewWillDraw()
+        if layersConfigured && !isMagnifierEnabled && !magnifierLayer.isHidden {
+            hideMagnifier()
+        }
     }
 
     override func updateLayer() {
@@ -744,6 +775,9 @@ final class CaptureOverlayView: NSView {
         rootLayer.addSublayer(coordinateLabelLayer)
         rootLayer.addSublayer(presetBadgeLayer)
         rootLayer.addSublayer(bottomHintBadgeLayer)
+        magnifierLayer.actions = Self.disabledLayerActions
+        magnifierLayer.isHidden = true
+        rootLayer.addSublayer(magnifierLayer)
 
         applyBackingScaleIfNeeded(currentBackingScale)
     }
@@ -886,7 +920,7 @@ final class CaptureOverlayView: NSView {
 
     private func syncAreaModeLayers(scale: CGFloat) {
         if let committed = committedSelectionRect {
-            updateBackdrop(alpha: areaBackdropAlpha, cutout: .rect(committed))
+            updateBackdrop(alpha: effectiveAreaBackdropAlpha, cutout: .rect(committed))
             updateSelectionBox(for: committed)
             updateWindowHighlights(rects: [], scale: scale)
             hideWindowLabel()
@@ -894,13 +928,14 @@ final class CaptureOverlayView: NSView {
             hidePresetBadge()
             hideBottomHintBadge()
             hideReticle()
+            hideMagnifier()
             updateDimensionLabel(for: committed, scale: scale)
             return
         }
 
         if isDragging && !isPendingWindowSnap {
             let rect = self.selectionRect
-            updateBackdrop(alpha: areaBackdropAlpha, cutout: .rect(rect))
+            updateBackdrop(alpha: effectiveAreaBackdropAlpha, cutout: .rect(rect))
             updateSelectionBox(for: rect)
             updateWindowHighlights(rects: [], scale: scale)
             hideWindowLabel()
@@ -911,8 +946,10 @@ final class CaptureOverlayView: NSView {
             updateDimensionLabel(for: rect, scale: scale)
             if let currentMouseLocation {
                 updateReticle(at: currentMouseLocation)
+                updateMagnifier(at: currentMouseLocation, scale: scale)
             } else {
                 hideReticle()
+                hideMagnifier()
             }
             return
         }
@@ -927,13 +964,15 @@ final class CaptureOverlayView: NSView {
 
             if let loc = currentMouseLocation {
                 let fixedRect = fixedSizeSelectionRect(fixedSize, centeredAt: loc, scale: scale)
-                updateBackdrop(alpha: areaBackdropAlpha, cutout: .rect(fixedRect))
+                updateBackdrop(alpha: effectiveAreaBackdropAlpha, cutout: .rect(fixedRect))
                 updateSelectionBox(for: fixedRect)
                 updateDimensionLabel(for: fixedRect, scale: scale)
+                updateMagnifier(at: loc, scale: scale)
             } else {
-                updateBackdrop(alpha: areaBackdropAlpha, cutout: .none)
+                updateBackdrop(alpha: effectiveAreaBackdropAlpha, cutout: .none)
                 hideSelectionBox()
                 hideDimensionLabel()
+                hideMagnifier()
             }
 
             updatePresetBadge(scale: scale)
@@ -946,25 +985,27 @@ final class CaptureOverlayView: NSView {
 
         if hoveredWindowID != nil {
             let viewRect = screenRectToViewRect(hoveredWindowFrame)
-            updateBackdrop(alpha: areaBackdropAlpha, cutout: .roundedRects([viewRect], cornerRadius: 10))
+            updateBackdrop(alpha: effectiveAreaBackdropAlpha, cutout: .roundedRects([viewRect], cornerRadius: 10))
             updateWindowHighlights(rects: [viewRect], scale: scale)
             updateWindowLabel(name: hoveredWindowName, for: viewRect, scale: scale)
         } else {
-            updateBackdrop(alpha: areaBackdropAlpha, cutout: .none)
+            updateBackdrop(alpha: effectiveAreaBackdropAlpha, cutout: .none)
             updateWindowHighlights(rects: [], scale: scale)
             hideWindowLabel()
         }
 
         if let currentMouseLocation {
             updateReticle(at: currentMouseLocation)
-            if hoveredWindowID == nil {
+            if hoveredWindowID == nil, !isMagnifierEnabled {
                 updateCoordinateLabel(at: currentMouseLocation, scale: scale)
             } else {
                 hideCoordinateLabel()
             }
+            updateMagnifier(at: currentMouseLocation, scale: scale)
         } else {
             hideReticle()
             hideCoordinateLabel()
+            hideMagnifier()
         }
 
         updatePresetBadge(scale: scale)
@@ -985,6 +1026,7 @@ final class CaptureOverlayView: NSView {
         hideReticle()
         hideCoordinateLabel()
         hidePresetBadge()
+        hideMagnifier()
 
         let selectedSet = Set(selectedWindowIDs)
         var highlightRects: [CGRect] = []
@@ -1217,15 +1259,18 @@ final class CaptureOverlayView: NSView {
     }
 
     private func updateBackdrop(alpha: CGFloat, cutout: BackdropCutout) {
+        // Keep a nearly-transparent hit-testable surface when dimming is off so
+        // the borderless selection panel continues receiving mouse clicks.
+        let effectiveAlpha = alpha > 0 ? alpha : (1.0 / 255.0)
         backdropLayer.isHidden = false
-        let key = BackdropCacheKey(bounds: bounds, alpha: alpha, cutout: cutout)
+        let key = BackdropCacheKey(bounds: bounds, alpha: effectiveAlpha, cutout: cutout)
         guard key != cachedBackdropKey else { return }
         cachedBackdropKey = key
 
         if backdropLayer.frame != bounds {
             backdropLayer.frame = bounds
         }
-        let dimColor = NSColor.black.withAlphaComponent(alpha).cgColor
+        let dimColor = NSColor.black.withAlphaComponent(effectiveAlpha).cgColor
 
         switch cutout {
         case .none:
@@ -1881,6 +1926,18 @@ final class CaptureOverlayView: NSView {
 
     // MARK: - Dimension & Coordinate HUD Layers
 
+    /// Frame of the size label, including the preset badge, below `rect`.
+    func dimensionLabelFrame(for rect: CGRect) -> CGRect {
+        let text = CaptureDimensions.selection(rect.size)
+        let size = measuredDimensionTextSize(for: text)
+        var width = ceil(size.width + 12)
+        if let badge = activePreset.isFixedSize ? String(localized: "Fixed") : activePreset.badgeText {
+            width += 6 + ceil(measuredDimensionBadgeSize(for: badge).width + 8)
+        }
+        let height = ceil(size.height + 6)
+        return CGRect(x: rect.midX - width / 2, y: rect.minY - height - 8, width: width, height: height)
+    }
+
     private func hideDimensionLabel() {
         dimensionLabelLayer.isHidden = true
     }
@@ -2028,6 +2085,260 @@ final class CaptureOverlayView: NSView {
             coordinateLabelLayer.frame = targetFrame
         }
         coordinateLabelLayer.isHidden = false
+    }
+
+    // MARK: - Magnifier
+
+    private var isMagnifierEnabled: Bool {
+        guard case .area = mode else { return false }
+        return settings.showMagnifier && frozenBackground != nil
+    }
+
+    private var magnifierColorFormat: MagnifierColorFormat {
+        MagnifierColorFormat(rawValue: settings.magnifierColorFormat) ?? .hex
+    }
+
+    private func magnifierPixel(at point: NSPoint) -> (x: Int, y: Int, sample: MagnifierPixelSample)? {
+        guard let image = frozenBackground,
+              let pixel = CaptureMagnifier.pixelCoordinate(
+                  viewPoint: point,
+                  viewBounds: bounds,
+                  imageSize: CGSize(width: image.width, height: image.height)
+              ),
+              let sample = CaptureMagnifier.samplePixel(in: image, x: pixel.x, y: pixel.y) else { return nil }
+        return (pixel.x, pixel.y, sample)
+    }
+
+    /// Tab switches the color format and ⌘C (or ⇧⌘C) copies the color under
+    /// the cursor, while aiming. Returns `true` when the key was used.
+    func handleMagnifierKeyEvent(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, isMagnifierEnabled, !isDragging, let currentMouseLocation else { return false }
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+
+        if event.keyCode == 48, modifiers.isEmpty {
+            if !event.isARepeat {
+                settings.magnifierColorFormat = magnifierColorFormat.toggled.rawValue
+                syncLayers()
+            }
+            return true
+        }
+
+        guard event.keyCode == 8, modifiers == .command || modifiers == [.command, .shift] else { return false }
+        if event.isARepeat || event.isInjectedCopyShortcut { return true }
+        guard let sample = magnifierPixel(at: currentMouseLocation)?.sample else { return false }
+        let value = sample.formatted(as: magnifierColorFormat)
+        pasteboard.clearContents()
+        pasteboard.setString(value, forType: .string)
+        restoreCursorIfNeeded()
+        onColorPicked?(value, sample.color)
+        return true
+    }
+
+    private static let magnifierCell: CGFloat = 10
+    private static let magnifierPadding: CGFloat = 7
+    private static let magnifierRowHeight: CGFloat = 16
+    private static let magnifierGridLength = CGFloat(CaptureMagnifier.defaultGridSize) * magnifierCell
+
+    /// Near the cursor while aiming; outside the selection and clear of its
+    /// size label while dragging, as long as the display has room there.
+    func magnifierFrame(at point: NSPoint) -> CGRect {
+        let rowCount: CGFloat = isDragging ? 2 : 3
+        let size = CGSize(
+            width: Self.magnifierGridLength + Self.magnifierPadding * 2,
+            height: Self.magnifierPadding + Self.magnifierGridLength + 5 + Self.magnifierRowHeight * rowCount + 5
+        )
+        var offset = CGPoint(x: 20, y: 20)
+        var preferLeft = false
+        var preferAbove = false
+        if isDragging {
+            let selection = selectionRect
+            let label = dimensionLabelFrame(for: selection)
+            preferLeft = point.x < selection.midX
+            preferAbove = point.y > selection.midY
+            // The label can be wider than the selection, and lies right below it.
+            offset.x = max(offset.x, selection.minX - label.minX + 8)
+            if !preferAbove { offset.y = selection.minY - label.minY + 8 }
+        }
+        var frame = CaptureMagnifier.loupeFrame(
+            around: point, in: bounds, size: size, offset: offset, margin: 8,
+            preferLeft: preferLeft, preferAbove: preferAbove
+        )
+        // Whole points keep the cells and hairlines sharp.
+        frame.origin = CGPoint(x: frame.minX.rounded(), y: frame.minY.rounded())
+        return frame
+    }
+
+    private func hideMagnifier() {
+        magnifierLayer.isHidden = true
+        magnifierLayer.contents = nil
+    }
+
+    private func updateMagnifier(at point: NSPoint, scale: CGFloat) {
+        guard isMagnifierEnabled, frozenBackground != nil, magnifierPixel(at: point) != nil else {
+            hideMagnifier()
+            return
+        }
+        let card = magnifierFrame(at: point)
+        let shadowPad: CGFloat = 18
+        let layerFrame = card.insetBy(dx: -shadowPad, dy: -shadowPad)
+        let pixelWidth = max(1, Int(ceil(layerFrame.width * scale)))
+        let pixelHeight = max(1, Int(ceil(layerFrame.height * scale)))
+        guard let ctx = CGContext(
+            data: nil,
+            width: pixelWidth,
+            height: pixelHeight,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: Self.deviceRGBColorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ) else {
+            hideMagnifier()
+            return
+        }
+        ctx.scaleBy(x: scale, y: scale)
+        ctx.translateBy(x: -layerFrame.minX, y: -layerFrame.minY)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+        drawMagnifier(at: point, in: ctx)
+        NSGraphicsContext.restoreGraphicsState()
+        magnifierLayer.contents = ctx.makeImage()
+        magnifierLayer.contentsScale = scale
+        magnifierLayer.frame = layerFrame
+        magnifierLayer.isHidden = false
+    }
+
+    private func drawMagnifier(at point: NSPoint, in context: CGContext) {
+        guard isMagnifierEnabled, let image = frozenBackground, let pixel = magnifierPixel(at: point) else { return }
+
+        let cell = Self.magnifierCell
+        let gridLength = Self.magnifierGridLength
+        let padding = Self.magnifierPadding
+        let rowHeight = Self.magnifierRowHeight
+        let card = magnifierFrame(at: point)
+
+        context.saveGState()
+        defer { context.restoreGState() }
+
+        let cardPath = CGPath(roundedRect: card, cornerWidth: 10, cornerHeight: 10, transform: nil)
+        context.saveGState()
+        context.setShadow(offset: CGSize(width: 0, height: -3), blur: 12, color: NSColor.black.withAlphaComponent(0.4).cgColor)
+        context.setFillColor(NSColor(srgbRed: 22 / 255, green: 22 / 255, blue: 26 / 255, alpha: 0.92).cgColor)
+        context.addPath(cardPath)
+        context.fillPath()
+        context.restoreGState()
+        context.setStrokeColor(NSColor.white.withAlphaComponent(0.22).cgColor)
+        context.setLineWidth(0.5)
+        context.addPath(cardPath)
+        context.strokePath()
+
+        let grid = CGRect(
+            x: card.minX + padding,
+            y: card.maxY - padding - gridLength,
+            width: gridLength,
+            height: gridLength
+        )
+        drawMagnifierGrid(image: image, pixel: pixel, in: grid, cell: cell, context: context)
+
+        var rowY = grid.minY - 5 - rowHeight
+        let valueFont = NSFont.safeMonospacedSystemFont(ofSize: 10.5, weight: .medium)
+        let coordinates = "\(Int(point.x)), \(Int(bounds.height - point.y))"
+        drawMagnifierText(
+            coordinates, font: valueFont, color: .white.withAlphaComponent(0.7),
+            in: CGRect(x: grid.minX, y: rowY, width: gridLength, height: rowHeight)
+        )
+
+        rowY -= rowHeight
+        let swatch = CGRect(x: grid.minX + 0.5, y: rowY + (rowHeight - 10) / 2, width: 10, height: 10)
+        context.setFillColor(pixel.sample.color.cgColor)
+        context.fillEllipse(in: swatch)
+        context.setStrokeColor(NSColor.white.withAlphaComponent(0.7).cgColor)
+        context.setLineWidth(1)
+        context.strokeEllipse(in: swatch)
+        drawMagnifierText(
+            pixel.sample.formatted(as: magnifierColorFormat), font: valueFont, color: .white,
+            in: CGRect(x: swatch.maxX + 5, y: rowY, width: grid.maxX - swatch.maxX - 5, height: rowHeight)
+        )
+
+        if !isDragging {
+            rowY -= rowHeight
+            drawMagnifierText(
+                String(localized: "⌘C Copy · ⇥ Format"),
+                font: NSFont.safeSystemFont(ofSize: 9.5, weight: .regular), color: .white.withAlphaComponent(0.55),
+                in: CGRect(x: grid.minX, y: rowY, width: gridLength, height: rowHeight)
+            )
+        }
+    }
+
+    private func drawMagnifierGrid(
+        image: CGImage,
+        pixel: (x: Int, y: Int, sample: MagnifierPixelSample),
+        in grid: CGRect,
+        cell: CGFloat,
+        context: CGContext
+    ) {
+        let gridSize = CaptureMagnifier.defaultGridSize
+        context.saveGState()
+        context.addPath(CGPath(roundedRect: grid, cornerWidth: 5, cornerHeight: 5, transform: nil))
+        context.clip()
+
+        // Checkerboard for cells past the edge of the display.
+        context.setFillColor(NSColor(white: 0.10, alpha: 1).cgColor)
+        context.fill(grid)
+        context.setFillColor(NSColor(white: 0.16, alpha: 1).cgColor)
+        for row in 0..<gridSize {
+            for column in 0..<gridSize where (row + column).isMultiple(of: 2) {
+                context.fill(CGRect(
+                    x: grid.minX + CGFloat(column) * cell, y: grid.minY + CGFloat(row) * cell,
+                    width: cell, height: cell
+                ))
+            }
+        }
+
+        let region = CaptureMagnifier.cropRegion(
+            centerX: pixel.x, centerY: pixel.y, imageSize: CGSize(width: image.width, height: image.height)
+        )
+        let offset = CaptureMagnifier.cropOffset(of: region, centerX: pixel.x, centerY: pixel.y)
+        if let pixels = image.cropping(to: region) {
+            context.interpolationQuality = .none
+            context.draw(pixels, in: CGRect(
+                x: grid.minX + offset.x * cell,
+                y: grid.maxY - (offset.y + region.height) * cell,
+                width: region.width * cell,
+                height: region.height * cell
+            ))
+        }
+
+        context.setStrokeColor(NSColor.white.withAlphaComponent(0.08).cgColor)
+        context.setLineWidth(0.5)
+        for index in 1..<gridSize {
+            let position = CGFloat(index) * cell
+            context.move(to: CGPoint(x: grid.minX + position, y: grid.minY))
+            context.addLine(to: CGPoint(x: grid.minX + position, y: grid.maxY))
+            context.move(to: CGPoint(x: grid.minX, y: grid.minY + position))
+            context.addLine(to: CGPoint(x: grid.maxX, y: grid.minY + position))
+        }
+        context.strokePath()
+
+        let center = CGRect(x: grid.midX - cell / 2, y: grid.midY - cell / 2, width: cell, height: cell)
+        let inner: NSColor = pixel.sample.isDark ? .white : .black
+        let outer: NSColor = pixel.sample.isDark ? .black : .white
+        context.setLineWidth(1)
+        context.setStrokeColor(outer.withAlphaComponent(0.8).cgColor)
+        context.stroke(center.insetBy(dx: -1.5, dy: -1.5))
+        context.setStrokeColor(inner.cgColor)
+        context.stroke(center.insetBy(dx: -0.5, dy: -0.5))
+        context.restoreGState()
+    }
+
+    /// Draws one line, shrinking text that is wider than its row.
+    private func drawMagnifierText(_ text: String, font: NSFont, color: NSColor, in rect: CGRect) {
+        var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+        var size = (text as NSString).size(withAttributes: attributes)
+        if size.width > rect.width {
+            attributes[.font] = font.withSize(font.pointSize * rect.width / size.width)
+            size = (text as NSString).size(withAttributes: attributes)
+        }
+        (text as NSString).draw(at: NSPoint(x: rect.minX, y: rect.midY - size.height / 2), withAttributes: attributes)
     }
 
     // MARK: - Window Hit Testing
@@ -2340,14 +2651,16 @@ final class CaptureOverlayView: NSView {
                 CATransaction.setDisableActions(true)
                 if let currentMouseLocation {
                     updateReticle(at: currentMouseLocation)
-                    if hoveredWindowID == nil {
+                    if hoveredWindowID == nil, !isMagnifierEnabled {
                         updateCoordinateLabel(at: currentMouseLocation, scale: scale)
                     } else {
                         hideCoordinateLabel()
                     }
+                    updateMagnifier(at: currentMouseLocation, scale: scale)
                 } else {
                     hideReticle()
                     hideCoordinateLabel()
+                    hideMagnifier()
                 }
                 CATransaction.commit()
             } else {
@@ -2356,26 +2669,32 @@ final class CaptureOverlayView: NSView {
         case .windowSelection:
             let previousID = hoveredWindowID
             let previousFrame = hoveredWindowFrame
-            if let currentMouseLocation {
-                let screenPoint = viewPointToScreenPoint(currentMouseLocation)
-                if let window = windowUnderCursor(at: screenPoint) {
-                    if hoveredWindowID != window.id {
-                        hoveredWindowID = window.id
-                        hoveredWindowFrame = window.frame
-                        hoveredWindowName = displayName(for: window)
-                    } else if hoveredWindowFrame != window.frame {
-                        hoveredWindowFrame = window.frame
-                    }
-                } else {
-                    hoveredWindowID = nil
-                }
-            } else {
-                hoveredWindowID = nil
-            }
+            refreshWindowHover()
             if hoveredWindowID != previousID || hoveredWindowFrame != previousFrame {
                 syncLayers()
             }
         }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        // Without this the magnifier would stay behind when the pointer moves
+        // to another display, and both overlays would claim Tab and ⌘C.
+        guard isMagnifierEnabled, !isDragging else { return }
+        if let screen = window?.screen, NSMouseInRect(NSEvent.mouseLocation, screen.frame, false) { return }
+        currentMouseLocation = nil
+        refreshWindowSnapHover()
+        needsDisplay = true
+    }
+
+    private func refreshWindowHover() {
+        guard let currentMouseLocation,
+              let window = windowUnderCursor(at: viewPointToScreenPoint(currentMouseLocation)) else {
+            hoveredWindowID = nil
+            return
+        }
+        hoveredWindowID = window.id
+        hoveredWindowFrame = window.frame
+        hoveredWindowName = displayName(for: window)
     }
 
     override func rightMouseDown(with event: NSEvent) {
@@ -2397,6 +2716,9 @@ final class CaptureOverlayView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
+        if handleMagnifierKeyEvent(event) {
+            return
+        }
         if handleCenterLockKeyEvent(event) {
             return
         }
@@ -2404,7 +2726,7 @@ final class CaptureOverlayView: NSView {
             if !handleEscapeKey() {
                 cancelOverlay()
             }
-        } else if event.keyCode == 49 { // Space
+        } else if event.keyCode == 49, !event.isARepeat { // Space
             requestSpaceToggle()
         } else if event.keyCode == 15 { // R key
             guard case .area = mode, !isDragging, !presetsDisabled else { return }
@@ -2678,5 +3000,11 @@ final class CaptureOverlayView: NSView {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
             NotificationCenter.default.post(name: .openScreenshotSettings, object: nil)
         }
+    }
+}
+
+private extension MagnifierPixelSample {
+    var color: NSColor {
+        NSColor(srgbRed: CGFloat(r) / 255, green: CGFloat(g) / 255, blue: CGFloat(b) / 255, alpha: 1)
     }
 }
