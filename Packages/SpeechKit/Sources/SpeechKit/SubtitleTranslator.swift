@@ -82,8 +82,12 @@ public actor SubtitleTranslator {
             )
         }
 
-        let translatableIndices = cues.indices.filter {
-            !cues[$0].primaryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        var translatableIndices: [Int] = []
+        translatableIndices.reserveCapacity(cues.count)
+        for idx in cues.indices {
+            if !Self.isWhitespaceOnly(cues[idx].primaryText) {
+                translatableIndices.append(idx)
+            }
         }
 
         guard !translatableIndices.isEmpty else {
@@ -96,7 +100,7 @@ public actor SubtitleTranslator {
         }
 
         let explicitSource = normalizeExplicitLanguage(sourceLanguage)
-        let preDetectedSource = explicitSource ?? Self.detectSourceLanguage(for: cues)
+        let preDetectedSource = explicitSource ?? Self.detectSourceLanguage(for: cues, nonEmptyIndices: translatableIndices)
 
         if let explicit = explicitSource, Self.languagesMatch(explicit, targetLanguage) {
             throw TranslationError.sourceEqualsTarget(language: targetLanguage)
@@ -165,16 +169,49 @@ public actor SubtitleTranslator {
 
     /// Detects the dominant BCP-47 language code across a list of subtitle cues.
     public static func detectSourceLanguage(for cues: [SubtitleCue]) -> String? {
-        let combined = cues
-            .map { $0.primaryText.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .joined(separator: "\n")
-        guard !combined.isEmpty else { return nil }
+        let nonEmpty = cues.indices.filter { !isWhitespaceOnly(cues[$0].primaryText) }
+        return detectSourceLanguage(for: cues, nonEmptyIndices: nonEmpty)
+    }
 
+    private static func detectSourceLanguage(
+        for cues: [SubtitleCue],
+        nonEmptyIndices: [Int]
+    ) -> String? {
+        guard !nonEmptyIndices.isEmpty else { return nil }
         let recognizer = NLLanguageRecognizer()
+        // Stream cues into NLLanguageRecognizer without allocating intermediate trimmed arrays.
+        // For huge subtitle tracks, sample up to 8,192 UTF-8 bytes evenly across the timeline.
+        let maxSampleBytes = 8_192
+        var combined = ""
+        combined.reserveCapacity(min(maxSampleBytes, nonEmptyIndices.count * 48))
+        let strideStep = max(1, nonEmptyIndices.count / 128)
+        var i = 0
+        while i < nonEmptyIndices.count && combined.utf8.count < maxSampleBytes {
+            let trimmed = cues[nonEmptyIndices[i]].primaryText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                if !combined.isEmpty { combined.append("\n") }
+                combined.append(trimmed)
+            }
+            i += strideStep
+        }
+        guard !combined.isEmpty else { return nil }
         recognizer.processString(combined)
         guard let dominant = recognizer.dominantLanguage else { return nil }
         return canonicalBCP47(from: dominant.rawValue)
+    }
+
+    @inline(__always)
+    private static func isWhitespaceOnly(_ text: String) -> Bool {
+        for b in text.utf8 {
+            if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D || b == 0x0B || b == 0x0C {
+                continue
+            }
+            if b < 0x80 {
+                return false
+            }
+            return text.unicodeScalars.allSatisfy { $0.properties.isWhitespace }
+        }
+        return true
     }
 
     // MARK: - Private Helpers

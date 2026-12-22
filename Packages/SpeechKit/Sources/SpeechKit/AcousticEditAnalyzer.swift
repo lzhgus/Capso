@@ -193,22 +193,17 @@ public enum AcousticAnalysisError: Error, Sendable, Equatable, LocalizedError {
     }
 }
 
-/// Analyzes audio PCM envelopes (10ms RMS dBFS via Accelerate `vDSP_rmsqv`) together with
+/// Analyzes audio PCM envelopes (10ms RMS dBFS via Accelerate `vDSP`) together with
 /// optional `[TranscriptWord]` timestamps to detect silence pauses, filler words, and repeated takes.
 public struct AcousticEditAnalyzer: Sendable {
     private static let analysisSampleRate: Double = 16_000.0
     private static let silenceFloorDBFS: Float = -120.0
-    private static let tokenTrimCharacterSet = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
-
-    private struct NormalizedWord {
-        let word: TranscriptWord
-        let normalized: String
-    }
 
     private struct SendableEnvelopeContext: @unchecked Sendable {
         let asset: AVURLAsset
         let selectedTracks: [AVAssetTrack]
         let frameDuration: TimeInterval
+        let estimatedFrameCount: Int
     }
 
     private let pcmExecutor: SpeechPCMExecutor
@@ -301,13 +296,67 @@ public struct AcousticEditAnalyzer: Sendable {
             config.detectSilencePauses || config.detectFillerWords || config.detectRepeatedTakes
         )
         let normalizedFillerSet = needsWords ? Self.makeNormalizedFillerSet(from: config.fillerWords) : []
-        let normalizedTokens = needsWords ? words.map { Self.normalizeToken($0.text) } : []
+
+        // Single-pass token normalization + interning with raw-string memoization so repeated
+        // vocabulary tokens skip normalization and set lookups across long transcripts.
+        struct CachedToken {
+            let normalized: String
+            let tokenID: Int32 // -1 if empty
+            let isFiller: Bool
+        }
+
+        var normalizedTokens: [String] = []
+        var tokenIDs: [Int32] = []
+        var isFillerFlags: [Bool] = []
+        if needsWords {
+            let wCount = words.count
+            normalizedTokens.reserveCapacity(wCount)
+            tokenIDs.reserveCapacity(wCount)
+            isFillerFlags.reserveCapacity(wCount)
+
+            var rawCache: [String: CachedToken] = [:]
+            rawCache.reserveCapacity(min(wCount, 4096))
+            var internTable: [String: Int32] = [:]
+            internTable.reserveCapacity(min(wCount, 4096))
+            var nextID: Int32 = 0
+
+            for word in words {
+                if let cached = rawCache[word.text] {
+                    normalizedTokens.append(cached.normalized)
+                    tokenIDs.append(cached.tokenID)
+                    isFillerFlags.append(cached.isFiller)
+                } else {
+                    let norm = Self.normalizeToken(word.text)
+                    let id: Int32
+                    let isFiller: Bool
+                    if norm.isEmpty {
+                        id = -1
+                        isFiller = false
+                    } else {
+                        if let existing = internTable[norm] {
+                            id = existing
+                        } else {
+                            id = nextID
+                            internTable[norm] = id
+                            nextID &+= 1
+                        }
+                        isFiller = normalizedFillerSet.contains(norm)
+                    }
+                    let entry = CachedToken(normalized: norm, tokenID: id, isFiller: isFiller)
+                    rawCache[word.text] = entry
+                    normalizedTokens.append(norm)
+                    tokenIDs.append(id)
+                    isFillerFlags.append(isFiller)
+                }
+            }
+        }
 
         let fillerCandidates: [AcousticCutCandidate]
         if config.detectFillerWords && !words.isEmpty {
             fillerCandidates = Self.detectFillerWords(
                 in: words,
                 normalizedTokens: normalizedTokens,
+                isFillerFlags: isFillerFlags,
                 normalizedFillerSet: normalizedFillerSet
             )
         } else {
@@ -316,17 +365,26 @@ public struct AcousticEditAnalyzer: Sendable {
 
         let repeatedCandidates: [AcousticCutCandidate]
         if config.detectRepeatedTakes && !words.isEmpty {
-            var normalizedItems: [NormalizedWord] = []
-            normalizedItems.reserveCapacity(words.count)
+            var nonEmptyIndices: [Int] = []
+            var compactIDs: [Int32] = []
+            var compactFillers: [Bool] = []
+            nonEmptyIndices.reserveCapacity(words.count)
+            compactIDs.reserveCapacity(words.count)
+            compactFillers.reserveCapacity(words.count)
             for index in words.indices {
-                let token = normalizedTokens[index]
-                if !token.isEmpty {
-                    normalizedItems.append(NormalizedWord(word: words[index], normalized: token))
+                let id = tokenIDs[index]
+                if id >= 0 {
+                    nonEmptyIndices.append(index)
+                    compactIDs.append(id)
+                    compactFillers.append(isFillerFlags[index])
                 }
             }
             repeatedCandidates = Self.detectRepeatedTakes(
-                in: normalizedItems,
-                fillerSet: normalizedFillerSet,
+                words: words,
+                normalizedTokens: normalizedTokens,
+                indices: nonEmptyIndices,
+                tokenIDs: compactIDs,
+                isFillers: compactFillers,
                 config: config
             )
         } else {
@@ -335,13 +393,15 @@ public struct AcousticEditAnalyzer: Sendable {
 
         let silenceCandidates: [AcousticCutCandidate]
         if config.detectSilencePauses && !envelopeDBFS.isEmpty {
-            var nonFillerWords: [TranscriptWord] = []
+            var nonFillerExclusions: [(TimeInterval, TimeInterval)] = []
             if !words.isEmpty {
-                nonFillerWords.reserveCapacity(words.count)
+                nonFillerExclusions.reserveCapacity(words.count)
                 for index in words.indices {
-                    let token = normalizedTokens[index]
-                    if token.isEmpty || !normalizedFillerSet.contains(token) {
-                        nonFillerWords.append(words[index])
+                    if !isFillerFlags[index] {
+                        let w = words[index]
+                        if w.endTime > w.startTime {
+                            nonFillerExclusions.append((w.startTime, w.endTime))
+                        }
                     }
                 }
             }
@@ -350,7 +410,7 @@ public struct AcousticEditAnalyzer: Sendable {
                 frameDuration: frameDuration,
                 totalDuration: effectiveDuration,
                 thresholdDBFS: threshold,
-                spokenWords: nonFillerWords,
+                spokenExclusions: nonFillerExclusions,
                 config: config
             )
         } else {
@@ -416,20 +476,27 @@ public struct AcousticEditAnalyzer: Sendable {
 
     // MARK: - Adaptive Noise-Floor Estimation
 
+    /// Computes exact 15th-percentile noise floor and 90th-percentile speech peak in O(N) time
+    /// using a 0.1 dB histogram + exact bucket quickselect (bit-for-bit identical to sorting the
+    /// entire envelope, with zero O(N) array copy).
     static func estimateSilenceThreshold(
         envelopeDBFS: [Float],
         config: AcousticAnalysisConfig
     ) -> (noiseFloor: Float, threshold: Float) {
-        guard !envelopeDBFS.isEmpty else {
+        let count = envelopeDBFS.count
+        guard count > 0 else {
             let fallback = config.fixedSilenceThresholdDBFS ?? config.minAdaptiveThresholdDBFS
             return (silenceFloorDBFS, fallback)
         }
 
-        let sorted = envelopeDBFS.sorted()
-        let noiseIdx = min(sorted.count - 1, max(0, Int(Double(sorted.count - 1) * 0.15)))
-        let speechIdx = min(sorted.count - 1, max(0, Int(Double(sorted.count - 1) * 0.90)))
-        let noiseFloor = sorted[noiseIdx]
-        let speechPeak = sorted[speechIdx]
+        let noiseIdx = min(count - 1, max(0, Int(Double(count - 1) * 0.15)))
+        let speechIdx = min(count - 1, max(0, Int(Double(count - 1) * 0.90)))
+
+        let (noiseFloor, speechPeak) = selectTwoQuantiles(
+            in: envelopeDBFS,
+            lowRank: noiseIdx,
+            highRank: speechIdx
+        )
 
         if let fixed = config.fixedSilenceThresholdDBFS {
             return (noiseFloor, fixed)
@@ -449,6 +516,172 @@ public struct AcousticEditAnalyzer: Sendable {
         return (noiseFloor, clamped)
     }
 
+    @inline(__always)
+    private static func dbfsHistogramBin(_ v: Float) -> Int {
+        if v < -120.0 { return 0 }
+        if v > 0.0 { return 1201 }
+        let idx = Int((v + 120.0) * 10.0) + 1
+        return idx > 1200 ? 1200 : idx
+    }
+
+    private static func selectTwoQuantiles(
+        in values: [Float],
+        lowRank: Int,
+        highRank: Int
+    ) -> (Float, Float) {
+        let count = values.count
+        if count <= 64 {
+            let sorted = values.sorted()
+            return (sorted[lowRank], sorted[highRank])
+        }
+
+        let binCount = 1202
+        var counts = [Int](repeating: 0, count: binCount)
+        var hasNaN = false
+
+        // Single branch-light histogram pass (no min/max writes in hot loop).
+        values.withUnsafeBufferPointer { buf in
+            guard let base = buf.baseAddress else { return }
+            counts.withUnsafeMutableBufferPointer { cBuf in
+                let cPtr = cBuf.baseAddress!
+                for i in 0..<count {
+                    let v = base[i]
+                    if v >= -120.0 && v <= 0.0 {
+                        let b = Int((v + 120.0) * 10.0) &+ 1
+                        cPtr[b > 1200 ? 1200 : b] &+= 1
+                    } else if v < -120.0 {
+                        cPtr[0] &+= 1
+                    } else if v > 0.0 {
+                        cPtr[1201] &+= 1
+                    } else {
+                        hasNaN = true
+                        return
+                    }
+                }
+            }
+        }
+
+        if hasNaN {
+            let sorted = values.sorted()
+            return (sorted[lowRank], sorted[highRank])
+        }
+
+        var cumulative = 0
+        var lowBin = 0
+        var lowLocalRank = 0
+        var foundLow = false
+        var highBin = 0
+        var highLocalRank = 0
+
+        for b in 0..<binCount {
+            let c = counts[b]
+            guard c > 0 else { continue }
+            let nextCum = cumulative &+ c
+            if !foundLow && lowRank < nextCum {
+                lowBin = b
+                lowLocalRank = lowRank - cumulative
+                foundLow = true
+            }
+            if highRank < nextCum {
+                highBin = b
+                highLocalRank = highRank - cumulative
+                break
+            }
+            cumulative = nextCum
+        }
+
+        // Exact float range pre-filter for Pass 2 so >99% of elements skip Int conversion!
+        @inline(__always)
+        func binBounds(_ bin: Int) -> (lo: Float, hi: Float) {
+            if bin == 0 { return (-.infinity, -120.0) }
+            if bin == 1201 { return (0.0, .infinity) }
+            let lo = Float(bin - 1) * 0.1 - 120.0 - 0.001
+            let hi = (bin == 1200) ? 0.001 : (Float(bin) * 0.1 - 120.0 + 0.001)
+            return (lo, hi)
+        }
+
+        let (lowLo, lowHi) = binBounds(lowBin)
+        let (highLo, highHi) = binBounds(highBin)
+
+        if lowBin == highBin {
+            var bucket: [Float] = []
+            bucket.reserveCapacity(counts[lowBin])
+            values.withUnsafeBufferPointer { buf in
+                guard let base = buf.baseAddress else { return }
+                for i in 0..<count {
+                    let v = base[i]
+                    if v >= lowLo && v <= lowHi && dbfsHistogramBin(v) == lowBin {
+                        bucket.append(v)
+                    }
+                }
+            }
+            let lowVal = quickselect(&bucket, left: 0, right: bucket.count - 1, k: lowLocalRank)
+            let highVal = quickselect(&bucket, left: lowLocalRank, right: bucket.count - 1, k: highLocalRank)
+            return (lowVal, highVal)
+        }
+
+        var lowBucket: [Float] = []
+        var highBucket: [Float] = []
+        lowBucket.reserveCapacity(counts[lowBin])
+        highBucket.reserveCapacity(counts[highBin])
+
+        values.withUnsafeBufferPointer { buf in
+            guard let base = buf.baseAddress else { return }
+            for i in 0..<count {
+                let v = base[i]
+                if v >= lowLo && v <= lowHi && dbfsHistogramBin(v) == lowBin {
+                    lowBucket.append(v)
+                } else if v >= highLo && v <= highHi && dbfsHistogramBin(v) == highBin {
+                    highBucket.append(v)
+                }
+            }
+        }
+
+        let lowVal = quickselect(&lowBucket, left: 0, right: lowBucket.count - 1, k: lowLocalRank)
+        let highVal = quickselect(&highBucket, left: 0, right: highBucket.count - 1, k: highLocalRank)
+        return (lowVal, highVal)
+    }
+
+    /// In-place 3-way Dutch National Flag quickselect (O(N) expected, handles duplicates in O(N)).
+    private static func quickselect(_ array: inout [Float], left: Int, right: Int, k: Int) -> Float {
+        var lo = left
+        var hi = right
+        while lo < hi {
+            // Median-of-three pivot
+            let mid = lo + ((hi - lo) >> 1)
+            let a = array[lo], b = array[mid], c = array[hi]
+            let pivot: Float
+            if (a <= b && b <= c) || (c <= b && b <= a) { pivot = b }
+            else if (b <= a && a <= c) || (c <= a && a <= b) { pivot = a }
+            else { pivot = c }
+
+            var lt = lo
+            var i = lo
+            var gt = hi
+            while i <= gt {
+                let v = array[i]
+                if v < pivot {
+                    array.swapAt(lt, i)
+                    lt &+= 1
+                    i &+= 1
+                } else if v > pivot {
+                    array.swapAt(i, gt)
+                    gt &-= 1
+                } else {
+                    i &+= 1
+                }
+            }
+            if k < lt {
+                hi = lt &- 1
+            } else if k > gt {
+                lo = gt &+ 1
+            } else {
+                return pivot
+            }
+        }
+        return array[lo]
+    }
+
     // MARK: - Silence Pause Detection
 
     private static func detectSilencePauses(
@@ -456,34 +689,38 @@ public struct AcousticEditAnalyzer: Sendable {
         frameDuration: TimeInterval,
         totalDuration: TimeInterval,
         thresholdDBFS: Float,
-        spokenWords: [TranscriptWord],
+        spokenExclusions: [(TimeInterval, TimeInterval)],
         config: AcousticAnalysisConfig
     ) -> [AcousticCutCandidate] {
-        guard !envelopeDBFS.isEmpty else { return [] }
+        let count = envelopeDBFS.count
+        guard count > 0 else { return [] }
 
         // 1. Collect raw contiguous low-energy intervals, pre-filtering any run already
         // shorter than minSilenceDuration (subtracting exclusions can only shrink intervals).
         let minRawDuration = config.minSilenceDuration - 1e-6
         var rawIntervals: [(TimeInterval, TimeInterval)] = []
-        var runStartIndex: Int?
+        var runStartIndex = -1
 
-        for index in envelopeDBFS.indices {
-            if envelopeDBFS[index] < thresholdDBFS {
-                if runStartIndex == nil {
-                    runStartIndex = index
+        envelopeDBFS.withUnsafeBufferPointer { buf in
+            guard let base = buf.baseAddress else { return }
+            for index in 0..<count {
+                if base[index] < thresholdDBFS {
+                    if runStartIndex < 0 {
+                        runStartIndex = index
+                    }
+                } else if runStartIndex >= 0 {
+                    let startTime = Double(runStartIndex) * frameDuration
+                    let endTime = min(totalDuration, Double(index) * frameDuration)
+                    if endTime - startTime >= minRawDuration {
+                        rawIntervals.append((startTime, endTime))
+                    }
+                    runStartIndex = -1
                 }
-            } else if let startIdx = runStartIndex {
-                let startTime = Double(startIdx) * frameDuration
-                let endTime = min(totalDuration, Double(index) * frameDuration)
-                if endTime - startTime >= minRawDuration {
-                    rawIntervals.append((startTime, endTime))
-                }
-                runStartIndex = nil
             }
         }
-        if let startIdx = runStartIndex {
-            let startTime = Double(startIdx) * frameDuration
-            let endTime = min(totalDuration, Double(envelopeDBFS.count) * frameDuration)
+        if runStartIndex >= 0 {
+            let startTime = Double(runStartIndex) * frameDuration
+            let endTime = min(totalDuration, Double(count) * frameDuration)
             if endTime - startTime >= minRawDuration {
                 rawIntervals.append((startTime, endTime))
             }
@@ -492,15 +729,11 @@ public struct AcousticEditAnalyzer: Sendable {
         guard !rawIntervals.isEmpty else { return [] }
 
         // 2. Subtract active non-filler spoken word spans so quiet consonants are never cut as silence.
-        let refinedIntervals = subtractIntervals(
-            rawIntervals,
-            removing: spokenWords
-                .filter { $0.endTime > $0.startTime }
-                .map { ($0.startTime, $0.endTime) }
-        )
+        let refinedIntervals = subtractIntervals(rawIntervals, removing: spokenExclusions)
 
         // 3. Filter by minimum duration and preserve speech padding on speech-adjacent edges.
         var candidates: [AcousticCutCandidate] = []
+        candidates.reserveCapacity(refinedIntervals.count)
         let endEpsilon = frameDuration * 1.5
 
         for (rawStart, rawEnd) in refinedIntervals {
@@ -514,7 +747,7 @@ public struct AcousticEditAnalyzer: Sendable {
             let cutEnd = touchesEnd ? rawEnd : (rawEnd - config.speechPadding)
             guard cutEnd - cutStart >= 0.05 else { continue }
 
-            let formattedSeconds = String(format: "%.2fs", cutEnd - cutStart)
+            let formattedSeconds = formatTwoDecimalsSeconds(cutEnd - cutStart)
             candidates.append(
                 AcousticCutCandidate(
                     kind: .silencePause,
@@ -528,6 +761,16 @@ public struct AcousticEditAnalyzer: Sendable {
         }
 
         return candidates
+    }
+
+    @inline(__always)
+    private static func formatTwoDecimalsSeconds(_ seconds: TimeInterval) -> String {
+        let hundredths = Int((seconds * 100.0).rounded())
+        let whole = hundredths / 100
+        let frac = abs(hundredths % 100)
+        let d1 = frac / 10
+        let d2 = frac % 10
+        return "\(whole).\(d1)\(d2)s"
     }
 
     /// Subtracts `exclusions` from `intervals` using a single two-pointer sweep.
@@ -544,17 +787,33 @@ public struct AcousticEditAnalyzer: Sendable {
         )
         guard !intervals.isEmpty, !exclusions.isEmpty else { return intervals }
 
-        let validExclusions = exclusions.filter { $0.1 > $0.0 }
+        // Fast check: filter valid exclusions and detect if already sorted in one pass.
+        var validExclusions: [(TimeInterval, TimeInterval)] = []
+        validExclusions.reserveCapacity(exclusions.count)
+        var alreadySorted = true
+        var prevStart = -TimeInterval.infinity
+        var prevEnd = -TimeInterval.infinity
+
+        for (s, e) in exclusions where e > s {
+            if s < prevStart || (s == prevStart && e < prevEnd) {
+                alreadySorted = false
+            }
+            prevStart = s
+            prevEnd = e
+            validExclusions.append((s, e))
+        }
         guard !validExclusions.isEmpty else { return intervals }
 
-        let sortedExclusions = validExclusions.sorted { lhs, rhs in
-            if lhs.0 != rhs.0 { return lhs.0 < rhs.0 }
-            return lhs.1 < rhs.1
+        if !alreadySorted {
+            validExclusions.sort { lhs, rhs in
+                if lhs.0 != rhs.0 { return lhs.0 < rhs.0 }
+                return lhs.1 < rhs.1
+            }
         }
 
         var mergedExclusions: [(TimeInterval, TimeInterval)] = []
-        mergedExclusions.reserveCapacity(sortedExclusions.count)
-        for (start, end) in sortedExclusions {
+        mergedExclusions.reserveCapacity(validExclusions.count)
+        for (start, end) in validExclusions {
             if let last = mergedExclusions.last, start <= last.1 {
                 if end > last.1 {
                     mergedExclusions[mergedExclusions.count - 1].1 = end
@@ -573,7 +832,7 @@ public struct AcousticEditAnalyzer: Sendable {
             guard intervalEnd > intervalStart else { continue }
 
             while exIdx < exCount && mergedExclusions[exIdx].1 <= intervalStart {
-                exIdx += 1
+                exIdx &+= 1
             }
 
             var cursor = intervalStart
@@ -593,7 +852,7 @@ public struct AcousticEditAnalyzer: Sendable {
                 if cursor >= intervalEnd {
                     break
                 }
-                scanIdx += 1
+                scanIdx &+= 1
             }
 
             if cursor < intervalEnd {
@@ -611,57 +870,66 @@ public struct AcousticEditAnalyzer: Sendable {
     private static func detectFillerWords(
         in words: [TranscriptWord],
         normalizedTokens: [String],
+        isFillerFlags: [Bool],
         normalizedFillerSet: Set<String>
     ) -> [AcousticCutCandidate] {
         guard !words.isEmpty, !normalizedFillerSet.isEmpty else { return [] }
-        let multiWordFillers = normalizedFillerSet.filter { $0.contains(" ") }
+
+        // Pre-index 2-word fillers by first word so non-matching tokens allocate zero bigram strings.
+        var multiWordByFirst: [String: Set<String>] = [:]
+        for filler in normalizedFillerSet {
+            if let spaceIdx = filler.firstIndex(of: " ") {
+                let first = String(filler[..<spaceIdx])
+                let second = String(filler[filler.index(after: spaceIdx)...])
+                multiWordByFirst[first, default: []].insert(second)
+            }
+        }
+        let hasMultiWord = !multiWordByFirst.isEmpty
 
         var candidates: [AcousticCutCandidate] = []
         var index = 0
-        while index < words.count {
-            // Check 2-word filler expressions first (e.g., "you know").
-            if !multiWordFillers.isEmpty, index + 1 < words.count {
-                let first = normalizedTokens[index]
-                let second = normalizedTokens[index + 1]
-                let bigram = "\(first) \(second)"
-                if multiWordFillers.contains(bigram) {
-                    let start = words[index].startTime
-                    let end = words[index + 1].endTime
-                    if end > start {
-                        let snippet = "\(words[index].text) \(words[index + 1].text)"
-                        candidates.append(
-                            AcousticCutCandidate(
-                                kind: .fillerWord,
-                                startTime: start,
-                                endTime: end,
-                                label: "Filler: \(snippet)",
-                                transcriptExcerpt: snippet,
-                                confidence: min(words[index].confidence, words[index + 1].confidence),
-                                isSelected: false
-                            )
+        let count = words.count
+        while index < count {
+            if hasMultiWord, index + 1 < count,
+               let secondOptions = multiWordByFirst[normalizedTokens[index]],
+               secondOptions.contains(normalizedTokens[index + 1]) {
+                let start = words[index].startTime
+                let end = words[index + 1].endTime
+                if end > start {
+                    let snippet = "\(words[index].text) \(words[index + 1].text)"
+                    candidates.append(
+                        AcousticCutCandidate(
+                            kind: .fillerWord,
+                            startTime: start,
+                            endTime: end,
+                            label: "Filler: \(snippet)",
+                            transcriptExcerpt: snippet,
+                            confidence: min(words[index].confidence, words[index + 1].confidence),
+                            isSelected: false
                         )
-                    }
-                    index += 2
-                    continue
+                    )
                 }
+                index &+= 2
+                continue
             }
 
-            let word = words[index]
-            let token = normalizedTokens[index]
-            if !token.isEmpty, normalizedFillerSet.contains(token), word.endTime > word.startTime {
-                candidates.append(
-                    AcousticCutCandidate(
-                        kind: .fillerWord,
-                        startTime: word.startTime,
-                        endTime: word.endTime,
-                        label: "Filler: \(word.text)",
-                        transcriptExcerpt: word.text,
-                        confidence: word.confidence,
-                        isSelected: false
+            if isFillerFlags[index] {
+                let word = words[index]
+                if word.endTime > word.startTime {
+                    candidates.append(
+                        AcousticCutCandidate(
+                            kind: .fillerWord,
+                            startTime: word.startTime,
+                            endTime: word.endTime,
+                            label: "Filler: \(word.text)",
+                            transcriptExcerpt: word.text,
+                            confidence: word.confidence,
+                            isSelected: false
+                        )
                     )
-                )
+                }
             }
-            index += 1
+            index &+= 1
         }
         return candidates
     }
@@ -669,115 +937,151 @@ public struct AcousticEditAnalyzer: Sendable {
     // MARK: - Repeated Take Detection
 
     private static func detectRepeatedTakes(
-        in items: [NormalizedWord],
-        fillerSet: Set<String>,
+        words: [TranscriptWord],
+        normalizedTokens: [String],
+        indices: [Int],
+        tokenIDs: [Int32],
+        isFillers: [Bool],
         config: AcousticAnalysisConfig
     ) -> [AcousticCutCandidate] {
-        guard items.count >= 2 else { return [] }
+        let count = tokenIDs.count
+        guard count >= 2 else { return [] }
 
         var candidates: [AcousticCutCandidate] = []
-        var i = 0
+        let minPhrase = config.minRepeatedPhraseWords
+        let maxPhrase = config.maxRepeatedPhraseWords
+        let maxGap = config.maxRepeatedTakeGap
 
-        while i < items.count {
-            var matched = false
-            let maxLen = min(config.maxRepeatedPhraseWords, (items.count - i) / 2)
+        tokenIDs.withUnsafeBufferPointer { idBuf in
+            isFillers.withUnsafeBufferPointer { fillerBuf in
+                let idPtr = idBuf.baseAddress!
+                let fillerPtr = fillerBuf.baseAddress!
 
-            if maxLen >= config.minRepeatedPhraseWords {
-                for length in stride(from: maxLen, through: config.minRepeatedPhraseWords, by: -1) {
-                    if let (secondStart, cutEnd) = matchRepeatedPhrase(
-                        items: items,
-                        start: i,
-                        length: length,
-                        fillerSet: fillerSet,
-                        maxGap: config.maxRepeatedTakeGap
-                    ) {
-                        let phraseWords = items[i..<(i + length)].map(\.word)
-                        let snippet = SubtitleCueSegmenter.joinWords(phraseWords)
-                        let avgConf = phraseWords.reduce(Float(0)) { $0 + $1.confidence } / Float(phraseWords.count)
-                        if cutEnd > items[i].word.startTime {
+                var i = 0
+                while i < count {
+                    var matched = false
+                    let maxLen = min(maxPhrase, (count - i) / 2)
+
+                    if maxLen >= minPhrase {
+                        let firstTokenID = idPtr[i]
+                        var length = maxLen
+                        while length >= minPhrase {
+                            if let (secondStart, cutEnd) = matchRepeatedPhraseFast(
+                                idPtr: idPtr,
+                                fillerPtr: fillerPtr,
+                                words: words,
+                                indices: indices,
+                                count: count,
+                                start: i,
+                                firstTokenID: firstTokenID,
+                                length: length,
+                                maxGap: maxGap
+                            ) {
+                                var phraseWords: [TranscriptWord] = []
+                                phraseWords.reserveCapacity(length)
+                                var confSum: Float = 0
+                                for offset in 0..<length {
+                                    let w = words[indices[i &+ offset]]
+                                    phraseWords.append(w)
+                                    confSum += w.confidence
+                                }
+                                let snippet = SubtitleCueSegmenter.joinWords(phraseWords)
+                                let avgConf = confSum / Float(length)
+                                let startTime = words[indices[i]].startTime
+                                if cutEnd > startTime {
+                                    candidates.append(
+                                        AcousticCutCandidate(
+                                            kind: .repeatedTake,
+                                            startTime: startTime,
+                                            endTime: cutEnd,
+                                            label: "Repeated: \(snippet)",
+                                            transcriptExcerpt: snippet,
+                                            confidence: avgConf,
+                                            isSelected: false
+                                        )
+                                    )
+                                }
+                                i = secondStart
+                                matched = true
+                                break
+                            }
+                            length &-= 1
+                        }
+                    }
+
+                    // Also detect adjacent repeated multi-character CJK phrase tokens (e.g. ["今天我们", "今天我们"]).
+                    if !matched, i + 1 < count, idPtr[i] == idPtr[i &+ 1], !fillerPtr[i] {
+                        let curIdx = indices[i]
+                        let nextIdx = indices[i &+ 1]
+                        let curWord = words[curIdx]
+                        let nextWord = words[nextIdx]
+                        let gap = nextWord.startTime - curWord.endTime
+                        let norm = normalizedTokens[curIdx]
+                        if gap <= maxGap,
+                           curWord.endTime > curWord.startTime,
+                           norm.count >= 2,
+                           norm.contains(where: SubtitleCueSegmenter.isCJKCharacter) {
                             candidates.append(
                                 AcousticCutCandidate(
                                     kind: .repeatedTake,
-                                    startTime: items[i].word.startTime,
-                                    endTime: cutEnd,
-                                    label: "Repeated: \(snippet)",
-                                    transcriptExcerpt: snippet,
-                                    confidence: avgConf,
+                                    startTime: curWord.startTime,
+                                    endTime: curWord.endTime,
+                                    label: "Repeated: \(curWord.text)",
+                                    transcriptExcerpt: curWord.text,
+                                    confidence: curWord.confidence,
                                     isSelected: false
                                 )
                             )
+                            i &+= 1
+                            matched = true
                         }
-                        i = secondStart
-                        matched = true
-                        break
+                    }
+
+                    if !matched {
+                        i &+= 1
                     }
                 }
-            }
-
-            // Also detect adjacent repeated multi-character CJK phrase tokens (e.g. ["今天我们", "今天我们"]).
-            if !matched, i + 1 < items.count {
-                let current = items[i]
-                let next = items[i + 1]
-                let gap = next.word.startTime - current.word.endTime
-                if current.normalized == next.normalized,
-                   current.normalized.count >= 2,
-                   current.normalized.contains(where: SubtitleCueSegmenter.isCJKCharacter),
-                   !fillerSet.contains(current.normalized),
-                   gap <= config.maxRepeatedTakeGap,
-                   current.word.endTime > current.word.startTime {
-                    candidates.append(
-                        AcousticCutCandidate(
-                            kind: .repeatedTake,
-                            startTime: current.word.startTime,
-                            endTime: current.word.endTime,
-                            label: "Repeated: \(current.word.text)",
-                            transcriptExcerpt: current.word.text,
-                            confidence: current.word.confidence,
-                            isSelected: false
-                        )
-                    )
-                    i += 1
-                    matched = true
-                }
-            }
-
-            if !matched {
-                i += 1
             }
         }
 
         return candidates
     }
 
-    private static func matchRepeatedPhrase(
-        items: [NormalizedWord],
+    @inline(__always)
+    private static func matchRepeatedPhraseFast(
+        idPtr: UnsafePointer<Int32>,
+        fillerPtr: UnsafePointer<Bool>,
+        words: [TranscriptWord],
+        indices: [Int],
+        count: Int,
         start: Int,
+        firstTokenID: Int32,
         length: Int,
-        fillerSet: Set<String>,
         maxGap: TimeInterval
     ) -> (secondStart: Int, cutEnd: TimeInterval)? {
-        let firstEndIdx = start + length - 1
+        let firstEndIdx = start &+ length &- 1
         // Allow 0 intervening tokens or 1 intervening filler word between takes.
         for skip in 0...1 {
-            let secondStart = start + length + skip
-            guard secondStart + length <= items.count else { continue }
-            if skip == 1, !fillerSet.contains(items[start + length].normalized) {
-                continue
-            }
+            let secondStart = start &+ length &+ skip
+            guard secondStart &+ length <= count else { continue }
+            if idPtr[secondStart] != firstTokenID { continue }
+            if skip == 1 && !fillerPtr[start &+ length] { continue }
 
             var identical = true
-            for offset in 0..<length {
-                if items[start + offset].normalized != items[secondStart + offset].normalized {
+            var offset = 1
+            while offset < length {
+                if idPtr[start &+ offset] != idPtr[secondStart &+ offset] {
                     identical = false
                     break
                 }
+                offset &+= 1
             }
             guard identical else { continue }
 
-            let gap = items[secondStart].word.startTime - items[firstEndIdx].word.endTime
+            let gap = words[indices[secondStart]].startTime - words[indices[firstEndIdx]].endTime
             guard gap >= -0.05, gap <= maxGap else { continue }
 
-            let cutEnd = skip == 1 ? items[start + length].word.endTime : items[firstEndIdx].word.endTime
+            let cutEnd = skip == 1 ? words[indices[start &+ length]].endTime : words[indices[firstEndIdx]].endTime
             return (secondStart, cutEnd)
         }
         return nil
@@ -800,10 +1104,16 @@ public struct AcousticEditAnalyzer: Sendable {
             throw AcousticAnalysisError.noAudioTrack
         }
 
+        let loadedSeconds = (try? await asset.load(.duration).seconds) ?? 0
+        let estimatedFrames = (loadedSeconds.isFinite && loadedSeconds > 0)
+            ? Int((loadedSeconds / frameDuration).rounded(.up)) + 4
+            : 1024
+
         let context = SendableEnvelopeContext(
             asset: asset,
             selectedTracks: selectedTracks,
-            frameDuration: frameDuration
+            frameDuration: frameDuration,
+            estimatedFrameCount: estimatedFrames
         )
         let onSampleBufferRead = self.onSampleBufferRead
         let (envelope, totalSamplesRead) = try await pcmExecutor.run { flag in
@@ -818,8 +1128,7 @@ public struct AcousticEditAnalyzer: Sendable {
         if sampleDuration > 0 {
             return (envelope, sampleDuration)
         }
-        let loadedDuration = (try? await asset.load(.duration).seconds) ?? 0
-        return (envelope, loadedDuration.isFinite ? max(0, loadedDuration) : 0)
+        return (envelope, loadedSeconds.isFinite ? max(0, loadedSeconds) : 0)
     }
 
     private static func extractEnvelopeSynchronously(
@@ -846,14 +1155,26 @@ public struct AcousticEditAnalyzer: Sendable {
             AVLinearPCMIsNonInterleaved: false,
         ]
 
-        let output = AVAssetReaderAudioMixOutput(
-            audioTracks: context.selectedTracks,
-            audioSettings: readerSettings
-        )
-        output.alwaysCopiesSampleData = false
+        // Use direct single-track output when only one track is selected to bypass CoreAudio mixing.
+        let output: AVAssetReaderOutput
+        if context.selectedTracks.count == 1 {
+            let trackOutput = AVAssetReaderTrackOutput(
+                track: context.selectedTracks[0],
+                outputSettings: readerSettings
+            )
+            trackOutput.alwaysCopiesSampleData = false
+            output = trackOutput
+        } else {
+            let mixOutput = AVAssetReaderAudioMixOutput(
+                audioTracks: context.selectedTracks,
+                audioSettings: readerSettings
+            )
+            mixOutput.alwaysCopiesSampleData = false
+            output = mixOutput
+        }
 
         guard reader.canAdd(output) else {
-            throw AcousticAnalysisError.audioReadFailed("Unable to attach AVAssetReaderAudioMixOutput.")
+            throw AcousticAnalysisError.audioReadFailed("Unable to attach AVAssetReader output.")
         }
         reader.add(output)
 
@@ -868,11 +1189,104 @@ public struct AcousticEditAnalyzer: Sendable {
         }
 
         let frameSize = max(1, Int((Self.analysisSampleRate * context.frameDuration).rounded()))
+        let vFrameSize = vDSP_Length(frameSize)
+        var zeroRef = Float(frameSize)
+        var minSumSq = Float(1e-12) * zeroRef
+        var lowClip = Self.silenceFloorDBFS
+        var highClip: Float = 0.0
+
         var envelope: [Float] = []
-        var remainder: [Float] = []
-        remainder.reserveCapacity(frameSize * 2)
+        envelope.reserveCapacity(context.estimatedFrameCount)
+        var remainder = [Float](repeating: 0, count: frameSize)
+        var remainderCount = 0
         var scratchChunk: [Float] = []
+        var batchSumSq: [Float] = []
+        batchSumSq.reserveCapacity(256)
+        var batchDBFS: [Float] = []
+        batchDBFS.reserveCapacity(256)
         var totalSamplesRead = 0
+
+        @inline(__always)
+        func flushBatchSumSq(_ count: Int) {
+            guard count > 0 else { return }
+            if batchDBFS.count < count {
+                batchDBFS = [Float](repeating: 0, count: count)
+            }
+            let n = vDSP_Length(count)
+            batchSumSq.withUnsafeMutableBufferPointer { srcBuf in
+                batchDBFS.withUnsafeMutableBufferPointer { dstBuf in
+                    let src = srcBuf.baseAddress!
+                    let dst = dstBuf.baseAddress!
+                    // Guard non-finite or <= 1e-12*frameSize values before vectorized log10.
+                    for i in 0..<count {
+                        let v = src[i]
+                        if !v.isFinite || v <= minSumSq {
+                            src[i] = minSumSq
+                        }
+                    }
+                    // 10 * log10(sumSq / frameSize) == 20 * log10(sqrt(sumSq / frameSize))
+                    vDSP_vdbcon(src, 1, &zeroRef, dst, 1, n, 0)
+                    vDSP_vclip(dst, 1, &lowClip, &highClip, dst, 1, n)
+                    envelope.append(contentsOf: UnsafeBufferPointer(start: dst, count: count))
+                }
+            }
+        }
+
+        func processContiguousSamples(_ samples: UnsafePointer<Float>, sampleCount: Int) {
+            var offset = 0
+
+            // 1. Complete any pending partial boundary frame from the previous buffer.
+            if remainderCount > 0 {
+                let needed = frameSize - remainderCount
+                if sampleCount < needed {
+                    remainder.withUnsafeMutableBufferPointer { remBuf in
+                        remBuf.baseAddress!.advanced(by: remainderCount).update(from: samples, count: sampleCount)
+                    }
+                    remainderCount &+= sampleCount
+                    return
+                }
+                remainder.withUnsafeMutableBufferPointer { remBuf in
+                    remBuf.baseAddress!.advanced(by: remainderCount).update(from: samples, count: needed)
+                    var sumSq: Float = 0
+                    vDSP_svesq(remBuf.baseAddress!, 1, &sumSq, vFrameSize)
+                    let rms = sqrtf(sumSq / zeroRef)
+                    envelope.append(Self.rmsToDBFS(rms))
+                }
+                remainderCount = 0
+                offset = needed
+            }
+
+            // 2. Process all full frames directly from `samples` with zero copying, converting
+            //    the entire chunk's frame energies to dBFS in one vectorized vDSP_vdbcon pass.
+            let remaining = sampleCount - offset
+            let fullFrames = remaining / frameSize
+            if fullFrames > 0 {
+                if batchSumSq.count < fullFrames {
+                    batchSumSq = [Float](repeating: 0, count: fullFrames)
+                }
+                batchSumSq.withUnsafeMutableBufferPointer { sumBuf in
+                    let dst = sumBuf.baseAddress!
+                    var ptr = samples.advanced(by: offset)
+                    for f in 0..<fullFrames {
+                        var sumSq: Float = 0
+                        vDSP_svesq(ptr, 1, &sumSq, vFrameSize)
+                        dst[f] = sumSq
+                        ptr = ptr.advanced(by: frameSize)
+                    }
+                }
+                flushBatchSumSq(fullFrames)
+                offset &+= fullFrames * frameSize
+            }
+
+            // 3. Stash only the tiny (< frameSize) trailing samples into `remainder`.
+            let tail = sampleCount - offset
+            if tail > 0 {
+                remainder.withUnsafeMutableBufferPointer { remBuf in
+                    remBuf.baseAddress!.update(from: samples.advanced(by: offset), count: tail)
+                }
+                remainderCount = tail
+            }
+        }
 
         while reader.status == .reading {
             try cancellationFlag.checkCancellation()
@@ -884,32 +1298,42 @@ public struct AcousticEditAnalyzer: Sendable {
                 let sampleCount = byteLength / MemoryLayout<Float>.size
                 guard sampleCount > 0 else { return true }
 
-                if scratchChunk.count < sampleCount {
-                    scratchChunk = [Float](repeating: 0, count: sampleCount)
-                }
-                let status = scratchChunk.withUnsafeMutableBytes { rawBuffer -> OSStatus in
-                    guard let dest = rawBuffer.baseAddress else { return kCMBlockBufferBadPointerParameterErr }
-                    return CMBlockBufferCopyDataBytes(blockBuffer, atOffset: 0, dataLength: byteLength, destination: dest)
-                }
-                guard status == kCMBlockBufferNoErr else {
-                    throw AcousticAnalysisError.audioReadFailed("CMBlockBufferCopyDataBytes failed (\(status)).")
-                }
+                totalSamplesRead &+= sampleCount
 
-                totalSamplesRead += sampleCount
-                remainder.append(contentsOf: scratchChunk[0..<sampleCount])
-
-                var offset = 0
-                remainder.withUnsafeBufferPointer { buffer in
-                    guard let base = buffer.baseAddress else { return }
-                    while offset + frameSize <= buffer.count {
-                        var rms: Float = 0
-                        vDSP_rmsqv(base.advanced(by: offset), 1, &rms, vDSP_Length(frameSize))
-                        envelope.append(Self.rmsToDBFS(rms))
-                        offset += frameSize
+                // Zero-copy fast path when CMBlockBuffer is contiguous in memory.
+                var lengthAtOffset: Int = 0
+                var totalLength: Int = 0
+                var dataPointer: UnsafeMutablePointer<CChar>?
+                let ptrStatus = CMBlockBufferGetDataPointer(
+                    blockBuffer,
+                    atOffset: 0,
+                    lengthAtOffsetOut: &lengthAtOffset,
+                    totalLengthOut: &totalLength,
+                    dataPointerOut: &dataPointer
+                )
+                if ptrStatus == kCMBlockBufferNoErr,
+                   let dataPointer,
+                   lengthAtOffset >= byteLength,
+                   Int(bitPattern: dataPointer) & (MemoryLayout<Float>.alignment - 1) == 0 {
+                    dataPointer.withMemoryRebound(to: Float.self, capacity: sampleCount) { floatPtr in
+                        processContiguousSamples(floatPtr, sampleCount: sampleCount)
                     }
-                }
-                if offset > 0 {
-                    remainder.removeFirst(offset)
+                } else {
+                    if scratchChunk.count < sampleCount {
+                        scratchChunk = [Float](repeating: 0, count: sampleCount)
+                    }
+                    let status = scratchChunk.withUnsafeMutableBytes { rawBuffer -> OSStatus in
+                        guard let dest = rawBuffer.baseAddress else { return kCMBlockBufferBadPointerParameterErr }
+                        return CMBlockBufferCopyDataBytes(blockBuffer, atOffset: 0, dataLength: byteLength, destination: dest)
+                    }
+                    guard status == kCMBlockBufferNoErr else {
+                        throw AcousticAnalysisError.audioReadFailed("CMBlockBufferCopyDataBytes failed (\(status)).")
+                    }
+                    scratchChunk.withUnsafeBufferPointer { buf in
+                        if let base = buf.baseAddress {
+                            processContiguousSamples(base, sampleCount: sampleCount)
+                        }
+                    }
                 }
                 return true
             }
@@ -923,11 +1347,11 @@ public struct AcousticEditAnalyzer: Sendable {
         }
 
         // Flush any trailing partial frame if it contains at least half a window.
-        if remainder.count >= frameSize / 2 {
+        if remainderCount >= frameSize / 2 {
             var rms: Float = 0
             remainder.withUnsafeBufferPointer { buffer in
                 if let base = buffer.baseAddress {
-                    vDSP_rmsqv(base, 1, &rms, vDSP_Length(buffer.count))
+                    vDSP_rmsqv(base, 1, &rms, vDSP_Length(remainderCount))
                 }
             }
             envelope.append(Self.rmsToDBFS(rms))
@@ -956,7 +1380,120 @@ public struct AcousticEditAnalyzer: Sendable {
         return result
     }
 
+    @inline(__always)
+    private static func isASCIIWhitespaceOrPunct(_ b: UInt8) -> Bool {
+        // ASCII whitespace (<= 0x20) or ASCII punctuation (excluding symbols $+<=>^`|~ which are Sm/Sk, not P*)
+        if b <= 0x20 { return b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D || b == 0x0B || b == 0x0C }
+        if b >= 0x30 && b <= 0x39 { return false } // 0-9
+        if b >= 0x41 && b <= 0x5A { return false } // A-Z
+        if b >= 0x61 && b <= 0x7A { return false } // a-z
+        // Remaining ASCII punctuation matching Unicode General Category P*:
+        // ! " # % & ' ( ) * , - . / : ; ? @ [ \ ] _ { }
+        switch b {
+        case 0x21, 0x22, 0x23, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2A,
+             0x2C, 0x2D, 0x2E, 0x2F, 0x3A, 0x3B, 0x3F, 0x40,
+             0x5B, 0x5C, 0x5D, 0x5F, 0x7B, 0x7D:
+            return true
+        default:
+            return false
+        }
+    }
+
+    @inline(__always)
+    private static func isScalarWhitespaceOrPunct(_ scalar: Unicode.Scalar) -> Bool {
+        if scalar.value < 0x80 {
+            return isASCIIWhitespaceOrPunct(UInt8(scalar.value))
+        }
+        if scalar.properties.isWhitespace { return true }
+        return SubtitleCueSegmenter.isPunctuationScalar(scalar)
+    }
+
     private static func normalizeToken(_ raw: String) -> String {
-        raw.trimmingCharacters(in: tokenTrimCharacterSet).lowercased()
+        guard !raw.isEmpty else { return "" }
+        let utf8 = raw.utf8
+        var start = utf8.startIndex
+        var end = utf8.endIndex
+
+        while start < end {
+            let b = utf8[start]
+            if b < 0x80 {
+                if isASCIIWhitespaceOrPunct(b) {
+                    start = utf8.index(after: start)
+                } else {
+                    break
+                }
+            } else if isScalarWhitespaceOrPunct(raw.unicodeScalars[start]) {
+                start = raw.unicodeScalars.index(after: start)
+            } else {
+                break
+            }
+        }
+        while end > start {
+            let prev = utf8.index(before: end)
+            let b = utf8[prev]
+            if b < 0x80 {
+                if isASCIIWhitespaceOrPunct(b) {
+                    end = prev
+                } else {
+                    break
+                }
+            } else {
+                let sIdx = raw.unicodeScalars.index(before: end)
+                if isScalarWhitespaceOrPunct(raw.unicodeScalars[sIdx]) {
+                    end = sIdx
+                } else {
+                    break
+                }
+            }
+        }
+        guard start < end else { return "" }
+
+        // Check if slice needs lowercasing (avoids allocating for already-lowercase ASCII or CJK!).
+        var hasUppercaseASCII = false
+        var hasNonASCII = false
+        var scan = start
+        while scan < end {
+            let b = utf8[scan]
+            if b >= 0x41 && b <= 0x5A {
+                hasUppercaseASCII = true
+            } else if b >= 0x80 {
+                hasNonASCII = true
+                break
+            }
+            scan = utf8.index(after: scan)
+        }
+
+        if hasNonASCII {
+            // CJK characters have no case; check if any scalar actually has uppercase mapping.
+            var needsLower = false
+            for scalar in raw[start..<end].unicodeScalars {
+                if scalar.properties.isUppercase || scalar.properties.generalCategory == .titlecaseLetter {
+                    needsLower = true
+                    break
+                }
+            }
+            if !needsLower {
+                return (start == raw.startIndex && end == raw.endIndex) ? raw : String(raw[start..<end])
+            }
+            return raw[start..<end].lowercased()
+        }
+
+        if !hasUppercaseASCII {
+            return (start == raw.startIndex && end == raw.endIndex) ? raw : String(raw[start..<end])
+        }
+
+        // Fast ASCII lowercase directly into UTF-8 buffer.
+        let count = utf8.distance(from: start, to: end)
+        return String(unsafeUninitializedCapacity: count) { dst in
+            var idx = start
+            var outPos = 0
+            while idx < end {
+                let b = utf8[idx]
+                dst[outPos] = (b >= 0x41 && b <= 0x5A) ? (b | 0x20) : b
+                outPos &+= 1
+                idx = utf8.index(after: idx)
+            }
+            return outPos
+        }
     }
 }
