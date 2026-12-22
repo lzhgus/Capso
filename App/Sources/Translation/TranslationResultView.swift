@@ -19,6 +19,9 @@ struct TranslationResultView: View {
     let onChangeLanguage: () -> Void
     let onTranslationCompleted: () -> Void
     let height: CGFloat
+    private let composedSourceText: String
+    private let primaryRegion: TextRegion?
+    private let parsedOriginalBlocks: [TranslationTextBlock]
 
     enum Phase {
         case loading
@@ -28,12 +31,48 @@ struct TranslationResultView: View {
     }
 
     @State private var phase: Phase = .loading
+    @State private var parsedTranslationBlocks: [TranslationTextBlock] = []
     @State private var runConfig: TranslationSession.Configuration?
     @State private var originalExpanded: Bool = false
     @State private var isPinned: Bool = false
     @State private var manualCopyShown: Bool = false
     @State private var providerTask: Task<Void, Never>?
     @State private var completionReported: Bool = false
+
+    init(
+        regions: [TextRegion],
+        target: String,
+        provider: TranslationProviderKind,
+        providerConfig: TranslationProviderConfiguration,
+        autoCopy: Bool,
+        showOriginal: Bool,
+        onClose: @escaping () -> Void,
+        onPinChanged: @escaping (Bool) -> Void,
+        onChangeLanguage: @escaping () -> Void,
+        onTranslationCompleted: @escaping () -> Void,
+        height: CGFloat,
+        precomposedSourceText: String? = nil
+    ) {
+        self.regions = regions
+        self.target = target
+        self.provider = provider
+        self.providerConfig = providerConfig
+        self.autoCopy = autoCopy
+        self.showOriginal = showOriginal
+        self.onClose = onClose
+        self.onPinChanged = onPinChanged
+        self.onChangeLanguage = onChangeLanguage
+        self.onTranslationCompleted = onTranslationCompleted
+        self.height = height
+        let source = precomposedSourceText ?? TranslationTextLayout.compose(regions.map {
+            TranslationTextLine(text: $0.text, frame: $0.boundingBox)
+        })
+        self.composedSourceText = source
+        self.primaryRegion = regions.first {
+            !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        self.parsedOriginalBlocks = showOriginal ? TranslationTextBlockParser.parse(source) : []
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -110,8 +149,8 @@ struct TranslationResultView: View {
             if let region {
                 // TRANSLATION first
                 sectionLabel("TRANSLATION")
-                renderedText(
-                    region.translation,
+                renderedBlocks(
+                    parsedTranslationBlocks,
                     bodyFont: .system(size: 15, weight: .medium),
                     bodyColor: .primary,
                     markerColor: .tertiary
@@ -152,8 +191,8 @@ struct TranslationResultView: View {
                     .padding(.vertical, 10)
 
                     if originalExpanded {
-                        renderedText(
-                            region.original.text,
+                        renderedBlocks(
+                            parsedOriginalBlocks,
                             bodyFont: .system(size: 13),
                             bodyColor: .secondary,
                             markerColor: .tertiary
@@ -191,13 +230,12 @@ struct TranslationResultView: View {
     }
 
     @ViewBuilder
-    private func renderedText<BC: ShapeStyle, MC: ShapeStyle>(
-        _ text: String,
+    private func renderedBlocks<BC: ShapeStyle, MC: ShapeStyle>(
+        _ blocks: [TranslationTextBlock],
         bodyFont: Font,
         bodyColor: BC,
         markerColor: MC
     ) -> some View {
-        let blocks = TranslationTextBlockParser.parse(text)
         VStack(alignment: .leading, spacing: 10) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 switch block {
@@ -434,6 +472,7 @@ struct TranslationResultView: View {
     }
 
     private func finishTranslation(with result: TranslatedRegion) {
+        parsedTranslationBlocks = TranslationTextBlockParser.parse(result.translation)
         phase = .done([result])
         guard !completionReported else { return }
         completionReported = true
@@ -518,6 +557,8 @@ struct TranslationResultView: View {
         )
         do {
             var response: ProviderTranslationResult?
+            var lastUIUpdateUptime: TimeInterval = 0
+            let streamUpdateInterval: TimeInterval = 1.0 / 30.0
             for try await update in ProviderTranslationService.translationUpdates(
                 text: joinedOriginal,
                 target: target,
@@ -526,11 +567,15 @@ struct TranslationResultView: View {
             ) {
                 try Task.checkCancellation()
                 response = update
-                phase = .streaming(TranslatedRegion(
-                    original: merged,
-                    translation: update.text,
-                    detectedSource: Locale.Language(identifier: update.detectedSource ?? "und")
-                ))
+                let now = ProcessInfo.processInfo.systemUptime
+                if now - lastUIUpdateUptime >= streamUpdateInterval {
+                    lastUIUpdateUptime = now
+                    phase = .streaming(TranslatedRegion(
+                        original: merged,
+                        translation: update.text,
+                        detectedSource: Locale.Language(identifier: update.detectedSource ?? "und")
+                    ))
+                }
             }
             guard let response, !response.text.isEmpty else {
                 phase = .failed(String(localized: "Translation returned no results. Try changing the target language."))
@@ -569,15 +614,11 @@ struct TranslationResultView: View {
     }
 
     private var sourceText: String {
-        TranslationTextLayout.compose(regions.map {
-            TranslationTextLine(text: $0.text, frame: $0.boundingBox)
-        })
+        composedSourceText
     }
 
     private var firstMeaningfulRegion: TextRegion? {
-        regions.first {
-            !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
+        primaryRegion
     }
 
     private func copyText(_ text: String) {

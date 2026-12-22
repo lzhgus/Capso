@@ -159,25 +159,51 @@ final class DesktopIconsCover {
         let desktopLevel = Int(CGWindowLevelForKey(.desktopWindow))
         let owners: Set<String> = ["com.apple.dock", "com.apple.WindowManager"]
         let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
-        var images: [CGImage?] = []
-        for screen in screens {
+        struct CaptureJob: Sendable {
+            let index: Int
+            let window: SCWindow
+            let pixelWidth: Int
+            let pixelHeight: Int
+        }
+        var jobs: [CaptureJob] = []
+        jobs.reserveCapacity(screens.count)
+        for (index, screen) in screens.enumerated() {
             let f = screen.frame
             let globalFrame = CGRect(x: f.minX, y: primaryHeight - f.maxY, width: f.width, height: f.height)
             guard let window = content.windows.first(where: {
                 $0.windowLayer <= desktopLevel && $0.frame == globalFrame
                     && owners.contains($0.owningApplication?.bundleIdentifier ?? "")
             }) else {
-                images.append(nil)
                 continue
             }
-            let config = SCStreamConfiguration()
-            config.width = Int(f.width * screen.backingScaleFactor)
-            config.height = Int(f.height * screen.backingScaleFactor)
-            config.showsCursor = false
-            images.append(try? await SCScreenshotManager.captureImage(
-                contentFilter: SCContentFilter(desktopIndependentWindow: window),
-                configuration: config
+            jobs.append(CaptureJob(
+                index: index,
+                window: window,
+                pixelWidth: Int(f.width * screen.backingScaleFactor),
+                pixelHeight: Int(f.height * screen.backingScaleFactor)
             ))
+        }
+
+        var images: [CGImage?] = Array(repeating: nil, count: screens.count)
+        guard !jobs.isEmpty else { return images }
+
+        await withTaskGroup(of: (Int, CGImage?).self) { group in
+            for job in jobs {
+                group.addTask {
+                    let config = SCStreamConfiguration()
+                    config.width = job.pixelWidth
+                    config.height = job.pixelHeight
+                    config.showsCursor = false
+                    let captured = try? await SCScreenshotManager.captureImage(
+                        contentFilter: SCContentFilter(desktopIndependentWindow: job.window),
+                        configuration: config
+                    )
+                    return (job.index, captured)
+                }
+            }
+            for await (index, image) in group {
+                images[index] = image
+            }
         }
         return images
     }

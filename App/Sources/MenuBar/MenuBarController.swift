@@ -26,6 +26,11 @@ final class MenuBarController: NSObject {
     private let translationCoordinator: TranslationCoordinator
     private let desktopIconsCover: DesktopIconsCover
     private let onShowPreferences: () -> Void
+    private weak var cameraPiPFadeItem: NSMenuItem?
+    private weak var cameraPiPClickThroughItem: NSMenuItem?
+    private weak var selfTimerItem: NSMenuItem?
+    private var lastSelfTimerDuration: Int?
+    private var cachedShortcutRawValues: [String: String?] = [:]
 
     init(settings: AppSettings, captureCoordinator: CaptureCoordinator, recordingCoordinator: RecordingCoordinator, ocrCoordinator: OCRCoordinator, translationCoordinator: TranslationCoordinator, desktopIconsCover: DesktopIconsCover, onShowPreferences: @escaping () -> Void) {
         self.settings = settings
@@ -286,6 +291,7 @@ final class MenuBarController: NSObject {
         )
         fadeItem.target = self
         fadeItem.state = settings.cameraPiPFadeOnHover ? .on : .off
+        cameraPiPFadeItem = fadeItem
         submenu.addItem(fadeItem)
 
         let clickThroughItem = NSMenuItem(
@@ -295,26 +301,16 @@ final class MenuBarController: NSObject {
         )
         clickThroughItem.target = self
         clickThroughItem.state = settings.cameraPiPClickThrough ? .on : .off
+        cameraPiPClickThroughItem = clickThroughItem
         submenu.addItem(clickThroughItem)
 
         item.submenu = submenu
         return item
     }
 
-    private func refreshCameraPiPMenuItems(in menu: NSMenu) {
-        for item in menu.items {
-            if let submenu = item.submenu {
-                refreshCameraPiPMenuItems(in: submenu)
-            }
-            switch item.action {
-            case #selector(toggleCameraPiPFadeOnHover):
-                item.state = settings.cameraPiPFadeOnHover ? .on : .off
-            case #selector(toggleCameraPiPClickThrough):
-                item.state = settings.cameraPiPClickThrough ? .on : .off
-            default:
-                break
-            }
-        }
+    private func refreshCameraPiPMenuItems() {
+        cameraPiPFadeItem?.state = settings.cameraPiPFadeOnHover ? .on : .off
+        cameraPiPClickThroughItem?.state = settings.cameraPiPClickThrough ? .on : .off
     }
 
     @objc private func toggleCameraPiPFadeOnHover() {
@@ -331,14 +327,23 @@ final class MenuBarController: NSObject {
     private func selfTimerMenuItem() -> NSMenuItem {
         let item = NSMenuItem(title: "", action: #selector(captureSelfTimer), keyEquivalent: "")
         item.target = self
+        selfTimerItem = item
+        lastSelfTimerDuration = nil
         refreshSelfTimerTitle(item)
         item.setShortcut(for: .selfTimerCapture)
         return item
     }
 
     private func refreshSelfTimerTitle(_ item: NSMenuItem) {
+        let seconds = settings.selfTimerDurationSeconds
+        if item === selfTimerItem, lastSelfTimerDuration == seconds, item.attributedTitle != nil {
+            return
+        }
+        if item === selfTimerItem {
+            lastSelfTimerDuration = seconds
+        }
         let label = String(localized: "Self-Timer")
-        let duration = "\(settings.selfTimerDurationSeconds)s"
+        let duration = "\(seconds)s"
         let attributed = NSMutableAttributedString(
             string: label,
             attributes: [.font: NSFont.safeMenuFont(ofSize: 0)]
@@ -351,6 +356,19 @@ final class MenuBarController: NSObject {
             ]
         ))
         item.attributedTitle = attributed
+    }
+
+    /// Refreshes a menu item's keyEquivalent only when its underlying
+    /// `KeyboardShortcuts` UserDefaults entry actually changed (avoids repeated
+    /// JSON decodes on every menu open).
+    private func syncShortcutIfChanged(for name: KeyboardShortcuts.Name, on item: NSMenuItem) {
+        let key = "KeyboardShortcuts_\(name.rawValue)"
+        let raw = UserDefaults.standard.string(forKey: key)
+        if let cached = cachedShortcutRawValues[key], cached == raw, item.menu === menu || !item.keyEquivalent.isEmpty || raw == nil {
+            return
+        }
+        cachedShortcutRawValues[key] = raw
+        item.setShortcut(for: name)
     }
 
     @objc private func captureAllInOne() {
@@ -450,7 +468,8 @@ final class MenuBarController: NSObject {
 
 extension MenuBarController: NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) {
-        // Refresh shortcut display from KeyboardShortcuts in case user changed them
+        // Refresh shortcut display only when stored shortcuts changed, and update
+        // dynamic state in O(items in this menu) without recursive submenu traversal.
         for item in menu.items {
             switch item.action {
             case #selector(toggleDesktopIcons): item.state = desktopIconsCover.isHiddenManually ? .on : .off
@@ -459,27 +478,27 @@ extension MenuBarController: NSMenuDelegate {
                     ? String(localized: "Show All Pins")
                     : String(localized: "Hide All Pins")
                 item.isHidden = !captureCoordinator.hasPins
-                item.setShortcut(for: .togglePins)
+                syncShortcutIfChanged(for: .togglePins, on: item)
             case #selector(saveAllQuickAccess), #selector(closeAllQuickAccess):
                 item.isHidden = !captureCoordinator.hasQuickAccess
             case #selector(reopenQuickAccess): item.isHidden = !captureCoordinator.canReopenQuickAccess
-            case #selector(captureAllInOne): item.setShortcut(for: .captureAllInOne)
-            case #selector(pinFromClipboard): item.setShortcut(for: .pinFromClipboard)
-            case #selector(editClipboardImage): item.setShortcut(for: .editClipboardImage)
-            case #selector(captureText): item.setShortcut(for: .captureText)
-            case #selector(captureAndTranslate): item.setShortcut(for: .captureAndTranslate)
-            case #selector(translateSelectedText): item.setShortcut(for: .translateSelectedText)
-            case #selector(translateTypedText): item.setShortcut(for: .translateTypedText)
-            case #selector(recordArea): item.setShortcut(for: .recordScreen)
-            case #selector(captureSubtitles): item.setShortcut(for: .captureSubtitles)
-            case #selector(captureScrolling): item.setShortcut(for: .captureScrolling)
+            case #selector(captureAllInOne): syncShortcutIfChanged(for: .captureAllInOne, on: item)
+            case #selector(pinFromClipboard): syncShortcutIfChanged(for: .pinFromClipboard, on: item)
+            case #selector(editClipboardImage): syncShortcutIfChanged(for: .editClipboardImage, on: item)
+            case #selector(captureText): syncShortcutIfChanged(for: .captureText, on: item)
+            case #selector(captureAndTranslate): syncShortcutIfChanged(for: .captureAndTranslate, on: item)
+            case #selector(translateSelectedText): syncShortcutIfChanged(for: .translateSelectedText, on: item)
+            case #selector(translateTypedText): syncShortcutIfChanged(for: .translateTypedText, on: item)
+            case #selector(recordArea): syncShortcutIfChanged(for: .recordScreen, on: item)
+            case #selector(captureSubtitles): syncShortcutIfChanged(for: .captureSubtitles, on: item)
+            case #selector(captureScrolling): syncShortcutIfChanged(for: .captureScrolling, on: item)
             case #selector(captureSelfTimer):
-                item.setShortcut(for: .selfTimerCapture)
+                syncShortcutIfChanged(for: .selfTimerCapture, on: item)
                 refreshSelfTimerTitle(item)
             default: break
             }
         }
-        refreshCameraPiPMenuItems(in: menu)
+        refreshCameraPiPMenuItems()
     }
 }
 

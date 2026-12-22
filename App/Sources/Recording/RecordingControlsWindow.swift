@@ -203,6 +203,8 @@ private struct RecordingControlsView: View {
 
     @State private var markerShortcutDescription: String? =
         KeyboardShortcuts.getShortcut(for: .addRecordingMarker)?.description
+    @State private var lastMarkerShortcutRawValue: String? =
+        UserDefaults.standard.string(forKey: "KeyboardShortcuts_addRecordingMarker")
 
     private var paused: Bool { recorder.state == .paused }
 
@@ -242,6 +244,9 @@ private struct RecordingControlsView: View {
         .captureSurface()
         .disabled(!recorder.state.isActive)
         .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
+            let raw = UserDefaults.standard.string(forKey: "KeyboardShortcuts_addRecordingMarker")
+            guard raw != lastMarkerShortcutRawValue else { return }
+            lastMarkerShortcutRawValue = raw
             let updated = KeyboardShortcuts.getShortcut(for: .addRecordingMarker)?.description
             if updated != markerShortcutDescription {
                 markerShortcutDescription = updated

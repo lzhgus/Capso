@@ -20,20 +20,48 @@ enum OCRContent {
     /// Text first, then one region per distinct payload. Text "read" from the modules
     /// of a code is noise and is dropped.
     static func merge(text: [TextRegion], codes: [TextRegion]) -> [TextRegion] {
-        let printed = text.filter { line in
+        guard !codes.isEmpty else { return text }
+        var result: [TextRegion] = []
+        result.reserveCapacity(text.count + codes.count)
+        for line in text {
             let center = CGPoint(x: line.boundingBox.midX, y: line.boundingBox.midY)
-            return !codes.contains { code in
+            let isNoiseInsideCode = codes.contains { code in
                 code.boundingBox.contains(center) && line.boundingBox.width <= code.boundingBox.width * 1.1
             }
+            if !isNoiseInsideCode {
+                result.append(line)
+            }
         }
-        var payloads = Set<String>()
-        return printed + codes.filter { payloads.insert($0.text).inserted }
+        var payloads = Set<String>(minimumCapacity: codes.count)
+        for code in codes where payloads.insert(code.text).inserted {
+            result.append(code)
+        }
+        return result
     }
 
     /// Text for the clipboard. Payloads that are also printed in the image appear once.
     static func joinedText(_ regions: [TextRegion], separator: String) -> String {
-        let printed = regions.filter { !$0.isQRCode }.map(\.text).joined(separator: separator)
-        let payloads = regions.filter { $0.isQRCode && !printed.contains($0.text) }.map(\.text)
-        return ([printed] + payloads).filter { !$0.isEmpty }.joined(separator: separator)
+        guard !regions.isEmpty else { return "" }
+        var printedParts: [String] = []
+        var qrParts: [String] = []
+        printedParts.reserveCapacity(regions.count)
+        for region in regions {
+            if region.isQRCode {
+                qrParts.append(region.text)
+            } else {
+                printedParts.append(region.text)
+            }
+        }
+        let printed = printedParts.joined(separator: separator)
+        guard !qrParts.isEmpty else { return printed }
+        var combined: [String] = []
+        combined.reserveCapacity(qrParts.count + 1)
+        if !printed.isEmpty {
+            combined.append(printed)
+        }
+        for payload in qrParts where !payload.isEmpty && !printed.contains(payload) {
+            combined.append(payload)
+        }
+        return combined.joined(separator: separator)
     }
 }

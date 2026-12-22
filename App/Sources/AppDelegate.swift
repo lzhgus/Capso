@@ -154,8 +154,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.ensurePreferencesWindow().show(tab: tab)
             }
         }
-        Task {
-            await permissionManager.checkScreenRecordingPermission()
+        // Defer ScreenCaptureKit permission XPC probe off the launch critical path;
+        // PermissionSettingsView refreshes live when opened.
+        Task(priority: .utility) { [weak self] in
+            try? await Task.sleep(for: .milliseconds(500))
+            await self?.permissionManager.checkScreenRecordingPermission()
         }
         // Load Vision's OCR models off the critical path so the first
         // "Capture Text" of a session doesn't stall on one-time model setup.

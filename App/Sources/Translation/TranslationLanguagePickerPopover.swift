@@ -6,6 +6,14 @@ struct TranslationLanguagePickerPopover: View {
     let current: String
     let available: [String]   // BCP-47 codes
     let onPick: (String) -> Void
+    private let sortedLanguages: [(String, String)]
+
+    init(current: String, available: [String], onPick: @escaping (String) -> Void) {
+        self.current = current
+        self.available = available
+        self.onPick = onPick
+        self.sortedLanguages = LanguagePreference.sortedLanguages(from: available).map { ($0.code, $0.name) }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -78,9 +86,5 @@ struct TranslationLanguagePickerPopover: View {
             )
         }
         .buttonStyle(.plain)
-    }
-
-    private var sortedLanguages: [(String, String)] {
-        LanguagePreference.sortedLanguages(from: available).map { ($0.code, $0.name) }
     }
 }

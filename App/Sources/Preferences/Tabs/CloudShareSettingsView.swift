@@ -240,19 +240,22 @@ struct CloudShareSettingsView: View {
             return
         }
 
-        let keychain = KeychainHelper(service: "com.awesomemacapps.capso.share.\(provider.rawValue)")
-        let accessKey = (try? keychain.get(account: "accessKey")) ?? ""
-        let secretKey = (try? keychain.get(account: "secretKey")) ?? ""
+        testing = true
+        let (accessKey, secretKey): (String, String) = await Task.detached(priority: .userInitiated) {
+            let keychain = KeychainHelper(service: "com.awesomemacapps.capso.share.\(provider.rawValue)")
+            let access = (try? keychain.get(account: "accessKey")) ?? ""
+            let secret = (try? keychain.get(account: "secretKey")) ?? ""
+            return (access, secret)
+        }.value
 
         guard !accessKey.isEmpty, !secretKey.isEmpty else {
+            testing = false
             testResult = TestResultAlert(
                 title: String(localized: "Credentials missing"),
                 message: String(localized: "Couldn't read the Access Key or Secret Access Key from Keychain. Re-run the wizard to re-enter them.")
             )
             return
         }
-
-        testing = true
         var fields: [String: String] = [:]
         if let accountID = viewModel.cloudShareAccountID {
             fields["accountID"] = accountID

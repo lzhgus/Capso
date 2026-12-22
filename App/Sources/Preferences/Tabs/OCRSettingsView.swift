@@ -7,6 +7,7 @@ struct TextAndTranslationSettingsView: View {
     @Bindable var viewModel: PreferencesViewModel
     @State private var translationLanguages: [(code: String, name: String)] = LanguagePreference.sortedLanguages()
     @State private var providerAPIKey: String = ""
+    @State private var apiKeyLoadTask: Task<Void, Never>?
     @State private var providerStatusMessage: LocalizedStringKey?
     @State private var isTestingProvider = false
 
@@ -140,16 +141,33 @@ struct TextAndTranslationSettingsView: View {
         .onAppear {
             loadProviderAPIKey()
         }
+        .onDisappear {
+            apiKeyLoadTask?.cancel()
+        }
     }
 
     private func loadProviderAPIKey() {
+        apiKeyLoadTask?.cancel()
         guard !viewModel.isOfflineModeActive else {
             providerAPIKey = ""
             providerStatusMessage = nil
             return
         }
-        providerAPIKey = viewModel.translationAPIKey()
+        let provider = viewModel.translationProvider
+        guard provider.requiresAPIKey else {
+            providerAPIKey = ""
+            providerStatusMessage = nil
+            return
+        }
         providerStatusMessage = nil
+        apiKeyLoadTask = Task {
+            let key = await Task.detached(priority: .userInitiated) {
+                (try? KeychainHelper(service: "com.awesomemacapps.capso.translation")
+                    .get(account: provider.rawValue)) ?? ""
+            }.value
+            guard !Task.isCancelled, viewModel.translationProvider == provider else { return }
+            providerAPIKey = key
+        }
     }
 
     private func saveProviderAPIKey() {

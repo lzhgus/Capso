@@ -1601,7 +1601,11 @@ final class RecordingCoordinator {
 
     func recoverInterruptedRecording(defaults: UserDefaults = .standard) {
         guard let interrupted = InterruptedRecording.take(defaults: defaults) else {
-            ScreenRecorder.removeStaleRecordings()
+            // Defer stale-file cleanup past the synchronous launch critical path
+            // so the menu bar and global shortcuts become live first.
+            DispatchQueue.main.async {
+                ScreenRecorder.removeStaleRecordings()
+            }
             return
         }
         let url = interrupted.videoURL
@@ -2568,7 +2572,7 @@ final class RecordingCoordinator {
                 self?.automaticUploadLeaseTasks[url] = nil
                 self?.cleanupDeliverySessionIfIdle(for: url)
             }
-            guard let self else { return nil }
+            guard self != nil else { return nil }
 
             let uploadLeaseURL = leaseDirectory
                 .appendingPathComponent("capso_upload_\(UUID().uuidString)")

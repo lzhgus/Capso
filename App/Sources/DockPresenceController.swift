@@ -63,6 +63,7 @@ final class DockPresenceController {
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
+                Self.invalidateFullScreenCache()
                 self?.scheduleUpdate()
             }
         })
@@ -142,12 +143,28 @@ final class DockPresenceController {
         of windows: [NSWindow],
         isOtherAppFullScreen: (NSScreen) -> Bool = { DockPresenceController.isOtherAppFullScreen(on: $0) }
     ) -> ActiveSpace {
-        let tagged = windows.filter { $0.identifier == windowIdentifier }
-        if tagged.contains(where: \.isMiniaturized) { return .normal }
-        guard let screen = tagged.first(where: { $0.isVisible && $0.isOnActiveSpace })?.screen else {
+        var activeVisibleScreen: NSScreen?
+        for window in windows where window.identifier == windowIdentifier {
+            if window.isMiniaturized { return .normal }
+            if activeVisibleScreen == nil, window.isVisible, window.isOnActiveSpace {
+                activeVisibleScreen = window.screen
+            }
+        }
+        guard let screen = activeVisibleScreen else {
             return .elsewhere
         }
         return isOtherAppFullScreen(screen) ? .otherAppFullScreen : .normal
+    }
+
+    private struct FullScreenCacheEntry {
+        let isFullScreen: Bool
+        let expiresAt: TimeInterval
+    }
+    private static var fullScreenCache: [CGDirectDisplayID: FullScreenCacheEntry] = [:]
+    private static let fullScreenCacheTTL: TimeInterval = 0.12
+
+    private static func invalidateFullScreenCache() {
+        fullScreenCache.removeAll(keepingCapacity: true)
     }
 
     /// ponytail: a full-screen Space shows exactly one window covering the
@@ -155,17 +172,27 @@ final class DockPresenceController {
     /// A false positive only hides the Dock tile. Swap in a Space-type API if
     /// AppKit ever ships one.
     private static func isOtherAppFullScreen(on screen: NSScreen) -> Bool {
-        let display = CGDisplayBounds(screen.displayID)
+        let displayID = screen.displayID
+        let now = ProcessInfo.processInfo.systemUptime
+        if let cached = fullScreenCache[displayID], now < cached.expiresAt {
+            return cached.isFullScreen
+        }
+        let display = CGDisplayBounds(displayID)
         let pid = ProcessInfo.processInfo.processIdentifier
         let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
             as? [[String: Any]] ?? []
-        return windows.contains { info in
+        let result = windows.contains { info in
             guard (info[kCGWindowLayer as String] as? Int) == 0,
                   (info[kCGWindowOwnerPID as String] as? pid_t) != pid,
                   let boundsInfo = info[kCGWindowBounds as String],
                   let bounds = CGRect(dictionaryRepresentation: boundsInfo as! CFDictionary) else { return false }
             return bounds.contains(display)
         }
+        fullScreenCache[displayID] = FullScreenCacheEntry(
+            isFullScreen: result,
+            expiresAt: now + fullScreenCacheTTL
+        )
+        return result
     }
 
     /// Only re-activate on an `.accessory` -> `.regular` switch if Capso is

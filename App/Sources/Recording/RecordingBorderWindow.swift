@@ -1,5 +1,6 @@
 // App/Sources/Recording/RecordingBorderWindow.swift
 import AppKit
+import QuartzCore
 
 @MainActor
 final class RecordingBorderWindow: NSPanel {
@@ -44,17 +45,80 @@ final class RecordingBorderWindow: NSPanel {
     func hide() { orderOut(nil) }
 }
 
-private class RecordingBorderView: NSView {
-    override func draw(_ dirtyRect: NSRect) {
-        guard let context = NSGraphicsContext.current?.cgContext else { return }
-        let borderWidth = RecordingBorderWindow.borderWidth
-        // Place the stroke's outer edge on the window's outer edge so the full
-        // stroke sits outside the capture rect (which starts `outset` points in).
-        let inset = borderWidth / 2
-        let rect = bounds.insetBy(dx: inset, dy: inset)
-        context.setShouldAntialias(false)
-        context.setStrokeColor(NSColor.systemRed.cgColor)
-        context.setLineWidth(borderWidth)
-        context.stroke(rect)
+/// Pure GPU 4-strip border (zero full-screen CPU RGBA backing store allocation).
+private final class RecordingBorderView: NSView {
+    private static let disabledActions: [String: CAAction] = [
+        "position": NSNull(),
+        "bounds": NSNull(),
+        "frame": NSNull(),
+        "backgroundColor": NSNull(),
+        "hidden": NSNull(),
+    ]
+
+    private let edgeLayers: [CALayer] = (0..<4).map { _ in CALayer() }
+    private var lastLayoutSize: CGSize = .zero
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .never
+        setupEdgeLayers()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        syncEdgeLayers()
+    }
+
+    override func layout() {
+        super.layout()
+        syncEdgeLayers()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let color = NSColor.systemRed.cgColor
+            for edge in edgeLayers {
+                edge.backgroundColor = color
+            }
+        }
+    }
+
+    private func setupEdgeLayers() {
+        guard let rootLayer = layer else { return }
+        rootLayer.actions = Self.disabledActions
+        let color = NSColor.systemRed.cgColor
+        for edge in edgeLayers {
+            edge.actions = Self.disabledActions
+            edge.backgroundColor = color
+            rootLayer.addSublayer(edge)
+        }
+        syncEdgeLayers()
+    }
+
+    private func syncEdgeLayers() {
+        let size = bounds.size
+        guard size != lastLayoutSize else { return }
+        lastLayoutSize = size
+        let w = RecordingBorderWindow.borderWidth
+        let sideHeight = max(0, size.height - w * 2)
+        let frames: [CGRect] = [
+            CGRect(x: 0, y: max(0, size.height - w), width: size.width, height: min(w, size.height)),
+            CGRect(x: 0, y: 0, width: size.width, height: min(w, size.height)),
+            CGRect(x: 0, y: w, width: min(w, size.width), height: sideHeight),
+            CGRect(x: max(0, size.width - w), y: w, width: min(w, size.width), height: sideHeight),
+        ]
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (edge, rect) in zip(edgeLayers, frames) {
+            edge.isHidden = rect.width <= 0 || rect.height <= 0
+            edge.frame = rect
+        }
+        CATransaction.commit()
     }
 }

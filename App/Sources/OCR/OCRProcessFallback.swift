@@ -117,13 +117,13 @@ enum OCRProcessFallback {
 
             let directory = FileManager.default.temporaryDirectory
                 .appendingPathComponent("CapsoOCR-\(UUID().uuidString)", isDirectory: true)
-            let inputURL = directory.appendingPathComponent("input.png")
+            let inputURL = directory.appendingPathComponent("input.tiff")
             let outputURL = directory.appendingPathComponent("regions.json")
 
             do {
                 try await runOnHelperIOQueue {
                     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                    try writePNG(image, to: inputURL)
+                    try writeHelperImage(image, to: inputURL)
                 }
 
                 let status = try await runProcess(
@@ -243,16 +243,23 @@ enum OCRProcessFallback {
         )
     }
 
-    private static func writePNG(_ image: CGImage, to url: URL) throws {
+    /// Writes lossless uncompressed TIFF for local temporary IPC with the helper
+    /// subprocess (~10x–20x faster encode/decode than zlib PNG with zero quality loss).
+    private static func writeHelperImage(_ image: CGImage, to url: URL) throws {
         guard let destination = CGImageDestinationCreateWithURL(
             url as CFURL,
-            UTType.png.identifier as CFString,
+            UTType.tiff.identifier as CFString,
             1,
             nil
         ) else {
             throw OCRProcessFallbackError.cannotEncodeImage
         }
-        CGImageDestinationAddImage(destination, image, nil)
+        let properties: CFDictionary = [
+            kCGImagePropertyTIFFDictionary: [
+                kCGImagePropertyTIFFCompression: 1 // TIFF compression none (lossless, zero CPU deflate)
+            ]
+        ] as CFDictionary
+        CGImageDestinationAddImage(destination, image, properties)
         guard CGImageDestinationFinalize(destination) else {
             throw OCRProcessFallbackError.cannotEncodeImage
         }
