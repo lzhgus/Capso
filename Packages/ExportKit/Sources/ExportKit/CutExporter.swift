@@ -41,6 +41,9 @@ public enum CutExporter {
         speedSegments: [SpeedSegment] = [],
         freezeFrameSegments: [FreezeFrameSegment] = [],
         audioMix: AudioMixSettings = .default,
+        trackMix: [AudioTrackMix] = [],
+        normalizeAudio: Bool = false,
+        mutedSourceRanges: [ClosedRange<TimeInterval>] = [],
         duckingRamps: [AudioVolumeRamp] = [],
         loudnessGainDB: Double? = nil,
         progress: (@Sendable (Double) -> Void)? = nil,
@@ -66,8 +69,13 @@ public enum CutExporter {
             throw ExportError.exportSessionFailed("No media remains after applying trim regions.")
         }
 
-        // Delegate directly to MP4Exporter if the timeline is unmodified (identity).
-        if timelineMap.isIdentity {
+        let hasPerTrackAudioOverrides = trackMix.contains { $0.isMuted || abs($0.volume - 1.0) > 1e-4 }
+            || normalizeAudio
+            || !mutedSourceRanges.isEmpty
+
+        // Delegate directly to MP4Exporter if the timeline is unmodified (identity) and
+        // no per-track audio overrides require ExportCompositionBuilder.
+        if timelineMap.isIdentity && !hasPerTrackAudioOverrides {
             return try await MP4Exporter.export(
                 source: source,
                 quality: quality,
@@ -88,6 +96,9 @@ public enum CutExporter {
             asset: asset,
             precomputedTimelineMap: timelineMap,
             audioMixSettings: audioMix,
+            trackMix: trackMix,
+            normalizeAudio: normalizeAudio,
+            mutedSourceRanges: mutedSourceRanges,
             duckingRamps: duckingRamps,
             loudnessGainDB: loudnessGainDB
         )

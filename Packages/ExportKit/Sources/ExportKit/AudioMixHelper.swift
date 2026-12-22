@@ -5,6 +5,7 @@ import CoreMedia
 import EditorKit
 import Foundation
 import MediaToolbox
+import os
 import SharedKit
 
 /// Semantic role of an audio track in a recording or composition.
@@ -1066,6 +1067,14 @@ public enum AudioMixHelper {
         }
     }
 
+    private static let postMixTapGains = OSAllocatedUnfairLock(initialState: [UInt: Float]())
+
+    /// Returns the linear gain factor if `tap` was created by `AudioMixHelper`, or `nil` otherwise.
+    public static func postMixGain(of tap: MTAudioProcessingTap) -> Float? {
+        let key = UInt(bitPattern: Unmanaged.passUnretained(tap).toOpaque())
+        return postMixTapGains.withLock { $0[key] }
+    }
+
     private static func makePostMixGainTap(gain: Float) -> MTAudioProcessingTap? {
         guard gain.isFinite, gain > 1.0001 else { return nil }
 
@@ -1076,6 +1085,8 @@ public enum AudioMixHelper {
             tapStorageOut.pointee = clientInfo
         }
         let tapFinalize: MTAudioProcessingTapFinalizeCallback = { tap in
+            let key = UInt(bitPattern: Unmanaged.passUnretained(tap).toOpaque())
+            AudioMixHelper.postMixTapGains.withLock { _ = $0.removeValue(forKey: key) }
             let storage = MTAudioProcessingTapGetStorage(tap)
             Unmanaged<PostMixGainTapContext>.fromOpaque(storage).release()
         }
@@ -1130,8 +1141,10 @@ public enum AudioMixHelper {
                 kMTAudioProcessingTapCreationFlag_PostEffects,
                 &tapOut
             )
-            guard status == noErr else { return nil }
-            return tapOut
+            guard status == noErr, let createdTap = tapOut else { return nil }
+            let key = UInt(bitPattern: Unmanaged.passUnretained(createdTap).toOpaque())
+            postMixTapGains.withLock { $0[key] = gain }
+            return createdTap
         }
     }
 

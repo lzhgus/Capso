@@ -1137,22 +1137,14 @@ final class EditorCoordinator {
                 return
             }
             self.lastAppliedAudioMix = settings
+            self.lastLegacyAudioMix = settings == .default ? nil : mix
             let targetAlgorithm: AVAudioTimePitchAlgorithm = self.timelineMap
                 .preservesPitch(at: self.currentTime) ? .spectral : .varispeed
             if self.playerItem.audioTimePitchAlgorithm != targetAlgorithm {
                 self.playerItem.audioTimePitchAlgorithm = targetAlgorithm
             }
             self.appliedLiveAudioTimePitchAlgorithm = targetAlgorithm
-            if settings == .default && (self.project.hasCustomAudioMix || self.project.normalizeAudio) {
-                self.applyAudioMixToPlayer()
-            } else if let mix {
-                self.playerItem.audioMix = AudioMixHelper.applyingAudioTimePitchAlgorithm(
-                    targetAlgorithm,
-                    to: mix
-                )
-            } else {
-                self.playerItem.audioMix = nil
-            }
+            self.applyCombinedPreviewAudioMix(targetAlgorithm: targetAlgorithm)
         }
     }
 
@@ -1392,16 +1384,89 @@ final class EditorCoordinator {
         }
     }
 
+    @ObservationIgnored private var lastLegacyAudioMix: AVAudioMix?
+
     private func applyAudioMixToPlayer() {
-        guard project.hasCustomAudioMix || project.normalizeAudio else {
-            if project.audioMix == .default {
-                playerItem.audioMix = nil
+        let targetAlgorithm: AVAudioTimePitchAlgorithm = timelineMap
+            .preservesPitch(at: currentTime) ? .spectral : .varispeed
+        applyCombinedPreviewAudioMix(targetAlgorithm: targetAlgorithm)
+    }
+
+    private func applyCombinedPreviewAudioMix(targetAlgorithm: AVAudioTimePitchAlgorithm) {
+        let hasPerTrackOverrides = project.hasCustomAudioMix || project.normalizeAudio
+
+        // When legacy AudioMixSettings is active, preserve its mix (ducking ramps, role volumes,
+        // legacy boost tap) and layer any per-track mute/volume/normalization multipliers on top.
+        if project.audioMix != .default, let legacyMix = lastLegacyAudioMix {
+            let combined: AVAudioMix
+            if hasPerTrackOverrides, let mutableCopy = legacyMix.mutableCopy() as? AVMutableAudioMix {
+                let normGain: Float = (project.normalizeAudio && !normalizationPlan.isIdentity)
+                    ? normalizationPlan.linearGain
+                    : 1.0
+                let trackIndexByID = Dictionary(
+                    uniqueKeysWithValues: sourceAudioTracks.enumerated().map { ($1.trackID, $0) }
+                )
+                mutableCopy.inputParameters = mutableCopy.inputParameters.enumerated().map { fallbackIdx, params in
+                    let idx = trackIndexByID[params.trackID] ?? fallbackIdx
+                    let trackVol = project.audioTracks.first { $0.id == idx }?.effectiveVolume ?? 1.0
+                    if trackVol <= 0 {
+                        // Replace with fresh parameters so any ducking ramps or post-mix gain taps
+                        // on the legacy track cannot unmute a muted track.
+                        let muted = AVMutableAudioMixInputParameters()
+                        muted.trackID = params.trackID
+                        muted.audioTimePitchAlgorithm = params.audioTimePitchAlgorithm
+                        muted.setVolume(0, at: .zero)
+                        return muted
+                    }
+                    guard let copy = params.mutableCopy() as? AVMutableAudioMixInputParameters else { return params }
+                    let multiplier = trackVol * normGain
+                    if abs(multiplier - 1.0) > 1e-4 {
+                        var startVol: Float = 1.0
+                        var endVol: Float = 1.0
+                        var range: CMTimeRange = .invalid
+                        let hasFlatConstantVolume = copy.getVolumeRamp(
+                            for: .zero,
+                            startVolume: &startVol,
+                            endVolume: &endVol,
+                            timeRange: &range
+                        ) && !range.duration.isNumeric && abs(startVol - endVol) < 1e-4
+
+                        if copy.audioTapProcessor == nil, hasFlatConstantVolume, multiplier < 1.0 {
+                            copy.setVolume(min(1.0, max(0.0, startVol * multiplier)), at: .zero)
+                        } else if let existingTap = copy.audioTapProcessor,
+                                  let existingGain = AudioMixHelper.postMixGain(of: existingTap),
+                                  let combinedTap = AudioGainTap.makeTap(gain: existingGain * multiplier) {
+                            copy.audioTapProcessor = combinedTap
+                        } else if copy.audioTapProcessor == nil,
+                                  let tap = AudioGainTap.makeTap(gain: multiplier) {
+                            copy.audioTapProcessor = tap
+                        } else {
+                            let scaled = min(1.0, max(0.0, (hasFlatConstantVolume ? startVol : 1.0) * multiplier))
+                            copy.setVolume(scaled, at: .zero)
+                        }
+                    }
+                    return copy
+                }
+                combined = mutableCopy
+            } else {
+                combined = legacyMix
             }
+            playerItem.audioMix = AudioMixHelper.applyingAudioTimePitchAlgorithm(
+                targetAlgorithm,
+                to: combined
+            )
             return
         }
+
+        guard hasPerTrackOverrides else {
+            playerItem.audioMix = nil
+            return
+        }
+
         let mix = AVMutableAudioMix()
         mix.inputParameters = sourceAudioTracks.enumerated().map { index, track in
             let parameters = AVMutableAudioMixInputParameters(track: track)
+            parameters.audioTimePitchAlgorithm = targetAlgorithm
             let volume = project.audioTracks.first { $0.id == index }?.effectiveVolume ?? 1
             if !normalizationPlan.isIdentity, volume > 0,
                let tap = AudioGainTap.makeTap(gain: volume * normalizationPlan.linearGain) {
@@ -3871,15 +3936,23 @@ final class EditorCoordinator {
             || !project.freezeFrameSegments.isEmpty
             || project.audioMix != .default
         if usesLegacyTimelineFeatures && hasTimelineEdits(for: project) {
+            let mergedSpeeds = CompositorExporter.mergedForkSpeedSegments(for: project)
+            let mutedSourceRanges: [ClosedRange<TimeInterval>] = project.effectSegments.speedSegments.compactMap { segment in
+                guard case .speed(let payload) = segment.payload, payload.muteAudio else { return nil }
+                return segment.startTime...segment.endTime
+            }
             return try await CutExporter.exportMP4(
                 source: project.sourceVideoURL,
                 trimRegions: project.trimRegions,
                 quality: quality,
                 destination: destination,
                 codec: codec,
-                speedSegments: project.speedSegments,
+                speedSegments: mergedSpeeds,
                 freezeFrameSegments: project.freezeFrameSegments,
                 audioMix: project.audioMix,
+                trackMix: project.audioTracks,
+                normalizeAudio: project.normalizeAudio,
+                mutedSourceRanges: mutedSourceRanges,
                 progress: progress,
                 status: status
             )

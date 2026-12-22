@@ -177,4 +177,65 @@ final class EditorAudioNormalizationTests: XCTestCase {
         XCTAssertTrue(reopened.saveCurrentProjectInPlace())
         XCTAssertFalse(try CapsoProjectBundle.loadBundle(at: bundle).project.normalizeAudio)
     }
+
+    func testCombinedLegacyAndPerTrackPreviewMixPreservesBoth() async throws {
+        let dualFixture = try await DualAudioFixture.make(audioTrackCount: 2, durationSeconds: 2, audio: { @Sendable trackIndex, time in
+            let freq: Double = trackIndex == 0 ? 440 : 880
+            return Float(0.25 * sin(2 * .pi * freq * time))
+        })
+        let dualURL = directory.appendingPathComponent("dual.mov")
+        try FileManager.default.moveItem(at: dualFixture, to: dualURL)
+
+        let coordinator = EditorCoordinator(
+            project: RecordingProject(
+                sourceVideoURL: dualURL,
+                showsCursor: false,
+                videoDuration: 2,
+                videoSize: CGSize(width: 160, height: 120),
+                recordingAreaSize: CGSize(width: 160, height: 120),
+                backgroundStyle: BackgroundStyle(enabled: false),
+                audioTracks: [
+                    AudioTrackMix(id: 0, label: "System Audio"),
+                    AudioTrackMix(id: 1, label: "Microphone"),
+                ],
+                createdAt: Date(timeIntervalSince1970: 1_700_000_000)
+            ),
+            outputFormat: .mp4
+        )
+        defer { coordinator.closeEditor() }
+
+        func volume(atTrack index: Int) -> Float? {
+            guard let params = coordinator.playerItem.audioMix?.inputParameters,
+                  index < params.count else { return nil }
+            var vol: Float = -1
+            guard params[index].getVolumeRamp(for: .zero, startVolume: &vol, endVolume: nil, timeRange: nil) else {
+                return nil
+            }
+            return vol
+        }
+
+        // Order 1: legacy AudioMixSettings first, then per-track mute.
+        coordinator.project.audioMix.systemMuted = true
+        await coordinator.waitForAudioMixReady()
+        XCTAssertEqual(try XCTUnwrap(volume(atTrack: 0)), 0.0, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(volume(atTrack: 1)), 1.0, accuracy: 0.001)
+
+        coordinator.setAudioTrackMuted(id: 1, isMuted: true)
+        XCTAssertEqual(try XCTUnwrap(volume(atTrack: 0)), 0.0, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(volume(atTrack: 1)), 0.0, accuracy: 0.001)
+
+        // Order 2: update legacy volume while per-track volume/mute is already active.
+        coordinator.project.audioMix.systemMuted = false
+        coordinator.project.audioMix.systemVolume = 0.8
+        coordinator.setAudioTrackVolume(id: 0, volume: 0.5)
+        await coordinator.waitForAudioMixReady()
+        XCTAssertEqual(try XCTUnwrap(volume(atTrack: 0)), 0.4, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(volume(atTrack: 1)), 0.0, accuracy: 0.001)
+
+        // Reset legacy audioMix back to default: per-track mix must remain active.
+        coordinator.project.audioMix.systemVolume = 1.0
+        await coordinator.waitForAudioMixReady()
+        XCTAssertEqual(try XCTUnwrap(volume(atTrack: 0)), 0.5, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(volume(atTrack: 1)), 0.0, accuracy: 0.001)
+    }
 }

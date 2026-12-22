@@ -271,4 +271,61 @@ struct AudioNormalizationExportTests {
         #expect(during < -55, "Audio inside muted speed segment must be silent, got \(during)")
         #expect(after > -20, "Audio after muted speed segment must stay audible, got \(after)")
     }
+
+    @Test("Legacy CutExporter preserves per-track audio mix and Normalize Audio")
+    func legacyCutExporterPreservesPerTrackMixAndNormalization() async throws {
+        let source = try await DualAudioFixture.make(audioTrackCount: 2, durationSeconds: 2, audio: { track, time in
+            Self.sine(time, level: track == 0 ? -28 : -8)
+        })
+        defer { try? FileManager.default.removeItem(at: source) }
+
+        let mix = [
+            AudioTrackMix(id: 0, label: "System Audio", volume: 1.0, isMuted: false),
+            AudioTrackMix(id: 1, label: "Microphone", volume: 1.0, isMuted: true),
+        ]
+        let dest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-legacy-cut-mix-\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: dest) }
+
+        _ = try await CutExporter.exportMP4(
+            source: source,
+            trimRegions: [],
+            quality: .maximum,
+            destination: dest,
+            codec: .h264,
+            speedSegments: [],
+            freezeFrameSegments: [],
+            audioMix: AudioMixSettings(systemVolume: 1.0, systemMuted: false, microphoneVolume: 0.9, microphoneMuted: false),
+            trackMix: mix,
+            normalizeAudio: true
+        )
+
+        let levelAfter = level(try await samples(of: dest), from: 0.2, to: 1.6)
+        #expect(abs(levelAfter + 16) < 1.5, "Expected -16 dBFS normalized output with track 1 muted; got \(levelAfter) dBFS")
+    }
+
+    @Test("Merged fork speed segments preserve both legacy and effect speed intervals with legacy precedence")
+    func mergedForkSpeedSegmentsCombineBothRepresentations() {
+        var project = RecordingProject(
+            sourceVideoURL: URL(fileURLWithPath: "/tmp/nonexistent.mov"),
+            videoDuration: 10,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120)
+        )
+        project.speedSegments = [
+            SpeedSegment(startTime: 1.0, endTime: 3.0, rate: 2.0, preservesPitch: false),
+        ]
+        project.effectSegments = [
+            // Partially overlaps legacy [1, 3] -> only [3, 4] should remain from this effect.
+            RecordingEffectSegment(startTime: 2.0, endTime: 4.0, payload: .speed(SpeedEffectPayload(rate: 4.0))),
+            // Disjoint interval [6, 8] -> fully preserved.
+            RecordingEffectSegment(startTime: 6.0, endTime: 8.0, payload: .speed(SpeedEffectPayload(rate: 1.5))),
+        ]
+
+        let merged = CompositorExporter.mergedForkSpeedSegments(for: project)
+        #expect(merged.count == 3)
+        #expect(merged[0].startTime == 1.0 && merged[0].endTime == 3.0 && merged[0].rate == 2.0 && !merged[0].preservesPitch)
+        #expect(merged[1].startTime == 3.0 && merged[1].endTime == 4.0 && merged[1].rate == 4.0 && merged[1].preservesPitch)
+        #expect(merged[2].startTime == 6.0 && merged[2].endTime == 8.0 && merged[2].rate == 1.5 && merged[2].preservesPitch)
+    }
 }

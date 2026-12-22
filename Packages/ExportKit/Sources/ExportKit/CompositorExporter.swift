@@ -130,7 +130,7 @@ public enum CompositorExporter {
 
         let asset = AVURLAsset(url: source)
         let trimRegions = applyTrimRegions ? project.trimRegions : []
-        let speedSegments = applyTrimRegions ? resolvedForkSpeedSegments(for: project) : []
+        let speedSegments = applyTrimRegions ? mergedForkSpeedSegments(for: project) : []
         let mutedSourceRanges: [ClosedRange<TimeInterval>] = applyTrimRegions
             ? project.effectSegments.speedSegments.compactMap { segment in
                 guard case .speed(let payload) = segment.payload, payload.muteAudio else { return nil }
@@ -355,7 +355,7 @@ public enum CompositorExporter {
 
         let asset = AVURLAsset(url: source)
         let trimRegions = applyTrimRegions ? project.trimRegions : []
-        let speedSegments = applyTrimRegions ? resolvedForkSpeedSegments(for: project) : []
+        let speedSegments = applyTrimRegions ? mergedForkSpeedSegments(for: project) : []
         let freezeSegments = applyTrimRegions ? project.freezeFrameSegments : []
 
         let built = try await ExportCompositionBuilder.build(
@@ -622,11 +622,9 @@ public enum CompositorExporter {
         )
     }
 
-    private static func resolvedForkSpeedSegments(for project: RecordingProject) -> [SpeedSegment] {
-        if !project.speedSegments.isEmpty {
-            return project.speedSegments
-        }
-        return project.effectSegments.speedSegments.compactMap { segment in
+    public static func mergedForkSpeedSegments(for project: RecordingProject) -> [SpeedSegment] {
+        let legacy = project.speedSegments.sorted { $0.startTime < $1.startTime }
+        let effectSpeeds: [SpeedSegment] = project.effectSegments.speedSegments.compactMap { segment in
             guard case .speed(let payload) = segment.payload else { return nil }
             return SpeedSegment(
                 id: segment.id,
@@ -636,6 +634,42 @@ public enum CompositorExporter {
                 preservesPitch: true
             )
         }
+        guard !legacy.isEmpty else { return effectSpeeds }
+        guard !effectSpeeds.isEmpty else { return legacy }
+
+        // Legacy SpeedSegments take precedence wherever they overlap effect-based speed
+        // segments (matching live playback's `applyPlaybackSpeed` precedence), while
+        // non-overlapping portions of effect-based speed segments are kept intact.
+        var merged = legacy
+        for effect in effectSpeeds {
+            var remaining: [(start: TimeInterval, end: TimeInterval)] = [(effect.startTime, effect.endTime)]
+            for leg in legacy {
+                remaining = remaining.flatMap { interval -> [(start: TimeInterval, end: TimeInterval)] in
+                    if leg.endTime <= interval.start || leg.startTime >= interval.end {
+                        return [interval]
+                    }
+                    var pieces: [(start: TimeInterval, end: TimeInterval)] = []
+                    if leg.startTime > interval.start {
+                        pieces.append((interval.start, leg.startTime))
+                    }
+                    if leg.endTime < interval.end {
+                        pieces.append((leg.endTime, interval.end))
+                    }
+                    return pieces
+                }
+            }
+            for piece in remaining where piece.end - piece.start > 1e-4 {
+                merged.append(
+                    SpeedSegment(
+                        startTime: piece.start,
+                        endTime: piece.end,
+                        rate: effect.rate,
+                        preservesPitch: effect.preservesPitch
+                    )
+                )
+            }
+        }
+        return merged.sorted { $0.startTime < $1.startTime }
     }
 
     private static func buildVideoComposition(
