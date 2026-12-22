@@ -1,5 +1,6 @@
-import Foundation
 import CoreGraphics
+import Foundation
+import os
 
 public final class FreehandObject: AnnotationObject, @unchecked Sendable {
     /// Default minimum distance (in image pixels) between consecutive sampled
@@ -69,12 +70,20 @@ public final class FreehandObject: AnnotationObject, @unchecked Sendable {
         let path: CGPath
     }
 
+    private struct PathCacheState: @unchecked Sendable {
+        var incrementalState: IncrementalPathState?
+        var cachedFullPath: CGPath?
+        var cachedFullPathBounds: CGRect?
+        var cachedFullPathPointCount: Int = 0
+        var cachedStrokedPath: StrokedPathCache?
+    }
+
     public let id = ObjectID()
     public var style: StrokeStyle {
         didSet {
             if style.lineWidth != oldValue.lineWidth {
-                cacheLock.withLock {
-                    _cachedStrokedPath = nil
+                cacheLock.withLock { state in
+                    state.cachedStrokedPath = nil
                 }
             }
         }
@@ -87,13 +96,8 @@ public final class FreehandObject: AnnotationObject, @unchecked Sendable {
         }
     }
 
-    private let cacheLock = NSLock()
+    private let cacheLock = OSAllocatedUnfairLock(initialState: PathCacheState())
     private var isPerformingInternalPointMutation = false
-    private var _incrementalState: IncrementalPathState?
-    private var _cachedFullPath: CGPath?
-    private var _cachedFullPathBounds: CGRect?
-    private var _cachedFullPathPointCount: Int = 0
-    private var _cachedStrokedPath: StrokedPathCache?
 
     public init(points: [CGPoint] = [], style: StrokeStyle = StrokeStyle()) {
         self.points = points
@@ -121,20 +125,20 @@ public final class FreehandObject: AnnotationObject, @unchecked Sendable {
         isPerformingInternalPointMutation = false
         let padding = max(style.lineWidth, 1)
 
-        let changedPathBounds: CGRect = cacheLock.withLock {
+        let changedPathBounds: CGRect = cacheLock.withLock { state in
             let dirtyPathRect: CGRect
-            if let existing = _incrementalState, existing.pointCount == countBeforeAppend {
+            if let existing = state.incrementalState, existing.pointCount == countBeforeAppend {
                 dirtyPathRect = Self.appendLatestPoint(in: points, to: existing)
             } else {
                 let rebuilt = Self.buildIncrementalState(from: points)
-                _incrementalState = rebuilt
+                state.incrementalState = rebuilt
                 dirtyPathRect = rebuilt.totalPathBounds
             }
 
-            _cachedFullPath = nil
-            _cachedFullPathBounds = nil
-            _cachedFullPathPointCount = 0
-            _cachedStrokedPath = nil
+            state.cachedFullPath = nil
+            state.cachedFullPathBounds = nil
+            state.cachedFullPathPointCount = 0
+            state.cachedStrokedPath = nil
             return dirtyPathRect
         }
 
@@ -169,35 +173,35 @@ public final class FreehandObject: AnnotationObject, @unchecked Sendable {
 
     /// Invalidate cached smoothed path and hit-test stroked path after external point mutations.
     public func invalidateCache() {
-        cacheLock.withLock {
-            _incrementalState = nil
-            _cachedFullPath = nil
-            _cachedFullPathBounds = nil
-            _cachedFullPathPointCount = 0
-            _cachedStrokedPath = nil
+        cacheLock.withLock { state in
+            state.incrementalState = nil
+            state.cachedFullPath = nil
+            state.cachedFullPathBounds = nil
+            state.cachedFullPathPointCount = 0
+            state.cachedStrokedPath = nil
         }
     }
 
     internal var smoothPath: CGPath {
         let snapshotPoints = points
-        return cacheLock.withLock {
-            smoothPathLocked(for: snapshotPoints)
+        return cacheLock.withLockUnchecked { state in
+            Self.smoothPathLocked(for: snapshotPoints, state: &state)
         }
     }
 
     internal var cachedStrokedPathRef: CGPath? {
-        cacheLock.withLock { _cachedStrokedPath?.path }
+        cacheLock.withLockUnchecked { $0.cachedStrokedPath?.path }
     }
 
     public var bounds: CGRect {
         let snapshotPoints = points
         let lineWidth = style.lineWidth
-        let pathBounds: CGRect = cacheLock.withLock {
-            if let cachedBounds = _cachedFullPathBounds, _cachedFullPathPointCount == snapshotPoints.count {
+        let pathBounds: CGRect = cacheLock.withLock { state in
+            if let cachedBounds = state.cachedFullPathBounds, state.cachedFullPathPointCount == snapshotPoints.count {
                 return cachedBounds
             }
-            let state = ensureIncrementalStateLocked(for: snapshotPoints)
-            return state.totalPathBounds
+            let inc = Self.ensureIncrementalStateLocked(for: snapshotPoints, state: &state)
+            return inc.totalPathBounds
         }
         return pathBounds.insetBy(dx: -lineWidth, dy: -lineWidth)
     }
@@ -206,20 +210,20 @@ public final class FreehandObject: AnnotationObject, @unchecked Sendable {
         guard bounds.insetBy(dx: -threshold, dy: -threshold).contains(point) else { return false }
         let snapshotPoints = points
         let strokeWidth = style.lineWidth + threshold * 2
-        let strokedPath: CGPath = cacheLock.withLock {
-            if let cached = _cachedStrokedPath,
+        let strokedPath: CGPath = cacheLock.withLockUnchecked { state in
+            if let cached = state.cachedStrokedPath,
                cached.strokeWidth == strokeWidth,
-               (_cachedFullPathPointCount == snapshotPoints.count || _incrementalState?.pointCount == snapshotPoints.count) {
+               (state.cachedFullPathPointCount == snapshotPoints.count || state.incrementalState?.pointCount == snapshotPoints.count) {
                 return cached.path
             }
-            let basePath = smoothPathLocked(for: snapshotPoints)
+            let basePath = Self.smoothPathLocked(for: snapshotPoints, state: &state)
             let stroked = basePath.copy(
                 strokingWithWidth: strokeWidth,
                 lineCap: .round,
                 lineJoin: .round,
                 miterLimit: 0
             )
-            _cachedStrokedPath = StrokedPathCache(strokeWidth: strokeWidth, path: stroked)
+            state.cachedStrokedPath = StrokedPathCache(strokeWidth: strokeWidth, path: stroked)
             return stroked
         }
         return strokedPath.contains(point)
@@ -234,13 +238,13 @@ public final class FreehandObject: AnnotationObject, @unchecked Sendable {
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
 
-        cacheLock.withLock {
-            if let fullPath = _cachedFullPath, _cachedFullPathPointCount == snapshotPoints.count {
+        cacheLock.withLockUnchecked { state in
+            if let fullPath = state.cachedFullPath, state.cachedFullPathPointCount == snapshotPoints.count {
                 ctx.addPath(fullPath)
             } else {
-                let state = ensureIncrementalStateLocked(for: snapshotPoints)
-                ctx.addPath(state.committedPath)
-                switch state.tailSegment {
+                let inc = Self.ensureIncrementalStateLocked(for: snapshotPoints, state: &state)
+                ctx.addPath(inc.committedPath)
+                switch inc.tailSegment {
                 case let .line(_, to):
                     ctx.addLine(to: to)
                 case let .cubic(_, segment):
@@ -266,53 +270,53 @@ public final class FreehandObject: AnnotationObject, @unchecked Sendable {
         }
         isPerformingInternalPointMutation = false
 
-        cacheLock.withLock {
+        cacheLock.withLock { state in
             var transform = CGAffineTransform(translationX: delta.width, y: delta.height)
 
-            if let state = _incrementalState, state.pointCount == countBefore,
-               let translatedCommitted = state.committedPath.mutableCopy(using: &transform) {
-                state.committedPath = translatedCommitted
-                if !state.committedBounds.isNull {
-                    state.committedBounds = state.committedBounds.offsetBy(dx: delta.width, dy: delta.height)
+            if let inc = state.incrementalState, inc.pointCount == countBefore,
+               let translatedCommitted = inc.committedPath.mutableCopy(using: &transform) {
+                inc.committedPath = translatedCommitted
+                if !inc.committedBounds.isNull {
+                    inc.committedBounds = inc.committedBounds.offsetBy(dx: delta.width, dy: delta.height)
                 }
-                state.tailSegment = state.tailSegment?.translated(by: delta)
-                if !state.tailBounds.isNull {
-                    state.tailBounds = state.tailBounds.offsetBy(dx: delta.width, dy: delta.height)
+                inc.tailSegment = inc.tailSegment?.translated(by: delta)
+                if !inc.tailBounds.isNull {
+                    inc.tailBounds = inc.tailBounds.offsetBy(dx: delta.width, dy: delta.height)
                 }
             } else {
-                _incrementalState = nil
+                state.incrementalState = nil
             }
 
-            if let fullPath = _cachedFullPath, _cachedFullPathPointCount == countBefore,
+            if let fullPath = state.cachedFullPath, state.cachedFullPathPointCount == countBefore,
                let translatedFull = fullPath.copy(using: &transform) {
-                _cachedFullPath = translatedFull
-                if let cachedBounds = _cachedFullPathBounds, !cachedBounds.isNull {
-                    _cachedFullPathBounds = cachedBounds.offsetBy(dx: delta.width, dy: delta.height)
+                state.cachedFullPath = translatedFull
+                if let cachedBounds = state.cachedFullPathBounds, !cachedBounds.isNull {
+                    state.cachedFullPathBounds = cachedBounds.offsetBy(dx: delta.width, dy: delta.height)
                 }
             } else {
-                _cachedFullPath = nil
-                _cachedFullPathBounds = nil
-                _cachedFullPathPointCount = 0
+                state.cachedFullPath = nil
+                state.cachedFullPathBounds = nil
+                state.cachedFullPathPointCount = 0
             }
 
-            if let stroked = _cachedStrokedPath,
+            if let stroked = state.cachedStrokedPath,
                let translatedStroked = stroked.path.copy(using: &transform) {
-                _cachedStrokedPath = StrokedPathCache(
+                state.cachedStrokedPath = StrokedPathCache(
                     strokeWidth: stroked.strokeWidth,
                     path: translatedStroked
                 )
             } else {
-                _cachedStrokedPath = nil
+                state.cachedStrokedPath = nil
             }
         }
     }
 
     public func copy() -> any AnnotationObject {
         let snapshotPoints = points
-        let snapshot: (path: CGPath, bounds: CGRect)? = cacheLock.withLock {
-            guard let fullPath = _cachedFullPath,
-                  let fullBounds = _cachedFullPathBounds,
-                  _cachedFullPathPointCount == snapshotPoints.count else {
+        let snapshot: (path: CGPath, bounds: CGRect)? = cacheLock.withLockUnchecked { state in
+            guard let fullPath = state.cachedFullPath,
+                  let fullBounds = state.cachedFullPathBounds,
+                  state.cachedFullPathPointCount == snapshotPoints.count else {
                 return nil
             }
             return (fullPath, fullBounds)
@@ -331,29 +335,35 @@ public final class FreehandObject: AnnotationObject, @unchecked Sendable {
     // MARK: - Private Incremental Path Helpers
 
     private func seedImmutablePathCache(path: CGPath, pathBounds: CGRect, pointCount: Int) {
-        cacheLock.withLock {
-            _cachedFullPath = path
-            _cachedFullPathBounds = pathBounds
-            _cachedFullPathPointCount = pointCount
+        cacheLock.withLockUnchecked { state in
+            state.cachedFullPath = path
+            state.cachedFullPathBounds = pathBounds
+            state.cachedFullPathPointCount = pointCount
         }
     }
 
-    private func ensureIncrementalStateLocked(for points: [CGPoint]) -> IncrementalPathState {
-        if let existing = _incrementalState, existing.pointCount == points.count {
+    private static func ensureIncrementalStateLocked(
+        for points: [CGPoint],
+        state: inout PathCacheState
+    ) -> IncrementalPathState {
+        if let existing = state.incrementalState, existing.pointCount == points.count {
             return existing
         }
-        let built = Self.buildIncrementalState(from: points)
-        _incrementalState = built
+        let built = buildIncrementalState(from: points)
+        state.incrementalState = built
         return built
     }
 
-    private func smoothPathLocked(for points: [CGPoint]) -> CGPath {
-        if let full = _cachedFullPath, _cachedFullPathPointCount == points.count {
+    private static func smoothPathLocked(
+        for points: [CGPoint],
+        state: inout PathCacheState
+    ) -> CGPath {
+        if let full = state.cachedFullPath, state.cachedFullPathPointCount == points.count {
             return full
         }
-        let state = ensureIncrementalStateLocked(for: points)
-        let mutable = state.committedPath.mutableCopy() ?? CGMutablePath()
-        switch state.tailSegment {
+        let inc = ensureIncrementalStateLocked(for: points, state: &state)
+        let mutable = inc.committedPath.mutableCopy() ?? CGMutablePath()
+        switch inc.tailSegment {
         case let .line(_, to):
             mutable.addLine(to: to)
         case let .cubic(_, segment):
@@ -362,9 +372,9 @@ public final class FreehandObject: AnnotationObject, @unchecked Sendable {
             break
         }
         let immutable = mutable.copy() ?? mutable
-        _cachedFullPath = immutable
-        _cachedFullPathBounds = state.totalPathBounds
-        _cachedFullPathPointCount = points.count
+        state.cachedFullPath = immutable
+        state.cachedFullPathBounds = inc.totalPathBounds
+        state.cachedFullPathPointCount = points.count
         return immutable
     }
 
@@ -402,14 +412,24 @@ public final class FreehandObject: AnnotationObject, @unchecked Sendable {
             )
         }
 
+        var minX = points[0].x
+        var maxX = points[0].x
+        var minY = points[0].y
+        var maxY = points[0].y
         for i in 1..<(count - 1) {
             let segment = BezierSmoothing.cubicSegment(in: points, at: i)
             committedPath.addCurve(to: segment.end, control1: segment.control1, control2: segment.control2)
+            let sb = BezierSmoothing.segmentBounds(from: points[i - 1], segment: segment)
+            if sb.minX < minX { minX = sb.minX }
+            if sb.maxX > maxX { maxX = sb.maxX }
+            if sb.minY < minY { minY = sb.minY }
+            if sb.maxY > maxY { maxY = sb.maxY }
         }
+        let committedBounds = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
         let tail = BezierSmoothing.cubicSegment(in: points, at: count - 1)
         return IncrementalPathState(
             committedPath: committedPath,
-            committedBounds: committedPath.boundingBoxOfPath,
+            committedBounds: committedBounds,
             tailSegment: .cubic(from: points[count - 2], segment: tail),
             tailBounds: BezierSmoothing.segmentBounds(from: points[count - 2], segment: tail),
             pointCount: count

@@ -8,6 +8,7 @@ import CoreGraphics
 public final class SpotlightObject: AnnotationObject, @unchecked Sendable {
     public static let dimOpacity: CGFloat = 0.55
     public static let cornerRadius: CGFloat = 8
+    private static let dimColor = CGColor(gray: 0, alpha: dimOpacity)
 
     public let id = ObjectID()
     public var style: StrokeStyle
@@ -39,8 +40,14 @@ public final class SpotlightObject: AnnotationObject, @unchecked Sendable {
     /// Restricts drawing and hole overlap detection to `canvas ∩ clip` while preserving
     /// transparency-layer `.clear` semantics whenever multiple visible holes overlap.
     public static func renderDim(for objects: [any AnnotationObject], extra: CGRect? = nil, canvas: CGRect, in ctx: CGContext) {
-        let holes = objects.compactMap { ($0 as? SpotlightObject)?.rect } + (extra.map { [$0] } ?? [])
-        guard !holes.isEmpty else { return }
+        var hasSpotlights = extra != nil
+        if !hasSpotlights {
+            for object in objects where object is SpotlightObject {
+                hasSpotlights = true
+                break
+            }
+        }
+        guard hasSpotlights else { return }
 
         let clipBounds = ctx.boundingBoxOfClipPath
         let drawRect: CGRect
@@ -53,23 +60,89 @@ public final class SpotlightObject: AnnotationObject, @unchecked Sendable {
         }
         guard !drawRect.isNull, !drawRect.isEmpty else { return }
 
-        let visibleHoles = holes.filter { $0.intersects(drawRect) }
+        var visibleHoles: [CGRect] = []
+        for object in objects {
+            if let spot = object as? SpotlightObject, spot.rect.intersects(drawRect) {
+                visibleHoles.append(spot.rect)
+            }
+        }
+        if let extra, extra.intersects(drawRect) {
+            visibleHoles.append(extra)
+        }
 
         ctx.saveGState()
-        ctx.setFillColor(CGColor(gray: 0, alpha: dimOpacity))
+        ctx.setFillColor(Self.dimColor)
         if visibleHoles.isEmpty {
             ctx.fill(drawRect)
         } else if hasOverlappingHoles(visibleHoles) {
             ctx.clip(to: drawRect)
-            ctx.beginTransparencyLayer(in: drawRect, auxiliaryInfo: nil)
-            ctx.fill(drawRect)
-            ctx.setBlendMode(.clear)
-            for hole in visibleHoles {
-                let r = min(cornerRadius, hole.width / 2, hole.height / 2)
-                ctx.addPath(CGPath(roundedRect: hole, cornerWidth: r, cornerHeight: r, transform: nil))
-                ctx.fillPath()
+            var rawUnion = visibleHoles[0]
+            for i in 1..<visibleHoles.count {
+                rawUnion = rawUnion.union(visibleHoles[i])
             }
-            ctx.endTransparencyLayer()
+            let layerRect = rawUnion.integral.intersection(drawRect)
+            let drawArea = drawRect.width * drawRect.height
+            let layerArea = layerRect.width * layerRect.height
+
+            if !layerRect.isEmpty && layerArea < drawArea * 0.75 {
+                // Fill the 4 outer non-hole bands directly without allocating a full-canvas
+                // offscreen transparency layer, scoping the layer strictly to `layerRect`.
+                if layerRect.minY > drawRect.minY {
+                    ctx.fill(CGRect(
+                        x: drawRect.minX,
+                        y: drawRect.minY,
+                        width: drawRect.width,
+                        height: layerRect.minY - drawRect.minY
+                    ))
+                }
+                if layerRect.maxY < drawRect.maxY {
+                    ctx.fill(CGRect(
+                        x: drawRect.minX,
+                        y: layerRect.maxY,
+                        width: drawRect.width,
+                        height: drawRect.maxY - layerRect.maxY
+                    ))
+                }
+                if layerRect.minX > drawRect.minX {
+                    ctx.fill(CGRect(
+                        x: drawRect.minX,
+                        y: layerRect.minY,
+                        width: layerRect.minX - drawRect.minX,
+                        height: layerRect.height
+                    ))
+                }
+                if layerRect.maxX < drawRect.maxX {
+                    ctx.fill(CGRect(
+                        x: layerRect.maxX,
+                        y: layerRect.minY,
+                        width: drawRect.maxX - layerRect.maxX,
+                        height: layerRect.height
+                    ))
+                }
+
+                ctx.saveGState()
+                ctx.clip(to: layerRect)
+                ctx.beginTransparencyLayer(in: layerRect, auxiliaryInfo: nil)
+                ctx.fill(layerRect)
+                ctx.setBlendMode(.clear)
+                for hole in visibleHoles {
+                    let r = min(cornerRadius, hole.width / 2, hole.height / 2)
+                    ctx.addPath(CGPath(roundedRect: hole, cornerWidth: r, cornerHeight: r, transform: nil))
+                    ctx.fillPath()
+                }
+                ctx.endTransparencyLayer()
+                ctx.restoreGState()
+            } else {
+                ctx.beginTransparencyLayer(in: drawRect, auxiliaryInfo: nil)
+                ctx.fill(drawRect)
+                ctx.setBlendMode(.clear)
+                for hole in visibleHoles {
+                    let r = min(cornerRadius, hole.width / 2, hole.height / 2)
+                    ctx.addPath(CGPath(roundedRect: hole, cornerWidth: r, cornerHeight: r, transform: nil))
+                    ctx.fillPath()
+                }
+                ctx.endTransparencyLayer()
+            }
         } else {
             ctx.clip(to: drawRect)
             let path = CGMutablePath()

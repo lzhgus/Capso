@@ -1,10 +1,23 @@
-import Foundation
-import CoreGraphics
 import AppKit
+import CoreGraphics
+import Foundation
+import os
 import SharedKit
 
 public final class TextObject: AnnotationObject, @unchecked Sendable {
     private static let glyphTraceStrokeWidth: CGFloat = 3.0
+
+    private struct FontCacheKey: Hashable {
+        let name: String
+        let sizeBits: UInt64
+    }
+
+    private struct FontBox: @unchecked Sendable {
+        let font: NSFont
+    }
+
+    private static let fontCache = OSAllocatedUnfairLock(initialState: [FontCacheKey: FontBox]())
+    private static let maxFontCacheEntries = 64
 
     private struct IntrinsicSizeCache {
         let text: String
@@ -24,8 +37,7 @@ public final class TextObject: AnnotationObject, @unchecked Sendable {
     public var outlineColor: AnnotationColor?
     public var glyphStrokeColor: AnnotationColor?
 
-    private let sizeCacheLock = NSLock()
-    private var cachedIntrinsicSize: IntrinsicSizeCache?
+    private let sizeCacheLock = OSAllocatedUnfairLock<IntrinsicSizeCache?>(initialState: nil)
 
     public init(
         text: String,
@@ -49,24 +61,36 @@ public final class TextObject: AnnotationObject, @unchecked Sendable {
         self.style = style
     }
 
-    private func resolvedFont(name: String, size: CGFloat) -> NSFont {
-        NSFont(name: name, size: size) ?? NSFont.safeSystemFont(ofSize: size, weight: .medium)
+    private static func resolvedFont(name: String, size: CGFloat) -> NSFont {
+        let key = FontCacheKey(name: name, sizeBits: Double(size).bitPattern)
+        if let box = fontCache.withLock({ $0[key] }) {
+            return box.font
+        }
+        let font = NSFont(name: name, size: size) ?? NSFont.safeSystemFont(ofSize: size, weight: .medium)
+        let box = FontBox(font: font)
+        fontCache.withLock { cache in
+            if cache.count >= maxFontCacheEntries {
+                cache.removeAll(keepingCapacity: true)
+            }
+            cache[key] = box
+        }
+        return font
     }
 
     private func intrinsicTextSize() -> CGSize {
         let currentText = text
         let currentFontName = fontName
         let currentFontSize = fontSize
-        if let cached = sizeCacheLock.withLock({ cachedIntrinsicSize }),
+        if let cached = sizeCacheLock.withLock({ $0 }),
            cached.text == currentText,
            cached.fontName == currentFontName,
            cached.fontSize == currentFontSize {
             return cached.size
         }
-        let font = resolvedFont(name: currentFontName, size: currentFontSize)
+        let font = Self.resolvedFont(name: currentFontName, size: currentFontSize)
         let size = (currentText as NSString).size(withAttributes: [.font: font])
-        sizeCacheLock.withLock {
-            cachedIntrinsicSize = IntrinsicSizeCache(
+        sizeCacheLock.withLock { cache in
+            cache = IntrinsicSizeCache(
                 text: currentText,
                 fontName: currentFontName,
                 fontSize: currentFontSize,
@@ -77,10 +101,13 @@ public final class TextObject: AnnotationObject, @unchecked Sendable {
     }
 
     private var fillAttributes: [NSAttributedString.Key: Any] {
-        let font = resolvedFont(name: fontName, size: fontSize)
+        let font = Self.resolvedFont(name: fontName, size: fontSize)
+        let fgColor = style.opacity == 1
+            ? style.color.nsColor
+            : style.color.nsColor.withAlphaComponent(style.opacity)
         return [
             .font: font,
-            .foregroundColor: style.color.nsColor.withAlphaComponent(style.opacity),
+            .foregroundColor: fgColor,
         ]
     }
 
@@ -116,25 +143,31 @@ public final class TextObject: AnnotationObject, @unchecked Sendable {
     }
 
     public func render(in ctx: CGContext) {
-        let fillAttrs = fillAttributes
-        let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: true)
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = nsCtx
         if fillColor != nil || outlineColor != nil {
             let textRect = boxSize.map { CGRect(origin: origin, size: $0) }
                 ?? CGRect(origin: origin, size: intrinsicTextSize())
             let bgRect = textRect.insetBy(dx: -effectPadding, dy: -effectPadding)
-            let path = NSBezierPath(roundedRect: bgRect, xRadius: 4, yRadius: 4)
+            let radius = min(4, bgRect.width / 2, bgRect.height / 2)
+            let path = CGPath(roundedRect: bgRect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+            ctx.saveGState()
             if let fillColor {
-                fillColor.nsColor.withAlphaComponent(0.5).setFill()
-                path.fill()
+                ctx.setFillColor(fillColor.cgColor.copy(alpha: 0.5) ?? fillColor.cgColor)
+                ctx.addPath(path)
+                ctx.fillPath()
             }
             if let outlineColor {
-                outlineColor.nsColor.setStroke()
-                path.lineWidth = 2
-                path.stroke()
+                ctx.setStrokeColor(outlineColor.cgColor)
+                ctx.setLineWidth(2)
+                ctx.addPath(path)
+                ctx.strokePath()
             }
+            ctx.restoreGState()
         }
+
+        let fillAttrs = fillAttributes
+        let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: true)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = nsCtx
         if let glyphStrokeColor {
             var traceAttrs = fillAttrs
             traceAttrs[.strokeColor] = glyphStrokeColor.nsColor

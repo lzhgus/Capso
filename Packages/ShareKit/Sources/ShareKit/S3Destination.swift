@@ -3,6 +3,7 @@ import SharedKit
 
 public actor S3Destination: ShareDestination {
     private let config: ShareConfig
+    private let parsedEndpoint: S3CompatibleHTTP.ParsedEndpoint?
     private let accessKey: String
     private let secretKey: String
     private let session: URLSession
@@ -16,6 +17,7 @@ public actor S3Destination: ShareDestination {
         networkPolicy: NetworkPolicy = .process
     ) {
         self.config = config
+        self.parsedEndpoint = config.endpoint.flatMap { S3CompatibleHTTP.parseEndpoint($0) }
         self.accessKey = accessKey
         self.secretKey = secretKey
         self.session = session ?? ShareHTTP.defaultSession
@@ -32,7 +34,7 @@ public actor S3Destination: ShareDestination {
             bucket: config.bucket,
             objectKey: objectKey,
             region: config.region,
-            endpoint: config.endpoint
+            parsedEndpoint: parsedEndpoint
         )
         try await S3CompatibleHTTP.putObject(
             file: file,
@@ -53,7 +55,7 @@ public actor S3Destination: ShareDestination {
             bucket: config.bucket,
             objectKey: objectKey,
             region: config.region,
-            endpoint: config.endpoint
+            parsedEndpoint: parsedEndpoint
         )
         try await S3CompatibleHTTP.deleteObject(
             target: target,

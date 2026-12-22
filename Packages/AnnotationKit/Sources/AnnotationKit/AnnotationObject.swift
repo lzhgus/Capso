@@ -124,13 +124,20 @@ public struct AnnotationColor: RawRepresentable, Codable, CaseIterable, Hashable
     ]
 
     public var cgColor: CGColor {
-        if let preset = Self.presetColors[rawValue] {
-            return preset
+        switch rawValue {
+        case "red": return Self.presetRed
+        case "orange": return Self.presetOrange
+        case "yellow": return Self.presetYellow
+        case "green": return Self.presetGreen
+        case "blue": return Self.presetBlue
+        case "purple": return Self.presetPurple
+        case "white": return Self.presetWhite
+        case "black": return Self.presetBlack
+        default: break
         }
 
-        let hex = rawValue.dropFirst()
-        guard let value = UInt32(hex, radix: 16) else {
-            return Self.presetColors[Self.black.rawValue]!
+        guard let value = Self.parseHexRGB(rawValue) else {
+            return Self.presetBlack
         }
 
         return CGColor(
@@ -155,21 +162,75 @@ public struct AnnotationColor: RawRepresentable, Codable, CaseIterable, Hashable
         )
     }
 
-    public var nsColor: NSColor { NSColor(cgColor: cgColor)! }
+    public var nsColor: NSColor {
+        switch rawValue {
+        case "red": return Self.presetNSRed
+        case "orange": return Self.presetNSOrange
+        case "yellow": return Self.presetNSYellow
+        case "green": return Self.presetNSGreen
+        case "blue": return Self.presetNSBlue
+        case "purple": return Self.presetNSPurple
+        case "white": return Self.presetNSWhite
+        case "black": return Self.presetNSBlack
+        default: return NSColor(cgColor: cgColor)!
+        }
+    }
 
     public var displayName: String {
         rawValue.hasPrefix("#") ? rawValue : rawValue.capitalized
     }
 
+    @inline(__always)
+    private static func parseHexRGB(_ raw: String) -> UInt32? {
+        let utf8 = raw.utf8
+        guard utf8.count == 7, utf8.first == 0x23 /* '#' */ else { return nil }
+        var acc: UInt32 = 0
+        var idx = utf8.index(after: utf8.startIndex)
+        while idx < utf8.endIndex {
+            let byte = utf8[idx]
+            let nibble: UInt32
+            if byte >= 0x30 && byte <= 0x39 {
+                nibble = UInt32(byte - 0x30)
+            } else if byte >= 0x41 && byte <= 0x46 {
+                nibble = UInt32(byte - 0x41 + 10)
+            } else if byte >= 0x61 && byte <= 0x66 {
+                nibble = UInt32(byte - 0x61 + 10)
+            } else {
+                return nil
+            }
+            acc = (acc << 4) | nibble
+            idx = utf8.index(after: idx)
+        }
+        return acc
+    }
+
+    private static let presetRed = CGColor(red: 1, green: 0.23, blue: 0.19, alpha: 1)
+    private static let presetOrange = CGColor(red: 1, green: 0.58, blue: 0, alpha: 1)
+    private static let presetYellow = CGColor(red: 1, green: 0.8, blue: 0, alpha: 1)
+    private static let presetGreen = CGColor(red: 0.2, green: 0.78, blue: 0.35, alpha: 1)
+    private static let presetBlue = CGColor(red: 0, green: 0.48, blue: 1, alpha: 1)
+    private static let presetPurple = CGColor(red: 0.69, green: 0.32, blue: 0.87, alpha: 1)
+    private static let presetWhite = CGColor(red: 1, green: 1, blue: 1, alpha: 1)
+    private static let presetBlack = CGColor(red: 0, green: 0, blue: 0, alpha: 1)
+
+    private static let presetNSRed = NSColor(cgColor: presetRed)!
+    private static let presetNSOrange = NSColor(cgColor: presetOrange)!
+    private static let presetNSYellow = NSColor(cgColor: presetYellow)!
+    private static let presetNSGreen = NSColor(cgColor: presetGreen)!
+    private static let presetNSBlue = NSColor(cgColor: presetBlue)!
+    private static let presetNSPurple = NSColor(cgColor: presetPurple)!
+    private static let presetNSWhite = NSColor(cgColor: presetWhite)!
+    private static let presetNSBlack = NSColor(cgColor: presetBlack)!
+
     private static let presetColors: [String: CGColor] = [
-        "red": CGColor(red: 1, green: 0.23, blue: 0.19, alpha: 1),
-        "orange": CGColor(red: 1, green: 0.58, blue: 0, alpha: 1),
-        "yellow": CGColor(red: 1, green: 0.8, blue: 0, alpha: 1),
-        "green": CGColor(red: 0.2, green: 0.78, blue: 0.35, alpha: 1),
-        "blue": CGColor(red: 0, green: 0.48, blue: 1, alpha: 1),
-        "purple": CGColor(red: 0.69, green: 0.32, blue: 0.87, alpha: 1),
-        "white": CGColor(red: 1, green: 1, blue: 1, alpha: 1),
-        "black": CGColor(red: 0, green: 0, blue: 0, alpha: 1),
+        "red": presetRed,
+        "orange": presetOrange,
+        "yellow": presetYellow,
+        "green": presetGreen,
+        "blue": presetBlue,
+        "purple": presetPurple,
+        "white": presetWhite,
+        "black": presetBlack,
     ]
 }
 

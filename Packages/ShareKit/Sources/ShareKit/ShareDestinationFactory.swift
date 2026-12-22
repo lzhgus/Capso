@@ -45,7 +45,7 @@ public extension ShareDestination {
 
         var request = URLRequest(url: publicURL)
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await ShareHTTP.defaultSession.data(for: request)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             try? await delete(key: testKey)
             throw ShareError.publicAccessUnreachable

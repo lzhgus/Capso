@@ -3,6 +3,7 @@ import SharedKit
 
 public actor R2Destination: ShareDestination {
     private let config: ShareConfig
+    private let normalizedAccountID: String
     private let accessKey: String
     private let secretKey: String
     private let session: URLSession
@@ -16,6 +17,7 @@ public actor R2Destination: ShareDestination {
         networkPolicy: NetworkPolicy = .process
     ) {
         self.config = config
+        self.normalizedAccountID = S3CompatibleHTTP.normalizeAccountID(config.accountID)
         self.accessKey = accessKey
         self.secretKey = secretKey
         self.session = session ?? ShareHTTP.defaultSession
@@ -29,7 +31,7 @@ public actor R2Destination: ShareDestination {
     public func upload(file: URL, key: String, contentType: String) async throws -> URL {
         let objectKey = config.objectKey(for: key)
         let target = S3CompatibleHTTP.r2Target(
-            accountID: config.accountID,
+            normalizedAccountID: normalizedAccountID,
             bucket: config.bucket,
             objectKey: objectKey
         )
@@ -50,7 +52,7 @@ public actor R2Destination: ShareDestination {
     public func delete(key: String) async throws {
         let objectKey = config.objectKey(for: key)
         let target = S3CompatibleHTTP.r2Target(
-            accountID: config.accountID,
+            normalizedAccountID: normalizedAccountID,
             bucket: config.bucket,
             objectKey: objectKey
         )

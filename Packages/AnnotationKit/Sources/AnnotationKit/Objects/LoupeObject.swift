@@ -1,6 +1,7 @@
 // Packages/AnnotationKit/Sources/AnnotationKit/Objects/LoupeObject.swift
-import Foundation
 import CoreGraphics
+import Foundation
+import os
 
 /// A round magnifier that enlarges what lies under its center.
 ///
@@ -11,6 +12,25 @@ public final class LoupeObject: AnnotationObject, @unchecked Sendable {
     /// The choices offered in the toolbars. The ends are also the allowed range.
     public static let magnifications: [CGFloat] = [1.5, 2, 3, 4]
     public static let defaultMagnification: CGFloat = 2
+
+    private static let deviceRGB = CGColorSpaceCreateDeviceRGB()
+    private static let shadowColor = CGColor(gray: 0, alpha: 0.45)
+    private static let glassFillColor = CGColor(gray: 0.14, alpha: 1)
+    private static let innerRingColor = CGColor(gray: 1, alpha: 0.5)
+
+    private struct GlassSpriteKey: Hashable {
+        let radiusQuarterPx: Int
+        let scaleHundredths: Int
+    }
+
+    private struct GlassSprite: @unchecked Sendable {
+        let key: GlassSpriteKey
+        let image: CGImage
+        let pad: CGFloat
+    }
+
+    private static let glassSpriteCache = OSAllocatedUnfairLock(initialState: [GlassSprite]())
+    private static let maxGlassSpriteCacheEntries = 16
 
     public let id = ObjectID()
     public var style: StrokeStyle
@@ -57,7 +77,10 @@ public final class LoupeObject: AnnotationObject, @unchecked Sendable {
     }
 
     public func hitTest(point: CGPoint, threshold: CGFloat) -> Bool {
-        hypot(point.x - center.x, point.y - center.y) <= radius + threshold
+        let dx = point.x - center.x
+        let dy = point.y - center.y
+        let limit = radius + threshold
+        return dx * dx + dy * dy <= limit * limit
     }
 
     /// Without pixels to enlarge, only the dark glass and its ring are drawn.
@@ -90,20 +113,72 @@ public final class LoupeObject: AnnotationObject, @unchecked Sendable {
         drawRing(in: ctx)
     }
 
+    private static func cachedGlassSprite(radius: CGFloat, scale: CGFloat) -> GlassSprite? {
+        guard radius > 0, radius <= 400, scale >= 0.25, scale <= 4 else { return nil }
+        let key = GlassSpriteKey(
+            radiusQuarterPx: Int((radius * 4).rounded()),
+            scaleHundredths: Int((scale * 100).rounded())
+        )
+        if let hit = glassSpriteCache.withLock({ entries -> GlassSprite? in
+            for entry in entries where entry.key == key { return entry }
+            return nil
+        }) {
+            return hit
+        }
+
+        // Shadow blur is 10 user-space units (10 * scale device pixels); 24 units clears >99.9% of Gaussian tail.
+        let pad: CGFloat = 24
+        let logicalSpan = (radius + pad) * 2
+        let pixelSpan = max(1, Int((logicalSpan * scale).rounded(.up)))
+        guard let spriteCtx = CGContext(
+            data: nil,
+            width: pixelSpan,
+            height: pixelSpan,
+            bitsPerComponent: 8,
+            bytesPerRow: pixelSpan * 4,
+            space: Self.deviceRGB,
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ) else { return nil }
+
+        let actualScale = CGFloat(pixelSpan) / logicalSpan
+        spriteCtx.scaleBy(x: actualScale, y: actualScale)
+        spriteCtx.setShadow(offset: .zero, blur: 10 * actualScale, color: Self.shadowColor)
+        spriteCtx.setFillColor(Self.glassFillColor)
+        spriteCtx.fillEllipse(in: CGRect(x: pad, y: pad, width: radius * 2, height: radius * 2))
+        guard let image = spriteCtx.makeImage() else { return nil }
+
+        let sprite = GlassSprite(key: key, image: image, pad: pad)
+        glassSpriteCache.withLock { entries in
+            if entries.count >= maxGlassSpriteCacheEntries {
+                entries.removeFirst()
+            }
+            entries.append(sprite)
+        }
+        return sprite
+    }
+
     /// The soft shadow, and the dark base seen where the circle reaches past the image.
     private func drawGlass(in ctx: CGContext) {
+        let ctm = ctx.ctm
+        let scale = (ctm.a * ctm.a + ctm.b * ctm.b).squareRoot()
+        let isAxisAligned = abs(ctm.b) < 1e-4 && abs(ctm.c) < 1e-4
+            && abs(abs(ctm.a) - abs(ctm.d)) < 0.01
+        if isAxisAligned, let sprite = Self.cachedGlassSprite(radius: radius, scale: scale) {
+            ctx.draw(sprite.image, in: circle.insetBy(dx: -sprite.pad, dy: -sprite.pad))
+            return
+        }
+
         ctx.saveGState()
         // Shadows ignore the context's scale, so apply it here to match any zoom level.
-        let scale = hypot(ctx.ctm.a, ctx.ctm.b)
-        ctx.setShadow(offset: .zero, blur: 10 * scale, color: CGColor(gray: 0, alpha: 0.45))
-        ctx.setFillColor(CGColor(gray: 0.14, alpha: 1))
+        ctx.setShadow(offset: .zero, blur: 10 * scale, color: Self.shadowColor)
+        ctx.setFillColor(Self.glassFillColor)
         ctx.fillEllipse(in: circle)
         ctx.restoreGState()
     }
 
     private func drawRing(in ctx: CGContext) {
         ctx.saveGState()
-        ctx.setStrokeColor(CGColor(gray: 1, alpha: 0.5))
+        ctx.setStrokeColor(Self.innerRingColor)
         ctx.setLineWidth(0.5)
         let inset = min(style.lineWidth / 2 + 0.25, radius)
         ctx.strokeEllipse(in: circle.insetBy(dx: inset, dy: inset))

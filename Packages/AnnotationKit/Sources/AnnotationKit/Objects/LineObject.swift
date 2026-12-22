@@ -21,11 +21,13 @@ public final class LineObject: AnnotationObject, @unchecked Sendable {
         let maxX = max(start.x, end.x) + padding
         let maxY = max(start.y, end.y) + padding
         if let controlPoint {
+            let cMinX = min(minX, controlPoint.x - padding)
+            let cMinY = min(minY, controlPoint.y - padding)
             return CGRect(
-                x: min(minX, controlPoint.x - padding),
-                y: min(minY, controlPoint.y - padding),
-                width: max(maxX, controlPoint.x + padding) - min(minX, controlPoint.x - padding),
-                height: max(maxY, controlPoint.y + padding) - min(minY, controlPoint.y - padding)
+                x: cMinX,
+                y: cMinY,
+                width: max(maxX, controlPoint.x + padding) - cMinX,
+                height: max(maxY, controlPoint.y + padding) - cMinY
             )
         }
         return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
@@ -34,18 +36,21 @@ public final class LineObject: AnnotationObject, @unchecked Sendable {
     public func hitTest(point: CGPoint, threshold: CGFloat) -> Bool {
         let maxDistance = threshold + style.lineWidth / 2
         guard bounds.insetBy(dx: -maxDistance, dy: -maxDistance).contains(point) else { return false }
+        let maxDistSq = maxDistance * maxDistance
         if let controlPoint {
-            return AnnotationGeometry.distanceToQuadraticCurve(
+            return AnnotationGeometry.distanceSquaredToQuadraticCurve(
                 point: point,
                 start: start,
                 control: controlPoint,
                 end: end
-            ) <= maxDistance
+            ) <= maxDistSq
         }
         if start == end {
-            return hypot(point.x - start.x, point.y - start.y) <= threshold
+            let dx = point.x - start.x
+            let dy = point.y - start.y
+            return dx * dx + dy * dy <= threshold * threshold
         }
-        return AnnotationGeometry.distanceToSegment(point: point, start: start, end: end) <= maxDistance
+        return AnnotationGeometry.distanceSquaredToSegment(point: point, start: start, end: end) <= maxDistSq
     }
 
     public func render(in ctx: CGContext) {

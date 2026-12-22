@@ -39,11 +39,59 @@ public enum BezierSmoothing {
         return cubicSegment(p0: p0, p1: p1, p2: p2, p3: p3)
     }
 
-    /// Returns the tight bounding box of a single cubic Bezier curve segment.
+    /// Returns the exact tight bounding box of a single cubic Bezier curve segment
+    /// using closed-form analytical extrema (zero heap allocation).
+    @inline(__always)
     public static func segmentBounds(from start: CGPoint, segment: CubicSegment) -> CGRect {
-        let path = CGMutablePath()
-        path.move(to: start)
-        path.addCurve(to: segment.end, control1: segment.control1, control2: segment.control2)
-        return path.boundingBoxOfPath
+        let (minX, maxX) = cubicAxisBounds(start.x, segment.control1.x, segment.control2.x, segment.end.x)
+        let (minY, maxY) = cubicAxisBounds(start.y, segment.control1.y, segment.control2.y, segment.end.y)
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+
+    @inline(__always)
+    private static func cubicAxisBounds(
+        _ p0: CGFloat,
+        _ p1: CGFloat,
+        _ p2: CGFloat,
+        _ p3: CGFloat
+    ) -> (min: CGFloat, max: CGFloat) {
+        var minVal = min(p0, p3)
+        var maxVal = max(p0, p3)
+        // Convex-hull fast path: if both control points lie inside [minVal, maxVal],
+        // the curve cannot exceed its endpoints on this axis.
+        if p1 >= minVal && p1 <= maxVal && p2 >= minVal && p2 <= maxVal {
+            return (minVal, maxVal)
+        }
+
+        // Derivative B'(t) = 3 * (a*t^2 + 2*b*t + c) = 0
+        let a = -p0 + 3 * p1 - 3 * p2 + p3
+        let b = p0 - 2 * p1 + p2
+        let c = p1 - p0
+
+        @inline(__always)
+        func includeRoot(_ t: CGFloat) {
+            guard t > 0 && t < 1 else { return }
+            let u = 1 - t
+            let u2 = u * u
+            let t2 = t * t
+            let value = u2 * u * p0 + 3 * u2 * t * p1 + 3 * u * t2 * p2 + t2 * t * p3
+            if value < minVal { minVal = value }
+            if value > maxVal { maxVal = value }
+        }
+
+        if abs(a) < 1e-12 {
+            if abs(b) > 1e-12 {
+                includeRoot(-c / (2 * b))
+            }
+        } else {
+            let disc = b * b - a * c
+            if disc >= 0 {
+                let root = disc.squareRoot()
+                let invA = 1 / a
+                includeRoot((-b + root) * invA)
+                includeRoot((-b - root) * invA)
+            }
+        }
+        return (minVal, maxVal)
     }
 }

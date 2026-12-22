@@ -1,11 +1,11 @@
 // Packages/AnnotationKit/Sources/AnnotationKit/AnnotationRenderer.swift
 import Foundation
 import CoreGraphics
-import CoreImage
 
 public enum AnnotationRenderer {
     /// Room kept around annotations that stick out of the image.
     public static let canvasMargin: CGFloat = 12
+    private static let deviceRGB = CGColorSpaceCreateDeviceRGB()
 
     /// The image rect grown to hold every annotation that sticks out of it, in image coordinates.
     public static func canvasRect(imageSize: CGSize, objects: [any AnnotationObject]) -> CGRect {
@@ -52,7 +52,7 @@ public enum AnnotationRenderer {
             canvas = imageBounds
         }
 
-        guard let ctx = makeContext(canvas: canvas, sourceImage: sourceImage, space: CGColorSpaceCreateDeviceRGB()) else {
+        guard let ctx = makeContext(canvas: canvas, sourceImage: sourceImage, space: Self.deviceRGB) else {
             return nil
         }
         SpotlightObject.renderDim(for: objects, canvas: canvas, in: ctx)
@@ -83,31 +83,53 @@ public enum AnnotationRenderer {
         sourceImage: CGImage,
         in ctx: CGContext
     ) {
-        guard let sample = loupeSample(for: loupe, at: index, in: objects, sourceImage: sourceImage) else {
+        let area = loupe.sampleRect
+        var visible: [any AnnotationObject] = []
+        for (other, object) in objects.enumerated() {
+            if let pixelate = object as? PixelateObject {
+                if pixelate.rect.intersects(area) {
+                    visible.append(pixelate)
+                }
+            } else if other < index, !(object is LoupeObject), !(object is SpotlightObject) {
+                let pad = max(object.style.lineWidth, 4)
+                if object.bounds.insetBy(dx: -pad, dy: -pad).intersects(area) {
+                    visible.append(object)
+                }
+            }
+        }
+
+        // Fast zero-copy path when no annotations intersect the loupe sample region:
+        // crop `sourceImage` in O(1) without allocating a bitmap CGContext.
+        if visible.isEmpty {
+            let imageBounds = CGRect(x: 0, y: 0, width: sourceImage.width, height: sourceImage.height)
+            let overlap = area.intersection(imageBounds)
+            if overlap.isNull || overlap.isEmpty {
+                loupe.render(in: ctx)
+                return
+            }
+            if let cropped = sourceImage.cropping(to: overlap) {
+                loupe.renderWithSource(in: ctx, sourceImage: cropped, sourceOrigin: overlap.origin)
+                return
+            }
+        }
+
+        guard let sample = loupeSample(area: area, visible: visible, sourceImage: sourceImage) else {
             return
         }
-        loupe.renderWithSource(in: ctx, sourceImage: sample, sourceOrigin: loupe.sampleRect.origin)
+        loupe.renderWithSource(in: ctx, sourceImage: sample, sourceOrigin: area.origin)
     }
 
-    /// The pixels `loupe` enlarges: the image with everything drawn below the loupe, plus
-    /// redactions drawn after it. Those would otherwise cover the original but leave the
-    /// enlarged copy readable. Other loupes are left out.
+    /// The pixels `loupe` enlarges: the image with everything intersecting `area` drawn below
+    /// the loupe, plus redactions drawn after it. Other loupes are left out.
     private static func loupeSample(
-        for loupe: LoupeObject,
-        at index: Int,
-        in objects: [any AnnotationObject],
+        area: CGRect,
+        visible: [any AnnotationObject],
         sourceImage: CGImage
     ) -> CGImage? {
-        let area = loupe.sampleRect
-        let visible = objects.enumerated().filter { other, object in
-            if let pixelate = object as? PixelateObject { return pixelate.rect.intersects(area) }
-            return other < index && !(object is LoupeObject)
-        }.map(\.element)
-
         // The image's own color space keeps enlarged colors equal to those around the loupe.
         let ctx = sourceImage.colorSpace.flatMap { space in
             space.model == .rgb ? makeContext(canvas: area, sourceImage: sourceImage, space: space) : nil
-        } ?? makeContext(canvas: area, sourceImage: sourceImage, space: CGColorSpaceCreateDeviceRGB())
+        } ?? makeContext(canvas: area, sourceImage: sourceImage, space: Self.deviceRGB)
         guard let ctx else { return nil }
         drawObjects(visible, sourceImage: sourceImage, in: ctx)
         return ctx.makeImage()
@@ -115,19 +137,39 @@ public enum AnnotationRenderer {
 
     /// A bitmap covering `canvas` with the image drawn in it, flipped to image coordinates.
     private static func makeContext(canvas: CGRect, sourceImage: CGImage, space: CGColorSpace) -> CGContext? {
-        guard let ctx = CGContext(
+        let width = Int(canvas.width)
+        let height = Int(canvas.height)
+        guard width > 0, height > 0, let ctx = CGContext(
             data: nil,
-            width: Int(canvas.width), height: Int(canvas.height),
+            width: width, height: height,
             bitsPerComponent: 8,
-            bytesPerRow: Int(canvas.width) * 4,
+            bytesPerRow: width * 4,
             space: space,
             bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         ) else { return nil }
-        let imageSize = CGSize(width: sourceImage.width, height: sourceImage.height)
-        ctx.draw(sourceImage, in: CGRect(
-            x: -canvas.minX, y: canvas.maxY - imageSize.height,
-            width: imageSize.width, height: imageSize.height
-        ))
+        let imageBounds = CGRect(x: 0, y: 0, width: sourceImage.width, height: sourceImage.height)
+        let overlap = canvas.intersection(imageBounds)
+        if !overlap.isNull && !overlap.isEmpty {
+            let drawImage: CGImage
+            if overlap == imageBounds {
+                drawImage = sourceImage
+            } else {
+                drawImage = sourceImage.cropping(to: overlap) ?? sourceImage
+            }
+            if drawImage === sourceImage {
+                ctx.draw(sourceImage, in: CGRect(
+                    x: -canvas.minX, y: canvas.maxY - imageBounds.height,
+                    width: imageBounds.width, height: imageBounds.height
+                ))
+            } else {
+                ctx.draw(drawImage, in: CGRect(
+                    x: overlap.minX - canvas.minX,
+                    y: canvas.maxY - overlap.maxY,
+                    width: overlap.width,
+                    height: overlap.height
+                ))
+            }
+        }
         ctx.translateBy(x: -canvas.minX, y: canvas.maxY)
         ctx.scaleBy(x: 1, y: -1)
         return ctx
