@@ -3937,10 +3937,7 @@ final class EditorCoordinator {
             || project.audioMix != .default
         if usesLegacyTimelineFeatures && hasTimelineEdits(for: project) {
             let mergedSpeeds = CompositorExporter.mergedForkSpeedSegments(for: project)
-            let mutedSourceRanges: [ClosedRange<TimeInterval>] = project.effectSegments.speedSegments.compactMap { segment in
-                guard case .speed(let payload) = segment.payload, payload.muteAudio else { return nil }
-                return segment.startTime...segment.endTime
-            }
+            let mutedSourceRanges = CompositorExporter.mutedSpeedSourceRanges(for: project)
             return try await CutExporter.exportMP4(
                 source: project.sourceVideoURL,
                 trimRegions: project.trimRegions,
@@ -3994,9 +3991,12 @@ final class EditorCoordinator {
             quality: quality,
             destination: destination,
             trimRegions: project.trimRegions,
-            speedSegments: project.speedSegments,
+            speedSegments: CompositorExporter.mergedForkSpeedSegments(for: project),
             freezeFrameSegments: project.freezeFrameSegments,
-            audioMix: project.audioMix
+            audioMix: project.audioMix,
+            trackMix: project.audioTracks,
+            normalizeAudio: project.normalizeAudio,
+            mutedSourceRanges: CompositorExporter.mutedSpeedSourceRanges(for: project)
         ) { [weak self] progress in
             Task { @MainActor in
                 self?.exportProgress = progress

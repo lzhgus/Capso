@@ -243,59 +243,82 @@ public enum ExportCompositionBuilder {
                 let useVarispeedTrack = hasMixedPitchModes
                     && abs(slice.rate - 1.0) > 0.001
                     && !slice.preservesPitch
-                let sliceMidpoint = (slice.sourceStart + slice.sourceEnd) * 0.5
-                let isMutedSlice = mutedSourceRanges.contains { $0.contains(sliceMidpoint) }
+                let audioSubSlices = splitAudioSubSlices(
+                    sourceStart: slice.sourceStart,
+                    sourceEnd: slice.sourceEnd,
+                    mutedSourceRanges: mutedSourceRanges
+                )
+                let sliceOutputEnd = cursor + targetOutputCM
 
-                for channel in audioChannels {
-                    if isMutedSlice {
-                        if CMTimeCompare(cursor, channel.primaryTrack.timeRange.end) >= 0 {
-                            channel.primaryTrack.insertEmptyTimeRange(
-                                CMTimeRange(start: cursor, duration: targetOutputCM)
-                            )
-                        }
-                        if let varispeedTrack = channel.varispeedTrack,
-                           CMTimeCompare(cursor, varispeedTrack.timeRange.end) >= 0 {
-                            varispeedTrack.insertEmptyTimeRange(
-                                CMTimeRange(start: cursor, duration: targetOutputCM)
-                            )
-                        }
-                        continue
-                    }
-                    let targetCompAudio = (useVarispeedTrack ? channel.varispeedTrack : nil) ?? channel.primaryTrack
-                    let inactiveCompAudio: AVMutableCompositionTrack? = hasMixedPitchModes
-                        ? (useVarispeedTrack ? channel.primaryTrack : channel.varispeedTrack)
-                        : nil
-                    let clampedAudio = requestedRange.intersection(channel.sourceTimeRange)
-                    if !clampedAudio.isEmpty, clampedAudio.duration > .zero {
-                        let leadingOffsetSeconds = max(0, clampedAudio.start.seconds - requestedRange.start.seconds)
-                        let insertAt = cursor + CMTime(
-                            seconds: leadingOffsetSeconds / max(0.01, slice.rate),
-                            preferredTimescale: timescale
-                        )
-                        try targetCompAudio.insertTimeRange(clampedAudio, of: channel.sourceTrack, at: insertAt)
-                        if abs(slice.rate - 1.0) > 0.001 {
-                            let rawScaledDur = CMTime(
-                                seconds: clampedAudio.duration.seconds / slice.rate,
-                                preferredTimescale: timescale
-                            )
-                            let maxRemaining = (cursor + targetOutputCM) - insertAt
-                            let scaledDur = maxRemaining > .zero ? min(rawScaledDur, maxRemaining) : rawScaledDur
-                            if scaledDur > .zero {
-                                targetCompAudio.scaleTimeRange(
-                                    CMTimeRange(start: insertAt, duration: clampedAudio.duration),
-                                    toDuration: scaledDur
+                for sub in audioSubSlices {
+                    let subOffsetOut = CMTime(
+                        seconds: (sub.start - slice.sourceStart) / max(0.01, slice.rate),
+                        preferredTimescale: timescale
+                    )
+                    let subCursor = cursor + subOffsetOut
+                    let rawSubOut = CMTime(
+                        seconds: (sub.end - sub.start) / max(0.01, slice.rate),
+                        preferredTimescale: timescale
+                    )
+                    let remainingOut = sliceOutputEnd - subCursor
+                    let subOutputCM = remainingOut > .zero ? min(rawSubOut, remainingOut) : .zero
+                    guard subOutputCM > .zero else { continue }
+
+                    let subReqStart = CMTime(seconds: sub.start, preferredTimescale: timescale)
+                    let subReqDur = CMTime(seconds: sub.end - sub.start, preferredTimescale: timescale)
+                    let subRequestedRange = CMTimeRange(start: subReqStart, duration: subReqDur)
+
+                    for channel in audioChannels {
+                        if sub.isMuted {
+                            if CMTimeCompare(subCursor, channel.primaryTrack.timeRange.end) >= 0 {
+                                channel.primaryTrack.insertEmptyTimeRange(
+                                    CMTimeRange(start: subCursor, duration: subOutputCM)
                                 )
                             }
+                            if let varispeedTrack = channel.varispeedTrack,
+                               CMTimeCompare(subCursor, varispeedTrack.timeRange.end) >= 0 {
+                                varispeedTrack.insertEmptyTimeRange(
+                                    CMTimeRange(start: subCursor, duration: subOutputCM)
+                                )
+                            }
+                            continue
                         }
-                    }
-                    if let inactiveCompAudio, CMTimeCompare(cursor, inactiveCompAudio.timeRange.end) >= 0 {
-                        inactiveCompAudio.insertEmptyTimeRange(
-                            CMTimeRange(start: cursor, duration: targetOutputCM)
-                        )
+                        let targetCompAudio = (useVarispeedTrack ? channel.varispeedTrack : nil) ?? channel.primaryTrack
+                        let inactiveCompAudio: AVMutableCompositionTrack? = hasMixedPitchModes
+                            ? (useVarispeedTrack ? channel.primaryTrack : channel.varispeedTrack)
+                            : nil
+                        let clampedAudio = subRequestedRange.intersection(channel.sourceTimeRange)
+                        if !clampedAudio.isEmpty, clampedAudio.duration > .zero {
+                            let leadingOffsetSeconds = max(0, clampedAudio.start.seconds - subRequestedRange.start.seconds)
+                            let insertAt = subCursor + CMTime(
+                                seconds: leadingOffsetSeconds / max(0.01, slice.rate),
+                                preferredTimescale: timescale
+                            )
+                            try targetCompAudio.insertTimeRange(clampedAudio, of: channel.sourceTrack, at: insertAt)
+                            if abs(slice.rate - 1.0) > 0.001 {
+                                let rawScaledDur = CMTime(
+                                    seconds: clampedAudio.duration.seconds / slice.rate,
+                                    preferredTimescale: timescale
+                                )
+                                let maxRemaining = (subCursor + subOutputCM) - insertAt
+                                let scaledDur = maxRemaining > .zero ? min(rawScaledDur, maxRemaining) : rawScaledDur
+                                if scaledDur > .zero {
+                                    targetCompAudio.scaleTimeRange(
+                                        CMTimeRange(start: insertAt, duration: clampedAudio.duration),
+                                        toDuration: scaledDur
+                                    )
+                                }
+                            }
+                        }
+                        if let inactiveCompAudio, CMTimeCompare(subCursor, inactiveCompAudio.timeRange.end) >= 0 {
+                            inactiveCompAudio.insertEmptyTimeRange(
+                                CMTimeRange(start: subCursor, duration: subOutputCM)
+                            )
+                        }
                     }
                 }
 
-                cursor = cursor + targetOutputCM
+                cursor = sliceOutputEnd
 
             case .freezeFrame:
                 if let sourceVideo = sourceVideoTracks.first,
@@ -498,6 +521,47 @@ public enum ExportCompositionBuilder {
     }
 
     // MARK: - Single-Frame Freeze Range
+
+    private static func splitAudioSubSlices(
+        sourceStart: TimeInterval,
+        sourceEnd: TimeInterval,
+        mutedSourceRanges: [ClosedRange<TimeInterval>]
+    ) -> [(start: TimeInterval, end: TimeInterval, isMuted: Bool)] {
+        guard sourceEnd - sourceStart > epsilon else { return [] }
+        guard !mutedSourceRanges.isEmpty else {
+            return [(sourceStart, sourceEnd, false)]
+        }
+
+        var boundaries: [TimeInterval] = [sourceStart, sourceEnd]
+        for range in mutedSourceRanges {
+            if range.lowerBound > sourceStart + epsilon && range.lowerBound < sourceEnd - epsilon {
+                boundaries.append(range.lowerBound)
+            }
+            if range.upperBound > sourceStart + epsilon && range.upperBound < sourceEnd - epsilon {
+                boundaries.append(range.upperBound)
+            }
+        }
+        boundaries.sort()
+
+        var unique: [TimeInterval] = []
+        for t in boundaries {
+            if let last = unique.last, abs(t - last) <= epsilon {
+                continue
+            }
+            unique.append(t)
+        }
+
+        var result: [(start: TimeInterval, end: TimeInterval, isMuted: Bool)] = []
+        for idx in 0..<(unique.count - 1) {
+            let a = unique[idx]
+            let b = unique[idx + 1]
+            guard b - a > epsilon else { continue }
+            let mid = (a + b) * 0.5
+            let isMuted = mutedSourceRanges.contains { $0.contains(mid) }
+            result.append((a, b, isMuted))
+        }
+        return result
+    }
 
     private static func singleFrameRange(
         in sourceVideo: AVAssetTrack,

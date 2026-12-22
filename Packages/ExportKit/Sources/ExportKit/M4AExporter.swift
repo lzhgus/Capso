@@ -16,6 +16,9 @@ public enum M4AExporter {
         speedSegments: [SpeedSegment] = [],
         freezeFrameSegments: [FreezeFrameSegment] = [],
         audioMix: AudioMixSettings = .default,
+        trackMix: [AudioTrackMix] = [],
+        normalizeAudio: Bool = false,
+        mutedSourceRanges: [ClosedRange<TimeInterval>] = [],
         duckingRamps: [AudioVolumeRamp] = [],
         loudnessGainDB: Double? = nil,
         progress: (@Sendable (Double) -> Void)? = nil,
@@ -44,6 +47,9 @@ public enum M4AExporter {
             speedSegments: speedSegments,
             freezeFrameSegments: freezeFrameSegments,
             audioMixSettings: audioMix,
+            trackMix: trackMix,
+            normalizeAudio: normalizeAudio,
+            mutedSourceRanges: mutedSourceRanges,
             duckingRamps: duckingRamps,
             loudnessGainDB: loudnessGainDB
         )

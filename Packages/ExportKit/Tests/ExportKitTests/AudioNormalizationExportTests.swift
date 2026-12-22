@@ -328,4 +328,89 @@ struct AudioNormalizationExportTests {
         #expect(merged[1].startTime == 3.0 && merged[1].endTime == 4.0 && merged[1].rate == 4.0 && merged[1].preservesPitch)
         #expect(merged[2].startTime == 6.0 && merged[2].endTime == 8.0 && merged[2].rate == 1.5 && merged[2].preservesPitch)
     }
+
+    @Test("ExportCompositionBuilder splits merged uniform-rate slices at mute boundaries")
+    func exportCompositionSplitsAudioSlicesAtMuteBoundaries() async throws {
+        let source = try await DualAudioFixture.make(audioTrackCount: 1, durationSeconds: 3, audio: { _, time in
+            Self.sine(time, level: -16)
+        })
+        defer { try? FileManager.default.removeItem(at: source) }
+
+        var project = RecordingProject(
+            sourceVideoURL: source,
+            showsCursor: false,
+            videoDuration: 3,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120),
+            backgroundStyle: BackgroundStyle(enabled: false)
+        )
+        // Cropping forces the fork pipeline; a 1x muted speed effect over [1, 2] stays merged
+        // into a single 0..3s video slice in TimelineMap, so audio insertion must split at [1, 2].
+        project.cropRect = NormalizedRect(x: 0.05, y: 0.05, width: 0.9, height: 0.9)
+        project.effectSegments = [
+            RecordingEffectSegment(
+                startTime: 1.0,
+                endTime: 2.0,
+                payload: .speed(SpeedEffectPayload(rate: 1.0, muteAudio: true))
+            ),
+        ]
+
+        let dest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-1x-mute-split-\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: dest) }
+        _ = try await CompositorExporter.export(
+            source: source,
+            project: project,
+            cursorTimeline: nil,
+            zoomInterpolator: nil,
+            destination: dest,
+            quality: .maximum
+        )
+
+        let output = try await samples(of: dest)
+        let before = level(output, from: 0.2, to: 0.8)
+        let during = level(output, from: 1.2, to: 1.8)
+        let after = level(output, from: 2.2, to: 2.8)
+        #expect(before > -20, "Audio before 1x muted interval must stay audible, got \(before)")
+        #expect(during < -55, "Audio inside 1x muted interval must be silent, got \(during)")
+        #expect(after > -20, "Audio after 1x muted interval must stay audible, got \(after)")
+    }
+
+    @Test("M4AExporter preserves per-track mix, Normalize Audio, speed segments, and mute intervals")
+    func m4aExporterPreservesPerTrackMixNormalizationSpeedAndMuting() async throws {
+        let source = try await DualAudioFixture.make(audioTrackCount: 2, durationSeconds: 3, audio: { track, time in
+            Self.sine(time, level: track == 0 ? -28 : -8)
+        })
+        defer { try? FileManager.default.removeItem(at: source) }
+
+        let mix = [
+            AudioTrackMix(id: 0, label: "System Audio", volume: 1.0, isMuted: false),
+            AudioTrackMix(id: 1, label: "Microphone", volume: 1.0, isMuted: true),
+        ]
+        let dest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-m4a-mix-mute-\(UUID().uuidString).m4a")
+        defer { try? FileManager.default.removeItem(at: dest) }
+
+        _ = try await M4AExporter.export(
+            source: source,
+            quality: .maximum,
+            destination: dest,
+            speedSegments: [SpeedSegment(startTime: 1.0, endTime: 2.0, rate: 2.0, preservesPitch: true)],
+            trackMix: mix,
+            normalizeAudio: true,
+            mutedSourceRanges: [1.0...2.0]
+        )
+
+        let asset = AVURLAsset(url: dest)
+        let duration = try await asset.load(.duration).seconds
+        #expect(abs(duration - 2.5) < 0.2, "Expected 2.5s M4A with 2x speed on [1, 2], got \(duration)s")
+
+        let output = try await samples(of: dest)
+        let before = level(output, from: 0.2, to: 0.8)
+        let during = level(output, from: 1.1, to: 1.4)
+        let after = level(output, from: 1.7, to: 2.3)
+        #expect(abs(before + 16) < 2.0, "Expected normalized -16 dBFS before mute with track 1 muted; got \(before)")
+        #expect(during < -55, "Expected muted interval inside M4A; got \(during)")
+        #expect(abs(after + 16) < 2.0, "Expected normalized -16 dBFS after mute with track 1 muted; got \(after)")
+    }
 }
