@@ -21,50 +21,9 @@ jobs:
       - name: Run static guardrails
         run: python3 .github/scripts/check_guardrails.py
 
-  packages:
+  macos-tests:
     runs-on: macos-26
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - group: core
-            packages: >-
-              SharedKit
-              AnnotationKit
-              CameraKit
-              CaptureKit
-              EffectsKit
-              OCRKit
-              ShareKit
-              TranslationKit
-          - group: media
-            packages: >-
-              EditorKit
-              ExportKit
-              MotionKit
-              RecordingKit
-              SpeechKit
-    name: packages (${{ matrix.group }})
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Select Xcode
-        run: sudo xcode-select -s /Applications/Xcode_26.6.app
-
-      - name: Test ${{ matrix.group }} packages
-        run: |
-          set -euo pipefail
-          for pkg in ${{ matrix.packages }}; do
-            echo "::group::swift test $pkg"
-            script -q /dev/null swift test --no-parallel --package-path "Packages/$pkg"
-            echo "::endgroup::"
-          done
-
-  app-tests:
-    runs-on: macos-26
-    timeout-minutes: 20
+    timeout-minutes: 30
     needs: [guardrails]
     steps:
       - name: Checkout
@@ -72,6 +31,17 @@ jobs:
 
       - name: Select Xcode
         run: sudo xcode-select -s /Applications/Xcode_26.6.app
+
+      - name: Test Swift packages
+        run: |
+          set -euo pipefail
+          for pkg in Packages/*/; do
+            [[ -f "$pkg/Package.swift" ]] || continue
+            name="$(basename "$pkg")"
+            echo "::group::swift test $name"
+            script -q /dev/null swift test --no-parallel --package-path "$pkg"
+            echo "::endgroup::"
+          done
 
       - name: Install XcodeGen
         run: brew install xcodegen
