@@ -37,6 +37,7 @@ public enum ExportCompositionBuilder {
         let sourceTrack: AVAssetTrack
         let sourceTimeRange: CMTimeRange
         let role: AudioTrackRole
+        let trackVolumeMultiplier: Double
         let primaryTrack: AVMutableCompositionTrack
         let primaryPreservesPitch: Bool
         let varispeedTrack: AVMutableCompositionTrack?
@@ -89,6 +90,9 @@ public enum ExportCompositionBuilder {
         freezeFrameSegments: [FreezeFrameSegment] = [],
         precomputedTimelineMap: TimelineMap? = nil,
         audioMixSettings: AudioMixSettings = .default,
+        trackMix: [AudioTrackMix] = [],
+        normalizeAudio: Bool = false,
+        mutedSourceRanges: [ClosedRange<TimeInterval>] = [],
         duckingRamps: [AudioVolumeRamp] = [],
         duckingRampsInSourceTime: Bool = true,
         loudnessGainDB: Double? = nil
@@ -189,11 +193,13 @@ public enum ExportCompositionBuilder {
             } else {
                 varispeedTrack = nil
             }
+            let trackVolumeMultiplier = Double(trackMix.first { $0.id == idx }?.effectiveVolume ?? 1)
             audioChannels.append(
                 AudioTrackChannel(
                     sourceTrack: sourceAudio,
                     sourceTimeRange: audioRange,
                     role: role,
+                    trackVolumeMultiplier: trackVolumeMultiplier,
                     primaryTrack: primaryTrack,
                     primaryPreservesPitch: hasMixedPitchModes ? true : singleTrackPreservesPitch,
                     varispeedTrack: varispeedTrack
@@ -237,8 +243,24 @@ public enum ExportCompositionBuilder {
                 let useVarispeedTrack = hasMixedPitchModes
                     && abs(slice.rate - 1.0) > 0.001
                     && !slice.preservesPitch
+                let sliceMidpoint = (slice.sourceStart + slice.sourceEnd) * 0.5
+                let isMutedSlice = mutedSourceRanges.contains { $0.contains(sliceMidpoint) }
 
                 for channel in audioChannels {
+                    if isMutedSlice {
+                        if CMTimeCompare(cursor, channel.primaryTrack.timeRange.end) >= 0 {
+                            channel.primaryTrack.insertEmptyTimeRange(
+                                CMTimeRange(start: cursor, duration: targetOutputCM)
+                            )
+                        }
+                        if let varispeedTrack = channel.varispeedTrack,
+                           CMTimeCompare(cursor, varispeedTrack.timeRange.end) >= 0 {
+                            varispeedTrack.insertEmptyTimeRange(
+                                CMTimeRange(start: cursor, duration: targetOutputCM)
+                            )
+                        }
+                        continue
+                    }
                     let targetCompAudio = (useVarispeedTrack ? channel.varispeedTrack : nil) ?? channel.primaryTrack
                     let inactiveCompAudio: AVMutableCompositionTrack? = hasMixedPitchModes
                         ? (useVarispeedTrack ? channel.primaryTrack : channel.varispeedTrack)
@@ -325,6 +347,14 @@ public enum ExportCompositionBuilder {
             let primaryHasMedia = channel.primaryTrack.segments.contains { !$0.isEmpty }
             let varispeedHasMedia = channel.varispeedTrack?.segments.contains { !$0.isEmpty } ?? false
 
+            if !mutedSourceRanges.isEmpty && !primaryHasMedia && !varispeedHasMedia {
+                composition.removeTrack(channel.primaryTrack)
+                if let varispeedTrack = channel.varispeedTrack {
+                    composition.removeTrack(varispeedTrack)
+                }
+                continue
+            }
+
             if let varispeedTrack = channel.varispeedTrack {
                 if !varispeedHasMedia {
                     composition.removeTrack(varispeedTrack)
@@ -335,7 +365,8 @@ public enum ExportCompositionBuilder {
                         AudioMixTrackDescriptor(
                             track: channel.primaryTrack,
                             role: channel.role,
-                            preservesPitch: channel.primaryPreservesPitch
+                            preservesPitch: channel.primaryPreservesPitch,
+                            trackVolumeMultiplier: channel.trackVolumeMultiplier
                         )
                     )
                 } else {
@@ -347,7 +378,8 @@ public enum ExportCompositionBuilder {
                         AudioMixTrackDescriptor(
                             track: varispeedTrack,
                             role: channel.role,
-                            preservesPitch: false
+                            preservesPitch: false,
+                            trackVolumeMultiplier: channel.trackVolumeMultiplier
                         )
                     )
                 }
@@ -357,7 +389,8 @@ public enum ExportCompositionBuilder {
                     AudioMixTrackDescriptor(
                         track: channel.primaryTrack,
                         role: channel.role,
-                        preservesPitch: channel.primaryPreservesPitch
+                        preservesPitch: channel.primaryPreservesPitch,
+                        trackVolumeMultiplier: channel.trackVolumeMultiplier
                     )
                 )
             }
@@ -409,6 +442,31 @@ public enum ExportCompositionBuilder {
                 )
             } catch is CancellationError {
                 throw ExportError.cancelled
+            }
+        } else if normalizeAudio, !compAudioTracks.isEmpty {
+            let mixInputs = audioDescriptors.enumerated().map { index, descriptor in
+                let roleGain: Double
+                switch descriptor.role {
+                case .system:
+                    roleGain = audioMixSettings.systemMuted ? 0.0 : max(0.0, audioMixSettings.systemVolume)
+                case .microphone:
+                    roleGain = audioMixSettings.microphoneMuted ? 0.0 : max(0.0, audioMixSettings.microphoneVolume)
+                }
+                return AudioTrackMix(
+                    id: index,
+                    label: "",
+                    volume: roleGain * max(0.0, descriptor.trackVolumeMultiplier)
+                )
+            }
+            if mixInputs.contains(where: { $0.effectiveVolume > 0 }) {
+                do {
+                    let plan = try await AudioNormalizer.analyze(asset: composition, audioTracks: mixInputs)
+                    resolvedLoudnessDB = plan.isIdentity ? nil : 20.0 * log10(Double(plan.linearGain))
+                } catch is CancellationError {
+                    throw ExportError.cancelled
+                }
+            } else {
+                resolvedLoudnessDB = nil
             }
         } else {
             resolvedLoudnessDB = nil

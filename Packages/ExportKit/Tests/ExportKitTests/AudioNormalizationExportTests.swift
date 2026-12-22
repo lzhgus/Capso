@@ -169,4 +169,106 @@ struct AudioNormalizationExportTests {
         #expect(try await asset.loadTracks(withMediaType: .audio).isEmpty)
         #expect(try await asset.loadTracks(withMediaType: .video).count == 1)
     }
+
+    @Test("Fork export pipeline preserves per-track audio mix and Normalize Audio")
+    func forkPipelinePreservesPerTrackMixAndNormalization() async throws {
+        // Track 0 is quiet (-28 dBFS); track 1 is loud (-8 dBFS).
+        let source = try await DualAudioFixture.make(audioTrackCount: 2, durationSeconds: 2, audio: { track, time in
+            Self.sine(time, level: track == 0 ? -28 : -8)
+        })
+        defer { try? FileManager.default.removeItem(at: source) }
+
+        var project = RecordingProject(
+            sourceVideoURL: source,
+            showsCursor: false,
+            videoDuration: 2,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120),
+            backgroundStyle: BackgroundStyle(enabled: false)
+        )
+        // Force the fork export pipeline via cropRect.
+        project.cropRect = NormalizedRect(x: 0.05, y: 0.05, width: 0.9, height: 0.9)
+
+        let mix = [
+            AudioTrackMix(id: 0, label: "System Audio", volume: 1.0, isMuted: false),
+            AudioTrackMix(id: 1, label: "Microphone", volume: 1.0, isMuted: true),
+        ]
+
+        let mutedDest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-fork-mix-\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: mutedDest) }
+        _ = try await CompositorExporter.export(
+            source: source,
+            project: project,
+            cursorTimeline: nil,
+            zoomInterpolator: nil,
+            destination: mutedDest,
+            quality: .maximum,
+            audioMix: mix,
+            normalizeAudio: false
+        )
+        let mutedLevel = level(try await samples(of: mutedDest), from: 0.2, to: 1.6)
+        #expect(abs(mutedLevel + 28) < 1.5, "Track 1 mute must apply in fork export; got \(mutedLevel) dBFS")
+
+        let normalizedDest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-fork-norm-\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: normalizedDest) }
+        _ = try await CompositorExporter.export(
+            source: source,
+            project: project,
+            cursorTimeline: nil,
+            zoomInterpolator: nil,
+            destination: normalizedDest,
+            quality: .maximum,
+            audioMix: mix,
+            normalizeAudio: true
+        )
+        let normalizedLevel = level(try await samples(of: normalizedDest), from: 0.2, to: 1.6)
+        #expect(abs(normalizedLevel + 16) < 1.5, "Normalize Audio must boost muted mix to -16 dBFS; got \(normalizedLevel) dBFS")
+    }
+
+    @Test("Fork export pipeline preserves speed-segment audio muting")
+    func forkPipelinePreservesSpeedSegmentMuting() async throws {
+        let source = try await DualAudioFixture.make(audioTrackCount: 1, durationSeconds: 3, audio: { _, time in
+            Self.sine(time, level: -16)
+        })
+        defer { try? FileManager.default.removeItem(at: source) }
+
+        var project = RecordingProject(
+            sourceVideoURL: source,
+            showsCursor: false,
+            videoDuration: 3,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120),
+            backgroundStyle: BackgroundStyle(enabled: false)
+        )
+        project.cropRect = NormalizedRect(x: 0.05, y: 0.05, width: 0.9, height: 0.9)
+        project.effectSegments = [
+            RecordingEffectSegment(
+                startTime: 1.0,
+                endTime: 2.0,
+                payload: .speed(SpeedEffectPayload(rate: 2.0, muteAudio: true))
+            ),
+        ]
+
+        let dest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-fork-speed-mute-\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: dest) }
+        _ = try await CompositorExporter.export(
+            source: source,
+            project: project,
+            cursorTimeline: nil,
+            zoomInterpolator: nil,
+            destination: dest,
+            quality: .maximum
+        )
+
+        let output = try await samples(of: dest)
+        let before = level(output, from: 0.2, to: 0.8)
+        let during = level(output, from: 1.1, to: 1.4)
+        let after = level(output, from: 1.7, to: 2.3)
+        #expect(before > -20, "Audio before muted speed segment must stay audible, got \(before)")
+        #expect(during < -55, "Audio inside muted speed segment must be silent, got \(during)")
+        #expect(after > -20, "Audio after muted speed segment must stay audible, got \(after)")
+    }
 }

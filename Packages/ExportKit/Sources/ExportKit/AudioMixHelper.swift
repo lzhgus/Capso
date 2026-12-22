@@ -18,15 +18,18 @@ public struct AudioMixTrackDescriptor: @unchecked Sendable {
     public let track: AVAssetTrack
     public let role: AudioTrackRole
     public let preservesPitch: Bool
+    public let trackVolumeMultiplier: Double
 
     public init(
         track: AVAssetTrack,
         role: AudioTrackRole,
-        preservesPitch: Bool = true
+        preservesPitch: Bool = true,
+        trackVolumeMultiplier: Double = 1.0
     ) {
         self.track = track
         self.role = role
         self.preservesPitch = preservesPitch
+        self.trackVolumeMultiplier = trackVolumeMultiplier
     }
 }
 
@@ -518,7 +521,7 @@ public enum AudioMixHelper {
             case .microphone:
                 baseGain = settings.microphoneMuted ? 0.0 : max(0.0, settings.microphoneVolume)
             }
-            desiredGains.append(baseGain * loudnessLinear)
+            desiredGains.append(baseGain * max(0.0, descriptor.trackVolumeMultiplier) * loudnessLinear)
         }
 
         // AVAudioMix clamps track volumes to [0, 1]. Normalize by maxGain (> 1)

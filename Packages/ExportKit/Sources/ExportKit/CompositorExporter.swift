@@ -131,6 +131,12 @@ public enum CompositorExporter {
         let asset = AVURLAsset(url: source)
         let trimRegions = applyTrimRegions ? project.trimRegions : []
         let speedSegments = applyTrimRegions ? resolvedForkSpeedSegments(for: project) : []
+        let mutedSourceRanges: [ClosedRange<TimeInterval>] = applyTrimRegions
+            ? project.effectSegments.speedSegments.compactMap { segment in
+                guard case .speed(let payload) = segment.payload, payload.muteAudio else { return nil }
+                return segment.startTime...segment.endTime
+            }
+            : []
         let freezeSegments = applyTrimRegions ? project.freezeFrameSegments : []
 
         if applyTrimRegions && (!trimRegions.isEmpty || !speedSegments.isEmpty || !freezeSegments.isEmpty) {
@@ -143,6 +149,9 @@ public enum CompositorExporter {
             speedSegments: speedSegments,
             freezeFrameSegments: freezeSegments,
             audioMixSettings: project.audioMix,
+            trackMix: audioMix,
+            normalizeAudio: normalizeAudio,
+            mutedSourceRanges: mutedSourceRanges,
             duckingRamps: duckingRamps,
             loudnessGainDB: loudnessGainDB
         )
