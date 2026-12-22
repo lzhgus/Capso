@@ -177,9 +177,9 @@ private final class AllInOneCanvasHostingView<Content: View>: NSHostingView<Cont
 final class AllInOneAnnotationSession: ObservableObject {
     /// What a rendered image is for. Only images that leave Capso are beautified.
     enum RenderPurpose: CaseIterable {
-        case copy, save, pin, ocr
+        case copy, save, upload, pin, ocr
 
-        var allowsBeautify: Bool { self == .copy || self == .save }
+        var allowsBeautify: Bool { self == .copy || self == .save || self == .upload }
     }
 
     @Published var sourceImage: CGImage
@@ -198,6 +198,7 @@ final class AllInOneAnnotationSession: ObservableObject {
     /// Magnification of new loupes.
     @Published private(set) var savedLoupeMagnification: CGFloat
     @Published var isEditingText = false
+    @Published var isUploading = false
     @Published var refreshTrigger = 0
     @Published var commitEditingTrigger = 0
     @Published var textRegions: [CGRect] = []

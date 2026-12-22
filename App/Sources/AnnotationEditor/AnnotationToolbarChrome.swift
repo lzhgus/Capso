@@ -182,6 +182,16 @@ struct AnnotationToolbarIconButton: View {
     }
 }
 
+/// Takes the upload button's place, so the shortcut is off while an upload runs.
+struct AnnotationToolbarUploadProgress: View {
+    var body: some View {
+        ProgressView()
+            .controlSize(.small)
+            .frame(width: 30, height: 28)
+            .accessibilityLabel("Upload to Cloud")
+    }
+}
+
 struct AnnotationToolbarSegmentedControl<Option: Hashable, Label: View>: View {
     let options: [Option]
     @Binding var selection: Option

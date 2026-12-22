@@ -953,11 +953,24 @@ final class CaptureCoordinator {
             )
             self.pendingSourceApplication = nil
         }
-        toolbar.onCancel = { [weak self] in
+        toolbar.onUploadRendered = { [weak self, weak toolbar] image, rect in
+            guard let self else { return false }
+            self.settings.lastCaptureSelection = .area(rect: rect, screenID: screen.displayID)
+            let result = self.renderedAllInOneResult(
+                image: image,
+                rect: rect,
+                screen: screen,
+                sourceApp: self.pendingSourceApplication
+            )
+            return await self.uploadEditedImage(image, from: result, editor: toolbar?.toolbarWindow)
+        }
+        let dismiss = { [weak self] in
             self?.pendingSourceApplication = nil
             self?.dismissAllInOneToolbar()
             self?.dismissFreezeWindows()
         }
+        toolbar.onUploadFinished = dismiss
+        toolbar.onCancel = dismiss
 
         allInOneToolbarWindow = toolbar
         toolbar.show()
@@ -2259,6 +2272,10 @@ final class CaptureCoordinator {
                 )
                 self?.annotationWindow = nil
             },
+            onUpload: { [weak self] rendered in
+                guard let self else { return false }
+                return await self.uploadEditedImage(rendered, from: result, editor: self.annotationWindow)
+            },
             onClose: { [weak self] in
                 self?.annotationWindow = nil
             }
@@ -2589,13 +2606,24 @@ final class CaptureCoordinator {
         screen: NSScreen,
         sourceApp: SourceApplication?
     ) {
+        historyCoordinator?.saveCapture(
+            result: renderedAllInOneResult(image: image, rect: rect, screen: screen, sourceApp: sourceApp)
+        )
+    }
+
+    private func renderedAllInOneResult(
+        image: CGImage,
+        rect: CGRect,
+        screen: NSScreen,
+        sourceApp: SourceApplication?
+    ) -> CaptureResult {
         let captureRect = CGRect(
             x: rect.origin.x,
             y: screen.frame.height - rect.origin.y - rect.height,
             width: rect.width,
             height: rect.height
         )
-        let result = CaptureResult(
+        return CaptureResult(
             image: image,
             mode: .area,
             captureRect: captureRect,
@@ -2603,7 +2631,6 @@ final class CaptureCoordinator {
             appBundleIdentifier: sourceApp?.bundleIdentifier,
             displayID: screen.displayID
         )
-        historyCoordinator?.saveCapture(result: result)
     }
 
     private func showToast(
@@ -2624,40 +2651,14 @@ final class CaptureCoordinator {
         entryID: UUID,
         coord: ShareCoordinator
     ) async {
-        let image = result.image
-        let pixelScale = result.pixelScale
-        let output = settings.screenshotOutputOptions
-
-        // Encode + write off the main actor so large images don't block the UI.
-        logDiagnostic("Cloud Share encode starting size=\(image.width)x\(image.height)")
-        let tempURL: URL? = await Task.detached(priority: .userInitiated) { () -> URL? in
-            let url = FileManager.default.temporaryDirectory
-                .appendingPathComponent(UUID().uuidString)
-                .appendingPathExtension(output.format.fileFormat.rawValue)
-            guard let data = ImageEncoders.default.encode(
-                image, format: output.format, quality: output.quality, pixelScale: pixelScale
-            ) else { return nil }
-            do {
-                try data.write(to: url)
-                return url
-            } catch {
-                return nil
-            }
-        }.value
-
-        guard let tempURL else {
-            logDiagnostic("Cloud Share encode failed")
-            Self.postNotification(
-                title: String(localized: "Cloud share failed"),
-                body: String(localized: "Couldn't encode capture for upload.")
-            )
-            return
-        }
-        defer { try? FileManager.default.removeItem(at: tempURL) }
-
         do {
-            logDiagnostic("Cloud Share upload starting")
-            let url = try await coord.upload(file: tempURL, contentType: output.format.mimeType)
+            logDiagnostic("Cloud Share upload starting size=\(result.image.width)x\(result.image.height)")
+            let url = try await EditedImageUpload.upload(
+                result.image,
+                pixelScale: result.pixelScale,
+                output: settings.screenshotOutputOptions,
+                using: coord
+            )
             // ShareCoordinator already copied the URL to clipboard on success.
             logDiagnostic("Cloud Share upload succeeded host=\(url.host ?? "unknown")")
             historyCoordinator?.setCloudURL(id: entryID, url: url.absoluteString)
@@ -2679,6 +2680,35 @@ final class CaptureCoordinator {
                 body: error.localizedDescription
             )
         }
+    }
+
+    /// The original capture keeps its own history entry, so the edited image gets a new
+    /// one: a link to it must not end up on the original.
+    func uploadEditedImage(_ image: CGImage, from result: CaptureResult, editor: NSWindow?) async -> Bool {
+        guard let url = await EditedImageUpload.uploadFromEditor(
+            image,
+            pixelScale: result.pixelScale,
+            output: settings.screenshotOutputOptions,
+            using: shareCoordinator,
+            networkPolicy: networkPolicy,
+            editor: editor
+        ) else { return false }
+
+        let edited = CaptureResult(
+            image: image,
+            mode: result.mode,
+            captureRect: result.captureRect,
+            windowName: result.windowName,
+            appName: result.appName,
+            appBundleIdentifier: result.appBundleIdentifier,
+            displayID: result.displayID,
+            pixelScale: result.pixelScale
+        )
+        if let historyCoordinator {
+            let entryID = historyCoordinator.saveCapture(result: edited)
+            historyCoordinator.setCloudURL(id: entryID, url: url.absoluteString)
+        }
+        return true
     }
 
     private func logDiagnostic(_ message: String) {

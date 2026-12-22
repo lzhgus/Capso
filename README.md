@@ -123,12 +123,11 @@ Capso exists to give back to the macOS community and to show what a modern, modu
 - **Multi-Aspect Canvas & Backgrounds** — `Auto`, `16:9`, `4:3`, `1:1`, `4:5`, `9:16` with 6 curated gradients, Liquid Glass, soft shadows, and single-pass export
 
 ### Cloud Sharing (Optional)
-- **Bring-your-own storage** — point Capso at your own Cloudflare R2 bucket; we never run a hosted service
-- **One-click upload** — click the cloud icon in Quick Access, or use the **⌥⇧0** shortcut to capture-and-share in one step
+- **Bring-your-own storage** — point Capso at your own Cloudflare R2, AWS S3, Tencent Cloud COS, or Alibaba Cloud OSS bucket; we never run a hosted service
+- **One-click upload** — click the cloud icon in Quick Access, press **⌘U** in the annotation editor or All-in-One to share the marked-up image, or use the **⌥⇧0** shortcut to capture-and-share in one step
 - **History integration** — upload past captures from the History window, or copy any previously-shared link with one click
-- **Setup wizard** in Preferences → Cloud Share — 5-minute guided R2 configuration, with Test Connection and Reset
+- **Setup wizard** in Preferences → Cloud Share — 5-minute guided configuration, with Test Connection and Reset
 - **Zero project cost** — your captures, your storage, your bill (R2 has 10 GB free + zero egress fees)
-- Future provider support: Backblaze B2, AWS S3, generic S3-compatible — coming in a future release
 
 <p align="center">
   <img src=".github/assets/all-in-one.jpg" alt="All-in-One Capture HUD" width="720"><br>
@@ -270,7 +269,7 @@ The package split means you can embed, for example, `CaptureKit` or `AnnotationK
 - Ruler and image overlay annotation tools
 - Emoji support and custom fonts in text annotations
 - Raycast / Apple Shortcuts integration
-- Additional S3-compatible cloud share providers (Backblaze B2, AWS S3)
+- Additional S3-compatible cloud share providers (e.g. Backblaze B2)
 
 See [open issues](https://github.com/lzhgus/Capso/issues) for current priorities and [GitHub Releases](https://github.com/lzhgus/Capso/releases) for version history. Contributions welcome!
 
