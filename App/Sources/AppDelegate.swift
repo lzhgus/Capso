@@ -312,9 +312,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func performPendingProjectFileOpen() {
-        let urls = projectFileOpenBuffer.takeIfReady(coordinatorIsReady: recordingCoordinator != nil)
-        guard let url = urls?.first else { return }
-        recordingCoordinator?.openProjectBundle(at: url)
+        guard let urls = projectFileOpenBuffer.takeIfReady(coordinatorIsReady: recordingCoordinator != nil) else {
+            return
+        }
+        for url in urls {
+            recordingCoordinator?.openProjectBundle(at: url)
+        }
     }
 
     private func performPendingAutomationURLAction() {

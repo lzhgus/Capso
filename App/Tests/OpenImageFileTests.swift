@@ -198,6 +198,62 @@ final class OpenImageFileTests: XCTestCase {
         XCTAssertEqual(recording.openEditorCountForTesting, 2)
     }
 
+    func testAppDelegateColdLaunchOpensAllQueuedProjectBundles() async throws {
+        let suiteName = "OpenProjectBundleColdLaunchTests.\(UUID().uuidString)"
+        let settings = AppSettings(defaults: UserDefaults(suiteName: suiteName)!)
+        settings.automationURLsEnabled = false
+        settings.automationURLsAsked = true
+
+        let appDelegate = AppDelegate(settings: settings)
+        let capture = CaptureCoordinator(settings: settings)
+        let recording = RecordingCoordinator(settings: settings, previewStack: capture.previewStack)
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-open-bundles-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let videoA = try EditorVideoFixture.make(timescale: 24)
+        let videoB = try EditorVideoFixture.make(timescale: 24)
+        let bundleA = dir.appendingPathComponent("First.capso")
+        let bundleB = dir.appendingPathComponent("Second.capso")
+        try CapsoProjectBundle.saveBundle(
+            CapsoProjectManifest(
+                outputFormat: "mp4",
+                project: RecordingProject(
+                    sourceVideoURL: videoA,
+                    videoDuration: 1,
+                    videoSize: CGSize(width: 160, height: 120),
+                    recordingAreaSize: CGSize(width: 160, height: 120)
+                )
+            ),
+            to: bundleA
+        )
+        try CapsoProjectBundle.saveBundle(
+            CapsoProjectManifest(
+                outputFormat: "mp4",
+                project: RecordingProject(
+                    sourceVideoURL: videoB,
+                    videoDuration: 1,
+                    videoSize: CGSize(width: 160, height: 120),
+                    recordingAreaSize: CGSize(width: 160, height: 120)
+                )
+            ),
+            to: bundleB
+        )
+        defer {
+            closeAllEditors(on: recording)
+            try? FileManager.default.removeItem(at: dir)
+            try? FileManager.default.removeItem(at: videoA)
+            try? FileManager.default.removeItem(at: videoB)
+            UserDefaults.standard.removePersistentDomain(forName: suiteName)
+        }
+
+        // Multiple .capso packages opened together before startup finishes.
+        appDelegate.application(NSApp, open: [bundleA, bundleB])
+        XCTAssertEqual(recording.openEditorCountForTesting, 0)
+
+        appDelegate.setCoordinatorsForTesting(capture: capture, recording: recording)
+        XCTAssertEqual(recording.openEditorCountForTesting, 2)
+    }
+
     func testAppDelegateOpenRoutesMixedMediaBypassesAutomationConsentAndDispatchesNewURLs() async throws {
         let suiteName = "OpenMixedMediaTests.\(UUID().uuidString)"
         let settings = AppSettings(defaults: UserDefaults(suiteName: suiteName)!)
