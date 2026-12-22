@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import os
 
 public enum MagnifierColorFormat: String, Codable, CaseIterable, Sendable {
     case hex
@@ -16,6 +17,12 @@ public struct MagnifierPixelSample: Equatable, Sendable {
     public let g: Int
     public let b: Int
 
+    private static let hexDigits: [UInt8] = Array("0123456789ABCDEF".utf8)
+    private static let sRGBLinearLUT: [Double] = (0..<256).map { component in
+        let value = Double(component) / 255.0
+        return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+    }
+
     public init(r: Int, g: Int, b: Int) {
         self.r = min(max(r, 0), 255)
         self.g = min(max(g, 0), 255)
@@ -24,18 +31,26 @@ public struct MagnifierPixelSample: Equatable, Sendable {
 
     public func formatted(as format: MagnifierColorFormat) -> String {
         switch format {
-        case .hex: String(format: "#%02X%02X%02X", r, g, b)
-        case .rgb: "rgb(\(r), \(g), \(b))"
+        case .hex:
+            let digits = Self.hexDigits
+            var utf8: (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8) = (
+                0x23, // '#'
+                digits[(r >> 4) & 0xF], digits[r & 0xF],
+                digits[(g >> 4) & 0xF], digits[g & 0xF],
+                digits[(b >> 4) & 0xF], digits[b & 0xF]
+            )
+            return withUnsafeBytes(of: &utf8) { buf in
+                String(decoding: buf, as: UTF8.self)
+            }
+        case .rgb:
+            return "rgb(\(r), \(g), \(b))"
         }
     }
 
     /// WCAG relative luminance, 0 (black) to 1 (white).
     public var relativeLuminance: Double {
-        func linear(_ component: Int) -> Double {
-            let value = Double(component) / 255
-            return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
-        }
-        return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+        let lut = Self.sRGBLinearLUT
+        return 0.2126 * lut[r] + 0.7152 * lut[g] + 0.0722 * lut[b]
     }
 
     /// Whether white contrasts with this color better than black does.
@@ -47,6 +62,44 @@ public struct MagnifierPixelSample: Equatable, Sendable {
 public enum CaptureMagnifier {
     /// Odd, so one cell is exactly in the middle.
     public static let defaultGridSize = 13
+
+    private static let sRGBColorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+
+    /// Reusable 1×1 sRGB context + 4-byte pixel buffer to avoid allocating a
+    /// `CGColorSpace` and `CGContext` on every `mouseMoved` event (60–120 Hz).
+    private final class SinglePixelSampler: @unchecked Sendable {
+        let pixel: UnsafeMutablePointer<UInt8>
+        let context: CGContext
+
+        init?() {
+            let ptr = UnsafeMutablePointer<UInt8>.allocate(capacity: 4)
+            ptr.initialize(repeating: 0, count: 4)
+            guard let ctx = CGContext(
+                data: ptr,
+                width: 1,
+                height: 1,
+                bitsPerComponent: 8,
+                bytesPerRow: 4,
+                space: CaptureMagnifier.sRGBColorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else {
+                ptr.deallocate()
+                return nil
+            }
+            ctx.setBlendMode(.copy)
+            ctx.interpolationQuality = .none
+            self.pixel = ptr
+            self.context = ctx
+        }
+
+        deinit {
+            pixel.deallocate()
+        }
+    }
+
+    private static let samplerLock = OSAllocatedUnfairLock<SinglePixelSampler?>(
+        initialState: SinglePixelSampler()
+    )
 
     /// The top-left-origin image pixel under a bottom-left-origin view point.
     /// Points outside the view resolve to the nearest edge pixel.
@@ -70,29 +123,31 @@ public enum CaptureMagnifier {
     /// Reads one pixel as sRGB without copying the rest of the image.
     public static func samplePixel(in image: CGImage, x: Int, y: Int) -> MagnifierPixelSample? {
         guard x >= 0, y >= 0, x < image.width, y < image.height,
-              let pixel = image.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)),
-              let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-              let context = CGContext(
-                  data: nil,
-                  width: 1,
-                  height: 1,
-                  bitsPerComponent: 8,
-                  bytesPerRow: 4,
-                  space: colorSpace,
-                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-              ) else { return nil }
-
-        context.setBlendMode(.copy)
-        context.interpolationQuality = .none
-        context.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-        guard let data = context.data else { return nil }
-
-        let bytes = data.assumingMemoryBound(to: UInt8.self)
-        let alpha = Int(bytes[3])
-        func component(_ index: Int) -> Int {
-            alpha == 0 ? 0 : (Int(bytes[index]) * 255 + alpha / 2) / alpha
+              let pixel = image.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)) else {
+            return nil
         }
-        return MagnifierPixelSample(r: component(0), g: component(1), b: component(2))
+
+        let rgba: (UInt8, UInt8, UInt8, UInt8)? = samplerLock.withLock { sampler in
+            guard let sampler else { return nil }
+            sampler.context.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            let b = sampler.pixel
+            return (b[0], b[1], b[2], b[3])
+        }
+        guard let (rByte, gByte, bByte, aByte) = rgba else { return nil }
+
+        let alpha = Int(aByte)
+        if alpha == 255 {
+            return MagnifierPixelSample(r: Int(rByte), g: Int(gByte), b: Int(bByte))
+        }
+        if alpha == 0 {
+            return MagnifierPixelSample(r: 0, g: 0, b: 0)
+        }
+        let half = alpha >> 1
+        return MagnifierPixelSample(
+            r: (Int(rByte) * 255 + half) / alpha,
+            g: (Int(gByte) * 255 + half) / alpha,
+            b: (Int(bByte) * 255 + half) / alpha
+        )
     }
 
     /// The image pixels covered by a grid centered on a pixel. Smaller than the

@@ -760,6 +760,7 @@ final class RecordingWriter: @unchecked Sendable {
     // Pause / Resume PTS compensation state
     private var sessionStartPTS: CMTime = .invalid
     // Protected exclusively by `appendLock`:
+    private var writtenFlag = false
     private var lastWrittenVideoPTS: CMTime = .invalid
     private var lastWrittenSysAudioPTS: CMTime = .invalid
     private var lastWrittenMicAudioPTS: CMTime = .invalid
@@ -908,6 +909,7 @@ final class RecordingWriter: @unchecked Sendable {
         sessionStarted = false
         active = false
         _written = false
+        writtenFlag = false
         firstVideoPTS = nil
         onFirstVideoFrame = nil
         pauseTimeline = nil
@@ -999,9 +1001,14 @@ final class RecordingWriter: @unchecked Sendable {
                         return nil
                     }
                 }
-                guard let retimed = Self.copy(buf, presentationTime: adjusted) else { return nil }
+                // Skip CMSampleBufferCreateCopyWithNewTiming when no pause offset shifted PTS.
+                if CMTimeCompare(adjusted, rawPTS) == 0 {
+                    bufferToWrite = buf
+                } else {
+                    guard let retimed = Self.copy(buf, presentationTime: adjusted) else { return nil }
+                    bufferToWrite = retimed
+                }
                 adjustedPTS = adjusted
-                bufferToWrite = retimed
             } else {
                 let adjusted = CMTimeSubtract(rawPTS, snapshot.pauseOffset)
                 guard adjusted.isValid, !adjusted.isIndefinite else { return nil }
@@ -1051,8 +1058,9 @@ final class RecordingWriter: @unchecked Sendable {
                 capsoLog("Video append FAILED: \(String(describing: w.error))")
             } else {
                 lastWrittenVideoPTS = adjustedPTS
-                stateLock.withLock {
-                    if !_written { _written = true }
+                if !writtenFlag {
+                    writtenFlag = true
+                    stateLock.withLock { _written = true }
                 }
             }
 
@@ -1140,21 +1148,20 @@ final class RecordingWriter: @unchecked Sendable {
             if logCount == 0 {
                 capsoLog("\(label) audio: rate=\(asbd.mSampleRate) ch=\(asbd.mChannelsPerFrame) flags=\(asbd.mFormatFlags) samples=\(sampleCount)")
             }
-            let segments = timeline.audioSegments(
+            timeline.forEachAudioSegment(
                 pts: CMSampleBufferGetPresentationTimeStamp(buf),
                 duration: CMTime(value: CMTimeValue(sampleCount), timescale: CMTimeScale(asbd.mSampleRate)),
                 sampleCount: sampleCount
-            )
-            for segment in segments {
+            ) { segment in
                 if snapshot.sessionStartPTS.isValid, CMTimeCompare(segment.presentationTime, snapshot.sessionStartPTS) < 0 {
-                    continue
+                    return
                 }
                 if lastWrittenPTS.isValid, CMTimeCompare(segment.presentationTime, lastWrittenPTS) <= 0 {
-                    continue
+                    return
                 }
                 guard ai.isReadyForMoreMediaData,
                       let clean = Self.createCleanAudioBuffer(buf, segment: segment, formatDesc: formatDesc, asbd: asbd)
-                else { continue }
+                else { return }
                 if ai.append(clean) {
                     lastWrittenPTS = segment.presentationTime
                     if logCount == 0 { capsoLog("\(label) append OK"); logCount += 1 }
@@ -1284,15 +1291,17 @@ final class RecordingWriter: @unchecked Sendable {
         let planes = isPlanar ? Int(asbd.mChannelsPerFrame) : 1
         let bytesPerFrame = Int(asbd.mBytesPerFrame)
         guard planes > 0, bytesPerFrame > 0 else { return nil }
-        let sourceStride = CMBlockBufferGetDataLength(source) / planes
+        let sourceTotalLength = CMBlockBufferGetDataLength(source)
+        let sourceStride = sourceTotalLength / planes
         let planeLength = segment.sampleRange.count * bytesPerFrame
         guard segment.sampleRange.upperBound * bytesPerFrame <= sourceStride else { return nil }
+        let totalCopyBytes = planeLength * planes
 
         var block: CMBlockBuffer?
         guard CMBlockBufferCreateWithMemoryBlock(
-            allocator: nil, memoryBlock: nil, blockLength: planeLength * planes,
+            allocator: nil, memoryBlock: nil, blockLength: totalCopyBytes,
             blockAllocator: nil, customBlockSource: nil,
-            offsetToData: 0, dataLength: planeLength * planes,
+            offsetToData: 0, dataLength: totalCopyBytes,
             flags: kCMBlockBufferAssureMemoryNowFlag,
             blockBufferOut: &block
         ) == noErr, let block else { return nil }
@@ -1302,13 +1311,36 @@ final class RecordingWriter: @unchecked Sendable {
             block, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: nil, dataPointerOut: &destination
         ) == noErr, let destination else { return nil }
 
-        for plane in 0..<planes {
-            guard CMBlockBufferCopyDataBytes(
-                source,
-                atOffset: plane * sourceStride + segment.sampleRange.lowerBound * bytesPerFrame,
-                dataLength: planeLength,
-                destination: destination + plane * planeLength
-            ) == noErr else { return nil }
+        // Fast path: direct `memcpy` when source CMBlockBuffer is contiguous in memory.
+        var srcLengthAtOffset = 0
+        var srcPointer: UnsafeMutablePointer<CChar>?
+        if CMBlockBufferGetDataPointer(
+            source, atOffset: 0, lengthAtOffsetOut: &srcLengthAtOffset,
+            totalLengthOut: nil, dataPointerOut: &srcPointer
+        ) == noErr, let srcPointer, srcLengthAtOffset >= sourceTotalLength {
+            if segment.sampleRange.lowerBound == 0 && planeLength == sourceStride {
+                // Full buffer across all planes: single contiguous memcpy.
+                memcpy(destination, srcPointer, totalCopyBytes)
+            } else {
+                let lowerOffset = segment.sampleRange.lowerBound * bytesPerFrame
+                for plane in 0..<planes {
+                    memcpy(
+                        destination + plane * planeLength,
+                        srcPointer + plane * sourceStride + lowerOffset,
+                        planeLength
+                    )
+                }
+            }
+        } else {
+            let lowerOffset = segment.sampleRange.lowerBound * bytesPerFrame
+            for plane in 0..<planes {
+                guard CMBlockBufferCopyDataBytes(
+                    source,
+                    atOffset: plane * sourceStride + lowerOffset,
+                    dataLength: planeLength,
+                    destination: destination + plane * planeLength
+                ) == noErr else { return nil }
+            }
         }
 
         var timing = CMSampleTimingInfo(
@@ -1465,14 +1497,38 @@ final class StreamOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
         onStreamStopped?(error)
     }
 
+    /// Immortal retained CFString pointer for `SCStreamFrameInfo.status.rawValue`
+    /// so `CFDictionaryGetValue` runs without bridging or ARC traffic per frame.
+    private nonisolated(unsafe) static let frameStatusKey: UnsafeRawPointer =
+        UnsafeRawPointer(Unmanaged.passRetained(SCStreamFrameInfo.status.rawValue as CFString).toOpaque())
+
+    /// Zero-bridging CoreFoundation lookup of `SCStreamFrameInfo.status == .complete`,
+    /// avoiding `CFArray -> [[SCStreamFrameInfo: Any]]` bridging on every 60fps video frame.
+    @inline(__always)
+    static func isCompleteVideoFrame(_ buf: CMSampleBuffer) -> Bool {
+        guard let attachments = CMSampleBufferGetSampleAttachmentsArray(buf, createIfNecessary: false),
+              CFArrayGetCount(attachments) > 0,
+              let rawDict = CFArrayGetValueAtIndex(attachments, 0) else {
+            return false
+        }
+        let dict = unsafeBitCast(rawDict, to: CFDictionary.self)
+        guard let rawValue = CFDictionaryGetValue(dict, frameStatusKey) else {
+            return false
+        }
+        var statusValue: Int = -1
+        let cfNum = unsafeBitCast(rawValue, to: CFNumber.self)
+        guard CFGetTypeID(cfNum) == CFNumberGetTypeID(),
+              CFNumberGetValue(cfNum, .nsIntegerType, &statusValue) else {
+            return false
+        }
+        return statusValue == SCFrameStatus.complete.rawValue
+    }
+
     func stream(_ s: SCStream, didOutputSampleBuffer buf: CMSampleBuffer, of type: SCStreamOutputType) {
         guard !pausedFlag.load(ordering: .acquiring), buf.isValid else { return }
         switch type {
         case .screen:
-            guard let att = CMSampleBufferGetSampleAttachmentsArray(buf, createIfNecessary: false)
-                    as? [[SCStreamFrameInfo: Any]],
-                  let sv = att.first?[.status] as? Int,
-                  let st = SCFrameStatus(rawValue: sv), st == .complete else { return }
+            guard Self.isCompleteVideoFrame(buf) else { return }
             onVideo?(buf)
         case .audio:
             sysAudioCount += 1

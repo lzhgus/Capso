@@ -129,7 +129,6 @@ public final class CaptureDeviceCatalog: @unchecked Sendable {
 
     // Lazily created & reused on `discoveryQueue` when using the live AVFoundation provider.
     private nonisolated(unsafe) var micDiscoverySession: AVCaptureDevice.DiscoverySession?
-    private nonisolated(unsafe) var cameraDiscoverySession: AVCaptureDevice.DiscoverySession?
     private nonisolated(unsafe) var continuityCameraDiscoverySession: AVCaptureDevice.DiscoverySession?
     private nonisolated(unsafe) var notificationTokens: [NSObjectProtocol] = []
     private nonisolated(unsafe) var defaultInputPropertyListener: AudioObjectPropertyListenerBlock?
@@ -442,13 +441,6 @@ public final class CaptureDeviceCatalog: @unchecked Sendable {
                 position: .unspecified
             )
         }
-        if cameraDiscoverySession == nil {
-            cameraDiscoverySession = AVCaptureDevice.DiscoverySession(
-                deviceTypes: [.builtInWideAngleCamera, .external],
-                mediaType: .video,
-                position: .unspecified
-            )
-        }
         if continuityCameraDiscoverySession == nil {
             continuityCameraDiscoverySession = AVCaptureDevice.DiscoverySession(
                 deviceTypes: [.builtInWideAngleCamera, .external, .continuityCamera],
@@ -459,8 +451,9 @@ public final class CaptureDeviceCatalog: @unchecked Sendable {
 
         let mics = (micDiscoverySession?.devices ?? []).map(CaptureDeviceDescriptor.init(from:))
         let defaultMic = AVCaptureDevice.default(for: .audio)?.uniqueID
-        let standardCameras = (cameraDiscoverySession?.devices ?? []).map(CaptureDeviceDescriptor.init(from:))
+        // Single video DiscoverySession query: standard cameras are the non-Continuity subset.
         let allCameras = (continuityCameraDiscoverySession?.devices ?? []).map(CaptureDeviceDescriptor.init(from:))
+        let standardCameras = allCameras.filter { !$0.isContinuityCamera }
         return CaptureDeviceSnapshot(
             microphones: mics,
             defaultMicrophoneID: defaultMic,
@@ -487,6 +480,11 @@ protocol CameraSessionControlling: AnyObject, Sendable {
     func configure(deviceID: String) -> Bool
     func startRunning()
     func stopRunningAndTeardown()
+    func setRecordingOutputEnabled(_ enabled: Bool)
+}
+
+extension CameraSessionControlling {
+    func setRecordingOutputEnabled(_ enabled: Bool) {}
 }
 
 @MainActor
@@ -673,6 +671,7 @@ public final class CameraManager {
     public func startRecording(to url: URL) {
         discardRecording()
         trackRecorder.withLock { $0 = CameraTrackRecorder(url: url) }
+        coordinator.setRecordingOutputEnabled(true)
     }
 
     /// Lines the camera movie up with the screen recording's first frame. Host time is in seconds.
@@ -690,11 +689,13 @@ public final class CameraManager {
 
     /// Returns the finished movie, or `nil` if the camera wasn't recorded or delivered no frames.
     public func stopRecording() async -> URL? {
-        await takeTrackRecorder()?.finish()
+        coordinator.setRecordingOutputEnabled(false)
+        return await takeTrackRecorder()?.finish()
     }
 
     /// Stops recording the camera and deletes its movie.
     public func discardRecording() {
+        coordinator.setRecordingOutputEnabled(false)
         takeTrackRecorder()?.discard()
     }
 
@@ -775,6 +776,12 @@ private final class CameraSessionCoordinator: @unchecked Sendable {
             sessionQueue.async {
                 continuation.resume()
             }
+        }
+    }
+
+    func setRecordingOutputEnabled(_ enabled: Bool) {
+        sessionQueue.async { [self] in
+            self.backend.setRecordingOutputEnabled(enabled)
         }
     }
 
@@ -861,6 +868,7 @@ private final class AVCaptureSessionController: CameraSessionControlling, @unche
     private let trackRecorder: OSAllocatedUnfairLock<CameraTrackRecorder?>
     private let sampleQueue = DispatchQueue(label: "com.capso.camera.track-sample", qos: .userInteractive)
     private var sampleDelegate: CameraTrackSampleDelegate?
+    private var videoDataOutput: AVCaptureVideoDataOutput?
 
     init(trackRecorder: OSAllocatedUnfairLock<CameraTrackRecorder?> = OSAllocatedUnfairLock(initialState: nil)) {
         self.trackRecorder = trackRecorder
@@ -868,6 +876,10 @@ private final class AVCaptureSessionController: CameraSessionControlling, @unche
 
     var isRunningOnSessionQueue: Bool {
         captureSession.isRunning
+    }
+
+    func setRecordingOutputEnabled(_ enabled: Bool) {
+        videoDataOutput?.connection(with: .video)?.isEnabled = enabled
     }
 
     func configure(deviceID: String) -> Bool {
@@ -894,6 +906,7 @@ private final class AVCaptureSessionController: CameraSessionControlling, @unche
             captureSession.removeOutput(existingOutput)
         }
         sampleDelegate = nil
+        videoDataOutput = nil
 
         if captureSession.canAddInput(input) {
             captureSession.addInput(input)
@@ -905,15 +918,21 @@ private final class AVCaptureSessionController: CameraSessionControlling, @unche
             }
 
             let output = AVCaptureVideoDataOutput()
+            // Native NV12 avoids NV12->32BGRA->NV12 double conversion and cuts
+            // per-frame pixel bandwidth by 2.67x into VideoToolbox H.264.
             output.videoSettings = [
-                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
             ]
             output.alwaysDiscardsLateVideoFrames = true
             let delegate = CameraTrackSampleDelegate(session: captureSession, trackRecorder: trackRecorder)
             output.setSampleBufferDelegate(delegate, queue: sampleQueue)
             if captureSession.canAddOutput(output) {
                 captureSession.addOutput(output)
+                // Only deliver frames to `sampleQueue` while recording is active so
+                // preview-only PiP stays purely zero-copy via `AVCaptureVideoPreviewLayer`.
+                output.connection(with: .video)?.isEnabled = trackRecorder.withLock { $0 != nil }
                 sampleDelegate = delegate
+                videoDataOutput = output
             }
         }
         captureSession.commitConfiguration()
@@ -935,6 +954,7 @@ private final class AVCaptureSessionController: CameraSessionControlling, @unche
             captureSession.stopRunning()
         }
         sampleDelegate = nil
+        videoDataOutput = nil
         guard !captureSession.inputs.isEmpty || !captureSession.outputs.isEmpty else { return }
         captureSession.beginConfiguration()
         for existingInput in captureSession.inputs {

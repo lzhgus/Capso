@@ -66,10 +66,54 @@ public struct SubtitleStack: Sendable {
         from crop: CGImage,
         colorSpace: CGColorSpace?
     ) throws -> Strip {
-        guard crop.width > 0, crop.height > 0 else { throw Failure.invalidFrame }
-        let context = try makeContext(width: crop.width, height: crop.height, colorSpace: colorSpace)
-        context.draw(crop, in: CGRect(x: 0, y: 0, width: crop.width, height: crop.height))
-        guard let strip = context.makeImage() else { throw Failure.renderingFailed }
+        let width = crop.width
+        let height = crop.height
+        guard width > 0, height > 0 else { throw Failure.invalidFrame }
+        let bytesPerRow = width * 4
+        let byteCount = bytesPerRow * height
+        guard let rawBuffer = malloc(byteCount) else { throw Failure.renderingFailed }
+        let space = colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+
+        guard let context = CGContext(
+            data: rawBuffer,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: bytesPerRow,
+            space: space,
+            bitmapInfo: bitmapInfo
+        ) else {
+            free(rawBuffer)
+            throw Failure.renderingFailed
+        }
+        context.setBlendMode(.copy)
+        context.draw(crop, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+        guard let provider = CGDataProvider(
+            dataInfo: nil,
+            data: rawBuffer,
+            size: byteCount,
+            releaseData: { _, data, _ in
+                free(UnsafeMutableRawPointer(mutating: data))
+            }
+        ),
+        let strip = CGImage(
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: bytesPerRow,
+            space: space,
+            bitmapInfo: CGBitmapInfo(rawValue: bitmapInfo),
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: false,
+            intent: .defaultIntent
+        ) else {
+            free(rawBuffer)
+            throw Failure.renderingFailed
+        }
         return Strip(image: strip)
     }
 

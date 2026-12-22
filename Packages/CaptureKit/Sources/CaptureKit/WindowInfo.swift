@@ -60,6 +60,31 @@ public enum ContentEnumerator {
         windowsSnapshot()
     }
 
+    private static let keyWindowNumber = kCGWindowNumber as String
+    private static let keyWindowBounds = kCGWindowBounds as String
+    private static let keyWindowAlpha = kCGWindowAlpha as String
+    private static let keyWindowSharingState = kCGWindowSharingState as String
+    private static let keyWindowIsOnscreen = kCGWindowIsOnscreen as String
+    private static let keyWindowLayer = kCGWindowLayer as String
+    private static let keyWindowName = kCGWindowName as String
+    private static let keyWindowOwnerName = kCGWindowOwnerName as String
+    private static let keyWindowOwnerPID = kCGWindowOwnerPID as String
+    private static let sharingStateNone = Int(CGWindowSharingType.none.rawValue)
+    private static let mainMenuWindowLevel = Int(CGWindowLevelForKey(.mainMenuWindow))
+    private static let screenSaverWindowLevel = Int(CGWindowLevelForKey(.screenSaverWindow))
+
+    @inline(__always)
+    private static func trimmed(_ string: String?) -> String {
+        guard let string, !string.isEmpty else { return "" }
+        // Fast path: avoid CharacterSet scan & allocation when ends are non-whitespace ASCII.
+        let utf8 = string.utf8
+        if let first = utf8.first, let last = utf8.last,
+           first > 0x20, first < 0x7F, last > 0x20, last < 0x7F {
+            return string
+        }
+        return string.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     static func windows(
         from windowList: [[String: Any]],
         runningAppForPID: (pid_t) -> RunningApplicationMetadata?,
@@ -70,33 +95,36 @@ public enum ContentEnumerator {
         runningAppCache.reserveCapacity(min(windowList.count, 32))
 
         var results: [WindowInfo] = []
-        results.reserveCapacity(windowList.count)
+        results.reserveCapacity(min(windowList.count, 64))
 
         for entry in windowList {
-            guard let windowID = (entry[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
-                  let boundsDict = entry[kCGWindowBounds as String] as? NSDictionary,
+            let alpha = (entry[keyWindowAlpha] as? NSNumber)?.doubleValue ?? 1.0
+            guard alpha > 0 else { continue }
+
+            let isOnScreen = (entry[keyWindowIsOnscreen] as? NSNumber)?.boolValue ?? true
+            guard isOnScreen else { continue }
+
+            // Skip protected / non-shareable windows (e.g. password managers, DRM, or
+            // privacy-protected overlays) that ScreenCaptureKit refuses to capture.
+            if let sharingState = (entry[keyWindowSharingState] as? NSNumber)?.intValue,
+               sharingState == sharingStateNone {
+                continue
+            }
+
+            guard let windowID = (entry[keyWindowNumber] as? NSNumber)?.uint32Value,
+                  let boundsDict = entry[keyWindowBounds] as? NSDictionary,
                   let frame = CGRect(dictionaryRepresentation: boundsDict as CFDictionary) else {
                 continue
             }
 
-            let alpha = (entry[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
-            guard alpha > 0 else { continue }
-
-            // Skip protected / non-shareable windows (e.g. password managers, DRM, or
-            // privacy-protected overlays) that ScreenCaptureKit refuses to capture.
-            if let sharingState = (entry[kCGWindowSharingState as String] as? NSNumber)?.intValue,
-               sharingState == Int(CGWindowSharingType.none.rawValue) {
+            // Cheap geometric reject before PID/LaunchServices lookup and string trimming.
+            guard frame.width > 100, frame.height >= 20 else { continue }
+            let windowLayer = (entry[keyWindowLayer] as? NSNumber)?.intValue ?? 0
+            if frame.height <= 50 && windowLayer != mainMenuWindowLevel {
                 continue
             }
 
-            let isOnScreen = (entry[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue ?? true
-            let windowLayer = (entry[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
-            let trimmedTitle = (entry[kCGWindowName as String] as? String)?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let rawOwnerName = (entry[kCGWindowOwnerName as String] as? String)?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let pid = (entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value
-
+            let pid = (entry[keyWindowOwnerPID] as? NSNumber)?.int32Value
             let appMeta: RunningApplicationMetadata?
             if let pid {
                 if let cached = runningAppCache[pid] {
@@ -110,6 +138,14 @@ public enum ContentEnumerator {
                 appMeta = nil
             }
 
+            let bundleIdentifier = appMeta?.bundleIdentifier
+            if let bundleIdentifier, excludedSystemOverlayBundleIDs.contains(bundleIdentifier) {
+                continue
+            }
+
+            let trimmedTitle = trimmed(entry[keyWindowName] as? String)
+            let rawOwnerName = trimmed(entry[keyWindowOwnerName] as? String)
+
             let hasOwningApplication = appMeta != nil
             let appName: String
             if let appMeta {
@@ -117,7 +153,6 @@ public enum ContentEnumerator {
             } else {
                 appName = ""
             }
-            let bundleIdentifier = appMeta?.bundleIdentifier
 
             let isOwnAppWindow: Bool = {
                 if let ownPID, let pid, pid == ownPID { return true }
@@ -186,10 +221,10 @@ public enum ContentEnumerator {
         let hasIdentifiedOwningApplication = !appName.isEmpty
             || !(appBundleIdentifier?.isEmpty ?? true)
         let isSystemMenuBar = !hasIdentifiedOwningApplication
-            && windowLayer == Int(CGWindowLevelForKey(.mainMenuWindow))
+            && windowLayer == mainMenuWindowLevel
         let isElevatedApplicationWindow = hasOwningApplication
             && windowLayer > 0
-            && windowLayer < Int(CGWindowLevelForKey(.screenSaverWindow))
+            && windowLayer < screenSaverWindowLevel
         let hasUsableSize = frame.width > 100
             && (frame.height > 50 || (isSystemMenuBar && frame.height >= 20))
 

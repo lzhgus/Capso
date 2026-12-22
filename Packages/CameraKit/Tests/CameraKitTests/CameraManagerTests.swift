@@ -468,6 +468,23 @@ struct CameraManagerTests {
         #expect(CameraManager.preferredPreset { _ in false } == .medium)
     }
 
+    @Test("Recording output connection is enabled only while recording is active")
+    @MainActor
+    func recordingOutputTogglesWithRecordingLifecycle() async throws {
+        let backend = MockSessionController()
+        let manager = CameraManager(backend: backend)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("capso-toggle-\(UUID().uuidString).mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        manager.startRecording(to: url)
+        await manager.waitForPendingOperations()
+        #expect(backend.recordingOutputEnabledHistory.last == true)
+
+        _ = await manager.stopRecording()
+        await manager.waitForPendingOperations()
+        #expect(backend.recordingOutputEnabledHistory.last == false)
+    }
+
     // MARK: - Helpers
 
     private func drainMainActor() async {
@@ -495,6 +512,7 @@ private final class MockSessionController: CameraSessionControlling, @unchecked 
 
     private struct State: Sendable {
         var events: [Event] = []
+        var recordingOutputEnabledHistory: [Bool] = []
         var isRunning = false
         var activeConfiguredDeviceID: String?
         var configureResult = true
@@ -536,6 +554,14 @@ private final class MockSessionController: CameraSessionControlling, @unchecked 
 
     var isRunningSnapshot: Bool {
         state.withLock { $0.isRunning }
+    }
+
+    var recordingOutputEnabledHistory: [Bool] {
+        state.withLock { $0.recordingOutputEnabledHistory }
+    }
+
+    func setRecordingOutputEnabled(_ enabled: Bool) {
+        state.withLock { $0.recordingOutputEnabledHistory.append(enabled) }
     }
 
     func snapshotEvents() -> [Event] {

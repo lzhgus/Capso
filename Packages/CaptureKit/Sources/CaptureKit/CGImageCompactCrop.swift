@@ -116,8 +116,10 @@ public enum CaptureImageProcessing {
         }
 
         let canvasRect = CGRect(x: 0, y: 0, width: width, height: height)
+        context.setBlendMode(.copy)
         context.draw(image, in: canvasRect)
         if let cursorOverlay {
+            context.setBlendMode(.normal)
             context.draw(cursorOverlay.cursorImage, in: cursorOverlay.drawRect)
         }
         return context.makeImage()

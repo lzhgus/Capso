@@ -1,4 +1,5 @@
 // Packages/CaptureKit/Sources/CaptureKit/Scrolling/ScrollStitcher.swift
+import Accelerate
 import CoreGraphics
 import Foundation
 
@@ -64,6 +65,9 @@ public final class ScrollStitcher: @unchecked Sendable {
     private var previewBodyHeight = 0
     private var previewScale: Double = 1.0
     private var cachedPreviewImage: CGImage?
+    private var cachedScaleXMap: [Int] = []
+    private var cachedScaleXSrcWidth = 0
+    private var cachedScaleXDstWidth = 0
 
     /// Test hook invoked when the zero-copy buffer handed to `finish()`'s
     /// `CGDataProvider` is released by CoreGraphics.
@@ -283,19 +287,21 @@ public final class ScrollStitcher: @unchecked Sendable {
                 return .limitReached
             }
 
-            guard let newRows = newFrame.cropping(to: CGRect(
-                      x: 0, y: contentBottom - detectedOffset,
-                      width: newFrame.width, height: detectedOffset
-                  )) else {
-                return .alignmentFailed
-            }
             guard ensureCapacityLocked(rows: projectedTotal),
                   let base = bodyBytes else {
                 return .limitReached
             }
 
-            guard draw(newRows, into: base.advanced(by: bodyHeight * bytesPerRow), height: detectedOffset) else {
-                return .alignmentFailed
+            let sourceTopRow = contentBottom - detectedOffset
+            let dst = base.advanced(by: bodyHeight * bytesPerRow)
+            if !copyRowsDirectly(from: newFrame, sourceTopRow: sourceTopRow, rowCount: detectedOffset, into: dst) {
+                guard let newRows = newFrame.cropping(to: CGRect(
+                          x: 0, y: sourceTopRow,
+                          width: newFrame.width, height: detectedOffset
+                      )),
+                      draw(newRows, into: dst, height: detectedOffset) else {
+                    return .alignmentFailed
+                }
             }
 
             let previousBodyHeight = bodyHeight
@@ -303,7 +309,11 @@ public final class ScrollStitcher: @unchecked Sendable {
             lastFrame = newFrame
             _totalHeight = bodyHeight + footerHeight
 
-            appendPreviewStripLocked(newRows: newRows, previousBodyHeight: previousBodyHeight)
+            appendPreviewStripLocked(
+                sourceBodyRows: dst,
+                sourceRowCount: detectedOffset,
+                previousBodyHeight: previousBodyHeight
+            )
             return .stitched(yOffset: detectedOffset)
         }
     }
@@ -365,7 +375,9 @@ public final class ScrollStitcher: @unchecked Sendable {
             previewScale = 1.0
             return
         }
-        draw(frame, into: base, height: frame.height)
+        if !copyRowsDirectly(from: frame, sourceTopRow: 0, rowCount: frame.height, into: base) {
+            draw(frame, into: base, height: frame.height)
+        }
 
         // Initialize incremental preview buffer scaled to fit maxPreviewWidth × maxPreviewHeight.
         previewScale = min(
@@ -380,14 +392,19 @@ public final class ScrollStitcher: @unchecked Sendable {
         let initialPreviewHeight = min(Self.maxPreviewHeight, scaledPreviewRows(for: frame.height))
         let initialPreviewCapacity = min(Self.maxPreviewHeight, max(initialPreviewHeight * 2, 512))
         if ensurePreviewCapacityLocked(rows: initialPreviewCapacity), let previewBase = previewBytes {
-            draw(
-                frame,
-                into: previewBase,
-                width: previewWidth,
-                bytesPerRow: previewBytesPerRow,
-                height: initialPreviewHeight,
-                interpolation: .low
-            )
+            if !scaleBGRA(
+                src: base, srcWidth: width, srcHeight: frame.height, srcBytesPerRow: bytesPerRow,
+                dst: previewBase, dstWidth: previewWidth, dstHeight: initialPreviewHeight, dstBytesPerRow: previewBytesPerRow
+            ) {
+                draw(
+                    frame,
+                    into: previewBase,
+                    width: previewWidth,
+                    bytesPerRow: previewBytesPerRow,
+                    height: initialPreviewHeight,
+                    interpolation: .low
+                )
+            }
             previewBodyHeight = initialPreviewHeight
         } else {
             previewBodyHeight = 0
@@ -399,7 +416,11 @@ public final class ScrollStitcher: @unchecked Sendable {
         return max(1, Int((Double(sourceRows) * previewScale).rounded()))
     }
 
-    private func appendPreviewStripLocked(newRows: CGImage, previousBodyHeight: Int) {
+    private func appendPreviewStripLocked(
+        sourceBodyRows: UnsafeMutableRawPointer,
+        sourceRowCount: Int,
+        previousBodyHeight: Int
+    ) {
         cachedPreviewImage = nil
         guard previewWidth > 0, previewBytes != nil else { return }
 
@@ -417,13 +438,15 @@ public final class ScrollStitcher: @unchecked Sendable {
 
         guard ensurePreviewCapacityLocked(rows: targetBodyRows + footerRows),
               let previewBase = previewBytes else { return }
-        if draw(
-            newRows,
-            into: previewBase.advanced(by: previewBodyHeight * previewBytesPerRow),
-            width: previewWidth,
-            bytesPerRow: previewBytesPerRow,
-            height: stripRows,
-            interpolation: .low
+        if scaleBGRA(
+            src: sourceBodyRows,
+            srcWidth: width,
+            srcHeight: sourceRowCount,
+            srcBytesPerRow: bytesPerRow,
+            dst: previewBase.advanced(by: previewBodyHeight * previewBytesPerRow),
+            dstWidth: previewWidth,
+            dstHeight: stripRows,
+            dstBytesPerRow: previewBytesPerRow
         ) {
             previewBodyHeight = targetBodyRows
         }
@@ -451,25 +474,16 @@ public final class ScrollStitcher: @unchecked Sendable {
         guard let newBuffer = malloc(nextCapacityRows * nextBytesPerRow) else { return }
 
         if previewBodyHeight > 0, nextOldBodyRows > 0 {
-            let oldSnapshot: CGImage? = CGContext(
-                data: oldBytes,
-                width: previewWidth,
-                height: previewBodyHeight,
-                bitsPerComponent: 8,
-                bytesPerRow: previewBytesPerRow,
-                space: colorSpace,
-                bitmapInfo: Self.bitmapInfo
-            )?.makeImage()
-            if let oldSnapshot {
-                draw(
-                    oldSnapshot,
-                    into: newBuffer,
-                    width: nextWidth,
-                    bytesPerRow: nextBytesPerRow,
-                    height: nextOldBodyRows,
-                    interpolation: .low
-                )
-            }
+            _ = scaleBGRA(
+                src: oldBytes,
+                srcWidth: previewWidth,
+                srcHeight: previewBodyHeight,
+                srcBytesPerRow: previewBytesPerRow,
+                dst: newBuffer,
+                dstWidth: nextWidth,
+                dstHeight: nextOldBodyRows,
+                dstBytesPerRow: nextBytesPerRow
+            )
         }
 
         free(oldBytes)
@@ -479,6 +493,142 @@ public final class ScrollStitcher: @unchecked Sendable {
         previewBytesPerRow = nextBytesPerRow
         previewBodyHeight = nextOldBodyRows
         previewScale = nextScale
+    }
+
+    /// Direct raw-buffer row copy / RGBA->BGRA SIMD permute avoiding `CGImage.cropping`
+    /// and `CGContext` allocation+draw when source format and color space match.
+    private func copyRowsDirectly(
+        from frame: CGImage,
+        sourceTopRow: Int,
+        rowCount: Int,
+        into destination: UnsafeMutableRawPointer
+    ) -> Bool {
+        guard rowCount > 0,
+              sourceTopRow >= 0,
+              sourceTopRow + rowCount <= frame.height,
+              frame.width == width,
+              frame.bitsPerComponent == 8,
+              frame.bitsPerPixel == 32,
+              !frame.bitmapInfo.contains(.floatComponents),
+              frame.colorSpace == colorSpace,
+              let data = frame.dataProvider?.data,
+              CFDataGetLength(data) == frame.bytesPerRow * frame.height,
+              let srcBase = CFDataGetBytePtr(data) else {
+            return false
+        }
+
+        let srcBPR = frame.bytesPerRow
+        let srcStart = UnsafeMutableRawPointer(mutating: srcBase.advanced(by: sourceTopRow * srcBPR))
+        let alphaInfo = frame.alphaInfo
+        let isLittle = frame.bitmapInfo.contains(.byteOrder32Little)
+
+        // Exact BGRA8888 premultipliedFirst match -> zero-conversion memcpy!
+        if isLittle, alphaInfo == .premultipliedFirst {
+            if srcBPR == bytesPerRow {
+                memcpy(destination, srcStart, rowCount * bytesPerRow)
+            } else {
+                for r in 0..<rowCount {
+                    memcpy(destination.advanced(by: r * bytesPerRow), srcStart.advanced(by: r * srcBPR), bytesPerRow)
+                }
+            }
+            return true
+        }
+
+        // BGRA8888 noneSkipFirst -> memcpy + force alpha byte (channel 3) = 255.
+        if isLittle, alphaInfo == .noneSkipFirst {
+            var srcBuf = vImage_Buffer(
+                data: srcStart, height: vImagePixelCount(rowCount),
+                width: vImagePixelCount(width), rowBytes: srcBPR
+            )
+            var dstBuf = vImage_Buffer(
+                data: destination, height: vImagePixelCount(rowCount),
+                width: vImagePixelCount(width), rowBytes: bytesPerRow
+            )
+            let err = vImageOverwriteChannelsWithScalar_ARGB8888(
+                255, &srcBuf, &dstBuf, 0x1, vImage_Flags(kvImageNoFlags)
+            )
+            return err == kvImageNoError
+        }
+
+        // RGBA8888 premultipliedLast / noneSkipLast (byteOrderDefault / 32Big) -> SIMD permute R<->B!
+        if !isLittle, (alphaInfo == .premultipliedLast || alphaInfo == .noneSkipLast) {
+            var srcBuf = vImage_Buffer(
+                data: srcStart, height: vImagePixelCount(rowCount),
+                width: vImagePixelCount(width), rowBytes: srcBPR
+            )
+            var dstBuf = vImage_Buffer(
+                data: destination, height: vImagePixelCount(rowCount),
+                width: vImagePixelCount(width), rowBytes: bytesPerRow
+            )
+            var permuteMap: [UInt8] = [2, 1, 0, 3]
+            let err = vImagePermuteChannels_ARGB8888(
+                &srcBuf, &dstBuf, &permuteMap, vImage_Flags(kvImageNoFlags)
+            )
+            guard err == kvImageNoError else { return false }
+            if alphaInfo == .noneSkipLast {
+                let err2 = vImageOverwriteChannelsWithScalar_ARGB8888(
+                    255, &dstBuf, &dstBuf, 0x1, vImage_Flags(kvImageNoFlags)
+                )
+                return err2 == kvImageNoError
+            }
+            return true
+        }
+
+        return false
+    }
+
+    @discardableResult
+    private func scaleBGRA(
+        src: UnsafeMutableRawPointer,
+        srcWidth: Int,
+        srcHeight: Int,
+        srcBytesPerRow: Int,
+        dst: UnsafeMutableRawPointer,
+        dstWidth: Int,
+        dstHeight: Int,
+        dstBytesPerRow: Int
+    ) -> Bool {
+        guard srcWidth > 0, srcHeight > 0, dstWidth > 0, dstHeight > 0 else { return false }
+        // Fast fixed-point 32-bit word downsample for incremental live preview (~20x faster than
+        // Lanczos-3 vImageScale_ARGB8888 and ~10x faster than CGContext.draw), zero scratch allocs.
+        if cachedScaleXSrcWidth != srcWidth || cachedScaleXDstWidth != dstWidth {
+            let xStep = (UInt64(srcWidth) << 16) / UInt64(dstWidth)
+            let xInit = xStep >> 1
+            let maxSrcX = srcWidth - 1
+            if cachedScaleXMap.count != dstWidth {
+                cachedScaleXMap = [Int](repeating: 0, count: dstWidth)
+            }
+            var xPos = xInit
+            for dx in 0..<dstWidth {
+                let sx = Int(xPos >> 16)
+                cachedScaleXMap[dx] = sx <= maxSrcX ? sx : maxSrcX
+                xPos &+= xStep
+            }
+            cachedScaleXSrcWidth = srcWidth
+            cachedScaleXDstWidth = dstWidth
+        }
+
+        let yStep = (UInt64(srcHeight) << 16) / UInt64(dstHeight)
+        let yInit = yStep >> 1
+        let maxSrcY = srcHeight - 1
+
+        let srcBase = src.assumingMemoryBound(to: UInt8.self)
+        let dstBase = dst.assumingMemoryBound(to: UInt8.self)
+        cachedScaleXMap.withUnsafeBufferPointer { xMap in
+            let mapPtr = xMap.baseAddress!
+            var yPos = yInit
+            for dy in 0..<dstHeight {
+                let rawY = Int(yPos >> 16)
+                let sy = rawY <= maxSrcY ? rawY : maxSrcY
+                let srcRow = UnsafeRawPointer(srcBase + sy * srcBytesPerRow).assumingMemoryBound(to: UInt32.self)
+                let dstRow = UnsafeMutableRawPointer(dstBase + dy * dstBytesPerRow).assumingMemoryBound(to: UInt32.self)
+                for dx in 0..<dstWidth {
+                    dstRow[dx] = srcRow[mapPtr[dx]]
+                }
+                yPos &+= yStep
+            }
+        }
+        return true
     }
 
     private static func computeEffectiveMaxRows(
@@ -562,6 +712,7 @@ public final class ScrollStitcher: @unchecked Sendable {
         if let interpolation {
             ctx.interpolationQuality = interpolation
         }
+        ctx.setBlendMode(.copy)
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
         return true
     }

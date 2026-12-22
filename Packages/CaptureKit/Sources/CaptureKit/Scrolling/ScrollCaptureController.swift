@@ -1,6 +1,8 @@
 // Packages/CaptureKit/Sources/CaptureKit/Scrolling/ScrollCaptureController.swift
+import Accelerate
 import CoreGraphics
 import Foundation
+import os
 import Synchronization
 import Vision
 @preconcurrency import ScreenCaptureKit
@@ -152,19 +154,29 @@ public final class ScrollCaptureController: @unchecked Sendable {
             )
 
             guard let area = candidateRegions.scrollingArea(in: shotA!) else { continue }
-            let croppedA: CGImage
-            if fixedRegions != nil, let cached = shotACropped {
-                croppedA = cached
+            let offset: Int?
+            if let dataA = shotAData, let dataB,
+               let fast = Self.verticalOffsetFromRawFrames(
+                   frameA: shotA!, dataA: dataA,
+                   frameB: shotB, dataB: dataB,
+                   area: area
+               ) {
+                offset = fast
             } else {
-                guard let fresh = shotA!.cropping(to: area) else { continue }
-                if fixedRegions != nil {
-                    shotACropped = fresh
+                let croppedA: CGImage
+                if fixedRegions != nil, let cached = shotACropped {
+                    croppedA = cached
+                } else {
+                    guard let fresh = shotA!.cropping(to: area) else { continue }
+                    if fixedRegions != nil {
+                        shotACropped = fresh
+                    }
+                    croppedA = fresh
                 }
-                croppedA = fresh
+                guard let croppedB = shotB.cropping(to: area) else { continue }
+                offset = Self.verticalOffset(croppedEarlier: croppedA, croppedLater: croppedB)
             }
-            guard let croppedB = shotB.cropping(to: area),
-                  let offset = Self.verticalOffset(croppedEarlier: croppedA, croppedLater: croppedB),
-                  offset >= 3 else { continue }
+            guard let offset, offset >= 3 else { continue }
 
             if fixedRegions == nil {
                 let effectiveFooter = (candidateRegions.footer > 0 && candidateRegions.footer < shotB.height)
@@ -173,14 +185,14 @@ public final class ScrollCaptureController: @unchecked Sendable {
                 guard offset < shotB.height - effectiveFooter else { continue }
                 fixedRegions = candidateRegions
                 stitcher.setFooterHeight(candidateRegions.footer)
-                shotACropped = croppedA
+                shotACropped = nil
             }
 
             switch stitcher.stitch(newFrame: shotB, detectedOffset: offset) {
             case .stitched:
                 shotA = shotB
                 shotAData = dataB
-                shotACropped = croppedB
+                shotACropped = nil
                 frameCount += 1
                 onProgress(ScrollCaptureProgress(
                     currentHeight: stitcher.totalHeight,
@@ -279,9 +291,527 @@ public final class ScrollCaptureController: @unchecked Sendable {
         }
     }
 
+    // MARK: - Fast Vertical Offset Registration (vDSP FFT + RGB SAD, Vision Fallback)
+
+    private struct SendableFFTSetup: @unchecked Sendable {
+        let setup: FFTSetup
+    }
+
+    private static let sampleColumnCount = 32
+    private static let bandCount = 4
+    private static let fftSetupCache = OSAllocatedUnfairLock<[vDSP_Length: SendableFFTSetup]>(initialState: [:])
+
+    private static func cachedFFTSetup(log2n: vDSP_Length) -> FFTSetup? {
+        let box: SendableFFTSetup? = fftSetupCache.withLock { cache in
+            if let existing = cache[log2n] {
+                return existing
+            }
+            guard let created = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2)) else {
+                return nil
+            }
+            let wrapped = SendableFFTSetup(setup: created)
+            cache[log2n] = wrapped
+            return wrapped
+        }
+        return box?.setup
+    }
+
+    /// Extracted compact 32-column RGB samples (`height * 32 * 3` bytes) plus
+    /// 4 horizontal-band luminance projections (`4 * height` floats) for FFT.
+    private struct SampledFrameStrips {
+        let height: Int
+        /// Interleaved 3-byte channels per sampled column: `[row * 32 * 3 + col * 3 + 0..2]`.
+        let rgbSamples: [UInt8]
+        /// 4 contiguous arrays of `height` floats (`bands[b * height + row]`).
+        let bands: [Float]
+    }
+
+    private static func isDirect8Bit32BPP(_ image: CGImage) -> Bool {
+        image.bitsPerComponent == 8
+            && image.bitsPerPixel == 32
+            && !image.bitmapInfo.contains(.floatComponents)
+    }
+
+    private static func sampledColumnIndices(width: Int) -> [Int] {
+        // Exclude the rightmost ~6% where macOS scrollbars sit, while spanning
+        // the interior content width evenly across `sampleColumnCount` columns.
+        let leftMargin = max(0, width / 50)
+        let rightMargin = max(1, (width * 6) / 100)
+        let startCol = min(leftMargin, max(0, width - 1))
+        let endCol = max(startCol, width - 1 - rightMargin)
+        let span = max(0, endCol - startCol)
+        var cols = [Int](repeating: 0, count: sampleColumnCount)
+        if sampleColumnCount == 1 {
+            cols[0] = startCol
+        } else {
+            for k in 0..<sampleColumnCount {
+                cols[k] = startCol + (k * span) / (sampleColumnCount - 1)
+            }
+        }
+        return cols
+    }
+
+    private static func extractStrips(
+        ptr: UnsafePointer<UInt8>,
+        bytesPerRow: Int,
+        rowStart: Int,
+        height: Int,
+        cols: [Int],
+        channelOffsets: (Int, Int, Int)
+    ) -> SampledFrameStrips {
+        let c0 = channelOffsets.0
+        let c1 = channelOffsets.1
+        let c2 = channelOffsets.2
+        let colsPerBand = sampleColumnCount / bandCount
+        var rgb = [UInt8](repeating: 0, count: height * sampleColumnCount * 3)
+        var bands = [Float](repeating: 0, count: bandCount * height)
+
+        rgb.withUnsafeMutableBufferPointer { rgbBuf in
+            bands.withUnsafeMutableBufferPointer { bandBuf in
+                let rgbBase = rgbBuf.baseAddress!
+                let bandBase = bandBuf.baseAddress!
+                for r in 0..<height {
+                    let rowPtr = ptr.advanced(by: (rowStart + r) * bytesPerRow)
+                    let dstRow = rgbBase.advanced(by: r * sampleColumnCount * 3)
+                    for b in 0..<bandCount {
+                        let kStart = b * colsPerBand
+                        let kEnd = kStart + colsPerBand
+                        var bandSum: Int = 0
+                        for k in kStart..<kEnd {
+                            let px = rowPtr.advanced(by: cols[k] * 4)
+                            let v0 = px[c0]
+                            let v1 = px[c1]
+                            let v2 = px[c2]
+                            let dst = dstRow.advanced(by: k * 3)
+                            dst[0] = v0
+                            dst[1] = v1
+                            dst[2] = v2
+                            bandSum &+= Int(v0) &+ (Int(v1) << 1) &+ Int(v2)
+                        }
+                        bandBase[b * height + r] = Float(bandSum)
+                    }
+                }
+            }
+        }
+        return SampledFrameStrips(height: height, rgbSamples: rgb, bands: bands)
+    }
+
+    private static func rgbChannelOffsets(for image: CGImage) -> (Int, Int, Int) {
+        let alphaInfo = image.alphaInfo
+        let isLittle = image.bitmapInfo.contains(.byteOrder32Little)
+        switch (alphaInfo, isLittle) {
+        case (.premultipliedFirst, true), (.first, true), (.noneSkipFirst, true):
+            // BGRA in memory -> R=2, G=1, B=0
+            return (2, 1, 0)
+        case (.premultipliedFirst, false), (.first, false), (.noneSkipFirst, false):
+            // ARGB in memory -> R=1, G=2, B=3
+            return (1, 2, 3)
+        case (.premultipliedLast, true), (.last, true), (.noneSkipLast, true):
+            // ABGR in memory -> R=3, G=2, B=1
+            return (3, 2, 1)
+        default:
+            // RGBA in memory -> R=0, G=1, B=2
+            return (0, 1, 2)
+        }
+    }
+
+    private static func extractStripsViaCGContext(_ image: CGImage) -> SampledFrameStrips? {
+        let width = image.width
+        let height = image.height
+        guard width > 0, height > 0 else { return nil }
+        // Crop off the rightmost ~6% scrollbar region before sampling into 32×H.
+        let leftMargin = max(0, width / 50)
+        let rightMargin = max(1, (width * 6) / 100)
+        let usableWidth = max(1, width - leftMargin - rightMargin)
+        let source = (leftMargin > 0 || rightMargin > 0)
+            ? (image.cropping(to: CGRect(x: leftMargin, y: 0, width: usableWidth, height: height)) ?? image)
+            : image
+
+        let sampleW = sampleColumnCount
+        let bpr = sampleW * 4
+        var raw = [UInt8](repeating: 0, count: height * bpr)
+        let colorSpace = source.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        let ok: Bool = raw.withUnsafeMutableBytes { buf in
+            guard let base = buf.baseAddress,
+                  let ctx = CGContext(
+                      data: base,
+                      width: sampleW,
+                      height: height,
+                      bitsPerComponent: 8,
+                      bytesPerRow: bpr,
+                      space: colorSpace,
+                      bitmapInfo: bitmapInfo
+                  ) else { return false }
+            ctx.setBlendMode(.copy)
+            ctx.interpolationQuality = .none
+            ctx.draw(source, in: CGRect(x: 0, y: 0, width: sampleW, height: height))
+            return true
+        }
+        guard ok else { return nil }
+        let identityCols = Array(0..<sampleW)
+        return raw.withUnsafeBufferPointer { buf in
+            extractStrips(
+                ptr: buf.baseAddress!,
+                bytesPerRow: bpr,
+                rowStart: 0,
+                height: height,
+                cols: identityCols,
+                channelOffsets: (2, 1, 0)
+            )
+        }
+    }
+
+    private static func extractStrips(from image: CGImage) -> SampledFrameStrips? {
+        if isDirect8Bit32BPP(image),
+           let data = image.dataProvider?.data,
+           CFDataGetLength(data) == image.bytesPerRow * image.height,
+           let ptr = CFDataGetBytePtr(data) {
+            let cols = sampledColumnIndices(width: image.width)
+            return extractStrips(
+                ptr: ptr,
+                bytesPerRow: image.bytesPerRow,
+                rowStart: 0,
+                height: image.height,
+                cols: cols,
+                channelOffsets: rgbChannelOffsets(for: image)
+            )
+        }
+        return extractStripsViaCGContext(image)
+    }
+
+    /// Direct zero-crop fast path used by `runCaptureLoop` when full-frame `CFData`
+    /// buffers are already available.
+    static func verticalOffsetFromRawFrames(
+        frameA: CGImage,
+        dataA: CFData,
+        frameB: CGImage,
+        dataB: CFData,
+        area: CGRect
+    ) -> Int? {
+        let rowStart = Int(area.minY)
+        let height = Int(area.height)
+        let width = min(frameA.width, frameB.width)
+        guard frameA.width == frameB.width,
+              frameA.height == frameB.height,
+              width >= 16, height >= 16,
+              rowStart >= 0, rowStart + height <= frameA.height,
+              isDirect8Bit32BPP(frameA), isDirect8Bit32BPP(frameB),
+              CFDataGetLength(dataA) == frameA.bytesPerRow * frameA.height,
+              CFDataGetLength(dataB) == frameB.bytesPerRow * frameB.height,
+              let ptrA = CFDataGetBytePtr(dataA),
+              let ptrB = CFDataGetBytePtr(dataB) else {
+            return nil
+        }
+
+        let cols = sampledColumnIndices(width: width)
+        let stripsA = extractStrips(
+            ptr: ptrA,
+            bytesPerRow: frameA.bytesPerRow,
+            rowStart: rowStart,
+            height: height,
+            cols: cols,
+            channelOffsets: rgbChannelOffsets(for: frameA)
+        )
+        let stripsB = extractStrips(
+            ptr: ptrB,
+            bytesPerRow: frameB.bytesPerRow,
+            rowStart: rowStart,
+            height: height,
+            cols: cols,
+            channelOffsets: rgbChannelOffsets(for: frameB)
+        )
+        return matchStrips(earlier: stripsA, later: stripsB)
+    }
+
+    private static func matchStrips(earlier a: SampledFrameStrips, later b: SampledFrameStrips) -> Int? {
+        let height = a.height
+        guard height == b.height, height >= 16 else { return nil }
+
+        // Next power of 2 >= 2 * height for linear (non-circular) cross-correlation.
+        var fftLen = 1
+        while fftLen < height * 2 { fftLen <<= 1 }
+        let log2n = vDSP_Length(fftLen.trailingZeroBitCount)
+        let halfN = fftLen / 2
+        guard let fftSetup = cachedFFTSetup(log2n: log2n) else { return nil }
+
+        var accReal = [Float](repeating: 0, count: halfN)
+        var accImag = [Float](repeating: 0, count: halfN)
+        var tmpAReal = [Float](repeating: 0, count: halfN)
+        var tmpAImag = [Float](repeating: 0, count: halfN)
+        var tmpBReal = [Float](repeating: 0, count: halfN)
+        var tmpBImag = [Float](repeating: 0, count: halfN)
+        var bandA = [Float](repeating: 0, count: fftLen)
+        var bandB = [Float](repeating: 0, count: fftLen)
+
+        var energyPrefixA = [Double](repeating: 0, count: height + 1)
+        var energyPrefixB = [Double](repeating: 0, count: height + 1)
+
+        var totalEnergyA: Double = 0
+        var totalEnergyB: Double = 0
+
+        for band in 0..<bandCount {
+            let baseIdx = band * height
+            var meanA: Float = 0
+            var meanB: Float = 0
+            a.bands.withUnsafeBufferPointer { ptr in
+                vDSP_meanv(ptr.baseAddress! + baseIdx, 1, &meanA, vDSP_Length(height))
+            }
+            b.bands.withUnsafeBufferPointer { ptr in
+                vDSP_meanv(ptr.baseAddress! + baseIdx, 1, &meanB, vDSP_Length(height))
+            }
+            var negMeanA = -meanA
+            var negMeanB = -meanB
+            bandA.withUnsafeMutableBufferPointer { dst in
+                a.bands.withUnsafeBufferPointer { src in
+                    vDSP_vsadd(src.baseAddress! + baseIdx, 1, &negMeanA, dst.baseAddress!, 1, vDSP_Length(height))
+                }
+                if fftLen > height {
+                    memset(dst.baseAddress! + height, 0, (fftLen - height) * MemoryLayout<Float>.size)
+                }
+            }
+            bandB.withUnsafeMutableBufferPointer { dst in
+                b.bands.withUnsafeBufferPointer { src in
+                    vDSP_vsadd(src.baseAddress! + baseIdx, 1, &negMeanB, dst.baseAddress!, 1, vDSP_Length(height))
+                }
+                if fftLen > height {
+                    memset(dst.baseAddress! + height, 0, (fftLen - height) * MemoryLayout<Float>.size)
+                }
+            }
+
+            // Accumulate per-row signal energy across all bands.
+            var runA: Double = 0
+            var runB: Double = 0
+            for r in 0..<height {
+                let va = Double(bandA[r])
+                let vb = Double(bandB[r])
+                runA += va * va
+                runB += vb * vb
+                energyPrefixA[r + 1] += runA
+                energyPrefixB[r + 1] += runB
+            }
+            totalEnergyA += runA
+            totalEnergyB += runB
+
+            // Pack even/odd into split complex and run forward real FFT.
+            tmpAReal.withUnsafeMutableBufferPointer { ar in
+                tmpAImag.withUnsafeMutableBufferPointer { ai in
+                    tmpBReal.withUnsafeMutableBufferPointer { br in
+                        tmpBImag.withUnsafeMutableBufferPointer { bi in
+                            var splitA = DSPSplitComplex(realp: ar.baseAddress!, imagp: ai.baseAddress!)
+                            var splitB = DSPSplitComplex(realp: br.baseAddress!, imagp: bi.baseAddress!)
+                            bandA.withUnsafeBytes { bytes in
+                                let complexPtr = bytes.bindMemory(to: DSPComplex.self).baseAddress!
+                                vDSP_ctoz(complexPtr, 2, &splitA, 1, vDSP_Length(halfN))
+                            }
+                            bandB.withUnsafeBytes { bytes in
+                                let complexPtr = bytes.bindMemory(to: DSPComplex.self).baseAddress!
+                                vDSP_ctoz(complexPtr, 2, &splitB, 1, vDSP_Length(halfN))
+                            }
+                            vDSP_fft_zrip(fftSetup, &splitA, 1, log2n, FFTDirection(kFFTDirection_Forward))
+                            vDSP_fft_zrip(fftSetup, &splitB, 1, log2n, FFTDirection(kFFTDirection_Forward))
+
+                            // Accumulate A * conj(B) across bands (packed real-FFT format).
+                            accReal[0] += ar[0] * br[0]
+                            accImag[0] += ai[0] * bi[0]
+                            for k in 1..<halfN {
+                                let aR = ar[k], aI = ai[k]
+                                let bR = br[k], bI = bi[k]
+                                accReal[k] += aR * bR + aI * bI
+                                accImag[k] += aI * bR - aR * bI
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Nearly flat/uniform region -> let Vision handle or check zero shift.
+        guard totalEnergyA > 1e-2, totalEnergyB > 1e-2 else {
+            return nil
+        }
+
+        // Single inverse real FFT for the summed cross-correlation across all 4 bands.
+        var corr = [Float](repeating: 0, count: fftLen)
+        accReal.withUnsafeMutableBufferPointer { cr in
+            accImag.withUnsafeMutableBufferPointer { ci in
+                var splitC = DSPSplitComplex(realp: cr.baseAddress!, imagp: ci.baseAddress!)
+                vDSP_fft_zrip(fftSetup, &splitC, 1, log2n, FFTDirection(kFFTDirection_Inverse))
+                corr.withUnsafeMutableBytes { bytes in
+                    let outPtr = bytes.bindMemory(to: DSPComplex.self).baseAddress!
+                    vDSP_ztoc(&splitC, 1, outPtr, 2, vDSP_Length(halfN))
+                }
+            }
+        }
+
+        let invScale = 1.0 / Double(2 * fftLen)
+        let minOverlap = max(16, height / 10)
+        let maxShift = height - minOverlap
+
+        // Collect top-K peak candidates by squared normalized cross-correlation
+        // (avoids 1600+ `sqrt` calls and skips negative-correlation shifts immediately).
+        let topK = 4
+        var topCandidates: [(dy: Int, scoreSq: Double)] = []
+        topCandidates.reserveCapacity(topK + 1)
+
+        corr.withUnsafeBufferPointer { corrBuf in
+            energyPrefixA.withUnsafeBufferPointer { eABuf in
+                energyPrefixB.withUnsafeBufferPointer { eBBuf in
+                    let corrPtr = corrBuf.baseAddress!
+                    let eAPtr = eABuf.baseAddress!
+                    let eBPtr = eBBuf.baseAddress!
+                    let eATotal = eAPtr[height]
+                    let eBTotal = eBPtr[height]
+                    let invScaleSq = invScale * invScale
+
+                    for dy in -maxShift...maxShift {
+                        let corrIdx = dy >= 0 ? dy : (fftLen + dy)
+                        let rawDot = Double(corrPtr[corrIdx])
+                        guard rawDot > 0 else { continue }
+                        let eA: Double
+                        let eB: Double
+                        if dy >= 0 {
+                            eA = eATotal - eAPtr[dy]
+                            eB = eBPtr[height - dy]
+                        } else {
+                            let k = -dy
+                            eA = eAPtr[height - k]
+                            eB = eBTotal - eBPtr[k]
+                        }
+                        let denom = eA * eB
+                        guard denom > 1e-4 else { continue }
+                        let nccSq = (rawDot * rawDot * invScaleSq) / denom
+                        if topCandidates.count < topK || nccSq > topCandidates[topCandidates.count - 1].scoreSq {
+                            if let existingIdx = topCandidates.firstIndex(where: { abs($0.dy - dy) <= 2 }) {
+                                if nccSq > topCandidates[existingIdx].scoreSq {
+                                    topCandidates[existingIdx] = (dy, nccSq)
+                                    topCandidates.sort { $0.scoreSq > $1.scoreSq }
+                                }
+                            } else {
+                                topCandidates.append((dy, nccSq))
+                                topCandidates.sort { $0.scoreSq > $1.scoreSq }
+                                if topCandidates.count > topK {
+                                    topCandidates.removeLast()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Exact multi-column RGB Mean Absolute Difference (MAD) verification
+        // using SIMD16<UInt16> lane accumulators (reduces every 32 rows to avoid overflow).
+        let rowStride = sampleColumnCount * 3
+        func meanAbsoluteDifference(for dy: Int, rowStep: Int = 1) -> Double {
+            let overlap = height - abs(dy)
+            guard overlap > 0 else { return .infinity }
+            let startA = dy >= 0 ? dy : 0
+            let startB = dy >= 0 ? 0 : -dy
+            var totalDiff: Int = 0
+            var rowsSampled = 0
+            a.rgbSamples.withUnsafeBufferPointer { bufA in
+                b.rgbSamples.withUnsafeBufferPointer { bufB in
+                    let baseA = bufA.baseAddress!
+                    let baseB = bufB.baseAddress!
+                    var acc = SIMD16<UInt16>.zero
+                    var batchRows = 0
+                    var r = 0
+                    while r < overlap {
+                        let ptrA = baseA + (startA + r) * rowStride
+                        let ptrB = baseB + (startB + r) * rowStride
+                        var i = 0
+                        while i < rowStride {
+                            let va = UnsafeRawPointer(ptrA + i).loadUnaligned(as: SIMD16<UInt8>.self)
+                            let vb = UnsafeRawPointer(ptrB + i).loadUnaligned(as: SIMD16<UInt8>.self)
+                            let hi = va.replacing(with: vb, where: va .< vb)
+                            let lo = vb.replacing(with: va, where: va .< vb)
+                            acc &+= SIMD16<UInt16>(truncatingIfNeeded: hi &- lo)
+                            i += 16
+                        }
+                        rowsSampled += 1
+                        batchRows += 1
+                        if batchRows == 32 {
+                            let sum32 = SIMD8<UInt32>(truncatingIfNeeded: acc.lowHalf)
+                                &+ SIMD8<UInt32>(truncatingIfNeeded: acc.highHalf)
+                            totalDiff &+= Int(sum32.wrappedSum())
+                            acc = .zero
+                            batchRows = 0
+                        }
+                        r += rowStep
+                    }
+                    if batchRows > 0 {
+                        let sum32 = SIMD8<UInt32>(truncatingIfNeeded: acc.lowHalf)
+                            &+ SIMD8<UInt32>(truncatingIfNeeded: acc.highHalf)
+                        totalDiff &+= Int(sum32.wrappedSum())
+                    }
+                }
+            }
+            return Double(totalDiff) / Double(rowsSampled * rowStride)
+        }
+
+        // Coarse check on top-K FFT peaks + dy=0 (step=4 -> 4x fewer rows scanned).
+        let coarseStep = height >= 128 ? 4 : 1
+        var bestDy = 0
+        var bestMAD = meanAbsoluteDifference(for: 0, rowStep: coarseStep)
+        let zeroMAD = bestMAD
+        var secondBestMAD = Double.infinity
+
+        for cand in topCandidates where cand.dy != 0 {
+            let mad = meanAbsoluteDifference(for: cand.dy, rowStep: coarseStep)
+            if mad < bestMAD {
+                if abs(cand.dy - bestDy) > 2 {
+                    secondBestMAD = bestMAD
+                }
+                bestMAD = mad
+                bestDy = cand.dy
+            } else if abs(cand.dy - bestDy) > 2 && mad < secondBestMAD {
+                secondBestMAD = mad
+            }
+        }
+
+        // Fine full-row verification on winning shift ± 1.
+        let centerDy = bestDy
+        bestMAD = meanAbsoluteDifference(for: centerDy, rowStep: 1)
+        for delta in [-1, 1] {
+            let d = centerDy + delta
+            guard abs(d) <= maxShift else { continue }
+            let mad = meanAbsoluteDifference(for: d, rowStep: 1)
+            if mad < bestMAD {
+                bestMAD = mad
+                bestDy = d
+            }
+        }
+
+        // High-confidence vertical match check:
+        // - Per-channel MAD <= 10.0 (out of 255)
+        // - Not ambiguous with a completely different shift (e.g. uniform/periodic texture)
+        guard bestMAD <= 10.0 else {
+            return nil
+        }
+        let refinedZeroMAD = bestDy == 0 ? bestMAD : (zeroMAD <= 12.0 ? meanAbsoluteDifference(for: 0, rowStep: 1) : zeroMAD)
+        if bestDy != 0 && refinedZeroMAD <= bestMAD + 0.5 {
+            return 0
+        }
+        if bestDy != 0 && secondBestMAD <= bestMAD + 0.5 && bestMAD > 0.25 {
+            return nil
+        }
+        return bestDy
+    }
+
     /// How many pixel rows `later` is scrolled down relative to `earlier`
     /// (negative when scrolled up), measured inside pre-cropped scrolling areas.
     static func verticalOffset(croppedEarlier a: CGImage, croppedLater b: CGImage) -> Int? {
+        if a.width == b.width, a.height == b.height, a.width >= 16, a.height >= 16,
+           let stripsA = extractStrips(from: a),
+           let stripsB = extractStrips(from: b),
+           let fastOffset = matchStrips(earlier: stripsA, later: stripsB) {
+            return fastOffset
+        }
+        return visionVerticalOffset(croppedEarlier: a, croppedLater: b)
+    }
+
+    private static func visionVerticalOffset(croppedEarlier a: CGImage, croppedLater b: CGImage) -> Int? {
         let request = VNTranslationalImageRegistrationRequest(targetedCGImage: a)
         do {
             try VNImageRequestHandler(cgImage: b, options: [:]).perform([request])
