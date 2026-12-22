@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import os
 import SharedKit
 
 /// Encoding parameters shared by the exporters and the size estimate.
@@ -119,6 +120,74 @@ public enum ExportSizeEstimator: Sendable {
         }
     }
 
+    private struct LocaleByteFormatCache {
+        var needsRefresh: Bool
+        var decimalSeparator: String
+        var kbSuffix: String
+        var mbSuffix: String
+        var gbSuffix: String
+        var supportsFastASCII: Bool
+        var fallback: ByteCountFormatter
+    }
+
+    private static let formatCache: OSAllocatedUnfairLock<LocaleByteFormatCache> = {
+        let lock = OSAllocatedUnfairLock(uncheckedState: makeLocaleCache())
+        _ = NotificationCenter.default.addObserver(
+            forName: NSLocale.currentLocaleDidChangeNotification,
+            object: nil,
+            queue: nil
+        ) { _ in
+            lock.withLockUnchecked { $0.needsRefresh = true }
+        }
+        return lock
+    }()
+
+    private static func makeLocaleCache() -> LocaleByteFormatCache {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        formatter.allowsNonnumericFormatting = false
+
+        // Probe exact localized unit suffixes from ByteCountFormatter once per locale.
+        let kbSample = formatter.string(fromByteCount: 1_000)
+        let mbSample = formatter.string(fromByteCount: 1_200_000)
+        let gbSample = formatter.string(fromByteCount: 1_250_000_000)
+
+        let supportsASCII = kbSample.hasPrefix("1")
+            && mbSample.hasPrefix("1")
+            && gbSample.hasPrefix("1")
+            && mbSample.count >= 4
+            && gbSample.count >= 5
+
+        let decimalSep: String
+        let kbSuffix: String
+        let mbSuffix: String
+        let gbSuffix: String
+        if supportsASCII {
+            kbSuffix = String(kbSample.dropFirst(1))
+            let mbAfter1 = mbSample.dropFirst(1)
+            decimalSep = String(mbAfter1.prefix(1))
+            let mbAfterDigit = mbAfter1.dropFirst(2) // drop separator + "2"
+            mbSuffix = String(mbAfterDigit)
+            let gbAfterDigits = gbSample.dropFirst(4) // drop "1" + sep + "25"
+            gbSuffix = String(gbAfterDigits)
+        } else {
+            decimalSep = "."
+            kbSuffix = " KB"
+            mbSuffix = " MB"
+            gbSuffix = " GB"
+        }
+
+        return LocaleByteFormatCache(
+            needsRefresh: false,
+            decimalSeparator: decimalSep,
+            kbSuffix: kbSuffix,
+            mbSuffix: mbSuffix,
+            gbSuffix: gbSuffix,
+            supportsFastASCII: supportsASCII,
+            fallback: formatter
+        )
+    }
+
     public static func formattedEstimate(
         duration: TimeInterval,
         sourceSize: CGSize,
@@ -137,9 +206,47 @@ public enum ExportSizeEstimator: Sendable {
             codec: codec,
             hasAudio: hasAudio
         )
-        let formatter = ByteCountFormatter()
-        formatter.countStyle = .file
-        formatter.allowsNonnumericFormatting = false
-        return "~" + formatter.string(fromByteCount: bytes)
+        return formatByteCount(bytes)
+    }
+
+    static func formatByteCount(_ bytes: Int64) -> String {
+        formatCache.withLockUnchecked { cache in
+            if cache.needsRefresh {
+                cache = makeLocaleCache()
+            }
+            guard cache.supportsFastASCII, bytes >= 1_000, bytes < 999_995_000_000 else {
+                return "~" + cache.fallback.string(fromByteCount: bytes)
+            }
+
+            if bytes < 999_500 {
+                // Decimal KB rounded to nearest integer (matches ByteCountFormatter .file).
+                let kb = (bytes + 500) / 1_000
+                return "~\(kb)\(cache.kbSuffix)"
+            }
+            if bytes < 999_950_000 {
+                // Decimal MB with up to 1 fractional digit (trailing .0 omitted).
+                let tenths = (bytes + 50_000) / 100_000
+                let whole = tenths / 10
+                let frac = tenths % 10
+                if frac == 0 {
+                    return "~\(whole)\(cache.mbSuffix)"
+                }
+                return "~\(whole)\(cache.decimalSeparator)\(frac)\(cache.mbSuffix)"
+            }
+            // Decimal GB with up to 2 fractional digits (trailing zeros omitted).
+            let hundredths = (bytes + 5_000_000) / 10_000_000
+            let whole = hundredths / 100
+            let frac = hundredths % 100
+            if frac == 0 {
+                return "~\(whole)\(cache.gbSuffix)"
+            }
+            if frac % 10 == 0 {
+                return "~\(whole)\(cache.decimalSeparator)\(frac / 10)\(cache.gbSuffix)"
+            }
+            if frac < 10 {
+                return "~\(whole)\(cache.decimalSeparator)0\(frac)\(cache.gbSuffix)"
+            }
+            return "~\(whole)\(cache.decimalSeparator)\(frac)\(cache.gbSuffix)"
+        }
     }
 }

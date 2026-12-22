@@ -415,7 +415,7 @@ public enum GIFExporter {
 
         let sourceDisplaySize: CGSize
         if let effects {
-            sourceDisplaySize = effects.compositor.outputSize
+            sourceDisplaySize = effects.fullOutputSize
         } else {
             sourceDisplaySize = VideoCodecSettings.orientedSize(
                 naturalSize: video.naturalSize,
@@ -641,9 +641,10 @@ public enum GIFExporter {
                     }
                 }
 
-                // Keep GIFFrameWriter / CGImageDestination strictly scoped so all retained standalone
-                // RGBA8 frame buffers are freed immediately after finalize returns.
-                var gifWriter = try GIFFrameWriter(
+                // Stream frames directly through our multi-core parallel GIF89a encoder with
+                // identical-frame LZW caching and O(1) memory instead of retaining hundreds of
+                // uncompressed RGBA8 bitmaps in ImageIO until finalize.
+                let gifWriter = try StreamingGIFWriter(
                     url: stagingURL,
                     plan: plan,
                     totalSeconds: totalSeconds
@@ -651,7 +652,6 @@ public enum GIFExporter {
                 defer { gifWriter.discard() }
 
                 var nextSampleTime: Double = 0
-                let sRGB = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
                 while reader.status == .reading {
                     if flag.isCancelled {
@@ -674,13 +674,9 @@ public enum GIFExporter {
                         if pts < nextSampleTime { return true }
 
                         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return true }
-                        guard let cgImage = makeStandaloneCGImage(
-                            from: pixelBuffer,
-                            targetSize: plan.targetSize,
-                            colorSpace: sRGB
-                        ) else { return true }
+                        guard let accepted = gifWriter.appendPixelBuffer(pixelBuffer, at: pts) else { return true }
 
-                        if gifWriter.append(cgImage, at: pts) {
+                        if accepted {
                             nextSampleTime = plan.nextSampleTime(after: pts, emittedCount: gifWriter.emittedCount)
                         }
 

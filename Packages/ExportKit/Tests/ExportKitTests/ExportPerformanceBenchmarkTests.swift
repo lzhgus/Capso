@@ -1,0 +1,940 @@
+import AVFoundation
+import CoreGraphics
+import CoreImage
+import CoreMedia
+import Foundation
+import ImageIO
+import SharedKit
+import Testing
+
+@testable import EditorKit
+@testable import ExportKit
+
+/// Reproducible microbenchmarks and end-to-end multi-frame export benchmarks for ExportKit.
+/// Uses `ContinuousClock` and opaque checksum accumulators to prevent dead-code elimination.
+@Suite("ExportKit Performance Benchmarks", .serialized)
+struct ExportPerformanceBenchmarkTests {
+
+    private static func ms(_ duration: Duration) -> Double {
+        let comps = duration.components
+        return Double(comps.seconds) * 1_000.0 + Double(comps.attoseconds) / 1e15
+    }
+
+    private static func makeSyntheticVideo(
+        width: Int,
+        height: Int,
+        fps: Int32,
+        frameCount: Int,
+        movingFramePredicate: (Int) -> Bool = { _ in true }
+    ) async throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-bench-\(UUID().uuidString).mov")
+        try? FileManager.default.removeItem(at: url)
+
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: width,
+            AVVideoHeightKey: height,
+            AVVideoCompressionPropertiesKey: [
+                AVVideoAverageBitRateKey: 8_000_000,
+                AVVideoExpectedSourceFrameRateKey: Int(fps),
+            ],
+        ])
+        videoInput.expectsMediaDataInRealTime = false
+        writer.add(videoInput)
+
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: videoInput,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: width,
+                kCVPixelBufferHeightKey as String: height,
+            ]
+        )
+
+        guard writer.startWriting() else { throw DualAudioFixture.FixtureError.writerSetupFailed }
+        writer.startSession(atSourceTime: .zero)
+
+        let frameDuration = CMTime(value: 1, timescale: fps)
+        var reusableBuffer: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            width,
+            height,
+            kCVPixelFormatType_32BGRA,
+            [
+                kCVPixelBufferCGImageCompatibilityKey: true,
+                kCVPixelBufferCGBitmapContextCompatibilityKey: true,
+            ] as CFDictionary,
+            &reusableBuffer
+        )
+        guard status == kCVReturnSuccess, let pb = reusableBuffer else {
+            throw DualAudioFixture.FixtureError.pixelBufferCreateFailed
+        }
+
+        var lastDrawnIndex = -1
+        for i in 0..<frameCount {
+            if i == 0 || movingFramePredicate(i) || lastDrawnIndex < 0 {
+                drawPattern(into: pb, width: width, height: height, frameIndex: i)
+                lastDrawnIndex = i
+            }
+            while !videoInput.isReadyForMoreMediaData {
+                try await Task.sleep(for: .milliseconds(1))
+            }
+            let pts = CMTimeMultiply(frameDuration, multiplier: Int32(i))
+            guard adaptor.append(pb, withPresentationTime: pts) else {
+                throw DualAudioFixture.FixtureError.writerFinishFailed(writer.error)
+            }
+        }
+
+        videoInput.markAsFinished()
+        writer.endSession(atSourceTime: CMTimeMultiply(frameDuration, multiplier: Int32(frameCount)))
+        await writer.finishWriting()
+        guard writer.status == .completed else {
+            throw DualAudioFixture.FixtureError.writerFinishFailed(writer.error)
+        }
+        return url
+    }
+
+    /// Paints a realistic rich-color UI frame quickly using row templates + memcpy.
+    private static func drawPattern(into pb: CVPixelBuffer, width: Int, height: Int, frameIndex: Int) {
+        CVPixelBufferLockBaseAddress(pb, [])
+        defer { CVPixelBufferUnlockBaseAddress(pb, []) }
+        guard let base = CVPixelBufferGetBaseAddress(pb)?.assumingMemoryBound(to: UInt8.self) else { return }
+        let bpr = CVPixelBufferGetBytesPerRow(pb)
+        let barY = (frameIndex * 11) % max(1, height - 32)
+        let rowBytes = width * 4
+
+        var headerRow = [UInt8](repeating: 255, count: rowBytes)
+        var bodyRowA = [UInt8](repeating: 255, count: rowBytes)
+        var bodyRowB = [UInt8](repeating: 255, count: rowBytes)
+        var barRow = [UInt8](repeating: 255, count: rowBytes)
+
+        let accentR = UInt8((60 + frameIndex * 17) % 256)
+        let accentG = UInt8((120 + frameIndex * 13) % 256)
+        let accentB = UInt8((230 - (frameIndex * 9) % 200))
+        let shift = (frameIndex * 7) % 256
+
+        for x in 0..<width {
+            let off = x * 4
+            let gx = UInt8((x * 220) / max(1, width))
+            headerRow[off] = UInt8((40 + Int(gx) / 2) & 0xFF)
+            headerRow[off + 1] = UInt8((30 + Int(gx) / 3) & 0xFF)
+            headerRow[off + 2] = UInt8((60 + Int(gx)) & 0xFF)
+
+            let block = ((x / 64) & 1) == 0
+            bodyRowA[off] = block ? 46 : 62
+            bodyRowA[off + 1] = block ? 40 : 54
+            bodyRowA[off + 2] = block ? 38 : 50
+
+            bodyRowB[off] = block ? 62 : 46
+            bodyRowB[off + 1] = block ? 54 : 40
+            bodyRowB[off + 2] = block ? 50 : 38
+
+            if x > width / 8 && x < (width * 7) / 8 {
+                barRow[off] = accentB &+ UInt8((x + shift) & 0x1F)
+                barRow[off + 1] = accentG &+ UInt8((x >> 2) & 0x1F)
+                barRow[off + 2] = accentR
+            } else {
+                barRow[off] = 46
+                barRow[off + 1] = 40
+                barRow[off + 2] = 38
+            }
+        }
+
+        headerRow.withUnsafeBytes { hPtr in
+            bodyRowA.withUnsafeBytes { aPtr in
+                bodyRowB.withUnsafeBytes { bPtr in
+                    barRow.withUnsafeBytes { barPtr in
+                        guard let hBase = hPtr.baseAddress,
+                              let aBase = aPtr.baseAddress,
+                              let bBase = bPtr.baseAddress,
+                              let barBase = barPtr.baseAddress else { return }
+                        let headerLimit = height / 10
+                        for y in 0..<height {
+                            let dst = base.advanced(by: y * bpr)
+                            if y >= barY && y < barY + 28 {
+                                memcpy(dst, barBase, rowBytes)
+                            } else if y < headerLimit {
+                                memcpy(dst, hBase, rowBytes)
+                            } else if ((y / 64) & 1) == 0 {
+                                memcpy(dst, aBase, rowBytes)
+                            } else {
+                                memcpy(dst, bBase, rowBytes)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static func makePCMBuffer(frameCount: Int, amplitude: Float, peakSpike: Bool) throws -> CMSampleBuffer {
+        var asbd = AudioStreamBasicDescription(
+            mSampleRate: 48_000,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kLinearPCMFormatFlagIsFloat | kLinearPCMFormatFlagIsPacked,
+            mBytesPerPacket: 8,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: 8,
+            mChannelsPerFrame: 2,
+            mBitsPerChannel: 32,
+            mReserved: 0
+        )
+        var formatDesc: CMAudioFormatDescription?
+        guard CMAudioFormatDescriptionCreate(
+            allocator: kCFAllocatorDefault,
+            asbd: &asbd,
+            layoutSize: 0,
+            layout: nil,
+            magicCookieSize: 0,
+            magicCookie: nil,
+            extensions: nil,
+            formatDescriptionOut: &formatDesc
+        ) == noErr, let formatDesc else {
+            throw DualAudioFixture.FixtureError.writerSetupFailed
+        }
+
+        let byteCount = frameCount * 8
+        var block: CMBlockBuffer?
+        guard CMBlockBufferCreateWithMemoryBlock(
+            allocator: kCFAllocatorDefault,
+            memoryBlock: nil,
+            blockLength: byteCount,
+            blockAllocator: nil,
+            customBlockSource: nil,
+            offsetToData: 0,
+            dataLength: byteCount,
+            flags: kCMBlockBufferAssureMemoryNowFlag,
+            blockBufferOut: &block
+        ) == kCMBlockBufferNoErr, let block else {
+            throw DualAudioFixture.FixtureError.writerSetupFailed
+        }
+
+        var ptr: UnsafeMutablePointer<Int8>?
+        var len = 0
+        guard CMBlockBufferGetDataPointer(
+            block, atOffset: 0, lengthAtOffsetOut: &len, totalLengthOut: nil, dataPointerOut: &ptr
+        ) == kCMBlockBufferNoErr, let ptr else {
+            throw DualAudioFixture.FixtureError.writerSetupFailed
+        }
+
+        ptr.withMemoryRebound(to: Float.self, capacity: frameCount * 2) { samples in
+            for i in 0..<frameCount {
+                let v = amplitude * sin(Float(i) * 0.057595865)
+                samples[i * 2] = v
+                samples[i * 2 + 1] = -v
+            }
+            if peakSpike && frameCount > 10 {
+                samples[10] = 0.95
+                samples[11] = -0.95
+            }
+        }
+
+        var timing = CMSampleTimingInfo(
+            duration: CMTime(value: 1, timescale: 48_000),
+            presentationTimeStamp: .zero,
+            decodeTimeStamp: .invalid
+        )
+        var sampleSize = 8
+        var sb: CMSampleBuffer?
+        guard CMSampleBufferCreate(
+            allocator: kCFAllocatorDefault,
+            dataBuffer: block,
+            dataReady: true,
+            makeDataReadyCallback: nil,
+            refcon: nil,
+            formatDescription: formatDesc,
+            sampleCount: CMItemCount(frameCount),
+            sampleTimingEntryCount: 1,
+            sampleTimingArray: &timing,
+            sampleSizeEntryCount: 1,
+            sampleSizeArray: &sampleSize,
+            sampleBufferOut: &sb
+        ) == noErr, let sb else {
+            throw DualAudioFixture.FixtureError.writerSetupFailed
+        }
+        return sb
+    }
+
+    @Test("Benchmark suite: realistic ExportKit workloads", .timeLimit(.minutes(2)))
+    func runBenchmarks() async throws {
+        let clock = ContinuousClock()
+        var report: [String] = []
+        func emit(_ line: String) {
+            report.append(line)
+            print(line)
+        }
+
+        // 1. CompositionTimeline lookup (100,000 queries across 500 segments)
+        do {
+            var segments: [CompositionTimeline.Segment] = []
+            segments.reserveCapacity(500)
+            for i in 0..<500 {
+                segments.append(CompositionTimeline.Segment(
+                    compositionStart: Double(i) * 2.0,
+                    sourceStart: Double(i) * 3.0,
+                    duration: 2.0,
+                    speed: 1.5
+                ))
+            }
+            let timeline = CompositionTimeline(segments: segments)
+            let queryCount = 100_000
+            let step = timeline.totalDuration / Double(queryCount)
+            var sink = 0.0
+            // Warmup
+            for i in 0..<1000 {
+                sink += timeline.sourceTime(forCompositionTime: Double(i) * step)
+            }
+            let start = clock.now
+            for i in 0..<queryCount {
+                let t = Double(i) * step
+                sink += timeline.sourceTime(forCompositionTime: t)
+                sink += timeline.previousSourceTime(forCompositionTime: t, frameDuration: 1.0 / 60.0)
+            }
+            let elapsed = Self.ms(clock.now - start)
+            #expect(sink > 0)
+            emit(String(format: "BENCH_TIMELINE_LOOKUP_MS=%.3f (queries=%d, sink=%.1f)", elapsed, queryCount * 2, sink))
+        }
+
+        // 2. AudioMixHelper.mapRampsToOutputTime (500 slices x 1,000 ramps)
+        do {
+            var slices: [CompositionTimelineSlice] = []
+            slices.reserveCapacity(500)
+            var outCursor = 0.0
+            for i in 0..<500 {
+                let srcStart = Double(i) * 3.0
+                let srcEnd = srcStart + 2.0
+                let rate = (i % 3 == 0) ? 2.0 : 1.0
+                let outDur = (srcEnd - srcStart) / rate
+                slices.append(CompositionTimelineSlice(
+                    kind: .video,
+                    sourceStart: srcStart,
+                    sourceEnd: srcEnd,
+                    outputStart: outCursor,
+                    outputEnd: outCursor + outDur,
+                    rate: rate
+                ))
+                outCursor += outDur
+            }
+            var ramps: [AudioVolumeRamp] = []
+            ramps.reserveCapacity(1_000)
+            for i in 0..<1_000 {
+                let t = Double(i) * 1.45
+                ramps.append(AudioVolumeRamp(
+                    startTime: t,
+                    endTime: t + 0.8,
+                    startVolume: 0.25,
+                    endVolume: 0.25
+                ))
+            }
+            var totalCount = 0
+            let iterations = 20
+            _ = AudioMixHelper.mapRampsToOutputTime(ramps, slices: slices)
+            let start = clock.now
+            for _ in 0..<iterations {
+                let mapped = AudioMixHelper.mapRampsToOutputTime(ramps, slices: slices)
+                totalCount += mapped.count
+            }
+            let elapsed = Self.ms(clock.now - start) / Double(iterations)
+            #expect(totalCount > 0)
+            emit(String(format: "BENCH_MAP_RAMPS_MS=%.3f (mapped=%d)", elapsed, totalCount / iterations))
+        }
+
+        // 3. AudioMixHelper.applyPostMixGain (soft limiter & hard clip, 1000 buffers x 1024 stereo frames)
+        do {
+            let quietBuf = try Self.makePCMBuffer(frameCount: 1024, amplitude: 0.25, peakSpike: false)
+            let peakBuf = try Self.makePCMBuffer(frameCount: 1024, amplitude: 0.5, peakSpike: true)
+            let iterations = 1_000
+
+            var softSink = 0
+            _ = AudioMixHelper.applyPostMixGain(1.8, to: quietBuf, applySoftLimiter: true)
+            let startSoft = clock.now
+            for i in 0..<iterations {
+                let input = (i % 10 == 0) ? peakBuf : quietBuf
+                let out = AudioMixHelper.applyPostMixGain(1.8, to: input, applySoftLimiter: true)
+                softSink += CMSampleBufferGetNumSamples(out)
+            }
+            let softMs = Self.ms(clock.now - startSoft)
+            #expect(softSink == iterations * 1024)
+            emit(String(format: "BENCH_AUDIO_SOFT_LIMITER_MS=%.3f (buffers=%d)", softMs, iterations))
+
+            var clipSink = 0
+            let startClip = clock.now
+            for _ in 0..<iterations {
+                let out = AudioMixHelper.applyPostMixGain(1.8, to: quietBuf, applySoftLimiter: false)
+                clipSink += CMSampleBufferGetNumSamples(out)
+            }
+            let clipMs = Self.ms(clock.now - startClip)
+            #expect(clipSink == iterations * 1024)
+            emit(String(format: "BENCH_AUDIO_HARD_CLIP_MS=%.3f (buffers=%d)", clipMs, iterations))
+
+            // In-place drainer fast path (zero CMBlockBuffer/CMSampleBuffer alloc)
+            let ownedBuf = try Self.makePCMBuffer(frameCount: 1024, amplitude: 0.25, peakSpike: false)
+            var inPlaceScratch: [Float] = []
+            var inPlaceSink = 0
+            let startInPlace = clock.now
+            for _ in 0..<iterations {
+                AudioMixHelper.applyPostMixGainInPlace(1.001, to: ownedBuf, applySoftLimiter: true, scratchBuffer: &inPlaceScratch)
+                inPlaceSink += CMSampleBufferGetNumSamples(ownedBuf)
+            }
+            let inPlaceMs = Self.ms(clock.now - startInPlace)
+            #expect(inPlaceSink == iterations * 1024)
+            emit(String(format: "BENCH_AUDIO_INPLACE_SOFT_LIMITER_MS=%.3f (buffers=%d)", inPlaceMs, iterations))
+        }
+
+        // 4. ExportSizeEstimator.formattedEstimate (10,000 calls, warmed up)
+        do {
+            let iterations = 10_000
+            _ = ExportSizeEstimator.formattedEstimate(
+                duration: 10,
+                sourceSize: CGSize(width: 2880, height: 1800),
+                fps: 30,
+                format: .mp4,
+                quality: .social,
+                codec: .h264,
+                hasAudio: true
+            )
+            var charSink = 0
+            let start = clock.now
+            for i in 0..<iterations {
+                let s = ExportSizeEstimator.formattedEstimate(
+                    duration: Double(10 + (i % 50)),
+                    sourceSize: CGSize(width: 2880, height: 1800),
+                    fps: 30,
+                    format: .mp4,
+                    quality: .social,
+                    codec: .h264,
+                    hasAudio: true
+                )
+                charSink += s.utf8.count
+            }
+            let elapsed = Self.ms(clock.now - start)
+            #expect(charSink > 0)
+            emit(String(format: "BENCH_SIZE_FORMAT_MS=%.3f (calls=%d)", elapsed, iterations))
+        }
+
+        // 4b. Direct GIF Encoder (120 frames @ 720x405): ImageIO GIFFrameWriter (legacy) vs StreamingGIFWriter
+        do {
+            let w = 720
+            let h = 405
+            let frameCount = 120
+            let plan = GIFExportPlan.make(
+                sourceSize: CGSize(width: w, height: h),
+                quality: .web,
+                totalSeconds: Double(frameCount) / 15.0,
+                maxFrames: frameCount
+            )
+            let sRGB = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+
+            // Pre-build 8 distinct CVPixelBuffers representing a realistic screen recording (60% static / 40% motion)
+            var uniqueBuffers: [CVPixelBuffer] = []
+            uniqueBuffers.reserveCapacity(8)
+            for idx in 0..<8 {
+                var pbOpt: CVPixelBuffer?
+                _ = CVPixelBufferCreate(
+                    kCFAllocatorDefault, w, h, kCVPixelFormatType_32BGRA,
+                    [kCVPixelBufferCGImageCompatibilityKey: true] as CFDictionary,
+                    &pbOpt
+                )
+                let pb = try #require(pbOpt)
+                Self.drawPattern(into: pb, width: w, height: h, frameIndex: idx)
+                uniqueBuffers.append(pb)
+            }
+
+            // 4b-1: 60% static screen recording (120 frames @ 720x405)
+            let legacyScreenURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("capso-bench-gif-legacy-screen-\(UUID().uuidString).gif")
+            let fastScreenURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("capso-bench-gif-fast-screen-\(UUID().uuidString).gif")
+            defer {
+                try? FileManager.default.removeItem(at: legacyScreenURL)
+                try? FileManager.default.removeItem(at: fastScreenURL)
+            }
+
+            let legacyScreenStart = clock.now
+            do {
+                var writer = try GIFFrameWriter(url: legacyScreenURL, plan: plan, totalSeconds: plan.totalSeconds)
+                defer { writer.discard() }
+                for i in 0..<frameCount {
+                    let pb = uniqueBuffers[(i / 3) % uniqueBuffers.count]
+                    let cg = try #require(GIFExporter.makeStandaloneCGImage(from: pb, targetSize: plan.targetSize, colorSpace: sRGB))
+                    _ = writer.append(cg, at: Double(i) / 15.0)
+                }
+                try writer.finalize()
+            }
+            let legacyScreenMs = Self.ms(clock.now - legacyScreenStart)
+
+            let fastScreenStart = clock.now
+            do {
+                let writer = try StreamingGIFWriter(url: fastScreenURL, plan: plan, totalSeconds: plan.totalSeconds)
+                defer { writer.discard() }
+                for i in 0..<frameCount {
+                    let pb = uniqueBuffers[(i / 3) % uniqueBuffers.count]
+                    _ = writer.appendPixelBuffer(pb, at: Double(i) / 15.0)
+                }
+                try writer.finalize()
+            }
+            let fastScreenMs = Self.ms(clock.now - fastScreenStart)
+            let fastSrc = try #require(CGImageSourceCreateWithURL(fastScreenURL as CFURL, nil))
+            #expect(CGImageSourceGetCount(fastSrc) == frameCount)
+            emit(String(
+                format: "BENCH_GIF_ENCODER_SCREEN_MS: legacy=%.2f (%.1f fps) vs fast=%.2f (%.1f fps) -> %.1fx",
+                legacyScreenMs, Double(frameCount) / (legacyScreenMs / 1000.0),
+                fastScreenMs, Double(frameCount) / (fastScreenMs / 1000.0),
+                legacyScreenMs / max(0.001, fastScreenMs)
+            ))
+
+            // 4b-2: 100% unique motion frames (120 frames @ 720x405, every frame different from previous)
+            let legacyMotionURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("capso-bench-gif-legacy-motion-\(UUID().uuidString).gif")
+            let fastMotionURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("capso-bench-gif-fast-motion-\(UUID().uuidString).gif")
+            defer {
+                try? FileManager.default.removeItem(at: legacyMotionURL)
+                try? FileManager.default.removeItem(at: fastMotionURL)
+            }
+
+            let legacyMotionStart = clock.now
+            do {
+                var writer = try GIFFrameWriter(url: legacyMotionURL, plan: plan, totalSeconds: plan.totalSeconds)
+                defer { writer.discard() }
+                for i in 0..<frameCount {
+                    let pb = uniqueBuffers[i % uniqueBuffers.count]
+                    let cg = try #require(GIFExporter.makeStandaloneCGImage(from: pb, targetSize: plan.targetSize, colorSpace: sRGB))
+                    _ = writer.append(cg, at: Double(i) / 15.0)
+                }
+                try writer.finalize()
+            }
+            let legacyMotionMs = Self.ms(clock.now - legacyMotionStart)
+
+            let fastMotionStart = clock.now
+            do {
+                let writer = try StreamingGIFWriter(url: fastMotionURL, plan: plan, totalSeconds: plan.totalSeconds)
+                defer { writer.discard() }
+                for i in 0..<frameCount {
+                    let pb = uniqueBuffers[i % uniqueBuffers.count]
+                    _ = writer.appendPixelBuffer(pb, at: Double(i) / 15.0)
+                }
+                try writer.finalize()
+            }
+            let fastMotionMs = Self.ms(clock.now - fastMotionStart)
+            let fastMotionSrc = try #require(CGImageSourceCreateWithURL(fastMotionURL as CFURL, nil))
+            #expect(CGImageSourceGetCount(fastMotionSrc) == frameCount)
+            emit(String(
+                format: "BENCH_GIF_ENCODER_MOTION_MS: legacy=%.2f (%.1f fps) vs fast=%.2f (%.1f fps) -> %.1fx",
+                legacyMotionMs, Double(frameCount) / (legacyMotionMs / 1000.0),
+                fastMotionMs, Double(frameCount) / (fastMotionMs / 1000.0),
+                legacyMotionMs / max(0.001, fastMotionMs)
+            ))
+        }
+
+        // 5. GIF Export (realistic 1920x1080 -> .web 720x405, 60 frames @ 15fps = 4.0s, 60% static screen)
+        do {
+            let source = try await Self.makeSyntheticVideo(
+                width: 1920,
+                height: 1080,
+                fps: 15,
+                frameCount: 60,
+                movingFramePredicate: { $0 % 5 == 0 || $0 % 5 == 1 }
+            )
+            let dest = FileManager.default.temporaryDirectory
+                .appendingPathComponent("capso-bench-gif-screen-\(UUID().uuidString).gif")
+            defer {
+                try? FileManager.default.removeItem(at: source)
+                try? FileManager.default.removeItem(at: dest)
+            }
+
+            let start = clock.now
+            _ = try await GIFExporter.export(source: source, quality: .web, destination: dest)
+            let elapsed = Self.ms(clock.now - start)
+            let gifSource = try #require(CGImageSourceCreateWithURL(dest as CFURL, nil))
+            let frames = CGImageSourceGetCount(gifSource)
+            #expect(frames >= 50)
+            let fps = Double(frames) / (elapsed / 1000.0)
+            emit(String(format: "BENCH_GIF_SCREEN_MS=%.2f (frames=%d, ms/f=%.2f, fps=%.1f)", elapsed, frames, elapsed / Double(frames), fps))
+        }
+
+        // 6. GIF Export (full-motion 1920x1080 -> .web 720x405, 45 unique frames @ 15fps = 3.0s)
+        do {
+            let source = try await Self.makeSyntheticVideo(
+                width: 1920,
+                height: 1080,
+                fps: 15,
+                frameCount: 45,
+                movingFramePredicate: { _ in true }
+            )
+            let dest = FileManager.default.temporaryDirectory
+                .appendingPathComponent("capso-bench-gif-motion-\(UUID().uuidString).gif")
+            defer {
+                try? FileManager.default.removeItem(at: source)
+                try? FileManager.default.removeItem(at: dest)
+            }
+
+            let start = clock.now
+            _ = try await GIFExporter.export(source: source, quality: .web, destination: dest)
+            let elapsed = Self.ms(clock.now - start)
+            let gifSource = try #require(CGImageSourceCreateWithURL(dest as CFURL, nil))
+            let frames = CGImageSourceGetCount(gifSource)
+            #expect(frames >= 40)
+            let fps = Double(frames) / (elapsed / 1000.0)
+            emit(String(format: "BENCH_GIF_MOTION_MS=%.2f (frames=%d, ms/f=%.2f, fps=%.1f)", elapsed, frames, elapsed / Double(frames), fps))
+        }
+
+        // 7. Standard Composited MP4 Export (4K 3840x2160 -> .web 1280x720, 45 frames @ 30fps, background + shadow + blur + zoom)
+        do {
+            let source = try await Self.makeSyntheticVideo(
+                width: 3840,
+                height: 2160,
+                fps: 30,
+                frameCount: 45
+            )
+            let dest = FileManager.default.temporaryDirectory
+                .appendingPathComponent("capso-bench-mp4-4k-web-\(UUID().uuidString).mp4")
+            defer {
+                try? FileManager.default.removeItem(at: source)
+                try? FileManager.default.removeItem(at: dest)
+            }
+
+            var bg = BackgroundStyle.default
+            bg.enabled = true
+            bg.padding = 48
+            bg.cornerRadius = 16
+            bg.shadowEnabled = true
+            let project = RecordingProject(
+                sourceVideoURL: source,
+                showsCursor: true,
+                videoDuration: 1.5,
+                videoSize: CGSize(width: 3840, height: 2160),
+                recordingAreaSize: CGSize(width: 3840, height: 2160),
+                backgroundStyle: bg
+            )
+            let cursorTimeline = SmoothedCursorTimeline(
+                xs: (0...30).map { 0.2 + 0.6 * Double($0) / 30.0 },
+                ys: (0...30).map { 0.3 + 0.4 * Double($0) / 30.0 },
+                sampleInterval: 0.05,
+                duration: 1.5
+            )
+            let zoom = ZoomInterpolator(
+                segments: [ZoomSegment(startTime: 0.3, endTime: 1.2, zoomLevel: 1.8, focusMode: .manual(x: 0.5, y: 0.5))],
+                frameSize: CGSize(width: 3840, height: 2160)
+            )
+            let blur = [
+                RecordingEffectSegment(startTime: 0.0, endTime: 1.5, payload: .blur(BlurEffectPayload(rect: NormalizedRect(x: 0.1, y: 0.1, width: 0.2, height: 0.1), radius: 18))),
+            ]
+
+            let start = clock.now
+            _ = try await CompositorExporter.export(
+                source: source,
+                project: project,
+                cursorTimeline: cursorTimeline,
+                zoomInterpolator: zoom,
+                blurEffects: blur,
+                destination: dest,
+                quality: .web,
+                codec: .h264
+            )
+            let elapsed = Self.ms(clock.now - start)
+            let outAsset = AVURLAsset(url: dest)
+            let track = try #require(try await outAsset.loadTracks(withMediaType: .video).first)
+            let outSize = try await track.load(.naturalSize)
+            #expect(outSize.width <= 1280)
+            let fps = 45.0 / (elapsed / 1000.0)
+            emit(String(format: "BENCH_MP4_4K_WEB_MS=%.2f (frames=45, ms/f=%.2f, fps=%.1f)", elapsed, elapsed / 45.0, fps))
+        }
+
+        // 8. Composited GIF Export (4K 3840x2160 -> .web 720px, 30 frames @ 15fps, background + shadow + rounded corners)
+        do {
+            let source = try await Self.makeSyntheticVideo(
+                width: 3840,
+                height: 2160,
+                fps: 15,
+                frameCount: 30,
+                movingFramePredicate: { $0 % 3 == 0 }
+            )
+            let dest = FileManager.default.temporaryDirectory
+                .appendingPathComponent("capso-bench-gif-4k-comp-\(UUID().uuidString).gif")
+            defer {
+                try? FileManager.default.removeItem(at: source)
+                try? FileManager.default.removeItem(at: dest)
+            }
+
+            var bg = BackgroundStyle.default
+            bg.enabled = true
+            bg.padding = 48
+            bg.cornerRadius = 16
+            bg.shadowEnabled = true
+            let project = RecordingProject(
+                sourceVideoURL: source,
+                showsCursor: false,
+                videoDuration: 2.0,
+                videoSize: CGSize(width: 3840, height: 2160),
+                recordingAreaSize: CGSize(width: 3840, height: 2160),
+                backgroundStyle: bg
+            )
+
+            let start = clock.now
+            _ = try await CompositorExporter.exportGIF(
+                source: source,
+                project: project,
+                destination: dest,
+                quality: .web
+            )
+            let elapsed = Self.ms(clock.now - start)
+            let gifSource = try #require(CGImageSourceCreateWithURL(dest as CFURL, nil))
+            let frames = CGImageSourceGetCount(gifSource)
+            #expect(frames >= 25)
+            let fps = Double(frames) / (elapsed / 1000.0)
+            emit(String(format: "BENCH_GIF_4K_COMP_MS=%.2f (frames=%d, ms/f=%.2f, fps=%.1f)", elapsed, frames, elapsed / Double(frames), fps))
+        }
+
+        // 9. CameraFrameSampler (90 frames @ 1280x720, sampled every 3rd frame + jump)
+        do {
+            let source = try await Self.makeSyntheticVideo(
+                width: 1280,
+                height: 720,
+                fps: 30,
+                frameCount: 90
+            )
+            defer { try? FileManager.default.removeItem(at: source) }
+
+            let start = clock.now
+            let sampler = try await CameraFrameSampler(url: source)
+            var extentSink: CGFloat = 0
+            for i in 0..<30 {
+                if let img = sampler.frame(at: Double(i) * 0.1) {
+                    extentSink += img.extent.width
+                }
+            }
+            let elapsed = Self.ms(clock.now - start)
+            #expect(extentSink > 0)
+            emit(String(format: "BENCH_CAMERA_SAMPLER_MS=%.2f (queries=30, sink=%.0f)", elapsed, extentSink))
+        }
+
+        // 10. HTML Overlay GIF Export (960x540 -> .web 720x405, 30 frames @ 15fps)
+        do {
+            final class FastHTMLRasterizer: HTMLFrameRasterizing, @unchecked Sendable {
+                func renderFrame(
+                    payload: HTMLOverlayPayload,
+                    localTime: TimeInterval,
+                    duration: TimeInterval,
+                    canvasSize: CGSize
+                ) async throws -> CIImage {
+                    CIImage(color: CIColor(red: 0.1, green: 0.6, blue: 1.0, alpha: 0.25))
+                        .cropped(to: CGRect(origin: .zero, size: canvasSize))
+                }
+            }
+
+            let source = try await Self.makeSyntheticVideo(
+                width: 960,
+                height: 540,
+                fps: 15,
+                frameCount: 30,
+                movingFramePredicate: { $0 % 3 == 0 }
+            )
+            let dest = FileManager.default.temporaryDirectory
+                .appendingPathComponent("capso-bench-gif-html-\(UUID().uuidString).gif")
+            defer {
+                try? FileManager.default.removeItem(at: source)
+                try? FileManager.default.removeItem(at: dest)
+            }
+
+            var project = RecordingProject(
+                sourceVideoURL: source,
+                showsCursor: false,
+                videoDuration: 2.0,
+                videoSize: CGSize(width: 960, height: 540),
+                recordingAreaSize: CGSize(width: 960, height: 540),
+                backgroundStyle: BackgroundStyle(enabled: false)
+            )
+            project.effectSegments = [
+                RecordingEffectSegment(
+                    startTime: 0.0,
+                    endTime: 2.0,
+                    payload: .htmlOverlay(HTMLOverlayPayload(templateID: "bench", rect: .fullFrame))
+                )
+            ]
+
+            let start = clock.now
+            _ = try await CompositorExporter.exportGIF(
+                source: source,
+                project: project,
+                destination: dest,
+                quality: .web,
+                htmlRasterizer: FastHTMLRasterizer()
+            )
+            let elapsed = Self.ms(clock.now - start)
+            let gifSource = try #require(CGImageSourceCreateWithURL(dest as CFURL, nil))
+            let frames = CGImageSourceGetCount(gifSource)
+            #expect(frames >= 25)
+            let fps = Double(frames) / (elapsed / 1000.0)
+            emit(String(format: "BENCH_GIF_HTML_MS=%.2f (frames=%d, ms/f=%.2f, fps=%.1f)", elapsed, frames, elapsed / Double(frames), fps))
+        }
+
+        // 11. Fork Cut MP4 Export (1920x1080 trim + speed -> .maximum, 60 frames)
+        do {
+            let source = try await DualAudioFixture.make(
+                audioTrackCount: 2,
+                durationSeconds: 2.0,
+                width: 1920,
+                height: 1080
+            ) { t in (t < 1.0 ? 0.8 : 0.2, 0.4, t < 1.0 ? 0.2 : 0.9) }
+            let dest = FileManager.default.temporaryDirectory
+                .appendingPathComponent("capso-bench-cut-1080p-\(UUID().uuidString).mp4")
+            defer {
+                try? FileManager.default.removeItem(at: source)
+                try? FileManager.default.removeItem(at: dest)
+            }
+
+            let start = clock.now
+            _ = try await CutExporter.exportMP4(
+                source: source,
+                trimRegions: [TrimRegion(startTime: 0.5, endTime: 0.7)],
+                quality: .maximum,
+                destination: dest,
+                codec: .h264,
+                speedSegments: [SpeedSegment(startTime: 1.0, endTime: 1.6, rate: 1.5)]
+            )
+            let elapsed = Self.ms(clock.now - start)
+            let outAsset = AVURLAsset(url: dest)
+            let dur = try await outAsset.load(.duration).seconds
+            #expect(dur > 1.2)
+            let fps = 48.0 / (elapsed / 1000.0)
+            emit(String(format: "BENCH_CUT_1080P_MP4_MS=%.2f (frames~48, ms/f=%.2f, fps=%.1f)", elapsed, elapsed / 48.0, fps))
+        }
+
+        print("=== EXPORTKIT BENCHMARK RESULTS ===")
+        for line in report {
+            print(line)
+        }
+        print("===================================")
+    }
+
+    @Test("Vectorized soft-knee audio limiter matches AudioGainLimiter.processSample bit-for-bit")
+    func vectorizedSoftLimiterMatchesScalarReference() {
+        let input: [Float] = [
+            0.0, -0.0, 0.1, -0.1, 0.35, -0.35, 0.5, -0.5,
+            0.7079457, 0.7079458, 0.7079459, -0.7079459,
+            0.85, -0.85, 1.0, -1.0, 2.5, -2.5, 100.0, -100.0,
+            .nan, .infinity, -.infinity,
+        ]
+        #expect(input.count % 4 != 0)
+        for gain in [Float(0.5), 1.0, 1.8, 4.0] {
+            var ref = input
+            ref.withUnsafeMutableBufferPointer { AudioGainLimiter.processBuffer($0, gain: gain) }
+
+            var actual = input
+            actual.withUnsafeMutableBufferPointer { buf in
+                AudioMixHelper.applySoftLimiter(to: buf.baseAddress!, count: buf.count, gain: gain)
+            }
+
+            for i in ref.indices {
+                #expect(actual[i] == ref[i], "Mismatch at index \(i) gain \(gain): \(actual[i]) vs \(ref[i])")
+            }
+        }
+    }
+
+    @Test("StreamingGIFWriter round-trips multi-color, solid, duplicate, and gradient frames cleanly through ImageIO")
+    func streamingGIFWriterRoundTripAccuracy() throws {
+        let width = 128
+        let height = 96
+        let plan = GIFExportPlan.make(
+            sourceSize: CGSize(width: width, height: height),
+            quality: .web,
+            totalSeconds: 0.4,
+            maxFrames: 4
+        )
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-fastgif-rt-\(UUID().uuidString).gif")
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let writer = try StreamingGIFWriter(url: url, plan: plan, totalSeconds: 0.4)
+        defer { writer.discard() }
+
+        let f0 = try #require(writer.dequeueFrameBuffer())
+        for i in 0..<(width * height) {
+            f0.bytes[i * 4] = 0
+            f0.bytes[i * 4 + 1] = 0
+            f0.bytes[i * 4 + 2] = 255
+            f0.bytes[i * 4 + 3] = 255
+        }
+        #expect(writer.append(f0, at: 0.0))
+
+        let f1 = try #require(writer.dequeueFrameBuffer())
+        memcpy(f1.bytes, f0.bytes, f0.byteCount)
+        #expect(writer.append(f1, at: 0.1))
+
+        let f2 = try #require(writer.dequeueFrameBuffer())
+        for y in 0..<height {
+            for x in 0..<width {
+                let off = (y * width + x) * 4
+                f2.bytes[off] = UInt8((x * 2) & 0xFF)
+                f2.bytes[off + 1] = UInt8((y * 2) & 0xFF)
+                f2.bytes[off + 2] = UInt8(((x + y) * 2) & 0xFF)
+                f2.bytes[off + 3] = 255
+            }
+        }
+        #expect(writer.append(f2, at: 0.2))
+
+        let f3 = try #require(writer.dequeueFrameBuffer())
+        for i in 0..<(width * height) {
+            f3.bytes[i * 4] = 255
+            f3.bytes[i * 4 + 1] = 0
+            f3.bytes[i * 4 + 2] = 0
+            f3.bytes[i * 4 + 3] = 255
+        }
+        #expect(writer.append(f3, at: 0.3))
+
+        try writer.finalize()
+
+        let src = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+        #expect(CGImageSourceGetCount(src) == 4)
+
+        func samplePixel(_ img: CGImage, x: Int, y: Int) throws -> (r: UInt8, g: UInt8, b: UInt8) {
+            var px = [UInt8](repeating: 0, count: 4)
+            let ctx = try #require(CGContext(
+                data: &px, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            ctx.draw(img, in: CGRect(x: -x, y: -y, width: img.width, height: img.height))
+            return (px[0], px[1], px[2])
+        }
+
+        let img0 = try #require(CGImageSourceCreateImageAtIndex(src, 0, nil))
+        let img1 = try #require(CGImageSourceCreateImageAtIndex(src, 1, nil))
+        let img2 = try #require(CGImageSourceCreateImageAtIndex(src, 2, nil))
+        let img3 = try #require(CGImageSourceCreateImageAtIndex(src, 3, nil))
+        #expect(img0.width == width && img0.height == height)
+        #expect(img2.width == width && img2.height == height)
+
+        let p0 = try samplePixel(img0, x: 64, y: 48)
+        let p1 = try samplePixel(img1, x: 64, y: 48)
+        let p3 = try samplePixel(img3, x: 64, y: 48)
+        #expect(p0.r == 255 && p0.g == 0 && p0.b == 0)
+        #expect(p1.r == 255 && p1.g == 0 && p1.b == 0)
+        #expect(p3.r == 0 && p3.g == 0 && p3.b == 255)
+
+        let pGrad = try samplePixel(img2, x: 100, y: 20)
+        #expect(abs(Int(pGrad.b) - 200) <= 24, "Gradient blue channel mismatch: \(pGrad)")
+    }
+
+    @Test("ExportSizeEstimator fast formatter matches ByteCountFormatter exactly across byte ranges")
+    func sizeFormatterMatchesByteCountFormatter() {
+        let ref = ByteCountFormatter()
+        ref.countStyle = .file
+        ref.allowsNonnumericFormatting = false
+        let samples: [Int64] = [
+            0, 1, 512, 999, 1_000, 1_499, 1_501, 45_000, 512_345, 999_499,
+            1_000_000, 1_049_999, 1_050_001, 12_340_000, 123_456_789,
+            1_000_000_000, 1_049_999_999, 1_050_000_001, 1_200_000_000, 1_250_000_000,
+            25_430_000_000, 1_500_000_000_000,
+        ]
+        for bytes in samples {
+            let expected = "~" + ref.string(fromByteCount: bytes)
+            let actual = ExportSizeEstimator.formatByteCount(bytes)
+            #expect(actual == expected, "Mismatch for \(bytes) bytes: \(actual) vs \(expected)")
+        }
+    }
+}

@@ -194,7 +194,7 @@ public enum MP4Exporter {
                     let compOutput = AVAssetReaderVideoCompositionOutput(
                         videoTracks: [compVideo],
                         videoSettings: [
-                            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
                         ]
                     )
                     compOutput.videoComposition = scaledComp
@@ -204,7 +204,7 @@ public enum MP4Exporter {
                     applyTransformToWriter = false
                 } else {
                     var readSettings: [String: Any] = [
-                        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
                     ]
                     if !hasNonIdentityTransform {
                         readSettings[kCVPixelBufferWidthKey as String] = Int(targetSize.width)
@@ -247,7 +247,7 @@ public enum MP4Exporter {
                 audioSettings: AudioMixHelper.pcmMixSettings
             )
             audioOutput.audioMix = built.audioMix
-            audioOutput.alwaysCopiesSampleData = false
+            audioOutput.alwaysCopiesSampleData = built.applyNormalizationLimiter || abs(built.postMixAudioGain - 1.0) > 1e-4
             guard reader.canAdd(audioOutput) else {
                 throw ExportError.exportSessionFailed("Could not add audio mix output.")
             }
@@ -476,7 +476,7 @@ public enum MP4Exporter {
             audioSettings: AudioMixHelper.pcmMixSettings
         )
         audioOutput.audioMix = builtAudio.audioMix
-        audioOutput.alwaysCopiesSampleData = false
+        audioOutput.alwaysCopiesSampleData = abs(builtAudio.postMixGain - 1.0) > 1e-4
         guard reader.canAdd(audioOutput) else {
             throw ExportError.exportSessionFailed("Could not add audio mix output.")
         }

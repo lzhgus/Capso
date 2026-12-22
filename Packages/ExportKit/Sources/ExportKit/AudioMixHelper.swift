@@ -683,24 +683,57 @@ public enum AudioMixHelper {
 
         let eps: TimeInterval = 1e-6
         var mapped: [AudioVolumeRamp] = []
+        mapped.reserveCapacity(sourceRamps.count + videoSlices.count)
+
+        var rampCursor = 0
+        var prevSliceSourceStart = -Double.infinity
 
         for slice in videoSlices {
             let sliceSourceEnd = slice.sourceEnd
             guard sliceSourceEnd > slice.sourceStart + eps else { continue }
 
-            var sourceCursor = slice.sourceStart
+            // Maintain O(S + R) two-pointer sweep for monotonic slices; binary search back if reordered.
+            if slice.sourceStart < prevSliceSourceStart - eps {
+                var lo = 0
+                var hi = sourceRamps.count
+                while lo < hi {
+                    let mid = (lo + hi) >> 1
+                    if sourceRamps[mid].endTime <= slice.sourceStart + eps {
+                        lo = mid + 1
+                    } else {
+                        hi = mid
+                    }
+                }
+                rampCursor = lo
+            } else {
+                while rampCursor < sourceRamps.count && sourceRamps[rampCursor].endTime <= slice.sourceStart + eps {
+                    rampCursor += 1
+                }
+            }
+            prevSliceSourceStart = slice.sourceStart
 
-            for ramp in sourceRamps {
-                if ramp.endTime <= sourceCursor + eps { continue }
+            var sourceCursor = slice.sourceStart
+            let invRate = 1.0 / slice.rate
+
+            var idx = rampCursor
+            while idx < sourceRamps.count {
+                let ramp = sourceRamps[idx]
                 if ramp.startTime >= sliceSourceEnd - eps { break }
+                if ramp.endTime <= sourceCursor + eps {
+                    idx += 1
+                    continue
+                }
 
                 let overlapStart = max(ramp.startTime, sourceCursor)
                 let overlapEnd = min(ramp.endTime, sliceSourceEnd)
-                guard overlapEnd > overlapStart + eps else { continue }
+                guard overlapEnd > overlapStart + eps else {
+                    idx += 1
+                    continue
+                }
 
                 if overlapStart > sourceCursor + eps {
-                    let outCursor = slice.outputStart + (sourceCursor - slice.sourceStart) / slice.rate
-                    let outOverlapStart = slice.outputStart + (overlapStart - slice.sourceStart) / slice.rate
+                    let outCursor = slice.outputStart + (sourceCursor - slice.sourceStart) * invRate
+                    let outOverlapStart = slice.outputStart + (overlapStart - slice.sourceStart) * invRate
                     if outOverlapStart > outCursor + eps {
                         mapped.append(
                             AudioVolumeRamp(
@@ -719,8 +752,8 @@ public enum AudioMixHelper {
                 let v0 = ramp.startVolume + (ramp.endVolume - ramp.startVolume) * t0
                 let v1 = ramp.startVolume + (ramp.endVolume - ramp.startVolume) * t1
 
-                let outOverlapStart = slice.outputStart + (overlapStart - slice.sourceStart) / slice.rate
-                let outOverlapEnd = slice.outputStart + (overlapEnd - slice.sourceStart) / slice.rate
+                let outOverlapStart = slice.outputStart + (overlapStart - slice.sourceStart) * invRate
+                let outOverlapEnd = slice.outputStart + (overlapEnd - slice.sourceStart) * invRate
                 if outOverlapEnd > outOverlapStart + eps {
                     mapped.append(
                         AudioVolumeRamp(
@@ -733,10 +766,11 @@ public enum AudioMixHelper {
                 }
 
                 sourceCursor = overlapEnd
+                idx += 1
             }
 
             if sourceCursor < sliceSourceEnd - eps {
-                let outCursor = slice.outputStart + (sourceCursor - slice.sourceStart) / slice.rate
+                let outCursor = slice.outputStart + (sourceCursor - slice.sourceStart) * invRate
                 let outEnd = slice.outputEnd
                 if outEnd > outCursor + eps {
                     mapped.append(
@@ -751,7 +785,24 @@ public enum AudioMixHelper {
             }
         }
 
-        let sanitized = sanitizeRamps(mapped, maxDuration: nil)
+        // Fast-path skip of redundant sort when emitted output intervals are already strictly ordered.
+        let sanitized: [AudioVolumeRamp]
+        var alreadyClean = !mapped.isEmpty
+        var cursorCheck: TimeInterval = 0.0
+        for ramp in mapped {
+            if !ramp.startTime.isFinite || !ramp.endTime.isFinite
+                || ramp.startTime < cursorCheck - 1e-9
+                || ramp.endTime <= ramp.startTime + 1e-4 {
+                alreadyClean = false
+                break
+            }
+            cursorCheck = ramp.endTime
+        }
+        if alreadyClean {
+            sanitized = mapped
+        } else {
+            sanitized = sanitizeRamps(mapped, maxDuration: nil)
+        }
         guard !sanitized.isEmpty else { return [] }
 
         var coalesced: [AudioVolumeRamp] = []
@@ -904,6 +955,141 @@ public enum AudioMixHelper {
         )
     }
 
+    /// Vectorized SIMD + vDSP implementation of `AudioGainLimiter.processBuffer` with
+    /// bit-identical soft-knee limiting above `-3 dBFS` and exact `NaN`/`±Inf` clamping to `0`.
+    static func applySoftLimiter(
+        to floatPtr: UnsafeMutablePointer<Float>,
+        count: Int,
+        gain: Float
+    ) {
+        guard count > 0 else { return }
+        var multiplier = gain
+        let vCount = vDSP_Length(count)
+        vDSP_vsmul(floatPtr, 1, &multiplier, floatPtr, 1, vCount)
+
+        let knee = AudioGainLimiter.kneeStartLinear
+        // Pure-vDSP fast path (NEON/AMX in both Debug and Release):
+        // If max(|x_i|) <= knee AND sum(x_i^2) is finite, then every sample is mathematically
+        // guaranteed finite and within the linear region [-knee, +knee] (NaN/±Inf make sumSq non-finite).
+        var maxMag: Float = 0
+        var sumSq: Float = 0
+        vDSP_maxmgv(floatPtr, 1, &maxMag, vCount)
+        vDSP_svesq(floatPtr, 1, &sumSq, vCount)
+        if maxMag <= knee && sumSq.isFinite {
+            return
+        }
+
+        let ceiling = AudioGainLimiter.ceilingLinear
+        let headroom = ceiling - knee
+        let kneeVec = SIMD4<Float>(repeating: knee)
+
+        @inline(__always)
+        func limitOne(_ x: Float) -> Float {
+            guard x.isFinite else { return 0 }
+            let mag = abs(x)
+            guard mag > knee else { return x }
+            let limited = knee + headroom * tanhf((mag - knee) / headroom)
+            return copysignf(min(limited, ceiling), x)
+        }
+
+        var i = 0
+        let vecEnd = count & ~3
+        while i < vecEnd {
+            let v = SIMD4<Float>(floatPtr[i], floatPtr[i + 1], floatPtr[i + 2], floatPtr[i + 3])
+            // `abs(v) .<= kneeVec` is false for NaN, ±Inf, and |v| > knee.
+            if !all(abs(v) .<= kneeVec) {
+                floatPtr[i] = limitOne(v[0])
+                floatPtr[i + 1] = limitOne(v[1])
+                floatPtr[i + 2] = limitOne(v[2])
+                floatPtr[i + 3] = limitOne(v[3])
+            }
+            i &+= 4
+        }
+        while i < count {
+            let x = floatPtr[i]
+            if !(abs(x) <= knee) {
+                floatPtr[i] = limitOne(x)
+            }
+            i &+= 1
+        }
+    }
+
+    /// Mutates a caller-owned (`alwaysCopiesSampleData == true`) Float32 PCM `CMSampleBuffer`
+    /// in place with zero `CMBlockBuffer`/`CMSampleBuffer` allocations on contiguous buffers.
+    static func applyPostMixGainInPlace(
+        _ gain: Float,
+        to sampleBuffer: CMSampleBuffer,
+        applySoftLimiter: Bool = false,
+        scratchBuffer: inout [Float]
+    ) {
+        guard applySoftLimiter || abs(gain - 1.0) > 1e-4 else { return }
+        guard let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
+
+        var lengthAtOffset = 0
+        var totalLength = 0
+        var dataPtr: UnsafeMutablePointer<Int8>?
+        let status = CMBlockBufferGetDataPointer(
+            blockBuffer,
+            atOffset: 0,
+            lengthAtOffsetOut: &lengthAtOffset,
+            totalLengthOut: &totalLength,
+            dataPointerOut: &dataPtr
+        )
+        if status == kCMBlockBufferNoErr,
+           let rawPtr = dataPtr,
+           totalLength >= MemoryLayout<Float>.size,
+           lengthAtOffset >= totalLength {
+            let floatCount = totalLength / MemoryLayout<Float>.size
+            rawPtr.withMemoryRebound(to: Float.self, capacity: floatCount) { floatPtr in
+                if applySoftLimiter {
+                    self.applySoftLimiter(to: floatPtr, count: floatCount, gain: gain)
+                } else {
+                    var multiplier = gain
+                    var low: Float = -1.0
+                    var high: Float = 1.0
+                    vDSP_vsmul(floatPtr, 1, &multiplier, floatPtr, 1, vDSP_Length(floatCount))
+                    vDSP_vclip(floatPtr, 1, &low, &high, floatPtr, 1, vDSP_Length(floatCount))
+                }
+            }
+            return
+        }
+
+        // Fallback for non-contiguous multi-segment CMBlockBuffer using reusable scratch buffer.
+        let totalBytes = CMBlockBufferGetDataLength(blockBuffer)
+        let floatCount = totalBytes / MemoryLayout<Float>.size
+        guard floatCount > 0 else { return }
+        if scratchBuffer.count < floatCount {
+            scratchBuffer = [Float](repeating: 0, count: floatCount)
+        }
+        let copyBytes = floatCount * MemoryLayout<Float>.size
+        let copied = scratchBuffer.withUnsafeMutableBytes { raw -> OSStatus in
+            guard let dest = raw.baseAddress else { return kCMBlockBufferBadPointerParameterErr }
+            return CMBlockBufferCopyDataBytes(blockBuffer, atOffset: 0, dataLength: copyBytes, destination: dest)
+        }
+        guard copied == kCMBlockBufferNoErr else { return }
+        scratchBuffer.withUnsafeMutableBufferPointer { buf in
+            guard let ptr = buf.baseAddress else { return }
+            if applySoftLimiter {
+                self.applySoftLimiter(to: ptr, count: floatCount, gain: gain)
+            } else {
+                var multiplier = gain
+                var low: Float = -1.0
+                var high: Float = 1.0
+                vDSP_vsmul(ptr, 1, &multiplier, ptr, 1, vDSP_Length(floatCount))
+                vDSP_vclip(ptr, 1, &low, &high, ptr, 1, vDSP_Length(floatCount))
+            }
+        }
+        _ = scratchBuffer.withUnsafeBytes { raw -> OSStatus in
+            guard let src = raw.baseAddress else { return kCMBlockBufferBadPointerParameterErr }
+            return CMBlockBufferReplaceDataBytes(
+                with: src,
+                blockBuffer: blockBuffer,
+                offsetIntoDestination: 0,
+                dataLength: copyBytes
+            )
+        }
+    }
+
     /// Scales a Float32 PCM `CMSampleBuffer` in-place copy by `gain`, clamping to `[-1, 1]`
     /// (or applying `AudioGainLimiter`'s soft-knee -1 dBFS limiter when `applySoftLimiter` is true).
     /// Returns the original buffer untouched when `gain` is effectively `1.0` and `applySoftLimiter` is false.
@@ -961,10 +1147,7 @@ public enum AudioMixHelper {
         let floatCount = totalBytes / MemoryLayout<Float>.size
         dstRaw.withMemoryRebound(to: Float.self, capacity: floatCount) { floatPtr in
             if applySoftLimiter {
-                AudioGainLimiter.processBuffer(
-                    UnsafeMutableBufferPointer(start: floatPtr, count: floatCount),
-                    gain: gain
-                )
+                self.applySoftLimiter(to: floatPtr, count: floatCount, gain: gain)
             } else {
                 var multiplier = gain
                 var low: Float = -1.0
@@ -975,21 +1158,71 @@ public enum AudioMixHelper {
         }
 
         let sampleCount = CMSampleBufferGetNumSamples(sampleBuffer)
-        var timingCount = 0
-        CMSampleBufferGetSampleTimingInfoArray(
-            sampleBuffer,
-            entryCount: 0,
-            arrayToFill: nil,
-            entriesNeededOut: &timingCount
+
+        // Stack-allocated fast path for single-timing / single-size PCM buffers (99.9% of cases),
+        // avoiding two heap array allocations and two extra CoreMedia count queries per buffer.
+        var singleTiming = CMSampleTimingInfo(
+            duration: .invalid,
+            presentationTimeStamp: .invalid,
+            decodeTimeStamp: .invalid
         )
+        var timingNeeded = 0
+        let timingStatus = CMSampleBufferGetSampleTimingInfoArray(
+            sampleBuffer,
+            entryCount: 1,
+            arrayToFill: &singleTiming,
+            entriesNeededOut: &timingNeeded
+        )
+        var singleSize = 0
+        var sizeNeeded = 0
+        let sizeStatus = CMSampleBufferGetSampleSizeArray(
+            sampleBuffer,
+            entryCount: 1,
+            arrayToFill: &singleSize,
+            entriesNeededOut: &sizeNeeded
+        )
+
+        if timingStatus == noErr && timingNeeded <= 1 && sizeStatus == noErr && sizeNeeded <= 1 {
+            if timingNeeded == 0 {
+                singleTiming = CMSampleTimingInfo(
+                    duration: CMSampleBufferGetDuration(sampleBuffer),
+                    presentationTimeStamp: CMSampleBufferGetPresentationTimeStamp(sampleBuffer),
+                    decodeTimeStamp: CMSampleBufferGetDecodeTimeStamp(sampleBuffer)
+                )
+            }
+            if sizeNeeded == 0 {
+                singleSize = CMSampleBufferGetSampleSize(sampleBuffer, at: 0)
+            }
+            var outputBuffer: CMSampleBuffer?
+            let createStatus = CMSampleBufferCreate(
+                allocator: kCFAllocatorDefault,
+                dataBuffer: destBlock,
+                dataReady: true,
+                makeDataReadyCallback: nil,
+                refcon: nil,
+                formatDescription: formatDesc,
+                sampleCount: sampleCount,
+                sampleTimingEntryCount: 1,
+                sampleTimingArray: &singleTiming,
+                sampleSizeEntryCount: 1,
+                sampleSizeArray: &singleSize,
+                sampleBufferOut: &outputBuffer
+            )
+            if createStatus == noErr, let outputBuffer {
+                return outputBuffer
+            }
+            return sampleBuffer
+        }
+
+        let timingCount = max(1, timingNeeded)
         var timings = Array(
             repeating: CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: .invalid, decodeTimeStamp: .invalid),
-            count: max(1, timingCount)
+            count: timingCount
         )
-        if timingCount > 0 {
+        if timingNeeded > 0 {
             CMSampleBufferGetSampleTimingInfoArray(
                 sampleBuffer,
-                entryCount: timingCount,
+                entryCount: timingNeeded,
                 arrayToFill: &timings,
                 entriesNeededOut: nil
             )
@@ -1001,18 +1234,12 @@ public enum AudioMixHelper {
             )
         }
 
-        var sizeCount = 0
-        CMSampleBufferGetSampleSizeArray(
-            sampleBuffer,
-            entryCount: 0,
-            arrayToFill: nil,
-            entriesNeededOut: &sizeCount
-        )
-        var sizes = Array(repeating: 0, count: max(1, sizeCount))
-        if sizeCount > 0 {
+        let sizeCount = max(1, sizeNeeded)
+        var sizes = Array(repeating: 0, count: sizeCount)
+        if sizeNeeded > 0 {
             CMSampleBufferGetSampleSizeArray(
                 sampleBuffer,
-                entryCount: sizeCount,
+                entryCount: sizeNeeded,
                 arrayToFill: &sizes,
                 entriesNeededOut: nil
             )
@@ -1029,9 +1256,9 @@ public enum AudioMixHelper {
             refcon: nil,
             formatDescription: formatDesc,
             sampleCount: sampleCount,
-            sampleTimingEntryCount: max(1, timingCount),
+            sampleTimingEntryCount: timingCount,
             sampleTimingArray: &timings,
-            sampleSizeEntryCount: max(1, sizeCount),
+            sampleSizeEntryCount: sizeCount,
             sampleSizeArray: &sizes,
             sampleBufferOut: &outputBuffer
         )

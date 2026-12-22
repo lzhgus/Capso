@@ -131,13 +131,13 @@ public enum ExportCompositionBuilder {
         let frameStepSeconds: TimeInterval
 
         if let sourceVideo = sourceVideoTracks.first {
-            naturalSize = try await sourceVideo.load(.naturalSize)
-            preferredTransform = try await sourceVideo.load(.preferredTransform)
-            let loadedFPS = try await sourceVideo.load(.nominalFrameRate)
+            let (loadedNaturalSize, loadedTransform, loadedFPS, loadedTimeRange, minFrameDuration) =
+                try await sourceVideo.load(.naturalSize, .preferredTransform, .nominalFrameRate, .timeRange, .minFrameDuration)
+            naturalSize = loadedNaturalSize
+            preferredTransform = loadedTransform
             nominalFPS = loadedFPS > 0 ? loadedFPS : 30.0
-            sourceVideoTimeRange = try await sourceVideo.load(.timeRange)
+            sourceVideoTimeRange = loadedTimeRange
 
-            let minFrameDuration = try await sourceVideo.load(.minFrameDuration)
             if minFrameDuration.isValid,
                !minFrameDuration.isIndefinite,
                minFrameDuration.seconds.isFinite,

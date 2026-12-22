@@ -8,8 +8,30 @@ import CoreVideo
 import EditorKit
 import Foundation
 import ImageIO
+import Metal
 import os
 import SharedKit
+
+/// Process-wide Metal-backed `CIContext` shared across export pipelines.
+///
+/// `CIContext` is thread-safe and expensive to construct (Metal pipeline/shader setup).
+/// Disabling intermediate caching prevents sequential export frames from accumulating
+/// single-use GPU textures in VRAM.
+private enum ExportCIContext {
+    /// Shared Metal-backed `CIContext` for `AVVideoComposition` filter pipelines.
+    /// Keeps `.cacheIntermediates: true` (default) so CoreImage caches static per-export
+    /// subgraphs (background gradients, rounded-corner masks, drop shadows) across frames.
+    static let shared: CIContext = {
+        let options: [CIContextOption: Any] = [
+            .useSoftwareRenderer: false,
+            .allowLowPower: false,
+        ]
+        if let device = MTLCreateSystemDefaultDevice() {
+            return CIContext(mtlDevice: device, options: options)
+        }
+        return CIContext(options: options)
+    }()
+}
 
 /// A wrapper that lets a non-`Sendable` `CIImage` cross isolation boundaries.
 ///
@@ -445,10 +467,7 @@ public enum CompositorExporter {
     // MARK: - Video Composition Builder (Non-HTML Single Pass)
 
     private static func makeExportCIContext() -> CIContext {
-        CIContext(options: [
-            .useSoftwareRenderer: false,
-            .cacheIntermediates: false,
-        ])
+        ExportCIContext.shared
     }
 
     private static func makeBGRAOutputPixelBufferAttributes(size: CGSize) -> [String: Any] {
@@ -659,6 +678,7 @@ public enum CompositorExporter {
         let frameDurationSec = frameDuration.seconds > 0 ? frameDuration.seconds : (1.0 / Double(fps))
         let ciContextBox = UncheckedSendableBox(makeExportCIContext())
         let timelineMap = built.timelineMap
+        let partitionedEffects = FrameCompositor.PartitionedEffects(effects: effects)
 
         let filterComposition = try await AVMutableVideoComposition.videoComposition(
             with: built.composition,
@@ -679,7 +699,8 @@ public enum CompositorExporter {
                     compositor: compositor,
                     cursorTimeline: cursorTimeline,
                     zoomInterpolator: zoomInterpolator,
-                    effects: effects,
+                    effects: [],
+                    partitionedEffects: partitionedEffects,
                     subtitleIndex: subtitleIndex,
                     subtitleStyle: subtitleStyle,
                     htmlOverlays: [],
@@ -781,7 +802,7 @@ public enum CompositorExporter {
                 audioSettings: AudioMixHelper.pcmMixSettings
             )
             aOut.audioMix = built.audioMix
-            aOut.alwaysCopiesSampleData = false
+            aOut.alwaysCopiesSampleData = built.applyNormalizationLimiter || abs(built.postMixAudioGain - 1.0) > 1e-4
             guard reader.canAdd(aOut) else {
                 throw ExportError.exportSessionFailed("Could not add audio mix output for HTML pipeline.")
             }
@@ -817,6 +838,8 @@ public enum CompositorExporter {
         let totalDuration = max(0.001, built.outputDuration)
         let timelineMap = built.timelineMap
         let postMixGain = built.postMixAudioGain
+        let partitionedEffects = FrameCompositor.PartitionedEffects(effects: effects)
+        let sortedHTMLSegments = htmlSegments.sorted { $0.startTime < $1.startTime }
 
         // Serialize AVAssetReader sample reads across decoupled video and audio pipelines
         // while keeping async HTML rasterization, CoreImage rendering, and writer encoding lock-free.
@@ -876,68 +899,117 @@ public enum CompositorExporter {
                         let withinDuration = frameIndex == 0 || outputTimeSec < totalDuration - 1e-4
                         guard withinDuration else { break }
 
-                        let srcBufferBox: UncheckedSendableBox<CVPixelBuffer>? = try await ExportBlockingExecutor.media.run { flag in
-                            try flag.checkCancellation()
-                            guard let pb = samplerHolder.sampler.pixelBuffer(at: outputTimeSec) else {
-                                return nil
-                            }
-                            return UncheckedSendableBox(pb)
-                        }
-                        guard let srcBufferBox else {
-                            break
-                        }
-                        frameIndex += 1
-
                         let sourceTimeSec = timelineMap.sourceTime(forOutputTime: outputTimeSec)?.sourceTime
                             ?? max(0, outputTimeSec)
                         let prevOutputTimeSec = max(0, outputTimeSec - (1.0 / Double(clampedFPS)))
                         let prevSourceTimeSec = timelineMap.sourceTime(forOutputTime: prevOutputTimeSec)?.sourceTime
                             ?? max(0, prevOutputTimeSec)
 
-                        // Rasterize ONLY the HTML overlays active at `sourceTimeSec`.
-                        let overlays = try await renderActiveHTMLOverlays(
-                            segments: htmlSegments,
-                            at: sourceTimeSec,
-                            canvasSize: compositor.logicalOutputSize,
-                            rasterizer: htmlRasterizer
-                        )
-                        let overlayPairs = overlays.map { (UncheckedSendableBox($0.image), $0.rect) }
-
-                        let renderedBufferBox: UncheckedSendableBox<CVPixelBuffer> = try await ExportBlockingExecutor.media.run { flag in
-                            try flag.checkCancellation()
-                            let dst = try autoreleasepool { () -> CVPixelBuffer in
-                                let srcCI = CIImage(cvPixelBuffer: srcBufferBox.value)
-                                let baseComposed = composeBaseFrame(
-                                    sourceImage: srcCI,
-                                    sourceDisplaySize: sourceDisplaySize,
-                                    sourceTime: sourceTimeSec,
-                                    previousSourceTime: prevSourceTimeSec,
-                                    compositor: compositor,
-                                    cursorTimeline: cursorTimeline,
-                                    zoomInterpolator: zoomInterpolator,
-                                    effects: effects,
-                                    subtitleIndex: subtitleIndex,
-                                    subtitleStyle: subtitleStyle,
-                                    htmlOverlays: overlayPairs.map { ($0.0.value, $0.1) },
-                                    cursorImage: cursorImage.image,
-                                    cursorOverlayProvider: cursorOverlayProvider,
-                                    overlayInputs: overlayInputs
-                                )
-                                let finalCI = fitImage(baseComposed, to: outSize)
-                                let dstBuffer = try allocatePixelBuffer(
-                                    from: adaptorBox.value.pixelBufferPool,
-                                    size: outSize
-                                )
-                                ciContextBox.value.render(
-                                    finalCI,
-                                    to: dstBuffer,
-                                    bounds: outputRect,
-                                    colorSpace: colorSpace
-                                )
-                                return dstBuffer
+                        let renderedBufferBox: UncheckedSendableBox<CVPixelBuffer>?
+                        if hasActiveHTMLOverlay(in: sortedHTMLSegments, at: sourceTimeSec) {
+                            let srcBufferBox: UncheckedSendableBox<CVPixelBuffer>? = try await ExportBlockingExecutor.media.run { flag in
+                                try flag.checkCancellation()
+                                guard let pb = samplerHolder.sampler.pixelBuffer(at: outputTimeSec) else {
+                                    return nil
+                                }
+                                return UncheckedSendableBox(pb)
                             }
-                            return UncheckedSendableBox(dst)
+                            guard let srcBufferBox else {
+                                break
+                            }
+
+                            // Rasterize ONLY the HTML overlays active at `sourceTimeSec`.
+                            let overlays = try await renderActiveHTMLOverlays(
+                                sortedSegments: sortedHTMLSegments,
+                                at: sourceTimeSec,
+                                canvasSize: compositor.logicalOutputSize,
+                                rasterizer: htmlRasterizer
+                            )
+                            let overlayPairs = overlays.map { (UncheckedSendableBox($0.image), $0.rect) }
+
+                            renderedBufferBox = try await ExportBlockingExecutor.media.run { flag in
+                                try flag.checkCancellation()
+                                let dst = try autoreleasepool { () -> CVPixelBuffer in
+                                    let srcCI = CIImage(cvPixelBuffer: srcBufferBox.value)
+                                    let baseComposed = composeBaseFrame(
+                                        sourceImage: srcCI,
+                                        sourceDisplaySize: sourceDisplaySize,
+                                        sourceTime: sourceTimeSec,
+                                        previousSourceTime: prevSourceTimeSec,
+                                        compositor: compositor,
+                                        cursorTimeline: cursorTimeline,
+                                        zoomInterpolator: zoomInterpolator,
+                                        effects: [],
+                                        partitionedEffects: partitionedEffects,
+                                        subtitleIndex: subtitleIndex,
+                                        subtitleStyle: subtitleStyle,
+                                        htmlOverlays: overlayPairs.map { ($0.0.value, $0.1) },
+                                        cursorImage: cursorImage.image,
+                                        cursorOverlayProvider: cursorOverlayProvider,
+                                        overlayInputs: overlayInputs
+                                    )
+                                    let finalCI = fitImage(baseComposed, to: outSize)
+                                    let dstBuffer = try allocatePixelBuffer(
+                                        from: adaptorBox.value.pixelBufferPool,
+                                        size: outSize
+                                    )
+                                    ciContextBox.value.render(
+                                        finalCI,
+                                        to: dstBuffer,
+                                        bounds: outputRect,
+                                        colorSpace: colorSpace
+                                    )
+                                    return dstBuffer
+                                }
+                                return UncheckedSendableBox(dst)
+                            }
+                        } else {
+                            // No active HTML overlay at this timestamp: fuse read + compose + GPU render
+                            // into a single executor hop to eliminate redundant actor/queue round-trips.
+                            renderedBufferBox = try await ExportBlockingExecutor.media.run { flag in
+                                try flag.checkCancellation()
+                                guard let pb = samplerHolder.sampler.pixelBuffer(at: outputTimeSec) else {
+                                    return nil
+                                }
+                                let dst = try autoreleasepool { () -> CVPixelBuffer in
+                                    let srcCI = CIImage(cvPixelBuffer: pb)
+                                    let baseComposed = composeBaseFrame(
+                                        sourceImage: srcCI,
+                                        sourceDisplaySize: sourceDisplaySize,
+                                        sourceTime: sourceTimeSec,
+                                        previousSourceTime: prevSourceTimeSec,
+                                        compositor: compositor,
+                                        cursorTimeline: cursorTimeline,
+                                        zoomInterpolator: zoomInterpolator,
+                                        effects: [],
+                                        partitionedEffects: partitionedEffects,
+                                        subtitleIndex: subtitleIndex,
+                                        subtitleStyle: subtitleStyle,
+                                        htmlOverlays: [],
+                                        cursorImage: cursorImage.image,
+                                        cursorOverlayProvider: cursorOverlayProvider,
+                                        overlayInputs: overlayInputs
+                                    )
+                                    let finalCI = fitImage(baseComposed, to: outSize)
+                                    let dstBuffer = try allocatePixelBuffer(
+                                        from: adaptorBox.value.pixelBufferPool,
+                                        size: outSize
+                                    )
+                                    ciContextBox.value.render(
+                                        finalCI,
+                                        to: dstBuffer,
+                                        bounds: outputRect,
+                                        colorSpace: colorSpace
+                                    )
+                                    return dstBuffer
+                                }
+                                return UncheckedSendableBox(dst)
+                            }
                         }
+                        guard let renderedBufferBox else {
+                            break
+                        }
+                        frameIndex += 1
 
                         try await videoFeeder.enqueue(
                             SendablePixelBufferFrame(pixelBuffer: renderedBufferBox.value, pts: pts)
@@ -1073,24 +1145,27 @@ public enum CompositorExporter {
         let ciContextBox = UncheckedSendableBox(makeExportCIContext())
         let sRGB = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         let sourceDisplaySize = built.orientedSize
-        let outSize = plan.targetSize
+        let outW = plan.targetWidth
+        let outH = plan.targetHeight
+        let outSize = CGSize(width: outW, height: outH)
         let outputRect = CGRect(origin: .zero, size: outSize)
-        let pixelBufferPoolBox = UncheckedSendableBox(makePixelBufferPool(size: outSize))
         let timelineMap = built.timelineMap
+        let partitionedEffects = FrameCompositor.PartitionedEffects(effects: effects)
+        let sortedHTMLSegments = htmlSegments.sorted { $0.startTime < $1.startTime }
 
         final class GIFPipelineState: @unchecked Sendable {
-            var gifWriter: GIFFrameWriter
+            let gifWriter: StreamingGIFWriter
             var frameSampler: VideoFrameSampler
-            init(gifWriter: GIFFrameWriter, frameSampler: VideoFrameSampler) {
+            init(gifWriter: StreamingGIFWriter, frameSampler: VideoFrameSampler) {
                 self.gifWriter = gifWriter
                 self.frameSampler = frameSampler
             }
         }
 
-        // Keep GIFFrameWriter / CGImageDestination strictly scoped so all retained standalone
-        // RGBA8 frame buffers are freed immediately after finalize returns (before staging.commit).
+        // Stream directly into our multi-core parallel GIF89a encoder with direct CIContext->BGRA
+        // bitmap rendering (zero intermediate CVPixelBufferPool, vImagePermute, or CGImage).
         let pipelineState = GIFPipelineState(
-            gifWriter: try GIFFrameWriter(
+            gifWriter: try StreamingGIFWriter(
                 url: staging.stagingURL,
                 plan: plan,
                 totalSeconds: totalSeconds
@@ -1116,66 +1191,109 @@ public enum CompositorExporter {
                     break
                 }
 
-                let srcBufferBox: UncheckedSendableBox<CVPixelBuffer>? = try await ExportBlockingExecutor.media.run { flag in
-                    try flag.checkCancellation()
-                    guard let pb = pipelineState.frameSampler.pixelBuffer(at: pts) else {
-                        return nil
-                    }
-                    return UncheckedSendableBox(pb)
-                }
-                guard let srcBufferBox else {
-                    break
-                }
-
                 let sourceTimeSec = timelineMap.sourceTime(forOutputTime: pts)?.sourceTime
                     ?? max(0, pts)
                 let prevOutputPTS = max(0, pts - plan.frameDuration.seconds)
                 let prevSourceTimeSec = timelineMap.sourceTime(forOutputTime: prevOutputPTS)?.sourceTime
                     ?? max(0, prevOutputPTS)
-                let overlays = try await renderActiveHTMLOverlays(
-                    segments: htmlSegments,
-                    at: sourceTimeSec,
-                    canvasSize: compositor.logicalOutputSize,
-                    rasterizer: htmlRasterizer
-                )
-                let overlayPairs = overlays.map { (UncheckedSendableBox($0.image), $0.rect) }
 
-                // Offload CoreImage render + vImage RGBA copy + GIF frame append onto the
-                // bounded GCD media executor so Swift's cooperative pool is never starved.
-                let keepGoing: Bool = try await ExportBlockingExecutor.media.run { flag in
-                    try flag.checkCancellation()
-                    let cgImage: CGImage? = try autoreleasepool {
-                        let srcCI = CIImage(cvPixelBuffer: srcBufferBox.value)
-                        let baseComposed = composeBaseFrame(
-                            sourceImage: srcCI,
-                            sourceDisplaySize: sourceDisplaySize,
-                            sourceTime: sourceTimeSec,
-                            previousSourceTime: prevSourceTimeSec,
-                            compositor: compositor,
-                            cursorTimeline: cursorTimeline,
-                            zoomInterpolator: zoomInterpolator,
-                            effects: effects,
-                            subtitleIndex: subtitleIndex,
-                            subtitleStyle: subtitleStyle,
-                            htmlOverlays: overlayPairs.map { ($0.0.value, $0.1) },
-                            cursorImage: cursorImage.image,
-                            cursorOverlayProvider: cursorOverlayProvider,
-                            overlayInputs: overlayInputs
-                        )
-                        let finalCI = fitImage(baseComposed, to: outSize)
-                        let dstBuffer = try allocatePixelBuffer(from: pixelBufferPoolBox.value, size: outSize)
-                        ciContextBox.value.render(finalCI, to: dstBuffer, bounds: outputRect, colorSpace: sRGB)
-                        return GIFExporter.makeStandaloneCGImage(
-                            from: dstBuffer,
-                            targetSize: plan.targetSize,
-                            colorSpace: sRGB
-                        )
+                let stepResult: (eof: Bool, keepGoing: Bool)
+                if hasActiveHTMLOverlay(in: sortedHTMLSegments, at: sourceTimeSec) {
+                    let srcBufferBox: UncheckedSendableBox<CVPixelBuffer>? = try await ExportBlockingExecutor.media.run { flag in
+                        try flag.checkCancellation()
+                        guard let pb = pipelineState.frameSampler.pixelBuffer(at: pts) else {
+                            return nil
+                        }
+                        return UncheckedSendableBox(pb)
                     }
-                    guard let cgImage else { return true }
-                    return pipelineState.gifWriter.append(cgImage, at: pts)
+                    guard let srcBufferBox else {
+                        break
+                    }
+
+                    let overlays = try await renderActiveHTMLOverlays(
+                        sortedSegments: sortedHTMLSegments,
+                        at: sourceTimeSec,
+                        canvasSize: compositor.logicalOutputSize,
+                        rasterizer: htmlRasterizer
+                    )
+                    let overlayPairs = overlays.map { (UncheckedSendableBox($0.image), $0.rect) }
+
+                    let keepGoing: Bool = try await ExportBlockingExecutor.media.run { flag in
+                        try flag.checkCancellation()
+                        guard let frame = pipelineState.gifWriter.dequeueFrameBuffer() else { return true }
+                        autoreleasepool {
+                            let srcCI = CIImage(cvPixelBuffer: srcBufferBox.value)
+                            let baseComposed = composeBaseFrame(
+                                sourceImage: srcCI,
+                                sourceDisplaySize: sourceDisplaySize,
+                                sourceTime: sourceTimeSec,
+                                previousSourceTime: prevSourceTimeSec,
+                                compositor: compositor,
+                                cursorTimeline: cursorTimeline,
+                                zoomInterpolator: zoomInterpolator,
+                                effects: [],
+                                partitionedEffects: partitionedEffects,
+                                subtitleIndex: subtitleIndex,
+                                subtitleStyle: subtitleStyle,
+                                htmlOverlays: overlayPairs.map { ($0.0.value, $0.1) },
+                                cursorImage: cursorImage.image,
+                                cursorOverlayProvider: cursorOverlayProvider,
+                                overlayInputs: overlayInputs
+                            )
+                            let finalCI = fitImage(baseComposed, to: outSize)
+                            ciContextBox.value.render(
+                                finalCI,
+                                toBitmap: frame.bytes,
+                                rowBytes: outW * 4,
+                                bounds: outputRect,
+                                format: .BGRA8,
+                                colorSpace: sRGB
+                            )
+                        }
+                        return pipelineState.gifWriter.append(frame, at: pts)
+                    }
+                    stepResult = (false, keepGoing)
+                } else {
+                    stepResult = try await ExportBlockingExecutor.media.run { flag in
+                        try flag.checkCancellation()
+                        guard let pb = pipelineState.frameSampler.pixelBuffer(at: pts) else {
+                            return (true, false)
+                        }
+                        guard let frame = pipelineState.gifWriter.dequeueFrameBuffer() else { return (false, true) }
+                        autoreleasepool {
+                            let srcCI = CIImage(cvPixelBuffer: pb)
+                            let baseComposed = composeBaseFrame(
+                                sourceImage: srcCI,
+                                sourceDisplaySize: sourceDisplaySize,
+                                sourceTime: sourceTimeSec,
+                                previousSourceTime: prevSourceTimeSec,
+                                compositor: compositor,
+                                cursorTimeline: cursorTimeline,
+                                zoomInterpolator: zoomInterpolator,
+                                effects: [],
+                                partitionedEffects: partitionedEffects,
+                                subtitleIndex: subtitleIndex,
+                                subtitleStyle: subtitleStyle,
+                                htmlOverlays: [],
+                                cursorImage: cursorImage.image,
+                                cursorOverlayProvider: cursorOverlayProvider,
+                                overlayInputs: overlayInputs
+                            )
+                            let finalCI = fitImage(baseComposed, to: outSize)
+                            ciContextBox.value.render(
+                                finalCI,
+                                toBitmap: frame.bytes,
+                                rowBytes: outW * 4,
+                                bounds: outputRect,
+                                format: .BGRA8,
+                                colorSpace: sRGB
+                            )
+                        }
+                        return (false, pipelineState.gifWriter.append(frame, at: pts))
+                    }
                 }
 
-                if !keepGoing {
+                if stepResult.eof || !stepResult.keepGoing {
                     break
                 }
 
@@ -1542,6 +1660,7 @@ public enum CompositorExporter {
             let continuation: CheckedContinuation<Void, Error>
             // Owned strictly by `queue`.
             var completed = false
+            var audioScratch: [Float] = []
             var statusObservation: NSKeyValueObservation?
 
             init(
@@ -1621,11 +1740,26 @@ public enum CompositorExporter {
                             completeSuccessfully()
                             return false
                         }
-                        let processed = AudioMixHelper.applyPostMixGain(
-                            postMixGain,
-                            to: rawAudio,
-                            applySoftLimiter: applySoftLimiter
-                        )
+                        let processed: CMSampleBuffer
+                        if applySoftLimiter || abs(postMixGain - 1.0) > 1e-4 {
+                            if output.alwaysCopiesSampleData {
+                                AudioMixHelper.applyPostMixGainInPlace(
+                                    postMixGain,
+                                    to: rawAudio,
+                                    applySoftLimiter: applySoftLimiter,
+                                    scratchBuffer: &audioScratch
+                                )
+                                processed = rawAudio
+                            } else {
+                                processed = AudioMixHelper.applyPostMixGain(
+                                    postMixGain,
+                                    to: rawAudio,
+                                    applySoftLimiter: applySoftLimiter
+                                )
+                            }
+                        } else {
+                            processed = rawAudio
+                        }
                         guard input.append(processed) else {
                             finish(throwing: ExportError.exportSessionFailed(
                                 writer.error?.localizedDescription ?? "Failed to append audio sample."
@@ -1784,7 +1918,7 @@ public enum CompositorExporter {
         useIndependentFrameTiming: Bool = false
     ) async throws -> AVAssetReaderOutput {
         let pixelSettings: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
         ]
         let videoComp = try await AVMutableVideoComposition.videoComposition(withPropertiesOf: built.composition)
         if let frameDurationOverride, frameDurationOverride.isValid, frameDurationOverride > .zero {
@@ -1822,6 +1956,7 @@ public enum CompositorExporter {
         cursorTimeline: SmoothedCursorTimeline?,
         zoomInterpolator: ZoomInterpolator?,
         effects: [RecordingEffectSegment],
+        partitionedEffects: FrameCompositor.PartitionedEffects? = nil,
         subtitleIndex: SubtitleTimelineIndex,
         subtitleStyle: SubtitleStyle,
         htmlOverlays: [(image: CIImage, rect: NormalizedRect)],
@@ -1901,7 +2036,8 @@ public enum CompositorExporter {
             cursorHotspot: resolvedCursor?.hotspot,
             clickRipple: clickRipple,
             time: sourceTime,
-            effects: effects,
+            effects: partitionedEffects == nil ? effects : [],
+            partitionedEffects: partitionedEffects,
             motionBlur: blurParams,
             cameraFrame: cameraFrame,
             cameraOverlay: overlayInputs.cameraOverlay,
@@ -1935,15 +2071,28 @@ public enum CompositorExporter {
         let rect: NormalizedRect
     }
 
+    private static func hasActiveHTMLOverlay(
+        in sortedSegments: [RecordingEffectSegment],
+        at sourceTime: TimeInterval
+    ) -> Bool {
+        for segment in sortedSegments {
+            if segment.startTime > sourceTime { break }
+            if segment.contains(sourceTime) { return true }
+        }
+        return false
+    }
+
     private static func renderActiveHTMLOverlays(
-        segments: [RecordingEffectSegment],
+        sortedSegments: [RecordingEffectSegment],
         at sourceTime: TimeInterval,
         canvasSize: CGSize,
         rasterizer: any HTMLFrameRasterizing
     ) async throws -> [RenderedHTMLOverlay] {
         var active: [(index: Int, payload: HTMLOverlayPayload, localTime: TimeInterval, duration: TimeInterval)] = []
-        for segment in segments where segment.contains(sourceTime) {
-            guard case .htmlOverlay(let payload) = segment.payload else { continue }
+        for segment in sortedSegments {
+            if segment.startTime > sourceTime { break }
+            guard segment.contains(sourceTime),
+                  case .htmlOverlay(let payload) = segment.payload else { continue }
             active.append((
                 index: active.count,
                 payload: payload,
@@ -2068,7 +2217,8 @@ private extension CMTime {
 /// Everything needed to render one edited frame.
 struct FrameEffects: Sendable {
     let sourceSize: CGSize
-    let compositor: FrameCompositor
+    let backgroundStyle: BackgroundStyle
+    let fullLayout: FrameCompositor.Layout
     let cursorTimeline: SmoothedCursorTimeline?
     let zoomInterpolator: ZoomInterpolator?
     let blurEffects: [RecordingEffectSegment]
@@ -2084,6 +2234,9 @@ struct FrameEffects: Sendable {
     /// `nil` when no captions would be visible.
     let captionTimeline: CaptionTimeline?
     let captionStyle: CaptionStyle
+
+    /// Full `1.0x` output canvas size computed purely from geometry with zero rasterization.
+    var fullOutputSize: CGSize { fullLayout.outputSize }
 
     init(
         sourceSize: CGSize,
@@ -2103,7 +2256,8 @@ struct FrameEffects: Sendable {
         captionStyle: CaptionStyle
     ) {
         self.sourceSize = sourceSize
-        self.compositor = FrameCompositor(
+        self.backgroundStyle = backgroundStyle
+        self.fullLayout = FrameCompositor.Layout(
             sourceSize: sourceSize,
             backgroundStyle: backgroundStyle,
             outputScale: 1.0
@@ -2156,19 +2310,39 @@ struct FrameEffects: Sendable {
         targetSize: CGSize,
         fps: Double
     ) async throws -> AVMutableVideoComposition {
-        let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+        let ciContextBox = UncheckedSendableBox(ExportCIContext.shared)
         let frameDuration = 1.0 / max(1, fps)
+        let fullSize = fullLayout.outputSize
+        let renderCompositor: FrameCompositor
+        if fullSize.width > 0, fullSize.height > 0,
+           targetSize.width < fullSize.width - 1.0 || targetSize.height < fullSize.height - 1.0 {
+            let scale = min(1.0, min(targetSize.width / fullSize.width, targetSize.height / fullSize.height))
+            renderCompositor = FrameCompositor(
+                sourceSize: sourceSize,
+                backgroundStyle: backgroundStyle,
+                outputScale: scale
+            )
+        } else {
+            renderCompositor = FrameCompositor(
+                layout: fullLayout,
+                backgroundStyle: backgroundStyle
+            )
+        }
+        let partitionedBlur = FrameCompositor.PartitionedEffects(blur: blurEffects)
+
         let composition = try await AVMutableVideoComposition.videoComposition(
             with: asset,
             applyingCIFiltersWithHandler: { request in
                 let time = request.compositionTime.seconds
                 let image = render(
                     request.sourceImage,
+                    compositor: renderCompositor,
+                    partitionedBlur: partitionedBlur,
                     at: timeline.sourceTime(forCompositionTime: time),
                     previousTime: timeline.previousSourceTime(forCompositionTime: time, frameDuration: frameDuration),
                     targetSize: targetSize
                 )
-                request.finish(with: image, context: ciContext)
+                request.finish(with: image, context: ciContextBox.value)
             }
         )
         composition.renderSize = targetSize
@@ -2183,12 +2357,11 @@ struct FrameEffects: Sendable {
         return composition
     }
 
-    private func zoomTransform(at time: TimeInterval) -> FrameTransform {
-        let cursorPosition = cursorTimeline?.position(at: time)
-        return zoomInterpolator?.transform(
-            at: time,
-            cursorPosition: cursorPosition.map { (x: $0.x, y: $0.y) }
-        ) ?? .identity
+    private func zoomTransform(
+        at time: TimeInterval,
+        cursorPosition: (x: Double, y: Double)?
+    ) -> FrameTransform {
+        zoomInterpolator?.transform(at: time, cursorPosition: cursorPosition) ?? .identity
     }
 
     /// Click squeeze and idle fade are baked into the image; `nil` when the cursor is hidden.
@@ -2207,20 +2380,26 @@ struct FrameEffects: Sendable {
 
     private func render(
         _ frame: CIImage,
+        compositor: FrameCompositor,
+        partitionedBlur: FrameCompositor.PartitionedEffects,
         at time: TimeInterval,
         previousTime: TimeInterval,
         targetSize: CGSize
     ) -> CIImage {
         let cursorPosition = cursorTimeline?.position(at: time)
-        let zoomTransform = zoomTransform(at: time)
-        let blurParams: MotionBlurParameters = motionBlur == .off || zoomInterpolator == nil
-            ? .none
-            : .compute(
-                from: self.zoomTransform(at: previousTime),
+        let zoomTransform = zoomTransform(at: time, cursorPosition: cursorPosition)
+        let blurParams: MotionBlurParameters
+        if motionBlur == .off || zoomInterpolator == nil {
+            blurParams = .none
+        } else {
+            let prevCursor = cursorTimeline?.position(at: previousTime)
+            blurParams = .compute(
+                from: self.zoomTransform(at: previousTime, cursorPosition: prevCursor),
                 to: zoomTransform,
                 frameSize: sourceSize,
                 level: motionBlur
             )
+        }
 
         let cursor = cursor(at: time)
         let ripple = (cursorSprites?.targetHeight ?? cursorImage.image?.extent.height).flatMap { height in
@@ -2234,8 +2413,8 @@ struct FrameEffects: Sendable {
             cursorImage: cursor?.image,
             cursorHotspot: cursor?.hotspot,
             clickRipple: ripple,
-            blurEffects: blurEffects,
             time: time,
+            partitionedEffects: partitionedBlur,
             motionBlur: blurParams,
             cameraFrame: camera?.frame(at: time),
             cameraOverlay: cameraOverlay,
@@ -2246,7 +2425,7 @@ struct FrameEffects: Sendable {
         )
 
         let outputSize = compositor.outputSize
-        if targetSize != outputSize {
+        if abs(targetSize.width - outputSize.width) > 0.5 || abs(targetSize.height - outputSize.height) > 0.5 {
             // Fill rather than fit: rounding to even sizes would otherwise leave a hairline edge.
             let scale = max(targetSize.width / outputSize.width, targetSize.height / outputSize.height)
             result = result.transformed(

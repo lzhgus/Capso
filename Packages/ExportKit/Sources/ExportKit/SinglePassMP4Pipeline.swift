@@ -198,7 +198,7 @@ enum SinglePassMP4Pipeline {
             timeline = built.timeline
         }
 
-        let contentSize = effects?.compositor.outputSize ?? video.displaySize
+        let contentSize = effects?.fullOutputSize ?? video.displaySize
         let targetSize = ExportEncodingProfile.targetDimensions(sourceSize: contentSize, quality: quality)
         let fps = effects?.frameRate(for: video, timeline: timeline)
             ?? (timeline.hasSpeedChanges ? video.steadyFPS : video.fps)
@@ -471,11 +471,11 @@ private extension VideoCodec {
 
 // MARK: - TranscodeJob
 
-/// Drains reader outputs into writer inputs on a private queue.
+/// Event-driven reader-to-writer sample drainer on a private serial queue.
 ///
-/// `@unchecked Sendable`: the AVFoundation objects are only touched from `queue`
-/// until draining ends, and from the awaiting task after that. Only the
-/// lock-protected `cancelled` flag is shared.
+/// Uses `requestMediaDataWhenReady(on:)` + KVO on `writer.status` instead of `Thread.sleep`
+/// polling, eliminating backpressure stalls and applying audio gain/limiting in place with
+/// zero per-buffer heap allocations on contiguous `CMBlockBuffer`s.
 private final class TranscodeJob: @unchecked Sendable {
     typealias Lane = (output: AVAssetReaderOutput, input: AVAssetWriterInput)
 
@@ -489,6 +489,14 @@ private final class TranscodeJob: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.capso.export.drain", qos: .userInitiated)
     private let cancelled = OSAllocatedUnfairLock(initialState: false)
 
+    // Owned strictly by `queue`.
+    private var activeLanes: Set<Int> = []
+    private var reported: Double = 0.0
+    private var completed = false
+    private var continuation: CheckedContinuation<Void, Error>?
+    private var statusObservation: NSKeyValueObservation?
+    private var audioScratch: [Float] = []
+
     init(
         reader: AVAssetReader, writer: AVAssetWriter, lanes: [Lane], sessionRange: CMTimeRange, audioGain: Float?
     ) {
@@ -499,11 +507,16 @@ private final class TranscodeJob: @unchecked Sendable {
         self.audioGain = audioGain
     }
 
+    deinit {
+        statusObservation?.invalidate()
+    }
+
     func run(onProgress: @escaping @Sendable (Double) -> Void) async throws {
         try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                queue.async {
-                    continuation.resume(with: Result { try self.drain(onProgress: onProgress) })
+            try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                queue.async { [self] in
+                    self.continuation = cont
+                    self.startOnQueue(onProgress: onProgress)
                 }
             }
             await writer.finishWriting()
@@ -511,6 +524,9 @@ private final class TranscodeJob: @unchecked Sendable {
             guard writer.status == .completed else { throw writerError() }
         } onCancel: {
             cancelled.withLock { $0 = true }
+            queue.async { [self] in
+                self.cancelOnQueue()
+            }
         }
     }
 
@@ -526,45 +542,82 @@ private final class TranscodeJob: @unchecked Sendable {
         .exportSessionFailed(reader.error?.localizedDescription ?? "Reader failed")
     }
 
-    private func drain(onProgress: (Double) -> Void) throws {
-        do {
-            try checkCancelled()
-            guard writer.startWriting() else { throw writerError() }
-            guard reader.startReading() else { throw readerError() }
-            writer.startSession(atSourceTime: sessionRange.start)
-            try pump(onProgress: onProgress)
-            guard reader.status != .failed else { throw readerError() }
-            writer.endSession(atSourceTime: sessionRange.end)
-        } catch {
-            if reader.status == .reading { reader.cancelReading() }
-            if writer.status == .writing { writer.cancelWriting() }
-            throw error
+    private func startOnQueue(onProgress: @escaping @Sendable (Double) -> Void) {
+        guard !completed else { return }
+        if cancelled.withLock({ $0 }) {
+            cancelOnQueue()
+            return
+        }
+        guard writer.startWriting() else {
+            failOnQueue(writerError())
+            return
+        }
+        guard reader.startReading() else {
+            failOnQueue(readerError())
+            return
+        }
+        writer.startSession(atSourceTime: sessionRange.start)
+
+        activeLanes = Set(lanes.indices)
+        guard !activeLanes.isEmpty else {
+            finishSuccessfullyOnQueue()
+            return
+        }
+
+        statusObservation = writer.observe(\.status, options: [.new]) { [weak self] _, _ in
+            guard let self else { return }
+            self.queue.async { [self] in
+                guard !self.completed, self.writer.status != .writing else { return }
+                if self.writer.status == .cancelled || self.cancelled.withLock({ $0 }) {
+                    self.cancelOnQueue()
+                } else {
+                    self.failOnQueue(self.writerError())
+                }
+            }
+        }
+
+        for index in lanes.indices {
+            let lane = lanes[index]
+            lane.input.requestMediaDataWhenReady(on: queue) { [self] in
+                self.drainLaneOnQueue(index: index, onProgress: onProgress)
+            }
         }
     }
 
-    /// Pulls one sample per lane in turn so the reader's buffers stay balanced.
-    private func pump(onProgress: (Double) -> Void) throws {
-        var active = Set(lanes.indices)
-        var reported = 0.0
-        while !active.isEmpty {
-            try checkCancelled()
-            // A failed writer never becomes ready again, so waiting on it would hang.
-            guard writer.status == .writing else { throw writerError() }
-
-            var idle = true
-            for index in lanes.indices where active.contains(index) {
-                let lane = lanes[index]
-                guard lane.input.isReadyForMoreMediaData else { continue }
-                idle = false
-                try autoreleasepool {
-                    guard let sample = lane.output.copyNextSampleBuffer() else {
-                        lane.input.markAsFinished()
-                        active.remove(index)
-                        return
+    private func drainLaneOnQueue(index: Int, onProgress: (Double) -> Void) {
+        guard !completed, activeLanes.contains(index) else { return }
+        let lane = lanes[index]
+        while lane.input.isReadyForMoreMediaData {
+            if cancelled.withLock({ $0 }) {
+                cancelOnQueue()
+                return
+            }
+            guard writer.status == .writing else {
+                failOnQueue(writerError())
+                return
+            }
+            let keepGoing: Bool = autoreleasepool {
+                guard let sample = lane.output.copyNextSampleBuffer() else {
+                    lane.input.markAsFinished()
+                    activeLanes.remove(index)
+                    if activeLanes.isEmpty {
+                        finishSuccessfullyOnQueue()
                     }
-                    if index > 0, let audioGain { try applyGainAndLimiter(to: sample, gain: audioGain) }
-                    guard lane.input.append(sample) else { throw writerError() }
-                    guard index == 0 else { return }
+                    return false
+                }
+                if index > 0, let audioGain {
+                    AudioMixHelper.applyPostMixGainInPlace(
+                        audioGain,
+                        to: sample,
+                        applySoftLimiter: true,
+                        scratchBuffer: &audioScratch
+                    )
+                }
+                guard lane.input.append(sample) else {
+                    failOnQueue(writerError())
+                    return false
+                }
+                if index == 0 {
                     let elapsed = CMSampleBufferGetPresentationTimeStamp(sample) - sessionRange.start
                     let fraction = 0.05 + 0.9 * elapsed.seconds / sessionRange.duration.seconds
                     if fraction.isFinite, fraction >= reported + 0.01 {
@@ -572,27 +625,63 @@ private final class TranscodeJob: @unchecked Sendable {
                         onProgress(reported)
                     }
                 }
+                return true
             }
-            if idle { Thread.sleep(forTimeInterval: 0.001) }
+            if !keepGoing { return }
         }
     }
 
-    /// Changes the Float32 samples in place, keeping the buffer's timing and format.
-    private func applyGainAndLimiter(to sample: CMSampleBuffer, gain: Float) throws {
-        guard let data = CMSampleBufferGetDataBuffer(sample) else { return }
-        var samples = [Float](repeating: 0, count: CMBlockBufferGetDataLength(data) / MemoryLayout<Float>.size)
-        guard !samples.isEmpty else { return }
-        let byteCount = samples.count * MemoryLayout<Float>.size
-        var status = CMBlockBufferCopyDataBytes(data, atOffset: 0, dataLength: byteCount, destination: &samples)
-        guard status == kCMBlockBufferNoErr else {
-            throw ExportError.exportSessionFailed("Could not read audio samples")
+    private func finishSuccessfullyOnQueue() {
+        guard !completed else { return }
+        completed = true
+        statusObservation?.invalidate()
+        statusObservation = nil
+        if reader.status == .failed {
+            if writer.status == .writing { writer.cancelWriting() }
+            let cont = continuation
+            continuation = nil
+            cont?.resume(throwing: readerError())
+            return
         }
-        samples.withUnsafeMutableBufferPointer { AudioGainLimiter.processBuffer($0, gain: gain) }
-        status = CMBlockBufferReplaceDataBytes(
-            with: samples, blockBuffer: data, offsetIntoDestination: 0, dataLength: byteCount
-        )
-        guard status == kCMBlockBufferNoErr else {
-            throw ExportError.exportSessionFailed("Could not write audio samples")
+        writer.endSession(atSourceTime: sessionRange.end)
+        let cont = continuation
+        continuation = nil
+        cont?.resume()
+    }
+
+    private func cancelOnQueue() {
+        guard !completed else { return }
+        completed = true
+        statusObservation?.invalidate()
+        statusObservation = nil
+        for index in activeLanes {
+            if writer.status == .writing {
+                lanes[index].input.markAsFinished()
+            }
         }
+        activeLanes.removeAll()
+        if reader.status == .reading { reader.cancelReading() }
+        if writer.status == .writing { writer.cancelWriting() }
+        let cont = continuation
+        continuation = nil
+        cont?.resume(throwing: ExportError.cancelled)
+    }
+
+    private func failOnQueue(_ error: Error) {
+        guard !completed else { return }
+        completed = true
+        statusObservation?.invalidate()
+        statusObservation = nil
+        for index in activeLanes {
+            if writer.status == .writing {
+                lanes[index].input.markAsFinished()
+            }
+        }
+        activeLanes.removeAll()
+        if reader.status == .reading { reader.cancelReading() }
+        if writer.status == .writing { writer.cancelWriting() }
+        let cont = continuation
+        continuation = nil
+        cont?.resume(throwing: error)
     }
 }

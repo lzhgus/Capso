@@ -22,6 +22,7 @@ enum AssetReaderWriterDrainer {
         var videoDone: Bool
         var audioDone: Bool
         var completed = false
+        var audioScratch: [Float] = []
         var statusObservation: NSKeyValueObservation?
 
         init(
@@ -149,13 +150,26 @@ enum AssetReaderWriterDrainer {
                 let keepGoing: Bool = autoreleasepool {
                     if let rawBuffer = output.copyNextSampleBuffer() {
                         let pts = CMSampleBufferGetPresentationTimeStamp(rawBuffer).seconds
-                        let buffer = isAudio
-                            ? AudioMixHelper.applyPostMixGain(
-                                postMixAudioGain,
-                                to: rawBuffer,
-                                applySoftLimiter: applyAudioSoftLimiter
-                            )
-                            : rawBuffer
+                        let buffer: CMSampleBuffer
+                        if isAudio && (applyAudioSoftLimiter || abs(postMixAudioGain - 1.0) > 1e-4) {
+                            if output.alwaysCopiesSampleData {
+                                AudioMixHelper.applyPostMixGainInPlace(
+                                    postMixAudioGain,
+                                    to: rawBuffer,
+                                    applySoftLimiter: applyAudioSoftLimiter,
+                                    scratchBuffer: &audioScratch
+                                )
+                                buffer = rawBuffer
+                            } else {
+                                buffer = AudioMixHelper.applyPostMixGain(
+                                    postMixAudioGain,
+                                    to: rawBuffer,
+                                    applySoftLimiter: applyAudioSoftLimiter
+                                )
+                            }
+                        } else {
+                            buffer = rawBuffer
+                        }
                         if !input.append(buffer) {
                             fail(writer.error?.localizedDescription ?? failureMessage)
                             return false

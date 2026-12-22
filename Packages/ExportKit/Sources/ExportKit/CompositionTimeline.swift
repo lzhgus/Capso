@@ -67,11 +67,27 @@ public struct CompositionTimeline: Sendable, Equatable {
     /// movement is never measured across a cut or a speed change.
     public func previousSourceTime(forCompositionTime t: TimeInterval, frameDuration: TimeInterval) -> TimeInterval {
         guard let segment = segment(at: t) else { return 0 }
-        return sourceTime(forCompositionTime: max(segment.compositionStart, t - max(0, frameDuration)))
+        let prevCompTime = max(segment.compositionStart, t - max(0, frameDuration))
+        return segment.sourceStart + min(max(0, prevCompTime - segment.compositionStart), segment.duration) * segment.speed
     }
 
     private func segment(at t: TimeInterval) -> Segment? {
-        segments.last { $0.compositionStart <= t } ?? segments.first
+        guard !segments.isEmpty else { return nil }
+        if t < segments[0].compositionStart {
+            return segments[0]
+        }
+        // Binary search for the rightmost segment with `compositionStart <= t`.
+        var lo = 0
+        var hi = segments.count - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) >> 1
+            if segments[mid].compositionStart <= t {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+        return segments[lo]
     }
 
     /// Whether the timeline plays the whole source untouched (within 10 ms).
