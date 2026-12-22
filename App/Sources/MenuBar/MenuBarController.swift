@@ -163,7 +163,7 @@ final class MenuBarController: NSObject {
         case .captureWindow: captureCoordinator.captureWindow()
         case .scrollingCapture: captureScrolling()
         case .selfTimer: captureSelfTimer()
-        case .screenshotHistory: break
+        case .screenshotHistory: showMenu()
         case .preferences: openPreferences()
         }
     }

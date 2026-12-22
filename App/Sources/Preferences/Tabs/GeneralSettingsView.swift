@@ -228,14 +228,27 @@ struct GeneralSettingsView: View {
     }
 }
 
-private struct MenuBarClickActionPicker: View {
+struct MenuBarClickActionPicker: View {
+    /// Local Screenshot History is disabled in this build, so omit `.screenshotHistory`
+    /// from the configurable click actions.
+    static let configurableActions: [MenuBarClickAction] = MenuBarClickAction.allCases.filter {
+        $0 != .showMenu && $0 != .screenshotHistory
+    }
+
     @Binding var selection: MenuBarClickAction
 
+    private var sanitizedSelection: Binding<MenuBarClickAction> {
+        Binding(
+            get: { selection == .screenshotHistory ? .showMenu : selection },
+            set: { selection = $0 }
+        )
+    }
+
     var body: some View {
-        Picker("", selection: $selection) {
+        Picker("", selection: sanitizedSelection) {
             Text(MenuBarClickAction.showMenu.localizedTitle).tag(MenuBarClickAction.showMenu)
             Divider()
-            ForEach(MenuBarClickAction.allCases.filter { $0 != .showMenu }, id: \.self) { action in
+            ForEach(Self.configurableActions, id: \.self) { action in
                 Text(action.localizedTitle).tag(action)
             }
         }

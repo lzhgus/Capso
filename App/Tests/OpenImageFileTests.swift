@@ -254,6 +254,14 @@ final class OpenImageFileTests: XCTestCase {
         XCTAssertEqual(recording.openEditorCountForTesting, 2)
     }
 
+    func testMenuBarClickActionPickerExcludesUnsupportedHistoryAction() {
+        XCTAssertFalse(MenuBarClickActionPicker.configurableActions.contains(.screenshotHistory))
+        XCTAssertFalse(MenuBarClickActionPicker.configurableActions.contains(.showMenu))
+        XCTAssertTrue(MenuBarClickActionPicker.configurableActions.contains(.allInOne))
+        XCTAssertTrue(MenuBarClickActionPicker.configurableActions.contains(.captureArea))
+        XCTAssertTrue(MenuBarClickActionPicker.configurableActions.contains(.preferences))
+    }
+
     func testAppDelegateOpenRoutesMixedMediaBypassesAutomationConsentAndDispatchesNewURLs() async throws {
         let suiteName = "OpenMixedMediaTests.\(UUID().uuidString)"
         let settings = AppSettings(defaults: UserDefaults(suiteName: suiteName)!)

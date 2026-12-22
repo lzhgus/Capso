@@ -625,53 +625,7 @@ public enum CompositorExporter {
     }
 
     public static func mergedForkSpeedSegments(for project: RecordingProject) -> [SpeedSegment] {
-        let legacy = project.speedSegments.sorted { $0.startTime < $1.startTime }
-        let effectSpeeds: [SpeedSegment] = project.effectSegments.speedSegments.compactMap { segment in
-            guard case .speed(let payload) = segment.payload else { return nil }
-            return SpeedSegment(
-                id: segment.id,
-                startTime: segment.startTime,
-                endTime: segment.endTime,
-                rate: payload.rate,
-                preservesPitch: true
-            )
-        }
-        guard !legacy.isEmpty else { return effectSpeeds }
-        guard !effectSpeeds.isEmpty else { return legacy }
-
-        // Legacy SpeedSegments take precedence wherever they overlap effect-based speed
-        // segments (matching live playback's `applyPlaybackSpeed` precedence), while
-        // non-overlapping portions of effect-based speed segments are kept intact.
-        var merged = legacy
-        for effect in effectSpeeds {
-            var remaining: [(start: TimeInterval, end: TimeInterval)] = [(effect.startTime, effect.endTime)]
-            for leg in legacy {
-                remaining = remaining.flatMap { interval -> [(start: TimeInterval, end: TimeInterval)] in
-                    if leg.endTime <= interval.start || leg.startTime >= interval.end {
-                        return [interval]
-                    }
-                    var pieces: [(start: TimeInterval, end: TimeInterval)] = []
-                    if leg.startTime > interval.start {
-                        pieces.append((interval.start, leg.startTime))
-                    }
-                    if leg.endTime < interval.end {
-                        pieces.append((leg.endTime, interval.end))
-                    }
-                    return pieces
-                }
-            }
-            for piece in remaining where piece.end - piece.start > 1e-4 {
-                merged.append(
-                    SpeedSegment(
-                        startTime: piece.start,
-                        endTime: piece.end,
-                        rate: effect.rate,
-                        preservesPitch: effect.preservesPitch
-                    )
-                )
-            }
-        }
-        return merged.sorted { $0.startTime < $1.startTime }
+        TimelineMap.mergedSpeedSegments(for: project)
     }
 
     private static func buildVideoComposition(

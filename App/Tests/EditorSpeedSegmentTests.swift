@@ -156,6 +156,17 @@ final class EditorSpeedSegmentTests: XCTestCase {
             XCTAssertEqual(coordinator.effectiveCurrentTime, expected, accuracy: 1e-9)
         }
         XCTAssertEqual(coordinator.project.effectiveDuration, 7)
+        XCTAssertEqual(coordinator.effectiveOutputDuration, 7, accuracy: 1e-6)
+        XCTAssertEqual(coordinator.gifExportPlan().totalSeconds, 7, accuracy: 1e-6)
+
+        // Updating a speed effect's rate must immediately rebuild timelineMap and effectiveOutputDuration.
+        let speedID = try XCTUnwrap(coordinator.project.effectSegments.speedSegments.first?.id)
+        let buildsBefore = coordinator.timelineMapBuildCount
+        coordinator.updateSpeedRate(id: speedID, rate: 4)
+        XCTAssertGreaterThan(coordinator.timelineMapBuildCount, buildsBefore)
+        // Kept 9s total: 4s at 4x (= 1s) + 5s at 1x (= 5s) -> 6s total.
+        XCTAssertEqual(coordinator.effectiveOutputDuration, 6, accuracy: 1e-6)
+        XCTAssertEqual(coordinator.gifExportPlan().totalSeconds, 6, accuracy: 1e-6)
     }
 
     // MARK: - Persistence

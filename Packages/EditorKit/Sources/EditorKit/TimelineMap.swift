@@ -342,11 +342,60 @@ public struct TimelineMap: Sendable, Equatable {
     }
 
     /// Convenience initializer extracting timeline inputs from a `RecordingProject`.
+    /// Resolves legacy `SpeedSegment`s together with effect-based speed segments, giving legacy
+    /// segments precedence on any overlap while preserving non-overlapping portions of speed effects.
+    public static func mergedSpeedSegments(for project: RecordingProject) -> [SpeedSegment] {
+        let legacy = project.speedSegments.sorted { $0.startTime < $1.startTime }
+        let effectSpeeds: [SpeedSegment] = project.effectSegments.speedSegments.compactMap { segment in
+            guard case .speed(let payload) = segment.payload else { return nil }
+            return SpeedSegment(
+                id: segment.id,
+                startTime: segment.startTime,
+                endTime: segment.endTime,
+                rate: payload.rate,
+                preservesPitch: true
+            )
+        }
+        guard !legacy.isEmpty else { return effectSpeeds }
+        guard !effectSpeeds.isEmpty else { return legacy }
+
+        var merged = legacy
+        for effect in effectSpeeds {
+            var remaining: [(start: TimeInterval, end: TimeInterval)] = [(effect.startTime, effect.endTime)]
+            for leg in legacy {
+                remaining = remaining.flatMap { interval -> [(start: TimeInterval, end: TimeInterval)] in
+                    if leg.endTime <= interval.start || leg.startTime >= interval.end {
+                        return [interval]
+                    }
+                    var pieces: [(start: TimeInterval, end: TimeInterval)] = []
+                    if leg.startTime > interval.start {
+                        pieces.append((interval.start, leg.startTime))
+                    }
+                    if leg.endTime < interval.end {
+                        pieces.append((leg.endTime, interval.end))
+                    }
+                    return pieces
+                }
+            }
+            for piece in remaining where piece.end - piece.start > 1e-4 {
+                merged.append(
+                    SpeedSegment(
+                        startTime: piece.start,
+                        endTime: piece.end,
+                        rate: effect.rate,
+                        preservesPitch: effect.preservesPitch
+                    )
+                )
+            }
+        }
+        return merged.sorted { $0.startTime < $1.startTime }
+    }
+
     public init(project: RecordingProject) {
         self.init(
             sourceDuration: project.videoDuration,
             trimRegions: project.trimRegions,
-            speedSegments: project.speedSegments,
+            speedSegments: Self.mergedSpeedSegments(for: project),
             freezeFrames: project.freezeFrameSegments
         )
     }

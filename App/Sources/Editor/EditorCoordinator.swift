@@ -130,6 +130,7 @@ final class EditorCoordinator {
 
             let durationChanged = oldValue.videoDuration != project.videoDuration
             let speedChanged = oldValue.speedSegments != project.speedSegments
+                || oldValue.effectSegments.speedSegments != project.effectSegments.speedSegments
             let freezeChanged = oldValue.freezeFrameSegments != project.freezeFrameSegments
             if durationChanged || trimsChanged || speedChanged || freezeChanged {
                 rebuildTimelineMap()
@@ -1709,7 +1710,7 @@ final class EditorCoordinator {
     private func correctCameraDrift(at time: TimeInterval) {
         guard let cameraPlayer, !isCameraSeeking else { return }
         let target = cameraTime(for: time)
-        let rate = project.speedMap.speed(atSourceTime: time).rate
+        let rate = timelineMap.playbackParameters(at: time).rate
         // The same delay in reading the clocks spans more of the video at a higher speed.
         guard abs(cameraPlayer.currentTime().seconds - target) > 0.08 * max(1, rate) else { return }
         seekCamera(to: target)
