@@ -243,6 +243,7 @@ private struct OCRStaticRegionsCanvas: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.scale == rhs.scale && lhs.regions.count == rhs.regions.count
             && lhs.regions.first?.id == rhs.regions.first?.id
+            && lhs.regions.last?.id == rhs.regions.last?.id
     }
 
     var body: some View {

@@ -148,29 +148,33 @@ struct TextAndTranslationSettingsView: View {
 
     private func loadProviderAPIKey() {
         apiKeyLoadTask?.cancel()
+        apiKeyLoadTask = nil
+        // Clear synchronously before async Keychain read so switching providers
+        // never exposes or persists the previous provider's key.
+        providerAPIKey = ""
+        providerStatusMessage = nil
         guard !viewModel.isOfflineModeActive else {
-            providerAPIKey = ""
-            providerStatusMessage = nil
             return
         }
         let provider = viewModel.translationProvider
         guard provider.requiresAPIKey else {
-            providerAPIKey = ""
-            providerStatusMessage = nil
             return
         }
-        providerStatusMessage = nil
         apiKeyLoadTask = Task {
             let key = await Task.detached(priority: .userInitiated) {
                 (try? KeychainHelper(service: "com.awesomemacapps.capso.translation")
                     .get(account: provider.rawValue)) ?? ""
             }.value
-            guard !Task.isCancelled, viewModel.translationProvider == provider else { return }
+            guard !Task.isCancelled,
+                  viewModel.translationProvider == provider,
+                  providerAPIKey.isEmpty else { return }
             providerAPIKey = key
         }
     }
 
     private func saveProviderAPIKey() {
+        apiKeyLoadTask?.cancel()
+        apiKeyLoadTask = nil
         do {
             try viewModel.setTranslationAPIKey(providerAPIKey)
             providerStatusMessage = providerAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -182,6 +186,8 @@ struct TextAndTranslationSettingsView: View {
     }
 
     private func testProviderConnection() {
+        apiKeyLoadTask?.cancel()
+        apiKeyLoadTask = nil
         isTestingProvider = true
         providerStatusMessage = nil
         Task {

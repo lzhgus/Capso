@@ -96,7 +96,10 @@ final class CaptureOverlayView: NSView {
     /// it; here it is the pixel source for the magnifier.
     var frozenBackground: CGImage? {
         didSet {
-            magnifierPixelSampler = frozenBackground.map(MagnifierPixelSampler.init(image:))
+            // Invalidate lazily — MagnifierPixelSampler is only constructed on
+            // first magnifier pixel sample for this display (avoids eager
+            // CGDataProviderCopyData on non-hovered displays or when disabled).
+            magnifierPixelSampler = nil
             cachedMagnifierPixelKey = nil
             if layersConfigured && window?.isVisible == true {
                 syncLayers()
@@ -3261,7 +3264,10 @@ private final class MagnifierPixelSampler {
 
         if let layout = Self.directLayout(for: image),
            let data = image.dataProvider?.data,
-           CFDataGetLength(data) >= image.bytesPerRow * image.height {
+           let expectedLength = image.bytesPerRow.multipliedReportingOverflow(by: image.height).overflow
+               ? nil
+               : (image.bytesPerRow * image.height),
+           CFDataGetLength(data) == expectedLength {
             self.directData = data
             self.directBytesPerRow = image.bytesPerRow
             self.directLayout = layout
