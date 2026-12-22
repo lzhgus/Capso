@@ -126,6 +126,7 @@ public enum M4AExporter {
                 videoPair: nil,
                 audioPair: (audioOutput, audioInput),
                 postMixAudioGain: postMixGain,
+                applyAudioSoftLimiter: built.applyNormalizationLimiter,
                 startSeconds: 0.0,
                 totalDuration: totalDuration,
                 stage: .encoding,

@@ -1599,8 +1599,8 @@ final class RecordingCoordinator {
         }
     }
 
-    func recoverInterruptedRecording() {
-        guard let interrupted = InterruptedRecording.take() else {
+    func recoverInterruptedRecording(defaults: UserDefaults = .standard) {
+        guard let interrupted = InterruptedRecording.take(defaults: defaults) else {
             ScreenRecorder.removeStaleRecordings()
             return
         }
@@ -1613,13 +1613,26 @@ final class RecordingCoordinator {
                 }
                 return
             }
+            // Editor-mode recordings exclude cursor, keystrokes, and camera PiP from the raw
+            // video and capture them as crash-recoverable sidecars; reopen them in the editor so
+            // none of those overlays are lost on recovery.
+            if interrupted.cursorTelemetryURL != nil || interrupted.cameraVideoURL != nil {
+                openEditor(
+                    tempURL: url,
+                    cursorTelemetryURL: interrupted.cursorTelemetryURL,
+                    cameraVideoURL: interrupted.cameraVideoURL,
+                    showsCursor: interrupted.showsCursor ?? settings.showCursor,
+                    recordingAreaSize: interrupted.recordingAreaSize ?? .zero,
+                    outputFormat: .mp4,
+                    ownsSourceFile: true
+                )
+                CaptureCoordinator.postNotification(
+                    title: String(localized: "Recording recovered"),
+                    body: String(localized: "Capso quit unexpectedly during a recording. What was captured has been opened in the editor.")
+                )
+                return
+            }
             guard let savedURL = try? await exportRecording(url, format: .video) else { return }
-            if let cursorURL = interrupted.cursorTelemetryURL {
-                try? FileManager.default.removeItem(at: cursorURL)
-            }
-            if let cameraURL = interrupted.cameraVideoURL {
-                try? FileManager.default.removeItem(at: cameraURL)
-            }
             CaptureCoordinator.postNotification(
                 title: String(localized: "Recording recovered"),
                 body: String(localized: "Capso quit unexpectedly during a recording. What was captured has been saved to \(savedURL.deletingLastPathComponent().path).")

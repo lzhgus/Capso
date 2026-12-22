@@ -13,6 +13,7 @@ public struct BuiltExportComposition {
     public let audioTracks: [AVMutableCompositionTrack]
     public let audioMix: AVMutableAudioMix?
     public let postMixAudioGain: Float
+    public let applyNormalizationLimiter: Bool
     public let appliedLoudnessGainDB: Double
     public let slices: [CompositionTimelineSlice]
     public let timelineMap: TimelineMap
@@ -445,6 +446,7 @@ public enum ExportCompositionBuilder {
         }
 
         let resolvedLoudnessDB: Double?
+        var shouldApplyNormalizationLimiter = false
         if let loudnessGainDB {
             resolvedLoudnessDB = loudnessGainDB
         } else if audioMixSettings.normalizeLoudness, !compAudioTracks.isEmpty {
@@ -467,6 +469,7 @@ public enum ExportCompositionBuilder {
                 throw ExportError.cancelled
             }
         } else if normalizeAudio, !compAudioTracks.isEmpty {
+            shouldApplyNormalizationLimiter = true
             let mixInputs = audioDescriptors.enumerated().map { index, descriptor in
                 let roleGain: Double
                 switch descriptor.role {
@@ -509,6 +512,7 @@ public enum ExportCompositionBuilder {
             audioTracks: compAudioTracks,
             audioMix: builtAudio.audioMix,
             postMixAudioGain: builtAudio.postMixGain,
+            applyNormalizationLimiter: shouldApplyNormalizationLimiter,
             appliedLoudnessGainDB: builtAudio.appliedLoudnessGainDB,
             slices: slices,
             timelineMap: timelineMap,

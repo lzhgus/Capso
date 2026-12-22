@@ -884,6 +884,7 @@ public enum CompositorExporter {
                 nil
             }
         let writerBox = UncheckedSendableBox(writer)
+        let applyAudioSoftLimiter = built.applyNormalizationLimiter
 
         do {
             try await withThrowingTaskGroup(of: Void.self) { group in
@@ -895,7 +896,8 @@ public enum CompositorExporter {
                             output: audioPairBox.value.output,
                             input: audioPairBox.value.input,
                             readerLock: readerLock,
-                            postMixGain: postMixGain
+                            postMixGain: postMixGain,
+                            applySoftLimiter: applyAudioSoftLimiter
                         )
                     }
                 }
@@ -1582,6 +1584,7 @@ public enum CompositorExporter {
             let input: AVAssetWriterInput
             let readerLock: NSLock
             let postMixGain: Float
+            let applySoftLimiter: Bool
             let continuation: CheckedContinuation<Void, Error>
             // Owned strictly by `queue`.
             var completed = false
@@ -1593,6 +1596,7 @@ public enum CompositorExporter {
                 input: AVAssetWriterInput,
                 readerLock: NSLock,
                 postMixGain: Float,
+                applySoftLimiter: Bool,
                 continuation: CheckedContinuation<Void, Error>
             ) {
                 self.writer = writer
@@ -1600,6 +1604,7 @@ public enum CompositorExporter {
                 self.input = input
                 self.readerLock = readerLock
                 self.postMixGain = postMixGain
+                self.applySoftLimiter = applySoftLimiter
                 self.continuation = continuation
             }
 
@@ -1662,7 +1667,11 @@ public enum CompositorExporter {
                             completeSuccessfully()
                             return false
                         }
-                        let processed = AudioMixHelper.applyPostMixGain(postMixGain, to: rawAudio)
+                        let processed = AudioMixHelper.applyPostMixGain(
+                            postMixGain,
+                            to: rawAudio,
+                            applySoftLimiter: applySoftLimiter
+                        )
                         guard input.append(processed) else {
                             finish(throwing: ExportError.exportSessionFailed(
                                 writer.error?.localizedDescription ?? "Failed to append audio sample."
@@ -1703,7 +1712,8 @@ public enum CompositorExporter {
             output: AVAssetReaderAudioMixOutput,
             input: AVAssetWriterInput,
             readerLock: NSLock,
-            postMixGain: Float
+            postMixGain: Float,
+            applySoftLimiter: Bool = false
         ) async throws {
             let slot = LockedSlot<State>()
             try await withTaskCancellationHandler {
@@ -1714,6 +1724,7 @@ public enum CompositorExporter {
                         input: input,
                         readerLock: readerLock,
                         postMixGain: postMixGain,
+                        applySoftLimiter: applySoftLimiter,
                         continuation: cont
                     )
                     if slot.store(state) {

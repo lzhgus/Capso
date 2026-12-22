@@ -413,4 +413,57 @@ struct AudioNormalizationExportTests {
         #expect(during < -55, "Expected muted interval inside M4A; got \(during)")
         #expect(abs(after + 16) < 2.0, "Expected normalized -16 dBFS after mute with track 1 muted; got \(after)")
     }
+
+    @Test("Fallback MP4 and M4A exports apply AudioGainLimiter soft ceiling when Normalize Audio boosts loud peaks")
+    func fallbackExportsApplyNormalizationSoftLimiter() async throws {
+        // 5 ms clicks at -2 dBFS over speech at -24 dBFS (same transient profile as loudPeaks).
+        let source = try await DualAudioFixture.make(audioTrackCount: 1, durationSeconds: 2, audio: { _, time in
+            let isClick = time.truncatingRemainder(dividingBy: 0.5) < 0.005 && time > 0.1
+            return isClick ? Float(pow(10, -2.0 / 20) * sin(2 * .pi * 1000 * time)) : Self.sine(time, level: -24)
+        })
+        defer { try? FileManager.default.removeItem(at: source) }
+
+        // 1. Fork Compositor MP4 export (forced via cropRect).
+        var project = RecordingProject(
+            sourceVideoURL: source,
+            showsCursor: false,
+            videoDuration: 2,
+            videoSize: CGSize(width: 160, height: 120),
+            recordingAreaSize: CGSize(width: 160, height: 120),
+            backgroundStyle: BackgroundStyle(enabled: false),
+            normalizeAudio: true
+        )
+        project.cropRect = NormalizedRect(x: 0.05, y: 0.05, width: 0.9, height: 0.9)
+        let mp4Dest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-fallback-limiter-\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: mp4Dest) }
+        _ = try await CompositorExporter.export(
+            source: source,
+            project: project,
+            cursorTimeline: nil,
+            zoomInterpolator: nil,
+            destination: mp4Dest,
+            quality: .maximum,
+            normalizeAudio: true
+        )
+
+        // 2. M4A export with normalizeAudio: true.
+        let m4aDest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("capso-m4a-limiter-\(UUID().uuidString).m4a")
+        defer { try? FileManager.default.removeItem(at: m4aDest) }
+        _ = try await M4AExporter.export(
+            source: source,
+            quality: .maximum,
+            destination: m4aDest,
+            normalizeAudio: true
+        )
+
+        for dest in [mp4Dest, m4aDest] {
+            let output = try await samples(of: dest)
+            let speechLevel = level(output, from: 0.1, to: 0.45)
+            let peakDB = peakDecibels(output)
+            #expect(speechLevel > -21, "Expected boosted speech in \(dest.lastPathComponent), got \(speechLevel) dBFS")
+            #expect(peakDB <= -0.8, "Expected AudioGainLimiter -1 dBFS soft ceiling in \(dest.lastPathComponent), got \(peakDB) dBFS")
+        }
+    }
 }

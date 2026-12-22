@@ -13,6 +13,7 @@ enum AssetReaderWriterDrainer {
         let videoPair: (output: AVAssetReaderOutput, input: AVAssetWriterInput)?
         let audioPair: (output: AVAssetReaderOutput, input: AVAssetWriterInput)?
         let postMixAudioGain: Float
+        let applyAudioSoftLimiter: Bool
         let startSeconds: Double
         let totalDuration: Double
         let stage: ExportStage
@@ -30,6 +31,7 @@ enum AssetReaderWriterDrainer {
             videoPair: (output: AVAssetReaderOutput, input: AVAssetWriterInput)?,
             audioPair: (output: AVAssetReaderOutput, input: AVAssetWriterInput)?,
             postMixAudioGain: Float,
+            applyAudioSoftLimiter: Bool = false,
             startSeconds: Double,
             totalDuration: Double,
             stage: ExportStage,
@@ -42,6 +44,7 @@ enum AssetReaderWriterDrainer {
             self.videoPair = videoPair
             self.audioPair = audioPair
             self.postMixAudioGain = postMixAudioGain
+            self.applyAudioSoftLimiter = applyAudioSoftLimiter
             self.startSeconds = startSeconds
             self.totalDuration = totalDuration
             self.stage = stage
@@ -147,7 +150,11 @@ enum AssetReaderWriterDrainer {
                     if let rawBuffer = output.copyNextSampleBuffer() {
                         let pts = CMSampleBufferGetPresentationTimeStamp(rawBuffer).seconds
                         let buffer = isAudio
-                            ? AudioMixHelper.applyPostMixGain(postMixAudioGain, to: rawBuffer)
+                            ? AudioMixHelper.applyPostMixGain(
+                                postMixAudioGain,
+                                to: rawBuffer,
+                                applySoftLimiter: applyAudioSoftLimiter
+                            )
                             : rawBuffer
                         if !input.append(buffer) {
                             fail(writer.error?.localizedDescription ?? failureMessage)
@@ -211,6 +218,7 @@ enum AssetReaderWriterDrainer {
         videoPair: (output: AVAssetReaderOutput, input: AVAssetWriterInput)? = nil,
         audioPair: (output: AVAssetReaderOutput, input: AVAssetWriterInput)? = nil,
         postMixAudioGain: Float = 1.0,
+        applyAudioSoftLimiter: Bool = false,
         startSeconds: Double = 0.0,
         totalDuration: Double,
         stage: ExportStage = .encoding,
@@ -227,6 +235,7 @@ enum AssetReaderWriterDrainer {
                     videoPair: videoPair,
                     audioPair: audioPair,
                     postMixAudioGain: postMixAudioGain,
+                    applyAudioSoftLimiter: applyAudioSoftLimiter,
                     startSeconds: startSeconds,
                     totalDuration: totalDuration,
                     stage: stage,

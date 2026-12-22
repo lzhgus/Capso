@@ -904,10 +904,15 @@ public enum AudioMixHelper {
         )
     }
 
-    /// Scales a Float32 PCM `CMSampleBuffer` in-place copy by `gain`, clamping to `[-1, 1]`.
-    /// Returns the original buffer untouched when `gain` is effectively `1.0`.
-    public static func applyPostMixGain(_ gain: Float, to sampleBuffer: CMSampleBuffer) -> CMSampleBuffer {
-        guard abs(gain - 1.0) > 1e-4 else { return sampleBuffer }
+    /// Scales a Float32 PCM `CMSampleBuffer` in-place copy by `gain`, clamping to `[-1, 1]`
+    /// (or applying `AudioGainLimiter`'s soft-knee -1 dBFS limiter when `applySoftLimiter` is true).
+    /// Returns the original buffer untouched when `gain` is effectively `1.0` and `applySoftLimiter` is false.
+    public static func applyPostMixGain(
+        _ gain: Float,
+        to sampleBuffer: CMSampleBuffer,
+        applySoftLimiter: Bool = false
+    ) -> CMSampleBuffer {
+        guard applySoftLimiter || abs(gain - 1.0) > 1e-4 else { return sampleBuffer }
         guard let sourceBlock = CMSampleBufferGetDataBuffer(sampleBuffer),
               let formatDesc = CMSampleBufferGetFormatDescription(sampleBuffer) else {
             return sampleBuffer
@@ -954,12 +959,19 @@ public enum AudioMixHelper {
         }
 
         let floatCount = totalBytes / MemoryLayout<Float>.size
-        var multiplier = gain
-        var low: Float = -1.0
-        var high: Float = 1.0
         dstRaw.withMemoryRebound(to: Float.self, capacity: floatCount) { floatPtr in
-            vDSP_vsmul(floatPtr, 1, &multiplier, floatPtr, 1, vDSP_Length(floatCount))
-            vDSP_vclip(floatPtr, 1, &low, &high, floatPtr, 1, vDSP_Length(floatCount))
+            if applySoftLimiter {
+                AudioGainLimiter.processBuffer(
+                    UnsafeMutableBufferPointer(start: floatPtr, count: floatCount),
+                    gain: gain
+                )
+            } else {
+                var multiplier = gain
+                var low: Float = -1.0
+                var high: Float = 1.0
+                vDSP_vsmul(floatPtr, 1, &multiplier, floatPtr, 1, vDSP_Length(floatCount))
+                vDSP_vclip(floatPtr, 1, &low, &high, floatPtr, 1, vDSP_Length(floatCount))
+            }
         }
 
         let sampleCount = CMSampleBufferGetNumSamples(sampleBuffer)

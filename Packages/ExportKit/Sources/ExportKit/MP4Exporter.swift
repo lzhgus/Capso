@@ -286,6 +286,7 @@ public enum MP4Exporter {
                 videoPair: videoPair,
                 audioPair: audioPair,
                 postMixAudioGain: built.postMixAudioGain,
+                applyAudioSoftLimiter: built.applyNormalizationLimiter,
                 startSeconds: 0.0,
                 totalDuration: max(0.001, built.outputDuration),
                 stage: stage,
