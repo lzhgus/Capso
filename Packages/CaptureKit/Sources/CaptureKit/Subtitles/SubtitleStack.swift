@@ -97,8 +97,12 @@ public struct SubtitleStack: Sendable {
             releaseData: { _, data, _ in
                 free(UnsafeMutableRawPointer(mutating: data))
             }
-        ),
-        let strip = CGImage(
+        ) else {
+            free(rawBuffer)
+            throw Failure.renderingFailed
+        }
+        // `provider` now owns `rawBuffer`; releasing `provider` frees it if `CGImage` fails.
+        guard let strip = CGImage(
             width: width,
             height: height,
             bitsPerComponent: 8,
@@ -111,7 +115,6 @@ public struct SubtitleStack: Sendable {
             shouldInterpolate: false,
             intent: .defaultIntent
         ) else {
-            free(rawBuffer)
             throw Failure.renderingFailed
         }
         return Strip(image: strip)

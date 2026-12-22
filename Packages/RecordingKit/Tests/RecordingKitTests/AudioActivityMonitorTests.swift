@@ -183,6 +183,63 @@ struct AudioActivityMonitorTests {
         #expect(abs(peak - expected) < 0.01)
     }
 
+    @Test("Peak level safely falls back on non-contiguous / padded planar buffers without reading padding bytes")
+    func peakLevelPaddedBufferSafety() throws {
+        // Stereo planar Float32 (4 frames/channel = 16 bytes/channel = 32 expected bytes),
+        // backed by a 48-byte CMBlockBuffer containing 16 bytes of garbage/NaN padding between planes.
+        var asbd = AudioStreamBasicDescription(
+            mSampleRate: 48000, mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked | kAudioFormatFlagIsNonInterleaved,
+            mBytesPerPacket: 4, mFramesPerPacket: 1, mBytesPerFrame: 4,
+            mChannelsPerFrame: 2, mBitsPerChannel: 32, mReserved: 0)
+        var format: CMAudioFormatDescription?
+        CMAudioFormatDescriptionCreate(allocator: nil, asbd: &asbd, layoutSize: 0, layout: nil,
+                                       magicCookieSize: 0, magicCookie: nil, extensions: nil,
+                                       formatDescriptionOut: &format)
+        let left: [Float] = [0.0, 0.1, 0.2, 0.0]
+        let right: [Float] = [0.0, 0.0, 0.0, -0.5]
+        // Create two separate CMBlockBuffers concatenated via CMBlockBufferAppendBufferReference
+        // so `lengthAtOffset < totalLength` (non-contiguous), exercising the AudioBufferList fallback.
+        func makeBlock(_ floats: [Float]) throws -> CMBlockBuffer {
+            let bytes = floats.count * MemoryLayout<Float>.size
+            var b: CMBlockBuffer?
+            CMBlockBufferCreateWithMemoryBlock(
+                allocator: nil, memoryBlock: nil, blockLength: bytes,
+                blockAllocator: nil, customBlockSource: nil, offsetToData: 0,
+                dataLength: bytes, flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &b
+            )
+            let block = try #require(b)
+            _ = floats.withUnsafeBytes {
+                CMBlockBufferReplaceDataBytes(with: $0.baseAddress!, blockBuffer: block, offsetIntoDestination: 0, dataLength: bytes)
+            }
+            return block
+        }
+        let combined = try makeBlock(left)
+        let rightBlock = try makeBlock(right)
+        CMBlockBufferAppendBufferReference(combined, targetBBuf: rightBlock, offsetToData: 0, dataLength: right.count * 4, flags: 0)
+
+        var timing = CMSampleTimingInfo(
+            duration: CMTime(value: 1, timescale: 48000),
+            presentationTimeStamp: .zero,
+            decodeTimeStamp: .invalid
+        )
+        let formatDesc = try #require(format)
+        var buffer: CMSampleBuffer?
+        CMSampleBufferCreate(
+            allocator: nil, dataBuffer: combined, dataReady: true,
+            makeDataReadyCallback: nil, refcon: nil,
+            formatDescription: formatDesc,
+            sampleCount: 4,
+            sampleTimingEntryCount: 1, sampleTimingArray: &timing,
+            sampleSizeEntryCount: 0, sampleSizeArray: nil,
+            sampleBufferOut: &buffer
+        )
+        let sampleBuf = try #require(buffer)
+        let peak = try #require(AudioLevel.peakDecibels(of: sampleBuf))
+        // Peak is |-0.5| in the second (non-contiguous) plane -> -6.0206 dBFS.
+        #expect(abs(peak - (-6.0206)) < 0.02)
+    }
+
     private func makeFloatBuffer(samples: [Float]) throws -> CMSampleBuffer {
         var asbd = AudioStreamBasicDescription(
             mSampleRate: 48000, mFormatID: kAudioFormatLinearPCM,

@@ -147,26 +147,34 @@ enum AudioLevel {
               format.mFormatFlags & kAudioFormatFlagIsFloat != 0,
               format.mBitsPerChannel == 32 else { return nil }
 
-        // Fast path: for contiguous 32-bit float PCM (interleaved OR planar), the max
-        // magnitude across all channels equals a single `vDSP_maxmgv` over all floats in
-        // the `CMBlockBuffer`, avoiding `AudioBufferList` queries and heap allocation.
-        if let dataBuffer = CMSampleBufferGetDataBuffer(buffer) {
+        // Fast path: for tightly-packed, native-endian, contiguous 32-bit float PCM
+        // (interleaved OR planar without inter-plane padding), the max magnitude across
+        // all channels equals a single `vDSP_maxmgv` over all floats in the `CMBlockBuffer`,
+        // avoiding `AudioBufferList` queries and heap allocation.
+        let isNativeLittleEndian = (format.mFormatFlags & kAudioFormatFlagIsBigEndian) == 0
+        let isPlanar = (format.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0
+        let expectedBytesPerFrame: UInt32 = isPlanar ? 4 : (format.mChannelsPerFrame &* 4)
+        if isNativeLittleEndian,
+           format.mBytesPerFrame == expectedBytesPerFrame,
+           let dataBuffer = CMSampleBufferGetDataBuffer(buffer) {
             let numSamples = CMSampleBufferGetNumSamples(buffer)
             let channelCount = Int(format.mChannelsPerFrame)
-            let totalFloats = numSamples * channelCount
-            let expectedBytes = totalFloats * MemoryLayout<Float>.size
-            if totalFloats > 0 {
+            let (totalFloats, o1) = numSamples.multipliedReportingOverflow(by: channelCount)
+            let (expectedBytes, o2) = totalFloats.multipliedReportingOverflow(by: MemoryLayout<Float>.size)
+            if !o1, !o2, totalFloats > 0 {
                 var lengthAtOffset = 0
+                var totalLength = 0
                 var dataPtr: UnsafeMutablePointer<CChar>?
                 if CMBlockBufferGetDataPointer(
                     dataBuffer,
                     atOffset: 0,
                     lengthAtOffsetOut: &lengthAtOffset,
-                    totalLengthOut: nil,
+                    totalLengthOut: &totalLength,
                     dataPointerOut: &dataPtr
                 ) == noErr,
                    let dataPtr,
-                   lengthAtOffset >= expectedBytes,
+                   totalLength == expectedBytes,
+                   lengthAtOffset == expectedBytes,
                    (Int(bitPattern: dataPtr) & (MemoryLayout<Float>.alignment - 1)) == 0 {
                     var peak: Float = 0
                     dataPtr.withMemoryRebound(to: Float.self, capacity: totalFloats) { floatPtr in

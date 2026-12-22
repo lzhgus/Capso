@@ -154,15 +154,21 @@ public final class ScrollCaptureController: @unchecked Sendable {
             )
 
             guard let area = candidateRegions.scrollingArea(in: shotA!) else { continue }
-            let offset: Int?
-            if let dataA = shotAData, let dataB,
-               let fast = Self.verticalOffsetFromRawFrames(
-                   frameA: shotA!, dataA: dataA,
-                   frameB: shotB, dataB: dataB,
-                   area: area
-               ) {
-                offset = fast
+            let rawAttempt: RawRegistrationAttempt = if let dataA = shotAData, let dataB {
+                Self.verticalOffsetFromRawFrames(
+                    frameA: shotA!, dataA: dataA,
+                    frameB: shotB, dataB: dataB,
+                    area: area
+                )
             } else {
+                .unsupported
+            }
+
+            let offset: Int?
+            switch rawAttempt {
+            case .matched(let fast):
+                offset = fast
+            case .lowConfidence, .unsupported:
                 let croppedA: CGImage
                 if fixedRegions != nil, let cached = shotACropped {
                     croppedA = cached
@@ -174,7 +180,12 @@ public final class ScrollCaptureController: @unchecked Sendable {
                     croppedA = fresh
                 }
                 guard let croppedB = shotB.cropping(to: area) else { continue }
-                offset = Self.verticalOffset(croppedEarlier: croppedA, croppedLater: croppedB)
+                // Avoid re-running FFT+MAD when raw registration already concluded low confidence.
+                if case .lowConfidence = rawAttempt {
+                    offset = Self.visionVerticalOffset(croppedEarlier: croppedA, croppedLater: croppedB)
+                } else {
+                    offset = Self.verticalOffset(croppedEarlier: croppedA, croppedLater: croppedB)
+                }
             }
             guard let offset, offset >= 3 else { continue }
 
@@ -480,6 +491,12 @@ public final class ScrollCaptureController: @unchecked Sendable {
         return extractStripsViaCGContext(image)
     }
 
+    enum RawRegistrationAttempt: Equatable {
+        case matched(Int)
+        case lowConfidence
+        case unsupported
+    }
+
     /// Direct zero-crop fast path used by `runCaptureLoop` when full-frame `CFData`
     /// buffers are already available.
     static func verticalOffsetFromRawFrames(
@@ -488,7 +505,7 @@ public final class ScrollCaptureController: @unchecked Sendable {
         frameB: CGImage,
         dataB: CFData,
         area: CGRect
-    ) -> Int? {
+    ) -> RawRegistrationAttempt {
         let rowStart = Int(area.minY)
         let height = Int(area.height)
         let width = min(frameA.width, frameB.width)
@@ -501,7 +518,7 @@ public final class ScrollCaptureController: @unchecked Sendable {
               CFDataGetLength(dataB) == frameB.bytesPerRow * frameB.height,
               let ptrA = CFDataGetBytePtr(dataA),
               let ptrB = CFDataGetBytePtr(dataB) else {
-            return nil
+            return .unsupported
         }
 
         let cols = sampledColumnIndices(width: width)
@@ -521,7 +538,10 @@ public final class ScrollCaptureController: @unchecked Sendable {
             cols: cols,
             channelOffsets: rgbChannelOffsets(for: frameB)
         )
-        return matchStrips(earlier: stripsA, later: stripsB)
+        if let matched = matchStrips(earlier: stripsA, later: stripsB) {
+            return .matched(matched)
+        }
+        return .lowConfidence
     }
 
     private static func matchStrips(earlier a: SampledFrameStrips, later b: SampledFrameStrips) -> Int? {
