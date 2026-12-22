@@ -248,6 +248,13 @@ struct ProviderResponseDataAccumulator {
         }
         data.append(chunk)
     }
+
+    mutating func reserveCapacity(_ requested: Int) {
+        let clamped = min(maximumBytes, max(0, requested))
+        if clamped > data.count {
+            data.reserveCapacity(clamped)
+        }
+    }
 }
 
 /// Per-task `URLSessionDataDelegate` that accumulates response data in OS-sized chunks
@@ -306,10 +313,7 @@ private final class BoundedResponseDelegate: NSObject, URLSessionDataDelegate, @
         state.withLockUnchecked { s in
             s.response = response
             if response.expectedContentLength > 0 {
-                let expected = min(Int(response.expectedContentLength), maximumBytes)
-                if expected > 64 * 1024 {
-                    s.accumulator = ProviderResponseDataAccumulator(maximumBytes: maximumBytes)
-                }
+                s.accumulator.reserveCapacity(Int(response.expectedContentLength))
             }
         }
         completionHandler(.allow)
@@ -588,24 +592,42 @@ public enum ProviderTranslationService {
     private static func loadBoundedResponse(for request: URLRequest) async throws -> (Data, URLResponse) {
         try Task.checkCancellation()
         let task = networkSession.dataTask(with: request)
-        let delegateBox = OSAllocatedUnfairLock<BoundedResponseDelegate?>(initialState: nil)
+        struct CancelState {
+            var cancelled = false
+            var delegate: BoundedResponseDelegate?
+        }
+        let cancelState = OSAllocatedUnfairLock(uncheckedState: CancelState())
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                if Task.isCancelled {
-                    continuation.resume(throwing: CancellationError())
-                    return
-                }
                 let delegate = BoundedResponseDelegate(
                     maximumBytes: maximumResponseBytes,
                     continuation: continuation
                 )
-                delegateBox.withLock { $0 = delegate }
+                let shouldStart = cancelState.withLockUnchecked { s -> Bool in
+                    if s.cancelled || Task.isCancelled {
+                        s.cancelled = true
+                        return false
+                    }
+                    s.delegate = delegate
+                    return true
+                }
+                guard shouldStart else {
+                    task.cancel()
+                    delegate.cancel()
+                    return
+                }
                 task.delegate = delegate
                 task.resume()
             }
         } onCancel: {
+            let delegate = cancelState.withLockUnchecked { s -> BoundedResponseDelegate? in
+                s.cancelled = true
+                let d = s.delegate
+                s.delegate = nil
+                return d
+            }
             task.cancel()
-            delegateBox.withLock { $0 }?.cancel()
+            delegate?.cancel()
         }
     }
 

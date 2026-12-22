@@ -292,5 +292,9 @@ struct OCRKitPerformanceBenchmarkTests {
         #expect(SensitiveDataDetector.detectMatches(in: "BEARER abcdefghijklmnopqrstuv").map(\.kind) == [.bearerToken])
         #expect(SensitiveDataDetector.detectMatches(in: "中文前缀 password：secretValue123 后缀").map(\.matchedText) == ["secretValue123"])
         #expect(SensitiveDataDetector.detectMatches(in: "PRIVATE_KEY => myVal99").map(\.matchedText) == ["myVal99"])
+        // Minimum-length 15-byte Slack token (xox[baprs]- + 10 chars) must not be skipped by pre-filter.
+        let minSlackToken = "xox" + "b-1234567890"
+        #expect(minSlackToken.utf8.count == 15)
+        #expect(SensitiveDataDetector.detectMatches(in: minSlackToken).map(\.kind) == [.apiSecret])
     }
 }

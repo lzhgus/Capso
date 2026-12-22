@@ -176,8 +176,8 @@ public enum SensitiveDataDetector {
                 return utf8Count >= 8 && hasBearer
             case 13: // JWT
                 return utf8Count >= 35 && dotCount >= 2 && hasEyJ
-            case 14: // API secret prefix
-                return utf8Count >= 16 && hasSecretPrefix
+            case 14: // API secret prefix (shortest match: xox[baprs]- + 10 chars = 15 bytes)
+                return utf8Count >= 15 && hasSecretPrefix
             case 15: // Key-value secret
                 return hasKeyValSep && hasKeyValKeyword
             default:
