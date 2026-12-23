@@ -288,6 +288,26 @@ final class QuickAccessSwipeGestureTests: XCTestCase {
         XCTAssertFalse(window.isVisible, "Auto-close resumes once the card is back")
     }
 
+    func testSwipeRestoresCardWhenCloseIsDeclined() throws {
+        let window = try makeShownWindow(position: .bottomRight)
+        let restingFrame = window.frame
+        var closeRequests = 0
+        window.onClose = {
+            closeRequests += 1
+            // Simulate declining dismissal (e.g. unsaved recording confirmation or busy delivery).
+        }
+
+        swipe(window, fingerDx: 20, steps: 10)
+        settleRunLoop(for: 0.5)
+
+        XCTAssertEqual(closeRequests, 1)
+        XCTAssertTrue(window.isVisible)
+        XCTAssertFalse(window.isClosing)
+        XCTAssertEqual(window.frame, restingFrame)
+        XCTAssertEqual(window.alphaValue, 1, accuracy: 0.01)
+        XCTAssertEqual(window.contentView?.layer?.transform.m41 ?? 1, 0, accuracy: 0.01)
+    }
+
     // MARK: - Helpers
 
     private func makeShownWindow(position: QuickAccessPosition, swipeGestures: Bool = true) throws -> QuickAccessWindow {

@@ -280,13 +280,24 @@ class CaptureResultPanel: NSPanel {
             swipeDismissDirection = direction
             // Same path as the close button, so "reopen" behaves alike.
             onClose?()
+            // If the callback declined dismissal (e.g. unsaved recording confirmation
+            // or an in-flight copy/save), snap the card back instead of leaving it
+            // displaced and faded out.
+            if !isClosing {
+                swipeDismissDirection = nil
+                restoreSwipePosition()
+            }
         case .restore:
-            setContentTranslation(0, animatedFor: shouldReduceMotion() ? 0 : 0.25)
-            animateFrame(to: swipeOriginFrame, duration: shouldReduceMotion() ? 0 : 0.25)
-            refreshAutoDismissAfterInteraction()
+            restoreSwipePosition()
         case .none:
             refreshAutoDismissAfterInteraction()
         }
+    }
+
+    private func restoreSwipePosition() {
+        setContentTranslation(0, animatedFor: shouldReduceMotion() ? 0 : 0.25)
+        animateFrame(to: swipeOriginFrame, duration: shouldReduceMotion() ? 0 : 0.25)
+        refreshAutoDismissAfterInteraction()
     }
 
     /// Tucks the card into a strip at the bottom of its screen.
@@ -296,6 +307,7 @@ class CaptureResultPanel: NSPanel {
         swipeTimeout?.invalidate()
         swipeTimeout = nil
         swipeTracker = nil
+        setContentTranslation(0)
         stopAutoDismissTimer()
         if isVisible {
             if isKeyWindow {

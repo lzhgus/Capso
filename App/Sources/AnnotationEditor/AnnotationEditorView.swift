@@ -1229,11 +1229,13 @@ struct AnnotationEditorView: View {
                       // A shape being drawn joins the document only on mouse up.
                       NSEvent.pressedMouseButtons == 0 else { return }
                 let latestSnapshot = makeRenderSnapshot()
+                let latestRevision = currentExportEditRevision()
                 let latestRendered = await Task.detached(priority: .userInitiated) {
                     Self.renderOutputImage(from: latestSnapshot)
                 }.value
                 guard !isEditingText, !isCropMode,
                       NSEvent.pressedMouseButtons == 0,
+                      currentExportEditRevision() == latestRevision,
                       latestRendered?.hasSamePixels(as: rendered) == true else { return }
                 onUploadFinished()
             }
