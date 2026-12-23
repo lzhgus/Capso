@@ -1279,6 +1279,40 @@ final class QuickAccessWindowPresentationTests: XCTestCase {
         XCTAssertTrue(capture.previewStack.panels.isEmpty)
     }
 
+    func testCompactFailureResizesStackAndRestoresAfterRecovery() async throws {
+        let (shot, suite) = try makeWindow(autoClose: false, cardSize: .small, reduceMotion: true)
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        let other = CaptureResultPanel(settings: settings, screen: shot.targetScreen, allowsAutoDismiss: false, cardSize: .small)
+        other.shouldReduceMotion = { true }
+        let stack = CaptureResultStack(settings: settings)
+        stack.present(shot)
+        stack.present(other)
+        defer {
+            for panel in stack.panels {
+                stack.remove(panel)
+                panel.close()
+            }
+        }
+        let original = shot.frame
+        let neighbor = other.frame
+        shot.delivery.begin(.save)
+        shot.delivery.fail("/Volumes/" + String(repeating: "LongPath", count: 80))
+        try await waitUntil { shot.frame.height > original.height }
+        let scroll = try XCTUnwrap(shot.contentView?.firstSubview(of: NSScrollView.self))
+        XCTAssertGreaterThan(try XCTUnwrap(scroll.documentView).bounds.height, scroll.contentSize.height)
+        XCTAssertFalse(shot.frame.intersects(other.frame))
+        XCTAssertEqual(other.frame.size, neighbor.size)
+        XCTAssertEqual(shot.frame.width, original.width)
+
+        stack.setCollapsed(true)
+        stack.setCollapsed(false)
+        XCTAssertGreaterThan(shot.frame.height, original.height)
+        XCTAssertFalse(shot.frame.intersects(other.frame))
+        shot.delivery.clearFailure()
+        try await waitUntil { shot.frame == original && other.frame == neighbor }
+    }
+
     func testOverflowPagesRemainReachableWithoutLeakingIntoCaptures() throws {
         let screen = try XCTUnwrap(NSScreen.main)
         let suite = "OverflowPreview.\(UUID().uuidString)"

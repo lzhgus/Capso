@@ -84,6 +84,7 @@ struct QuickAccessView: View {
             cardSize: cardSize,
             delivery: delivery,
             page: page,
+            uploadFailure: uploadFailure,
             onSaveAs: onSaveAs,
             onBack: onFailureDismissed,
             onHoverChanged: { hovering in
@@ -144,15 +145,14 @@ struct QuickAccessView: View {
             }
         }
         .onDisappear { cleanupPreparedDragFile() }
-        .overlay(alignment: .bottom) {
-            if case .failed(let err) = visualState, !delivery.isBusy, delivery.failed == nil {
-                FailureToast(error: err, compact: cardSize == .small) {
-                    Task { await performUpload() }  // retry
-                } onDismiss: {
-                    visualState = .idle
-                }
-                .padding(.bottom, cardSize == .small ? 3 : 8)
-            }
+    }
+
+    private var uploadFailure: UploadFailureToast? {
+        guard case .failed(let error) = visualState, !delivery.isBusy, delivery.failed == nil else { return nil }
+        return UploadFailureToast(message: error.localizedSummary) {
+            Task { await performUpload() }
+        } onDismiss: {
+            visualState = .idle
         }
     }
 
@@ -221,16 +221,16 @@ struct QuickAccessView: View {
 
     private var compactToolbar: some View {
         let actions = visibleActions
-        return VStack(spacing: 2) {
-            HStack(spacing: 2) {
+        return VStack(spacing: 1) {
+            HStack(spacing: 1) {
                 ForEach(actions.prefix(4), id: \.self) { visibleTool($0) }
             }
-            HStack(spacing: 2) {
+            HStack(spacing: 1) {
                 ForEach(actions.dropFirst(4), id: \.self) { visibleTool($0) }
                 overflowMenu
             }
         }
-        .padding(3)
+        .padding(2)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text("Quick Access actions"))
@@ -817,38 +817,46 @@ private struct QuickAccessDragToolContainer<Overlay: View>: View {
 
 // MARK: - Failure toast
 
-private struct FailureToast: View {
-    let error: ShareError
-    let compact: Bool
+struct UploadFailureToast: View {
+    let message: String
     let onRetry: () -> Void
     let onDismiss: () -> Void
 
     var body: some View {
-        HStack(spacing: 8) {
-            let warning = Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.red)
-            if compact {
-                warning.accessibilityLabel(Text(message)).help(Text(message))
-            } else {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) {
                 warning
-                Text(message)
-                    .font(.system(size: 12))
+                Text(verbatim: message).fixedSize()
+                actions
             }
-            Button(String(localized: "Retry"), action: onRetry)
-                .controlSize(.small)
-            Button {
-                onDismiss()
-            } label: {
-                Image(systemName: "xmark")
+            VStack(alignment: .trailing, spacing: 6) {
+                HStack(alignment: .top, spacing: 6) {
+                    warning
+                    FailureReason(message: message)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(maxHeight: 52)
+                }
+                actions
             }
-            .buttonStyle(.plain)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, compact ? 2 : 6)
-        .background(.regularMaterial, in: Capsule())
+        .font(.system(size: 12))
+        .padding(.leading, 4)
+        .padding(6)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
-    private var message: String {
-        error.localizedSummary
+    private var warning: some View {
+        Image(systemName: "exclamationmark.triangle")
+            .foregroundStyle(Color(nsColor: .recoveryWarning))
+            .accessibilityHidden(true)
+    }
+
+    private var actions: some View {
+        HStack(spacing: 6) {
+            Button("Retry", action: onRetry)
+                .buttonStyle(RecoveryButtonStyle(compact: true))
+            FloatingCloseButton(label: String(localized: "Dismiss upload error"), action: onDismiss)
+        }
+        .fixedSize()
     }
 }
