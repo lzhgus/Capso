@@ -1405,6 +1405,8 @@ private struct BeautifyGPUShadowHostView: NSViewRepresentable {
             "bounds": NSNull(),
             "position": NSNull(),
             "frame": NSNull(),
+            "path": NSNull(),
+            "fillColor": NSNull(),
             "shadowPath": NSNull(),
             "shadowRadius": NSNull(),
             "shadowOffset": NSNull(),
@@ -1412,7 +1414,7 @@ private struct BeautifyGPUShadowHostView: NSViewRepresentable {
             "backgroundColor": NSNull(),
         ]
         private let ambientLayer = CALayer()
-        private let contactLayer = CALayer()
+        private let contactLayer = CAShapeLayer()
         private var currentCornerRadius: CGFloat = 0
         private var currentShadowRadius: CGFloat = 0
         private var currentZoomScale: CGFloat = 1
@@ -1428,12 +1430,16 @@ private struct BeautifyGPUShadowHostView: NSViewRepresentable {
             layer?.masksToBounds = false
             layer?.actions = Self.disabledActions
 
-            for sublayer in [ambientLayer, contactLayer] {
-                sublayer.masksToBounds = false
-                sublayer.actions = Self.disabledActions
-                sublayer.shadowColor = CGColor(gray: 0, alpha: 1)
-                layer?.addSublayer(sublayer)
-            }
+            ambientLayer.masksToBounds = false
+            ambientLayer.actions = Self.disabledActions
+            ambientLayer.shadowColor = CGColor(gray: 0, alpha: 1)
+            layer?.addSublayer(ambientLayer)
+
+            contactLayer.masksToBounds = false
+            contactLayer.actions = Self.disabledActions
+            contactLayer.fillColor = CGColor(gray: 0.12, alpha: 1)
+            contactLayer.shadowColor = CGColor(gray: 0, alpha: 1)
+            layer?.addSublayer(contactLayer)
         }
 
         required init?(coder: NSCoder) {
@@ -1482,6 +1488,7 @@ private struct BeautifyGPUShadowHostView: NSViewRepresentable {
                 ambientLayer.frame = rect
                 contactLayer.frame = rect
                 ambientLayer.shadowPath = cgPath
+                contactLayer.path = cgPath
                 contactLayer.shadowPath = cgPath
             }
 
@@ -1490,14 +1497,15 @@ private struct BeautifyGPUShadowHostView: NSViewRepresentable {
             let scale = currentZoomScale
 
             // Core Animation `shadowRadius` matches SwiftUI's half-CG-blur Gaussian sigma.
-            // NSView `isFlipped == true` means positive `shadowOffset.height` shifts downward
-            // on macOS layer-backed flipped views (matches SwiftUI `.shadow(y: +offsetY)`).
+            // On macOS Core Animation, `CALayer.shadowOffset.height` is always +Y = UP
+            // regardless of `NSView.isFlipped`, so negate `offsetY` to cast downward
+            // (matching SwiftUI `.shadow(y: +offsetY)` and `BeautifyRenderer` export).
             ambientLayer.shadowRadius = ambient.blur * 0.5 * scale
-            ambientLayer.shadowOffset = CGSize(width: 0, height: ambient.offsetY * scale)
+            ambientLayer.shadowOffset = CGSize(width: 0, height: -ambient.offsetY * scale)
             ambientLayer.shadowOpacity = currentShadowRadius > 0 ? Float(ambient.opacity) : 0
 
             contactLayer.shadowRadius = contact.blur * 0.5 * scale
-            contactLayer.shadowOffset = CGSize(width: 0, height: contact.offsetY * scale)
+            contactLayer.shadowOffset = CGSize(width: 0, height: -contact.offsetY * scale)
             contactLayer.shadowOpacity = currentShadowRadius > 0 ? Float(contact.opacity) : 0
         }
     }

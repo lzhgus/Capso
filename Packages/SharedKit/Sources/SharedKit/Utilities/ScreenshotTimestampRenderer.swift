@@ -302,7 +302,54 @@ public enum ScreenshotTimestampRenderer {
         let badgeCI = CIImage(cgImage: badge.image).transformed(
             by: CGAffineTransform(translationX: badge.rect.minX, y: badge.rect.minY)
         )
-        let composited = badgeCI.composited(over: baseCI).cropped(to: badge.rect)
+
+        let patchBackgroundCI: CIImage
+        if target === sourceTexture {
+            // Hazard-free in-place Metal stamp: copy ONLY the tiny `badge.rect` (~40 KB) into
+            // a badge-sized staging texture so the render pass never reads and writes `target`
+            // simultaneously.
+            let bx = max(0, min(width - 1, Int(badge.rect.minX.rounded(.down))))
+            let by = max(0, min(height - 1, Int(badge.rect.minY.rounded(.down))))
+            let bw = max(1, min(width - bx, Int(badge.rect.width.rounded(.up))))
+            let bh = max(1, min(height - by, Int(badge.rect.height.rounded(.up))))
+            let patchDesc = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: sourceTexture.pixelFormat,
+                width: bw,
+                height: bh,
+                mipmapped: false
+            )
+            patchDesc.usage = [.shaderRead]
+            patchDesc.storageMode = .private
+            guard let stagingTex = device.makeTexture(descriptor: patchDesc),
+                  let blit = cmdBuf.makeBlitCommandEncoder() else {
+                return nil
+            }
+            blit.copy(
+                from: sourceTexture,
+                sourceSlice: 0,
+                sourceLevel: 0,
+                sourceOrigin: MTLOrigin(x: bx, y: by, z: 0),
+                sourceSize: MTLSize(width: bw, height: bh, depth: 1),
+                to: stagingTex,
+                destinationSlice: 0,
+                destinationLevel: 0,
+                destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0)
+            )
+            blit.endEncoding()
+            guard let stagingCI = CIImage(
+                mtlTexture: stagingTex,
+                options: [.colorSpace: cs, .properties: [:]]
+            ) else {
+                return nil
+            }
+            patchBackgroundCI = stagingCI.transformed(
+                by: CGAffineTransform(translationX: CGFloat(bx), y: CGFloat(by))
+            )
+        } else {
+            patchBackgroundCI = baseCI
+        }
+
+        let composited = badgeCI.composited(over: patchBackgroundCI).cropped(to: badge.rect)
         let renderDestination = CIRenderDestination(mtlTexture: target, commandBuffer: cmdBuf)
         renderDestination.colorSpace = cs
         renderDestination.isFlipped = false
@@ -469,8 +516,11 @@ public enum ScreenshotTimestampRenderer {
             ? (CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
             : (CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
 
-        let bytesPerRow = ((width * 4) + 63) & ~63
-        let byteCount = bytesPerRow * height
+        let (rowBase, rowOverflow) = width.multipliedReportingOverflow(by: 4)
+        guard !rowOverflow, rowBase <= Int.max - 63 else { return nil }
+        let bytesPerRow = (rowBase + 63) & ~63
+        let (byteCount, byteOverflow) = bytesPerRow.multipliedReportingOverflow(by: height)
+        guard !byteOverflow, byteCount > 0 else { return nil }
         let rawBuffer = UnsafeMutableRawPointer.allocate(byteCount: byteCount, alignment: 64)
 
         guard let context = CGContext(
@@ -491,6 +541,7 @@ public enum ScreenshotTimestampRenderer {
         context.draw(image, in: canvas)
         context.setBlendMode(.normal)
         context.draw(badge.image, in: badge.rect)
+        context.flush()
 
         guard let provider = CGDataProvider(
             dataInfo: nil,

@@ -247,6 +247,43 @@ struct GPUCompositingBenchmarkTests {
         let below = (264 * 360 + 180) * 4
         let farRight = (264 * 360 + 350) * 4
         #expect(Int(px[below]) < Int(px[farRight]))
+
+        // Verify immutable shadow textures (no aliasing across shadowRadius ticks) and 2-slot IOSurface ping-pong.
+        let paramsSmallShadow = BeautifyGPUCompositor.Parameters(
+            background: .solid(.init(r: 1, g: 1, b: 1, a: 1)),
+            canvasSize: CGSize(width: 360, height: 320),
+            imageRectTopLeft: CGRect(x: 60, y: 60, width: 240, height: 200),
+            cornerRadius: 12,
+            ambientShadow: .init(blur: 8, offsetY: 4, opacity: 0.24),
+            contactShadow: .init(blur: 2, offsetY: 1, opacity: 0.16)
+        )
+        let paramsBigShadow = BeautifyGPUCompositor.Parameters(
+            background: .solid(.init(r: 1, g: 1, b: 1, a: 1)),
+            canvasSize: CGSize(width: 360, height: 320),
+            imageRectTopLeft: CGRect(x: 60, y: 60, width: 240, height: 200),
+            cornerRadius: 12,
+            ambientShadow: .init(blur: 40, offsetY: 18, opacity: 0.24),
+            contactShadow: .init(blur: 10, offsetY: 4, opacity: 0.16)
+        )
+        let refSmall = try #require(BeautifyGPUCompositor.renderCGImage(contentImage: source, parameters: paramsSmallShadow, cache: cache))
+        let lazySmall = try #require(BeautifyGPUCompositor.renderCIImage(contentImage: source, parameters: paramsSmallShadow, cache: cache))
+        // Overwrite cache with a different shadowRadius BEFORE materializing `lazySmall`.
+        _ = BeautifyGPUCompositor.renderCIImage(contentImage: source, parameters: paramsBigShadow, cache: cache)
+        let materializedSmall = try #require(AnnotationGPUContext.makeCGImage(from: lazySmall.image, extent: lazySmall.extent))
+        let refPx = try Self.extractRGBA8(refSmall)
+        let matPx = try Self.extractRGBA8(materializedSmall)
+        var aliasDiff = 0
+        for i in 0..<refPx.count {
+            aliasDiff = max(aliasDiff, abs(Int(refPx[i]) - Int(matPx[i])))
+        }
+        #expect(aliasDiff == 0, "Shadow texture mutated in-place across shadowRadius ticks (diff=\(aliasDiff))")
+
+        // Verify 2-slot ping-pong IOSurface prevents scanout tearing on consecutive ticks.
+        let surf0 = try #require(BeautifyGPUCompositor.renderToIOSurface(contentImage: source, parameters: paramsSmallShadow, cache: cache))
+        let surf1 = try #require(BeautifyGPUCompositor.renderToIOSurface(contentImage: source, parameters: paramsBigShadow, cache: cache))
+        let surf2 = try #require(BeautifyGPUCompositor.renderToIOSurface(contentImage: source, parameters: paramsSmallShadow, cache: cache))
+        #expect(surf0 !== surf1)
+        #expect(surf0 === surf2)
     }
 
     // MARK: - Release Benchmarks

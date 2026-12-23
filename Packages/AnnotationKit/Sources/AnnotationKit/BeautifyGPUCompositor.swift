@@ -153,10 +153,11 @@ public enum BeautifyGPUCompositor {
             var cornerSprites: [CornerSprite] = []
             var liquidGlassEntries: [LiquidGlassEntry] = []
             var shadowEntry: ShadowCacheEntry?
-            var reusableAmbientTexture: MTLTexture?
-            var reusableContactTexture: MTLTexture?
             var reusableTexture: MTLTexture?
-            var reusableSurface: IOSurfaceRef?
+            /// 2-slot ping-pong ring so `CALayer.contents = surface` never tears while
+            /// WindowServer scans out the prior frame.
+            var reusableSurfaces: [IOSurfaceRef?] = [nil, nil]
+            var nextSurfaceSlot: Int = 0
         }
 
         private let lock = NSLock()
@@ -195,10 +196,9 @@ public enum BeautifyGPUCompositor {
             state.cornerSprites.removeAll()
             state.liquidGlassEntries.removeAll()
             state.shadowEntry = nil
-            state.reusableAmbientTexture = nil
-            state.reusableContactTexture = nil
             state.reusableTexture = nil
-            state.reusableSurface = nil
+            state.reusableSurfaces = [nil, nil]
+            state.nextSurfaceSlot = 0
             lock.unlock()
         }
 
@@ -425,42 +425,25 @@ public enum BeautifyGPUCompositor {
             let rawAmbient = makeBlurredShadowCI(ambient)
             let rawContact = makeBlurredShadowCI(contact)
 
-            // Bake BOTH downsampled shadows into reusable GPU textures in a SINGLE asynchronous
-            // Metal command buffer (zero per-tick VRAM allocation, zero CPU-GPU wait stall!).
+            // Bake BOTH downsampled shadows into fresh immutable GPU textures in a SINGLE
+            // asynchronous Metal command buffer (zero aliasing across ticks or concurrent threads,
+            // and cache hits reuse these immutable textures with 0 allocations!).
             var ambientSmall = rawAmbient
             var contactSmall = rawContact
             if let device = AnnotationGPUContext.metalDevice,
                let queue = AnnotationGPUContext.commandQueue,
                let cmdBuf = queue.makeCommandBuffer() {
-                func obtainReusableShadowTexture(isAmbient: Bool) -> MTLTexture? {
-                    lock.lock()
-                    let existing = isAmbient ? state.reusableAmbientTexture : state.reusableContactTexture
-                    if let existing, existing.width == smallW, existing.height == smallH {
-                        lock.unlock()
-                        return existing
-                    }
-                    lock.unlock()
-                    let desc = MTLTextureDescriptor.texture2DDescriptor(
-                        pixelFormat: .bgra8Unorm,
-                        width: smallW,
-                        height: smallH,
-                        mipmapped: false
-                    )
-                    desc.usage = [.shaderRead, .shaderWrite, .renderTarget]
-                    desc.storageMode = .private
-                    guard let created = device.makeTexture(descriptor: desc) else { return nil }
-                    lock.lock()
-                    if isAmbient {
-                        state.reusableAmbientTexture = created
-                    } else {
-                        state.reusableContactTexture = created
-                    }
-                    lock.unlock()
-                    return created
-                }
+                let desc = MTLTextureDescriptor.texture2DDescriptor(
+                    pixelFormat: .bgra8Unorm,
+                    width: smallW,
+                    height: smallH,
+                    mipmapped: false
+                )
+                desc.usage = [.shaderRead, .shaderWrite, .renderTarget]
+                desc.storageMode = .private
 
                 var encodedAny = false
-                if let rawAmbient, let ambTex = obtainReusableShadowTexture(isAmbient: true) {
+                if let rawAmbient, let ambTex = device.makeTexture(descriptor: desc) {
                     AnnotationGPUContext.ciContext.render(
                         rawAmbient,
                         to: ambTex,
@@ -476,7 +459,7 @@ public enum BeautifyGPUCompositor {
                         encodedAny = true
                     }
                 }
-                if let rawContact, let conTex = obtainReusableShadowTexture(isAmbient: false) {
+                if let rawContact, let conTex = device.makeTexture(descriptor: desc) {
                     AnnotationGPUContext.ciContext.render(
                         rawContact,
                         to: conTex,
@@ -536,10 +519,13 @@ public enum BeautifyGPUCompositor {
             return created
         }
 
-        /// Returns a reusable `IOSurfaceRef` of size `(width, height)` for zero-copy Metal <-> CALayer presentation.
+        /// Returns a ping-pong reusable `IOSurfaceRef` of size `(width, height)` for zero-copy
+        /// Metal <-> CALayer presentation without tearing a surface currently scanned out by WindowServer.
         fileprivate func reusableSurface(width: Int, height: Int) -> IOSurfaceRef? {
             lock.lock()
-            if let surf = state.reusableSurface,
+            let slot = state.nextSurfaceSlot
+            state.nextSurfaceSlot = (slot + 1) & 1
+            if let surf = state.reusableSurfaces[slot],
                IOSurfaceGetWidth(surf) == width,
                IOSurfaceGetHeight(surf) == height {
                 lock.unlock()
@@ -548,7 +534,7 @@ public enum BeautifyGPUCompositor {
             lock.unlock()
             guard let created = AnnotationGPUContext.makeIOSurface(width: width, height: height) else { return nil }
             lock.lock()
-            state.reusableSurface = created
+            state.reusableSurfaces[slot] = created
             lock.unlock()
             return created
         }
