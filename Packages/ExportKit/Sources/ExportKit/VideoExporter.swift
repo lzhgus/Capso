@@ -24,6 +24,7 @@ public enum VideoExporter {
                 timeRange: options.timeRange,
                 audioMix: options.audioMix,
                 normalizeAudio: options.normalizeAudio,
+                precomputedNormalizationPlan: options.precomputedNormalizationPlan,
                 progress: progress,
                 status: status
             )

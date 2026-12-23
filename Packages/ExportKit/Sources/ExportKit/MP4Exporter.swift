@@ -14,6 +14,7 @@ public enum MP4Exporter {
         timeRange: CMTimeRange? = nil,
         audioMix: [AudioTrackMix] = [],
         normalizeAudio: Bool = false,
+        precomputedNormalizationPlan: AudioNormalizationPlan? = nil,
         progress: (@Sendable (Double) -> Void)? = nil,
         status: (@Sendable (ExportStatus) -> Void)? = nil
     ) async throws -> URL {
@@ -24,6 +25,7 @@ public enum MP4Exporter {
             codec: codec,
             audioMix: audioMix,
             normalizeAudio: normalizeAudio,
+            precomputedNormalizationPlan: precomputedNormalizationPlan,
             destination: destination,
             progress: progress,
             status: status

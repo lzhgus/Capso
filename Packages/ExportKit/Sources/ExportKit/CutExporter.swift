@@ -14,6 +14,7 @@ public enum CutExporter {
         codec: VideoCodec = .h264,
         audioMix: [AudioTrackMix] = [],
         normalizeAudio: Bool = false,
+        precomputedNormalizationPlan: AudioNormalizationPlan? = nil,
         destination: URL,
         progress: (@Sendable (Double) -> Void)? = nil,
         status: (@Sendable (ExportStatus) -> Void)? = nil
@@ -26,6 +27,7 @@ public enum CutExporter {
             codec: codec,
             audioMix: audioMix,
             normalizeAudio: normalizeAudio,
+            precomputedNormalizationPlan: precomputedNormalizationPlan,
             destination: destination,
             progress: progress,
             status: status
@@ -43,6 +45,7 @@ public enum CutExporter {
         audioMix: AudioMixSettings = .default,
         trackMix: [AudioTrackMix] = [],
         normalizeAudio: Bool = false,
+        precomputedNormalizationPlan: AudioNormalizationPlan? = nil,
         mutedSourceRanges: [ClosedRange<TimeInterval>] = [],
         duckingRamps: [AudioVolumeRamp] = [],
         loudnessGainDB: Double? = nil,
@@ -98,6 +101,7 @@ public enum CutExporter {
             audioMixSettings: audioMix,
             trackMix: trackMix,
             normalizeAudio: normalizeAudio,
+            precomputedNormalizationPlan: precomputedNormalizationPlan,
             mutedSourceRanges: mutedSourceRanges,
             duckingRamps: duckingRamps,
             loudnessGainDB: loudnessGainDB

@@ -429,6 +429,47 @@ public enum GIFExporter {
             totalSeconds: totalSeconds
         ).evenAligned
 
+        // Direct decoupled Metal + NV12 + StreamingGIFWriter fast path for composited GIFs
+        // (falls back automatically to AVMutableVideoComposition for rotated/non-Metal clips).
+        if let effects,
+           DirectMetalCompositedExporter.canUseDirectPipeline(preferredTransform: video.preferredTransform),
+           let compVideoTrack = try await workingAsset.loadTracks(withMediaType: .video).first {
+            let tracker = ExportProgressTracker(progress: progress, status: status)
+            tracker.report(stage: .preparing, fraction: 0.0, forceEmit: true)
+
+            let (renderCompositor, partitionedBlur) = effects.makeRenderContext(targetSize: plan.targetSize)
+            let useIndependentTiming = effects.rendersAtFixedRate(timeline)
+                || plan.targetFps < 1.0
+            let frameDurationSec = plan.frameDuration.seconds > 0
+                ? plan.frameDuration.seconds
+                : (1.0 / max(1.0, plan.targetFps))
+            let resolvedTimeline = timeline
+            let targetSize = plan.targetSize
+
+            return try await DirectMetalCompositedExporter.exportGIF(
+                asset: workingAsset,
+                videoTrack: compVideoTrack,
+                timeRange: effectiveTimeRange,
+                plan: plan,
+                totalSeconds: totalSeconds,
+                useIndependentFrameTiming: useIndependentTiming,
+                ciContext: ExportCIContext.shared,
+                destination: destination,
+                composeFrame: { sourceImage, outputTime, _ in
+                    effects.composeOutputFrame(
+                        sourceImage,
+                        compositor: renderCompositor,
+                        partitionedBlur: partitionedBlur,
+                        timeline: resolvedTimeline,
+                        outputTime: outputTime,
+                        frameDuration: frameDurationSec,
+                        targetSize: targetSize
+                    )
+                },
+                tracker: tracker
+            )
+        }
+
         let videoComposition: AVVideoComposition?
         if let effects {
             let comp = try await effects.makeVideoComposition(

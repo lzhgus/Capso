@@ -22,6 +22,7 @@ enum SinglePassMP4Pipeline {
         codec: VideoCodec,
         audioMix: [AudioTrackMix] = [],
         normalizeAudio: Bool = false,
+        precomputedNormalizationPlan: AudioNormalizationPlan? = nil,
         destination: URL,
         progress: ProgressHandler?,
         status: StatusHandler?
@@ -58,6 +59,7 @@ enum SinglePassMP4Pipeline {
                     video: video,
                     audioTracks: audioTracks,
                     normalizeAudio: normalizeAudio,
+                    precomputedNormalizationPlan: precomputedNormalizationPlan,
                     range: playRange,
                     isFullRange: playRange == fullRange,
                     quality: quality,
@@ -71,6 +73,7 @@ enum SinglePassMP4Pipeline {
                     video: video,
                     audioTracks: audioTracks,
                     normalizeAudio: normalizeAudio,
+                    precomputedNormalizationPlan: precomputedNormalizationPlan,
                     keptRanges: clip(keptRanges, to: playRange),
                     speedSegments: speedSegments,
                     isFullRange: isUncut && playRange == fullRange,
@@ -107,6 +110,7 @@ enum SinglePassMP4Pipeline {
         video: SourceVideo,
         audioTracks: [MixTrack],
         normalizeAudio: Bool,
+        precomputedNormalizationPlan: AudioNormalizationPlan?,
         range: CMTimeRange,
         isFullRange: Bool,
         quality: ExportQuality,
@@ -151,7 +155,12 @@ enum SinglePassMP4Pipeline {
             video: (videoOutput, videoInput),
             audioTracks: audioTracks,
             normalizationGain: normalizeAudio
-                ? normalizationGain(for: asset, audioTracks: audioTracks, timeRange: readRange) : nil,
+                ? try await normalizationGain(
+                    for: asset,
+                    audioTracks: audioTracks,
+                    timeRange: readRange,
+                    precomputedPlan: precomputedNormalizationPlan
+                ) : nil,
             quality: quality,
             destination: destination,
             stage: .encoding,
@@ -167,6 +176,7 @@ enum SinglePassMP4Pipeline {
         video: SourceVideo,
         audioTracks: [MixTrack],
         normalizeAudio: Bool,
+        precomputedNormalizationPlan: AudioNormalizationPlan?,
         keptRanges: [TrimRegion.TimeRange],
         speedSegments: [RecordingEffectSegment],
         isFullRange: Bool,
@@ -202,6 +212,103 @@ enum SinglePassMP4Pipeline {
         let targetSize = ExportEncodingProfile.targetDimensions(sourceSize: contentSize, quality: quality)
         let fps = effects?.frameRate(for: video, timeline: timeline)
             ?? (timeline.hasSpeedChanges ? video.steadyFPS : video.fps)
+
+        // Direct decoupled Metal + NV12 + CVPixelBufferPool fast path for composited MP4 exports
+        // (falls back automatically to AVMutableVideoComposition for rotated/non-Metal clips).
+        if let effects,
+           DirectMetalCompositedExporter.canUseDirectPipeline(preferredTransform: video.preferredTransform) {
+            let normGain: Float? = normalizeAudio
+                ? try await normalizationGain(
+                    for: workingAsset,
+                    audioTracks: workingAudio,
+                    timeRange: nil,
+                    precomputedPlan: precomputedNormalizationPlan
+                ) : nil
+
+            let audioConfig: DirectMetalCompositedExporter.AudioLaneConfig?
+            if workingAudio.contains(where: { $0.volume > 0 }) {
+                let mix: AVAudioMix?
+                if hasCustomVolume(workingAudio) {
+                    let mutableMix = AVMutableAudioMix()
+                    mutableMix.inputParameters = workingAudio.map { track, volume in
+                        let parameters = AVMutableAudioMixInputParameters(track: track)
+                        parameters.setVolume(volume, at: .zero)
+                        return parameters
+                    }
+                    mix = mutableMix
+                } else {
+                    mix = nil
+                }
+                audioConfig = DirectMetalCompositedExporter.AudioLaneConfig(
+                    tracks: workingAudio.map(\.track),
+                    audioMix: mix,
+                    audioTimePitchAlgorithm: .spectral,
+                    pcmSettings: [
+                        AVFormatIDKey: kAudioFormatLinearPCM,
+                        AVSampleRateKey: 48_000,
+                        AVNumberOfChannelsKey: 2,
+                        AVLinearPCMBitDepthKey: 32,
+                        AVLinearPCMIsFloatKey: true,
+                        AVLinearPCMIsNonInterleaved: false,
+                        AVLinearPCMIsBigEndianKey: false,
+                    ],
+                    aacSettings: [
+                        AVFormatIDKey: kAudioFormatMPEG4AAC,
+                        AVSampleRateKey: 48_000,
+                        AVNumberOfChannelsKey: 2,
+                        AVEncoderBitRateKey: ExportEncodingProfile.audioBitrate(quality: quality),
+                    ],
+                    postMixGain: normGain ?? 1.0,
+                    applySoftLimiter: normGain != nil
+                )
+            } else {
+                audioConfig = nil
+            }
+
+            let (renderCompositor, partitionedBlur) = effects.makeRenderContext(targetSize: targetSize)
+            let frameDuration = 1.0 / max(1, fps)
+            let resolvedTimeline = timeline
+            let writerSettings = videoSettings(
+                size: targetSize,
+                fps: fps,
+                quality: quality,
+                codec: codec,
+                colorProperties: FrameEffects.outputColorProperties
+            )
+            let fixedRate = effects.rendersAtFixedRate(resolvedTimeline)
+
+            try await DirectMetalCompositedExporter.exportMP4(
+                asset: workingAsset,
+                videoTrack: videoTrack,
+                sessionRange: CMTimeRange(start: .zero, duration: totalDuration),
+                targetSize: targetSize,
+                fps: fps,
+                fixedFrameRate: fixedRate,
+                videoWriterSettings: writerSettings,
+                audioConfig: audioConfig,
+                ciContext: ExportCIContext.shared,
+                destination: destination,
+                useRec709ColorSpace: true,
+                composeFrame: { sourceImage, outputTime, _ in
+                    effects.composeOutputFrame(
+                        sourceImage,
+                        compositor: renderCompositor,
+                        partitionedBlur: partitionedBlur,
+                        timeline: resolvedTimeline,
+                        outputTime: outputTime,
+                        frameDuration: frameDuration,
+                        targetSize: targetSize
+                    )
+                },
+                onProgress: { rawFraction in
+                    let mapped = min(0.95, 0.05 + 0.9 * rawFraction)
+                    progress?(mapped)
+                    status?(ExportStatus(stage: .compositing, fractionCompleted: mapped))
+                }
+            )
+            return
+        }
+
         let output: AVAssetReaderOutput
         var encodedSize = targetSize
         var transform = CGAffineTransform.identity
@@ -259,7 +366,12 @@ enum SinglePassMP4Pipeline {
             video: (output, input),
             audioTracks: workingAudio,
             normalizationGain: normalizeAudio
-                ? normalizationGain(for: workingAsset, audioTracks: workingAudio, timeRange: nil) : nil,
+                ? try await normalizationGain(
+                    for: workingAsset,
+                    audioTracks: workingAudio,
+                    timeRange: nil,
+                    precomputedPlan: precomputedNormalizationPlan
+                ) : nil,
             quality: quality,
             destination: destination,
             stage: effects == nil ? .encoding : .compositing,
@@ -349,9 +461,15 @@ enum SinglePassMP4Pipeline {
 
     /// - Returns: `nil` if the audio is already fine as it is, or none is audible.
     private static func normalizationGain(
-        for asset: AVAsset, audioTracks: [MixTrack], timeRange: CMTimeRange?
+        for asset: AVAsset,
+        audioTracks: [MixTrack],
+        timeRange: CMTimeRange?,
+        precomputedPlan: AudioNormalizationPlan? = nil
     ) async throws -> Float? {
         guard audioTracks.contains(where: { $0.volume > 0 }) else { return nil }
+        if let precomputedPlan {
+            return precomputedPlan.isIdentity ? nil : precomputedPlan.linearGain
+        }
         let mix = audioTracks.enumerated().map { index, entry in
             AudioTrackMix(id: index, label: "", volume: Double(entry.volume))
         }

@@ -836,6 +836,120 @@ struct ExportPerformanceBenchmarkTests {
             emit(String(format: "BENCH_CUT_1080P_MP4_MS=%.2f (frames~45, ms/f=%.2f, fps=%.1f)", elapsed, elapsed / 45.0, fps))
         }
 
+        // 12. 4K -> 1080p (.social) Composited MP4 Export (45 frames @ 30fps, background + shadow + blur + zoom)
+        do {
+            let source = try await Self.makeSyntheticVideo(
+                width: 3840,
+                height: 2160,
+                fps: 30,
+                frameCount: 45
+            )
+            let dest = FileManager.default.temporaryDirectory
+                .appendingPathComponent("capso-bench-mp4-4k-social-\(UUID().uuidString).mp4")
+            defer {
+                try? FileManager.default.removeItem(at: source)
+                try? FileManager.default.removeItem(at: dest)
+            }
+
+            var bg = BackgroundStyle.default
+            bg.enabled = true
+            bg.padding = 48
+            bg.cornerRadius = 16
+            bg.shadowEnabled = true
+            let project = RecordingProject(
+                sourceVideoURL: source,
+                showsCursor: true,
+                videoDuration: 1.5,
+                videoSize: CGSize(width: 3840, height: 2160),
+                recordingAreaSize: CGSize(width: 3840, height: 2160),
+                backgroundStyle: bg
+            )
+            let cursorTimeline = SmoothedCursorTimeline(
+                xs: (0...30).map { 0.2 + 0.6 * Double($0) / 30.0 },
+                ys: (0...30).map { 0.3 + 0.4 * Double($0) / 30.0 },
+                sampleInterval: 0.05,
+                duration: 1.5
+            )
+            let zoom = ZoomInterpolator(
+                segments: [ZoomSegment(startTime: 0.3, endTime: 1.2, zoomLevel: 1.8, focusMode: .manual(x: 0.5, y: 0.5))],
+                frameSize: CGSize(width: 3840, height: 2160)
+            )
+            let blur = [
+                RecordingEffectSegment(startTime: 0.0, endTime: 1.5, payload: .blur(BlurEffectPayload(rect: NormalizedRect(x: 0.1, y: 0.1, width: 0.2, height: 0.1), radius: 18))),
+            ]
+
+            let start = clock.now
+            _ = try await CompositorExporter.export(
+                source: source,
+                project: project,
+                cursorTimeline: cursorTimeline,
+                zoomInterpolator: zoom,
+                blurEffects: blur,
+                destination: dest,
+                quality: .social,
+                codec: .h264
+            )
+            let elapsed = Self.ms(clock.now - start)
+            let outAsset = AVURLAsset(url: dest)
+            let track = try #require(try await outAsset.loadTracks(withMediaType: .video).first)
+            let outSize = try await track.load(.naturalSize)
+            #expect(outSize.width <= 1920)
+            let fps = 45.0 / (elapsed / 1000.0)
+            emit(String(format: "BENCH_MP4_4K_SOCIAL_MS=%.2f (frames=45, ms/f=%.2f, fps=%.1f)", elapsed, elapsed / 45.0, fps))
+        }
+
+        // 13. Pre-Analyzed AudioNormalizationPlan Handoff Speedup (8s dual-audio MP4 passthrough normalize)
+        do {
+            let source = try await DualAudioFixture.make(
+                audioTrackCount: 2,
+                durationSeconds: 8.0,
+                width: 320,
+                height: 180,
+                audio: { _, t in Float(0.08 * sin(2.0 * .pi * 440.0 * t)) }
+            )
+            let destUncached = FileManager.default.temporaryDirectory
+                .appendingPathComponent("capso-bench-norm-uncached-\(UUID().uuidString).mp4")
+            let destPreanalyzed = FileManager.default.temporaryDirectory
+                .appendingPathComponent("capso-bench-norm-preanalyzed-\(UUID().uuidString).mp4")
+            defer {
+                try? FileManager.default.removeItem(at: source)
+                try? FileManager.default.removeItem(at: destUncached)
+                try? FileManager.default.removeItem(at: destPreanalyzed)
+            }
+
+            let store = AudioAnalysisStore()
+            let precomputedPlan = try await store.normalizationPlan(for: source)
+
+            let startUncached = clock.now
+            _ = try await VideoExporter.export(
+                source: source,
+                options: ExportOptions(
+                    format: .mp4,
+                    quality: .maximum,
+                    destination: destUncached,
+                    normalizeAudio: true
+                )
+            )
+            let uncachedMs = Self.ms(clock.now - startUncached)
+
+            let startPreanalyzed = clock.now
+            _ = try await VideoExporter.export(
+                source: source,
+                options: ExportOptions(
+                    format: .mp4,
+                    quality: .maximum,
+                    destination: destPreanalyzed,
+                    normalizeAudio: true,
+                    precomputedNormalizationPlan: precomputedPlan
+                )
+            )
+            let preanalyzedMs = Self.ms(clock.now - startPreanalyzed)
+            emit(String(
+                format: "BENCH_AUDIO_NORM_HANDOFF_MS: uncached=%.2f vs preanalyzed=%.2f -> %.2fx",
+                uncachedMs, preanalyzedMs, uncachedMs / max(0.001, preanalyzedMs)
+            ))
+        }
+
         print("=== EXPORTKIT BENCHMARK RESULTS ===")
         for line in report {
             print(line)

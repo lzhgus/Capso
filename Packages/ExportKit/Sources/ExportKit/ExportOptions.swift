@@ -22,6 +22,9 @@ public struct ExportOptions: Sendable {
     public let audioMix: [AudioTrackMix]
     /// Evens out the loudness of MP4 exports and keeps their peaks from clipping.
     public let normalizeAudio: Bool
+    /// Optional pre-analyzed normalization plan (for example from `AudioAnalysisStore`)
+    /// so exports can skip the redundant full-file `AudioNormalizer.analyze` pass.
+    public let precomputedNormalizationPlan: AudioNormalizationPlan?
 
     public init(
         format: ExportFormat,
@@ -30,7 +33,8 @@ public struct ExportOptions: Sendable {
         destination: URL,
         timeRange: CMTimeRange? = nil,
         audioMix: [AudioTrackMix] = [],
-        normalizeAudio: Bool = false
+        normalizeAudio: Bool = false,
+        precomputedNormalizationPlan: AudioNormalizationPlan? = nil
     ) {
         self.format = format
         self.quality = quality
@@ -39,6 +43,7 @@ public struct ExportOptions: Sendable {
         self.timeRange = timeRange
         self.audioMix = audioMix
         self.normalizeAudio = normalizeAudio
+        self.precomputedNormalizationPlan = precomputedNormalizationPlan
     }
 
     public init(
@@ -55,6 +60,7 @@ public struct ExportOptions: Sendable {
         self.timeRange = timeRange
         self.audioMix = []
         self.normalizeAudio = false
+        self.precomputedNormalizationPlan = nil
     }
 }
 

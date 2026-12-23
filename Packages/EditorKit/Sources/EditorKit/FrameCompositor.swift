@@ -241,6 +241,7 @@ public final class FrameCompositor: Sendable {
     private let cachedRoundedRectMask: CIImage?
     private let cachedShadow: CIImage?
     private let cachedStaticCanvas: CIImage?
+    private let cachedStaticBackdrop: CIImage?
 
     private var sourceSize: CGSize { layout.sourceSize }
     private var normalizedCrop: NormalizedRect { layout.normalizedCrop }
@@ -258,6 +259,12 @@ public final class FrameCompositor: Sendable {
 
     /// Exposes the pre-rasterized shadow image for unit tests.
     var debugCachedShadow: CIImage? { cachedShadow }
+    /// Exposes the pre-composited static background + shadow GPU backdrop for unit tests.
+    var debugCachedStaticBackdrop: CIImage? { cachedStaticBackdrop }
+    /// Exposes whether blur will execute directly at `renderSize` for a given zoom transform.
+    func debugUsesTargetResolutionBlur(zoomTransform: FrameTransform) -> Bool {
+        canBlurAtRenderResolution(zoomTransform: zoomTransform)
+    }
     /// Exposes the scaled video/framed rect inside `outputSize` for unit tests.
     var debugFrameRect: CGRect { frameRect }
     /// Exposes the resolved cropped source rect in Core Image coordinates for unit tests.
@@ -437,7 +444,7 @@ public final class FrameCompositor: Sendable {
                         cornerRadius: effectiveCornerRadius,
                         shadowRadius: scaledShadowRadius,
                         shadowOpacity: shadowOpacity
-                    )
+                    ).insertingIntermediate(cache: true)
                 } else {
                     self.cachedShadow = Self.buildShadow(
                         frameRect: layout.frameRect,
@@ -450,20 +457,45 @@ public final class FrameCompositor: Sendable {
                 self.cachedShadow = nil
             }
 
+            let staticCanvas: CIImage?
             switch backgroundStyle.colorType {
             case .solid:
                 let c = backgroundStyle.solidColor
                 let color = CIColor(red: c.red, green: c.green, blue: c.blue, alpha: c.alpha)
-                self.cachedStaticCanvas = CIImage(color: color).cropped(to: canvasRect)
+                staticCanvas = CIImage(color: color).cropped(to: canvasRect)
             case .gradient:
-                self.cachedStaticCanvas = Self.buildGradientCanvas(in: canvasRect, backgroundStyle: backgroundStyle)
+                staticCanvas = Self.buildGradientCanvas(in: canvasRect, backgroundStyle: backgroundStyle)
             case .liquidGlass:
-                self.cachedStaticCanvas = nil
+                staticCanvas = nil
+            }
+            self.cachedStaticCanvas = staticCanvas
+
+            if let staticCanvas {
+                if let shadow = self.cachedShadow {
+                    let yOffset = -CGFloat(backgroundStyle.shadowRadius) * layout.effectiveScale * 0.3
+                    let shiftedShadow = yOffset != 0
+                        ? shadow.transformed(by: CGAffineTransform(translationX: 0, y: yOffset))
+                        : shadow
+                    // Cache the pre-composited background + drop shadow as a single GPU-resident
+                    // intermediate so every export/preview frame samples one cached texture instead
+                    // of re-shading the gradient and shadow per frame.
+                    self.cachedStaticBackdrop = shiftedShadow
+                        .composited(over: staticCanvas)
+                        .cropped(to: canvasRect)
+                        .insertingIntermediate(cache: true)
+                } else if backgroundStyle.colorType == .gradient {
+                    self.cachedStaticBackdrop = staticCanvas.insertingIntermediate(cache: true)
+                } else {
+                    self.cachedStaticBackdrop = staticCanvas
+                }
+            } else {
+                self.cachedStaticBackdrop = nil
             }
         } else {
             self.cachedRoundedRectMask = nil
             self.cachedShadow = nil
             self.cachedStaticCanvas = nil
+            self.cachedStaticBackdrop = nil
         }
     }
 
@@ -617,13 +649,38 @@ public final class FrameCompositor: Sendable {
         // 1. Crop
         var result = applyCrop(to: frame)
 
-        // 2. Blur effects — before zoom, so redactions stay locked on the content they hide.
-        if !resolvedBlurEffects.isEmpty {
-            result = applyBlurEffects(resolvedBlurEffects, at: time, to: result)
+        // 2 & 3. Blur effects + Zoom
+        // When downscaling (`needsDownscale`) and combined zoom*outputScale <= 1.0, downscale/zoom
+        // first so blur ROIs execute at `renderSize` (9x–50x fewer shader pixels on 720p/1080p/GIF)
+        // with proportionally scaled blur radii for identical visual output.
+        let hasActiveBlur = !resolvedBlurEffects.isEmpty && resolvedBlurEffects.contains { effect in
+            if case .blur = effect.payload { return effect.contains(time) }
+            return false
         }
-
-        // 3. Zoom
-        result = applyZoom(to: result, transform: zoomTransform)
+        if hasActiveBlur {
+            if canBlurAtRenderResolution(zoomTransform: zoomTransform) {
+                let zoomedUnclipped = applyZoomUnclipped(to: result, transform: zoomTransform)
+                let needsDownstreamResample = deviceFrame.kind != .none
+                    || abs(frameRect.width - renderSize.width) > 0.5
+                    || abs(frameRect.height - renderSize.height) > 0.5
+                    || motion3DEffects.contains { effect in
+                        if case .motion3d = effect.payload { return effect.contains(time) }
+                        return false
+                    }
+                result = applyBlurEffectsAtRenderResolution(
+                    resolvedBlurEffects,
+                    at: time,
+                    to: zoomedUnclipped,
+                    zoomTransform: zoomTransform,
+                    materializeIntermediate: needsDownstreamResample
+                )
+            } else {
+                result = applyBlurEffects(resolvedBlurEffects, at: time, to: result)
+                result = applyZoom(to: result, transform: zoomTransform)
+            }
+        } else {
+            result = applyZoom(to: result, transform: zoomTransform)
+        }
 
         // 4. Motion 3D (CIPerspectiveTransform)
         if !motion3DEffects.isEmpty {
@@ -862,15 +919,16 @@ public final class FrameCompositor: Sendable {
 
     // MARK: - Private: Zoom
 
-    private func applyZoom(to image: CIImage, transform: FrameTransform) -> CIImage {
-        let viewport = CGRect(origin: .zero, size: renderSize)
-        if transform == .identity {
-            guard needsDownscale else { return image }
-            return image
-                .transformed(by: CGAffineTransform(scaleX: frameScaleX, y: frameScaleY))
-                .cropped(to: viewport)
-        }
+    private func canBlurAtRenderResolution(zoomTransform: FrameTransform) -> Bool {
+        guard needsDownscale else { return false }
+        let zoomScale = zoomTransform == .identity ? 1.0 : CGFloat(zoomTransform.scale)
+        return zoomScale * max(frameScaleX, frameScaleY) <= 1.0 + 1e-4
+    }
 
+    private func zoomAffineTransform(for transform: FrameTransform) -> CGAffineTransform {
+        if transform == .identity {
+            return CGAffineTransform(scaleX: frameScaleX, y: frameScaleY)
+        }
         let w = croppedSourceRect.width
         let h = croppedSourceRect.height
         let s = CGFloat(transform.scale)
@@ -885,13 +943,25 @@ public final class FrameCompositor: Sendable {
 
         // Combine zoom and output-scale downsampling in one affine transform so
         // zoomed high-res previews sample directly from full-resolution source pixels.
-        let affine = CGAffineTransform.identity
+        return CGAffineTransform.identity
             .translatedBy(x: centerX, y: centerY)
             .scaledBy(x: s * frameScaleX, y: s * frameScaleY)
             .translatedBy(x: -focusX, y: -focusY)
+    }
 
-        let zoomed = image.transformed(by: affine)
-        return zoomed.cropped(to: viewport)
+    private func applyZoomUnclipped(to image: CIImage, transform: FrameTransform) -> CIImage {
+        if transform == .identity, !needsDownscale {
+            return image
+        }
+        return image.transformed(by: zoomAffineTransform(for: transform))
+    }
+
+    private func applyZoom(to image: CIImage, transform: FrameTransform) -> CIImage {
+        let viewport = CGRect(origin: .zero, size: renderSize)
+        if transform == .identity, !needsDownscale {
+            return image
+        }
+        return image.transformed(by: zoomAffineTransform(for: transform)).cropped(to: viewport)
     }
 
     // MARK: - Private: Motion 3D
@@ -1000,6 +1070,80 @@ public final class FrameCompositor: Sendable {
         // otherwise resampling across the crop edge produces fractional alpha and lets
         // sharp pixels underneath bleed through along a ~2 px fringe.
         return appliedAny ? result.insertingIntermediate(cache: false) : result
+    }
+
+    /// Executes blur ROIs directly at `renderSize` (downscaled first), scaling blur radii
+    /// proportionally by `effectiveScale * zoomScale` so visual blur matches full-res
+    /// blur-then-downscale while eliminating full 4K/5K intermediate textures and shader work.
+    private func applyBlurEffectsAtRenderResolution(
+        _ effects: [RecordingEffectSegment],
+        at time: TimeInterval,
+        to zoomedUnclipped: CIImage,
+        zoomTransform: FrameTransform,
+        materializeIntermediate: Bool
+    ) -> CIImage {
+        let viewport = CGRect(origin: .zero, size: renderSize)
+        var result = zoomedUnclipped.cropped(to: viewport)
+        var appliedAny = false
+        let zoomScale = zoomTransform == .identity ? 1.0 : zoomTransform.scale
+        let radiusScale = Double(effectiveScale) * zoomScale
+
+        for effect in effects where effect.contains(time) {
+            guard case .blur(let payload) = effect.payload else { continue }
+
+            let rawRect: CGRect
+            if zoomTransform == .identity {
+                rawRect = payload.rect.cgRect(in: renderSize).integral
+            } else {
+                let clampedSourceRect = NormalizedRect(
+                    x: max(0, min(1, payload.rect.x)),
+                    y: max(0, min(1, payload.rect.y)),
+                    width: max(0, min(1, payload.rect.width)),
+                    height: max(0, min(1, payload.rect.height))
+                )
+                let mapped = clampedSourceRect.transformed(by: zoomTransform)
+                let rectX = CGFloat(mapped.x) * renderSize.width
+                let rectW = CGFloat(max(0, mapped.width)) * renderSize.width
+                let rectH = CGFloat(max(0, mapped.height)) * renderSize.height
+                let rectY = renderSize.height - CGFloat(mapped.y) * renderSize.height - rectH
+                rawRect = CGRect(x: rectX, y: rectY, width: rectW, height: rectH).integral
+            }
+
+            let blurRect = rawRect.intersection(viewport)
+            guard !blurRect.isNull, blurRect.width > 0, blurRect.height > 0 else { continue }
+
+            let radius = max(0, payload.radius * radiusScale)
+            guard radius > 0 else { continue }
+
+            // For the first blur pass, sample from `zoomedUnclipped` so pixels just outside the
+            // zoomed viewport still contribute naturally to edge-adjacent 3-sigma halos.
+            let blurSource = appliedAny ? result : zoomedUnclipped
+            let downsampleScale = Self.blurDownsampleScale(forRadius: radius, rectSize: blurRect.size)
+            let blurred: CIImage
+            if downsampleScale < 1.0 {
+                blurred = downsampledROIBlur(
+                    in: blurSource,
+                    blurRect: blurRect,
+                    radius: radius,
+                    downsampleScale: downsampleScale
+                )
+            } else {
+                blurred = blurSource
+                    .clampedToExtent()
+                    .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
+                    .cropped(to: blurRect)
+            }
+
+            result = blurred
+                .composited(over: result)
+                .cropped(to: viewport)
+            appliedAny = true
+        }
+
+        // Only materialize a `renderSize` intermediate when a downstream perspective/scale
+        // transform will resample `result`; otherwise keep the graph fused in Apple Silicon
+        // tile memory with zero extra DRAM intermediate writes.
+        return (appliedAny && materializeIntermediate) ? result.insertingIntermediate(cache: false) : result
     }
 
     // MARK: - Private: Motion Blur
@@ -1461,6 +1605,10 @@ public final class FrameCompositor: Sendable {
                 positioned = framed.transformed(
                     by: CGAffineTransform(translationX: frameRect.origin.x, y: frameRect.origin.y)
                 )
+            }
+
+            if let backdrop = cachedStaticBackdrop {
+                return positioned.composited(over: backdrop).cropped(to: canvasRect)
             }
 
             let canvas = cachedStaticCanvas ?? buildLiquidGlassCanvas(in: canvasRect, sourceFrame: frame)

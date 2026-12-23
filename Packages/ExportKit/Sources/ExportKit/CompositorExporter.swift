@@ -17,7 +17,7 @@ import SharedKit
 /// `CIContext` is thread-safe and expensive to construct (Metal pipeline/shader setup).
 /// Disabling intermediate caching prevents sequential export frames from accumulating
 /// single-use GPU textures in VRAM.
-private enum ExportCIContext {
+enum ExportCIContext {
     /// Shared Metal-backed `CIContext` for `AVVideoComposition` filter pipelines.
     /// Keeps `.cacheIntermediates: true` (default) so CoreImage caches static per-export
     /// subgraphs (background gradients, rounded-corner masks, drop shadows) across frames.
@@ -87,6 +87,7 @@ public enum CompositorExporter {
         codec: VideoCodec = .h264,
         audioMix: [AudioTrackMix] = [],
         normalizeAudio: Bool = false,
+        precomputedNormalizationPlan: AudioNormalizationPlan? = nil,
         duckingRamps: [AudioVolumeRamp] = [],
         loudnessGainDB: Double? = nil,
         htmlRasterizer: (any HTMLFrameRasterizing)? = nil,
@@ -141,6 +142,7 @@ public enum CompositorExporter {
                 codec: codec,
                 audioMix: audioMix,
                 normalizeAudio: normalizeAudio,
+                precomputedNormalizationPlan: precomputedNormalizationPlan,
                 destination: destination,
                 progress: progress,
                 status: status
@@ -168,6 +170,7 @@ public enum CompositorExporter {
             audioMixSettings: project.audioMix,
             trackMix: audioMix,
             normalizeAudio: normalizeAudio,
+            precomputedNormalizationPlan: precomputedNormalizationPlan,
             mutedSourceRanges: mutedSourceRanges,
             duckingRamps: duckingRamps,
             loudnessGainDB: loudnessGainDB
@@ -222,6 +225,98 @@ public enum CompositorExporter {
                 codec: effectiveCodec,
                 tracker: tracker
             )
+        }
+
+        if let compVideo = built.videoTrack,
+           DirectMetalCompositedExporter.canUseDirectPipeline(preferredTransform: built.preferredTransform) {
+            let staging = try ExportStagingFile.prepare(for: destination, fallbackExtension: "mp4")
+            defer { staging.cleanup() }
+
+            let outSize = VideoCodecSettings.targetSize(for: compositor.outputSize, quality: .maximum)
+            let baseFPS = max(1, Int32(built.nominalFrameRate.rounded()))
+            let hasRetiming = built.slices.contains { $0.kind == .freezeFrame || abs($0.rate - 1.0) > 0.001 }
+            let fixedRate = overlayInputs.hasTimedOverlays || hasRetiming
+            let fps = overlayInputs.hasTimedOverlays ? max(30, baseFPS) : baseFPS
+            let frameDurationSec = 1.0 / Double(fps)
+            let timelineMap = built.timelineMap
+            let partitionedEffects = FrameCompositor.PartitionedEffects(effects: effectiveEffects)
+            let sourceDisplaySize = built.orientedSize
+            let totalDuration = max(0.001, built.outputDuration)
+            let sessionRange = CMTimeRange(
+                start: .zero,
+                duration: built.composition.duration > .zero
+                    ? built.composition.duration
+                    : CMTime(seconds: totalDuration, preferredTimescale: 600)
+            )
+
+            let audioConfig: DirectMetalCompositedExporter.AudioLaneConfig? = built.audioTracks.isEmpty
+                ? nil
+                : DirectMetalCompositedExporter.AudioLaneConfig(
+                    tracks: built.audioTracks,
+                    audioMix: built.audioMix,
+                    audioTimePitchAlgorithm: nil,
+                    pcmSettings: AudioMixHelper.pcmMixSettings,
+                    aacSettings: AudioMixHelper.aacOutputSettings(for: quality),
+                    postMixGain: built.postMixAudioGain,
+                    applySoftLimiter: built.applyNormalizationLimiter
+                )
+
+            let writerSettings = VideoCodecSettings.videoOutputSettings(
+                size: outSize,
+                fps: Double(fps),
+                quality: quality,
+                codec: effectiveCodec
+            )
+
+            tracker.report(stage: .compositing, fraction: 0.08, forceEmit: true)
+
+            try await DirectMetalCompositedExporter.exportMP4(
+                asset: built.composition,
+                videoTrack: compVideo,
+                sessionRange: sessionRange,
+                targetSize: outSize,
+                fps: Double(fps),
+                fixedFrameRate: fixedRate,
+                videoWriterSettings: writerSettings,
+                audioConfig: audioConfig,
+                ciContext: makeExportCIContext(),
+                destination: staging.stagingURL,
+                useRec709ColorSpace: false,
+                composeFrame: { sourceImage, outputTimeSec, _ in
+                    let sourceTimeSec = timelineMap.sourceTime(forOutputTime: outputTimeSec)?.sourceTime
+                        ?? max(0, outputTimeSec)
+                    let prevOutputTime = max(0, outputTimeSec - frameDurationSec)
+                    let prevSourceTimeSec = timelineMap.sourceTime(forOutputTime: prevOutputTime)?.sourceTime
+                        ?? max(0, prevOutputTime)
+                    let composed = composeBaseFrame(
+                        sourceImage: sourceImage,
+                        sourceDisplaySize: sourceDisplaySize,
+                        sourceTime: sourceTimeSec,
+                        previousSourceTime: prevSourceTimeSec,
+                        compositor: compositor,
+                        cursorTimeline: cursorTimeline,
+                        zoomInterpolator: effectiveZoomInterpolator,
+                        effects: [],
+                        partitionedEffects: partitionedEffects,
+                        subtitleIndex: subtitleIndex,
+                        subtitleStyle: project.subtitleStyle,
+                        htmlOverlays: [],
+                        cursorImage: cursorImage.image,
+                        cursorOverlayProvider: cursorOverlayProvider,
+                        overlayInputs: overlayInputs
+                    )
+                    return fitImage(composed, to: outSize)
+                },
+                onProgress: { rawFraction in
+                    let mapped = min(0.96, 0.08 + 0.88 * rawFraction)
+                    tracker.report(stage: .compositing, fraction: mapped)
+                }
+            )
+
+            tracker.report(stage: .finalizing, fraction: 0.97)
+            try staging.commit()
+            tracker.finish()
+            return destination
         }
 
         let videoComposition = try await buildVideoComposition(
@@ -437,6 +532,57 @@ public enum CompositorExporter {
             )
         }
 
+        if let compVideo = built.videoTrack,
+           DirectMetalCompositedExporter.canUseDirectPipeline(preferredTransform: built.preferredTransform) {
+            let outSize = CGSize(
+                width: max(2, Int(plan.targetSize.width.rounded())),
+                height: max(2, Int(plan.targetSize.height.rounded()))
+            )
+            let timelineMap = built.timelineMap
+            let partitionedEffects = FrameCompositor.PartitionedEffects(effects: effectiveEffects)
+            let sourceDisplaySize = built.orientedSize
+            let frameDurationSec = plan.frameDuration.seconds > 0
+                ? plan.frameDuration.seconds
+                : (1.0 / max(1.0, plan.targetFps))
+
+            return try await DirectMetalCompositedExporter.exportGIF(
+                asset: built.composition,
+                videoTrack: compVideo,
+                timeRange: nil,
+                plan: plan,
+                totalSeconds: built.outputDuration,
+                useIndependentFrameTiming: true,
+                ciContext: makeExportCIContext(),
+                destination: destination,
+                composeFrame: { sourceImage, outputTimeSec, _ in
+                    let sourceTimeSec = timelineMap.sourceTime(forOutputTime: outputTimeSec)?.sourceTime
+                        ?? max(0, outputTimeSec)
+                    let prevOutputTime = max(0, outputTimeSec - frameDurationSec)
+                    let prevSourceTimeSec = timelineMap.sourceTime(forOutputTime: prevOutputTime)?.sourceTime
+                        ?? max(0, prevOutputTime)
+                    let composed = composeBaseFrame(
+                        sourceImage: sourceImage,
+                        sourceDisplaySize: sourceDisplaySize,
+                        sourceTime: sourceTimeSec,
+                        previousSourceTime: prevSourceTimeSec,
+                        compositor: compositor,
+                        cursorTimeline: cursorTimeline,
+                        zoomInterpolator: effectiveZoomInterpolator,
+                        effects: [],
+                        partitionedEffects: partitionedEffects,
+                        subtitleIndex: subtitleIndex,
+                        subtitleStyle: project.subtitleStyle,
+                        htmlOverlays: [],
+                        cursorImage: cursorImage.image,
+                        cursorOverlayProvider: cursorOverlayProvider,
+                        overlayInputs: overlayInputs
+                    )
+                    return fitImage(composed, to: outSize)
+                },
+                tracker: tracker
+            )
+        }
+
         let videoComposition = try await buildVideoComposition(
             built: built,
             compositor: compositor,
@@ -528,7 +674,8 @@ public enum CompositorExporter {
         return FrameCompositor(
             layout: layout,
             backgroundStyle: project.backgroundStyle,
-            aspectRatio: project.aspectRatio
+            aspectRatio: project.aspectRatio,
+            prefersGPULiveShadow: true
         )
     }
 
@@ -578,7 +725,8 @@ public enum CompositorExporter {
         let compositor = FrameCompositor(
             layout: layout,
             backgroundStyle: project.backgroundStyle,
-            aspectRatio: project.aspectRatio
+            aspectRatio: project.aspectRatio,
+            prefersGPULiveShadow: true
         )
         return (compositor, plan)
     }
@@ -2285,7 +2433,7 @@ struct FrameEffects: Sendable {
         keystrokeTimeline != nil || captionTimeline != nil || (camera != nil && cameraOverlay.enabled)
     }
 
-    private func rendersAtFixedRate(_ timeline: CompositionTimeline) -> Bool {
+    func rendersAtFixedRate(_ timeline: CompositionTimeline) -> Bool {
         timeline.hasSpeedChanges || hasTimedOverlays
     }
 
@@ -2303,6 +2451,52 @@ struct FrameEffects: Sendable {
         ]
     }
 
+    /// Builds a target-scaled GPU-preferred `FrameCompositor` and pre-partitioned blur segments
+    /// shared by both the direct Metal pipeline and the `AVMutableVideoComposition` fallback.
+    func makeRenderContext(
+        targetSize: CGSize
+    ) -> (compositor: FrameCompositor, partitionedBlur: FrameCompositor.PartitionedEffects) {
+        let fullSize = fullLayout.outputSize
+        let renderCompositor: FrameCompositor
+        if fullSize.width > 0, fullSize.height > 0,
+           targetSize.width < fullSize.width - 1.0 || targetSize.height < fullSize.height - 1.0 {
+            let scale = min(1.0, min(targetSize.width / fullSize.width, targetSize.height / fullSize.height))
+            renderCompositor = FrameCompositor(
+                sourceSize: sourceSize,
+                backgroundStyle: backgroundStyle,
+                outputScale: scale,
+                prefersGPULiveShadow: true
+            )
+        } else {
+            renderCompositor = FrameCompositor(
+                layout: fullLayout,
+                backgroundStyle: backgroundStyle,
+                prefersGPULiveShadow: true
+            )
+        }
+        return (renderCompositor, FrameCompositor.PartitionedEffects(blur: blurEffects))
+    }
+
+    /// Composes one output frame at `outputTime` in composition time using `timeline`.
+    func composeOutputFrame(
+        _ frame: CIImage,
+        compositor: FrameCompositor,
+        partitionedBlur: FrameCompositor.PartitionedEffects,
+        timeline: CompositionTimeline,
+        outputTime: TimeInterval,
+        frameDuration: TimeInterval,
+        targetSize: CGSize
+    ) -> CIImage {
+        render(
+            frame,
+            compositor: compositor,
+            partitionedBlur: partitionedBlur,
+            at: timeline.sourceTime(forCompositionTime: outputTime),
+            previousTime: timeline.previousSourceTime(forCompositionTime: outputTime, frameDuration: frameDuration),
+            targetSize: targetSize
+        )
+    }
+
     /// Effects are keyed to source time, so composition time goes through `timeline` first.
     func makeVideoComposition(
         for asset: AVAsset,
@@ -2312,34 +2506,19 @@ struct FrameEffects: Sendable {
     ) async throws -> AVMutableVideoComposition {
         let ciContextBox = UncheckedSendableBox(ExportCIContext.shared)
         let frameDuration = 1.0 / max(1, fps)
-        let fullSize = fullLayout.outputSize
-        let renderCompositor: FrameCompositor
-        if fullSize.width > 0, fullSize.height > 0,
-           targetSize.width < fullSize.width - 1.0 || targetSize.height < fullSize.height - 1.0 {
-            let scale = min(1.0, min(targetSize.width / fullSize.width, targetSize.height / fullSize.height))
-            renderCompositor = FrameCompositor(
-                sourceSize: sourceSize,
-                backgroundStyle: backgroundStyle,
-                outputScale: scale
-            )
-        } else {
-            renderCompositor = FrameCompositor(
-                layout: fullLayout,
-                backgroundStyle: backgroundStyle
-            )
-        }
-        let partitionedBlur = FrameCompositor.PartitionedEffects(blur: blurEffects)
+        let (renderCompositor, partitionedBlur) = makeRenderContext(targetSize: targetSize)
 
         let composition = try await AVMutableVideoComposition.videoComposition(
             with: asset,
             applyingCIFiltersWithHandler: { request in
                 let time = request.compositionTime.seconds
-                let image = render(
+                let image = composeOutputFrame(
                     request.sourceImage,
                     compositor: renderCompositor,
                     partitionedBlur: partitionedBlur,
-                    at: timeline.sourceTime(forCompositionTime: time),
-                    previousTime: timeline.previousSourceTime(forCompositionTime: time, frameDuration: frameDuration),
+                    timeline: timeline,
+                    outputTime: time,
+                    frameDuration: frameDuration,
                     targetSize: targetSize
                 )
                 request.finish(with: image, context: ciContextBox.value)
