@@ -919,6 +919,42 @@ public actor AudioAnalysisStore {
         )
     }
 
+    /// Stores a precomputed `AudioNormalizationPlan` (for example produced by
+    /// `EditorKit.UnifiedAudioAnalyzer`) into the cache so subsequent editor queries and
+    /// export handoffs skip re-reading the asset.
+    public func cacheNormalizationPlan(
+        _ plan: AudioNormalizationPlan,
+        for asset: AVAsset,
+        audioTracks: [AudioTrackMix] = [],
+        keptRanges: [TrimRegion.TimeRange]? = nil,
+        timeRange: CMTimeRange? = nil
+    ) {
+        let key = makeNormalizationPlanKey(
+            asset: asset,
+            audioTracks: audioTracks,
+            keptRanges: keptRanges,
+            timeRange: timeRange
+        )
+        normalizationPlanCache[key] = plan
+    }
+
+    /// Convenience URL overload for `cacheNormalizationPlan(_:for:audioTracks:keptRanges:timeRange:)`.
+    public func cacheNormalizationPlan(
+        _ plan: AudioNormalizationPlan,
+        for url: URL,
+        audioTracks: [AudioTrackMix] = [],
+        keptRanges: [TrimRegion.TimeRange]? = nil,
+        timeRange: CMTimeRange? = nil
+    ) {
+        cacheNormalizationPlan(
+            plan,
+            for: AVURLAsset(url: url),
+            audioTracks: audioTracks,
+            keptRanges: keptRanges,
+            timeRange: timeRange
+        )
+    }
+
     private func makeNormalizationPlanKey(
         asset: AVAsset,
         audioTracks: [AudioTrackMix],

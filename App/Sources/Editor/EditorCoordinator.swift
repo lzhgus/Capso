@@ -557,13 +557,20 @@ final class EditorCoordinator {
                     audioSlice.isAllAudioMuted = allMuted
                 }
             }
+            let audioMixChanged = oldValue.audioMix != project.audioMix
+            let sourceVideoURLChanged = oldValue.sourceVideoURL != project.sourceVideoURL
+            if audioTracksChanged || trimsChanged || effectSpeedsChanged || durationChanged
+                || audioMixChanged || sourceVideoURLChanged {
+                invalidateStaleAudioAnalysisCaches()
+            }
             let normalizeAudioChanged = oldValue.normalizeAudio != project.normalizeAudio
             if normalizeAudioChanged {
                 audioSlice.normalizeAudio = project.normalizeAudio
                 isAudioNormalized = project.normalizeAudio
             }
-            if audioTracksChanged || normalizeAudioChanged
-                || (project.normalizeAudio && trimsChanged) {
+            if !isPopulatingInitialAudioTracks,
+               (audioTracksChanged || normalizeAudioChanged
+                || (project.normalizeAudio && (trimsChanged || effectSpeedsChanged || durationChanged || sourceVideoURLChanged))) {
                 refreshAudioNormalization()
                 refreshDisplayedWaveformAmplitudes()
             }
@@ -1304,10 +1311,15 @@ final class EditorCoordinator {
         undoCoalesceIdleTask = nil
         sourcePropertiesTask?.cancel()
         sourcePropertiesTask = nil
-        waveformTask?.cancel()
-        waveformTask = nil
+        unifiedAudioTask?.cancel()
+        unifiedAudioTask = nil
+        inFlightUnifiedNormKey = nil
+        inFlightUnifiedSilenceKey = nil
         normalizationTask?.cancel()
         normalizationTask = nil
+        inFlightNormalizationKey = nil
+        cachedNormalizationEntry = nil
+        cachedSilenceEntry = nil
         captionGenerationTask?.cancel()
         captionGenerationTask = nil
         autoSaveTask?.cancel()
@@ -1573,11 +1585,16 @@ final class EditorCoordinator {
             sourceAudioTracks = tracks
             if project.audioTracks.isEmpty {
                 suppressAutoSave = true
+                isPopulatingInitialAudioTracks = true
                 project.audioTracks = mixes
+                isPopulatingInitialAudioTracks = false
                 suppressAutoSave = false
             }
-            refreshAudioNormalization()
-            if hasAudio { loadWaveform() }
+            if hasAudio {
+                startUnifiedAudioAnalysis()
+            } else {
+                refreshAudioNormalization()
+            }
         }
     }
 
@@ -1615,7 +1632,7 @@ final class EditorCoordinator {
         cancelActiveAcousticAnalysis?()
         undoCoalesceIdleTask?.cancel()
         sourcePropertiesTask?.cancel()
-        waveformTask?.cancel()
+        unifiedAudioTask?.cancel()
         normalizationTask?.cancel()
         captionGenerationTask?.cancel()
         autoSaveTask?.cancel()
@@ -2108,9 +2125,107 @@ final class EditorCoordinator {
         get { audioSlice.displayedWaveformAmplitudes }
         set { audioSlice.displayedWaveformAmplitudes = newValue }
     }
+
+    private struct AudioTrackMixCacheKey: Equatable, Sendable {
+        let id: Int
+        let volumeThousandths: Int
+        let isMuted: Bool
+
+        init(_ track: AudioTrackMix) {
+            self.id = track.id
+            self.volumeThousandths = Int((track.volume * 1000.0).rounded())
+            self.isMuted = track.isMuted
+        }
+    }
+
+    private struct TimeRangeCacheKey: Equatable, Sendable {
+        let startMillis: Int
+        let endMillis: Int
+
+        init(_ range: TrimRegion.TimeRange) {
+            self.startMillis = Int((range.start * 1000.0).rounded())
+            self.endMillis = Int((range.end * 1000.0).rounded())
+        }
+    }
+
+    private struct NormalizationCacheKey: Equatable, Sendable {
+        let sourceURL: URL
+        let audioTracks: [AudioTrackMixCacheKey]
+        let audibleRanges: [TimeRangeCacheKey]
+    }
+
+    private struct SilenceCacheKey: Equatable, Sendable {
+        let sourceURL: URL
+        let audioTracks: [AudioTrackMixCacheKey]
+    }
+
+    private struct CachedNormalizationEntry: Sendable {
+        let key: NormalizationCacheKey
+        let plan: AudioNormalizationPlan
+    }
+
+    private struct CachedSilenceEntry: Sendable {
+        let key: SilenceCacheKey
+        let regions: [TrimRegion]
+    }
+
+    @ObservationIgnored private var isPopulatingInitialAudioTracks = false
     @ObservationIgnored nonisolated(unsafe) private var sourcePropertiesTask: Task<Void, Never>?
-    @ObservationIgnored nonisolated(unsafe) private var waveformTask: Task<Void, Never>?
+    @ObservationIgnored nonisolated(unsafe) private var unifiedAudioTask: Task<Void, Never>?
     @ObservationIgnored nonisolated(unsafe) private var normalizationTask: Task<Void, Never>?
+    @ObservationIgnored private var cachedNormalizationEntry: CachedNormalizationEntry?
+    @ObservationIgnored private var cachedSilenceEntry: CachedSilenceEntry?
+    @ObservationIgnored private var inFlightUnifiedNormKey: NormalizationCacheKey?
+    @ObservationIgnored private var inFlightUnifiedSilenceKey: SilenceCacheKey?
+    @ObservationIgnored private var inFlightNormalizationKey: NormalizationCacheKey?
+    /// Diagnostic count of `UnifiedAudioAnalyzer` PCM passes executed by this coordinator.
+    @ObservationIgnored private(set) var unifiedAudioPassCount: Int = 0
+
+    private static func canonicalAudioTrackKeys(_ tracks: [AudioTrackMix]) -> [AudioTrackMixCacheKey] {
+        tracks
+            .filter { $0.isMuted || abs($0.volume - 1.0) >= 1e-4 }
+            .sorted { $0.id < $1.id }
+            .map(AudioTrackMixCacheKey.init)
+    }
+
+    private static func makeNormalizationCacheKey(for project: RecordingProject) -> NormalizationCacheKey {
+        NormalizationCacheKey(
+            sourceURL: project.sourceVideoURL.standardizedFileURL,
+            audioTracks: canonicalAudioTrackKeys(project.audioTracks),
+            audibleRanges: project.audibleRanges.map(TimeRangeCacheKey.init)
+        )
+    }
+
+    private static func makeSilenceCacheKey(for project: RecordingProject) -> SilenceCacheKey {
+        SilenceCacheKey(
+            sourceURL: project.sourceVideoURL.standardizedFileURL,
+            audioTracks: canonicalAudioTrackKeys(project.audioTracks)
+        )
+    }
+
+    private func invalidateStaleAudioAnalysisCaches() {
+        let currentNormKey = Self.makeNormalizationCacheKey(for: project)
+        if let cached = cachedNormalizationEntry, cached.key != currentNormKey {
+            cachedNormalizationEntry = nil
+        }
+        let currentSilenceKey = Self.makeSilenceCacheKey(for: project)
+        if let cached = cachedSilenceEntry, cached.key != currentSilenceKey {
+            cachedSilenceEntry = nil
+        }
+    }
+
+    private func cacheNormalizationPlanInStore(
+        _ plan: AudioNormalizationPlan,
+        for projectSnapshot: RecordingProject
+    ) {
+        guard let store = services.audioAnalysisStore else { return }
+        let url = projectSnapshot.sourceVideoURL
+        let tracks = projectSnapshot.audioTracks
+        let keptRanges = projectSnapshot.audibleRanges
+        Task {
+            await store.cacheNormalizationPlan(plan, for: url, audioTracks: tracks, keptRanges: keptRanges)
+        }
+    }
 
     private func refreshDisplayedWaveformAmplitudes() {
         guard !waveformData.isEmpty else {
@@ -2126,51 +2241,231 @@ final class EditorCoordinator {
         )
     }
 
-    private func loadWaveform() {
-        let url = project.sourceVideoURL
-        waveformTask?.cancel()
-        waveformTask = Task { [weak self] in
+    /// Runs ONE single-pass `UnifiedAudioAnalyzer` PCM decode on project open to produce:
+    /// - per-track waveform peaks (`waveformData`),
+    /// - cached `AudioNormalizationPlan` (for live normalization & export handoff), and
+    /// - cached silence regions (for instant `cutSilences()`).
+    private func startUnifiedAudioAnalysis() {
+        let snapshot = project
+        let normKey = Self.makeNormalizationCacheKey(for: snapshot)
+        let silenceKey = Self.makeSilenceCacheKey(for: snapshot)
+
+        // Cancel any pending debounced normalization pass so the unified pass owns it in 1 decode.
+        normalizationTask?.cancel()
+        normalizationTask = nil
+        inFlightNormalizationKey = nil
+
+        if snapshot.normalizeAudio {
+            if let cached = cachedNormalizationEntry, cached.key == normKey {
+                normalizationPlan = cached.plan
+                isAnalyzingNormalization = false
+            } else {
+                isAnalyzingNormalization = true
+            }
+        } else {
+            normalizationPlan = .identity
+            isAnalyzingNormalization = false
+        }
+        applyAudioMixToPlayer()
+
+        // If waveform + both caches are already populated for this exact snapshot, skip re-reading.
+        if !waveformData.isEmpty,
+           cachedNormalizationEntry?.key == normKey,
+           cachedSilenceEntry?.key == silenceKey {
+            refreshDisplayedWaveformAmplitudes()
+            return
+        }
+
+        unifiedAudioTask?.cancel()
+        inFlightUnifiedNormKey = normKey
+        inFlightUnifiedSilenceKey = silenceKey
+        unifiedAudioPassCount += 1
+
+        let options = UnifiedAudioAnalysisOptions(
+            audioTracks: snapshot.audioTracks,
+            waveformBucketCount: 240,
+            keptRanges: snapshot.audibleRanges,
+            silenceConfig: .default,
+            includeWaveform: true,
+            includeNormalization: true,
+            includeSilence: true,
+            includeRMSEnvelope: false
+        )
+        let url = snapshot.sourceVideoURL
+
+        unifiedAudioTask = Task { [weak self] in
             do {
-                let data = try await AudioWaveformExtractor.extract(from: url, bucketCount: 240)
-                guard !Task.isCancelled, let self else { return }
-                self.waveformData = data
+                let result = try await UnifiedAudioAnalyzer.analyze(url: url, options: options)
+                guard !Task.isCancelled, let self, !self.isShutDown else { return }
+                self.inFlightUnifiedNormKey = nil
+                self.inFlightUnifiedSilenceKey = nil
+                self.waveformData = result.waveform
+
+                let latestNormKey = Self.makeNormalizationCacheKey(for: self.project)
+                if latestNormKey == normKey {
+                    self.cachedNormalizationEntry = CachedNormalizationEntry(key: normKey, plan: result.normalizationPlan)
+                    self.cacheNormalizationPlanInStore(result.normalizationPlan, for: snapshot)
+                    if self.project.normalizeAudio {
+                        self.normalizationPlan = result.normalizationPlan
+                        self.isAnalyzingNormalization = false
+                        self.applyAudioMixToPlayer()
+                    }
+                }
+                let latestSilenceKey = Self.makeSilenceCacheKey(for: self.project)
+                if latestSilenceKey == silenceKey {
+                    self.cachedSilenceEntry = CachedSilenceEntry(key: silenceKey, regions: result.silenceRegions)
+                }
                 self.refreshDisplayedWaveformAmplitudes()
             } catch {
-                guard !Task.isCancelled else { return }
-                NSLog("[Capso] Failed to read the waveform: %@", String(describing: error))
+                guard !Task.isCancelled, let self, !self.isShutDown else { return }
+                self.inFlightUnifiedNormKey = nil
+                self.inFlightUnifiedSilenceKey = nil
+                if self.project.normalizeAudio, self.normalizationTask == nil {
+                    self.isAnalyzingNormalization = false
+                }
+                NSLog("[Capso] Failed to analyze audio: %@", String(describing: error))
             }
         }
     }
 
-    /// Updates the player's mix, and measures the loudness again if it is being normalized.
+    /// Updates the player's mix, and measures loudness again if normalization is active and
+    /// no valid cached/in-flight single-pass analysis already covers the current audio state.
     /// Until that is done the previous gain stays.
     private func refreshAudioNormalization() {
         normalizationTask?.cancel()
         normalizationTask = nil
-        isAnalyzingNormalization = project.normalizeAudio
-        if !project.normalizeAudio { normalizationPlan = .identity }
-        applyAudioMixToPlayer()
-        guard project.normalizeAudio else { return }
+        inFlightNormalizationKey = nil
 
-        let project = project
+        guard project.normalizeAudio else {
+            isAnalyzingNormalization = false
+            normalizationPlan = .identity
+            applyAudioMixToPlayer()
+            return
+        }
+
+        let snapshot = project
+        let targetKey = Self.makeNormalizationCacheKey(for: snapshot)
+
+        // 1. Instant cache hit (e.g., already computed during project open single-pass decode).
+        if let cached = cachedNormalizationEntry, cached.key == targetKey {
+            normalizationPlan = cached.plan
+            isAnalyzingNormalization = false
+            applyAudioMixToPlayer()
+            refreshDisplayedWaveformAmplitudes()
+            return
+        }
+
+        // 2. Coalesce with an already in-flight initial unified pass for the exact same key.
+        if unifiedAudioTask != nil, inFlightUnifiedNormKey == targetKey {
+            isAnalyzingNormalization = true
+            applyAudioMixToPlayer()
+            return
+        }
+
+        isAnalyzingNormalization = true
+        applyAudioMixToPlayer()
+
+        let silenceKey = Self.makeSilenceCacheKey(for: snapshot)
+        let includeSilence = cachedSilenceEntry?.key != silenceKey
+        let includeWaveform = waveformData.isEmpty
+        inFlightNormalizationKey = targetKey
+
         normalizationTask = Task { [weak self] in
             // Dragging a volume slider or trim handle gets here on every tick.
             try? await Task.sleep(for: .milliseconds(100))
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, let self, !self.isShutDown else { return }
+
+            // Re-check cache after debounce in case the unified pass finished in the meantime.
+            if let cached = self.cachedNormalizationEntry, cached.key == targetKey {
+                self.inFlightNormalizationKey = nil
+                self.normalizationPlan = cached.plan
+                self.isAnalyzingNormalization = false
+                self.refreshDisplayedWaveformAmplitudes()
+                self.applyAudioMixToPlayer()
+                return
+            }
+
+            self.unifiedAudioPassCount += 1
+            let options = UnifiedAudioAnalysisOptions(
+                audioTracks: snapshot.audioTracks,
+                waveformBucketCount: includeWaveform ? 240 : 0,
+                keptRanges: snapshot.audibleRanges,
+                silenceConfig: .default,
+                includeWaveform: includeWaveform,
+                includeNormalization: true,
+                includeSilence: includeSilence,
+                includeRMSEnvelope: false
+            )
+
             var plan = AudioNormalizationPlan.identity
+            var resultWaveform: AudioWaveformData?
+            var resultSilences: [TrimRegion]?
             do {
-                plan = try await AudioNormalizer.analyze(
-                    url: project.sourceVideoURL, audioTracks: project.audioTracks, keptRanges: project.audibleRanges
-                )
+                let result = try await UnifiedAudioAnalyzer.analyze(url: snapshot.sourceVideoURL, options: options)
+                plan = result.normalizationPlan
+                if includeWaveform { resultWaveform = result.waveform }
+                if includeSilence { resultSilences = result.silenceRegions }
             } catch {
                 if !Task.isCancelled { NSLog("[Capso] Failed to measure loudness: %@", String(describing: error)) }
             }
-            guard !Task.isCancelled, let self else { return }
-            normalizationPlan = plan
-            isAnalyzingNormalization = false
-            refreshDisplayedWaveformAmplitudes()
-            applyAudioMixToPlayer()
+            guard !Task.isCancelled, !self.isShutDown else { return }
+            self.inFlightNormalizationKey = nil
+
+            if let wf = resultWaveform, !wf.isEmpty {
+                self.waveformData = wf
+            }
+            if Self.makeNormalizationCacheKey(for: self.project) == targetKey {
+                self.cachedNormalizationEntry = CachedNormalizationEntry(key: targetKey, plan: plan)
+                self.cacheNormalizationPlanInStore(plan, for: snapshot)
+                if self.project.normalizeAudio {
+                    self.normalizationPlan = plan
+                }
+            }
+            if let silences = resultSilences, Self.makeSilenceCacheKey(for: self.project) == silenceKey {
+                self.cachedSilenceEntry = CachedSilenceEntry(key: silenceKey, regions: silences)
+            }
+            self.isAnalyzingNormalization = false
+            self.refreshDisplayedWaveformAmplitudes()
+            self.applyAudioMixToPlayer()
         }
+    }
+
+    /// Resolves a precomputed `AudioNormalizationPlan` for export handoff so exporting a
+    /// normalized project reuses the editor's single-pass analysis instead of re-decoding audio.
+    /// Returns `nil` when normalization is disabled, legacy `AudioMixSettings` or speed changes
+    /// alter the export's post-composition mix, or no matching plan is available.
+    private func resolvePrecomputedNormalizationPlan(
+        for exportedProject: RecordingProject
+    ) async -> AudioNormalizationPlan? {
+        guard exportedProject.normalizeAudio else { return nil }
+        guard exportedProject.audioMix == .default else { return nil }
+        guard !exportedProject.hasSpeedChanges && exportedProject.speedSegments.isEmpty else { return nil }
+
+        let targetKey = Self.makeNormalizationCacheKey(for: exportedProject)
+        if let cached = cachedNormalizationEntry, cached.key == targetKey {
+            return cached.plan
+        }
+        if let task = unifiedAudioTask, inFlightUnifiedNormKey == targetKey {
+            await task.value
+            if let cached = cachedNormalizationEntry, cached.key == targetKey {
+                return cached.plan
+            }
+        }
+        if let task = normalizationTask, inFlightNormalizationKey == targetKey {
+            await task.value
+            if let cached = cachedNormalizationEntry, cached.key == targetKey {
+                return cached.plan
+            }
+        }
+        if let store = services.audioAnalysisStore,
+           let stored = await store.cachedNormalizationPlan(
+               for: exportedProject.sourceVideoURL,
+               audioTracks: exportedProject.audioTracks,
+               keptRanges: exportedProject.audibleRanges
+           ) {
+            return stored
+        }
+        return nil
     }
 
     @ObservationIgnored private var lastLegacyAudioMix: AVAudioMix?
@@ -2581,14 +2876,82 @@ final class EditorCoordinator {
         isDetectingSilences = true
         defer { isDetectingSilences = false }
 
+        let snapshot = project
+        let silenceKey = Self.makeSilenceCacheKey(for: snapshot)
+        let normKey = Self.makeNormalizationCacheKey(for: snapshot)
+
         let silences: [TrimRegion]
-        do {
-            silences = try await SilenceDetector.detectSilences(
-                in: project.sourceVideoURL, audioTracks: project.audioTracks
-            )
-        } catch {
-            NSLog("[Capso] Failed to detect silences: %@", String(describing: error))
-            return 0
+        if let cached = cachedSilenceEntry, cached.key == silenceKey {
+            silences = cached.regions
+        } else if let task = unifiedAudioTask, inFlightUnifiedSilenceKey == silenceKey {
+            await task.value
+            if let cached = cachedSilenceEntry, cached.key == silenceKey {
+                silences = cached.regions
+            } else {
+                do {
+                    unifiedAudioPassCount += 1
+                    let result = try await UnifiedAudioAnalyzer.analyze(
+                        url: snapshot.sourceVideoURL,
+                        options: UnifiedAudioAnalysisOptions(
+                            audioTracks: snapshot.audioTracks,
+                            waveformBucketCount: 0,
+                            keptRanges: nil,
+                            silenceConfig: .default,
+                            includeWaveform: false,
+                            includeNormalization: false,
+                            includeSilence: true,
+                            includeRMSEnvelope: false
+                        )
+                    )
+                    silences = result.silenceRegions
+                    if Self.makeSilenceCacheKey(for: project) == silenceKey {
+                        cachedSilenceEntry = CachedSilenceEntry(key: silenceKey, regions: silences)
+                    }
+                } catch {
+                    NSLog("[Capso] Failed to detect silences: %@", String(describing: error))
+                    return 0
+                }
+            }
+        } else {
+            do {
+                let wantWaveform = waveformData.isEmpty
+                let wantNorm = cachedNormalizationEntry?.key != normKey
+                unifiedAudioPassCount += 1
+                let result = try await UnifiedAudioAnalyzer.analyze(
+                    url: snapshot.sourceVideoURL,
+                    options: UnifiedAudioAnalysisOptions(
+                        audioTracks: snapshot.audioTracks,
+                        waveformBucketCount: wantWaveform ? 240 : 0,
+                        keptRanges: wantNorm ? snapshot.audibleRanges : nil,
+                        silenceConfig: .default,
+                        includeWaveform: wantWaveform,
+                        includeNormalization: wantNorm,
+                        includeSilence: true,
+                        includeRMSEnvelope: false
+                    )
+                )
+                silences = result.silenceRegions
+                if wantWaveform, !result.waveform.isEmpty, waveformData.isEmpty {
+                    waveformData = result.waveform
+                    refreshDisplayedWaveformAmplitudes()
+                }
+                if wantNorm, Self.makeNormalizationCacheKey(for: project) == normKey {
+                    cachedNormalizationEntry = CachedNormalizationEntry(key: normKey, plan: result.normalizationPlan)
+                    cacheNormalizationPlanInStore(result.normalizationPlan, for: snapshot)
+                    if project.normalizeAudio {
+                        normalizationPlan = result.normalizationPlan
+                        isAnalyzingNormalization = false
+                        applyAudioMixToPlayer()
+                        refreshDisplayedWaveformAmplitudes()
+                    }
+                }
+                if Self.makeSilenceCacheKey(for: project) == silenceKey {
+                    cachedSilenceEntry = CachedSilenceEntry(key: silenceKey, regions: silences)
+                }
+            } catch {
+                NSLog("[Capso] Failed to detect silences: %@", String(describing: error))
+                return 0
+            }
         }
         // The project may have been edited or an export started in the meantime.
         guard !isExporting else { return 0 }
@@ -4790,6 +5153,8 @@ final class EditorCoordinator {
             }
         }
 
+        let precomputedPlan = await resolvePrecomputedNormalizationPlan(for: project)
+
         if hasCompositingEffects(for: project) {
             return try await exportWithCompositor(
                 project,
@@ -4797,6 +5162,7 @@ final class EditorCoordinator {
                 quality: quality,
                 codec: codec,
                 destination: destination,
+                precomputedNormalizationPlan: precomputedPlan,
                 progress: progress,
                 status: status
             )
@@ -4819,6 +5185,7 @@ final class EditorCoordinator {
                 audioMix: project.audioMix,
                 trackMix: project.audioTracks,
                 normalizeAudio: project.normalizeAudio,
+                precomputedNormalizationPlan: precomputedPlan,
                 mutedSourceRanges: mutedSourceRanges,
                 progress: progress,
                 status: status
@@ -4834,6 +5201,7 @@ final class EditorCoordinator {
                 codec: codec,
                 audioMix: project.audioTracks,
                 normalizeAudio: project.normalizeAudio,
+                precomputedNormalizationPlan: precomputedPlan,
                 destination: destination,
                 progress: progress,
                 status: status
@@ -4856,7 +5224,8 @@ final class EditorCoordinator {
         quality: ExportQuality,
         destination: URL
     ) async throws -> URL {
-        try await M4AExporter.export(
+        let precomputedPlan = await resolvePrecomputedNormalizationPlan(for: project)
+        return try await M4AExporter.export(
             source: project.sourceVideoURL,
             quality: quality,
             destination: destination,
@@ -4866,6 +5235,7 @@ final class EditorCoordinator {
             audioMix: project.audioMix,
             trackMix: project.audioTracks,
             normalizeAudio: project.normalizeAudio,
+            precomputedNormalizationPlan: precomputedPlan,
             mutedSourceRanges: CompositorExporter.mutedSpeedSourceRanges(for: project)
         ) { [weak self] progress in
             Task { @MainActor in
@@ -4960,6 +5330,7 @@ final class EditorCoordinator {
         quality: ExportQuality,
         codec: VideoCodec,
         destination: URL,
+        precomputedNormalizationPlan: AudioNormalizationPlan? = nil,
         progress: @escaping @Sendable (Double) -> Void,
         status: @escaping @Sendable (ExportStatus) -> Void
     ) async throws -> URL {
@@ -4993,6 +5364,7 @@ final class EditorCoordinator {
                     codec: codec,
                     audioMix: project.audioTracks,
                     normalizeAudio: project.normalizeAudio,
+                    precomputedNormalizationPlan: precomputedNormalizationPlan,
                     htmlRasterizer: activeRasterizer,
                     progress: progress,
                     status: status

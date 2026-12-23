@@ -131,7 +131,7 @@ struct DirectMetalExportTests {
         return 10.0 * log10(energy / Double(slice.count))
     }
 
-    @Test("DirectMetalCompositedExporter selects direct path for single-segment tracks and falls back for rotated, spliced, or time-scaled tracks")
+    @Test("DirectMetalCompositedExporter selects direct path for single-segment and homogeneous multi-cut tracks, and falls back for rotated, time-scaled, empty-gap, or heterogeneous multi-asset tracks")
     func directPipelineEligibility() async throws {
         #expect(DirectMetalCompositedExporter.canUseDirectPipeline(preferredTransform: .identity) == true)
         let rotated90 = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 1080, ty: 0)
@@ -140,8 +140,13 @@ struct DirectMetalExportTests {
         #expect(DirectMetalCompositedExporter.canUseDirectPipeline(preferredTransform: flipped) == false)
 
         let source = try await DualAudioFixture.make(audioTrackCount: 0, durationSeconds: 1.0, width: 160, height: 120)
-        defer { try? FileManager.default.removeItem(at: source) }
+        let secondSource = try await DualAudioFixture.make(audioTrackCount: 0, durationSeconds: 1.0, width: 160, height: 120)
+        defer {
+            try? FileManager.default.removeItem(at: source)
+            try? FileManager.default.removeItem(at: secondSource)
+        }
         let asset = AVURLAsset(url: source)
+        let secondAsset = AVURLAsset(url: secondSource)
 
         // Single-segment head/tail trim -> eligible for direct Metal NV12 fast path.
         let headTailTrimmed = try await ExportCompositionBuilder.build(
@@ -157,7 +162,8 @@ struct DirectMetalExportTests {
             preferredTransform: .identity
         ) == true)
 
-        // Multi-segment middle cut (2 spliced segments) -> safe fallback to AVMutableVideoComposition.
+        // Homogeneous multi-segment middle cut (2 segments from same AVURLAsset at 1.0x)
+        // -> eligible for per-segment AVAssetReader.timeRange Direct Metal NV12 fast path!
         let middleCut = try await ExportCompositionBuilder.build(
             asset: asset,
             trimRegions: [TrimRegion(startTime: 0.3, endTime: 0.5)]
@@ -165,6 +171,53 @@ struct DirectMetalExportTests {
         let splicedTrack = try #require(middleCut.videoTrack)
         #expect(DirectMetalCompositedExporter.canUseDirectPipeline(
             videoTrack: splicedTrack,
+            preferredTransform: .identity
+        ) == true)
+
+        // Heterogeneous multi-asset composition track -> safe fallback to AVMutableVideoComposition.
+        let heteroComp = AVMutableComposition()
+        let heteroTrack = try #require(heteroComp.addMutableTrack(
+            withMediaType: .video,
+            preferredTrackID: kCMPersistentTrackID_Invalid
+        ))
+        let srcTrack1 = try #require(try await asset.loadTracks(withMediaType: .video).first)
+        let srcTrack2 = try #require(try await secondAsset.loadTracks(withMediaType: .video).first)
+        try heteroTrack.insertTimeRange(
+            CMTimeRange(start: .zero, duration: CMTime(seconds: 0.4, preferredTimescale: 600)),
+            of: srcTrack1,
+            at: .zero
+        )
+        try heteroTrack.insertTimeRange(
+            CMTimeRange(start: .zero, duration: CMTime(seconds: 0.4, preferredTimescale: 600)),
+            of: srcTrack2,
+            at: CMTime(seconds: 0.4, preferredTimescale: 600)
+        )
+        #expect(DirectMetalCompositedExporter.canUseDirectPipeline(
+            videoTrack: heteroTrack,
+            preferredTransform: .identity
+        ) == false)
+
+        // Multi-segment track with an empty video gap -> safe fallback to AVMutableVideoComposition.
+        let gapComp = AVMutableComposition()
+        let gapTrack = try #require(gapComp.addMutableTrack(
+            withMediaType: .video,
+            preferredTrackID: kCMPersistentTrackID_Invalid
+        ))
+        try gapTrack.insertTimeRange(
+            CMTimeRange(start: .zero, duration: CMTime(seconds: 0.3, preferredTimescale: 600)),
+            of: srcTrack1,
+            at: .zero
+        )
+        gapTrack.insertEmptyTimeRange(
+            CMTimeRange(start: CMTime(seconds: 0.3, preferredTimescale: 600), duration: CMTime(seconds: 0.2, preferredTimescale: 600))
+        )
+        try gapTrack.insertTimeRange(
+            CMTimeRange(start: CMTime(seconds: 0.5, preferredTimescale: 600), duration: CMTime(seconds: 0.3, preferredTimescale: 600)),
+            of: srcTrack1,
+            at: CMTime(seconds: 0.5, preferredTimescale: 600)
+        )
+        #expect(DirectMetalCompositedExporter.canUseDirectPipeline(
+            videoTrack: gapTrack,
             preferredTransform: .identity
         ) == false)
 
@@ -340,6 +393,14 @@ struct DirectMetalExportTests {
         // 3. Clearing store evicts cached normalization plan cleanly.
         await store.clear()
         #expect(await store.cachedNormalizationPlan(for: source) == nil)
+
+        // 4. Storing an externally precomputed plan (e.g. from UnifiedAudioAnalyzer) populates
+        //    the cache with 0 extra AudioNormalizer reads.
+        await store.cacheNormalizationPlan(plan, for: source)
+        #expect(await store.cachedNormalizationPlan(for: source) == plan)
+        let hitAfterStore = try await store.normalizationPlan(for: source)
+        #expect(hitAfterStore == plan)
+        #expect(await store.stats().normalizationPlanCount == 1)
     }
 
     @Test("Direct Metal independent-timing GIF preserves untagged SD green without SMPTE-C color shift", .timeLimit(.minutes(1)))
@@ -445,6 +506,220 @@ struct DirectMetalExportTests {
             )
             let dur = try await AVURLAsset(url: out).load(.duration).seconds
             #expect(dur > 0.8 && dur < 1.3)
+        }
+    }
+
+    @Test("Multi-cut per-segment Direct Metal NV12 MP4 & GIF exports preserve exact segment colors, cuts, and monotonic PTS across standard and fork pipelines", .timeLimit(.minutes(1)))
+    func multiCutDirectMetalParityMP4AndGIF() async throws {
+        // 2.4s timeline with 4 distinct color blocks:
+        // [0.0, 0.6): RED, [0.6, 1.2): GREEN (cut out), [1.2, 1.8): BLUE (partial cut [1.6, 1.8)), [1.8, 2.4): YELLOW
+        let source = try await DualAudioFixture.make(
+            audioTrackCount: 2,
+            durationSeconds: 2.4,
+            width: 320,
+            height: 180,
+            color: { t in
+                if t < 0.6 { return (1, 0, 0) }
+                if t < 1.2 { return (0, 1, 0) }
+                if t < 1.8 { return (0, 0, 1) }
+                return (1, 1, 0)
+            },
+            audio: { _, t in Float(0.2 * sin(2.0 * .pi * 440.0 * t)) }
+        )
+        let stdMP4 = tempURL("multicut-std", ext: "mp4")
+        let forkMP4 = tempURL("multicut-fork", ext: "mp4")
+        let stdGIF = tempURL("multicut-std", ext: "gif")
+        let forkGIF = tempURL("multicut-fork", ext: "gif")
+        defer {
+            try? FileManager.default.removeItem(at: source)
+            try? FileManager.default.removeItem(at: stdMP4)
+            try? FileManager.default.removeItem(at: forkMP4)
+            try? FileManager.default.removeItem(at: stdGIF)
+            try? FileManager.default.removeItem(at: forkGIF)
+        }
+
+        // Remove GREEN [0.6, 1.2) and tail of BLUE [1.6, 1.8) -> 3 kept segments:
+        // Output [0.0, 0.6): RED, [0.6, 1.0): BLUE, [1.0, 1.6): YELLOW -> total ~1.6s.
+        let cuts = [
+            TrimRegion(startTime: 0.6, endTime: 1.2),
+            TrimRegion(startTime: 1.6, endTime: 1.8),
+        ]
+        var bg = BackgroundStyle.default
+        bg.enabled = true
+        bg.padding = 12
+        bg.cornerRadius = 6
+        bg.shadowEnabled = false
+
+        let stdProject = RecordingProject(
+            sourceVideoURL: source,
+            showsCursor: false,
+            videoDuration: 2.4,
+            videoSize: CGSize(width: 320, height: 180),
+            recordingAreaSize: CGSize(width: 320, height: 180),
+            trimRegions: cuts,
+            backgroundStyle: bg
+        )
+        var forkProject = stdProject
+        // Crop forces fork CompositorExporter pipeline (which uses fixed/independent timing for GIF).
+        forkProject.cropRect = NormalizedRect(x: 0.05, y: 0.05, width: 0.9, height: 0.9)
+
+        func verifyMP4(_ url: URL, label: String) async throws {
+            let asset = AVURLAsset(url: url)
+            let dur = try await asset.load(.duration).seconds
+            #expect(dur > 1.45 && dur < 1.75, "\(label) expected ~1.6s, got \(dur)")
+
+            let gen = AVAssetImageGenerator(asset: asset)
+            gen.requestedTimeToleranceBefore = .zero
+            gen.requestedTimeToleranceAfter = .zero
+
+            let (imgRed, _) = try await gen.image(at: CMTime(seconds: 0.25, preferredTimescale: 600))
+            let (imgBlue, _) = try await gen.image(at: CMTime(seconds: 0.80, preferredTimescale: 600))
+            let (imgYellow, _) = try await gen.image(at: CMTime(seconds: 1.30, preferredTimescale: 600))
+
+            let pRed = try samplePixelTopDown(imgRed, x: imgRed.width / 2, y: imgRed.height / 2)
+            let pBlue = try samplePixelTopDown(imgBlue, x: imgBlue.width / 2, y: imgBlue.height / 2)
+            let pYellow = try samplePixelTopDown(imgYellow, x: imgYellow.width / 2, y: imgYellow.height / 2)
+
+            #expect(pRed.r > 180 && pRed.g < 70 && pRed.b < 70, "\(label) seg 0 must be RED, got \(pRed)")
+            #expect(pBlue.b > 180 && pBlue.r < 70 && pBlue.g < 70, "\(label) seg 1 must be BLUE (no leaked green), got \(pBlue)")
+            #expect(pYellow.r > 180 && pYellow.g > 180 && pYellow.b < 80, "\(label) seg 2 must be YELLOW, got \(pYellow)")
+
+            // Verify audio track is present and matches output duration cleanly.
+            let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+            #expect(audioTracks.count == 1)
+        }
+
+        func verifyGIF(_ url: URL, label: String) throws {
+            let gifSrc = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+            let count = CGImageSourceGetCount(gifSrc)
+            #expect(count >= 15, "\(label) expected >=15 GIF frames, got \(count)")
+
+            let first = try #require(CGImageSourceCreateImageAtIndex(gifSrc, 0, nil))
+            let mid = try #require(CGImageSourceCreateImageAtIndex(gifSrc, count / 2, nil))
+            let last = try #require(CGImageSourceCreateImageAtIndex(gifSrc, count - 1, nil))
+
+            let pFirst = try samplePixelTopDown(first, x: first.width / 2, y: first.height / 2)
+            let pMid = try samplePixelTopDown(mid, x: mid.width / 2, y: mid.height / 2)
+            let pLast = try samplePixelTopDown(last, x: last.width / 2, y: last.height / 2)
+
+            #expect(pFirst.r > 170 && pFirst.g < 80 && pFirst.b < 80, "\(label) GIF start must be RED, got \(pFirst)")
+            #expect(pMid.b > 170 && pMid.r < 80 && pMid.g < 80, "\(label) GIF mid must be BLUE, got \(pMid)")
+            #expect(pLast.r > 170 && pLast.g > 170 && pLast.b < 90, "\(label) GIF end must be YELLOW, got \(pLast)")
+        }
+
+        _ = try await CompositorExporter.export(
+            source: source,
+            project: stdProject,
+            cursorTimeline: nil,
+            zoomInterpolator: nil,
+            destination: stdMP4,
+            quality: .maximum,
+            codec: .h264
+        )
+        try await verifyMP4(stdMP4, label: "Standard Multi-Cut Direct Metal MP4")
+
+        _ = try await CompositorExporter.export(
+            source: source,
+            project: forkProject,
+            cursorTimeline: nil,
+            zoomInterpolator: nil,
+            destination: forkMP4,
+            quality: .maximum,
+            codec: .hevc
+        )
+        try await verifyMP4(forkMP4, label: "Fork Multi-Cut Direct Metal MP4")
+
+        _ = try await CompositorExporter.exportGIF(
+            source: source,
+            project: stdProject,
+            destination: stdGIF,
+            quality: .web
+        )
+        try verifyGIF(stdGIF, label: "Standard Multi-Cut Direct Metal GIF")
+
+        _ = try await CompositorExporter.exportGIF(
+            source: source,
+            project: forkProject,
+            destination: forkGIF,
+            quality: .web
+        )
+        try verifyGIF(forkGIF, label: "Fork Multi-Cut Direct Metal GIF")
+    }
+
+    @Test("Multi-cut per-segment Direct Metal NV12 concurrent + sequential stress test completes with zero splice deadlocks", .timeLimit(.minutes(1)))
+    func multiCutDirectMetalStressZeroDeadlocks() async throws {
+        let source = try await DualAudioFixture.make(
+            audioTrackCount: 2,
+            durationSeconds: 2.0,
+            width: 320,
+            height: 180,
+            color: { t in (t < 1.0 ? 1 : 0, 0.2, t >= 1.0 ? 1 : 0) },
+            audio: { _, t in Float(0.2 * sin(2.0 * .pi * 440.0 * t)) }
+        )
+        defer { try? FileManager.default.removeItem(at: source) }
+
+        // 3 middle cuts -> 4 kept segments at 1.0x speed (runs directly on SegmentedNV12Reader!)
+        let project = RecordingProject(
+            sourceVideoURL: source,
+            showsCursor: false,
+            videoDuration: 2.0,
+            videoSize: CGSize(width: 320, height: 180),
+            recordingAreaSize: CGSize(width: 320, height: 180),
+            trimRegions: [
+                TrimRegion(startTime: 0.3, endTime: 0.45),
+                TrimRegion(startTime: 0.85, endTime: 1.0),
+                TrimRegion(startTime: 1.4, endTime: 1.55),
+            ],
+            backgroundStyle: BackgroundStyle(enabled: true, padding: 12, cornerRadius: 6, shadowEnabled: true)
+        )
+
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for i in 0..<4 {
+                let dest = tempURL("multicut-stress-par-\(i)", ext: i % 2 == 0 ? "mp4" : "gif")
+                let proj = project
+                group.addTask {
+                    defer { try? FileManager.default.removeItem(at: dest) }
+                    if i % 2 == 0 {
+                        let out = try await CompositorExporter.export(
+                            source: source,
+                            project: proj,
+                            cursorTimeline: nil,
+                            zoomInterpolator: nil,
+                            destination: dest,
+                            quality: .web,
+                            codec: i == 0 ? .h264 : .hevc
+                        )
+                        let dur = try await AVURLAsset(url: out).load(.duration).seconds
+                        #expect(dur > 1.35 && dur < 1.75)
+                    } else {
+                        let out = try await CompositorExporter.exportGIF(
+                            source: source,
+                            project: proj,
+                            destination: dest,
+                            quality: .web
+                        )
+                        let src = try #require(CGImageSourceCreateWithURL(out as CFURL, nil))
+                        #expect(CGImageSourceGetCount(src) >= 15)
+                    }
+                }
+            }
+            for try await _ in group {}
+        }
+
+        for i in 0..<4 {
+            let dest = tempURL("multicut-stress-seq-\(i)", ext: "mp4")
+            defer { try? FileManager.default.removeItem(at: dest) }
+            let out = try await CompositorExporter.export(
+                source: source,
+                project: project,
+                cursorTimeline: nil,
+                zoomInterpolator: nil,
+                destination: dest,
+                quality: .web,
+                codec: .h264
+            )
+            let dur = try await AVURLAsset(url: out).load(.duration).seconds
+            #expect(dur > 1.35 && dur < 1.75)
         }
     }
 }

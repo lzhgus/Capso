@@ -44,12 +44,28 @@ enum DirectMetalCompositedExporter {
         let applySoftLimiter: Bool
     }
 
+    private struct DirectVideoSegment: Sendable {
+        let sourceRange: CMTimeRange
+        let targetRange: CMTimeRange
+    }
+
+    private struct DirectSegmentPlan: @unchecked Sendable {
+        let sourceAsset: AVURLAsset
+        let sourceTrack: AVAssetTrack
+        let segments: [DirectVideoSegment]
+    }
+
     /// Returns `true` when the direct Metal + `NV12` pipeline can safely execute for this video track.
-    /// Non-identity transforms (rotated/mirrored clips), multi-segment spliced `AVCompositionTrack`s
-    /// (middle cuts), time-scaled `AVCompositionTrack`s (`scaleTimeRange` speed ramps / freeze frames),
-    /// or non-Metal environments fall back automatically to `AVMutableVideoComposition` (which avoids
-    /// macOS MediaToolbox's multi-`videomediaconverter` splice stall on `AVAssetReaderTrackOutput`
-    /// while still using target-scaled GPU `FrameCompositor`).
+    ///
+    /// Supports both single-segment tracks AND homogeneous multi-segment trimmed/middle-cut
+    /// `AVCompositionTrack`s (where every segment comes from the same on-disk `AVURLAsset` track
+    /// at 1.0x speed with identity transform — read via per-segment `AVAssetReader.timeRange`
+    /// directly on the underlying `AVURLAsset` so there are 0 composition splices and 0
+    /// MediaToolbox `videomediaconverter` splice deadlocks).
+    ///
+    /// Automatically falls back to `AVMutableVideoComposition` for rotated/mirrored clips,
+    /// time-scaled speed ramps / freeze frames, tracks with empty gaps, heterogeneous multi-asset
+    /// tracks, or non-Metal environments.
     static func canUseDirectPipeline(
         videoTrack: AVAssetTrack? = nil,
         preferredTransform: CGAffineTransform
@@ -58,9 +74,8 @@ enum DirectMetalCompositedExporter {
         guard isIdentityTransform(preferredTransform) else { return false }
         if let compTrack = videoTrack as? AVCompositionTrack {
             let nonEmptySegments = compTrack.segments.filter { !$0.isEmpty }
-            if nonEmptySegments.count > 1 {
-                return false
-            }
+            guard !nonEmptySegments.isEmpty else { return false }
+
             let hasScaledSegment = nonEmptySegments.contains { segment in
                 let srcDur = segment.timeMapping.source.duration.seconds
                 let dstDur = segment.timeMapping.target.duration.seconds
@@ -70,8 +85,98 @@ enum DirectMetalCompositedExporter {
             if hasScaledSegment {
                 return false
             }
+
+            if nonEmptySegments.count > 1 {
+                return extractDirectSegmentDescriptors(from: compTrack) != nil
+            }
         }
         return true
+    }
+
+    private static func extractDirectSegmentDescriptors(
+        from compTrack: AVCompositionTrack
+    ) -> (sourceURL: URL, sourceTrackID: CMPersistentTrackID, segments: [DirectVideoSegment])? {
+        let allSegments = compTrack.segments
+        guard allSegments.count > 1, allSegments.allSatisfy({ !$0.isEmpty }) else {
+            return nil
+        }
+        guard let firstURL = allSegments[0].sourceURL, firstURL.isFileURL else {
+            return nil
+        }
+        let firstTrackID = allSegments[0].sourceTrackID
+        guard firstTrackID != kCMPersistentTrackID_Invalid else {
+            return nil
+        }
+        let canonicalURL = firstURL.standardizedFileURL
+        guard FileManager.default.fileExists(atPath: canonicalURL.path(percentEncoded: false)) else {
+            return nil
+        }
+
+        var result: [DirectVideoSegment] = []
+        result.reserveCapacity(allSegments.count)
+        for seg in allSegments {
+            guard let segURL = seg.sourceURL,
+                  segURL.isFileURL,
+                  segURL.standardizedFileURL == canonicalURL,
+                  seg.sourceTrackID == firstTrackID else {
+                return nil
+            }
+            let src = seg.timeMapping.source
+            let dst = seg.timeMapping.target
+            guard src.isValid, !src.isEmpty, dst.isValid, !dst.isEmpty else {
+                return nil
+            }
+            let srcDur = src.duration.seconds
+            let dstDur = dst.duration.seconds
+            guard srcDur.isFinite, dstDur.isFinite, srcDur > 0, dstDur > 0,
+                  abs(srcDur - dstDur) <= 1e-3 else {
+                return nil
+            }
+            if let prev = result.last {
+                guard CMTimeCompare(prev.targetRange.end, dst.start) <= 0 else {
+                    return nil
+                }
+                guard abs(dst.start.seconds - prev.targetRange.end.seconds) <= 1e-2 else {
+                    return nil
+                }
+            }
+            result.append(DirectVideoSegment(sourceRange: src, targetRange: dst))
+        }
+        return (canonicalURL, firstTrackID, result)
+    }
+
+    private static func resolveSegmentPlan(
+        for videoTrack: AVAssetTrack,
+        clipTo clipRange: CMTimeRange? = nil
+    ) async throws -> DirectSegmentPlan? {
+        guard let compTrack = videoTrack as? AVCompositionTrack,
+              let descriptors = extractDirectSegmentDescriptors(from: compTrack) else {
+            return nil
+        }
+        let sourceAsset = AVURLAsset(url: descriptors.sourceURL)
+        guard let sourceTrack = try await sourceAsset.loadTrack(withTrackID: descriptors.sourceTrackID) else {
+            throw ExportError.frameExtractionFailed
+        }
+        let effectiveSegments: [DirectVideoSegment]
+        if let clipRange {
+            effectiveSegments = descriptors.segments.compactMap { seg in
+                let clippedTarget = seg.targetRange.intersection(clipRange)
+                guard !clippedTarget.isEmpty, clippedTarget.duration > .zero else { return nil }
+                let leadOffset = CMTimeSubtract(clippedTarget.start, seg.targetRange.start)
+                let clippedSource = CMTimeRange(
+                    start: CMTimeAdd(seg.sourceRange.start, leadOffset),
+                    duration: clippedTarget.duration
+                )
+                return DirectVideoSegment(sourceRange: clippedSource, targetRange: clippedTarget)
+            }
+        } else {
+            effectiveSegments = descriptors.segments
+        }
+        return DirectSegmentPlan(
+            sourceAsset: sourceAsset,
+            sourceTrack: sourceTrack,
+            segments: effectiveSegments
+        )
     }
 
     private static func isIdentityTransform(_ transform: CGAffineTransform) -> Bool {
@@ -108,36 +213,56 @@ enum DirectMetalCompositedExporter {
         let alignedSize = CGSize(width: outW, height: outH)
         let outputRect = CGRect(origin: .zero, size: alignedSize)
 
-        let videoReader: AVAssetReader
+        let segmentPlan = try await resolveSegmentPlan(for: videoTrack, clipTo: sessionRange)
+
         let writer: AVAssetWriter
         do {
-            videoReader = try AVAssetReader(asset: asset)
             writer = try AVAssetWriter(outputURL: destination, fileType: .mp4)
         } catch {
             throw ExportError.exportSessionFailed(error.localizedDescription)
         }
         writer.shouldOptimizeForNetworkUse = true
 
-        // Native NV12 hardware decode (2.67x less memory bandwidth than 32BGRA staging).
-        // `alwaysCopiesSampleData = false` is 100% safe in BOTH modes because:
-        // - In 1:1 mode (`!fixedFrameRate`), we hold at most 1 decoded CMSampleBuffer inside
-        //   `autoreleasepool`, render immediately into our independent output `CVPixelBufferPool`,
-        //   and release the decoded sample BEFORE the next decode or writer handoff.
-        // - In `fixedFrameRate` mode, `NV12FrameSampler` clones every decoded frame into its own
-        //   independent owned `CVPixelBufferPool` inside `autoreleasepool` and releases the
-        //   decoder-vended `CMSampleBuffer` BEFORE returning — holding ZERO decoder pool buffers
-        //   across `copyNextSampleBuffer()` calls.
-        let videoOutput = AVAssetReaderTrackOutput(
-            track: videoTrack,
-            outputSettings: [
-                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-            ]
-        )
-        videoOutput.alwaysCopiesSampleData = false
-        guard videoReader.canAdd(videoOutput) else {
-            throw ExportError.exportSessionFailed("Could not add NV12 video track output.")
+        // Single-segment / direct URL asset uses one AVAssetReaderTrackOutput; multi-segment
+        // middle-cut compositions use `SegmentedNV12Reader` (one AVAssetReader.timeRange per
+        // kept segment directly on the underlying AVURLAsset -> 0 splices, 0 MediaToolbox deadlocks).
+        var videoReader: AVAssetReader?
+        var videoOutput: AVAssetReaderTrackOutput?
+        let segmentedReader: SegmentedNV12Reader?
+
+        if let segmentPlan {
+            segmentedReader = SegmentedNV12Reader(plan: segmentPlan)
+        } else {
+            segmentedReader = nil
+            let vReader: AVAssetReader
+            do {
+                vReader = try AVAssetReader(asset: asset)
+            } catch {
+                throw ExportError.exportSessionFailed(error.localizedDescription)
+            }
+            // Native NV12 hardware decode (2.67x less memory bandwidth than 32BGRA staging).
+            // `alwaysCopiesSampleData = false` is 100% safe in BOTH modes because:
+            // - In 1:1 mode (`!fixedFrameRate`), we hold at most 1 decoded CMSampleBuffer inside
+            //   `autoreleasepool`, render immediately into our independent output `CVPixelBufferPool`,
+            //   and release the decoded sample BEFORE the next decode or writer handoff.
+            // - In `fixedFrameRate` mode, `NV12FrameSampler` clones every decoded frame into its own
+            //   independent owned `CVPixelBufferPool` inside `autoreleasepool` and releases the
+            //   decoder-vended `CMSampleBuffer` BEFORE returning — holding ZERO decoder pool buffers
+            //   across `copyNextSampleBuffer()` calls.
+            let vOut = AVAssetReaderTrackOutput(
+                track: videoTrack,
+                outputSettings: [
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                ]
+            )
+            vOut.alwaysCopiesSampleData = false
+            guard vReader.canAdd(vOut) else {
+                throw ExportError.exportSessionFailed("Could not add NV12 video track output.")
+            }
+            vReader.add(vOut)
+            videoReader = vReader
+            videoOutput = vOut
         }
-        videoReader.add(videoOutput)
 
         let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoWriterSettings)
         videoInput.expectsMediaDataInRealTime = false
@@ -197,18 +322,20 @@ enum DirectMetalCompositedExporter {
         guard writer.startWriting() else {
             throw ExportError.exportSessionFailed(writer.error?.localizedDescription ?? "Writer failed to start.")
         }
-        guard videoReader.startReading() else {
+        if let vReader = videoReader, !vReader.startReading() {
             writer.cancelWriting()
-            throw ExportError.exportSessionFailed(videoReader.error?.localizedDescription ?? "Video reader failed to start.")
+            throw ExportError.exportSessionFailed(vReader.error?.localizedDescription ?? "Video reader failed to start.")
         }
         if let aReader = audioReader, !aReader.startReading() {
-            videoReader.cancelReading()
+            videoReader?.cancelReading()
             writer.cancelWriting()
             throw ExportError.exportSessionFailed(aReader.error?.localizedDescription ?? "Audio reader failed to start.")
         }
         writer.startSession(atSourceTime: sessionRange.start)
 
-        let hasExplicitColorPrimaries = await Self.trackHasExplicitColorPrimaries(videoTrack)
+        let hasExplicitColorPrimaries = await Self.trackHasExplicitColorPrimaries(
+            segmentPlan?.sourceTrack ?? videoTrack
+        )
 
         let colorSpace: CGColorSpace = {
             if useRec709ColorSpace, let cs = CGColorSpace(name: CGColorSpace.itur_709) {
@@ -226,7 +353,10 @@ enum DirectMetalCompositedExporter {
         videoFeeder.start()
 
         let ciContextBox = UncheckedSendableBox(ciContext)
-        let videoOutputBox = UncheckedSendableBox(videoOutput)
+        let videoOutputBox: UncheckedSendableBox<AVAssetReaderTrackOutput>? =
+            videoOutput.map(UncheckedSendableBox.init)
+        let segmentedReaderBox: UncheckedSendableBox<SegmentedNV12Reader>? =
+            segmentedReader.map(UncheckedSendableBox.init)
         let adaptorBox = UncheckedSendableBox(pixelBufferAdaptor)
         let writerBox = UncheckedSendableBox(writer)
         let audioPairBox: UncheckedSendableBox<(output: AVAssetReaderAudioMixOutput, input: AVAssetWriterInput)>? =
@@ -256,7 +386,9 @@ enum DirectMetalCompositedExporter {
                 // Decoupled NV12 decode + Metal GPU compositing lane feeding the bounded writer ring.
                 group.addTask {
                     try await ExportBlockingExecutor.media.run { flag in
-                        let vOut = videoOutputBox.value
+                        let vOut = videoOutputBox?.value
+                        let segReader = segmentedReaderBox?.value
+                        defer { segReader?.cancel() }
                         let ctx = ciContextBox.value
                         let adaptor = adaptorBox.value
 
@@ -280,13 +412,24 @@ enum DirectMetalCompositedExporter {
                         }
 
                         if fixedFrameRate {
-                            var sampler = NV12FrameSampler(output: vOut)
+                            let source: NV12FrameSampler.Source
+                            if let segReader {
+                                source = .segmented(segReader)
+                            } else if let vOut {
+                                source = .single(vOut)
+                            } else {
+                                throw ExportError.frameExtractionFailed
+                            }
+                            var sampler = NV12FrameSampler(source: source)
                             defer { sampler.releaseAll() }
 
                             var frameIndex: Int64 = 0
                             while true {
                                 try flag.checkCancellation()
                                 try videoFeeder.throwIfFailed()
+                                if let segErr = sampler.failedError {
+                                    throw ExportError.exportSessionFailed(segErr.localizedDescription)
+                                }
 
                                 let pts = sessionRange.start + CMTime(value: frameIndex, timescale: fixedTimescale)
                                 let outputTimeSec = pts.seconds
@@ -295,6 +438,9 @@ enum DirectMetalCompositedExporter {
                                 }
 
                                 guard let sampled = sampler.sample(at: outputTimeSec) else {
+                                    if let segErr = sampler.failedError {
+                                        throw ExportError.exportSessionFailed(segErr.localizedDescription)
+                                    }
                                     break
                                 }
                                 let prevTimeSec = frameIndex == 0 ? outputTimeSec : max(startSeconds, outputTimeSec - frameDurationSec)
@@ -328,7 +474,57 @@ enum DirectMetalCompositedExporter {
                                 reportProgress(outputTimeSec)
                                 frameIndex += 1
                             }
-                        } else {
+                        } else if let segReader {
+                            var firstFrame = true
+                            while true {
+                                try flag.checkCancellation()
+                                try videoFeeder.throwIfFailed()
+
+                                let step = try segReader.readNextFrame { pb, pts -> (CVPixelBuffer, CMTime, Double)? in
+                                    let outputTimeSec = pts.seconds.isFinite ? pts.seconds : lastOutputTimeSec
+                                    let prevTimeSec = firstFrame ? outputTimeSec : max(startSeconds, outputTimeSec - frameDurationSec)
+                                    firstFrame = false
+                                    lastOutputTimeSec = outputTimeSec
+
+                                    let dst = try Self.allocateOutputPixelBuffer(
+                                        from: adaptor.pixelBufferPool,
+                                        width: outW,
+                                        height: outH,
+                                        tagRec709: useRec709ColorSpace
+                                    )
+                                    let srcCI = Self.makeSourceCIImage(
+                                        from: pb,
+                                        hasExplicitColorPrimaries: hasExplicitColorPrimaries
+                                    )
+                                    let composedCI = composeFrame(srcCI, outputTimeSec, prevTimeSec)
+                                    ctx.render(
+                                        composedCI,
+                                        to: dst,
+                                        bounds: outputRect,
+                                        colorSpace: colorSpace
+                                    )
+                                    return (dst, pts, outputTimeSec)
+                                }
+
+                                switch step {
+                                case .eof:
+                                    if let segErr = segReader.failedError {
+                                        throw ExportError.exportSessionFailed(segErr.localizedDescription)
+                                    }
+                                    break
+                                case .value(let (buffer, pts, outputTimeSec)):
+                                    guard pts.isValid else { continue }
+                                    try videoFeeder.enqueueBlocking(
+                                        pixelBuffer: buffer,
+                                        pts: pts,
+                                        cancellationFlag: flag
+                                    )
+                                    reportProgress(outputTimeSec)
+                                    continue
+                                }
+                                break
+                            }
+                        } else if let vOut {
                             var firstFrame = true
                             while true {
                                 try flag.checkCancellation()
@@ -403,36 +599,39 @@ enum DirectMetalCompositedExporter {
             }
         } catch is CancellationError {
             await videoFeeder.cancelAndDrain()
-            videoReader.cancelReading()
+            segmentedReader?.cancel()
+            videoReader?.cancelReading()
             audioReader?.cancelReading()
             writer.cancelWriting()
             throw ExportError.cancelled
         } catch {
             await videoFeeder.cancelAndDrain()
-            videoReader.cancelReading()
+            segmentedReader?.cancel()
+            videoReader?.cancelReading()
             audioReader?.cancelReading()
             writer.cancelWriting()
             throw error
         }
 
         if Task.isCancelled {
-            videoReader.cancelReading()
+            segmentedReader?.cancel()
+            videoReader?.cancelReading()
             audioReader?.cancelReading()
             writer.cancelWriting()
             throw ExportError.cancelled
         }
 
-        if videoReader.status == .failed {
+        if let vReader = videoReader, vReader.status == .failed {
             audioReader?.cancelReading()
             writer.cancelWriting()
-            throw ExportError.exportSessionFailed(videoReader.error?.localizedDescription ?? "Video reader failed.")
+            throw ExportError.exportSessionFailed(vReader.error?.localizedDescription ?? "Video reader failed.")
         }
         if let aReader = audioReader, aReader.status == .failed {
-            videoReader.cancelReading()
+            videoReader?.cancelReading()
             writer.cancelWriting()
             throw ExportError.exportSessionFailed(aReader.error?.localizedDescription ?? "Audio reader failed.")
         }
-        if videoReader.status == .reading { videoReader.cancelReading() }
+        if let vReader = videoReader, vReader.status == .reading { vReader.cancelReading() }
         if let aReader = audioReader, aReader.status == .reading { aReader.cancelReading() }
 
         if sessionRange.end.isValid && !sessionRange.end.isIndefinite {
@@ -465,36 +664,50 @@ enum DirectMetalCompositedExporter {
     ) async throws -> URL {
         if Task.isCancelled { throw ExportError.cancelled }
 
-        let reader: AVAssetReader
-        do {
-            reader = try AVAssetReader(asset: asset)
-        } catch {
-            throw ExportError.frameExtractionFailed
-        }
-        if let timeRange {
-            reader.timeRange = timeRange
-        }
+        let segmentPlan = try await resolveSegmentPlan(for: videoTrack, clipTo: timeRange)
 
-        let videoOutput = AVAssetReaderTrackOutput(
-            track: videoTrack,
-            outputSettings: [
-                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-            ]
-        )
-        // Safe in both modes: 1:1 cadence releases each decoded CMSampleBuffer inside
-        // `autoreleasepool`, and `NV12FrameSampler` clones decoded pixels into its own
-        // independent `CVPixelBufferPool` before returning (0 decoder buffers ever held across reads).
-        videoOutput.alwaysCopiesSampleData = false
-        guard reader.canAdd(videoOutput) else {
-            throw ExportError.frameExtractionFailed
+        var reader: AVAssetReader?
+        var videoOutput: AVAssetReaderTrackOutput?
+        let segmentedReader: SegmentedNV12Reader?
+
+        if let segmentPlan {
+            segmentedReader = SegmentedNV12Reader(plan: segmentPlan)
+        } else {
+            segmentedReader = nil
+            let r: AVAssetReader
+            do {
+                r = try AVAssetReader(asset: asset)
+            } catch {
+                throw ExportError.frameExtractionFailed
+            }
+            if let timeRange {
+                r.timeRange = timeRange
+            }
+
+            let vOut = AVAssetReaderTrackOutput(
+                track: videoTrack,
+                outputSettings: [
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                ]
+            )
+            // Safe in both modes: 1:1 cadence releases each decoded CMSampleBuffer inside
+            // `autoreleasepool`, and `NV12FrameSampler` clones decoded pixels into its own
+            // independent `CVPixelBufferPool` before returning (0 decoder buffers ever held across reads).
+            vOut.alwaysCopiesSampleData = false
+            guard r.canAdd(vOut) else {
+                throw ExportError.frameExtractionFailed
+            }
+            r.add(vOut)
+            reader = r
+            videoOutput = vOut
         }
-        reader.add(videoOutput)
 
         let staging = try ExportStagingFile.prepare(for: destination, fallbackExtension: "gif")
         defer { staging.cleanup() }
 
-        let readerBox = UncheckedSendableBox(reader)
-        let outputBox = UncheckedSendableBox(videoOutput)
+        let readerBox: UncheckedSendableBox<AVAssetReader>? = reader.map(UncheckedSendableBox.init)
+        let outputBox: UncheckedSendableBox<AVAssetReaderTrackOutput>? = videoOutput.map(UncheckedSendableBox.init)
+        let segmentedReaderBox: UncheckedSendableBox<SegmentedNV12Reader>? = segmentedReader.map(UncheckedSendableBox.init)
         let ciContextBox = UncheckedSendableBox(ciContext)
         let stagingURL = staging.stagingURL
         let startOffset = timeRange.map { max(0, CMTimeGetSeconds($0.start)) } ?? 0
@@ -502,22 +715,28 @@ enum DirectMetalCompositedExporter {
         let outH = plan.targetHeight
         let outputRect = CGRect(x: 0, y: 0, width: outW, height: outH)
         let sRGB = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-        let hasExplicitColorPrimaries = await Self.trackHasExplicitColorPrimaries(videoTrack)
+        let hasExplicitColorPrimaries = await Self.trackHasExplicitColorPrimaries(
+            segmentPlan?.sourceTrack ?? videoTrack
+        )
         let frameDurationSec = plan.frameDuration.seconds > 0 ? plan.frameDuration.seconds : (1.0 / max(1.0, plan.targetFps))
 
         tracker.report(stage: .compositing, fraction: 0.06, forceEmit: true)
 
         do {
             try await ExportBlockingExecutor.media.run { flag in
-                let reader = readerBox.value
-                let vOut = outputBox.value
+                let reader = readerBox?.value
+                let vOut = outputBox?.value
+                let segReader = segmentedReaderBox?.value
                 let ctx = ciContextBox.value
 
-                guard reader.startReading() else {
-                    throw ExportError.frameExtractionFailed
+                if let reader {
+                    guard reader.startReading() else {
+                        throw ExportError.frameExtractionFailed
+                    }
                 }
                 defer {
-                    if reader.status == .reading {
+                    segReader?.cancel()
+                    if let reader, reader.status == .reading {
                         reader.cancelReading()
                     }
                 }
@@ -530,15 +749,24 @@ enum DirectMetalCompositedExporter {
                 defer { gifWriter.discard() }
 
                 if useIndependentFrameTiming {
-                    var sampler = NV12FrameSampler(output: vOut, startOffset: startOffset)
+                    let source: NV12FrameSampler.Source
+                    if let segReader {
+                        source = .segmented(segReader)
+                    } else if let vOut {
+                        source = .single(vOut)
+                    } else {
+                        throw ExportError.frameExtractionFailed
+                    }
+                    var sampler = NV12FrameSampler(source: source, startOffset: startOffset)
                     defer { sampler.releaseAll() }
 
                     for sampleIndex in 0..<plan.maxFrameCount {
                         if flag.isCancelled {
-                            reader.cancelReading()
+                            segReader?.cancel()
+                            reader?.cancelReading()
                             throw ExportError.cancelled
                         }
-                        if reader.status == .failed {
+                        if reader?.status == .failed || sampler.failedError != nil {
                             throw ExportError.frameExtractionFailed
                         }
                         let pts = plan.sampleTime(at: sampleIndex)
@@ -546,6 +774,9 @@ enum DirectMetalCompositedExporter {
                             break
                         }
                         guard let sampled = sampler.sample(at: pts) else {
+                            if sampler.failedError != nil {
+                                throw ExportError.frameExtractionFailed
+                            }
                             break
                         }
                         guard let frame = gifWriter.dequeueFrameBuffer() else { break }
@@ -577,7 +808,66 @@ enum DirectMetalCompositedExporter {
                             endFraction: 0.96
                         )
                     }
-                } else {
+                } else if let segReader {
+                    var nextSampleTime: Double = 0
+                    while true {
+                        if flag.isCancelled {
+                            segReader.cancel()
+                            throw ExportError.cancelled
+                        }
+                        if gifWriter.isAtFrameLimit {
+                            break
+                        }
+
+                        let step = try segReader.readNextFrame { pixelBuffer, remappedPTS -> Bool? in
+                            let rawPTS = CMTimeGetSeconds(remappedPTS)
+                            guard rawPTS.isFinite else { return nil }
+                            let pts = max(0, rawPTS - startOffset)
+                            // Skip frames before next GIF cadence step with ZERO GPU compositing work.
+                            if pts < nextSampleTime { return nil }
+
+                            guard let frame = gifWriter.dequeueFrameBuffer() else { return false }
+
+                            let prevPTS = max(0, pts - frameDurationSec)
+                            let srcCI = Self.makeSourceCIImage(
+                                from: pixelBuffer,
+                                hasExplicitColorPrimaries: hasExplicitColorPrimaries
+                            )
+                            let finalCI = composeFrame(srcCI, pts + startOffset, prevPTS + startOffset)
+                            ctx.render(
+                                finalCI,
+                                toBitmap: frame.bytes,
+                                rowBytes: outW * 4,
+                                bounds: outputRect,
+                                format: .BGRA8,
+                                colorSpace: sRGB
+                            )
+                            let accepted = gifWriter.append(frame, at: pts)
+                            if accepted {
+                                nextSampleTime = plan.nextSampleTime(after: pts, emittedCount: gifWriter.emittedCount)
+                            }
+                            tracker.reportPTS(
+                                pts,
+                                totalDuration: totalSeconds,
+                                stage: .compositing,
+                                startFraction: 0.06,
+                                endFraction: 0.96
+                            )
+                            return true
+                        }
+                        switch step {
+                        case .eof:
+                            if segReader.failedError != nil {
+                                throw ExportError.frameExtractionFailed
+                            }
+                            break
+                        case .value(let keepReading):
+                            if keepReading { continue }
+                            break
+                        }
+                        break
+                    }
+                } else if let reader, let vOut {
                     var nextSampleTime: Double = 0
                     while reader.status == .reading {
                         if flag.isCancelled {
@@ -631,13 +921,15 @@ enum DirectMetalCompositedExporter {
                 }
 
                 if flag.isCancelled {
-                    reader.cancelReading()
+                    segReader?.cancel()
+                    reader?.cancelReading()
                     throw ExportError.cancelled
                 }
-                if reader.status == .failed {
+                if reader?.status == .failed || segReader?.failedError != nil {
                     throw ExportError.frameExtractionFailed
                 }
-                if reader.status == .reading {
+                segReader?.cancel()
+                if let reader, reader.status == .reading {
                     reader.cancelReading()
                 }
 
@@ -742,14 +1034,187 @@ enum DirectMetalCompositedExporter {
         )
     }
 
-    /// Monotonic frame sampler over an `AVAssetReaderTrackOutput` that clones every decoded
-    /// `CVPixelBuffer` into its own independent `CVPixelBufferPool` inside `autoreleasepool`
-    /// and releases the decoder-vended `CMSampleBuffer` immediately before returning.
+    /// Sequentially opens one `AVAssetReader` per kept source `CMTimeRange` directly on the
+    /// underlying `AVURLAsset` video track (0 composition splices -> 0 macOS MediaToolbox
+    /// `FigVideoMediaConverter` splice deadlocks) and remaps output PTS seamlessly across cuts.
+    private final class SegmentedNV12Reader {
+        enum Step<Value> {
+            case value(Value)
+            case eof
+        }
+
+        private enum PullOutcome<Value> {
+            case emitted(Value)
+            case skipFrame
+            case endOfSegment
+        }
+
+        private let sourceAsset: AVURLAsset
+        private let sourceTrack: AVAssetTrack
+        private let segments: [DirectVideoSegment]
+        private var currentIndex: Int = 0
+        private var activeReader: AVAssetReader?
+        private var activeOutput: AVAssetReaderTrackOutput?
+        private var lastEmittedPTS: CMTime = .invalid
+        private(set) var failedError: Error?
+        private var isCancelled = false
+
+        init(plan: DirectSegmentPlan) {
+            self.sourceAsset = plan.sourceAsset
+            self.sourceTrack = plan.sourceTrack
+            self.segments = plan.segments
+        }
+
+        deinit {
+            cancel()
+        }
+
+        func cancel() {
+            isCancelled = true
+            if let reader = activeReader, reader.status == .reading {
+                reader.cancelReading()
+            }
+            activeOutput = nil
+            activeReader = nil
+        }
+
+        func readNextFrame<R>(_ consume: (CVPixelBuffer, CMTime) throws -> R?) throws -> Step<R> {
+            while !isCancelled {
+                if activeOutput == nil {
+                    guard openNextSegment() else {
+                        return .eof
+                    }
+                }
+                guard let output = activeOutput, currentIndex < segments.count else {
+                    return .eof
+                }
+                let seg = segments[currentIndex]
+
+                let outcome: PullOutcome<R> = try autoreleasepool {
+                    guard let sample = output.copyNextSampleBuffer() else {
+                        return .endOfSegment
+                    }
+                    guard let pb = CMSampleBufferGetImageBuffer(sample) else {
+                        return .skipFrame
+                    }
+                    let rawPTS = CMSampleBufferGetPresentationTimeStamp(sample)
+                    guard rawPTS.isValid, !rawPTS.isIndefinite else {
+                        return .skipFrame
+                    }
+                    if CMTimeCompare(rawPTS, seg.sourceRange.end) >= 0 {
+                        return .endOfSegment
+                    }
+
+                    let remappedPTS: CMTime
+                    if CMTimeCompare(rawPTS, seg.sourceRange.start) < 0 {
+                        let sampleDur = CMSampleBufferGetDuration(sample)
+                        if sampleDur.isValid, !sampleDur.isIndefinite, sampleDur > .zero,
+                           CMTimeCompare(CMTimeAdd(rawPTS, sampleDur), seg.sourceRange.start) <= 0 {
+                            return .skipFrame
+                        }
+                        remappedPTS = seg.targetRange.start
+                    } else {
+                        let offset = CMTimeSubtract(rawPTS, seg.sourceRange.start)
+                        remappedPTS = CMTimeAdd(seg.targetRange.start, offset)
+                    }
+
+                    guard remappedPTS.isValid, !remappedPTS.isIndefinite else {
+                        return .skipFrame
+                    }
+                    if CMTimeCompare(remappedPTS, seg.targetRange.end) >= 0 {
+                        return .endOfSegment
+                    }
+                    if lastEmittedPTS.isValid, CMTimeCompare(remappedPTS, lastEmittedPTS) <= 0 {
+                        return .skipFrame
+                    }
+
+                    lastEmittedPTS = remappedPTS
+                    if let result = try consume(pb, remappedPTS) {
+                        return .emitted(result)
+                    }
+                    return .skipFrame
+                }
+
+                switch outcome {
+                case .emitted(let value):
+                    return .value(value)
+                case .skipFrame:
+                    continue
+                case .endOfSegment:
+                    closeCurrentSegment(checkFailure: true)
+                    if failedError != nil {
+                        return .eof
+                    }
+                    currentIndex += 1
+                }
+            }
+            return .eof
+        }
+
+        private func openNextSegment() -> Bool {
+            while currentIndex < segments.count, !isCancelled {
+                let seg = segments[currentIndex]
+                guard seg.sourceRange.duration > .zero, seg.targetRange.duration > .zero else {
+                    currentIndex += 1
+                    continue
+                }
+                do {
+                    let reader = try AVAssetReader(asset: sourceAsset)
+                    reader.timeRange = seg.sourceRange
+                    let output = AVAssetReaderTrackOutput(
+                        track: sourceTrack,
+                        outputSettings: [
+                            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                        ]
+                    )
+                    output.alwaysCopiesSampleData = false
+                    guard reader.canAdd(output) else {
+                        failedError = ExportError.exportSessionFailed("Could not add NV12 segment track output.")
+                        return false
+                    }
+                    reader.add(output)
+                    guard reader.startReading() else {
+                        failedError = reader.error ?? ExportError.exportSessionFailed("Segment video reader failed to start.")
+                        return false
+                    }
+                    activeReader = reader
+                    activeOutput = output
+                    return true
+                } catch {
+                    failedError = error
+                    return false
+                }
+            }
+            return false
+        }
+
+        private func closeCurrentSegment(checkFailure: Bool) {
+            if let reader = activeReader {
+                if checkFailure && reader.status == .failed {
+                    failedError = reader.error ?? ExportError.exportSessionFailed("Segment video reader failed.")
+                }
+                if reader.status == .reading {
+                    reader.cancelReading()
+                }
+            }
+            activeOutput = nil
+            activeReader = nil
+        }
+    }
+
+    /// Monotonic frame sampler over either a single `AVAssetReaderOutput` or a per-segment
+    /// `SegmentedNV12Reader` that clones every decoded `CVPixelBuffer` into its own independent
+    /// `CVPixelBufferPool` inside `autoreleasepool` and releases the decoder-vended
+    /// `CMSampleBuffer` immediately before returning.
     ///
     /// Guarantees **zero** VideoToolbox / `FigVideoMediaConverter` decoder buffers are ever
-    /// retained across `copyNextSampleBuffer()` calls, preventing decoder pool starvation on
-    /// multi-segment / `scaleTimeRange` `AVMutableComposition`s under concurrent load.
+    /// retained across `copyNextSampleBuffer()` calls.
     private struct NV12FrameSampler {
+        enum Source {
+            case single(AVAssetReaderOutput)
+            case segmented(SegmentedNV12Reader)
+        }
+
         struct Sample {
             let pts: Double
             let pixelBuffer: CVPixelBuffer
@@ -761,7 +1226,7 @@ enum DirectMetalCompositedExporter {
             let pixelFormat: OSType
         }
 
-        private let output: AVAssetReaderOutput
+        private let source: Source
         private let startOffset: Double
         private var ownedPool: CVPixelBufferPool?
         private var ownedPoolSpec: PoolSpec?
@@ -769,8 +1234,15 @@ enum DirectMetalCompositedExporter {
         private var next: Sample?
         private var exhausted = false
 
-        init(output: AVAssetReaderOutput, startOffset: Double = 0) {
-            self.output = output
+        var failedError: Error? {
+            if case .segmented(let segReader) = source {
+                return segReader.failedError
+            }
+            return nil
+        }
+
+        init(source: Source, startOffset: Double = 0) {
+            self.source = source
             self.startOffset = startOffset
             self.next = readNext()
             if self.next == nil { self.exhausted = true }
@@ -803,25 +1275,40 @@ enum DirectMetalCompositedExporter {
         }
 
         private mutating func readNext() -> Sample? {
-            while true {
-                enum Step {
-                    case found(Sample)
-                    case skip
-                    case end
+            switch source {
+            case .single(let output):
+                while true {
+                    enum Step {
+                        case found(Sample)
+                        case skip
+                        case end
+                    }
+                    let step: Step = autoreleasepool {
+                        guard let sb = output.copyNextSampleBuffer() else { return .end }
+                        guard let srcPB = CMSampleBufferGetImageBuffer(sb) else { return .skip }
+                        let raw = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sb))
+                        let pts = raw.isFinite ? max(0, raw - startOffset) : 0
+                        guard let ownedPB = clonePixelBuffer(srcPB) else { return .skip }
+                        return .found(Sample(pts: pts, pixelBuffer: ownedPB))
+                    }
+                    switch step {
+                    case .found(let s): return s
+                    case .skip: continue
+                    case .end: return nil
+                    }
                 }
-                let step: Step = autoreleasepool {
-                    guard let sb = output.copyNextSampleBuffer() else { return .end }
-                    guard let srcPB = CMSampleBufferGetImageBuffer(sb) else { return .skip }
-                    let raw = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sb))
-                    let pts = raw.isFinite ? max(0, raw - startOffset) : 0
-                    guard let ownedPB = clonePixelBuffer(srcPB) else { return .skip }
-                    return .found(Sample(pts: pts, pixelBuffer: ownedPB))
+            case .segmented(let segReader):
+                let offset = startOffset
+                let step = try? segReader.readNextFrame { srcPB, remappedPTS -> Sample? in
+                    let raw = CMTimeGetSeconds(remappedPTS)
+                    let pts = raw.isFinite ? max(0, raw - offset) : 0
+                    guard let ownedPB = self.clonePixelBuffer(srcPB) else { return nil }
+                    return Sample(pts: pts, pixelBuffer: ownedPB)
                 }
-                switch step {
-                case .found(let s): return s
-                case .skip: continue
-                case .end: return nil
+                if case .value(let sample) = step {
+                    return sample
                 }
+                return nil
             }
         }
 

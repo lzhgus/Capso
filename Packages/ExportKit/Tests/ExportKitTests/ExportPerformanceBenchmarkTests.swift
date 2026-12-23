@@ -25,6 +25,7 @@ struct ExportPerformanceBenchmarkTests {
         height: Int,
         fps: Int32,
         frameCount: Int,
+        maxKeyFrameInterval: Int? = nil,
         movingFramePredicate: (Int) -> Bool = { _ in true }
     ) async throws -> URL {
         let url = FileManager.default.temporaryDirectory
@@ -32,14 +33,18 @@ struct ExportPerformanceBenchmarkTests {
         try? FileManager.default.removeItem(at: url)
 
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        var compressionProps: [String: Any] = [
+            AVVideoAverageBitRateKey: 8_000_000,
+            AVVideoExpectedSourceFrameRateKey: Int(fps),
+        ]
+        if let maxKeyFrameInterval {
+            compressionProps[AVVideoMaxKeyFrameIntervalKey] = maxKeyFrameInterval
+        }
         let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264,
             AVVideoWidthKey: width,
             AVVideoHeightKey: height,
-            AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: 8_000_000,
-                AVVideoExpectedSourceFrameRateKey: Int(fps),
-            ],
+            AVVideoCompressionPropertiesKey: compressionProps,
         ])
         videoInput.expectsMediaDataInRealTime = false
         writer.add(videoInput)
@@ -955,6 +960,314 @@ struct ExportPerformanceBenchmarkTests {
             print(line)
         }
         print("===================================")
+    }
+
+    @Test(
+        "Phase 3 Multi-Cut 4K Direct Metal & Single-Pass Audio Benchmarks",
+        .enabled(if: ExportPerformanceBenchmarkTests.shouldRunHeavyVideoBenchmarks),
+        .timeLimit(.minutes(2))
+    )
+    func runPhase3MultiCutAndAudioBenchmarks() async throws {
+        let clock = ContinuousClock()
+        var report: [String] = []
+        func emit(_ line: String) {
+            report.append(line)
+            print(line)
+        }
+
+        // Shared 4K 120-frame (4.0s @ 30fps, 1s GOP) source with 2 middle cuts -> 3 kept segments (3.0s / ~90 frames)
+        let source4K30 = try await Self.makeSyntheticVideo(
+            width: 3840,
+            height: 2160,
+            fps: 30,
+            frameCount: 120,
+            maxKeyFrameInterval: 30
+        )
+        let source4K15 = try await Self.makeSyntheticVideo(
+            width: 3840,
+            height: 2160,
+            fps: 15,
+            frameCount: 60,
+            maxKeyFrameInterval: 15,
+            movingFramePredicate: { $0 % 3 == 0 }
+        )
+        let audioSource = try await DualAudioFixture.make(
+            audioTrackCount: 2,
+            durationSeconds: 10.0,
+            width: 320,
+            height: 180,
+            audio: { track, t in
+                let active = (t < 3.0) || (t >= 5.0 && t < 7.5) || (t >= 9.0)
+                guard active else { return 0 }
+                let freq = track == 0 ? 440.0 : 660.0
+                return Float(0.08 * sin(2.0 * .pi * freq * t))
+            }
+        )
+        defer {
+            try? FileManager.default.removeItem(at: source4K30)
+            try? FileManager.default.removeItem(at: source4K15)
+            try? FileManager.default.removeItem(at: audioSource)
+        }
+
+        var bg = BackgroundStyle.default
+        bg.enabled = true
+        bg.padding = 48
+        bg.cornerRadius = 16
+        bg.shadowEnabled = true
+
+        let trims30 = [
+            TrimRegion(startTime: 1.0, endTime: 1.5),
+            TrimRegion(startTime: 2.5, endTime: 3.0),
+        ]
+        let project30 = RecordingProject(
+            sourceVideoURL: source4K30,
+            showsCursor: true,
+            videoDuration: 4.0,
+            videoSize: CGSize(width: 3840, height: 2160),
+            recordingAreaSize: CGSize(width: 3840, height: 2160),
+            trimRegions: trims30,
+            backgroundStyle: bg
+        )
+        let cursorTimeline = SmoothedCursorTimeline(
+            xs: (0...80).map { 0.2 + 0.6 * Double($0) / 80.0 },
+            ys: (0...80).map { 0.3 + 0.4 * Double($0) / 80.0 },
+            sampleInterval: 0.05,
+            duration: 4.0
+        )
+        let zoom = ZoomInterpolator(
+            segments: [ZoomSegment(startTime: 0.3, endTime: 3.5, zoomLevel: 1.6, focusMode: .manual(x: 0.5, y: 0.5))],
+            frameSize: CGSize(width: 3840, height: 2160)
+        )
+        let blur = [
+            RecordingEffectSegment(
+                startTime: 0.0,
+                endTime: 4.0,
+                payload: .blur(BlurEffectPayload(rect: NormalizedRect(x: 0.1, y: 0.1, width: 0.2, height: 0.1), radius: 18))
+            ),
+        ]
+
+        // Warm up VideoToolbox / Metal pipeline
+        do {
+            let warmDest = FileManager.default.temporaryDirectory
+                .appendingPathComponent("capso-bench-p3-warm-\(UUID().uuidString).mp4")
+            defer { try? FileManager.default.removeItem(at: warmDest) }
+            _ = try await CompositorExporter.export(
+                source: source4K30,
+                project: project30,
+                cursorTimeline: cursorTimeline,
+                zoomInterpolator: zoom,
+                blurEffects: blur,
+                destination: warmDest,
+                quality: .web,
+                codec: .h264
+            )
+        }
+
+        // P3-1: Multi-Cut 4K -> 720p (.web) Composited MP4 (3 segments, ~90 frames)
+        do {
+            let dest = FileManager.default.temporaryDirectory
+                .appendingPathComponent("capso-bench-p3-multicut-4k-720p-\(UUID().uuidString).mp4")
+            defer { try? FileManager.default.removeItem(at: dest) }
+
+            let start = clock.now
+            _ = try await CompositorExporter.export(
+                source: source4K30,
+                project: project30,
+                cursorTimeline: cursorTimeline,
+                zoomInterpolator: zoom,
+                blurEffects: blur,
+                destination: dest,
+                quality: .web,
+                codec: .h264
+            )
+            let elapsed = Self.ms(clock.now - start)
+            let dur = try await AVURLAsset(url: dest).load(.duration).seconds
+            #expect(dur > 2.8 && dur < 3.2)
+            emit(String(
+                format: "BENCH_P3_MULTICUT_4K_720P_MP4_MS=%.2f (segments=3, frames~90, ms/f=%.2f, fps=%.1f)",
+                elapsed, elapsed / 90.0, 90.0 / (elapsed / 1000.0)
+            ))
+        }
+
+        // P3-2: Multi-Cut 4K -> 1080p (.social) Composited MP4 (3 segments, ~90 frames)
+        do {
+            let dest = FileManager.default.temporaryDirectory
+                .appendingPathComponent("capso-bench-p3-multicut-4k-1080p-\(UUID().uuidString).mp4")
+            defer { try? FileManager.default.removeItem(at: dest) }
+
+            let start = clock.now
+            _ = try await CompositorExporter.export(
+                source: source4K30,
+                project: project30,
+                cursorTimeline: cursorTimeline,
+                zoomInterpolator: zoom,
+                blurEffects: blur,
+                destination: dest,
+                quality: .social,
+                codec: .h264
+            )
+            let elapsed = Self.ms(clock.now - start)
+            let dur = try await AVURLAsset(url: dest).load(.duration).seconds
+            #expect(dur > 2.8 && dur < 3.2)
+            emit(String(
+                format: "BENCH_P3_MULTICUT_4K_1080P_MP4_MS=%.2f (segments=3, frames~90, ms/f=%.2f, fps=%.1f)",
+                elapsed, elapsed / 90.0, 90.0 / (elapsed / 1000.0)
+            ))
+        }
+
+        // P3-3: Multi-Cut 4K -> 720px (.web) Composited GIF (3 segments, ~45 frames @ 15fps)
+        do {
+            let trims15 = [
+                TrimRegion(startTime: 1.0, endTime: 1.5),
+                TrimRegion(startTime: 2.5, endTime: 3.0),
+            ]
+            let project15 = RecordingProject(
+                sourceVideoURL: source4K15,
+                showsCursor: false,
+                videoDuration: 4.0,
+                videoSize: CGSize(width: 3840, height: 2160),
+                recordingAreaSize: CGSize(width: 3840, height: 2160),
+                trimRegions: trims15,
+                backgroundStyle: bg
+            )
+            let dest = FileManager.default.temporaryDirectory
+                .appendingPathComponent("capso-bench-p3-multicut-4k-gif-\(UUID().uuidString).gif")
+            defer { try? FileManager.default.removeItem(at: dest) }
+
+            let start = clock.now
+            _ = try await CompositorExporter.exportGIF(
+                source: source4K15,
+                project: project15,
+                destination: dest,
+                quality: .web
+            )
+            let elapsed = Self.ms(clock.now - start)
+            let gifSrc = try #require(CGImageSourceCreateWithURL(dest as CFURL, nil))
+            let frames = CGImageSourceGetCount(gifSrc)
+            #expect(frames >= 38)
+            emit(String(
+                format: "BENCH_P3_MULTICUT_4K_WEB_GIF_MS=%.2f (segments=3, frames=%d, ms/f=%.2f, fps=%.1f)",
+                elapsed, frames, elapsed / Double(frames), Double(frames) / (elapsed / 1000.0)
+            ))
+        }
+
+        // P3-4: Editor -> Export Audio Pipeline (10s dual-audio, median of 3):
+        // 4-pass legacy (waveform + norm + silence + export re-norm) vs 1-pass Unified + precomputed handoff
+        do {
+            let tracks = [
+                AudioTrackMix(id: 0, label: "System Audio"),
+                AudioTrackMix(id: 1, label: "Microphone"),
+            ]
+
+            // Warmup OS file cache & AudioToolbox AAC decoder/encoder
+            _ = try await UnifiedAudioAnalyzer.analyze(
+                url: audioSource,
+                options: UnifiedAudioAnalysisOptions(
+                    audioTracks: tracks,
+                    waveformBucketCount: 240,
+                    includeWaveform: true,
+                    includeNormalization: true,
+                    includeSilence: true,
+                    includeRMSEnvelope: false
+                )
+            )
+
+            var beforeRuns: [Double] = []
+            var afterRuns: [Double] = []
+            var analysisOnlyBeforeRuns: [Double] = []
+            var analysisOnlyAfterRuns: [Double] = []
+
+            for iter in 0..<3 {
+                let destBefore = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("capso-bench-p3-audio-before-\(iter)-\(UUID().uuidString).mp4")
+                let destAfter = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("capso-bench-p3-audio-after-\(iter)-\(UUID().uuidString).mp4")
+                defer {
+                    try? FileManager.default.removeItem(at: destBefore)
+                    try? FileManager.default.removeItem(at: destAfter)
+                }
+
+                // Legacy 4-pass flow: waveform + normalize + silence + export re-normalize
+                let beforeStart = clock.now
+                let wfBefore = try await AudioWaveformExtractor.extract(from: audioSource, bucketCount: 240)
+                let normBefore = try await AudioNormalizer.analyze(url: audioSource, audioTracks: tracks)
+                let silBefore = try await SilenceDetector.detectSilences(in: audioSource, audioTracks: tracks)
+                let analysisBeforeMs = Self.ms(clock.now - beforeStart)
+                _ = try await VideoExporter.export(
+                    source: audioSource,
+                    options: ExportOptions(
+                        format: .mp4,
+                        quality: .maximum,
+                        destination: destBefore,
+                        audioMix: tracks,
+                        normalizeAudio: true,
+                        precomputedNormalizationPlan: nil
+                    )
+                )
+                let totalBeforeMs = Self.ms(clock.now - beforeStart)
+
+                // Single-pass Editor -> Export flow: UnifiedAudioAnalyzer (1 pass) + store cache + precomputed handoff
+                let store = AudioAnalysisStore()
+                let afterStart = clock.now
+                let unified = try await UnifiedAudioAnalyzer.analyze(
+                    url: audioSource,
+                    options: UnifiedAudioAnalysisOptions(
+                        audioTracks: tracks,
+                        waveformBucketCount: 240,
+                        keptRanges: nil,
+                        silenceConfig: .default,
+                        includeWaveform: true,
+                        includeNormalization: true,
+                        includeSilence: true,
+                        includeRMSEnvelope: false
+                    )
+                )
+                await store.cacheNormalizationPlan(unified.normalizationPlan, for: audioSource, audioTracks: tracks)
+                let analysisAfterMs = Self.ms(clock.now - afterStart)
+                let cachedPlan = await store.cachedNormalizationPlan(for: audioSource, audioTracks: tracks)
+                _ = try await VideoExporter.export(
+                    source: audioSource,
+                    options: ExportOptions(
+                        format: .mp4,
+                        quality: .maximum,
+                        destination: destAfter,
+                        audioMix: tracks,
+                        normalizeAudio: true,
+                        precomputedNormalizationPlan: cachedPlan
+                    )
+                )
+                let totalAfterMs = Self.ms(clock.now - afterStart)
+
+                #expect(wfBefore.bucketCount == unified.waveform.bucketCount)
+                #expect(abs(normBefore.gainDecibels - unified.normalizationPlan.gainDecibels) < 0.05)
+                #expect(silBefore.count == unified.silenceRegions.count)
+                #expect(cachedPlan == unified.normalizationPlan)
+
+                beforeRuns.append(totalBeforeMs)
+                afterRuns.append(totalAfterMs)
+                analysisOnlyBeforeRuns.append(analysisBeforeMs)
+                analysisOnlyAfterRuns.append(analysisAfterMs)
+            }
+
+            let medBefore = beforeRuns.sorted()[1]
+            let medAfter = afterRuns.sorted()[1]
+            let medAnaBefore = analysisOnlyBeforeRuns.sorted()[1]
+            let medAnaAfter = analysisOnlyAfterRuns.sorted()[1]
+            emit(String(
+                format: "BENCH_P3_EDITOR_AUDIO_ANALYSIS_10S_MS: 3pass=%.2f vs 1pass=%.2f -> %.2fx",
+                medAnaBefore, medAnaAfter, medAnaBefore / max(0.001, medAnaAfter)
+            ))
+            emit(String(
+                format: "BENCH_P3_EDITOR_EXPORT_AUDIO_10S_MS: 4pass=%.2f vs 1pass=%.2f -> %.2fx",
+                medBefore, medAfter, medBefore / max(0.001, medAfter)
+            ))
+        }
+
+        print("=== PHASE 3 BENCHMARK RESULTS ===")
+        for line in report {
+            print(line)
+        }
+        print("=================================")
     }
 
     @Test("Vectorized soft-knee audio limiter matches AudioGainLimiter.processSample bit-for-bit")
