@@ -123,6 +123,17 @@ public enum HTMLMotionValidator: Sendable {
     private static let descTagName: [UInt8] = Array("desc".utf8)
     private static let foreignObjectTagName: [UInt8] = Array("foreignobject".utf8)
     private static let annotationXMLTagName: [UInt8] = Array("annotation-xml".utf8)
+    private static let miTagName: [UInt8] = Array("mi".utf8)
+    private static let moTagName: [UInt8] = Array("mo".utf8)
+    private static let mnTagName: [UInt8] = Array("mn".utf8)
+    private static let msTagName: [UInt8] = Array("ms".utf8)
+    private static let mtextTagName: [UInt8] = Array("mtext".utf8)
+    private static let fontTagName: [UInt8] = Array("font".utf8)
+    private static let pTagName: [UInt8] = Array("p".utf8)
+    private static let brTagName: [UInt8] = Array("br".utf8)
+    private static let attrColor: [UInt8] = Array("color".utf8)
+    private static let attrFace: [UInt8] = Array("face".utf8)
+    private static let attrSize: [UInt8] = Array("size".utf8)
     private static let textareaTagName: [UInt8] = Array("textarea".utf8)
     private static let textareaCloseNeedle: [UInt8] = Array("</textarea".utf8)
     private static let titleTagName: [UInt8] = Array("title".utf8)
@@ -198,10 +209,22 @@ public enum HTMLMotionValidator: Sendable {
 
     // MARK: - Unified HTML5-Aware Single-Pass Scanner
 
+    private enum IntegrationKind: UInt8, Equatable {
+        case svgTitle
+        case svgDesc
+        case svgForeignObject
+        case mathAnnotationXML
+        case mathMI
+        case mathMO
+        case mathMN
+        case mathMS
+        case mathMText
+    }
+
     private enum HTMLNamespace: Equatable {
         case svg
         case math
-        case htmlIntegration
+        case htmlIntegration(kind: IntegrationKind, htmlNesting: Int)
     }
 
     private static func scanDocument(
@@ -225,12 +248,46 @@ public enum HTMLMotionValidator: Sendable {
         depth: Int,
         into violations: inout [HTMLMotionValidationViolation]
     ) {
-        // Lightweight WHATWG HTML5 foreign-content / HTML-integration-point stack:
+        // WHATWG HTML5 foreign-content / integration-point stack with O(1) namespace depth counters:
         // - Empty stack or `.htmlIntegration` top => HTML namespace (RCDATA/RAWTEXT rules apply).
-        // - `.svg` or `.math` top => foreign content (self-closing `/>` honored; `<title>`/`<textarea>`
-        //   are NOT RCDATA; `<svg><title>`, `<svg><desc>`, `<svg><foreignObject>`, and
-        //   `<math><annotation-xml>` open HTML integration points).
+        // - `.svg` or `.math` top => foreign content (true `/>` self-closing honored; `<title>`/`<textarea>`
+        //   are NOT RCDATA; SVG `<title>`/`<desc>`/`<foreignObject>`, MathML `<mi>`/`<mo>`/`<mn>`/`<ms>`/`<mtext>`,
+        //   and MathML `<annotation-xml encoding="text/html|application/xhtml+xml">` open integration points).
         var nsStack: [HTMLNamespace] = []
+        var svgDepth = 0
+        var mathDepth = 0
+        var scannedForeignStyleCSSUntil = sliceStart
+
+        @inline(__always)
+        func popForeignTop() {
+            while let last = nsStack.last {
+                switch last {
+                case .svg:
+                    nsStack.removeLast()
+                    svgDepth -= 1
+                case .math:
+                    nsStack.removeLast()
+                    mathDepth -= 1
+                case .htmlIntegration:
+                    return
+                }
+            }
+        }
+
+        @inline(__always)
+        func popThrough(_ target: HTMLNamespace) {
+            while let last = nsStack.popLast() {
+                switch last {
+                case .svg: svgDepth -= 1
+                case .math: mathDepth -= 1
+                case .htmlIntegration: break
+                }
+                if last == target {
+                    return
+                }
+            }
+        }
+
         var i = sliceStart
         while i < sliceEnd {
             guard buf[i] == 0x3C else { // '<'
@@ -278,7 +335,7 @@ public enum HTMLMotionValidator: Sendable {
                 continue
             }
 
-            // 2. End tag: `</[A-Za-z]...>` — update foreign-content / HTML-integration stack.
+            // 2. End tag: `</[A-Za-z]...>` — update foreign-content / HTML-integration stack in O(1) amortized time.
             if i + 2 < sliceEnd && buf[i + 1] == 0x2F && isASCIIAlpha(buf[i + 2]) {
                 let nameStart = i + 2
                 var nameEnd = nameStart + 1
@@ -291,25 +348,35 @@ public enum HTMLMotionValidator: Sendable {
                 }
                 let nameLen = nameEnd - nameStart
                 if !nsStack.isEmpty {
-                    if nameLen == svgTagName.count
+                    let inForeign = (nsStack.last == .svg || nsStack.last == .math)
+                    if svgDepth > 0
+                        && nameLen == svgTagName.count
                         && matchesASCIICaseInsensitive(buf, at: nameStart, needle: svgTagName)
                     {
-                        if let idx = nsStack.lastIndex(of: .svg) {
-                            nsStack.removeSubrange(idx...)
-                        }
-                    } else if nameLen == mathTagName.count
+                        popThrough(.svg)
+                    } else if mathDepth > 0
+                        && nameLen == mathTagName.count
                         && matchesASCIICaseInsensitive(buf, at: nameStart, needle: mathTagName)
                     {
-                        if let idx = nsStack.lastIndex(of: .math) {
-                            nsStack.removeSubrange(idx...)
-                        }
-                    } else if nsStack.last == .htmlIntegration,
-                              isHTMLIntegrationPointTag(buf, nameStart: nameStart, nameLen: nameLen)
+                        popThrough(.math)
+                    } else if inForeign
+                        && ((nameLen == pTagName.count && matchesASCIICaseInsensitive(buf, at: nameStart, needle: pTagName))
+                            || (nameLen == brTagName.count && matchesASCIICaseInsensitive(buf, at: nameStart, needle: brTagName)))
                     {
-                        nsStack.removeLast()
+                        // WHATWG §13.2.6.5: `</p>` and `</br>` in foreign content break out to HTML.
+                        popForeignTop()
+                    } else if case .htmlIntegration(let kind, let nesting) = nsStack.last,
+                              let matchedKind = integrationKind(for: buf, nameStart: nameStart, nameLen: nameLen),
+                              matchedKind == kind
+                    {
+                        if nesting > 0 {
+                            nsStack[nsStack.count - 1] = .htmlIntegration(kind: kind, htmlNesting: nesting - 1)
+                        } else {
+                            nsStack.removeLast()
+                        }
                     }
                 }
-                let endTagClose = parseOpenTagAttributes(buf, from: nameEnd, end: sliceEnd) { _, _, _, _, _ in }
+                let endTagClose = parseOpenTagAttributes(buf, from: nameEnd, end: sliceEnd) { _, _, _, _, _ in }.tagEnd
                 i = endTagClose < sliceEnd ? (endTagClose + 1) : sliceEnd
                 continue
             }
@@ -334,11 +401,9 @@ public enum HTMLMotionValidator: Sendable {
             let tagNameLen = tagNameEnd - tagNameStart
             var inForeignContent = (nsStack.last == .svg || nsStack.last == .math)
 
-            // WHATWG §13.2.6.5: HTML breakout tags in foreign content exit back to HTML namespace.
+            // WHATWG §13.2.6.5: unconditional HTML breakout start tags exit foreign content.
             if inForeignContent && isForeignContentBreakoutTag(buf, nameStart: tagNameStart, nameLen: tagNameLen) {
-                while let last = nsStack.last, last == .svg || last == .math {
-                    nsStack.removeLast()
-                }
+                popForeignTop()
                 inForeignContent = false
             }
 
@@ -348,6 +413,9 @@ public enum HTMLMotionValidator: Sendable {
                 && matchesASCIICaseInsensitive(buf, at: tagNameStart, needle: styleTagName)
             let isMeta = !isScript && !isStyle && tagNameLen == metaTagName.count
                 && matchesASCIICaseInsensitive(buf, at: tagNameStart, needle: metaTagName)
+            let isForeignFont = inForeignContent
+                && tagNameLen == fontTagName.count
+                && matchesASCIICaseInsensitive(buf, at: tagNameStart, needle: fontTagName)
 
             var inertHTMLCloseNeedle: [UInt8]? = nil
             if !inForeignContent && !isScript && !isStyle && !isMeta {
@@ -385,28 +453,38 @@ public enum HTMLMotionValidator: Sendable {
             var scriptTypeIsJSON = false
             var isMetaRefresh = false
             var metaContentRanges: [(start: Int, end: Int)] = []
+            var encodingAttrCount = 0
             var annotationXMLIsHTMLIntegration = false
-            let isAnnotationXML = inForeignContent && nsStack.last == .math
+            var fontTriggersBreakout = false
+            let isMathAnnotationXML = inForeignContent && nsStack.last == .math
                 && tagNameLen == annotationXMLTagName.count
                 && matchesASCIICaseInsensitive(buf, at: tagNameStart, needle: annotationXMLTagName)
 
-            let tagEnd = parseOpenTagAttributes(buf, from: tagNameEnd, end: sliceEnd) { nameStart, nameEnd, valStart, valEnd, hasValue in
+            let parsedTag = parseOpenTagAttributes(buf, from: tagNameEnd, end: sliceEnd) { nameStart, nameEnd, valStart, valEnd, hasValue in
                 let nameLen = nameEnd - nameStart
 
-                if isAnnotationXML,
-                   hasValue,
+                if isForeignFont {
+                    if (nameLen == attrColor.count && matchesASCIICaseInsensitive(buf, at: nameStart, needle: attrColor))
+                        || (nameLen == attrFace.count && matchesASCIICaseInsensitive(buf, at: nameStart, needle: attrFace))
+                        || (nameLen == attrSize.count && matchesASCIICaseInsensitive(buf, at: nameStart, needle: attrSize))
+                    {
+                        fontTriggersBreakout = true
+                    }
+                }
+
+                if isMathAnnotationXML,
                    nameLen == attrEncoding.count,
                    matchesASCIICaseInsensitive(buf, at: nameStart, needle: attrEncoding)
                 {
-                    var eStart = valStart
-                    var eEnd = valEnd
-                    while eStart < eEnd && isASCIIWhitespace(buf[eStart]) { eStart += 1 }
-                    while eEnd > eStart && isASCIIWhitespace(buf[eEnd - 1]) { eEnd -= 1 }
-                    let eLen = eEnd - eStart
-                    if (eLen == textHTMLValue.count && matchesASCIICaseInsensitive(buf, at: eStart, needle: textHTMLValue))
-                        || (eLen == appXHTMLValue.count && matchesASCIICaseInsensitive(buf, at: eStart, needle: appXHTMLValue))
-                    {
-                        annotationXMLIsHTMLIntegration = true
+                    encodingAttrCount += 1
+                    // WHATWG HTML5: first `encoding` attribute wins; exact ASCII case-insensitive match
+                    // after HTML entity decoding with NO whitespace trimming.
+                    if encodingAttrCount == 1 && hasValue {
+                        let decoded = decodeEntitiesIfNeeded(buf, start: valStart, end: valEnd)
+                        let lowered = decoded.lowercased()
+                        if lowered == "text/html" || lowered == "application/xhtml+xml" {
+                            annotationXMLIsHTMLIntegration = true
+                        }
                     }
                 }
 
@@ -487,6 +565,15 @@ public enum HTMLMotionValidator: Sendable {
                 }
             }
 
+            let tagEnd = parsedTag.tagEnd
+            let isSelfClosing = parsedTag.isSelfClosing
+
+            // WHATWG §13.2.6.5: `<font>` with `color`, `face`, or `size` breaks out of foreign content.
+            if fontTriggersBreakout {
+                popForeignTop()
+                inForeignContent = false
+            }
+
             // 4. Check EVERY `<meta http-equiv="refresh" content="...">` attribute collected from this tag.
             if isMeta && isMetaRefresh {
                 for contentRange in metaContentRanges where contentRange.end > contentRange.start {
@@ -509,32 +596,50 @@ public enum HTMLMotionValidator: Sendable {
 
             guard tagEnd < sliceEnd else { break }
 
-            let isSelfClosing = tagEnd > tagNameEnd && buf[tagEnd - 1] == 0x2F
-
-            // 5. Update namespace stack for `<svg>`, `<math>`, and foreign-content HTML integration points.
-            if !isSelfClosing {
-                if tagNameLen == svgTagName.count
-                    && matchesASCIICaseInsensitive(buf, at: tagNameStart, needle: svgTagName)
-                {
-                    nsStack.append(.svg)
-                    i = tagEnd + 1
-                    continue
-                }
-                if tagNameLen == mathTagName.count
-                    && matchesASCIICaseInsensitive(buf, at: tagNameStart, needle: mathTagName)
-                {
-                    nsStack.append(.math)
-                    i = tagEnd + 1
-                    continue
-                }
-                if inForeignContent {
-                    if nsStack.last == .svg && isSVGHTMLIntegrationPointTag(buf, nameStart: tagNameStart, nameLen: tagNameLen) {
-                        nsStack.append(.htmlIntegration)
+            // 5. Update namespace stack for `<svg>`, `<math>`, foreign integration points, and nested same-name HTML tags.
+            if !inForeignContent {
+                if !isSelfClosing {
+                    if tagNameLen == svgTagName.count
+                        && matchesASCIICaseInsensitive(buf, at: tagNameStart, needle: svgTagName)
+                    {
+                        nsStack.append(.svg)
+                        svgDepth += 1
                         i = tagEnd + 1
                         continue
                     }
-                    if isAnnotationXML && annotationXMLIsHTMLIntegration {
-                        nsStack.append(.htmlIntegration)
+                    if tagNameLen == mathTagName.count
+                        && matchesASCIICaseInsensitive(buf, at: tagNameStart, needle: mathTagName)
+                    {
+                        nsStack.append(.math)
+                        mathDepth += 1
+                        i = tagEnd + 1
+                        continue
+                    }
+                    // Track same-name HTML elements nested inside an integration point (e.g. `<svg><desc><desc></desc>`).
+                    if case .htmlIntegration(let kind, let nesting) = nsStack.last,
+                       let matchedKind = integrationKind(for: buf, nameStart: tagNameStart, nameLen: tagNameLen),
+                       matchedKind == kind,
+                       inertHTMLCloseNeedle == nil
+                    {
+                        nsStack[nsStack.count - 1] = .htmlIntegration(kind: kind, htmlNesting: nesting + 1)
+                    }
+                }
+            } else if !isSelfClosing {
+                if nsStack.last == .svg,
+                   let kind = svgIntegrationKind(buf, nameStart: tagNameStart, nameLen: tagNameLen)
+                {
+                    nsStack.append(.htmlIntegration(kind: kind, htmlNesting: 0))
+                    i = tagEnd + 1
+                    continue
+                }
+                if nsStack.last == .math {
+                    if isMathAnnotationXML && annotationXMLIsHTMLIntegration {
+                        nsStack.append(.htmlIntegration(kind: .mathAnnotationXML, htmlNesting: 0))
+                        i = tagEnd + 1
+                        continue
+                    }
+                    if let kind = mathTextIntegrationKind(buf, nameStart: tagNameStart, nameLen: tagNameLen) {
+                        nsStack.append(.htmlIntegration(kind: kind, htmlNesting: 0))
                         i = tagEnd + 1
                         continue
                     }
@@ -553,7 +658,7 @@ public enum HTMLMotionValidator: Sendable {
                     bodyEnd = close.closeStart
                     i = close.afterClose
                 } else {
-                    // Unclosed `<script>`: HTML5 treats the remainder of the document as script rawtext.
+                    // Unclosed `<script>`: HTML5 treats the remainder of the slice as script rawtext.
                     bodyEnd = sliceEnd
                     i = sliceEnd
                 }
@@ -567,17 +672,37 @@ public enum HTMLMotionValidator: Sendable {
                     continue
                 }
                 let bodyStart = tagEnd + 1
-                let bodyEnd: Int
-                if let close = findRawtextClose(buf, from: bodyStart, end: sliceEnd, closeNeedle: styleCloseNeedle) {
-                    bodyEnd = close.closeStart
-                    i = close.afterClose
+                if inForeignContent {
+                    // In SVG/MathML foreign content, `<style>` remains in HTML5 Data state (not RAWTEXT),
+                    // so inner breakout tags like `<img src=...>` still execute in WebKit; scan CSS AND
+                    // continue tokenizing from `tagEnd + 1`. Guard with `scannedForeignStyleCSSUntil`
+                    // so nested/unclosed foreign `<style>` tags stay strictly O(N).
+                    if bodyStart >= scannedForeignStyleCSSUntil {
+                        let bodyEnd: Int
+                        if let close = findRawtextClose(buf, from: bodyStart, end: sliceEnd, closeNeedle: styleCloseNeedle) {
+                            bodyEnd = close.closeStart
+                            scannedForeignStyleCSSUntil = close.afterClose
+                        } else {
+                            bodyEnd = sliceEnd
+                            scannedForeignStyleCSSUntil = sliceEnd
+                        }
+                        if bodyEnd > bodyStart {
+                            scanCSSRawtextSlice(buf, start: bodyStart, end: bodyEnd, into: &violations)
+                        }
+                    }
+                    i = tagEnd + 1
                 } else {
-                    // Unclosed `<style>`: HTML5 treats the remainder of the document as style rawtext.
-                    bodyEnd = sliceEnd
-                    i = sliceEnd
-                }
-                if bodyEnd > bodyStart {
-                    scanCSSRawtextSlice(buf, start: bodyStart, end: bodyEnd, into: &violations)
+                    let bodyEnd: Int
+                    if let close = findRawtextClose(buf, from: bodyStart, end: sliceEnd, closeNeedle: styleCloseNeedle) {
+                        bodyEnd = close.closeStart
+                        i = close.afterClose
+                    } else {
+                        bodyEnd = sliceEnd
+                        i = sliceEnd
+                    }
+                    if bodyEnd > bodyStart {
+                        scanCSSRawtextSlice(buf, start: bodyStart, end: bodyEnd, into: &violations)
+                    }
                 }
             } else if let closeNeedle = inertHTMLCloseNeedle {
                 // HTML-namespace RCDATA (`<textarea>`, `<title>`) and inert RAWTEXT (`<iframe>`,
@@ -599,41 +724,69 @@ public enum HTMLMotionValidator: Sendable {
     }
 
     @inline(__always)
-    private static func isSVGHTMLIntegrationPointTag(
+    private static func svgIntegrationKind(
         _ buf: UnsafeBufferPointer<UInt8>,
         nameStart: Int,
         nameLen: Int
-    ) -> Bool {
+    ) -> IntegrationKind? {
         switch nameLen {
         case 4:
-            return matchesASCIICaseInsensitive(buf, at: nameStart, needle: descTagName)
+            return matchesASCIICaseInsensitive(buf, at: nameStart, needle: descTagName) ? .svgDesc : nil
         case 5:
-            return matchesASCIICaseInsensitive(buf, at: nameStart, needle: titleTagName)
+            return matchesASCIICaseInsensitive(buf, at: nameStart, needle: titleTagName) ? .svgTitle : nil
         case 13:
-            return matchesASCIICaseInsensitive(buf, at: nameStart, needle: foreignObjectTagName)
+            return matchesASCIICaseInsensitive(buf, at: nameStart, needle: foreignObjectTagName) ? .svgForeignObject : nil
         default:
-            return false
+            return nil
         }
     }
 
     @inline(__always)
-    private static func isHTMLIntegrationPointTag(
+    private static func mathTextIntegrationKind(
         _ buf: UnsafeBufferPointer<UInt8>,
         nameStart: Int,
         nameLen: Int
-    ) -> Bool {
-        if isSVGHTMLIntegrationPointTag(buf, nameStart: nameStart, nameLen: nameLen) {
-            return true
+    ) -> IntegrationKind? {
+        switch nameLen {
+        case 2:
+            if matchesASCIICaseInsensitive(buf, at: nameStart, needle: miTagName) { return .mathMI }
+            if matchesASCIICaseInsensitive(buf, at: nameStart, needle: moTagName) { return .mathMO }
+            if matchesASCIICaseInsensitive(buf, at: nameStart, needle: mnTagName) { return .mathMN }
+            if matchesASCIICaseInsensitive(buf, at: nameStart, needle: msTagName) { return .mathMS }
+            return nil
+        case 5:
+            return matchesASCIICaseInsensitive(buf, at: nameStart, needle: mtextTagName) ? .mathMText : nil
+        default:
+            return nil
         }
-        return nameLen == annotationXMLTagName.count
-            && matchesASCIICaseInsensitive(buf, at: nameStart, needle: annotationXMLTagName)
     }
 
-    /// WHATWG HTML5 §13.2.6.5 start-tag names that break out of SVG/MathML foreign content.
+    @inline(__always)
+    private static func integrationKind(
+        for buf: UnsafeBufferPointer<UInt8>,
+        nameStart: Int,
+        nameLen: Int
+    ) -> IntegrationKind? {
+        if let svg = svgIntegrationKind(buf, nameStart: nameStart, nameLen: nameLen) {
+            return svg
+        }
+        if let math = mathTextIntegrationKind(buf, nameStart: nameStart, nameLen: nameLen) {
+            return math
+        }
+        if nameLen == annotationXMLTagName.count
+            && matchesASCIICaseInsensitive(buf, at: nameStart, needle: annotationXMLTagName)
+        {
+            return .mathAnnotationXML
+        }
+        return nil
+    }
+
+    /// WHATWG HTML5 §13.2.6.5 unconditional start-tag names that break out of SVG/MathML foreign content
+    /// (excluding `<font>`, which breaks out conditionally on `color`/`face`/`size`, and excluding `<main>`).
     private static let foreignBreakoutTags: Set<String> = [
         "b", "big", "blockquote", "body", "br", "center", "code", "dd", "div", "dl", "dt",
         "em", "embed", "h1", "h2", "h3", "h4", "h5", "h6", "head", "hr", "i", "img", "li",
-        "listing", "main", "menu", "meta", "nobr", "ol", "p", "pre", "ruby", "s", "small",
+        "listing", "menu", "meta", "nobr", "ol", "p", "pre", "ruby", "s", "small",
         "span", "strong", "strike", "sub", "sup", "table", "tt", "u", "ul", "var"
     ]
 
@@ -1033,7 +1186,8 @@ public enum HTMLMotionValidator: Sendable {
 
     /// Parses attributes inside an HTML open or end tag starting right after the tag name up to its
     /// closing `>` (respecting single- and double-quoted attribute values and reporting valueless attributes).
-    /// Returns the index of the closing `>` byte, or `end` if the tag is unclosed.
+    /// Returns `(tagEnd, isSelfClosing)` where `isSelfClosing` is true ONLY when `/` appears immediately
+    /// before `>` outside any attribute name or value (WHATWG HTML5 §13.2.5.40).
     private static func parseOpenTagAttributes(
         _ buf: UnsafeBufferPointer<UInt8>,
         from start: Int,
@@ -1045,18 +1199,33 @@ public enum HTMLMotionValidator: Sendable {
             _ valEnd: Int,
             _ hasValue: Bool
         ) -> Void
-    ) -> Int {
+    ) -> (tagEnd: Int, isSelfClosing: Bool) {
         var pos = start
         while pos < end {
-            while pos < end && (isASCIIWhitespace(buf[pos]) || buf[pos] == 0x2F) {
-                pos += 1
+            while pos < end {
+                let b = buf[pos]
+                if isASCIIWhitespace(b) {
+                    pos += 1
+                    continue
+                }
+                if b == 0x2F { // '/'
+                    if pos + 1 < end && buf[pos + 1] == 0x3E { // `/>` outside attribute name/value
+                        return (pos + 1, true)
+                    }
+                    pos += 1
+                    continue
+                }
+                break
             }
-            guard pos < end else { return end }
+            guard pos < end else { return (end, false) }
             if buf[pos] == 0x3E { // '>'
-                return pos
+                return (pos, false)
             }
 
             let attrNameStart = pos
+            if pos < end && buf[pos] == 0x3D { // WHATWG §13.2.5.32: leading '=' starts attribute name
+                pos += 1
+            }
             while pos < end
                 && !isASCIIWhitespace(buf[pos])
                 && buf[pos] != 0x3D // '='
@@ -1112,7 +1281,7 @@ public enum HTMLMotionValidator: Sendable {
                 onAttribute(attrNameStart, attrNameEnd, attrNameEnd, attrNameEnd, false)
             }
         }
-        return end
+        return (end, false)
     }
 
     /// Finds an HTML5 rawtext end tag (`</script` or `</style` followed by `>`, `/`, or ASCII whitespace),
@@ -1135,7 +1304,7 @@ public enum HTMLMotionValidator: Sendable {
                     return (p, delimPos + 1)
                 }
                 if delim == 0x2F || isASCIIWhitespace(delim) { // '/' or ASCII whitespace
-                    let tagEnd = parseOpenTagAttributes(buf, from: delimPos, end: end) { _, _, _, _, _ in }
+                    let tagEnd = parseOpenTagAttributes(buf, from: delimPos, end: end) { _, _, _, _, _ in }.tagEnd
                     if tagEnd < end {
                         return (p, tagEnd + 1)
                     }

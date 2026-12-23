@@ -1848,6 +1848,24 @@ struct MotionKitTests {
             ("Unclosed comment inside noembed", #"<noembed><!--</noembed><img src="https://evil.com/x.png">"#),
             ("Unclosed comment inside noframes", #"<noframes><!--</noframes><script>fetch("https://evil.com")</script>"#),
             ("Unclosed comment inside noscript", #"<noscript><!--</noscript><img src="https://evil.com/x.png">"#),
+            // NEON6-1: unquoted attribute ending in `/` is NOT self-closing.
+            ("NEON6-1: unquoted / on svg", #"<svg x=/><title><img src="https://evil.com/a.png"></title></svg>"#),
+            ("NEON6-1: unquoted / on svg script", #"<svg><script x=/>fetch("https://evil.com")</script></svg>"#),
+            ("NEON6-1: unquoted / on svg style", #"<svg><style x=/>body{background:url("https://evil.com/a.png")}</style></svg>"#),
+            // NEON6-2: WHATWG §13.2.4 / §13.2.6 foreign-content & integration-point exact rules.
+            ("NEON6-2 #1a: main is NOT breakout in svg", #"<svg><main><title><img src="https://evil.com/a.png"></title></main></svg>"#),
+            ("NEON6-2 #1b: font with color breaks out of svg", #"<svg><font color="x"><textarea><!--</textarea><script>fetch("https://evil.com")</script>"#),
+            ("NEON6-2 #1c: closing </p> breaks out of svg", #"<svg></p><textarea><!--</textarea><script>fetch("https://evil.com")</script></svg>"#),
+            ("NEON6-2 #1d: closing </br> breaks out of svg", #"<svg></br><textarea><!--</textarea><script>fetch("https://evil.com")</script></svg>"#),
+            ("NEON6-2 #2: MathML mtext integration point", #"<math><mtext><textarea><!--</textarea><script>fetch("https://evil.com")</script></mtext></math>"#),
+            ("NEON6-2 #3a: math inside svg stays svg", #"<svg><math><title><textarea><!--</textarea><script>fetch("https://evil.com")</script></title></math></svg>"#),
+            ("NEON6-2 #3b: annotation-xml inside svg->math stays svg", #"<svg><math><annotation-xml encoding="text/html"><title><img src="https://evil.com/a.png"></title></annotation-xml></math></svg>"#),
+            ("NEON6-2 #4a: mismatched </title> inside foreignObject", #"<svg><foreignObject></title><textarea><!--</textarea><script>fetch("https://evil.com")</script></foreignObject></svg>"#),
+            ("NEON6-2 #4b: nested HTML desc inside svg desc", #"<svg><desc><desc></desc><textarea><!--</textarea><script>fetch("https://evil.com")</script></desc></svg>"#),
+            ("NEON6-2 #5a: entity-encoded annotation-xml encoding", #"<math><annotation-xml encoding="text&#x2f;html"><textarea><!--</textarea><script>fetch("https://evil.com")</script></annotation-xml></math>"#),
+            ("NEON6-2 #5b: untrimmed annotation-xml encoding is not HTML integration", #"<math><annotation-xml encoding=" text/html "><title><img src="https://evil.com/a.png"></title></annotation-xml></math>"#),
+            ("NEON6-2 #5c: duplicate encoding first wins", #"<math><annotation-xml encoding="other" encoding="text/html"><title><img src="https://evil.com/a.png"></title></annotation-xml></math>"#),
+            ("SVG style data-state breakout img", #"<svg><style><img src="https://evil.com/a.png"></style></svg>"#),
         ]
 
         for (label, html) in payloads {
@@ -1855,7 +1873,18 @@ struct MotionKitTests {
             #expect(!found.isEmpty, "Expected violation for \(label)")
         }
 
-        // O(N) guard: 20,000 unclosed `<title>` tags (HTML) & 5,000 self-closing `<title/>` tags (SVG) run linearly.
+        // MathML text integration inert HTML RCDATA must NOT false-positive (Astra Cycle 6 #3).
+        #expect(HTMLMotionValidator.violations(in: #"<math><mtext><textarea readonly><script>fetch('/demo')</script></textarea></mtext></math>"#).isEmpty)
+        #expect(HTMLMotionValidator.violations(in: #"<math><annotation-xml encoding="text&#x2f;html"><textarea readonly><script>fetch('/demo')</script></textarea></annotation-xml></math>"#).isEmpty)
+        // WHATWG §13.2.5.32: leading '=' starts an attribute name, so `<svg =/>` IS self-closing while `<svg ==/>` is NOT.
+        #expect(HTMLMotionValidator.violations(in: #"<svg =/><textarea readonly><script>fetch('/demo')</script></textarea>"#).isEmpty)
+        #expect(!HTMLMotionValidator.violations(in: #"<svg ==/><title><img src="https://evil.com/a.png"></title></svg>"#).isEmpty)
+
+        // O(N) guard: unmatched namespace end tags, nested foreign `<style>`, & unclosed tags complete linearly.
+        let pathologicalUnmatched = String(repeating: "<math><mtext>", count: 4_000) + String(repeating: "</svg>", count: 4_000)
+        #expect(HTMLMotionValidator.violations(in: pathologicalUnmatched).isEmpty)
+        let pathologicalForeignStyle = "<svg>" + String(repeating: "<style>", count: 4_000) + "</svg>"
+        #expect(HTMLMotionValidator.violations(in: pathologicalForeignStyle).isEmpty)
         let pathologicalHTML = String(repeating: "<title>", count: 20_000)
         #expect(HTMLMotionValidator.violations(in: pathologicalHTML).isEmpty)
         let pathologicalSVG = "<svg>" + String(repeating: "<title/>", count: 5_000) + #"<img src="https://evil.com/end.png"></svg>"#
