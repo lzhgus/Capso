@@ -1224,4 +1224,28 @@ struct AppSettingsTests {
         #expect(settings.recordingFPS == 60)
         #expect(settings.showMagnifier == false)
     }
+
+    @Test("Distinct UserDefaults handles for the same suite stay coherent across AppSettings caches")
+    func distinctHandlesForSameSuiteStayCoherent() throws {
+        let suite = "test.cache.sameSuite.\(UUID().uuidString)"
+        let handleA = try #require(UserDefaults(suiteName: suite))
+        let handleB = try #require(UserDefaults(suiteName: suite))
+        defer { handleA.removePersistentDomain(forName: suite) }
+
+        let settingsA = AppSettings(defaults: handleA)
+        let settingsB = AppSettings(defaults: handleB)
+
+        // Prime both caches.
+        let cinema = CapturePreset.aspectRatio(width: 7, height: 3, name: "Cinema")
+        settingsA.capturePreset = cinema
+        settingsA.recordingFPS = 60
+        #expect(settingsB.capturePreset == cinema)
+        #expect(settingsB.recordingFPS == 60)
+
+        // Mutate through handle A and verify handle B sees the update immediately.
+        settingsA.capturePreset = .freeform
+        settingsA.recordingFPS = 30
+        #expect(settingsB.capturePreset == .freeform)
+        #expect(settingsB.recordingFPS == 30)
+    }
 }

@@ -363,8 +363,9 @@ public final class AppSettings: @unchecked Sendable {
     /// Notification-invalidated in-memory snapshot cache covering hot primitive
     /// (`Bool`/`Int`/`Double`/`String`/`URL`) and JSON-encoded `Codable`
     /// preferences. Guarded by `OSAllocatedUnfairLock` and automatically cleared
-    /// on local writes and `UserDefaults.didChangeNotification` scoped to this
-    /// specific `defaults` instance (so isolated test suites never cross-contaminate).
+    /// on local writes and any `UserDefaults.didChangeNotification` (`object: nil`)
+    /// so distinct `UserDefaults(suiteName:)` handles pointing at the same suite
+    /// never observe stale cached values.
     private struct CachedOptional<Value: Sendable>: Sendable {
         let value: Value?
     }
@@ -1609,9 +1610,13 @@ public final class AppSettings: @unchecked Sendable {
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         let cache = self.cache
+        // Observe with `object: nil` because two `UserDefaults(suiteName:)` handles
+        // targeting the same suite are distinct NSObject instances; invalidating on any
+        // `UserDefaults.didChangeNotification` keeps multi-handle same-suite reads coherent
+        // while never leaking values across suites (each instance only reads `self.defaults`).
         self.defaultsChangeObserver = NotificationCenter.default.addObserver(
             forName: UserDefaults.didChangeNotification,
-            object: defaults,
+            object: nil,
             queue: nil
         ) { _ in
             cache.withLock { $0.invalidateAll() }
