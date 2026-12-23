@@ -1,6 +1,6 @@
 # OCR Window design reference
 
-These light-mode mockups show the proposed layout for [#19](https://github.com/magenta9/Capso/issues/19). Each uses the same sample poster so the position of the source image can be compared across states. The failure and empty results are simulated. The [native screenshot](../ocr.png) shows the current implementation.
+These light-mode mockups document the layout for [#19](https://github.com/magenta9/Capso/issues/19). Each uses the same sample poster so the position of the source image can be compared across states. The failure and empty results are simulated. The [native screenshot](../ocr.png) shows the same poster in the editable OCR Window. An inactive window uses the macOS inactive control colors.
 
 Start at 900 × 550 pt and support resizing down to 600 × 400 pt. Split the window into equal panes with a 1 pt divider. Fit the whole image in the left pane with 16 pt of padding. Keep it visible throughout the OCR Session.
 
